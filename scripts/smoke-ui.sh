@@ -94,7 +94,8 @@ def assert_layout(data, expected_slices, expected_band):
         assert marker["mode"] == configured["mode"], marker
         assert marker["dialHz"] == plan["centerHz"] + configured["offsetHz"], marker
         assert abs(marker["fraction"] - (.5 + configured["offsetHz"] / plan["rateHz"])) < 1 / data["spectrum"]["width"], marker
-        assert marker["label"] == marker["mode"] + " " + f'{marker["dialHz"] / 1e6:.6f}'.rstrip("0").rstrip("."), marker
+        whole, fraction = f'{marker["dialHz"] / 1e6:.6f}'.split(".")
+        assert marker["label"] == marker["mode"] + " " + whole + "." + fraction.rstrip("0").ljust(3, "0"), marker
     for panel in layout["panels"]:
         assert panel["headers"] == ["UTC", "SGT", "dB", "DT", "Freq", "Message"], panel
         assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
