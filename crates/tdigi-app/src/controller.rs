@@ -812,8 +812,15 @@ impl Controller {
                 inner.state.counters = Some(progress.snapshot().into());
             }
             inner.next_progress = None;
+            let stopping = inner.state.phase == Phase::Stopping;
+            if result.is_err()
+                && !stopping
+                && let Some(plan) = inner.pending_band.take()
+            {
+                // Keep the attempted band editable without persisting unverified readback.
+                inner.apply(plan);
+            }
             let state = &mut inner.state;
-            let stopping = state.phase == Phase::Stopping;
             state.sequence += 1;
             match result {
                 Ok(stats) => {
