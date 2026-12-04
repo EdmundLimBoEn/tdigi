@@ -84,6 +84,9 @@ function render(snapshot) {
     ["slots", "slotsDecoded"], ["dropped", "slotsDropped"], ["clipped", "clippedSamples"],
     ["captured", "capturedSamples"], ["lost", "droppedSamples"], ["overflows", "overflows"], ["unknown", "unknownGaps"]
   ]) text(id, state.counters?.[counter]?.toLocaleString() ?? "—");
+  const cwDrops = Object.entries(state.counters?.cwEventsDropped ?? {});
+  text("cw-drops", cwDrops.length ? "Dropped CW events: " + cwDrops.map(([slice, count]) =>
+    `${slice} ${count.toLocaleString()}`).join("; ") : "");
   updateControls();
   showError(state.lastError);
   observe();

@@ -145,6 +145,7 @@ pub struct Counters {
     slots_decoded: u64,
     slots_dropped: u64,
     clipped_samples: u64,
+    cw_events_dropped: BTreeMap<String, u64>,
 }
 impl From<SessionStats> for Counters {
     fn from(stats: SessionStats) -> Self {
@@ -156,6 +157,7 @@ impl From<SessionStats> for Counters {
             slots_decoded: stats.slots_decoded,
             slots_dropped: stats.slots_dropped,
             clipped_samples: stats.clipped_samples,
+            cw_events_dropped: stats.cw_events_dropped,
         }
     }
 }

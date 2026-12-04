@@ -9,17 +9,17 @@ use crate::{
     spectrum::{BINS, Spectrum},
 };
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::Path,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
         mpsc,
     },
     thread,
 };
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub struct SessionStats {
     pub captured_samples: u64,
     /// Measured loss only. An overflow with unknown length never adds samples.
@@ -29,6 +29,8 @@ pub struct SessionStats {
     pub slots_decoded: u64,
     pub slots_dropped: u64,
     pub clipped_samples: u64,
+    /// Live CW records discarded when the consumer cannot keep up, by slice name.
+    pub cw_events_dropped: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Default)]
@@ -40,6 +42,7 @@ pub struct SessionProgress {
     slots_decoded: AtomicU64,
     slots_dropped: AtomicU64,
     clipped_samples: AtomicU64,
+    cw_events_dropped: Mutex<BTreeMap<String, u64>>,
 }
 
 impl SessionProgress {
@@ -52,6 +55,7 @@ impl SessionProgress {
             slots_decoded: self.slots_decoded.load(Relaxed),
             slots_dropped: self.slots_dropped.load(Relaxed),
             clipped_samples: self.clipped_samples.load(Relaxed),
+            cw_events_dropped: self.cw_events_dropped.lock().unwrap().clone(),
         }
     }
 }
@@ -97,6 +101,52 @@ pub enum SessionEvent {
     Decode(ReceiveRecord),
     SliceState(SliceState),
     Diagnostic(Diagnostic),
+}
+
+const EVENT_CAPACITY: usize = 32;
+
+// CW shares FIFO ordering with ordinary events, but may occupy only its own
+// allowance. A stalled CW consumer cannot exhaust the slotted/control budget.
+#[derive(Default)]
+struct LiveCwDelivery {
+    pending: AtomicUsize,
+}
+
+impl LiveCwDelivery {
+    fn send(
+        &self,
+        tx: &mpsc::SyncSender<SessionEvent>,
+        record: CwRecord,
+        progress: &SessionProgress,
+    ) -> Result<()> {
+        let slice = record.slice.clone();
+        if self.pending.load(Relaxed) < EVENT_CAPACITY {
+            self.pending.fetch_add(1, Relaxed);
+            match tx.try_send(SessionEvent::Decode(ReceiveRecord::Cw(record))) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::TrySendError::Disconnected(error)) => {
+                    self.pending.fetch_sub(1, Relaxed);
+                    return Err(mpsc::SendError(error).into());
+                }
+                Err(mpsc::TrySendError::Full(_)) => {
+                    self.pending.fetch_sub(1, Relaxed);
+                }
+            }
+        }
+        *progress
+            .cw_events_dropped
+            .lock()
+            .unwrap()
+            .entry(slice)
+            .or_default() += 1;
+        Ok(())
+    }
+
+    fn received(&self, event: &SessionEvent) {
+        if matches!(event, SessionEvent::Decode(ReceiveRecord::Cw(_))) {
+            self.pending.fetch_sub(1, Relaxed);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -152,12 +202,13 @@ impl SliceCapture {
         audio: AudioBlock,
         live: bool,
         tx: &mpsc::SyncSender<SessionEvent>,
+        delivery: Option<(&LiveCwDelivery, &SessionProgress)>,
     ) -> Result<Vec<Slot>> {
         match &mut self.capture_decoder {
             CaptureDecoder::Slotted(framer) => framer.push(audio),
             CaptureDecoder::Cw(decoder) => {
                 for event in decoder.push(audio)? {
-                    tx.send(SessionEvent::Decode(ReceiveRecord::Cw(CwRecord {
+                    let record = CwRecord {
                         slice: self.name.clone(),
                         dial_hz: self.dial_hz,
                         provenance: if live {
@@ -166,7 +217,12 @@ impl SliceCapture {
                             Provenance::Replay
                         },
                         event,
-                    })))?;
+                    };
+                    if let Some((delivery, progress)) = delivery {
+                        delivery.send(tx, record, progress)?;
+                    } else {
+                        tx.send(SessionEvent::Decode(ReceiveRecord::Cw(record)))?;
+                    }
                 }
                 Ok(Vec::new())
             }
@@ -348,8 +404,12 @@ impl Session {
         mut consume: impl FnMut(SessionEvent),
         mut observer: Option<&mut SpectrumObserver<'_>>,
     ) -> Result<SessionStats> {
-        let (tx, rx) = mpsc::sync_channel(32);
         let live = self.source.is_live();
+        let cw_delivery = (live && self.slices.iter().any(|(slice, _)| slice.mode == Mode::Cw))
+            .then(LiveCwDelivery::default);
+        let (tx, rx) =
+            mpsc::sync_channel(EVENT_CAPACITY * (1 + usize::from(cw_delivery.is_some())));
+
         let Self {
             progress,
             mut source,
@@ -362,6 +422,7 @@ impl Session {
         thread::scope(|scope| {
             let queues = &queues;
             let progress = &*progress;
+            let delivery = cw_delivery.as_ref().map(|delivery| (delivery, progress));
             let capture_tx = tx.clone();
             let capture = scope.spawn(move || -> Result<()> {
                 let result = (|| -> Result<()> {
@@ -408,7 +469,7 @@ impl Session {
                                     let Some(audio) = slice.slice.push(&block)? else {
                                         continue;
                                     };
-                                    let slots = slice.audio(audio, live, &capture_tx)?;
+                                    let slots = slice.audio(audio, live, &capture_tx, delivery)?;
                                     slice.enqueue(
                                         slots,
                                         queue,
@@ -455,7 +516,7 @@ impl Session {
                     if !cancel.is_cancelled() && !reanchor {
                         for (slice, queue) in slices.iter_mut().zip(queues) {
                             if let Some(audio) = slice.slice.finish()? {
-                                let slots = slice.audio(audio, live, &capture_tx)?;
+                                let slots = slice.audio(audio, live, &capture_tx, delivery)?;
                                 slice.enqueue(slots, queue, live, cancel, progress, &capture_tx)?;
                             }
                         }
@@ -538,6 +599,9 @@ impl Session {
                 .collect();
             drop(tx);
             for event in rx {
+                if let Some(delivery) = &cw_delivery {
+                    delivery.received(&event);
+                }
                 consume(event);
             }
             for worker in workers {
