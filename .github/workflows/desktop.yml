@@ -52,7 +52,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist/deb
-          cp target/release/bundle/deb/*.deb dist/deb/
+          bundle=(target/release/bundle/deb/*.deb)
+          [[ ${#bundle[@]} == 1 ]]
+          packaging/deb/system-only.sh "${bundle[0]}" "dist/deb/${bundle[0]##*/}"
           dpkg-deb -f dist/deb/*.deb Depends | grep -E 'wsjtx'
           dpkg-deb -f dist/deb/*.deb Depends | grep -E 'libwebkit2gtk-4.1-0'
           sudo apt-get install -y "$PWD"/dist/deb/*.deb
@@ -67,15 +69,15 @@ jobs:
             dpkg-query -W
           } > dist/deb/build-manifest.txt
           (cd dist/deb && sha256sum *.deb tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md RUST-NOTICES.html build-manifest.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
+      - name: Verify real native webview heartbeat and replay
+        run: |
+          bash scripts/smoke-ui.sh --app "$(command -v tdigi-desktop)" --out "$PWD/dist/native-smoke"
+          (cd dist/native-smoke && sha256sum *.json > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: tdigi-deb-x86_64
           path: dist/deb/*
           if-no-files-found: error
-      - name: Verify real native webview heartbeat and replay
-        run: |
-          bash scripts/smoke-ui.sh --app "$(command -v tdigi-desktop)" --out "$PWD/dist/native-smoke"
-          (cd dist/native-smoke && sha256sum *.json > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: tdigi-native-linux-smoke

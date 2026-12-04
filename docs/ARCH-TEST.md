@@ -89,7 +89,11 @@ The M0 test launches the real app in Xvfb and checks increasing DOM heartbeat va
 cargo +1.100.1 install cargo-about --version 0.9.3 --locked --features cli
 bash packaging/generate-notices.sh linux
 (cd crates/tdigi-app && cargo +1.100.1 tauri build --ci --bundles deb --config ../../packaging/tauri-bundle.json -- --locked)
+mkdir -p dist/deb
+packaging/deb/system-only.sh target/release/bundle/deb/TDIGI_0.1.0_amd64.deb dist/deb/TDIGI_0.1.0_amd64.deb
 ```
+
+Only distribute the repacked .deb: the script removes the unused native GStreamer asset plugin that Tauri automatically bundles and rejects any other extra native executable.
 
 M2 adds `libsoapysdr-dev` for native device builds, and `soapysdr-tools soapysdr-module-rtlsdr rtl-sdr` for the RTL hardware test.
 

@@ -7,7 +7,8 @@ selected license terms and available crate license/copyright texts.
 The source archive contains the pinned cargo-about recipe and allowlist.
 
 Linux packages require system GTK/WebKitGTK and WSJT-X (jt9); those
-libraries and the decoder are not bundled. AppImage distribution is deferred
+libraries and the decoder are not bundled. The Debian recipe removes the
+unused prebuilt GStreamer media plugin Tauri adds by default. AppImage distribution is deferred
 until its bundled native-library matching-source and notice audit is complete.
 
 Windows packages require operator-installed WSJT-X and system Evergreen
