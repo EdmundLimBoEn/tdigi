@@ -1,0 +1,4 @@
+https://github.com/bourumir-wyngs/granit-parser/blob/f8b7313935f9d29ee1fca0df4de16ae48bb8576c/.licenses/ChenYuheng-Apache
+https://github.com/bourumir-wyngs/granit-parser/blob/f8b7313935f9d29ee1fca0df4de16ae48bb8576c/.licenses/ChenYuheng-MIT
+https://github.com/bourumir-wyngs/granit-parser/blob/f8b7313935f9d29ee1fca0df4de16ae48bb8576c/.licenses/Ethiraric-Apache
+https://github.com/bourumir-wyngs/granit-parser/blob/f8b7313935f9d29ee1fca0df4de16ae48bb8576c/.licenses/Ethiraric-MIT
