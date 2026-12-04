@@ -1,3 +1,4 @@
+import { bandFor, sessionPlan } from "./modes.js";
 import { Feed } from "./feed.js";
 import { Scope } from "./spectrum.js";
 import { ReceiverSettings } from "./settings.js";
@@ -27,12 +28,26 @@ function formatGain(gain) {
 }
 
 const drawer = new ReceiverSettings(invoke, () => state, render, updateControls);
+let bands = [];
+function installBands(presets) {
+  bands = presets;
+  for (const band of bands) {
+    const button = document.createElement("button");
+    button.textContent = band.meters + " m";
+    button.dataset.meters = band.meters;
+    button.onclick = () => runCommand("select_band", { meters: band.meters, expectedRevision: state.configRevision });
+    el("bands").append(button);
+  }
+}
 
 function updateControls() {
   const receiving = state && active(state);
   el("start").disabled = !state?.requested || receiving || commandPending || drawer.busy;
   el("stop").disabled = !receiving || state.phase === "stopping" || commandPending;
   drawer.updateControls(Boolean(receiving), commandPending);
+  for (const button of el("bands").children) {
+    button.disabled = !state?.requested || state.requested.source === "file" || receiving || commandPending || drawer.busy;
+  }
 }
 
 function render(snapshot) {
@@ -40,33 +55,47 @@ function render(snapshot) {
   if (state?.sessionId !== snapshot.sessionId) {
     records = [];
     recordWatermark = 0;
-    feed.render(records);
+
   }
   state = snapshot;
   scope.update(state);
+  feed.render(records, state);
   text("phase", state.phase);
   const requested = state.requested;
   const effective = state.effective;
-  const sessionPlan = state.sessionId ? state.sessionRequested : requested;
-  const plan = effective ?? sessionPlan;
+  const selectedPlan = sessionPlan(state);
+  const plan = effective ?? selectedPlan;
   text("dial", plan ? mhz(plan.dialHz) : "—");
+  const selectedBand = bandFor(bands, plan?.dialHz);
+  text("band", selectedBand ? selectedBand.meters + " m" : "");
+  el("band").hidden = !selectedBand;
+  for (const button of el("bands").children) {
+    const on = Number(button.dataset.meters) === selectedBand?.meters;
+    button.classList.toggle("on", on);
+    button.setAttribute("aria-pressed", String(on));
+  }
+  const call = selectedPlan?.stationCall ?? "";
+  text("station", call);
+  text("own-call", call);
+  el("own-legend").hidden = !call;
   text("center", plan ? mhz(plan.centerHz) : "—");
   text("rate", plan ? formatRate(plan.rateHz) : "—");
-  const gain = formatGain(sessionPlan?.gain);
-  text("gain", effective?.gainDb == null ? gain : (sessionPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
+  const gain = formatGain(selectedPlan?.gain);
+  text("gain", effective?.gainDb == null ? gain : (selectedPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
   const sourceNames = { file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR" };
-  const label = sessionPlan ? sourceNames[sessionPlan.source] + " · " + sessionPlan.label : "Choose a source in Settings.";
+  const label = selectedPlan ? sourceNames[selectedPlan.source] + " · " + selectedPlan.label : "Choose a source in Settings.";
   const next = state.sessionId && requested && state.sessionRevision !== state.configRevision
     ? " · Next: " + sourceNames[requested.source] + " · " + mhz(requested.dialHz) : "";
   text("source", label + next);
-  const receiver = sessionPlan?.source === "soapy" ? sessionPlan.label : plan && sourceNames[plan.source];
+  el("source").title = label + next;
+  const receiver = selectedPlan?.source === "soapy" ? selectedPlan.label : plan && sourceNames[plan.source];
   text("receiver-status", [state.phase, receiver ?? "No source",
     plan ? formatRate(plan.rateHz) : "— S/s", plan ? "Center " + mhz(plan.centerHz) : "Center —",
     plan ? "Dial " + mhz(plan.dialHz) : "Dial —", state.decodedRecords + " decodes"].join(" · "));
   const isLive = plan && plan.source !== "file";
-  if (effective?.readback === "driver" && sessionPlan) {
-    text("config-label", "Device readback shown above. Requested " + mhz(sessionPlan.centerHz) +
-      " center · " + formatRate(sessionPlan.rateHz) + " · " + gain + " gain.");
+  if (effective?.readback === "driver" && selectedPlan) {
+    text("config-label", "Device readback shown above. Requested " + mhz(selectedPlan.centerHz) +
+      " center · " + formatRate(selectedPlan.rateHz) + " · " + gain + " gain.");
   } else if (plan?.source === "file") {
     text("config-label", "File capture metadata");
   } else if (isLive) {
@@ -75,18 +104,11 @@ function render(snapshot) {
     text("config-label", "");
   }
   text("timing", isLive ? "Live · host UTC sync unmeasured; check NTP." : "");
-  const slices = Object.values(state.sliceStates ?? {});
-  text("decoder-label", slices.length ? "Decoders: " + slices.map(slice =>
-    `${slice.slice} · ${slice.mode === "CW" ? "CW (in-tree)" : slice.mode + " (jt9)"} · ${slice.phase}`
-  ).join("; ") : "");
   text("records", state.decodedRecords.toLocaleString());
   for (const [id, counter] of [
     ["slots", "slotsDecoded"], ["dropped", "slotsDropped"], ["clipped", "clippedSamples"],
     ["captured", "capturedSamples"], ["lost", "droppedSamples"], ["overflows", "overflows"], ["unknown", "unknownGaps"]
   ]) text(id, state.counters?.[counter]?.toLocaleString() ?? "—");
-  const cwDrops = Object.entries(state.counters?.cwEventsDropped ?? {});
-  text("cw-drops", cwDrops.length ? "Dropped CW events: " + cwDrops.map(([slice, count]) =>
-    `${slice} ${count.toLocaleString()}`).join("; ") : "");
   updateControls();
   showError(state.lastError);
   observe();
@@ -98,8 +120,9 @@ function applySnapshot(snapshot) {
   if (recordWatermark > snapshot.sequence) return;
   records = snapshot.records;
   recordWatermark = snapshot.sequence;
-  feed.render(records, true);
-  if (snapshot.spectrum) scope.receive(snapshot.spectrum);
+  feed.render(records, state, true);
+  if (snapshot.spectrumHistory?.length) scope.receive(snapshot.spectrumHistory);
+  else if (snapshot.spectrum) scope.receive(snapshot.spectrum);
   observe();
 }
 
@@ -112,7 +135,7 @@ function decodeDelta(delta) {
   }
   recordWatermark = fresh.at(-1).sequence;
   records = records.concat(fresh).slice(-500);
-  feed.render(records);
+  feed.render(records, state);
   observe();
 }
 
@@ -130,7 +153,6 @@ async function recoverHistory() {
 }
 
 function receiveSpectrum(frame) {
-  if (frame.sessionId !== state.sessionId) return;
   scope.receive(frame);
   observe();
 }
@@ -156,6 +178,8 @@ function observe() {
       const node = el("heartbeat");
       if (!node.getClientRects().length || !el("swl").getClientRects().length) throw new Error("Smoke elements not visible");
       const spectrum = scope.observe();
+      const flatSpectrum = smokeReplay && state.phase === "finished" &&
+        state.effective?.rateHz === 2048000 && spectrum.rows >= 80 ? scope.flatMutation() : null;
       let regression = null, heightResize = null;
       if (smokeReplay && !smokeCloseActive && state.phase === "finished" && records.length === 2) {
         regression = await completedReplayChecks();
@@ -165,11 +189,47 @@ function observe() {
       smokeSent = await invoke("smoke_observed", { observation: {
         heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
         error: el("error").hidden ? null : el("error").textContent,
-        rows: feed.observe(), spectrum, regression, heightResize, performance: perfResult ?? null
+        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: observeLayout()
       }});
     } catch (error) { showError(error); smokeSent = false; }
     finally { observationRunning = false; }
   }));
+}
+
+function txControls() {
+  return [...document.querySelectorAll("button, input, select, [role=button]")].filter(node => {
+    const associated = [...(node.labels ?? [])].map(label => label.textContent);
+    for (const id of (node.getAttribute("aria-labelledby") ?? "").split(/\s+/)) {
+      if (id) associated.push(el(id)?.textContent);
+    }
+    return /\b(?:TX|Tune|PTT|Transmit)\b/i.test([
+      node.textContent, node.value, node.id, node.title, node.getAttribute("aria-label"), ...associated
+    ].join(" "));
+  });
+}
+
+function observeLayout() {
+  const visible = node => Boolean(node.getClientRects().length);
+  return {
+    panels: [...el("panels").children].filter(visible).map(pane => ({
+      mode: pane.dataset.mode, slices: pane.dataset.slices, active: pane.dataset.active,
+      meta: pane.querySelector(".meta").textContent,
+      headers: [...pane.querySelectorAll("table thead th[scope=col]")].map(th => th.textContent),
+      rows: [...pane.querySelectorAll(".row")].map(row => ({
+        mode: row.dataset.mode, utc: row.children[0].textContent, sgt: row.children[1].textContent,
+        message: row.children[5].textContent, cq: row.classList.contains("cq"), dtFits: row.children[3].scrollWidth <= row.children[3].clientWidth
+      }))
+    })),
+    markers: [...el("markers").children].filter(visible).map(marker => ({
+      name: marker.dataset.slice, mode: marker.dataset.mode, dialHz: Number(marker.dataset.dial),
+      fraction: (marker.getBoundingClientRect().left - el("markers").getBoundingClientRect().left) / el("markers").clientWidth,
+      label: [...el("bandmap").children].find(label => label.dataset.slice === marker.dataset.slice && visible(label))?.textContent
+    })),
+    bands: [...el("bands").children].filter(visible).map(button => ({ name: button.textContent, selected: button.getAttribute("aria-pressed") === "true" })),
+    status: document.querySelector(".statusbar").innerText,
+    gridColumns: getComputedStyle(el("panels")).gridTemplateColumns,
+    txControls: txControls().map(node => node.outerHTML)
+  };
 }
 
 function heartbeat(payload) {
@@ -216,6 +276,13 @@ async function resizeWaterfallHeight() {
 }
 
 async function completedReplayChecks() {
+  const hiddenTune = document.createElement("input");
+  hiddenTune.type = "button";
+  hiddenTune.value = "Tune";
+  hiddenTune.hidden = true;
+  document.body.append(hiddenTune);
+  const hiddenTuneRejected = txControls().includes(hiddenTune);
+  hiddenTune.remove();
   const before = scope.observe();
   const width = scope.canvas.style.width;
   scope.canvas.style.width = "75%";
@@ -236,11 +303,10 @@ async function completedReplayChecks() {
   dialog.close();
   const selected = await invoke("select_source", { selection: { type: "rtlTcp", endpoint: "127.0.0.1:1234", profile: "tuner" }, expectedRevision: state.configRevision });
   render(selected);
-  render(await invoke("set_receiver", { expectedRevision: selected.configRevision, receiver: {
-    rateHz: 240000, centerHz: 7050000, offsetHz: 24000, gain: "auto"
-  }}));
+  el("bands").querySelector('[data-meters="40"]').click();
+  while (commandPending) await paint();
   await paint();
-  return { before, resized, tabForward, tabBackward, status: el("receiver-status").textContent,
+  return { before, resized, tabForward, tabBackward, hiddenTuneRejected, status: el("receiver-status").textContent,
     source: el("source").textContent, after: scope.observe() };
 }
 
@@ -254,6 +320,7 @@ try {
   await subscribe("tdigi-spectrum", receiveSpectrum);
   await listen("tdigi-heartbeat", event => heartbeat(event.payload));
   [smoke, smokeReplay, smokeCloseActive, perfEndpoint] = await invoke("smoke_enabled");
+  installBands(await invoke("band_presets"));
   applySnapshot(await invoke("get_state"));
   const initialEvents = pending;
   pending = [];

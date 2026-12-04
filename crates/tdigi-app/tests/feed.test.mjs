@@ -1,45 +1,75 @@
 import assert from "node:assert/strict";
-import { cells } from "../ui/feed.js";
+import { Feed } from "../ui/feed.js";
+import { bandFor, configuredSlices } from "../ui/modes.js";
 
 const record = {
   slotUtc: "2026-12-04T16:00:15Z", mode: "FT8", dialHz: 14074000,
-  dfHz: 1200, snrDb: -12, dtS: -0.2, message: "CQ K1ABC FN42"
+  dfHz: 1200, snrDb: -12, dtS: -0.2, message: "CQ K1ABC FN42",
+  sessionId: 1, sequence: 1
 };
-assert.deepEqual(cells(record), [
-  "04/12/2026, 16:00:15", "05/12/2026, 00:00:15", "FT8",
-  "14.075200", "1200", "-12", "-0.20", "CQ K1ABC FN42"
-]);
-
-const { Feed } = await import("../ui/feed.js");
-const makeNode = () => ({ children: [], append(node) { this.children.push(node); },
-  replaceChildren(node) { this.children = [node]; }, dataset: {} });
-const nodes = { filter: { value: "cq" }, "feed-count": {}, "feed-empty": {} };
+const makeNode = () => ({
+  children: [], dataset: {}, classList: Object.assign(new Set(), { toggle() {} }),
+  append(...nodes) { this.children.push(...nodes); },
+  replaceChildren(node) { this.children = node.children; },
+  setAttribute() {}
+});
+const nodes = { filter: { value: "cq" }, panels: makeNode() };
 globalThis.document = {
-  querySelector: () => makeNode(),
   getElementById: id => nodes[id],
   createDocumentFragment: makeNode,
   createElement: makeNode
 };
+const state = {
+  sessionId: 1,
+  sessionRequested: { centerHz: 14050000, stationCall: "K0EDL", slices: [
+    { name: "ft8", mode: "FT8", offsetHz: 24000, dialHz: 14074000, decoder: "jt9", decoderAvailable: true },
+    { name: "ft4", mode: "FT4", offsetHz: 30000, dialHz: 14080000, decoder: "jt9", decoderAvailable: true }
+  ] },
+  effective: { centerHz: 14050000, decoderPath: "/usr/bin/jt9" }
+};
 const feed = new Feed();
-feed.render([]);
-assert.equal(nodes["feed-empty"].textContent, "No decoded messages yet.");
-feed.render([{ ...record, sequence: 1, message: "K1ABC K2DEF -10" }]);
-assert.equal(nodes["feed-empty"].textContent, "No CQ messages in retained activity");
-assert.equal(nodes["feed-count"].textContent, "0 shown · 1 retained");
+feed.render([], state);
+const ft8 = feed.panels.get("ft8"), ft4 = feed.panels.get("ft4");
+assert.equal(ft8.empty.textContent, "No decoded messages yet.");
+assert.equal(feed.panels.get("cw").pane.dataset.active, "false");
+assert.equal(ft4.pane.dataset.active, "true");
+feed.render([{ ...record, message: "K1ABC K2DEF -10" }], state);
+assert.equal(ft8.empty.textContent, "No CQ messages in retained activity");
 nodes.filter.value = "all";
 nodes.filter.onchange();
-assert.equal(nodes["feed-empty"].hidden, true);
+assert.equal(ft8.body.children.length, 1);
+assert.equal(ft8.body.children[0].children[0].title, "04/12/2026, 16:00:15");
+assert.equal(ft8.body.children[0].children[1].title, "05/12/2026, 00:00:15");
+assert.equal(ft8.body.children[0].children[4].title, "14.075200");
+feed.render([record, { ...record, mode: "FT4", dialHz: 14080000, sequence: 2 }], state);
+assert.equal(ft4.body.children[0].dataset.mode, "FT4");
+assert.equal(ft8.body.children[0].dataset.mode, "FT8");
+assert(ft8.body.children[0].classList.has("cq"));
+feed.render([{ ...record, sequence: 3, message: "W9XYZ K0EDL R-06" }], state);
+assert(ft8.body.children[0].classList.has("own"));
+feed.render([{ ...record, sequence: 4, message: "K1ABC <W9XYZ> RR73; CQ TEST" }],
+  { ...state, sessionRequested: { ...state.sessionRequested, stationCall: "W9XYZ" } });
+assert(ft8.body.children[0].classList.has("own"));
+assert.deepEqual(configuredSlices(state).map(slice => slice.dialHz), [14074000, 14080000]);
+assert.equal(bandFor([{ meters: 20, lowHz: 14000000, highHz: 14350000 }], 14074000).meters, 20);
+feed.render([], { ...state, sessionRequested: { ...state.sessionRequested, slices: state.sessionRequested.slices.slice(0, 1) } });
+assert.equal(ft4.pane.dataset.slices, "");
+assert.equal(ft4.pane.dataset.active, "false");
 
-const cw = {
-  ...record, sequence: 2, mode: "CW", dfHz: 700, toneHz: 700.1,
-  snrDb: null, dtS: null, wpm: 20, confidence: 0.9, message: "C"
+const cwState = {
+  sessionId: 2, sessionRequested: { centerHz: 14050000, slices: [
+    { name: "cw", mode: "CW", offsetHz: 9300, dialHz: 14059300, decoder: "cw", decoderAvailable: true }
+  ] }, effective: { centerHz: 14050000, decoderPath: "" }
 };
-assert.deepEqual(cells(cw), [
-  "04/12/2026, 16:00:15", "05/12/2026, 00:00:15", "CW",
-  "14.074700", "700", "—", "—", "C"
-]);
-assert.deepEqual(cells({ ...cw, dtS: undefined, snrDb: undefined }), cells(cw));
-feed.render([{ ...record, sequence: 1 }, cw]);
-assert.deepEqual(feed.body.children[0].children.map(row =>
-  row.children.map(cell => cell.textContent)), [cells(cw), cells(record)]);
-assert.equal(nodes["feed-count"].textContent, "2 shown · 2 retained");
+feed.render([{ ...record, sessionId: 2, mode: "CW", dialHz: 14059300, dfHz: 700,
+  snrDb: null, dtS: null, message: "CQ K0EDL", sequence: 4 }], cwState);
+const cw = feed.panels.get("cw");
+assert.equal(cw.pane.dataset.active, "true");
+assert.equal(cw.body.children[0].children[2].textContent, "—");
+assert.equal(cw.body.children[0].children[3].textContent, "—");
+assert.equal(cw.body.children[0].children[5].textContent, "CQ K0EDL");
+feed.render([], { ...cwState, sessionRequested: { ...cwState.sessionRequested,
+  plannedSlices: [{ ...cwState.sessionRequested.slices[0], decoderAvailable: false }], slices: []
+} });
+assert.equal(cw.pane.dataset.active, "false");
+assert.equal(cw.meta.textContent, "14.059300 · Inactive");

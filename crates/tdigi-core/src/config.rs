@@ -242,6 +242,10 @@ impl Source {
 }
 
 impl Config {
+    pub fn station_call(&self) -> Option<&str> {
+        self._station.as_ref().map(|station| station._call.as_str())
+    }
+
     /// Construct a receive-only configuration from already parsed command-line fields.
     pub fn new(source: Source, slices: Vec<Slice>) -> Self {
         Self {

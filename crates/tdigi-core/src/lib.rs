@@ -1,3 +1,4 @@
+pub mod bands;
 pub mod config;
 pub mod cw;
 pub mod decoder;

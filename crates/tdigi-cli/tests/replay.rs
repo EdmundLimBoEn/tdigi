@@ -429,3 +429,12 @@ fn live_cli_receiver_log_and_wire_settings() {
         server.join().unwrap();
     }
 }
+
+#[test]
+#[ignore = "explicit wide IQ fixture for desktop spectrum smoke"]
+fn generate_wide_spectrum_fixture() {
+    let root = tempfile::tempdir().unwrap();
+    let output = std::path::PathBuf::from(std::env::var_os("TDIGI_WIDE_FIXTURE_DIR").unwrap());
+    fs::create_dir_all(&output).unwrap();
+    support::wide_spectrum_fixture(root.path(), &output.join("wide.cf32"));
+}

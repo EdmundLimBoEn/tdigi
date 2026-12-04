@@ -17,8 +17,7 @@ FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existin
 
 ## CW receive decoder strings
 
-No UI copy is introduced by this decoder PR. The mockup/presets PR owns the
-dedicated CW panel.
+The dedicated CW panel is integrated from the mockup/presets PR.
 
 | Location | Text / format | Purpose |
 | --- | --- | --- |
@@ -33,3 +32,88 @@ dedicated CW panel.
 | Core API | CW reception requires the receive-record callback | Reject using the legacy digital-only callback with a CW slice. |
 | CLI description | TDIGI — receive-only FT8/FT4/CW monitoring | List the available modes. |
 | Desktop CLI description | TDIGI — receive-only FT8/FT4/CW desktop | List the available modes. |
+
+# Mockup 1 — copy for Edmund to review
+
+The contest mockup supplies the layout, mode names, column headings, band
+names, and CQ/own-call legend. Existing receive settings, error/counter
+messages, and the permanent SWL banner remain unchanged. No example
+messages or invented station details are displayed.
+
+| File and line | Text | Purpose |
+| --- | --- | --- |
+| `crates/tdigi-app/ui/feed.js:61` | Inactive | No configured slice (or session decoder not available). |
+| `crates/tdigi-app/ui/feed.js:35` | {mode} Activity | Accessible name of each scrollable mode panel. |
+| `crates/tdigi-app/ui/index.html:19` | Band | Accessible name of the band selector. |
+| `crates/tdigi-app/ui/index.html:24` | {count} decodes | Receive-only replacement for the mock contest counters. The mockup uses “decodes” in the FT8 and FT4 headers. |
+| `crates/tdigi-app/ui/feed.js:62` | engine: {decoder} | Actual configured decoder, rather than the mockup's simulated engine labels. |
+
+## Differences from the mockup
+
+- The SWL banner stays visible; no SWL toggle, TX, Tune, QSO entry,
+  logging, duplicate/multiplier/rate counters, or placeholder badge. Empty
+  hidden log and counter containers retain the mockup layout tokens for later.
+- Source, actual dial/rate/gain, receiver controls, and receiver diagnostics
+  replace radio-model presets and fabricated CPU/clock-sync measurements.
+- Only configured slices have markers, based on the actual IQ bandwidth.
+  No unsupplied wide/zoom, mini waterfalls, band shading, or fake traffic.
+- Six panels retain the mockup's 3×2 grid with distinct cool-only mode colors; the real records
+  use semantic tables with UTC and SGT and display full dates and absolute RF in cell tooltips.
+  Unconfigured panels stay empty; no DXCC novelty inference without a log.
+- A CQ filter remains from the earlier monitor; the settings dialog retains
+  its receive-only source picker and keyboard handling.
+
+| File and line | Text | Purpose |
+| --- | --- | --- |
+| `crates/tdigi-app/src/controller.rs:418` | Unknown band preset | Invalid preset request. |
+| `crates/tdigi-app/src/picker.rs:425` | Band presets require a live source | Refuse retuning a recorded file. |
+
+## Reused mockup strings in a new context, needs Edmund's sign-off
+
+These are **not final wording**. Reuse is not copy approval.
+
+| Exact text | Original / current context | Reason for reuse or omission |
+| --- | --- | --- |
+| SWL MODE — RX ONLY, TX DISABLED | Mockup 1 (tdigi-1-contest.html:511); app index.html:16 and :50 | The mockup only exposes this banner after toggling SWL. TDIGI currently has no transmit path or toggle, so it is always visible above the receive layout and in Settings. The second mockup span, “no PTT or CAT-TX is ever sent”, is **not shown**; both decisions need Edmund's sign-off. |
+| Contest | Mockup 1 titlebar; app index.html:12 | Layout name is now permanent, not a selectable layout. |
+| decodes | Mockup FT8/FT4 panel metadata; app index.html:24, feed.js:63, ipc.js:94 | Also used for a real receive count in the toolbar and footer instead of invented QSO/contest counters. |
+| CQ; calling; own call | Mockup legend; app index.html:43 | Receive highlighting only; the configured station call is real data, not the mockup's sample call. No DXCC claim. |
+| TDG; TDIGI; Total Digital; Settings; FT8; FT4; JS8Call; Olivia; RTTY; CW; UTC; dB; DT; Freq; Message; SGT | Mockup title, mode headers, row headings and time settings; app index.html:12–14, feed.js:30–32, modes.js:1–8, ipc.js:225–226 | Existing branding and labels. SGT is also shown as a second per-row time column. Unsupported modes have no mock records. |
+| 40 m; 20 m; 15 m; 10 m | Mockup band row; ipc.js:36 | Actual receive presets, not mock toggles. |
+
+## Complete receive-screen and Settings copy audit (pending Edmund)
+
+In addition to new strings above, this is the current inventory of visible
+non-verbatim copy from the prior monitor and the contest rebuild. Existing
+operational labels are kept provisionally; none is considered final. Braces
+denote live values, not placeholder text displayed in the app.
+
+| File and line | Exact text / dynamic template | Purpose |
+| --- | --- | --- |
+| ui/index.html:14; ui/ipc.js:222 | Waiting for backend; Backend · #{sequence} | Startup and observed heartbeat. |
+| ui/index.html:18; ui/ipc.js:85–90 | Choose a source in Settings.; File replay; rtl_tcp; SoapySDR; {source} · {label}; · Next: {source} · {frequency} MHz | Active and next receiver, real file/device label. |
+| ui/index.html:19; ui/ipc.js:36 | Band; 160 m; 80 m; 60 m; 30 m; 17 m; 12 m | Additional preset labels and accessible band group. |
+| ui/index.html:21–22; ipc.js:63 | idle; starting; running; stopping; finished; failed; Start receive; Stop | Backend phase and receive controls. |
+| ui/index.html:25 | Show; All; CQ | Existing activity filter. |
+| ui/index.html:28–32, :38; feed.js:35 | Shared spectrum; RF spectrum trace; RF waterfall; Activity; {mode} Activity | Accessible names, including keyboard-scroll areas. |
+| ui/index.html:36; spectrum.js:98–100, :181–188, :206 | — dBFS; Relative dBFS / FFT bin; Relative dBFS / {Hz} Hz bin · MHz; Waiting for IQ; Waiting for contiguous IQ; {floor} dBFS; {ceiling} dBFS; {count} drawn rows · ≤ 8 Hz | Actual FFT units, adaptive range and history. |
+| ui/index.html:41; ipc.js:22–27, :84 | RF center; Sample rate; Gain; —; {frequency} MHz; {rate} S/s; Auto; Driver default; {gain} dB; Auto · {gain} dB | Receiver metadata and unknown values. |
+| ui/index.html:46–47; ipc.js:92–94, :106, :225–226 | SGT —; UTC —; IQ; Lost samples; Overflows; Unknown gaps; Slots; Dropped slots; Clipped PCM; No source; — S/s; Center {frequency} MHz; Center —; Dial {frequency} MHz; Dial —; Live · host UTC sync unmeasured; check NTP.; UTC {date/time}; SGT {date/time} | Actual receiver status, clock and counters. |
+| ui/ipc.js:97–102 | Device readback shown above. Requested {frequency} MHz center · {rate} S/s · {gain} gain.; File capture metadata; Requested settings · rtl_tcp has no readback.; Requested settings | Differentiate requested settings from readback. |
+| ui/feed.js:63–64, :79–88 | {dial} · {count} decodes; {dial} · Inactive; Inactive; engine: {decoder}; —; No CQ messages in retained activity; No decoded messages yet. | State-driven panel details, missing slot metrics and empty states. |
+| ui/index.html:50–55 | Receive settings; Close settings; ×; Source; Source type | Existing Settings drawer heading, dismiss and picker. |
+| ui/index.html:57–64 | File / receive YAML; rtl_tcp server; Local SDR (SoapySDR); This build has no native SoapySDR support. Use file replay or an rtl_tcp server.; Receive YAML path; /path/to/config.yaml | Source types, unavailable state and path hint. |
+| ui/index.html:67–77 | rtl_tcp endpoint; 127.0.0.1:1234; Receiver profile; Normal tuner (Blog V4 / V4L); Direct sampling (Q); External upconverter; Converter offset (Hz); 125000000 | Receiver profile labels and editable initial values. |
+| ui/index.html:81–88 | Scan for devices; Device; Scan to find a device; RX channel (from 0); Select source | Native SDR selection. |
+| ui/index.html:92–107 | Receiver; RF center (Hz); Slice offset (Hz); USB dial; Sample rate (S/s); Gain mode; Automatic; Manual; Driver default; Manual gain (dB) | Manual receiver settings. |
+| ui/index.html:110–113 | Custom jt9 fallback path (optional); Absolute path to jt9; TDIGI checks PATH and standard WSJT-X installation folders before this path.; Apply settings | Existing fallback decoder controls. |
+| ui/settings.js:5–7, :84–89 | {minimum}–{maximum} (step {step}); Direct-Q bypasses the tuner, so manual gain is unavailable.; {count} RX channel; {count} RX channels; Rates (S/s) {ranges}; RF (Hz) {ranges}; Manual gain (dB) {range} | Driver-reported capabilities and hints. |
+| ui/settings.js:142; :166; :174–176 | Stop receiving to apply changes or scan for devices.; Scanning…; {count} device found.; {count} devices found.; No local devices found. Check the connection and device permissions, then scan again. | Scan progress, result and edit lock. |
+| src/controller.rs:305, :435; src/picker.rs:425 | Choose a receive source in Settings; Unknown band preset; Band presets require a live source | Backend validation text shown in error region. |
+
+Raw received messages, station calls, filenames, model/serial/driver identifiers,
+actual measured values, numeric frequency ticks, and system or decoder errors
+are data, not authored copy. The existing error region forwards the runtime
+diagnostic verbatim (ui/ipc.js:17, ui/settings.js:145–149); its diagnostic
+wording and all retained backend messages are likewise provisional. There is
+no authored placeholder traffic in the actual app or CI screenshots.

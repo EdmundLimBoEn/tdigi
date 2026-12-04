@@ -416,3 +416,46 @@ mod native {
         );
     }
 }
+
+#[test]
+fn band_presets_apply_supported_slices_and_preserve_swl() {
+    let controller = Controller::default();
+    let mut selected = controller
+        .select_source(0, rtl("127.0.0.1:1234".into()))
+        .unwrap();
+    for band in tdigi_core::bands::PRESETS {
+        selected = controller
+            .select_band(selected.config_revision, band.meters)
+            .unwrap();
+        let plan = selected.requested.as_ref().unwrap();
+        assert!(selected.swl_locked);
+        assert_eq!(plan.center_hz, band.center_hz);
+        assert_eq!(plan.rate_hz, tdigi_core::bands::PRESET_RATE);
+        assert_eq!(plan.dial_hz, band.ft8_hz);
+        let ft4 = plan
+            .slices
+            .iter()
+            .find(|s| s.mode == "FT4")
+            .map(|s| s.dial_hz);
+        assert_eq!(ft4, band.ft4_hz);
+        assert_eq!(plan.slices.len(), 1 + usize::from(band.ft4_hz.is_some()));
+        assert!(plan.slices.iter().all(|slice| slice.decoder_available));
+        let cw = plan
+            .planned_slices
+            .iter()
+            .find(|slice| slice.mode == "CW")
+            .unwrap();
+        assert!(!cw.decoder_available);
+        assert_eq!(cw.dial_hz + tdigi_core::bands::CW_AUDIO_HZ, band.cw_hz);
+        assert_eq!(plan.center_hz + cw.offset_hz, cw.dial_hz);
+    }
+    assert!(
+        controller
+            .select_band(selected.config_revision, 99)
+            .is_err()
+    );
+    assert_eq!(
+        controller.status().config_revision,
+        selected.config_revision
+    );
+}
