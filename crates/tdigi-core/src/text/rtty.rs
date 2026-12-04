@@ -256,4 +256,68 @@ mod tests {
         );
         assert!(replay(signal("CQ TEST 73", 45.45, 170.0, false), OFFSET - 1500).is_empty());
     }
+    #[test]
+    #[ignore = "requires minimodem, a test-only independent reference"]
+    fn minimodem_agrees_on_the_real_usb_slice() {
+        use crate::slice::UsbSlice;
+        let mut slice = UsbSlice::new(RATE, OFFSET).unwrap();
+        let audio = signal("CQ TEST 73", 45.45, 170.0, false);
+        let temp = tempfile::tempdir().unwrap();
+        let wav = temp.path().join("rtty.wav");
+        let mut writer = hound::WavWriter::create(
+            &wav,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: 12_000,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        let mut write = |block: crate::slice::AudioBlock| {
+            for value in block.mono {
+                writer
+                    .write_sample((value.clamp(-1.0, 1.0) * 32767.0).round() as i16)
+                    .unwrap();
+            }
+        };
+        for (i, samples) in audio.chunks(1637).enumerate() {
+            if let Some(block) = slice
+                .push(&IqBlock {
+                    first_index: (i * 1637) as u64,
+                    samples: samples.to_vec(),
+                })
+                .unwrap()
+            {
+                write(block);
+            }
+        }
+        if let Some(block) = slice.finish().unwrap() {
+            write(block);
+        }
+        writer.finalize().unwrap();
+        let minimodem = std::env::var_os("TDIGI_MINIMODEM").unwrap_or_else(|| "minimodem".into());
+        let output = std::process::Command::new(minimodem)
+            .args([
+                "--rx",
+                "--quiet",
+                "--confidence",
+                "3",
+                "--mark",
+                "1585",
+                "--space",
+                "1415",
+                "--file",
+            ])
+            .arg(&wav)
+            .arg("rtty")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"CQ TEST 73");
+    }
 }

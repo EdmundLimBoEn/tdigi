@@ -974,6 +974,57 @@ mod delivery_tests {
     }
 
     #[test]
+    fn live_text_allowance_is_bounded_independently_for_each_slice() {
+        let slices = [
+            Slice {
+                name: "rtty".into(),
+                mode: Mode::Rtty,
+                decoder: "rtty".into(),
+                offset_hz: 0,
+            },
+            Slice {
+                name: "psk".into(),
+                mode: Mode::Psk31,
+                decoder: "psk31".into(),
+                offset_hz: 5000,
+            },
+        ];
+        let progress = SessionProgress::new(&slices);
+        let delivery = LiveDelivery::default();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let tx = EventSender {
+            tx,
+            live: Some(&delivery),
+            progress: &progress,
+        };
+        let send = |slice: &Slice, fragment_index| {
+            tx.send(SessionEvent::Decode(ReceiveRecord::Text(TextRecord {
+                mode: slice.mode,
+                slice: slice.name.clone(),
+                dial_hz: 14_083_000,
+                provenance: Provenance::Live,
+                segment: 0,
+                event: TextEvent {
+                    utc: OffsetDateTime::UNIX_EPOCH,
+                    audio_hz: 1500,
+                    fragment_index,
+                    text: "E".into(),
+                },
+            })))
+            .unwrap();
+        };
+        for i in 0..(EVENT_CAPACITY * 2) {
+            send(&slices[0], i as u64);
+        }
+        send(&slices[1], 0);
+        assert_eq!(
+            progress.snapshot().text_events_dropped,
+            BTreeMap::from([("psk".into(), 0), ("rtty".into(), EVENT_CAPACITY as u64)])
+        );
+        assert_eq!(delivery.pending.lock().unwrap().len(), EVENT_CAPACITY + 1);
+    }
+
+    #[test]
     fn live_cw_allowance_is_bounded_and_losses_are_attributed() {
         let slices = ["cw-a", "cw-b"].map(|name| Slice {
             name: name.into(),

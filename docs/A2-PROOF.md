@@ -73,3 +73,8 @@ Olivia 16/500 and all-mode composite screenshots with their observed
 JSON and SHA-256 manifest in the smoke artifact.
 
 Written by gpt-6.2-sol in Codex on behalf of Edmund.
+
+The independent minimodem 0.24 reference also decoded the actual generated
+RTTY USB slice to exactly `CQ TEST 73`; minimodem is a test-only dependency.
+A live event delivery test fills one text slice's allowance while leaving
+another slice deliverable and counts the dropped fragments without blocking.
