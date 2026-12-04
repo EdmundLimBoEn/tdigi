@@ -25,7 +25,8 @@ const state = {
     { name: "ft8", mode: "FT8", offsetHz: 24000, dialHz: 14074000, decoder: "jt9", decoderAvailable: true },
     { name: "ft4", mode: "FT4", offsetHz: 30000, dialHz: 14080000, decoder: "jt9", decoderAvailable: true }
   ] },
-  effective: { centerHz: 14050000, decoderPath: "/usr/bin/jt9" }
+  effective: { centerHz: 14050000, decoderPath: "/usr/bin/jt9" },
+  sliceStates: { ft8: { phase: "capturing" }, ft4: { phase: "capturing" } }
 };
 const feed = new Feed();
 feed.render([], state);
@@ -59,9 +60,10 @@ assert.equal(ft4.pane.dataset.active, "false");
 const cwState = {
   sessionId: 2, sessionRequested: { centerHz: 14050000, slices: [
     { name: "cw", mode: "CW", offsetHz: 9300, dialHz: 14059300, decoder: "cw", decoderAvailable: true }
-  ] }, effective: { centerHz: 14050000, decoderPath: "" }
+  ] }, effective: { centerHz: 14050000, decoderPath: "" },
+  sliceStates: { cw: { phase: "capturing" } }
 };
-feed.render([{ ...record, sessionId: 2, mode: "CW", dialHz: 14059300, dfHz: 700,
+feed.render([{ ...record, sessionId: 2, mode: "CW", slice: "cw", dialHz: 14059300, dfHz: 700,
   snrDb: null, dtS: null, message: "CQ K0EDL", sequence: 4 }], cwState);
 const cw = feed.panels.get("cw");
 assert.equal(cw.pane.dataset.active, "true");
@@ -73,3 +75,21 @@ feed.render([], { ...cwState, sessionRequested: { ...cwState.sessionRequested,
 } });
 assert.equal(cw.pane.dataset.active, "false");
 assert.equal(cw.meta.textContent, "14.059300 · Inactive");
+
+const mixed = {
+  ...cwState, sessionRequested: { ...cwState.sessionRequested, slices: [
+    state.sessionRequested.slices[0], cwState.sessionRequested.slices[0]
+  ] }, sliceStates: { ft8: { phase: "capturing" }, cw: { phase: "capturing" } }
+};
+const cwRecords = [..."CQ TEST"].map((message, i) => ({
+  ...record, sessionId: 2, sequence: i + 11, slice: "cw", mode: "CW", dialHz: 14059300,
+  dfHz: 700, toneHz: 700.1, wpm: 20, confidence: 0.9, snrDb: null, dtS: null, message
+}));
+feed.render([{ ...record, sessionId: 2, sequence: 10 }, ...cwRecords], mixed);
+assert.equal(cw.transcript.textContent, "CQ TEST");
+assert.equal(cw.transcript.hidden, false);
+assert.equal(cw.body.children[0].children[2].textContent, "—");
+assert.equal(cw.body.children[0].children[3].textContent, "—");
+assert.equal(ft8.body.children[0].children[3].textContent, "-0.20");
+feed.render(cwRecords, { ...mixed, sliceStates: {} });
+assert.equal(cw.pane.dataset.active, "false");

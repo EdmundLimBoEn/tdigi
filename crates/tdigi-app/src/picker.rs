@@ -217,25 +217,30 @@ fn receive_slices(rate_hz: u32, center_hz: i64, offset_hz: i64) -> Vec<Slice> {
         decoder: "jt9".into(),
         offset_hz,
     }];
-    // The existing picker edits the primary FT8 dial. Add the matching FT4
-    // dial when the receive plan covers both working frequencies.
-    let Some(ft4_dial) = center_hz.checked_add(offset_hz).and_then(|dial| {
+    // Activate implemented band slices only when the actual IQ passband covers them.
+    let Some(band) = center_hz.checked_add(offset_hz).and_then(|dial| {
         tdigi_core::bands::PRESETS
             .iter()
-            .find(|band| band.ft8_hz == dial)?
-            .ft4_hz
+            .find(|band| band.ft8_hz == dial)
     }) else {
         return slices;
     };
-    if let Some(ft4_offset) = ft4_dial.checked_sub(center_hz)
-        && validate_channel(rate_hz, ft4_offset).is_ok()
-    {
-        slices.push(Slice {
-            name: "ft4".into(),
-            mode: Mode::Ft4,
-            decoder: "jt9".into(),
-            offset_hz: ft4_offset,
-        });
+    for preset in band.slices() {
+        let mode = match preset.mode {
+            "FT4" => Mode::Ft4,
+            "CW" => Mode::Cw,
+            _ => continue,
+        };
+        if let Some(offset_hz) = (band.center_hz + preset.offset_hz).checked_sub(center_hz)
+            && validate_channel(rate_hz, offset_hz).is_ok()
+        {
+            slices.push(Slice {
+                name: preset.name.into(),
+                mode,
+                decoder: preset.decoder.into(),
+                offset_hz,
+            });
+        }
     }
     slices
 }

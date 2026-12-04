@@ -79,7 +79,8 @@ Each contiguous 12 kHz audio stream is analysed using a Hann-windowed,
 ([RustFFT 6.4.1](https://docs.rs/rustfft/6.4.1/rustfft/), MIT OR Apache-2.0,
 already in the lockfile). Peak interpolation estimates the tone; a local
 search tracks within ±85 Hz of the running estimate, and reopens the full
-search window after two seconds of idle. A broadband noise-power estimate,
+search window after two seconds of idle and reacquires timing independently
+for the next station while retaining the word boundary. A broadband noise-power estimate,
 decaying peak envelope and two-frame deglitcher separate marks and spaces.
 No third-party decoder source or runtime dependency is added.
 
@@ -123,6 +124,13 @@ decoders publish `SessionEvent::Decode`; the capture pipeline publishes
 subscribes through `Session::run_events`, retaining the latest state per
 configured slice name and decoding records in the existing bounded feed.
 Capture end is not a guarantee that queued slotted decoding has completed.
+Live CW may occupy at most 32 queued events, leaving the ordinary event budget
+available for other slices. Surplus CW events increment the per-slice
+`cwEventsDropped` counter without blocking IQ capture; replay is lossless.
+The CLI reports drop totals even if capture ends with an error. The desktop
+shows a chronological CW transcript and leaves nonapplicable SNR/DT cells blank
+(marked with an em dash). Availability is taken from the session slice states,
+not the external decoder path.
 Slice names are unique within a session; the controller's session ID scopes
 that identity. There is no global source or radio singleton.
 
@@ -197,9 +205,8 @@ after a completed capture apply to the next session.
   documents SOTA CW at 5.353 MHz, within R3's 5.3515–5.354 MHz CW/narrowband segment.
   The CW preset slice's USB dial is 700 Hz below the published activity
   frequency, so that the CW signal falls at 700 Hz in the audio passband.
-  The planned unavailable slice is present in the receive DTO until the
-  in-tree CW decoder is integrated; it is not activated or drawn as a
-  configured decoder marker.
+  The integrated CW decoder is activated in the default receive plan when the
+  actual capture bandwidth covers that offset. JS8Call remains a planned slice.
 - 5 MHz is not a Singapore amateur transmit allocation under the brief's
   IMDA restriction (see [IMDA Amateur Radio Handbook, 5th ed., Appendix 1](https://www.imda.gov.sg/-/media/imda/files/regulations-and-licensing/licensing/telecommunication/amateur-station/amateur-handbook.pdf), transcribed in [SPEC.md](SPEC.md)).
   The 60 m preset is strictly receive-only, as is the entire app.

@@ -33,6 +33,7 @@ TDIGI_WIDE_FIXTURE_DIR="$tmp/wide-iq" cargo +1.100.1 test --locked -p tdigi-cli 
 sed 's@../demo-iq/combined.cf32@../wide-iq/wide.cf32@;s/rate: 240000/rate: 2048000/' examples/m3-ft8-ft4-file.yaml > "$tmp/examples/wide-spectrum.yaml"
 sed 's/offset_hz: 24000/offset_hz: 60000/' "$tmp/examples/m1-file.yaml" > "$tmp/examples/wrong-offset.yaml"
 printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
+python3 scripts/cw-smoke-fixture.py "$tmp"
 export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/runtime"
 xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" "$root/docs/mockups/preview-1.png" <<'PY'
 import json, math, os, pathlib, shutil, signal, socket, subprocess, sys, threading, time
@@ -48,8 +49,9 @@ def run(config, filename, capture=False):
         args.extend(["--replay", str(tmp/"examples"/config)])
     if capture:
         ready = tmp / "capture-ready"
+        ready.unlink(missing_ok=True)
         args.extend(["--smoke-capture-ready", str(ready)])
-        png = out / "tdigi-replay.png"
+        png = out / (capture if isinstance(capture, str) else "tdigi-replay.png")
         png.unlink(missing_ok=True)
         with subprocess.Popen(args, cwd=tmp) as process:
             try:
@@ -62,10 +64,11 @@ def run(config, filename, capture=False):
                 dimensions, colors = subprocess.check_output(
                     ["identify", "-format", "%wx%h %k", str(png)], text=True).split()
                 assert dimensions == "1440x900" and int(colors) > 10, (dimensions, colors)
-                comparison = out / "tdigi-replay-comparison.png"
-                subprocess.run(["convert", str(png), mockup, "+append", str(comparison)], check=True)
                 print("Replay screenshot:", png.resolve())
-                print("Replay comparison:", comparison.resolve())
+                if capture is True:
+                    comparison = out / "tdigi-replay-comparison.png"
+                    subprocess.run(["convert", str(png), mockup, "+append", str(comparison)], check=True)
+                    print("Replay comparison:", comparison.resolve())
                 ready.touch()
                 assert process.wait(timeout=10) == 0
             finally:
@@ -167,7 +170,7 @@ assert "Next: rtl_tcp · 7.074000 MHz" in reg["source"], reg["source"]
 assert data["state"]["requested"]["dialHz"] == 7074000
 assert data["state"]["requested"]["centerHz"] == 7010000
 assert data["state"]["requested"]["rateHz"] == 2048000
-assert {s["mode"]: s["dialHz"] for s in data["state"]["requested"]["slices"]} == {"FT8": 7074000, "FT4": 7047500}
+assert {s["mode"]: s["dialHz"] for s in data["state"]["requested"]["slices"]} == {"FT8": 7074000, "FT4": 7047500, "CW": 7029300}
 assert data["state"]["sessionRequested"]["dialHz"] == 14074000
 before, resized, after = (reg[key] for key in ("before", "resized", "after"))
 assert before["rows"] == resized["rows"] == after["rows"] > 0
@@ -216,6 +219,26 @@ except AssertionError:
     print("Mutation rejected: duplicate retained record replaces unique mixed-mode message")
 else:
     raise AssertionError("Combined message oracle accepted a duplicate and missing record")
+
+# A CW-only replay exercises the in-tree decoder and real desktop transcript,
+# without using jt9 or providing any invented slotted metrics.
+cw = run("cw.yaml", "cw-replay.json", capture="tdigi-cw-replay.png")
+assert cw["phase"] == "finished" and cw["error"] is None, cw
+assert cw["state"]["effective"]["decoderPath"] == "", cw
+assert cw["state"]["counters"]["slotsDecoded"] == 0, cw
+assert cw["state"]["counters"]["cwEventsDropped"] == {"cw": 0}, cw
+assert cw["state"]["sliceStates"]["cw"]["phase"] == "captureEnded", cw
+assert "".join(record["message"] for record in cw["records"]) == "CQ TEST", cw
+for record in cw["records"]:
+    assert record["mode"] == "CW" and record["slice"] == "cw" and record["provenance"] == "replay", record
+    assert record["dialHz"] == 14059300 and abs(record["toneHz"] - 700) < 5, record
+    assert abs(record["wpm"] - 20) < 2, record
+    assert record["snrDb"] is None and record["dtS"] is None, record
+panel, = [panel for panel in cw["layout"]["panels"] if panel["mode"] == "CW"]
+assert panel["active"] == "true" and panel["slices"] == "cw", panel
+assert panel["transcript"] == "CQ TEST", panel
+assert [marker["label"] for marker in cw["layout"]["markers"]] == ["CW 14.0593"], cw
+assert cw["rows"] and all(row["cells"][2] == "CW" and row["cells"][5:7] == ["—", "—"] for row in cw["rows"]), cw
 
 wide = run("wide-spectrum.yaml", "wide-replay.json", capture=True)
 assert wide["phase"] == "finished" and wide["error"] is None, wide

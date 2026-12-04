@@ -20,7 +20,7 @@ fn receiver(rate_hz: u32, center_hz: i64) -> Receiver {
 }
 
 #[test]
-fn band_presets_decode_both_modes_on_the_same_receiver() {
+fn band_presets_decode_three_modes_on_the_same_receiver() {
     let controller = Controller::default();
     let selected = controller
         .select_source(0, rtl("127.0.0.1:1234".into()))
@@ -40,7 +40,8 @@ fn band_presets_decode_both_modes_on_the_same_receiver() {
         dials(),
         vec![
             (Mode::Ft8, 24_000, 14_074_000),
-            (Mode::Ft4, 30_000, 14_080_000)
+            (Mode::Ft4, 30_000, 14_080_000),
+            (Mode::Cw, 9_300, 14_059_300)
         ]
     );
     let selected = controller
@@ -50,7 +51,8 @@ fn band_presets_decode_both_modes_on_the_same_receiver() {
         dials(),
         vec![
             (Mode::Ft8, 24_000, 7_074_000),
-            (Mode::Ft4, -2_500, 7_047_500)
+            (Mode::Ft4, -2_500, 7_047_500),
+            (Mode::Cw, -20_700, 7_029_300)
         ]
     );
     controller
@@ -60,7 +62,8 @@ fn band_presets_decode_both_modes_on_the_same_receiver() {
         dials(),
         vec![
             (Mode::Ft8, 24_000, 14_074_000),
-            (Mode::Ft4, 30_000, 14_080_000)
+            (Mode::Ft4, 30_000, 14_080_000),
+            (Mode::Cw, 9_300, 14_059_300)
         ]
     );
 }
@@ -438,14 +441,11 @@ fn band_presets_apply_supported_slices_and_preserve_swl() {
             .find(|s| s.mode == "FT4")
             .map(|s| s.dial_hz);
         assert_eq!(ft4, band.ft4_hz);
-        assert_eq!(plan.slices.len(), 1 + usize::from(band.ft4_hz.is_some()));
+        assert_eq!(plan.slices.len(), 2 + usize::from(band.ft4_hz.is_some()));
         assert!(plan.slices.iter().all(|slice| slice.decoder_available));
-        let cw = plan
-            .planned_slices
-            .iter()
-            .find(|slice| slice.mode == "CW")
-            .unwrap();
-        assert!(!cw.decoder_available);
+        let cw = plan.slices.iter().find(|slice| slice.mode == "CW").unwrap();
+        assert!(cw.decoder_available);
+        assert_eq!(cw.decoder, "cw");
         assert_eq!(cw.dial_hz + tdigi_core::bands::CW_AUDIO_HZ, band.cw_hz);
         assert_eq!(plan.center_hz + cw.offset_hz, cw.dial_hz);
     }

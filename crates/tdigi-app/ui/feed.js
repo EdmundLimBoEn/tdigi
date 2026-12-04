@@ -45,9 +45,16 @@ export class Feed {
       rows.setAttribute("aria-label", mode.name + " Activity");
       const empty = element("p", "empty");
       rows.append(table, empty);
-      pane.append(header, rows);
+      pane.append(header);
+      const transcript = mode.key === "cw" ? element("p", "cw-transcript") : null;
+      if (transcript) {
+        transcript.setAttribute("aria-label", "CW text");
+        transcript.hidden = true;
+        pane.append(transcript);
+      }
+      pane.append(rows);
       this.grid.append(pane);
-      this.panels.set(mode.key, { pane, meta, engine, rows, body, empty });
+      this.panels.set(mode.key, { pane, meta, engine, rows, body, empty, transcript });
     }
   }
 
@@ -56,7 +63,7 @@ export class Feed {
     const slices = configuredSlices(state);
     const planned = plannedSlices(state);
     const call = sessionPlan(state)?.stationCall;
-    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.effective?.decoderPath, state.sessionId]);
+    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.sliceStates, state.effective?.decoderPath, state.sessionId]);
     if (!force && key === this.key) return;
     this.key = key;
     this.records = records;
@@ -67,13 +74,21 @@ export class Feed {
       const retained = records.filter(record => modeKey(record.mode) === mode);
       const visible = this.filter.value === "cq" ? retained.filter(cq) : retained;
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
-      const available = configured.some(slice => slice.decoderAvailable);
+      const available = configured.some(slice => slice.decoderAvailable && state.sliceStates?.[slice.name]);
       const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);
       panel.meta.textContent = displayed.length ? displayed.map(slice => freq(slice.dialHz)).join(" / ") + " · " + (available ? retained.length + " decodes" : "Inactive") : "Inactive";
       panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
-      panel.engine.title = configured.length ? state.effective?.decoderPath ?? "" : "";
+      panel.engine.title = configured.length && mode !== "cw" ? state.effective?.decoderPath ?? "" : "";
+      if (panel.transcript) {
+        const lines = configured.map(slice => {
+          const message = retained.filter(record => record.slice === slice.name).map(record => record.message).join("");
+          return message && (configured.length > 1 ? slice.name + ": " + message : message);
+        }).filter(Boolean);
+        panel.transcript.textContent = lines.join("\n");
+        panel.transcript.hidden = !lines.length;
+      }
       const fragment = document.createDocumentFragment();
       for (const record of [...visible].reverse()) {
         const row = element("tr", "row");

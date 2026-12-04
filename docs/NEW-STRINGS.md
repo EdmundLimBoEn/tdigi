@@ -21,6 +21,8 @@ The dedicated CW panel is integrated from the mockup/presets PR.
 
 | Location | Text / format | Purpose |
 | --- | --- | --- |
+| Desktop CW panel | CW text | Accessible name for the decoded text transcript. |
+| Receiver counters | Dropped CW events: {slice} {count} | Per-slice live delivery loss; hidden when there is no loss. |
 | CLI receive output | `{utc} CW {slice} {dial} {tone} Hz {wpm} WPM {confidence} {text}` | Streaming measured CW record. |
 | Configuration validation | receive slices require unique nonempty names and a matching decoder | Reject a mismatched mode/engine or duplicate slice name. |
 | Core API | CW requires contiguous 12 kHz audio | Reject invalid sample rate or a capture discontinuity. |

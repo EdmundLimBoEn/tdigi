@@ -128,3 +128,6 @@ dialog p:empty { display: none; }
 #source { font-weight: 600; }
 
 #drawer .banner { padding:6px;margin-bottom:10px; }
+
+.cw-transcript { flex:0 1 auto;margin:0;padding:6px 8px;border-bottom:1px solid var(--line);font:13px/1.4 var(--mono);color:var(--text);max-height:4.2em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere; }
+.cw-transcript[hidden] { display:none; }
