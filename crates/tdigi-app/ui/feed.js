@@ -77,7 +77,7 @@ export class Feed {
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
       const pauseLabels = {outsideUsableSpan: "Outside usable span", centreUnverified: "Centre unverified"};
       const paused = configured.filter(slice => pauseLabels[slice.phase]);
-      const available = !state.decodingPaused && configured.some(slice => slice.decoderAvailable && state.sliceStates?.[slice.name] && !pauseLabels[slice.phase]);
+      const available = !state.decodingPaused && configured.some(slice => slice.decoderAvailable && slice.phase != null && !pauseLabels[slice.phase]);
       const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);

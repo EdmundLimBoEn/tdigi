@@ -935,9 +935,11 @@ impl Session {
                 }
                 Ok(None)
             })();
-            let end_states = slices
-                .iter()
-                .try_for_each(|slice| capture_tx.send(slice.state(SlicePhase::CaptureEnded)));
+            let end_states = slices.iter().try_for_each(|slice| {
+                capture_tx
+                    .send(slice.state(SlicePhase::CaptureEnded))
+                    .map_err(|_| "Session event subscriber closed")
+            });
             for queue in &queues {
                 let mut state = queue.0.lock().unwrap();
                 state.closed = true;
@@ -1208,7 +1210,7 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
                         assert_eq!(state.rf_epoch, 1);
                         assert!(state.revision > 99);
                         assert!(state.scope_view.revision > 12);
-                        assert_eq!(state.scope_view.center_hz, NEW);
+                        assert_eq!(state.scope_view.center_hz, NEW as f64);
                     }
                     SessionEvent::BandRetuneRejected(error) => panic!("{error}"),
                     _ => {}
