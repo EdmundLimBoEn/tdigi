@@ -1,0 +1,26 @@
+[package]
+name = "tdigi-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "tdigi"
+path = "src/main.rs"
+
+[dependencies]
+tdigi-core = { path = "../tdigi-core" }
+clap = { version = "4.6", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde-saphyr = { version = "=2.2.0", default-features = false, features = ["deserialize"] }
+time.workspace = true
+ctrlc = "3"
+
+[dev-dependencies]
+num-complex.workspace = true
+hound.workspace = true
+tempfile.workspace = true
+rustfft = "=6.4.1"
+rand = "=0.8.5"
+rand_chacha = "=0.3.1"
+rand_distr = "=0.4.3"

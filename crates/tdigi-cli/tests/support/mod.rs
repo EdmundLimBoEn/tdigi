@@ -1,0 +1,151 @@
+use num_complex::Complex32;
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+use rand_distr::{Distribution, Normal};
+use rustfft::FftPlanner;
+use std::{
+    env,
+    f64::consts::TAU,
+    fs::{self, File},
+    io::{BufReader, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+pub const RATE: u32 = 240_000;
+pub const CENTER: i64 = 14_050_000;
+pub const OFFSET: i64 = 24_000;
+pub const START: &str = "2026-12-04T12:00:00Z";
+pub const FRAMES: u64 = 15 * RATE as u64;
+
+pub fn executable(env_var: &str, name: &str) -> PathBuf {
+    let filename = format!("{name}{}", env::consts::EXE_SUFFIX);
+    let candidate = env::var_os(env_var)
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("PATH").and_then(|path| {
+                env::split_paths(&path)
+                    .map(|dir| dir.join(&filename))
+                    .find(|p| p.is_file())
+            })
+        })
+        .unwrap_or_else(|| panic!("install WSJT-X or set {env_var} to the {filename} executable"));
+    fs::canonicalize(&candidate)
+        .unwrap_or_else(|e| panic!("cannot resolve {}: {e}", candidate.display()))
+}
+
+fn analytic_audio(simulator: &Path, folder: &Path, message: &str, tone: &str) -> Vec<Complex32> {
+    fs::create_dir(folder).unwrap();
+    let output = Command::new(simulator)
+        .current_dir(folder)
+        .env("LC_ALL", "C")
+        .args([message, tone, "0", "0", "0", "1", "99"])
+        .output()
+        .expect("start ft8sim");
+    assert!(
+        output.status.success(),
+        "ft8sim failed: {} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let mut wav =
+        hound::WavReader::open(folder.join("000000_000001.wav")).expect("ft8sim produces slot WAV");
+    let spec = wav.spec();
+    assert_eq!(spec.channels, 1);
+    assert_eq!(spec.sample_rate, 12_000);
+    assert_eq!(spec.bits_per_sample, 16);
+    assert_eq!(spec.sample_format, hound::SampleFormat::Int);
+
+    let mut samples: Vec<_> = wav
+        .samples::<i16>()
+        .map(|x| Complex32::new(x.unwrap() as f32 / 32_768.0, 0.0))
+        .collect();
+    let n = samples.len();
+    assert_eq!(n, 180_000);
+
+    // Test-only signal construction, independent of the receiver's mixer, resampler and FIR.
+    let mut plan = FftPlanner::new();
+    plan.plan_fft_forward(n).process(&mut samples);
+    for bin in &mut samples[1..n / 2] {
+        *bin *= 2.0;
+    }
+    samples[n / 2 + 1..].fill(Complex32::default());
+    plan.plan_fft_inverse(n).process(&mut samples);
+    for value in &mut samples {
+        *value /= n as f32;
+    }
+    samples
+}
+
+/// Build the on-disk capture exclusively from the three independent ft8sim files.
+pub fn fixture(root: &Path) -> PathBuf {
+    let sim = executable("TDIGI_FT8SIM", "ft8sim");
+    let mut upper = analytic_audio(&sim, &root.join("u1"), "CQ K1ABC FN42", "1200");
+    let upper2 = analytic_audio(&sim, &root.join("u2"), "K1ABC W9XYZ -12", "2200");
+    let lower = analytic_audio(&sim, &root.join("lower"), "CQ W9XYZ EN37", "1750");
+    for ((sample, u2), l) in upper.iter_mut().zip(upper2).zip(lower) {
+        *sample = *sample * 0.22 + u2 * 0.16 + l.conj() * 0.20;
+    }
+
+    let path = root.join("sample.cf32");
+    let mut writer = BufWriter::new(File::create(&path).unwrap());
+    let mut rng = ChaCha8Rng::seed_from_u64(20_261_204);
+    let noise = Normal::<f32>::new(0.0, 0.06).unwrap();
+    for n in 0..FRAMES {
+        let t = n * 12_000;
+        let i = (t / u64::from(RATE)) as usize;
+        let frac = (t % u64::from(RATE)) as f32 / RATE as f32;
+        let baseband = upper[i] * (1.0 - frac) + upper[(i + 1) % upper.len()] * frac;
+        let phase = TAU * ((n * OFFSET as u64) % u64::from(RATE)) as f64 / f64::from(RATE);
+        let z = baseband * Complex32::from_polar(1.0, phase as f32)
+            + Complex32::new(noise.sample(&mut rng), noise.sample(&mut rng));
+        writer.write_all(&z.re.to_le_bytes()).unwrap();
+        writer.write_all(&z.im.to_le_bytes()).unwrap();
+    }
+    writer.flush().unwrap();
+    assert_eq!(fs::metadata(&path).unwrap().len(), FRAMES * 8);
+    path
+}
+
+pub fn conjugate(input: &Path, output: &Path) {
+    let mut reader = BufReader::new(File::open(input).unwrap());
+    let mut writer = BufWriter::new(File::create(output).unwrap());
+    let mut bytes = [0_u8; 8];
+    for _ in 0..FRAMES {
+        reader.read_exact(&mut bytes).unwrap();
+        let q = f32::from_le_bytes(bytes[4..].try_into().unwrap());
+        bytes[4..].copy_from_slice(&(-q).to_le_bytes());
+        writer.write_all(&bytes).unwrap();
+    }
+    writer.flush().unwrap();
+}
+
+pub fn export_fixture(input: &Path) {
+    let Some(dir) = env::var_os("TDIGI_FIXTURE_DIR") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    fs::create_dir_all(&dir).unwrap();
+    assert!(
+        fs::read_dir(&dir).unwrap().next().is_none(),
+        "TDIGI_FIXTURE_DIR must be new or empty: {}",
+        dir.display()
+    );
+    let mut source = File::open(input).unwrap();
+    let mut dest = File::create_new(dir.join("sample.cf32")).unwrap();
+    std::io::copy(&mut source, &mut dest).unwrap();
+}
+
+/// Convert the saved, normalized CF32 capture to classic rtl_tcp's interleaved CU8.
+pub fn quantize(input: &Path) -> Vec<u8> {
+    let mut reader = BufReader::new(File::open(input).unwrap());
+    let mut quantized = Vec::with_capacity((FRAMES * 2) as usize);
+    let mut bytes = [0_u8; 4];
+    for _ in 0..(2 * FRAMES) {
+        reader.read_exact(&mut bytes).unwrap();
+        let x = f32::from_le_bytes(bytes);
+        quantized.push((x.clamp(-1.0, 1.0) * 127.5 + 127.5).round() as u8);
+    }
+    quantized
+}

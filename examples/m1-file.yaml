@@ -1,0 +1,10 @@
+station: {call: K0EDL, tz: Asia/Singapore}
+swl: true
+source:
+  type: file
+  path: ../demo-iq/sample.cf32
+  format: cf32le
+  rate: 240000
+  freq_hz: 14050000
+  start_utc: "2026-12-04T12:00:00Z"
+slices: [{name: ft8, mode: FT8, offset_hz: 24000, decoder: jt9}]
