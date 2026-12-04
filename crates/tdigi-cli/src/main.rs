@@ -283,17 +283,21 @@ fn run(cli: Cli) -> Result<()> {
         Ok(source) => Session::new_multi(source, &config.slices, &jt9)?.run_with_diagnostics(
             &cancel,
             |decode| println!("{decode}"),
-            |diagnostic| match diagnostic {
-                tdigi_core::session::Diagnostic::DroppedSlot(utc) => {
-                    eprintln!("warning: dropped overloaded live slot {utc}")
-                }
-            },
+            |diagnostic| eprintln!("warning: {diagnostic}"),
         )?,
     };
     eprintln!(
         "SWL: decoded {} slots, dropped {}, clipped {} samples",
         stats.slots_decoded, stats.slots_dropped, stats.clipped_samples
     );
+    for (slice, dropped) in &stats.slots_dropped_by_slice {
+        let failed = stats.slots_failed_by_slice[slice];
+        if *dropped > 0 || failed > 0 {
+            eprintln!(
+                "SWL: slice {slice}: dropped {dropped} queued slots, {failed} decoder failures"
+            );
+        }
+    }
     Ok(())
 }
 

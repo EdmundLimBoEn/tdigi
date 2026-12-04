@@ -439,6 +439,15 @@ fn band_presets_apply_supported_slices_and_preserve_swl() {
             .map(|s| s.dial_hz);
         assert_eq!(ft4, band.ft4_hz);
         assert_eq!(plan.slices.len(), 1 + usize::from(band.ft4_hz.is_some()));
+        assert!(plan.slices.iter().all(|slice| slice.decoder_available));
+        let cw = plan
+            .planned_slices
+            .iter()
+            .find(|slice| slice.mode == "CW")
+            .unwrap();
+        assert!(!cw.decoder_available);
+        assert_eq!(cw.dial_hz + tdigi_core::bands::CW_AUDIO_HZ, band.cw_hz);
+        assert_eq!(plan.center_hz + cw.offset_hz, cw.dial_hz);
     }
     assert!(
         controller

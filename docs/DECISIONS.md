@@ -20,7 +20,7 @@ The design's 4 December 2026 package inspection found that Arch Extra's [rtl-sdr
 
 ### Later decoder GUIs and virtual audio (M3)
 
-M1 and M0 use the existing session-owned jt9 subprocess and pass local 12 kHz PCM WAV slots through a private working directory. M3’s FT8/FT4 increment gives each configured slice its own channelizer, UTC framer, private jt9 directory and decoder worker. FT8 uses 15 s slots (jt9 -8 -p 15); FT4 uses 7.5 s slots (jt9 -5 -p 7, integer CLI period, 90,000 PCM samples). Fractional UTC is retained in records; jt9’s filename timestamp truncates to whole seconds. Replay waits for bounded lossless queues; live capture drops the oldest queued slot only on the overloaded slice. All slices reset DSP and discard partial slots at IQ gaps. This deliberately replaces SPEC-v1's GUI/null-sink/UDP pipeline for now. It removes display, audio-device and wall-clock playback dependencies from deterministic FT8 tests. The receive-only UDP Decode parser and timed audio blocks are seams for later decoder work, not an active network collector. The 20 m and 40 m picker presets use FT8 and FT4 working dials from the [WSJT-X default frequency table](https://github.com/WSJTX/wsjtx/blob/master/models/FrequencyList.cpp): 14.074/14.080 MHz and 7.074/7.0475 MHz respectively.
+M1 and M0 use the existing session-owned jt9 subprocess and pass local 12 kHz PCM WAV slots through a private working directory. M3’s FT8/FT4 increment gives each configured slice its own channelizer, UTC framer, private jt9 directory and decoder worker. FT8 uses 15 s slots (jt9 -8 -p 15); FT4 uses 7.5 s slots (jt9 -5 -p 7, integer CLI period, 90,000 PCM samples). Fractional UTC is retained in records; jt9’s filename timestamp truncates to whole seconds. Replay waits for bounded lossless queues and fails the session on a decoder error rather than claiming a complete replay. Live capture drops the oldest queued slot only on the overloaded slice; drop warnings are best effort when the event channel is full, with exact per-slice counters. A live decoder error or timeout counts as a failed slot for that slice and is reported with its name and mode. The worker retries with a fresh jt9 subprocess on the next queued slot, without cancelling healthy slices. All slices reset DSP and discard partial slots at IQ gaps. This deliberately replaces SPEC-v1's GUI/null-sink/UDP pipeline for now. It removes display, audio-device and wall-clock playback dependencies from deterministic FT8 tests. The receive-only UDP Decode parser and timed audio blocks are seams for later decoder work, not an active network collector. The 20 m and 40 m picker presets use FT8 and FT4 working dials from the [WSJT-X default frequency table](https://github.com/WSJTX/wsjtx/blob/master/models/FrequencyList.cpp): 14.074/14.080 MHz and 7.074/7.0475 MHz respectively.
 
 For the later WS, JS8Call and fldigi GUI path, Linux uses a PipeWire or Pulse-compatible named null sink and its monitor. Edmund chose Faderust Cable (MIT) for Windows. Signed-driver installation, Secure Boot and decoder input routing still need qualification in M3. WASAPI loopback alone does not create a recording endpoint for an unmodified decoder GUI. Closed-source VB-CABLE is not the chosen path.
 
@@ -62,6 +62,7 @@ The Unix SIGCHLD residual documented in PR #1 is accepted for later work. M1 doe
 
 ### Region 3 receive presets
 
+The 40 m Region 3 chip ends at 7.200 MHz; 7.250 MHz must not activate it.
 The ten HF presets in `tdigi-core/src/bands.rs` are listening defaults, not a
 licence or transmission plan. Selecting a band with a live receiver sets a
 2.048 MS/s requested rate, RF centre and supported decoder slices; hardware
@@ -87,9 +88,45 @@ after a completed capture apply to the next session.
   the CW segment extends into the adjacent shared portion containing the QRP centre.
   R3 does not name a 60 m CW centre; [NZART HF Band Usage, July 2021, p. 2](https://www.nzart.org.nz/assets/info/band-plans/HF-Band-Usage-2021-a.pdf)
   documents SOTA CW at 5.353 MHz, within R3's 5.3515–5.354 MHz CW/narrowband segment.
+  The CW preset slice's USB dial is 700 Hz below the published activity
+  frequency, so that the CW signal falls at 700 Hz in the audio passband.
+  The planned unavailable slice is present in the receive DTO until the
+  in-tree CW decoder is integrated; it is not activated or drawn as a
+  configured decoder marker.
 - 5 MHz is not a Singapore amateur transmit allocation under the brief's
   IMDA restriction (see [IMDA Amateur Radio Handbook, 5th ed., Appendix 1](https://www.imda.gov.sg/-/media/imda/files/regulations-and-licensing/licensing/telecommunication/amateur-station/amateur-handbook.pdf), transcribed in [SPEC.md](SPEC.md)).
   The 60 m preset is strictly receive-only, as is the entire app.
 - Centre values are TDIGI receiver choices, not upstream calling frequencies.
   All planned slice offsets must be 5–900 kHz from the centre; unit tests
   also reject changes moving a centre onto a dial or outside the usable span.
+
+### Spectrum history and intensity
+
+The accelerated file receiver generates one actual 2048-bin FFT per 125 ms
+of captured IQ, but the wall-clock IPC gate used to publish only its newest
+frame. A 15-second recording decoded in less than a second could therefore
+leave only three painted waterfall rows. The fixed -110 to 0 dBFS display
+span also left signals and receiver noise relatively close in colour.
+
+File replay now retains up to 256 contiguous sample-time FFT frames and
+publishes the unseen rows in bounded batches using the existing 125 ms IPC
+gate. A gap clears the history; the real frame order is preserved. The live
+source continues publishing at the original gate rate. The UI paints every
+received FFT row, estimates the median quantized bin noise floor per row,
+and maps a ~33 dB span starting ~2 dB below the median to a navy/blue/cyan/
+mint palette. The latest row's displayed dBFS limits follow the actual range.
+There is no synthetic fill or repeated history.
+
+The wide spectrum smoke generates 15 seconds (30,720,000 complex samples)
+at 2.048 MS/s and 14.050 MHz RF centre. Independent ft8sim and checked-in
+ft4sim audio bursts are translated to the 20 m FT8/FT4 dials and additional
+test offsets, with different amplitudes, independent Gaussian IQ noise,
+two synthetic CW carriers and a wider amplitude-modulated carrier. It is
+offline test data; nothing is transmitted. The actual 1440×900 app screenshot
+and comparison use this capture. The canvas oracle requires at least 80
+non-background lines, multiple real palette colours, and frequency-selective
+brightness at known offsets over neighbouring noise. A flat-spectrum
+mutation sends zeroed FFT bins through the production painter to a separate
+WebKit canvas and must be rejected; the observed replay screenshot remains
+untouched. The separate golden replay still proves the exact
+two FT8 and two FT4 messages.
