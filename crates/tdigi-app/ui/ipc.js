@@ -218,13 +218,13 @@ function compactNumericCheck() {
   const modes = ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"];
   const sample = modes.map((mode, sequence) => ({
     sessionId: state.sessionId, sequence, mode, slotUtc: "2026-12-04T16:00:15Z",
-    dialHz: 14074000, dfHz: mode === "CW" ? 700 : 2200,
+    dialHz: 14074000, dfHz: mode === "CW" ? 700 : ["RTTY", "Olivia"].includes(mode) ? 1500 : 2200,
     snrDb: mode === "CW" ? null : -24, dtS: mode === "CW" ? null : -0.2, message: "CQ"
   }));
   const plan = { ...state.sessionRequested, source: "file" };
   feed.render(sample, { ...state, sessionRequested: plan }, true);
   try {
-    return { width: innerWidth, panels: [...feed.panels.values()].map(({ pane, body }) => ({
+    return { width: innerWidth, panels: [...feed.panels.values()].filter(({ pane }) => pane.getClientRects().length).map(({ pane, body }) => ({
       mode: pane.dataset.mode,
       cells: [...body.querySelectorAll("td:not(.message):not(.call)")].map(cell => {
         const range = document.createRange();

@@ -195,7 +195,10 @@ assert "Next: rtl_tcp · 7.074000 MHz" in reg["source"], reg["source"]
 assert data["state"]["requested"]["dialHz"] == 7074000
 assert data["state"]["requested"]["centerHz"] == 7010000
 assert data["state"]["requested"]["rateHz"] == 2048000
-assert {s["mode"]: s["dialHz"] for s in data["state"]["requested"]["slices"]} == {"FT8": 7074000, "FT4": 7047500, "CW": 7029300}
+expected_next = {"FT8": 7074000, "FT4": 7047500, "CW": 7029300}
+if (tmp / "examples" / "js8.yaml").exists():
+    expected_next["JS8Call"] = 7078000
+assert {s["mode"]: s["dialHz"] for s in data["state"]["requested"]["slices"]} == expected_next
 assert data["state"]["sessionRequested"]["dialHz"] == 14074000
 before, resized, after = (reg[key] for key in ("before", "resized", "after"))
 assert before["rows"] == resized["rows"] == after["rows"] > 0
@@ -243,9 +246,14 @@ assert compact["phase"] == "finished", compact
 numeric = compact["compactNumeric"]
 assert numeric["width"] == 1024 and len(numeric["panels"]) == 6, numeric
 for panel in numeric["panels"]:
-    if panel["mode"] == "CW":
+    if panel["mode"] in ("CW", "RTTY", "Olivia"):
         assert len(panel["cells"]) == 2 and all(cell["fits"] for cell in panel["cells"]), panel
-        assert any(cell["text"] == "14.074700" for cell in panel["cells"]), panel
+        expected_frequency = "14.074700" if panel["mode"] == "CW" else "14.075500"
+        assert any(cell["text"] == expected_frequency for cell in panel["cells"]), panel
+    elif panel["mode"] == "JS8Call":
+        assert len(panel["cells"]) == 3 and all(cell["fits"] for cell in panel["cells"]), panel
+        assert any(cell["text"] == "14.076200" for cell in panel["cells"]), panel
+        assert any(cell["text"] == "-24" for cell in panel["cells"]), panel
     else:
         assert len(panel["cells"]) == 5 and all(cell["fits"] for cell in panel["cells"]), panel
         assert any(cell["text"] == "-24" for cell in panel["cells"]), panel
