@@ -517,8 +517,8 @@ mod native {
                 .contains("RF 14050000")
         );
 
-        // A mismatched hardware readback invalidates the old live state, so
-        // a new idle selection can drive the next start without stale readback.
+        // A mismatched hardware readback invalidates the old live state but
+        // keeps the attempted band as the next editable request.
         let bad = Controller::default();
         let scan = serde_json::to_value(bad.list_sources().unwrap()).unwrap();
         let id = scan["devices"]
@@ -545,9 +545,13 @@ mod native {
                 .iter()
                 .all(|s| !s.decoder_available)
         );
-        let next = bad.select_band(failed.config_revision, 40).unwrap();
-        assert_eq!(next.requested.unwrap().dial_hz, 7_074_000);
-        assert!(next.effective.is_none());
+        assert_eq!(failed.requested.as_ref().unwrap().dial_hz, 7_074_000);
+        bad.start_selected(failed.config_revision, None, dir.into())
+            .unwrap();
+        let retry = wait_for(&bad, Phase::Running);
+        assert_eq!(retry.effective.as_ref().unwrap().dial_hz, 7_074_000);
+        bad.stop(retry.session_id);
+        wait_for(&bad, Phase::Idle);
 
         // Missing saved device: retain the selection on disk, fail once, no fallback or retry.
         fs::write(dir.join("autostart-none"), []).unwrap();

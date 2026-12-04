@@ -286,13 +286,14 @@ function observeLayout() {
       const points = [[x,y], [r.left + 1,y], [r.right - 1,y], [x,r.top + 1], [x,r.bottom - 1]];
       const css = getComputedStyle(button);
       return { name: button.textContent, selected: button.getAttribute("aria-pressed") === "true", disabled: button.disabled,
-        hovered: button.matches(":hover"), x, y, background: css.backgroundColor, shadow: css.boxShadow,
+        hovered: button.matches(":hover"), x, y, bottom: r.bottom, background: css.backgroundColor, shadow: css.boxShadow,
         hits: points.every(([px, py]) => document.elementFromPoint(px,py)?.closest("button") === button) };
     }),
     stop: (() => {
       const button = el("stop"), r = button.getBoundingClientRect();
       return { x: r.x + r.width / 2, y: r.y + r.height / 2, disabled: button.disabled };
     })(),
+    dial: el("dial").textContent,
     status: document.querySelector(".statusbar").innerText,
     gridColumns: getComputedStyle(el("panels")).gridTemplateColumns,
     txControls: txControls().map(node => node.outerHTML)
@@ -318,7 +319,16 @@ async function observeBandSwitch() {
     hovered?.name === "40 m" ? "hover" : "selected";
   if (bandStages.has(stage) || !layout.markers.some(marker => marker.dialHz === state.effective?.dialHz)) return;
   bandStages.add(stage);
-  await invoke("smoke_band_state", { stage, layout });
+  await paint();
+  const painted = observeLayout();
+  if (state.phase !== "running" || state.retuning ||
+      painted.bands.find(b => b.selected)?.name !== selected?.name ||
+      painted.dial !== layout.dial ||
+      !painted.markers.some(marker => marker.dialHz === state.effective?.dialHz)) {
+    bandStages.delete(stage);
+    return;
+  }
+  await invoke("smoke_band_state", { stage, layout: painted });
 }
 
 function heartbeat(payload) {
