@@ -1184,6 +1184,31 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), original);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn lock_release_does_not_wait_for_inherited_descriptor_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml.lock");
+        let open = || {
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path)
+                .unwrap()
+        };
+        let file = open();
+        file.try_lock().unwrap();
+        let inherited = file.try_clone().unwrap();
+        let contender = open();
+        assert!(contender.try_lock().is_err());
+        drop(SettingsLock(file));
+        contender.try_lock().unwrap();
+        drop(inherited);
+        contender.unlock().unwrap();
+    }
+
     #[test]
     fn concurrent_readers_only_see_complete_documents() {
         let dir = tempfile::tempdir().unwrap();
