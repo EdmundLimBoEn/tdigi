@@ -13,6 +13,22 @@ M1 provides a Rust core and a terminal FT8 decoder for recorded IQ and RTL-SDR v
 
 See [M1 quick start](docs/M1.md) for installation, fixture replay, live configuration and tests, and the [Arch desktop guide](docs/ARCH-TEST.md) for USB receiver setup and live FT8 testing.
 
+### Listen and tune
+
+Start a receive session, then enable **Listen** in the spectrum bar. Click
+the scope to tune the listener, drag the empty plot to pan, and use the
+wheel to zoom around the pointer. The audio controls select AM, NFM, mono
+WFM, USB, LSB or CW and adjust frequency, volume, AGC, squelch and filter
+width. WFM requires at least 240 kS/s of IQ. Background FT8/FT4/CW slices
+retain their independent RF dials during listening.
+
+File replay only permits in-span tuning; audible replay runs at the sample
+clock. A live SDR can request an off-edge centre change. If its transport
+cannot verify the new centre (such as stock rtl_tcp), the app pauses
+frequency-labelled decodes rather than attributing IQ to an unverified
+frequency. Speaker playback and physical tuner settling are not yet
+hardware-qualified.
+
 Dependencies must be free and open source. SDRplay (closed API) and the IC-7760 / Xiegu G90 IQ inputs are out of scope for v1.
 
 ## License

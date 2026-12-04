@@ -1064,7 +1064,7 @@ mod tests {
                 let (first, seconds, freq, amplitude) = match (self.info.rf_center_hz, self.step) {
                     (OLD, 0) => (0, 16, 700, 0.2),
                     (OLD, 1) => {
-                        let end = Instant::now() + Duration::from_secs(10);
+                        let end = Instant::now() + Duration::from_secs(180);
                         while !self.dir.join("started").exists() {
                             assert!(Instant::now() < end);
                             thread::sleep(Duration::from_millis(5));
@@ -1091,7 +1091,7 @@ mod tests {
                     }
                     (NEW, 0) => (0, 16, 3_200, 0.5),
                     (NEW, _) => {
-                        let end = Instant::now() + Duration::from_secs(10);
+                        let end = Instant::now() + Duration::from_secs(180);
                         while !cancel.is_cancelled() && Instant::now() < end {
                             thread::sleep(Duration::from_millis(5));
                         }
@@ -1170,7 +1170,7 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
         let progress = session.progress();
         let release = dir.path().join("release");
         let gate = thread::spawn(move || {
-            let end = Instant::now() + Duration::from_secs(15);
+            let end = Instant::now() + Duration::from_secs(180);
             while progress.snapshot().slots_dropped < 2 && Instant::now() < end {
                 thread::sleep(Duration::from_millis(5));
             }

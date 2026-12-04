@@ -188,7 +188,7 @@ export class ListenControls {
   }
 
   get radio() { return this.getState()?.listen; }
-  get live() { return this.getState()?.phase === "running" && !!this.radio; }
+  get live() { const state = this.getState(); return state?.phase === "running" && !state.retuning && !!this.radio; }
   get target() { return this.listenTarget ?? this.radio; }
   get plan() { return this.preview ?? this.target?.plan; }
 
@@ -212,6 +212,9 @@ export class ListenControls {
     for (const id of ["scope-full", "listen-toggle", "listen-settings"]) el(id).disabled = !this.live;
     for (const node of el("listen-controls").querySelectorAll("input, button, select")) node.disabled = !this.live;
     if (!this.live) {
+      if (this.drag) this.cancel();
+      this.listenCommands.clear();
+      this.viewCommands.clear();
       el("listen-controls").hidden = true;
       el("listen-settings").setAttribute("aria-expanded", "false");
     }
@@ -316,11 +319,11 @@ export class ListenControls {
     } catch (error) { await this.recoverCommand(error, this.listenCommands); }
   }
 
-  setView(view) {
-    const frame = this.scope.frame;
-    if (!frame || !this.live) return;
-    const rfEpoch = frame.rfEpoch ?? frame.epoch;
-    if (rfEpoch !== this.radio.rfEpoch) return;
+  setView(view, source = this.scope.frame) {
+    if (!source || !this.live) return;
+    const rfEpoch = source.rfEpoch ?? source.epoch;
+    if (rfEpoch !== this.radio.rfEpoch || source.sessionId !== this.radio.sessionId
+        || (source.receiverId != null && source.receiverId !== this.radio.receiverId)) return;
     this.viewTarget = view;
     this.viewCommands.submit({...view, receiverId: this.radio.receiverId, sessionId: this.radio.sessionId, rfEpoch});
   }
@@ -388,19 +391,20 @@ export class ListenControls {
     if (kind !== "pan") event.target.focus();
     this.drag = {kind, id: event.pointerId, clientX: event.clientX, rfEpoch,
       viewRevision: frame.viewRevision ?? 0, plan: {...this.plan}, view: rfViewport(frame), moved: false,
-      lastSent: 0};
+      source: {centerHz: frame.centerHz, rateHz: frame.rateHz, sessionId: frame.sessionId,
+        receiverId: frame.receiverId, rfEpoch}, lastSent: 0};
     if (event.isTrusted) this.plot.setPointerCapture(event.pointerId);
   }
 
   move(event) {
     const drag = this.drag;
-    if (!drag || drag.id !== event.pointerId || drag.rfEpoch !== this.radio?.rfEpoch) return;
+    if (!this.live || !drag || drag.id !== event.pointerId || drag.rfEpoch !== this.radio?.rfEpoch) return;
     const deltaX = event.clientX - drag.clientX;
     if (!drag.moved && Math.abs(deltaX) < 4) return;
     drag.moved = true;
     const delta = deltaX / this.plot.getBoundingClientRect().width * drag.view.span;
     if (drag.kind === "pan") {
-      drag.finalView = clampView((drag.view.low + drag.view.high) / 2 - delta, drag.view.span, this.scope.frame);
+      drag.finalView = clampView((drag.view.low + drag.view.high) / 2 - delta, drag.view.span, drag.source);
     } else if (drag.kind === "dial") {
       this.preview = normalizeDial({...drag.plan, dialHz: Math.round(drag.plan.dialHz + delta)}, this.radio);
     } else {
@@ -410,7 +414,7 @@ export class ListenControls {
     const now = performance.now();
     if (now - drag.lastSent >= 50) {
       drag.lastSent = now;
-      if (drag.finalView) this.setView(drag.finalView);
+      if (drag.finalView) this.setView(drag.finalView, drag.source);
       else if (this.preview && withinSpan(this.preview, this.radio)) this.change(this.preview, undefined, drag.viewRevision);
     }
   }
@@ -418,12 +422,13 @@ export class ListenControls {
   up(event) {
     const drag = this.drag;
     if (!drag || drag.id !== event.pointerId) return;
-    if (drag.rfEpoch !== this.radio?.rfEpoch) { this.cancel(); return; }
+    if (!this.live || drag.rfEpoch !== this.radio?.rfEpoch) { this.cancel(); return; }
+    if (drag.moved || Math.abs(event.clientX - drag.clientX) >= 4) this.move(event);
     const preview = this.preview;
     this.drag = null;
     this.preview = null;
     if (this.plot.hasPointerCapture(event.pointerId)) this.plot.releasePointerCapture(event.pointerId);
-    if (drag.moved && drag.kind === "pan" && drag.finalView) this.setView(drag.finalView);
+    if (drag.moved && drag.kind === "pan" && drag.finalView) this.setView(drag.finalView, drag.source);
     else if (drag.moved && preview) this.change(preview, undefined, drag.viewRevision);
     else if (!drag.moved && drag.kind === "pan") {
       // A click from an obsolete viewport must not select an unrelated RF bin.
