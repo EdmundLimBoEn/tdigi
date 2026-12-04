@@ -1,57 +1,105 @@
+import { modes, configuredSlices, sessionPlan, modeKey, freq } from "./modes.js";
+
 const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
   timeZone, year: "numeric", month: "2-digit", day: "2-digit",
   hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
 });
 const utc = formatter("UTC"), sgt = formatter("Asia/Singapore");
-
-export function cells(record) {
-  const time = new Date(record.slotUtc);
-  return [
-    utc.format(time), sgt.format(time), record.mode,
-    ((record.dialHz + record.dfHz) / 1e6).toFixed(6),
-    String(record.dfHz), String(record.snrDb), record.dtS.toFixed(2), record.message
-  ];
-}
 const cq = record => /^CQ(?:\s|$)/.test(record.message);
+
+function element(tag, className, content) {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (content != null) node.textContent = content;
+  return node;
+}
 
 export class Feed {
   constructor() {
-    this.body = document.querySelector("#feed tbody");
+    this.grid = document.getElementById("panels");
     this.filter = document.getElementById("filter");
-    this.filter.onchange = () => this.render(this.records ?? [], true);
+    this.filter.onchange = () => this.render(this.records ?? [], this.state, true);
+    this.panels = new Map();
+    for (const mode of modes) {
+      const pane = element("section", "pane h-" + mode.key);
+      pane.dataset.mode = mode.name;
+      pane.setAttribute("aria-label", mode.name);
+      const header = element("header", "ph");
+      const meta = element("span", "meta");
+      const engine = element("span", "engine");
+      header.append(element("span", "m " + mode.key, mode.name), meta, engine);
+      const cols = element("div", "cols");
+      for (const name of ["UTC", "SGT", "dB", "DT", "Freq", "Message"]) cols.append(element("span", "", name));
+      const rows = element("div", "rows");
+      rows.tabIndex = 0;
+      rows.setAttribute("aria-label", mode.name + " Activity");
+      const empty = element("p", "empty");
+      pane.append(header, cols, rows);
+      this.grid.append(pane);
+      this.panels.set(mode.key, { pane, meta, engine, rows, empty });
+    }
   }
-  render(records, force = false) {
-    const key = records.length ? records.at(-1).sequence : null;
+
+  render(records, state, force = false) {
+    if (!state) return;
+    const slices = configuredSlices(state);
+    const call = sessionPlan(state)?.stationCall;
+    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, call, state.effective?.decoderPath, state.sessionId]);
     if (!force && key === this.key) return;
     this.key = key;
     this.records = records;
-    const visible = this.filter.value === "cq" ? records.filter(cq) : records;
-    const fragment = document.createDocumentFragment();
-    for (const record of [...visible].reverse()) {
-      const row = document.createElement("tr");
-      row.dataset.session = record.sessionId;
-      if (cq(record)) row.className = "cq";
-      for (const value of cells(record)) {
-        const cell = document.createElement("td");
-        cell.textContent = value;
-        row.append(cell);
+    this.state = state;
+
+    for (const [mode, panel] of this.panels) {
+      const configured = slices.filter(slice => slice.key === mode);
+      const retained = records.filter(record => modeKey(record.mode) === mode);
+      const visible = this.filter.value === "cq" ? retained.filter(cq) : retained;
+      panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
+      const available = configured.length > 0 && Boolean(state.effective?.decoderPath);
+      panel.pane.dataset.active = String(available);
+      panel.pane.classList.toggle("inactive", !available);
+      panel.meta.textContent = configured.length ? configured.map(slice => freq(slice.dialHz)).join(" / ") + " · " + (available ? retained.length + " decodes" : "Inactive") : "Inactive";
+      panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
+      panel.engine.title = configured.length ? state.effective?.decoderPath ?? "" : "";
+      const fragment = document.createDocumentFragment();
+      for (const record of [...visible].reverse()) {
+        const row = element("div", "row");
+        row.dataset.session = record.sessionId;
+        row.dataset.mode = record.mode;
+        if (cq(record)) row.classList.add("cq");
+        else if (call && record.message.split(/\s+/).includes(call.toUpperCase())) row.classList.add("own");
+        const stamp = new Date(record.slotUtc);
+        for (const formatter of [utc, sgt]) {
+          const full = formatter.format(stamp);
+          const time = element("span", "time", full.match(/\d{2}:\d{2}:\d{2}/)[0].replaceAll(":", ""));
+          time.title = full;
+          row.append(time);
+        }
+        const df = element("span", "fr", String(record.dfHz));
+        df.title = freq(record.dialHz + record.dfHz);
+        const message = element("span", "message", record.message);
+        message.title = record.message;
+        row.append(element("span", "db", String(record.snrDb)), element("span", "dt", record.dtS.toFixed(2)), df, message);
+        fragment.append(row);
       }
-      fragment.append(row);
+      if (!visible.length && configured.length) {
+        panel.empty.textContent = retained.length ? "No CQ messages in retained activity" : "No decoded messages yet.";
+        fragment.append(panel.empty);
+      }
+      panel.rows.replaceChildren(fragment);
     }
-    this.body.replaceChildren(fragment);
-    document.getElementById("feed-count").textContent = `${visible.length} shown · ${records.length} retained`;
-    const empty = document.getElementById("feed-empty");
-    empty.hidden = visible.length > 0;
-    empty.textContent = records.length ? "No CQ messages in retained activity" : "No decoded messages yet.";
   }
+
   observe() {
-    const viewport = this.body.closest(".feed-scroll").getBoundingClientRect();
-    return [...this.body.rows].filter(row => {
+    return [...this.grid.querySelectorAll(".row")].filter(row => {
+      const viewport = row.closest(".rows").getBoundingClientRect();
       const bounds = row.getBoundingClientRect();
       return bounds.width > 0 && bounds.height > 0 && bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
-    }).map(row => ({
-      sessionId: Number(row.dataset.session),
-      cells: [...row.cells].map(cell => cell.textContent)
-    }));
+    }).map(row => {
+      const [utc, sgt, db, dt, df, message] = row.children;
+      return { sessionId: Number(row.dataset.session), cells: [
+        utc.title, sgt.title, row.dataset.mode, df.title, df.textContent, db.textContent, dt.textContent, message.textContent
+      ] };
+    });
   }
 }

@@ -102,6 +102,18 @@ pub struct Requested {
     pub offset_hz: i64,
     pub dial_hz: i64,
     pub gain: Option<GainSetting>,
+    pub slices: Vec<RequestedSlice>,
+    pub station_call: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestedSlice {
+    pub name: String,
+    pub mode: String,
+    pub offset_hz: i64,
+    pub dial_hz: i64,
+    pub decoder: String,
 }
 
 #[derive(Serialize)]
@@ -205,10 +217,13 @@ fn receive_slices(rate_hz: u32, center_hz: i64, offset_hz: i64) -> Vec<Slice> {
     }];
     // The existing picker edits the primary FT8 dial. Add the matching FT4
     // dial when the receive plan covers both working frequencies.
-    let ft4_dial = match center_hz.checked_add(offset_hz) {
-        Some(14_074_000) => 14_080_000_i64,
-        Some(7_074_000) => 7_047_500_i64,
-        _ => return slices,
+    let Some(ft4_dial) = center_hz.checked_add(offset_hz).and_then(|dial| {
+        tdigi_core::bands::PRESETS
+            .iter()
+            .find(|band| band.ft8_hz == dial)?
+            .ft4_hz
+    }) else {
+        return slices;
     };
     if let Some(ft4_offset) = ft4_dial.checked_sub(center_hz)
         && validate_channel(rate_hz, ft4_offset).is_ok()
@@ -404,6 +419,31 @@ impl Applied {
         Ok(updated)
     }
 
+    pub fn updated_band(&self, band: tdigi_core::bands::BandPreset) -> Result<Self, CommandError> {
+        let mut updated = self.clone();
+        if !updated.config.source.is_live() {
+            return Err(config_error("Band presets require a live source"));
+        }
+        // Only activate decoders implemented by this build. The preset retains
+        // the other mode dials for future decoder integrations.
+        updated.config.slices = receive_slices(
+            tdigi_core::bands::PRESET_RATE,
+            band.center_hz,
+            band.ft8_hz - band.center_hz,
+        );
+        updated
+            .config
+            .apply_receiver(
+                tdigi_core::bands::PRESET_RATE,
+                band.center_hz,
+                band.ft8_hz - band.center_hz,
+                None,
+            )
+            .map_err(config_error)?;
+        updated.validate()?;
+        Ok(updated)
+    }
+
     pub fn requested(&self) -> Requested {
         let (source, label, rate_hz, center_hz, gain) = match &self.config.source {
             Source::File {
@@ -474,6 +514,19 @@ impl Applied {
             offset_hz,
             dial_hz: center_hz + offset_hz,
             gain,
+            slices: self
+                .config
+                .slices
+                .iter()
+                .map(|slice| RequestedSlice {
+                    name: slice.name.clone(),
+                    mode: slice.mode.to_string(),
+                    offset_hz: slice.offset_hz,
+                    dial_hz: center_hz + slice.offset_hz,
+                    decoder: slice.decoder.clone(),
+                })
+                .collect(),
+            station_call: self.config.station_call().map(str::to_owned),
         }
     }
 

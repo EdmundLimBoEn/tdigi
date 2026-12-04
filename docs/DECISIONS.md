@@ -60,6 +60,7 @@ Each package includes `RUST-NOTICES.html`, generated from the locked desktop dep
 
 The Unix SIGCHLD residual documented in PR #1 is accepted for later work. M1 does not add pidfd signalling or a reaping supervisor.
 
+<<<<<<< HEAD
 ### Product scope and extension points
 
 TDIGI is receive-only in v1, not an exclusively receive-only project.
@@ -168,3 +169,38 @@ Local release results (i7-10510U, Rust 1.100.1):
 - Additional tests cover the complete Latin alphabet, digits, punctuation,
   prosigns, drifting tone, invalid/discontinuous audio and gap-induced
   reset with a fresh UTC anchor and typed slice-state events.
+=======
+### Region 3 receive presets
+
+The ten HF presets in `tdigi-core/src/bands.rs` are listening defaults, not a
+licence or transmission plan. Selecting a band with a live receiver sets a
+2.048 MS/s requested rate, RF centre and supported decoder slices; hardware
+capability and receiver-profile validation still apply. The complete planned
+slice list is available to later decoder integrations; unsupported modes
+are not inserted into the active session. File capture metadata cannot be
+retuned. The selected-band indicator follows the observed session; changes
+after a completed capture apply to the next session.
+
+- FT8/FT4 dials checked against [WS 3.2.0 source wrapper](https://sourceforge.net/projects/wsjt-x-improved/files/WS_v3.2.0/Source%20code/),
+  embedded `src/ws.tgz`, `ws/models/FrequencyList.cpp` (lines 68–304).
+  Region 3's alternate 80 m FT4 dial is 3.568 MHz; the all-region default is
+  3.575 MHz. WS lists provisional FT2 at 3.578 MHz in Region 3, overlapping
+  the JS8 dial. There is no WS 160 m FT4 preset. On 60 m the two JT modes
+  share 5.357 MHz; on 17 m FT4 and JS8 share 18.104 MHz.
+- JS8 dials use the operator-requested [JS8Call User Guide v4.0 frequency table](https://js8call.com/JS8Call-improved/d6/d14/md_docs_2user__guide_2JS8Call__User__Guide.html)
+  (Frequency Selection). [FrequencyList.cpp at a455f08](https://github.com/JS8Call-improved/JS8Call-improved/blob/a455f086c3b80aadeb7c66a8e68fb2ae31d52a18/JS8_Main/FrequencyList.cpp#L30-L42)
+  agrees except for the more recent 160 m 1.8435 MHz and 60 m 5.353 MHz
+  entries. Per the brief we retain 1.842 MHz and omit 60 m JS8.
+- CW segments and centres of activity are from [IARU R3 document R3-004,
+  rev. 2, November 2024](https://www.iaru-r3.org/wp-content/uploads/2025/01/R3-004-Band-Plans-IARU-Region-3.pdf)
+  pp. 5–11 (QRP centres, or QRS centre for 10 m). At 160, 80 and 40 m
+  the CW segment extends into the adjacent shared portion containing the QRP centre.
+  R3 does not name a 60 m CW centre; [NZART HF Band Usage, July 2021, p. 2](https://www.nzart.org.nz/assets/info/band-plans/HF-Band-Usage-2021-a.pdf)
+  documents SOTA CW at 5.353 MHz, within R3's 5.3515–5.354 MHz CW/narrowband segment.
+- 5 MHz is not a Singapore amateur transmit allocation under the brief's
+  IMDA restriction (see [IMDA Amateur Radio Handbook, 5th ed., Appendix 1](https://www.imda.gov.sg/-/media/imda/files/regulations-and-licensing/licensing/telecommunication/amateur-station/amateur-handbook.pdf), transcribed in [SPEC.md](SPEC.md)).
+  The 60 m preset is strictly receive-only, as is the entire app.
+- Centre values are TDIGI receiver choices, not upstream calling frequencies.
+  All planned slice offsets must be 5–900 kHz from the centre; unit tests
+  also reject changes moving a centre onto a dial or outside the usable span.
+>>>>>>> origin/ui/mockup-1
