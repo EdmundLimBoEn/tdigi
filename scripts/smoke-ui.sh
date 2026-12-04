@@ -34,6 +34,7 @@ printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
 export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/runtime"
 xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" "$root/docs/mockups/preview-1.png" <<'PY'
 import json, math, os, pathlib, shutil, signal, socket, subprocess, sys, threading, time
+from collections import Counter
 app, tmp, out, expected_path, combined_path, mockup = sys.argv[1:]
 tmp, out = pathlib.Path(tmp), pathlib.Path(out)
 
@@ -180,10 +181,22 @@ assert combined["phase"] == "finished" and combined["error"] is None, combined
 assert_layout(combined, ["ft8", "ft4"], "20 m")
 assert combined["state"]["counters"]["slotsDecoded"] == 3, combined
 expected_combined = [line.split("\t") for line in pathlib.Path(combined_path).read_text().splitlines()[1:]]
-assert len(combined["rows"]) == len(expected_combined), combined
-for _, dial, _, mode, df, message in expected_combined:
-    row, = [r for r in combined["rows"] if r["cells"][-1] == message]
+assert Counter((record["slice"], record["dialHz"], record["slotUtc"], record["mode"], record["message"])
+               for record in combined["records"]) == Counter(
+    (slice_name, int(dial), utc, mode, message)
+    for slice_name, dial, utc, mode, _, message in expected_combined), combined
+oracle = {message: (slice_name, dial, utc, mode, df)
+          for slice_name, dial, utc, mode, df, message in expected_combined}
+for record in combined["records"]:
+    slice_name, dial, utc, mode, df = oracle[record["message"]]
+    assert (record["slice"], record["dialHz"], record["slotUtc"], record["mode"]) == (slice_name, int(dial), utc, mode), record
+    assert abs(record["dfHz"] - int(df)) <= 4, record
+# Both mode panels have room for their two golden rows at 1440×900.
+assert Counter((row["cells"][2], row["cells"][-1]) for row in combined["rows"]) == Counter(
+    (mode, message) for _, _, _, mode, _, message in expected_combined), combined
+for row in combined["rows"]:
     cells = row["cells"]
+    _, dial, _, mode, df = oracle[cells[-1]]
     assert cells[2] == mode and abs(int(cells[4]) - int(df)) <= 4, row
     assert abs(float(cells[3]) * 1e6 - (int(dial) + int(cells[4]))) < 0.01, row
 
