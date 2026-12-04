@@ -347,23 +347,6 @@ impl EventSender<'_> {
     }
 
     fn digital(&self, slice: String, mut records: Vec<Decode>) -> Result<()> {
-        let mut accepted = Vec::new();
-        for record in records.drain(..) {
-            if record
-                .js8
-                .as_ref()
-                .is_some_and(|meta| meta.checksum_rejected)
-            {
-                self.send(SessionEvent::Diagnostic(Diagnostic::ChecksumRejected {
-                    slice: record.slice,
-                    utc: record.slot_utc,
-                    df_hz: record.df_hz,
-                }))?;
-            } else {
-                accepted.push(record);
-            }
-        }
-        let mut records = accepted;
         if self.live.is_some() {
             for record in &mut records {
                 record.provenance = Provenance::Live;
@@ -420,10 +403,17 @@ impl SlotBackend {
         }
     }
 
-    fn decode_slot(&mut self, slot: Slot, cancel: &Cancel) -> Result<Vec<Decode>> {
+    fn decode_slot(
+        &mut self,
+        slot: Slot,
+        cancel: &Cancel,
+    ) -> Result<(Vec<Decode>, Vec<crate::js8::Js8ChecksumRejection>)> {
         match self {
-            Self::Jt9(decoder) => decoder.decode_slot(slot, cancel),
-            Self::Js8(decoder) => decoder.decode_slot(slot, cancel),
+            Self::Jt9(decoder) => Ok((decoder.decode_slot(slot, cancel)?, Vec::new())),
+            Self::Js8(decoder) => {
+                let decoded = decoder.decode_slot(slot, cancel)?;
+                Ok((decoded.decodes, decoded.rejections))
+            }
         }
     }
 }
@@ -1011,8 +1001,8 @@ impl Session {
                                 }
                                 last_segment = Some(segment);
                                 let utc = slot.utc;
-                                let records = match decoder.decode_slot(slot, cancel) {
-                                    Ok(records) => records,
+                                let (records, rejections) = match decoder.decode_slot(slot, cancel) {
+                                    Ok(outcome) => outcome,
                                     Err(_) if cancel.is_cancelled() => break,
                                     Err(error) => {
                                         progress.slots_failed_by_slice[&slice].fetch_add(1, Relaxed);
@@ -1030,6 +1020,13 @@ impl Session {
                                 };
                                 if cancel.is_cancelled() {
                                     break;
+                                }
+                                for rejection in rejections {
+                                    tx.send(SessionEvent::Diagnostic(Diagnostic::ChecksumRejected {
+                                        slice: rejection.slice,
+                                        utc: rejection.slot_utc,
+                                        df_hz: rejection.df_hz,
+                                    }))?;
                                 }
                                 tx.digital(slice.clone(), records)?;
                                 progress.slots_decoded.fetch_add(1, Relaxed);

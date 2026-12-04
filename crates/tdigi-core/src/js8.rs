@@ -137,8 +137,6 @@ pub struct Js8Metadata {
     pub sender: Option<String>,
     pub complete: bool,
     pub cq: bool,
-    #[serde(skip)]
-    pub checksum_rejected: bool,
     pub frames: Vec<Js8Frame>,
     #[serde(skip)]
     checksum: Option<(usize, u32)>,
@@ -252,6 +250,9 @@ enum Parts {
 
 struct Pending {
     last: OffsetDateTime,
+    // Frequency of the latest accepted frame. Later slots drift from this,
+    // not from the first frame stored on the assembled decode.
+    anchor_hz: u32,
     record: Decode,
     parts: Parts,
 }
@@ -305,15 +306,20 @@ impl Assembly {
     }
 
     fn push_slot(&mut self, frames: Vec<(Decode, u8, FrameText)>, out: &mut Vec<Decode>) {
-        // Compare both sides of the entire slot before any candidate is consumed.
+        // A standalone first frame, including FIRST+LAST @ALLCALL, is not a
+        // continuation. Resolve joins from eligible continuations first.
+        let continuation = |flags: u8| flags & 1 == 0;
         let matches: Vec<Vec<usize>> = frames
             .iter()
-            .map(|(record, _, _)| {
+            .map(|(record, flags, _)| {
+                if !continuation(*flags) {
+                    return Vec::new();
+                }
                 self.pending
                     .iter()
                     .enumerate()
                     .filter(|(_, p)| {
-                        p.record.df_hz.abs_diff(record.df_hz) <= 10
+                        p.anchor_hz.abs_diff(record.df_hz) <= 10
                             && record.slot_utc.unix_timestamp_nanos()
                                 - p.last.unix_timestamp_nanos()
                                 == record.mode.period_nanos()
@@ -345,9 +351,15 @@ impl Assembly {
                 out.push(partial(self.pending.remove(i).record));
             }
         }
-        for ((mut record, flags, text), ambiguous) in frames.into_iter().zip(ambiguous) {
-            record.low_confidence |= ambiguous;
-            self.push(record, flags, text, out);
+        let (continuations, firsts): (Vec<_>, Vec<_>) = frames
+            .into_iter()
+            .zip(ambiguous)
+            .partition(|((_, flags, _), _)| continuation(*flags));
+        for group in [continuations, firsts] {
+            for ((mut record, flags, text), ambiguous) in group {
+                record.low_confidence |= ambiguous;
+                self.push(record, flags, text, out);
+            }
         }
     }
 
@@ -369,7 +381,7 @@ impl Assembly {
             .iter()
             .enumerate()
             .filter(|(_, p)| {
-                p.record.df_hz.abs_diff(record.df_hz) <= 10
+                p.anchor_hz.abs_diff(record.df_hz) <= 10
                     && utc.unix_timestamp_nanos() - p.last.unix_timestamp_nanos() == period
             })
             .map(|(i, _)| i)
@@ -411,8 +423,10 @@ impl Assembly {
                 && p.record.message.len() <= 4096
                 && p.record.js8.as_ref().unwrap().frames.len() < 128
             {
+                let df_hz = record.df_hz;
                 merge_metadata(&mut p.record, record);
                 p.last = utc;
+                p.anchor_hz = df_hz;
                 if last {
                     complete(&mut p.record, &p.parts);
                     out.push(p.record);
@@ -449,6 +463,7 @@ impl Assembly {
         {
             self.pending.push(Pending {
                 last: utc,
+                anchor_hz: record.df_hz,
                 record,
                 parts,
             });
@@ -456,6 +471,20 @@ impl Assembly {
             out.push(partial(record));
         }
     }
+}
+
+/// Checksum failure reported by the JS8 backend. The rejected payload is not a decode.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Js8ChecksumRejection {
+    pub slice: String,
+    pub slot_utc: OffsetDateTime,
+    pub df_hz: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Js8Slot {
+    pub decodes: Vec<Decode>,
+    pub rejections: Vec<Js8ChecksumRejection>,
 }
 
 pub struct Js8Backend {
@@ -500,7 +529,7 @@ impl Js8Backend {
             .collect()
     }
 
-    pub fn decode_slot(&mut self, slot: Slot, cancel: &Cancel) -> Result<Vec<Decode>> {
+    pub fn decode_slot(&mut self, slot: Slot, cancel: &Cancel) -> Result<Js8Slot> {
         let result = self.receive(slot, cancel);
         if result.is_err() {
             self.assembly = Assembly::default();
@@ -508,7 +537,7 @@ impl Js8Backend {
         result
     }
 
-    fn receive(&mut self, slot: Slot, cancel: &Cancel) -> Result<Vec<Decode>> {
+    fn receive(&mut self, slot: Slot, cancel: &Cancel) -> Result<Js8Slot> {
         if cancel.is_cancelled() {
             return Err("decoder cancelled".into());
         }
@@ -605,7 +634,6 @@ impl Js8Backend {
                 sender: None,
                 complete: false,
                 cq: false,
-                checksum_rejected: false,
                 frames: vec![Js8Frame {
                     slot_utc: decode
                         .slot_utc
@@ -623,9 +651,11 @@ impl Js8Backend {
             interpreted.push((decode, flags, text));
         }
         self.assembly.push_slot(interpreted, &mut out);
-        for record in &mut out {
+        let mut decodes = Vec::new();
+        let mut rejections = Vec::new();
+        for mut record in out {
             let meta = record.js8.as_mut().unwrap();
-            if let Some((header_len, bits)) = meta.checksum.take() {
+            let rejected = if let Some((header_len, bits)) = meta.checksum.take() {
                 let mut command = Command::new(&self.text);
                 command.current_dir(self.dir.path()).args([
                     "--verify",
@@ -634,16 +664,29 @@ impl Js8Backend {
                 ]);
                 let verified = run_decoder(command, &self.text, Duration::from_secs(5), cancel)?;
                 if verified.is_empty() {
-                    record.low_confidence = true;
-                    meta.complete = false;
-                    meta.checksum_rejected = true;
+                    true
                 } else {
                     record.message.truncate(header_len);
                     record.message.push_str(&verified);
+                    false
                 }
+            } else {
+                false
+            };
+            if rejected {
+                rejections.push(Js8ChecksumRejection {
+                    slice: record.slice,
+                    slot_utc: record.slot_utc,
+                    df_hz: record.df_hz,
+                });
+            } else {
+                decodes.push(record);
             }
         }
-        Ok(out)
+        Ok(Js8Slot {
+            decodes,
+            rejections,
+        })
     }
 }
 
@@ -696,7 +739,6 @@ fi"#,
             sender: None,
             complete: false,
             cq: false,
-            checksum_rejected: false,
             frames: vec![],
             checksum: None,
         });
@@ -746,7 +788,6 @@ fi"#,
                 sender: None,
                 complete: false,
                 cq: false,
-                checksum_rejected: false,
                 frames: vec![],
                 checksum: None,
             }),
@@ -898,6 +939,157 @@ fi"#,
         );
         assert!(out.last().unwrap().low_confidence);
         assert!(a.pending.is_empty());
+    }
+
+    fn data(message: &str) -> FrameText {
+        FrameText {
+            kind: 4,
+            message: message.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn continuation_frequency_tracks_the_last_accepted_frame() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let t1 = utc + time::Duration::seconds(15);
+        let t2 = utc + time::Duration::seconds(30);
+        let run = |third: Vec<(u32, &str)>| {
+            let mut assembly = Assembly::default();
+            let mut out = Vec::new();
+            assembly.push_slot(vec![(record(utc, 1500), 1, data("ONE "))], &mut out);
+            assembly.push_slot(vec![(record(t1, 1509), 0, data("TWO "))], &mut out);
+            assembly.push_slot(
+                third
+                    .into_iter()
+                    .map(|(df, message)| (record(t2, df), 2, data(message)))
+                    .collect(),
+                &mut out,
+            );
+            out
+        };
+
+        let joined = run(vec![(1518, "NEAR-LAST")]);
+        assert_eq!(joined.len(), 1, "{joined:?}");
+        assert_eq!(joined[0].message, "ONE TWO NEAR-LAST");
+        assert!(joined[0].js8.as_ref().unwrap().complete);
+
+        // 1501 Hz and 1518 Hz are both within 10 Hz of the last accepted
+        // frame at 1509 Hz, so neither ending may complete the message.
+        let both = run(vec![(1501, "NEAR-START"), (1518, "NEAR-LAST")]);
+        assert!(
+            both.iter()
+                .all(|record| !record.js8.as_ref().unwrap().complete),
+            "{both:?}"
+        );
+    }
+
+    #[test]
+    fn standalone_allcall_is_not_a_continuation() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let mut assembly = Assembly::default();
+        let mut out = Vec::new();
+        assembly.push_slot(vec![(record(utc, 1500), 1, data("HELLO "))], &mut out);
+        assembly.push_slot(
+            vec![
+                (
+                    record(utc + time::Duration::seconds(15), 1509),
+                    3,
+                    FrameText {
+                        kind: 3,
+                        from: "K1ABC".into(),
+                        to: "@ALLCALL".into(),
+                        command: " CQ".into(),
+                        message: "K1ABC: @ALLCALL CQ ".into(),
+                        cq: true,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    record(utc + time::Duration::seconds(15), 1491),
+                    2,
+                    data("WORLD"),
+                ),
+            ],
+            &mut out,
+        );
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(
+            out.iter()
+                .all(|record| record.js8.as_ref().unwrap().complete)
+        );
+        assert_eq!(
+            out.iter()
+                .find(|record| record.df_hz == 1500)
+                .unwrap()
+                .message,
+            "HELLO WORLD"
+        );
+        let cq = out.iter().find(|record| record.df_hz == 1509).unwrap();
+        assert_eq!(cq.message, "K1ABC: @ALLCALL CQ ");
+        assert!(cq.js8.as_ref().unwrap().cq);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checksum_rejection_is_not_a_public_decode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let decoder = script(
+            "js8",
+            r#"wav=
+for arg in "$@"; do wav=$arg; done
+case "$wav" in
+  *120015.wav)
+    printf '%s\n' '120015  -5  0.0 1500 A  DIRECTED0001         1   ' '<DecodeFinished>   1' ;;
+  *120030.wav)
+    printf '%s\n' '120030  -5  0.0 1504 A  DIRECTED0002         2   ' '<DecodeFinished>   1' ;;
+  *) echo "unexpected $wav" >&2; exit 1 ;;
+esac"#,
+        );
+        let text = script(
+            "text",
+            r#"if [ "$1" = "--verify" ]; then exit 0; fi
+case "$3" in
+  DIRECTED0001) printf '%s\n' '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}' ;;
+  DIRECTED0002) printf '%s\n' '{"kind":4,"message":"BADPAYLOAD","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+  *) echo "unexpected token $3" >&2; exit 1 ;;
+esac"#,
+        );
+        let mut backend = Js8Backend {
+            decoder,
+            text,
+            dir: tempfile::tempdir().unwrap(),
+            mode: Mode::Js8,
+            slice: "js8".into(),
+            dial_hz: 14_078_000,
+            assembly: Assembly::default(),
+        };
+        let slot = |second| Slot {
+            utc: datetime!(2026-12-04 12:00 UTC) + time::Duration::seconds(second),
+            pcm: vec![0; Mode::Js8.frames_per_slot()],
+            clipped: 0,
+        };
+        let cancel = Cancel::new();
+        let first = backend.decode_slot(slot(15), &cancel).unwrap();
+        assert!(first.decodes.is_empty(), "{first:?}");
+        assert!(first.rejections.is_empty(), "{first:?}");
+        let second = backend.decode_slot(slot(30), &cancel).unwrap();
+        assert!(
+            second.decodes.is_empty(),
+            "rejected text must not be a decode: {:?}",
+            second.decodes
+        );
+        assert_eq!(second.rejections.len(), 1);
+        assert_eq!(second.rejections[0].slice, "js8");
+        assert_eq!(second.rejections[0].df_hz, 1500);
+        assert!(!format!("{second:?}").contains("BADPAYLOAD"));
     }
 }
 
