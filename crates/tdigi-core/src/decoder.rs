@@ -376,6 +376,52 @@ fn check_execute_access(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Verify a discovery candidate can actually launch before changing receiver state.
+pub fn probe_executable(path: &Path) -> Result<PathBuf> {
+    let executable = resolve_executable(path)?;
+    let workdir = tempfile::tempdir()?;
+    let mut command = Command::new(&executable);
+    command
+        .arg("--help")
+        .current_dir(workdir.path())
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "linux")]
+    isolate_host_decoder(&mut command, &executable);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let (mut child, mut tree) = ProcessTree::spawn(&mut command)?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let completion: Result<()> = loop {
+        match tree.has_exited(&mut child) {
+            Ok(true) => break Ok(()),
+            Ok(false) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Ok(false) => break Err("jt9 launch probe timed out".into()),
+            Err(error) => break Err(error.into()),
+        }
+    };
+    if tree.reaped() {
+        return Err("jt9 launch probe was reaped outside TDIGI".into());
+    }
+    let terminated = tree.terminate();
+    if completion.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    completion?;
+    terminated?;
+    if !status.success() {
+        return Err(format!("jt9 launch probe exited with {status}").into());
+    }
+    Ok(executable)
+}
+
 pub fn resolve_executable(path: &Path) -> Result<PathBuf> {
     let is_basename = path.file_name() == Some(path.as_os_str());
     let roots = if is_basename {

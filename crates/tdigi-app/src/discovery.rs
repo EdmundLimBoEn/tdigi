@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 pub const BASENAME: &str = if cfg!(windows) { "jt9.exe" } else { "jt9" };
 
 fn executable(path: &Path) -> Option<PathBuf> {
-    tdigi_core::decoder::resolve_executable(&path.canonicalize().ok()?).ok()
+    tdigi_core::decoder::probe_executable(&path.canonicalize().ok()?).ok()
 }
 
 fn standard_locations() -> Vec<PathBuf> {
@@ -66,6 +66,27 @@ pub(crate) mod tests {
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         }
         path.canonicalize().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_wrapper_with_non_executable_interpreter() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let resources = temp.path().join("resources");
+        let bad = resources.join("decoders/wsjtx").join(BASENAME);
+        create(&bad);
+        let interpreter = temp.path().join("interpreter");
+        fs::write(&interpreter, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(&bad, format!("#!{}\n", interpreter.display())).unwrap();
+        let bin = temp.path().join("bin");
+        let good = create(&bin.join(BASENAME));
+        assert_eq!(
+            discover_with_locations(&resources, [bin], [], None).unwrap(),
+            good
+        );
+        assert!(discover_with_locations(&resources, [], [], None).is_err());
     }
 
     #[test]
