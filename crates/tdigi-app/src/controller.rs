@@ -684,6 +684,11 @@ impl Controller {
             if state.session_id != generation || state.phase == Phase::Stopping {
                 return Ok(SessionStats::default());
             }
+            if let Some(plan) = &mut state.session_requested {
+                for slice in &mut plan.slices {
+                    slice.decoder_available = true;
+                }
+            }
             state.effective = Some(effective.clone());
             state.phase = Phase::Running;
             state.sequence += 1;
