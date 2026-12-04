@@ -204,6 +204,8 @@ def main(appdir, origins_path, out):
                 )
     native_sources = native_source_pack(out, packages)
     tools_sources = copy_release_sources(out, licenses)
+    ws = json.loads((Path(__file__).resolve().parents[1] / "ws/inputs.lock.json").read_text())["source"]
+    ws_url = "https://sourceforge.net/projects/wsjt-x-improved/files/WS_v3.2.0/" + ws["path"] + "/download"
     native_notices = [
         "# TDIGI AppImage third-party notices",
         "",
@@ -211,6 +213,8 @@ def main(appdir, origins_path, out):
         "3.2.0 build 260924, GPL-3.0-or-later. SuperFox and unresolved Numerical Recipes",
         "code are excluded; see the exact source and patches in ws-decoder-source.tar.gz.",
         "Upstream: https://wsjt-x-improved.sourceforge.io/",
+        f"Pinned original source: {ws_url}",
+        f"Original source SHA-256: {ws['sha256']}. TDIGI supplies the audited file-only source archive, not the mixed upstream distribution.",
         "",
         "The same downloadable CI artifact contains the corresponding sources for",
         "the binary, including native Ubuntu source packages and the locked Rust sources.",
