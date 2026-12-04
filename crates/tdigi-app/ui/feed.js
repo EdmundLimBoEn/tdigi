@@ -7,6 +7,26 @@ const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
 const utc = formatter("UTC"), sgt = formatter("Asia/Singapore");
 const cq = record => /^CQ(?:\s|$)/.test(record.message);
 
+// CW events are characters/prosigns; keep them as raw records but present
+// contiguous text by slice. A long silent interval starts a new line.
+function cwLines(records) {
+  const lines = [], latest = new Map();
+  for (const record of records) {
+    const stamp = Date.parse(record.slotUtc);
+    let line = latest.get(record.slice);
+    const gap = Math.max(3000, 16800 / (record.wpm || 20));
+    if (!line || stamp - line.lastStamp > gap || record.dialHz !== line.dialHz
+        || Math.abs(record.dfHz - line.dfHz) > 100) {
+      line = { ...record, message: "", lastStamp: stamp };
+      lines.push(line);
+      latest.set(record.slice, line);
+    }
+    line.message += record.message;
+    line.lastStamp = stamp;
+  }
+  return lines;
+}
+
 function element(tag, className, content) {
   const node = document.createElement(tag);
   node.className = className;
@@ -46,15 +66,9 @@ export class Feed {
       const empty = element("p", "empty");
       rows.append(table, empty);
       pane.append(header);
-      const transcript = mode.key === "cw" ? element("p", "cw-transcript") : null;
-      if (transcript) {
-        transcript.setAttribute("aria-label", "CW text");
-        transcript.hidden = true;
-        pane.append(transcript);
-      }
       pane.append(rows);
       this.grid.append(pane);
-      this.panels.set(mode.key, { pane, meta, engine, rows, body, empty, columns: mode.columns, transcript });
+      this.panels.set(mode.key, { pane, meta, engine, rows, body, empty, columns: mode.columns });
     }
   }
 
@@ -63,7 +77,7 @@ export class Feed {
     const slices = configuredSlices(state);
     const planned = plannedSlices(state);
     const call = sessionPlan(state)?.stationCall;
-    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.sliceStates, state.effective?.decoderPath, state.decodingPaused, state.sessionId]);
+    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.sliceStates, state.effective?.decoderPath, state.decodingPaused, state.sessionId, state.phase]);
     if (!force && key === this.key) return;
     this.key = key;
     this.records = records;
@@ -73,11 +87,12 @@ export class Feed {
       const configured = slices.filter(slice => slice.key === mode);
       const retained = records.filter(record => modeKey(record.mode) === mode &&
         (sessionPlan(state)?.source === "file" || !sessionPlan(state)?.source || configured.some(slice => slice.dialHz === record.dialHz)));
-      const visible = this.filter.value === "cq" ? retained.filter(cq) : retained;
+      const lines = mode === "cw" ? cwLines(retained) : retained;
+      const visible = this.filter.value === "cq" && mode !== "cw" ? lines.filter(cq) : lines;
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
       const pauseLabels = {outsideUsableSpan: "Outside usable span", centreUnverified: "Centre unverified"};
       const paused = configured.filter(slice => pauseLabels[slice.phase]);
-      const available = !state.decodingPaused && configured.some(slice => slice.decoderAvailable && slice.phase != null && !pauseLabels[slice.phase]);
+      const available = state.phase === "running" && !state.decodingPaused && configured.some(slice => slice.decoderAvailable && slice.phase === "capturing");
       const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);
@@ -89,14 +104,6 @@ export class Feed {
       panel.meta.title = panel.meta.textContent;
       panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
       panel.engine.title = configured.length && mode !== "cw" ? state.effective?.decoderPath ?? "" : "";
-      if (panel.transcript) {
-        const lines = configured.map(slice => {
-          const message = retained.filter(record => record.slice === slice.name).map(record => record.message).join("");
-          return message && (configured.length > 1 ? slice.name + ": " + message : message);
-        }).filter(Boolean);
-        panel.transcript.textContent = lines.join("\n");
-        panel.transcript.hidden = !lines.length;
-      }
       const fragment = document.createDocumentFragment();
       for (const record of [...visible].reverse()) {
         const row = element("tr", "row");

@@ -131,8 +131,10 @@ function render(snapshot) {
     ["captured", "capturedSamples"], ["lost", "droppedSamples"], ["overflows", "overflows"], ["unknown", "unknownGaps"]
   ]) text(id, state.counters?.[counter]?.toLocaleString() ?? "—");
   const cwDrops = Object.entries(state.counters?.cwEventsDropped ?? {}).filter(([, count]) => count > 0);
-  el("cw-drops").hidden = !cwDrops.length;
-  text("cw-drops", cwDrops.length ? "Dropped CW events: " + cwDrops.map(([slice, count]) =>
+  const digitalDrops = Object.entries(state.counters?.digitalEventsDropped ?? {}).filter(([, count]) => count > 0);
+  const drops = [...cwDrops, ...digitalDrops];
+  el("cw-drops").hidden = !drops.length;
+  text("cw-drops", drops.length ? "Dropped decode events: " + drops.map(([slice, count]) =>
     `${slice} ${count.toLocaleString()}`).join("; ") : "");
   updateControls();
   showError(state.lastError);
@@ -259,7 +261,6 @@ function observeLayout() {
     panels: [...el("panels").children].filter(visible).map(pane => ({
       mode: pane.dataset.mode, slices: pane.dataset.slices, active: pane.dataset.active,
       meta: pane.querySelector(".meta").textContent,
-      transcript: pane.querySelector(".cw-transcript:not([hidden])")?.textContent ?? null,
       headers: [...pane.querySelectorAll("table thead th[scope=col]")].map(th => th.textContent),
       rows: [...pane.querySelectorAll(".row")].map(row => ({
         mode: row.dataset.mode, utc: row.children[0].textContent, sgt: row.children[1].textContent,
@@ -354,6 +355,7 @@ function listenObservation(extra = {}) {
   const overlay = el("listen-overlay").dataset;
   const handle = el("listen-high-handle").getBoundingClientRect();
   const plot = document.querySelector(".scope-plot").getBoundingClientRect();
+  const marker = el("listen-marker").getBoundingClientRect();
   const passband = el("listen-passband").getBoundingClientRect();
   return {
     lowHz: Number(axis.lowHz), highHz: Number(axis.highHz), binHz: Number(axis.binHz),
@@ -362,7 +364,8 @@ function listenObservation(extra = {}) {
     vfoRevision: Number(overlay.revision), passbandWidth: passband.width, plotWidth: plot.width,
     appliedPhase: state.listen?.phase, observedFrames: state.listen?.audioStats?.observedFrames,
     observedPeak: state.listen?.audioStats?.observedPeak,
-    handle: {x: handle.left + handle.width / 2, y: handle.top + 26},
+    marker: {x: marker.left + marker.width / 2, y: marker.top + marker.height / 2},
+    handle: {x: handle.left + handle.width / 2, y: handle.top + handle.height / 2},
     ...extra
   };
 }
@@ -391,8 +394,19 @@ function pointerGesture(from, to = from) {
 }
 
 async function listenGestureChecks() {
+  const selectMode = async mode => {
+    const control = el("listen-mode");
+    control.value = mode;
+    control.dispatchEvent(new Event("change", {bubbles: true}));
+    await waitFor(() => state.listen.plan.mode === mode && !listener.listenCommands.busy, mode + " filter");
+  };
+  await selectMode("CW");
   const full = listenObservation();
   await screenshotCheckpoint("full", {});
+  await waitFor(() => !listener.drag && !listener.listenCommands.busy && state.listen.plan.dialHz !== full.dialHz, "trusted full-span CW marker drag");
+  const dragged = listenObservation();
+  if (dragged.filterHighHz !== full.filterHighHz || dragged.filterLowHz !== full.filterLowHz || dragged.viewRevision !== full.viewRevision) throw new Error("CW marker drag changed the passband or viewport");
+  await selectMode("USB");
   let rect = scope.canvas.getBoundingClientRect();
   const anchorFraction = .6;
   scope.canvas.dispatchEvent(new WheelEvent("wheel", {
@@ -428,7 +442,7 @@ async function listenGestureChecks() {
     && state.listen.audioStats.observedPeak > 0 && !listener.listenCommands.busy;
   await waitFor(appliedAudio, "applied audio branch");
   const beforeDrag = listenObservation();
-  await screenshotCheckpoint("zoom", {anchorFraction, zoomed, panned, clickFraction, expectedTuneHz});
+  await screenshotCheckpoint("zoom", {anchorFraction, dragged, zoomed, panned, clickFraction, expectedTuneHz});
   const filterApplied = () => appliedAudio() && !listener.drag && state.listen.revision > beforeDrag.vfoRevision
     && state.listen.plan.highHz !== beforeDrag.filterHighHz
     && state.listen.audioStats.observedPeak > 2.5 * beforeDrag.observedPeak;

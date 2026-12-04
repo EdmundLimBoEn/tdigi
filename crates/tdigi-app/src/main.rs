@@ -513,6 +513,7 @@ fn publish(app: AppHandle, controller: Controller) {
 
 fn main() {
     let args = Args::parse();
+    let verify_replay = args.replay.is_some() && args.smoke_report.is_some();
     let null_audio = args.smoke_listen_dir.is_some();
     let smoke = Smoke {
         replay: args.replay.is_some(),
@@ -526,7 +527,11 @@ fn main() {
         band_dir: args.smoke_band_dir,
     };
     tauri::Builder::default()
-        .manage(Controller::new(args.replay).with_null_audio(null_audio))
+        .manage(
+            Controller::new(args.replay)
+                .with_null_audio(null_audio)
+                .with_replay_verification(verify_replay),
+        )
         .manage(smoke)
         .setup(|app| {
             let smoke = app.state::<Smoke>();

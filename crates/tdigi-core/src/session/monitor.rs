@@ -1,4 +1,4 @@
-use super::{CentreRetune, SessionEvent};
+use super::{CentreRetune, EventSender, SessionEvent};
 use crate::{
     Cancel, Result,
     listen::{AudioSink, AudioSinkStats, Demodulator, ListenMode, VfoPlan},
@@ -50,7 +50,7 @@ pub struct MonitorControl(Arc<Mutex<Requests>>);
 
 #[derive(Default)]
 struct Requests {
-    band: Option<CentreRetune>,
+    band: Option<(CentreRetune, Option<std::path::PathBuf>)>,
     listen: Option<ListenCommand>,
     view: Option<(ScopeView, Option<u64>)>,
 }
@@ -64,7 +64,14 @@ struct ListenCommand {
 
 impl MonitorControl {
     pub fn retune_band(&self, request: CentreRetune) {
-        self.0.lock().unwrap().band = Some(request);
+        self.retune_band_with_decoder(request, None);
+    }
+    pub fn retune_band_with_decoder(
+        &self,
+        request: CentreRetune,
+        path: Option<std::path::PathBuf>,
+    ) {
+        self.0.lock().unwrap().band = Some((request, path));
     }
     pub fn listen(&self, revision: u64, enabled: bool, plan: VfoPlan) {
         self.0.lock().unwrap().listen = Some(ListenCommand {
@@ -201,7 +208,7 @@ impl Runtime {
     pub(super) fn start<'scope, 'env>(
         config: Monitor<'env>,
         scope: &'scope std::thread::Scope<'scope, 'env>,
-        tx: mpsc::SyncSender<SessionEvent>,
+        tx: EventSender<'scope>,
         cancel: &'scope Cancel,
     ) -> Self {
         let (audio, audio_rx, audio_loss) = tap();
@@ -219,11 +226,17 @@ impl Runtime {
             let mut failed_revision = None;
             let mut sink_drops = 0;
             let mut report_at = Instant::now();
+            let mut discarded = 0;
             while !cancel.is_cancelled() {
+                let received = match audio_rx.recv_timeout(Duration::from_millis(10)) {
+                    Ok(msg) => Some(msg),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
                 let state = audio_current.lock().unwrap().0.clone();
                 let loss = audio_loss.load(Relaxed);
                 let key = (state.rf_epoch, state.revision, loss);
-                if previous != Some(key) || !state.enabled {
+                if previous != Some(key) {
                     dsp = None;
                     pcm_epoch += 1;
                     if let Some(sink) = &mut sink {
@@ -236,21 +249,17 @@ impl Runtime {
                     }
                     previous = Some(key);
                 }
-                let (generation, block) = match audio_rx.recv_timeout(Duration::from_millis(10)) {
-                    Ok(msg) => msg,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                let Some((generation, block)) = received else {
+                    continue;
                 };
-                let latest = audio_current.lock().unwrap().0.clone();
-                if latest.revision != state.revision
-                    || latest.rf_epoch != state.rf_epoch
-                    || !state.enabled
+                if !state.enabled
                     || state.phase == "settling"
                     || generation != loss
                     || block.state.rf_epoch != state.rf_epoch
                     || block.state.revision != state.revision
                     || failed_revision == Some(state.revision)
                 {
+                    discarded += 1;
                     continue;
                 }
                 let result = (|| -> Result<()> {
@@ -270,7 +279,7 @@ impl Runtime {
                         let mut applied = state.clone();
                         applied.phase = "listening";
                         applied.output_rate_hz = Some(sink.rate_hz());
-                        applied.monitor_drops = loss;
+                        applied.monitor_drops = loss + discarded;
                         applied.pcm_write_drops = sink_drops;
                         applied.audio_stats = Some(sink.stats());
                         applied.zoom_drops = audio_zoom_loss.load(Relaxed);
@@ -290,13 +299,15 @@ impl Runtime {
                             let mut applied = latest;
                             applied.phase = "listening";
                             applied.output_rate_hz = Some(sink.rate_hz());
-                            applied.monitor_drops = loss;
+                            applied.monitor_drops = loss + discarded;
                             applied.pcm_write_drops = sink_drops;
                             applied.zoom_drops = audio_zoom_loss.load(Relaxed);
                             applied.audio_stats = Some(sink.stats());
                             let _ = tx.send(SessionEvent::VfoState(applied));
                             report_at = Instant::now() + Duration::from_millis(250);
                         }
+                    } else {
+                        discarded += 1;
                     }
                     Ok(())
                 })();
@@ -379,14 +390,14 @@ impl Runtime {
         }
     }
 
-    fn publish(&mut self, tx: &mpsc::SyncSender<SessionEvent>) -> Result<()> {
+    fn publish(&mut self, tx: &EventSender<'_>) -> Result<()> {
         self.state.scope_view = self.view;
         *self.current.lock().unwrap() = (self.state.clone(), self.view);
         tx.send(SessionEvent::VfoState(self.state.clone()))?;
         Ok(())
     }
 
-    pub(super) fn gap(&mut self, tx: &mpsc::SyncSender<SessionEvent>) -> Result<()> {
+    pub(super) fn gap(&mut self, tx: &EventSender<'_>) -> Result<()> {
         self.state.rf_epoch += 1;
         self.state.output_rate_hz = None;
         self.state.audio_stats = None;
@@ -399,7 +410,7 @@ impl Runtime {
         self.publish(tx)
     }
 
-    pub(super) fn take_band(&mut self) -> Option<CentreRetune> {
+    pub(super) fn take_band(&mut self) -> Option<(CentreRetune, Option<std::path::PathBuf>)> {
         let mut requests = self.control.0.lock().unwrap();
         let band = requests.band.take()?;
         if let Some(listen) = requests.listen.take() {
@@ -412,20 +423,12 @@ impl Runtime {
         Some(band)
     }
 
-    pub(super) fn reject_band(
-        &mut self,
-        error: String,
-        tx: &mpsc::SyncSender<SessionEvent>,
-    ) -> Result<()> {
+    pub(super) fn reject_band(&mut self, error: String, tx: &EventSender<'_>) -> Result<()> {
         self.state.error = Some(error);
         self.publish(tx)
     }
 
-    pub(super) fn begin_band(
-        &mut self,
-        center: i64,
-        tx: &mpsc::SyncSender<SessionEvent>,
-    ) -> Result<()> {
+    pub(super) fn begin_band(&mut self, center: i64, tx: &EventSender<'_>) -> Result<()> {
         self.state.error = None;
         self.state.requested_center_hz = Some(center);
         self.gap(tx)?;
@@ -437,7 +440,7 @@ impl Runtime {
         &mut self,
         outcome: RetuneOutcome,
         preferred_dial: i64,
-        tx: &mpsc::SyncSender<SessionEvent>,
+        tx: &EventSender<'_>,
     ) -> Result<()> {
         let info = outcome.info;
         let fits = |plan: &VfoPlan| {
@@ -484,7 +487,7 @@ impl Runtime {
         source: &mut dyn IqSource,
         slices: &[RfFootprint],
         cancel: &Cancel,
-        tx: &mpsc::SyncSender<SessionEvent>,
+        tx: &EventSender<'_>,
         mut before_retune: impl FnMut(u64) -> Result<()>,
     ) -> Result<Option<CentreProvenance>> {
         let (view_request, listen_request) = {
@@ -616,9 +619,6 @@ impl Runtime {
             self.audio
                 .offer(stamped.clone(), !live && self.offline_drain);
         }
-        self.scope.offer(
-            stamped,
-            !live && (self.offline_drain || !self.state.enabled),
-        );
+        self.scope.offer(stamped, !live && self.offline_drain);
     }
 }

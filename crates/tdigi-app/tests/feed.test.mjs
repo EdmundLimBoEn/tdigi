@@ -21,7 +21,7 @@ globalThis.document = {
   createElement: makeNode
 };
 const state = {
-  sessionId: 1,
+  phase: "running", sessionId: 1,
   sessionRequested: { centerHz: 14050000, stationCall: "K0EDL", slices: [
     { name: "ft8", mode: "FT8", offsetHz: 24000, dialHz: 14074000, decoder: "jt9", decoderAvailable: true },
     { name: "ft4", mode: "FT4", offsetHz: 30000, dialHz: 14080000, decoder: "jt9", decoderAvailable: true }
@@ -59,7 +59,7 @@ assert.equal(ft4.pane.dataset.slices, "");
 assert.equal(ft4.pane.dataset.active, "false");
 
 const cwState = {
-  sessionId: 2, sessionRequested: { centerHz: 14050000, slices: [
+  phase: "running", sessionId: 2, sessionRequested: { centerHz: 14050000, slices: [
     { name: "cw", mode: "CW", offsetHz: 9300, dialHz: 14059300, decoder: "cw", decoderAvailable: true }
   ] }, effective: { centerHz: 14050000, decoderPath: "" },
   sliceStates: { cw: { phase: "capturing" } }
@@ -87,11 +87,18 @@ const cwRecords = [..."CQ TEST"].map((message, i) => ({
   dfHz: 700, toneHz: 700.1, wpm: 20, confidence: 0.9, snrDb: null, dtS: null, message
 }));
 feed.render([{ ...record, sessionId: 2, sequence: 10 }, ...cwRecords], mixed);
-assert.equal(cw.transcript.textContent, "CQ TEST");
-assert.equal(cw.transcript.hidden, false);
+assert.equal(cw.body.children.length, 1);
 assert.equal(cw.body.children[0].children.length, 4);
-assert.equal(cw.body.children[0].children[2].textContent, "14.060.000");
+assert.equal(cw.body.children[0].children[3].textContent, "CQ TEST");
+nodes.filter.value = "cq";
+nodes.filter.onchange();
+assert.equal(cw.body.children.length, 1);
+assert.equal(cw.body.children[0].children[3].textContent, "CQ TEST");
+assert.equal(cw.empty.hidden, true);
 assert.equal(ft8.body.children[0].children[3].textContent, "-0.2");
+const later = { ...cwRecords[0], slotUtc: "2026-12-04T16:00:25Z", sequence: 18, message: "TEST" };
+feed.render([...cwRecords, later], mixed);
+assert.deepEqual(cw.body.children.map(row => row.children[3].textContent), ["TEST", "CQ TEST"]);
 feed.render(cwRecords, { ...mixed, sliceStates: {} });
 assert.equal(cw.pane.dataset.active, "false");
 
@@ -111,6 +118,12 @@ assert.equal(cw.pane.dataset.active, "false");
 assert(cw.meta.textContent.includes("Outside usable span"));
 assert.equal(cw.body.children[0].children[3].textContent, "C");
 assert.equal(configuredSlices({...cwState, effective:{centerHz:10000000}})[0].dialHz,14059300);
+
+for (const [phase, slicePhase] of [["running", "gap"], ["running", "captureEnded"], ["failed", "capturing"], ["stopping", "capturing"], ["finished", "captureEnded"]]) {
+  feed.render([record], {...state, phase, sliceStates: {ft8: {phase: slicePhase}}});
+  assert.equal(ft8.pane.dataset.active, "false");
+  assert.equal(ft8.body.children[0].children.at(-1).textContent, record.message);
+}
 
 assert.equal(waterfallStep(1), 1);
 assert.equal(waterfallStep(1.5), 2);

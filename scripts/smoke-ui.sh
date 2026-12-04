@@ -108,7 +108,7 @@ def assert_layout(data, expected_slices, expected_band):
             assert row["sgt"] == observed["cells"][1][-8:-3].replace(":", ""), row
             assert row["cq"] == row["message"].startswith("CQ "), row
             assert row["dtFits"], row
-        assert (panel["active"] == "true") == bool(panel["slices"]), panel
+        assert (panel["active"] == "true") == (data["phase"] == "running" and any(data["state"]["sliceStates"].get(s, {}).get("phase") == "capturing" for s in panel["slices"].split(","))), panel
         if not panel["slices"]:
             assert panel["meta"] == "Inactive" and not panel["rows"], panel
     assert "UTC" in layout["status"] and "SGT" in layout["status"] and "Center" in layout["status"], layout
@@ -249,10 +249,11 @@ for record in cw["records"]:
     assert abs(record["wpm"] - 20) < 2, record
     assert record["snrDb"] is None and record["dtS"] is None, record
 panel, = [panel for panel in cw["layout"]["panels"] if panel["mode"] == "CW"]
-assert panel["active"] == "true" and panel["slices"] == "cw", panel
-assert panel["transcript"] == "CQ TEST", panel
+assert panel["active"] == "false" and panel["slices"] == "cw", panel
+assert panel["headers"] == ["UTC", "SGT", "Freq", "Text"], panel
+assert len(panel["rows"]) == 1 and panel["rows"][0]["message"] == "CQ TEST", panel
 assert [marker["label"] for marker in cw["layout"]["markers"]] == ["CW 14.0593"], cw
-assert cw["rows"] and all(row["cells"][2] == "CW" and row["cells"][5:7] == ["—", "—"] for row in cw["rows"]), cw
+assert len(cw["rows"]) == 1 and cw["rows"][0]["cells"][2] == "CW" and cw["rows"][0]["cells"][-1] == "CQ TEST", cw
 
 wide = run("wide-spectrum.yaml", "wide-replay.json", capture=True)
 assert wide["phase"] == "finished" and wide["error"] is None, wide
@@ -427,12 +428,13 @@ with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endp
                 observed[stage] = data
                 shutil.copyfile(checkpoint, out / checkpoint.name)
                 (tmp / f"listen-{stage}.ready").touch()
-                if stage == "zoom":
+                if stage in ("full", "zoom"):
                     # The backend snapshot and recorded CSS handle coordinates
                     # correspond to the just-rendered zoom frame.
                     o = data["observation"]
-                    x, y = round(o["handle"]["x"]), round(o["handle"]["y"])
-                    delta = max(5, round(600 * o["plotWidth"] / (o["highHz"]-o["lowHz"])))
+                    target = "marker" if stage == "full" else "handle"
+                    x, y = round(o[target]["x"]), round(o[target]["y"])
+                    delta = 18 if stage == "full" else max(5, round(600 * o["plotWidth"] / (o["highHz"]-o["lowHz"])))
                     window = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "^TDIGI"], text=True).split()[-1]
                     subprocess.run(["xdotool", "mousemove", "--window", window, str(x), str(y), "mousedown", "1"], check=True)
                     for i in range(1, 5):
@@ -443,6 +445,10 @@ with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endp
         assert set(observed) == set(stages), "Listening gesture observations missing"
         full, zoom, changed = (observed[k] for k in stages)
         f, z, c = (k["observation"] for k in (full, zoom, changed))
+        assert full["state"]["listen"]["plan"]["mode"] == "CW" and f["filterHighHz"] - f["filterLowHz"] <= 500
+        dragged = z["dragged"]
+        assert abs((dragged["dialHz"] - f["dialHz"]) - 18*(f["highHz"]-f["lowHz"])/f["plotWidth"]) <= f["binHz"]
+        assert dragged["viewRevision"] == f["viewRevision"] and dragged["filterLowHz"] == f["filterLowHz"] and dragged["filterHighHz"] == f["filterHighHz"]
         zoomed, panned = z["zoomed"], z["panned"]
         assert zoomed["highHz"]-zoomed["lowHz"] < f["highHz"]-f["lowHz"]
         assert zoomed["binHz"] < f["binHz"]

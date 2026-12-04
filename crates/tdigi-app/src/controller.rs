@@ -162,6 +162,7 @@ pub struct Counters {
     slots_failed_by_slice: std::collections::BTreeMap<String, u64>,
     clipped_samples: u64,
     cw_events_dropped: BTreeMap<String, u64>,
+    digital_events_dropped: BTreeMap<String, u64>,
 }
 impl From<SessionStats> for Counters {
     fn from(stats: SessionStats) -> Self {
@@ -176,6 +177,7 @@ impl From<SessionStats> for Counters {
             slots_failed_by_slice: stats.slots_failed_by_slice,
             clipped_samples: stats.clipped_samples,
             cw_events_dropped: stats.cw_events_dropped,
+            digital_events_dropped: stats.digital_events_dropped,
         }
     }
 }
@@ -335,6 +337,29 @@ impl Default for Status {
     }
 }
 
+fn decoder_for_slices(
+    slices: &[tdigi_core::config::Slice],
+    resource: &Path,
+    fallback: Option<&Path>,
+) -> Result<PathBuf, CommandError> {
+    let decoder_path = if slices
+        .iter()
+        .all(|slice| slice.mode == tdigi_core::decoder::Mode::Cw)
+    {
+        PathBuf::new()
+    } else {
+        discovery::discover(
+            resource,
+            std::env::var_os("PATH")
+                .iter()
+                .flat_map(std::env::split_paths),
+            fallback,
+        )
+        .map_err(|e| CommandError::new("Decoder", e, Some("fallback")))?
+    };
+    Ok(decoder_path)
+}
+
 #[derive(Default)]
 struct Inner {
     state: Snapshot,
@@ -351,7 +376,10 @@ struct Inner {
     pending_replay: Option<PathBuf>,
     settings_path: Option<PathBuf>,
     startup_done: bool,
-    pending_band: Option<Applied>,
+    pending_band: Option<(Applied, PathBuf)>,
+    decoder_resource: PathBuf,
+    decoder_fallback: Option<PathBuf>,
+    verify_replay: bool,
 }
 
 impl Inner {
@@ -429,6 +457,11 @@ impl Controller {
             pending_replay,
             ..Inner::default()
         })))
+    }
+
+    pub fn with_replay_verification(self, enabled: bool) -> Self {
+        self.0.lock().unwrap().verify_replay = enabled;
+        self
     }
 
     pub fn with_null_audio(self, enabled: bool) -> Self {
@@ -595,11 +628,19 @@ impl Controller {
             {
                 return Ok(inner.state.status.clone());
             }
-            inner.monitor.as_ref().unwrap().retune_band(CentreRetune {
-                center_hz: requested.center_hz,
-                slices: applied.config.slices.clone(),
-            });
-            inner.pending_band = Some(applied);
+            let decoder = decoder_for_slices(
+                &applied.config.slices,
+                &inner.decoder_resource,
+                inner.decoder_fallback.as_deref(),
+            )?;
+            inner.monitor.as_ref().unwrap().retune_band_with_decoder(
+                CentreRetune {
+                    center_hz: requested.center_hz,
+                    slices: applied.config.slices.clone(),
+                },
+                Some(decoder.clone()),
+            );
+            inner.pending_band = Some((applied, decoder));
             inner.state.last_error = None;
             inner.state.retuning = true;
             inner.state.sequence += 1;
@@ -802,23 +843,7 @@ impl Controller {
             }
         };
         let requested = plan.requested();
-        let decoder_path = if plan
-            .config
-            .slices
-            .iter()
-            .all(|slice| slice.mode == tdigi_core::decoder::Mode::Cw)
-        {
-            PathBuf::new()
-        } else {
-            discovery::discover(
-                resource,
-                std::env::var_os("PATH")
-                    .iter()
-                    .flat_map(std::env::split_paths),
-                fallback,
-            )
-            .map_err(|e| CommandError::new("Decoder", e, Some("fallback")))?
-        };
+        let decoder_path = decoder_for_slices(&plan.config.slices, resource, fallback)?;
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
@@ -855,7 +880,10 @@ impl Controller {
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
-        let null_audio = self.0.lock().unwrap().null_audio;
+        let (null_audio, verify_replay) = {
+            let inner = self.0.lock().unwrap();
+            (inner.null_audio, inner.verify_replay)
+        };
         let vfo = VfoState::initial(&*source, generation, effective.dial_hz);
         let view = ScopeView::full(info.rf_center_hz, info.rate_hz);
         let control = MonitorControl::default();
@@ -874,6 +902,8 @@ impl Controller {
             state.sequence += 1;
             inner.progress = Some(session.progress());
             inner.monitor = Some(control.clone());
+            inner.decoder_resource = resource.to_owned();
+            inner.decoder_fallback = fallback.map(Path::to_owned);
         }
         let retain_history = requested.source == "file";
         let observe = |info: SourceInfo,
@@ -937,7 +967,7 @@ impl Controller {
                         if inner.state.phase != Phase::Running {
                             return;
                         }
-                        let Some(plan) = inner.pending_band.take() else {
+                        let Some((plan, decoder)) = inner.pending_band.take() else {
                             return;
                         };
                         // Apply actual hardware state even if writing remembered settings fails.
@@ -950,6 +980,7 @@ impl Controller {
                         let paused = outcome.provenance != CentreProvenance::Verified;
                         state.decoding_paused = paused;
                         let active = state.effective.as_mut().unwrap();
+                        active.decoder_path = decoder;
                         active.center_hz = outcome.info.rf_center_hz;
                         active.offset_hz = offset;
                         active.dial_hz = active.center_hz + offset;
@@ -1049,7 +1080,7 @@ impl Controller {
                             Err("Audio output unavailable in this build".into())
                         }
                     }),
-                    offline_drain: false,
+                    offline_drain: verify_replay && requested.source == "file",
                     observer: Box::new(observe),
                 },
             )
