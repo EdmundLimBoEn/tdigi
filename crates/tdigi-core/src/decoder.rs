@@ -226,23 +226,40 @@ impl Jt9Backend {
     }
 }
 
-// AppImage's library paths belong to the webview, not a host-installed decoder.
+// AppImage's GUI runtime and the private decoder must not load each other's libraries.
 #[cfg(target_os = "linux")]
 fn isolate_host_decoder(command: &mut Command, executable: &Path) {
     let Some(root) = env::var_os("APPDIR").and_then(|path| fs::canonicalize(path).ok()) else {
         return;
     };
-    if executable.starts_with(&root) {
-        return;
-    }
+    let bundled = root.join("usr/lib/TDIGI/decoders/ws/jt9");
+    let private = bundled
+        .canonicalize()
+        .is_ok_and(|path| path == executable && path.starts_with(&root));
     for key in [
         "PATH",
         "LD_LIBRARY_PATH",
         "QT_PLUGIN_PATH",
         "QT_QPA_PLATFORM_PLUGIN_PATH",
         "QML2_IMPORT_PATH",
+        "QML_IMPORT_PATH",
+        "GIO_EXTRA_MODULES",
+        "GTK_PATH",
+        "GTK_MODULES",
+        "GI_TYPELIB_PATH",
+        "PYTHONPATH",
+        "PERLLIB",
+        "PERL5LIB",
+        "GST_PLUGIN_SYSTEM_PATH",
+        "GST_PLUGIN_SYSTEM_PATH_1_0",
+        "GST_PLUGIN_PATH",
+        "GST_PLUGIN_PATH_1_0",
+        "XDG_DATA_DIRS",
+        "XDG_CONFIG_DIRS",
     ] {
-        if let Some(value) = env::var_os(key) {
+        if private && key != "PATH" {
+            command.env_remove(key);
+        } else if let Some(value) = env::var_os(key) {
             let paths = host_paths(&root, &value);
             if paths.is_empty() {
                 command.env_remove(key);
@@ -251,13 +268,194 @@ fn isolate_host_decoder(command: &mut Command, executable: &Path) {
             }
         }
     }
+    // Single-path values (including generated GTK/GIO caches) are not lists.
+    for key in [
+        "GIO_MODULE_DIR",
+        "GDK_PIXBUF_MODULEDIR",
+        "GDK_PIXBUF_MODULE_FILE",
+        "GTK_IM_MODULE_FILE",
+        "GTK_EXE_PREFIX",
+        "GTK_DATA_PREFIX",
+        "GSETTINGS_SCHEMA_DIR",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "PYTHONUSERBASE",
+        "GST_REGISTRY",
+        "GST_REGISTRY_1_0",
+        "GST_PLUGIN_SCANNER",
+        "GST_PLUGIN_SCANNER_1_0",
+    ] {
+        if private || env::var_os(key).is_some_and(|path| inside_appdir(&root, Path::new(&path))) {
+            command.env_remove(key);
+        }
+    }
+    // PYTHONHOME can be either a prefix or a prefix:exec_prefix pair.
+    // Removing just one half changes the interpretation of the remaining path.
+    if private
+        || env::var_os("PYTHONHOME")
+            .is_some_and(|value| env::split_paths(&value).any(|path| inside_appdir(&root, &path)))
+    {
+        command.env_remove("PYTHONHOME");
+    }
+    if private {
+        command.env("LD_LIBRARY_PATH", bundled.parent().unwrap().join("lib"));
+        command.env_remove("LD_PRELOAD");
+        command.env_remove("QT_QPA_PLATFORM");
+    } else if let Some(value) = env::var_os("LD_PRELOAD") {
+        // The loader accepts both colon- and whitespace-separated objects.
+        let value = value.to_string_lossy();
+        let paths = value
+            .split(|c: char| c == ':' || c.is_ascii_whitespace())
+            .filter(|entry| !entry.is_empty() && !inside_appdir(&root, Path::new(entry)))
+            .collect::<Vec<_>>();
+        if paths.is_empty() {
+            command.env_remove("LD_PRELOAD");
+        } else {
+            command.env("LD_PRELOAD", paths.join(":"));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn inside_appdir(root: &Path, path: &Path) -> bool {
+    // Resolve existing ancestors too: an injected symlink may lead to an absent subdir.
+    if path
+        .ancestors()
+        .find_map(|ancestor| fs::canonicalize(ancestor).ok())
+        .is_some_and(|ancestor| ancestor.starts_with(root))
+    {
+        return true;
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized.starts_with(root)
 }
 
 #[cfg(target_os = "linux")]
 fn host_paths(root: &Path, value: &std::ffi::OsStr) -> Vec<PathBuf> {
     env::split_paths(value)
-        .filter(|path| !fs::canonicalize(path).is_ok_and(|path| path.starts_with(root)))
+        .filter(|path| !path.as_os_str().is_empty() && !inside_appdir(root, path))
         .collect()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn appimage_paths_exclude_gui_and_empty_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("AppDir");
+    fs::create_dir(&root).unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    let external = dir.path().join("AppDir-other");
+    let absent = root.join("usr/lib/absent");
+    let inputs = [
+        PathBuf::new(),
+        alias.clone(),
+        alias.join("not-present"),
+        absent,
+        root.join("usr/../lib"),
+        external.clone(),
+    ];
+    assert_eq!(
+        host_paths(&root, &env::join_paths(inputs).unwrap()),
+        vec![external]
+    );
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn appimage_fallback_child_uses_host_modules() {
+    use std::os::unix::fs::PermissionsExt;
+    // A separate test process prevents environment changes from affecting
+    // other concurrently running tests.
+    if env::var_os("TDIGI_TEST_FALLBACK_CHILD").is_some() {
+        let backend = Jt9Backend::new(
+            Path::new(&env::var_os("TDIGI_TEST_FALLBACK_CHILD").unwrap()),
+            "test".into(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            backend
+                .invoke("unused.wav", &Cancel::default())
+                .unwrap()
+                .trim(),
+            "host-only"
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("AppDir");
+    fs::create_dir(&root).unwrap();
+    let gui = root.join("usr/lib");
+    let host = dir.path().join("host");
+    let fallback = dir.path().join("jt9");
+    fs::write(
+        &fallback,
+        format!(
+            r#"#!/bin/sh
+set -eu
+test "$GTK_PATH" = "{host}"
+test "$XDG_DATA_DIRS" = "{host}"
+test "$GI_TYPELIB_PATH" = "{host}"
+test "$QT_PLUGIN_PATH" = "{host}"
+test "$PYTHONPATH" = "{host}"
+test "$PERLLIB" = "{host}"
+test "$PERL5LIB" = "{host}"
+test "$GST_PLUGIN_SYSTEM_PATH" = "{host}"
+test "$GST_PLUGIN_SYSTEM_PATH_1_0" = "{host}"
+test "$GST_PLUGIN_PATH" = "{host}"
+test "$GST_PLUGIN_PATH_1_0" = "{host}"
+test -z "${{PYTHONHOME+x}}"
+test -z "${{GIO_MODULE_DIR+x}}"
+test -z "${{GDK_PIXBUF_MODULE_FILE+x}}"
+test -z "${{GSETTINGS_SCHEMA_DIR+x}}"
+echo host-only
+"#,
+            host = host.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fallback, fs::Permissions::from_mode(0o755)).unwrap();
+    let mixed = env::join_paths([&gui, &host]).unwrap();
+    let result = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "decoder::appimage_fallback_child_uses_host_modules",
+            "--nocapture",
+        ])
+        .env("TDIGI_TEST_FALLBACK_CHILD", &fallback)
+        .env("APPDIR", &root)
+        .env("GTK_PATH", &mixed)
+        .env("XDG_DATA_DIRS", &mixed)
+        .env("GI_TYPELIB_PATH", &mixed)
+        .env("QT_PLUGIN_PATH", &mixed)
+        .env("PYTHONHOME", &mixed)
+        .env("PYTHONPATH", &mixed)
+        .env("PERLLIB", &mixed)
+        .env("PERL5LIB", &mixed)
+        .env("GST_PLUGIN_SYSTEM_PATH", &mixed)
+        .env("GST_PLUGIN_SYSTEM_PATH_1_0", &mixed)
+        .env("GST_PLUGIN_PATH", &mixed)
+        .env("GST_PLUGIN_PATH_1_0", &mixed)
+        .env("GIO_MODULE_DIR", &gui)
+        .env("GDK_PIXBUF_MODULE_FILE", gui.join("loaders.cache"))
+        .env("GSETTINGS_SCHEMA_DIR", &gui)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+        "{result:?}"
+    );
 }
 
 fn read_bounded(mut reader: impl Read, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
@@ -492,10 +690,14 @@ mod tests {
         #[cfg(windows)]
         let mut decoder = {
             let exe = dir.path().join("wrapper.cmd");
-            fs::write(&exe, concat!(
-                "@echo off\r\n",
-                "powershell.exe -NoProfile -Command \"New-Item -ItemType File -Path ready | Out-Null; Start-Sleep -Seconds 30\"\r\n",
-            )).unwrap();
+            fs::write(
+                &exe,
+                concat!(
+                    "@echo off\r\n",
+                    "cmd.exe /D /C \"echo ready>ready & ping.exe -n 31 127.0.0.1 >nul\"\r\n",
+                ),
+            )
+            .unwrap();
             Jt9Backend::new(&exe, "ft8".into(), 0).unwrap()
         };
         let ready = decoder.workdir.path().join("ready");

@@ -1,0 +1,15 @@
+{
+  "bundle": {
+    "resources": {
+      "../../packaging/generated/RUST-NOTICES.html": "RUST-NOTICES.html",
+      "../../packaging/generated/windows/THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
+      "../../packaging/generated/windows/source-index.json": "source-index.json",
+      "../../packaging/generated/windows/licenses/": "licenses/",
+      "../../packaging/generated/windows/decoders/ws/": "decoders/ws/",
+      "../../LICENSE": "LICENSE"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "skip" }
+    }
+  }
+}

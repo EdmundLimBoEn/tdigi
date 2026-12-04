@@ -1,5 +1,11 @@
 name: desktop
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: desktop-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 env:
@@ -30,6 +36,7 @@ jobs:
           echo "TDIGI_JT9=$(command -v jt9)" >> "$GITHUB_ENV"
           echo "TDIGI_FT8SIM=$(command -v ft8sim)" >> "$GITHUB_ENV"
       - run: node --experimental-default-type=module crates/tdigi-app/tests/feed.test.mjs
+      - run: python3 packaging/notices.py --check
       - run: cargo fmt --all --check
       - run: cargo clippy --locked -p tdigi-app --all-targets -- -D warnings
       - run: cargo clippy --locked -p tdigi-app --all-targets --features custom-protocol -- -D warnings
@@ -128,7 +135,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
@@ -142,9 +149,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Extract verified external decoder for tests only
+      - uses: actions/cache/restore@v4
+        id: windows-inputs
+        with:
+          path: ${{ runner.temp }}/tdigi-windows-cache
+          key: tdigi-win-${{ hashFiles('packaging/windows/msys2.lock.json','packaging/ws/inputs.lock.json') }}
+      - name: Build and stage the audited WS decoder
         shell: pwsh
         run: ./packaging/windows/stage.ps1
+      - uses: actions/cache/save@v4
+        if: always() && steps.windows-inputs.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/tdigi-windows-cache
+          key: ${{ steps.windows-inputs.outputs.cache-primary-key }}
       - name: Install verified Tauri CLI
         shell: pwsh
         run: |
@@ -171,12 +188,96 @@ jobs:
         working-directory: crates/tdigi-app
         run: |
           cargo tauri --version
-          cargo tauri build --ci --bundles nsis --config ../../packaging/tauri-bundle.json -- --locked
-      - name: Verify silent install, real webview and external decoder
+          cargo tauri build --ci --bundles nsis --config ../../packaging/tauri-bundled-windows.json -- --locked
+      - name: Verify silent install, real webview, bundled decoder and missing DLL mutation
         shell: pwsh
         run: ./packaging/windows/check-installed.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: tdigi-windows-x86_64
           path: dist/windows/*
+          if-no-files-found: error
+
+  appimage-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: appimage-inputs
+        with:
+          path: ~/.cache/tdigi-appimage
+          key: tdigi-appimage-${{ hashFiles('packaging/appimage/Dockerfile', 'packaging/appimage/*.lock*', 'packaging/ws/inputs.lock.json', 'Cargo.lock') }}
+      - name: Build pinned Jammy AppImage and source pack
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash packaging/appimage/build.sh dist/appimage-build
+      - name: Rebuild final AppImage in a second clean container
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          GITHUB_RUN_ID=0 bash packaging/appimage/build.sh dist/appimage-rebuild
+          first=$(sha256sum dist/appimage-build/product/TDIGI-x86_64.AppImage | cut -d' ' -f1)
+          second=$(sha256sum dist/appimage-rebuild/product/TDIGI-x86_64.AppImage | cut -d' ' -f1)
+          printf 'First image: %s\nSecond image: %s\n' "$first" "$second" | tee dist/appimage-build/product/image-reproducibility.txt
+          if [[ "$first" != "$second" ]]; then
+            diff -u dist/appimage-build/product/source-index.json dist/appimage-rebuild/product/source-index.json || true
+            exit 1
+          fi
+          (cd dist/appimage-build/product && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+      - uses: actions/cache/save@v4
+        if: always() && steps.appimage-inputs.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/tdigi-appimage
+          key: ${{ steps.appimage-inputs.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tdigi-appimage-candidate
+          path: dist/appimage-build/
+          compression-level: 0
+          if-no-files-found: error
+
+  appimage-smoke:
+    needs: appimage-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:24.04
+            os: ubuntu
+          - image: archlinux:latest
+            os: arch
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tdigi-appimage-candidate
+          path: dist/appimage-build
+      - name: Check exact AppImage, bundled decoder replay and missing decoder mutation
+        run: bash packaging/appimage/smoke.sh '${{ matrix.image }}' dist/appimage-build 'dist/appimage-smoke/${{ matrix.os }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tdigi-appimage-smoke-${{ matrix.os }}
+          path: dist/appimage-smoke/${{ matrix.os }}
+          if-no-files-found: error
+
+  appimage-publish:
+    needs: appimage-smoke
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tdigi-appimage-candidate
+          path: dist/appimage-build
+      - name: Verify delivered files
+        working-directory: dist/appimage-build/product
+        run: sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tdigi-appimage-x86_64
+          path: dist/appimage-build/product/
+          compression-level: 0
           if-no-files-found: error

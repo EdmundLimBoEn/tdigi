@@ -1,0 +1,10 @@
+{
+  "lib/ft8_decode.f90": {
+    "replace": "    use shmem, only: shmem_lock, shmem_unlock",
+    "with": "    ! No shared-memory interface in TDIGI's file-only target."
+  },
+  "lib/ft8/ft8b.f90": {
+    "remove_from": "function bessi0(x)",
+    "through": "end function bessi0"
+  }
+}
