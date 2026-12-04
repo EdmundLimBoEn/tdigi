@@ -1,8 +1,6 @@
 # Install and test TDIGI on Arch Linux
 
-Target: Edmund's Arch ThinkPad with an RTL-SDR Blog V4 and passive antenna. TDIGI runs on the ThinkPad rather than on edserve.
-
-**M0 scope:** install the desktop shell, observe its live backend heartbeat, and run a file replay. The shell has no native USB device picker or spectrum yet. M2 adds SoapySDR and native receiver controls; M4 adds the full activity feed and waterfall. Do not interpret a successful M0 replay as a physical radio test.
+Use the native Arch package on the ThinkPad with the RTL-SDR Blog V4 or V4 Lite and a passive antenna. A file replay checks the decoder installation. The live test below checks USB access, tuning and reception through the same application.
 
 ## Install the native package
 
@@ -10,7 +8,7 @@ Target: Edmund's Arch ThinkPad with an RTL-SDR Blog V4 and passive antenna. TDIG
 
 	```sh
 	sudo pacman -Syu
-	sudo pacman -S --needed base-devel git
+	sudo pacman -S --needed base-devel git soapysdr soapyrtlsdr rtl-sdr
 	```
 
 2. Arch Extra does not provide wsjtx as of the 4 December 2026 design check. Build the two reviewed AUR recipes in dependency order. Run makepkg as your normal user, not root. Review the pinned PKGBUILDs and install their declared repository dependencies with pacman.
@@ -59,7 +57,7 @@ tdigi-desktop --replay "$PWD/examples/m1-file.yaml"
 
 The YAML resolves its IQ path relative to the YAML itself. The receiver should reach the finished phase without an error. Closing or stopping a running replay cancels the decoder. See [M1](M1.md) for the two expected test messages and the equivalent CLI invocation. The complete feed and waterfall are M4 work.
 
-On Ubuntu 24.04, download the `tdigi-deb-x86_64` artifact, verify its SHA256SUMS, and install with `sudo apt install ./TDIGI_*.deb` (use the actual artifact filename). System packages supply GTK/WebKitGTK and wsjtx. The Debian package does not include the native SoapySDR adapter. AppImage distribution is deferred pending a bundled-library source and notice audit.
+On Ubuntu 24.04, download the `tdigi-deb-x86_64` artifact, verify its SHA256SUMS, and install with `sudo apt install ./TDIGI_*.deb` (use the actual artifact filename). The package enables native SoapySDR. System packages supply the RTL module, GTK/WebKitGTK and wsjtx. AppImage distribution is deferred pending a bundled-library source and notice audit.
 
 ## Reproduce the desktop smoke test on Ubuntu or Debian
 
@@ -70,7 +68,7 @@ sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
 	build-essential pkg-config ca-certificates curl wget file \
 	libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev \
-	librsvg2-dev wsjtx python3 xvfb xauth dbus-daemon \
+	librsvg2-dev libsoapysdr-dev wsjtx python3 xvfb xauth dbus-daemon \
 	imagemagick fonts-dejavu-core libgl1-mesa-dri
 rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
 cargo +1.100.1 install tauri-cli --version '=2.13.0' --locked
@@ -79,7 +77,7 @@ cargo +1.100.1 install tauri-cli --version '=2.13.0' --locked
 Build with embedded UI assets and use the headless test:
 
 ```sh
-cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol
+cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol,soapy
 scripts/smoke-ui.sh --app "$PWD/target/release/tdigi-desktop"
 ```
 
@@ -88,18 +86,35 @@ The M0 test launches the real app in Xvfb and checks increasing DOM heartbeat va
 ```sh
 cargo +1.100.1 install cargo-about --version 0.9.3 --locked --features cli
 bash packaging/generate-notices.sh linux
-(cd crates/tdigi-app && cargo +1.100.1 tauri build --ci --bundles deb --config ../../packaging/tauri-bundle.json -- --locked)
+(cd crates/tdigi-app && cargo +1.100.1 tauri build --ci --features soapy --bundles deb --config ../../packaging/tauri-bundle.json -- --locked)
 mkdir -p dist/deb
 packaging/deb/system-only.sh target/release/bundle/deb/TDIGI_0.1.0_amd64.deb dist/deb/TDIGI_0.1.0_amd64.deb
 ```
 
 Only distribute the repacked .deb: the script removes the unused native GStreamer asset plugin that Tauri automatically bundles and rejects any other extra native executable.
 
-M2 adds `libsoapysdr-dev` for native device builds, and `soapysdr-tools soapysdr-module-rtlsdr rtl-sdr` for the RTL hardware test.
+For the RTL hardware test on Ubuntu or Debian, also install `soapysdr-tools soapysdr-module-rtlsdr rtl-sdr`.
 
-## Prepare the RTL-SDR for M2
+## RTL-SDR Blog V4 / V4 Lite
 
-These steps qualify the host driver independently of the desktop app. They require the real dongle. Do not expect them to qualify the M0 shell's native USB support.
+Use Osmocom rtl-sdr 2.0.3 or newer (Arch dependency `rtl-sdr>=1:2.0.3`), or a compatible rtl-sdr-blog driver. The AUR recipe currently declares an unversioned `provides=(rtl-sdr)`. Use the Extra package to satisfy TDIGI’s versioned dependency with pacman. Both models use tuner mode with automatic 28.8 MHz HF upconversion and the bias tee off. Run `lsusb -d 0bda:2838` to find the shared Realtek USB ID. To distinguish the models, run `rtl_test -s 2048000` and compare the startup lines. Stop it with Ctrl-C before starting TDIGI.
+
+| USB manufacturer / product | Expected tuner line | Expected model line |
+| --- | --- | --- |
+| `RTLSDRBlog / Blog V4` | `Found Rafael Micro R828D tuner` | `RTL-SDR Blog V4 Detected` |
+| `RTLSDRBlog / Blog V4L` | `Found Rafael Micro R820T tuner` | `RTL-SDR Blog V4 Lite Detected` |
+
+If the dongle is busy, close other SDR applications, run `lsmod | grep dvb_usb_rtl28xxu`, and check `lsusb -t` for the bound driver. If DVB has claimed the dongle, release it with `sudo modprobe -r dvb_usb_rtl28xxu`. Arch normally ships the blacklist in `/usr/lib/modprobe.d/rtlsdr.conf`. If the entry is missing, add this line to `/etc/modprobe.d/blacklist-rtlsdr.conf` and reconnect the dongle. [Arch package files](https://archlinux.org/packages/extra/x86_64/rtl-sdr/files/)
+
+```conf
+blacklist dvb_usb_rtl28xxu
+```
+
+SoapyRTLSDR 0.3.4 can report a 24 MHz lower limit for the V4 Lite. TDIGI's `include_blog_hf` includes the down-to-300 kHz tuner range for the matching USB identity. In Settings, check the model label, then start reception and verify the center-frequency readback. [SoapyRTLSDR frequency ranges](https://github.com/pothosware/SoapyRTLSDR/blob/soapy-rtlsdr-0.3.4/Settings.cpp#L400-L499)
+
+## Receive FT8 on the ThinkPad
+
+Run the USB checks and TDIGI as the signed-in desktop user.
 
 1. Install the Extra packages after a full upgrade:
 
@@ -115,7 +130,7 @@ These steps qualify the host driver independently of the desktop app. They requi
 	sudo usermod -aG rtlsdr "$USER"
 	```
 
-3. Close other SDR processes. Use `lsusb -t` to see whether the DVB kernel driver has claimed the dongle. Arch's rtl-sdr package ships `/usr/lib/modprobe.d/rtlsdr.conf` with the `dvb_usb_rtl28xxu` blacklist. Reboot or reconnect the dongle if the module was already bound. Only if the packaged blacklist entry is missing and DVB is claiming the device, add a local entry under `/etc/modprobe.d/` and reboot. See the [rtl-sdr package file list](https://archlinux.org/packages/extra/x86_64/rtl-sdr/files/).
+3. Confirm USB access and model identification using the checks above.
 
 4. Run the following as your signed-in user. Stop rtl_test with Ctrl-C before probing the same device.
 
@@ -126,22 +141,21 @@ These steps qualify the host driver independently of the desktop app. They requi
 	SoapySDRUtil --probe="driver=rtlsdr,serial=<actual>"
 	```
 
-	Replace `<actual>` with the discovered serial. Record the USB identity, driver, gain range, sample rates and RF ranges. Use normal tuner mode for the V4. SoapyRTLSDR 0.3.4 recognizes the exact V4 product string when advertising the HF range, while librtlsdr 2.0.3 supports both V4 and V4L. The M2 adapter must account for this difference and verify tuning readback before accepting HF reception. See the [tagged SoapyRTLSDR frequency-range implementation](https://github.com/pothosware/SoapyRTLSDR/blob/soapy-rtlsdr-0.3.4/Settings.cpp#L400-L499).
+	Replace `<actual>` with the discovered serial. Record the USB identity, driver, gain range, sample rates and RF ranges.
 
 5. Check `timedatectl status` or your NTP client's sync status. The PC's UTC clock should be accurate to within one second for FT8.
 
-For current live reception using a separately operated rtl_tcp receiver and the CLI, follow the [M1 live receiver test](M1.md#live-rtl-sdr-hardware-test-pending). After M2 lands, select the discovered device in TDIGI and use the normal tuner profile. Start with a passive antenna, bias tee off, 2.048 MS/s and auto gain. The target RF center is 14.050 MHz with a +24 kHz USB offset, giving a 14.074 MHz dial. If quiet, try 7.050 MHz with the same offset for 7.074 MHz. Stop the session before changing settings, then restart with a supported manual gain if needed.
+6. Launch `tdigi-desktop`. Open Settings, choose SoapySDR, scan, and select the device matching your serial and RX channel 0. Use the 20 m preset, 2,048,000 samples/s and automatic gain. Apply the selection and start receiving. Check the 14,050,000 Hz center and +24,000 Hz slice offset, which place the USB dial at **14.074 MHz**. The RTL driver handles V4 frequency translation. Leave the passive antenna unpowered.
 
-For the M2/M4 physical qualification, observe four or more complete UTC slots on an active band. Compare observations with a same-band public KiwiSDR, WebSDR or PSKReporter and note the remote location and time. Propagation and reporting delay mean remote observations are not an exact golden list for a local receiver.
+7. Observe at least four complete 15-second UTC slots after the first partial slot. If reception is quiet, stop, try the 40 m preset (7,050,000 Hz center, **7.074 MHz** dial), apply and restart. Then try a manual gain in dB within the probed range. Record the requested and applied settings and whether decoded slots and messages increase. Overflow incidents, known dropped IQ samples, unknown-length gaps and dropped decoder slots measure different conditions.
+
+8. Compare the same UTC slots with a public KiwiSDR or WebSDR tuned to the same dial, or use PSKReporter observations for that band and time. Include the comparison receiver's location. Propagation and reporting delays affect which callsigns appear.
+
+If a system-installed module crashes during an all-device scan, try the RTL-only `--find` command above. When it finds the dongle, open **File / receive YAML** in Settings and load the [Soapy YAML example](../examples/m2-soapy.yaml) with your own serial. This path enumerates only the configured driver. Manual gain uses `gain: {manual_db: 19.7}`. For a networked rtl_tcp receiver, see the [M1 live receiver guide](M1.md#live-rtl-sdr-hardware-test-pending).
 
 ## Report results
 
-Send the following with the M0 test:
-
-- Arch version and kernel, package build SHA and checksum result.
-- Whether the window launched, the heartbeat advanced, and a replay finished.
-- Screenshot and any error messages. If the launch fails, include the ldd output.
-
-After M2/M4, also send the driver and module versions, USB identity and probe result. Include receiver settings, RF center and dial, UTC intervals, sample and decoder counters, and observed messages with DF, SNR and DT. State the antenna and gain used, and include the remote comparison and screenshot. If no reception occurs, send those same details and a file-replay sanity check.
-
-No physical-radio qualification is implied by CI.
+- Arch version, kernel, TDIGI build SHA, package checksum and output of `pacman -Q rtl-sdr soapysdr soapyrtlsdr wsjtx`.
+- Dongle identity, antenna, USB access or driver errors, and output from `SoapySDRUtil --info`, `--find`, `--probe` and `rtl_test`.
+- UTC interval, clock synchronization, driver/serial, gain mode and dB, sample rate, center, offset and resulting dial. Include requested settings and receiver readbacks.
+- Screenshot of receiver status, sample-loss and decoder counters, available FT8 messages, and the remote comparison. Include DF, SNR and DT when available. If reception fails, include the exact error and the outcome of the file-replay test above.

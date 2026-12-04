@@ -1,15 +1,16 @@
-use crate::discovery;
+use crate::{
+    discovery,
+    picker::{self, Applied, Capabilities, Catalog, Receiver, Requested, Scan, Selection},
+};
 use serde::Serialize;
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
+    time::{Duration, Instant},
 };
-use tdigi_core::{
-    Cancel, Decode, Session, SessionStats,
-    config::{Source, load_config, open_source, validate},
-};
+use tdigi_core::{Cancel, Decode, Session, SessionStats, session::SessionProgress};
 use time::format_description::well_known::Rfc3339;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -94,9 +95,13 @@ impl Record {
     }
 }
 
-#[derive(Clone, Default, Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Counters {
+    captured_samples: u64,
+    dropped_samples: u64,
+    overflows: u64,
+    unknown_gaps: u64,
     slots_decoded: u64,
     slots_dropped: u64,
     clipped_samples: u64,
@@ -104,6 +109,10 @@ pub struct Counters {
 impl From<SessionStats> for Counters {
     fn from(stats: SessionStats) -> Self {
         Self {
+            captured_samples: stats.captured_samples,
+            dropped_samples: stats.dropped_samples,
+            overflows: stats.overflows,
+            unknown_gaps: stats.unknown_gaps,
             slots_decoded: stats.slots_decoded,
             slots_dropped: stats.slots_dropped,
             clipped_samples: stats.clipped_samples,
@@ -115,7 +124,10 @@ impl From<SessionStats> for Counters {
 #[serde(rename_all = "camelCase")]
 pub struct Effective {
     source: &'static str,
-    config_path: PathBuf,
+    config_path: Option<PathBuf>,
+    readback: &'static str,
+    timing_source: &'static str,
+    gain_db: Option<f64>,
     rate_hz: u32,
     center_hz: i64,
     offset_hz: i64,
@@ -131,7 +143,9 @@ pub struct Snapshot {
     pub phase: Phase,
     config_revision: u64,
     swl_locked: bool,
-    enabled_source_types: [&'static str; 2],
+    enabled_source_types: &'static [&'static str],
+    requested: Option<Requested>,
+    capabilities: Option<Capabilities>,
     effective: Option<Effective>,
     counters: Option<Counters>,
     decoded_records: u64,
@@ -157,7 +171,9 @@ impl Default for Snapshot {
             phase: Phase::Idle,
             config_revision: 0,
             swl_locked: true,
-            enabled_source_types: ["file", "rtlTcp"],
+            enabled_source_types: picker::ENABLED,
+            requested: None,
+            capabilities: None,
             effective: None,
             counters: None,
             decoded_records: 0,
@@ -170,13 +186,71 @@ impl Default for Snapshot {
 #[derive(Default)]
 struct Inner {
     state: Snapshot,
+    catalog: Catalog,
+    applied: Option<Applied>,
+    probe: Option<Cancel>,
+    progress: Option<Arc<SessionProgress>>,
+    next_progress: Option<Instant>,
     cancel: Option<Cancel>,
     closing: bool,
     pending_replay: Option<PathBuf>,
 }
 
+impl Inner {
+    fn idle(&self, revision: Option<u64>) -> Result<(), CommandError> {
+        if self.closing || self.probe.is_some() || self.state.phase.active() {
+            return Err(CommandError::new(
+                "Busy",
+                "Receiver is active, probing or closing",
+                None,
+            ));
+        }
+        if revision.is_some_and(|r| r != self.state.config_revision) {
+            return Err(CommandError::new(
+                "StaleRevision",
+                "Settings changed. Refresh the source selection.",
+                Some("expectedRevision"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, plan: Applied) {
+        self.state.effective = None;
+        self.state.requested = Some(plan.requested());
+        self.state.capabilities = plan.capabilities.clone();
+        self.applied = Some(plan);
+        self.state.config_revision += 1;
+        self.state.sequence += 1;
+    }
+}
+
+struct ProbeReservation {
+    controller: Controller,
+    catalog: Catalog,
+    cancel: Cancel,
+}
+impl Drop for ProbeReservation {
+    fn drop(&mut self) {
+        self.controller.0.lock().unwrap().probe = None;
+    }
+}
+
+enum Input {
+    Path { path: PathBuf, replay_only: bool },
+    Selected(Box<Applied>),
+}
+
 #[derive(Clone, Default)]
 pub struct Controller(Arc<Mutex<Inner>>);
+
+fn no_selection() -> CommandError {
+    CommandError::new(
+        "Config",
+        "Choose a receive source in Settings",
+        Some("source"),
+    )
+}
 
 impl Controller {
     pub fn new(pending_replay: Option<PathBuf>) -> Self {
@@ -187,7 +261,74 @@ impl Controller {
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        self.0.lock().unwrap().state.clone()
+        let mut inner = self.0.lock().unwrap();
+        let now = Instant::now();
+        if inner.next_progress.is_none_or(|next| now >= next)
+            && let Some(progress) = &inner.progress
+        {
+            let counters = Counters::from(progress.snapshot());
+            if inner.state.counters.as_ref() != Some(&counters) {
+                inner.state.counters = Some(counters);
+                inner.state.sequence += 1;
+            }
+            inner.next_progress = Some(now + Duration::from_millis(500));
+        }
+        inner.state.clone()
+    }
+
+    pub fn working(&self) -> bool {
+        let inner = self.0.lock().unwrap();
+        inner.state.phase.active() || inner.probe.is_some()
+    }
+
+    fn reserve_probe(&self, revision: Option<u64>) -> Result<ProbeReservation, CommandError> {
+        let mut inner = self.0.lock().unwrap();
+        inner.idle(revision)?;
+        let cancel = Cancel::new();
+        inner.probe = Some(cancel.clone());
+        Ok(ProbeReservation {
+            controller: self.clone(),
+            catalog: inner.catalog.clone(),
+            cancel,
+        })
+    }
+
+    pub fn list_sources(&self) -> Result<Scan, CommandError> {
+        let mut probe = self.reserve_probe(None)?;
+        let scan = probe.catalog.scan(&probe.cancel);
+        self.0.lock().unwrap().catalog = std::mem::take(&mut probe.catalog);
+        scan
+    }
+
+    pub fn select_source(
+        &self,
+        revision: u64,
+        selection: Selection,
+    ) -> Result<Snapshot, CommandError> {
+        let probe = self.reserve_probe(Some(revision))?;
+        let applied = Applied::select(selection, &probe.catalog, &probe.cancel)?;
+        let mut inner = self.0.lock().unwrap();
+        if inner.closing {
+            return Err(CommandError::new("Closing", "Window is closing", None));
+        }
+        inner.apply(applied);
+        Ok(inner.state.clone())
+    }
+
+    pub fn set_receiver(
+        &self,
+        revision: u64,
+        receiver: Receiver,
+    ) -> Result<Snapshot, CommandError> {
+        let mut inner = self.0.lock().unwrap();
+        inner.idle(Some(revision))?;
+        let applied = inner
+            .applied
+            .as_ref()
+            .ok_or_else(no_selection)?
+            .updated(receiver)?;
+        inner.apply(applied);
+        Ok(inner.state.clone())
     }
 
     pub fn take_replay(&self) -> Option<PathBuf> {
@@ -201,28 +342,44 @@ impl Controller {
         resource: PathBuf,
         replay_only: bool,
     ) -> Result<Snapshot, CommandError> {
-        let (accepted, cancel) = {
+        self.begin(Some((config_path, replay_only)), None, fallback, resource)
+    }
+
+    pub fn start_selected(
+        &self,
+        revision: u64,
+        fallback: Option<PathBuf>,
+        resource: PathBuf,
+    ) -> Result<Snapshot, CommandError> {
+        self.begin(None, Some(revision), fallback, resource)
+    }
+
+    fn begin(
+        &self,
+        path: Option<(PathBuf, bool)>,
+        revision: Option<u64>,
+        fallback: Option<PathBuf>,
+        resource: PathBuf,
+    ) -> Result<Snapshot, CommandError> {
+        let (accepted, cancel, input) = {
             let mut inner = self.0.lock().unwrap();
-            if inner.closing || inner.state.phase.active() {
-                return Err(CommandError::new(
-                    "Busy",
-                    "A receive session is already active or closing",
-                    None,
-                ));
-            }
+            inner.idle(revision)?;
+            let input = match path {
+                Some((path, replay_only)) => Input::Path { path, replay_only },
+                None => Input::Selected(Box::new(inner.applied.clone().ok_or_else(no_selection)?)),
+            };
             let cancel = Cancel::new();
             inner.cancel = Some(cancel.clone());
             let state = &mut inner.state;
             state.session_id += 1;
             state.sequence += 1;
-            state.config_revision += 1;
             state.phase = Phase::Starting;
             state.records.clear();
             state.last_error = None;
             state.counters = None;
             state.decoded_records = 0;
             state.effective = None;
-            (state.clone(), cancel)
+            (state.clone(), cancel, input)
         };
         let generation = accepted.session_id;
         let controller = self.clone();
@@ -230,23 +387,20 @@ impl Controller {
         thread::spawn(move || {
             let worker_controller = controller.clone();
             let worker = thread::spawn(move || {
-                worker_controller.run(
-                    generation,
-                    &config_path,
-                    fallback.as_deref(),
-                    &resource,
-                    &cancel,
-                    replay_only,
-                )
+                worker_controller.run(generation, input, fallback.as_deref(), &resource, &cancel)
             });
             let result = worker.join().unwrap_or_else(|_| {
                 Err(CommandError::new("Worker", "Receive worker panicked", None))
             });
             let mut inner = controller.0.lock().unwrap();
-            let state = &mut inner.state;
-            if state.session_id != generation {
+            if inner.state.session_id != generation {
                 return;
             }
+            if let Some(progress) = inner.progress.take() {
+                inner.state.counters = Some(progress.snapshot().into());
+            }
+            inner.next_progress = None;
+            let state = &mut inner.state;
             let stopping = state.phase == Phase::Stopping;
             state.sequence += 1;
             match result {
@@ -272,35 +426,24 @@ impl Controller {
     fn run(
         &self,
         generation: u64,
-        config_path: &Path,
+        input: Input,
         fallback: Option<&Path>,
         resource: &Path,
         cancel: &Cancel,
-        replay_only: bool,
     ) -> Result<SessionStats, CommandError> {
-        let config = load_config(config_path)
-            .map_err(|e| CommandError::new("Config", e, Some("configPath")))?;
-        let live = matches!(config.source, Source::RtlTcp { .. });
-        validate(&config, live && !replay_only)
-            .map_err(|e| CommandError::new("Config", e, Some("configPath")))?;
-        let (source_type, rate_hz, center_hz) = match &config.source {
-            Source::File { rate, freq_hz, .. } => ("file", *rate, *freq_hz),
-            Source::RtlTcp {
-                rate,
-                freq_hz,
-                bias_tee,
-                ..
-            } => {
-                if *bias_tee {
-                    return Err(CommandError::new(
-                        "Config",
-                        "Desktop receive requires bias_tee: false",
-                        Some("biasTee"),
-                    ));
+        let plan = match input {
+            Input::Selected(plan) => *plan,
+            Input::Path { path, replay_only } => {
+                let plan = Applied::from_path(path, replay_only, cancel)?;
+                let mut inner = self.0.lock().unwrap();
+                if cancel.is_cancelled() || inner.state.session_id != generation {
+                    return Ok(SessionStats::default());
                 }
-                ("rtlTcp", *rate, *freq_hz)
+                inner.apply(plan.clone());
+                plan
             }
         };
+        let requested = plan.requested();
         let decoder_path = discovery::discover(
             resource,
             std::env::var_os("PATH")
@@ -309,26 +452,49 @@ impl Controller {
             fallback,
         )
         .map_err(|e| CommandError::new("Decoder", e, Some("fallback")))?;
-        let slice = config.slices.into_iter().next().expect("validated slice");
+        if cancel.is_cancelled() {
+            return Ok(SessionStats::default());
+        }
+        let source = plan
+            .open(cancel)
+            .map_err(|e| CommandError::new("Open", e, None))?;
+        let info = source.info();
+        let slice = &plan.config.slices[0];
         let effective = Effective {
-            source: source_type,
-            config_path: config_path.to_owned(),
-            rate_hz,
-            center_hz,
+            source: requested.source,
+            config_path: plan.path,
+            timing_source: if source.is_live() {
+                "hostArrivalUtc"
+            } else {
+                "fileUtc"
+            },
+            readback: match requested.source {
+                "soapy" => "driver",
+                "file" => "fileMetadata",
+                _ => "requested",
+            },
+            gain_db: source.gain_db(),
+            rate_hz: info.rate_hz,
+            center_hz: info.rf_center_hz,
             offset_hz: slice.offset_hz,
-            dial_hz: center_hz + slice.offset_hz,
+            dial_hz: info
+                .rf_center_hz
+                .checked_add(slice.offset_hz)
+                .ok_or_else(|| {
+                    CommandError::new("Open", "Applied dial frequency is out of range", None)
+                })?,
             decoder_path,
         };
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
-        let source =
-            open_source(config.source, cancel).map_err(|e| CommandError::new("Open", e, None))?;
-        if cancel.is_cancelled() {
-            return Ok(SessionStats::default());
-        }
-        let session = Session::new(source, slice.name, slice.offset_hz, &effective.decoder_path)
-            .map_err(|e| CommandError::new("Decoder", e, None))?;
+        let session = Session::new(
+            source,
+            slice.name.clone(),
+            slice.offset_hz,
+            &effective.decoder_path,
+        )
+        .map_err(|e| CommandError::new("Decoder", e, None))?;
         {
             let mut inner = self.0.lock().unwrap();
             let state = &mut inner.state;
@@ -338,6 +504,7 @@ impl Controller {
             state.effective = Some(effective.clone());
             state.phase = Phase::Running;
             state.sequence += 1;
+            inner.progress = Some(session.progress());
         }
         session
             .run(cancel, |decode| {
@@ -373,6 +540,9 @@ impl Controller {
     pub fn close(&self) {
         let mut inner = self.0.lock().unwrap();
         inner.closing = true;
+        if let Some(cancel) = &inner.probe {
+            cancel.cancel();
+        }
         if let Some(cancel) = &inner.cancel {
             cancel.cancel();
         }
@@ -524,3 +694,6 @@ mod tests {
         wait_until(|| controller.snapshot().phase == Phase::Idle);
     }
 }
+
+#[cfg(test)]
+mod picker_tests;

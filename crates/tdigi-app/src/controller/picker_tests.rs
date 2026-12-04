@@ -1,0 +1,334 @@
+use super::*;
+use crate::picker::{GainSetting, RtlProfile};
+use std::fs;
+
+fn rtl(endpoint: String) -> Selection {
+    Selection::RtlTcp {
+        endpoint,
+        profile: RtlProfile::Tuner,
+        converter_offset_hz: None,
+    }
+}
+
+fn receiver(rate_hz: u32, center_hz: i64) -> Receiver {
+    Receiver {
+        rate_hz,
+        center_hz,
+        offset_hz: 24_000,
+        gain: Some(GainSetting::ManualDb(19.7)),
+    }
+}
+
+#[test]
+fn picker_applies_receive_plans_atomically_and_locks_swl() {
+    let controller = Controller::default();
+    let selected = controller
+        .select_source(0, rtl("127.0.0.1:1234".into()))
+        .unwrap();
+    assert!(selected.swl_locked);
+    assert_eq!(selected.requested.unwrap().dial_hz, 14_074_000);
+    let changed = controller
+        .set_receiver(selected.config_revision, receiver(240_000, 7_050_000))
+        .unwrap();
+    assert!(changed.swl_locked);
+    assert_eq!(changed.requested.unwrap().dial_hz, 7_074_000);
+    assert!(
+        controller
+            .set_receiver(selected.config_revision, receiver(240_000, 14_050_000))
+            .is_err()
+    );
+    assert!(
+        controller
+            .start_selected(selected.config_revision, None, PathBuf::new())
+            .is_err()
+    );
+    assert!(
+        controller
+            .set_receiver(changed.config_revision, receiver(400_000, 14_050_000))
+            .is_err()
+    );
+    let after = controller.snapshot();
+    assert_eq!(after.config_revision, changed.config_revision);
+    assert_eq!(after.requested.unwrap().center_hz, 7_050_000);
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("powered.yaml");
+    fs::write(
+        &path,
+        include_str!("../../../../examples/m1-rtl-tcp.yaml")
+            .replace("bias_tee: false", "bias_tee: true"),
+    )
+    .unwrap();
+    let rejection = controller
+        .select_source(after.config_revision, Selection::File { config_path: path })
+        .err()
+        .unwrap();
+    assert_eq!(rejection.field, Some("biasTee"));
+    assert_eq!(controller.snapshot().config_revision, after.config_revision);
+
+    let injected = serde_json::json!({"type":"rtlTcp","endpoint":"127.0.0.1:1234","profile":"tuner","swl":false});
+    assert!(serde_json::from_value::<Selection>(injected).is_err());
+}
+
+#[test]
+fn applied_receiver_reports_direct_sampling_only_for_direct_q() {
+    let controller = Controller::default();
+    for profile in ["directQ", "tuner", "converter"] {
+        let selection = serde_json::json!({"type":"rtlTcp", "endpoint":"127.0.0.1:1234", "profile":profile,
+            "converterOffsetHz": if profile == "converter" { 125_000_000 } else { 0 }});
+        let selected = controller
+            .select_source(
+                controller.snapshot().config_revision,
+                serde_json::from_value(selection).unwrap(),
+            )
+            .unwrap();
+        let requested = serde_json::to_value(selected.requested.unwrap()).unwrap();
+        assert_eq!(requested["directSampling"], profile == "directQ");
+    }
+}
+
+#[test]
+fn close_waits_for_probe_and_blocks_concurrent_start() {
+    let controller = Controller::default();
+    let probe = controller.reserve_probe(Some(0)).unwrap();
+    assert!(controller.working());
+    assert!(controller.list_sources().is_err());
+    assert!(controller.start_selected(0, None, PathBuf::new()).is_err());
+    controller.close();
+    assert!(probe.cancel.is_cancelled());
+    drop(probe);
+    assert!(!controller.working());
+    assert!(
+        controller
+            .select_source(0, rtl("127.0.0.1:1234".into()))
+            .is_err()
+    );
+}
+
+#[cfg(not(feature = "soapy"))]
+#[test]
+fn native_unavailable_keeps_file_and_network_sources_usable() {
+    let controller = Controller::default();
+    let scan = controller.list_sources().unwrap();
+    assert!(!scan.soapy_available);
+    assert!(scan.devices.is_empty());
+    let err = controller
+        .select_source(
+            0,
+            Selection::Soapy {
+                id: "1/0".into(),
+                channel: 0,
+            },
+        )
+        .err()
+        .unwrap();
+    assert_eq!(err.code, "Unavailable");
+    assert!(err.message.contains("rtl_tcp"));
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("replay.yaml");
+    fs::write(&path, include_str!("../../../../examples/m1-file.yaml")).unwrap();
+    let file = controller
+        .select_source(0, Selection::File { config_path: path })
+        .unwrap();
+    assert!(file.swl_locked);
+    assert_eq!(file.requested.unwrap().source, "file");
+    let network = controller
+        .select_source(file.config_revision, rtl("127.0.0.1:1234".into()))
+        .unwrap();
+    assert_eq!(network.requested.unwrap().source, "rtlTcp");
+}
+
+#[cfg(all(target_os = "linux", feature = "soapy"))]
+mod native {
+    use super::*;
+    use std::{
+        env,
+        io::{Read, Write},
+        net::TcpListener,
+        os::unix::fs::PermissionsExt,
+    };
+    mod fixture {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tdigi-cli/tests/soapy/harness.rs"
+        ));
+    }
+
+    fn wait_for(controller: &Controller, phase: Phase) -> Snapshot {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let state = controller.snapshot();
+            if state.phase == phase {
+                return state;
+            }
+            assert!(
+                state.phase != Phase::Failed && Instant::now() < deadline,
+                "expected {phase:?}, got {:?}: {:?}",
+                state.phase,
+                state.last_error
+            );
+            thread::sleep(Duration::from_millis(3));
+        }
+    }
+
+    fn stream_id(scan: &Scan) -> String {
+        let json = serde_json::to_value(scan).unwrap();
+        json["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["serial"] == "stream-stall" && d["driver"] == "tdigi_fixture")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn soapy(id: &str) -> Selection {
+        Selection::Soapy {
+            id: id.into(),
+            channel: 0,
+        }
+    }
+
+    fn exercise(dir: &Path) {
+        let yaml = dir.join("file.yaml");
+        fs::write(
+            &yaml,
+            include_str!("../../../../examples/m1-file.yaml")
+                .replace("../demo-iq/sample.cf32", "sample.cf32"),
+        )
+        .unwrap();
+        let decoder = dir.join("jt9");
+        fs::write(&decoder, "#!/bin/sh\nexit 91\n").unwrap();
+        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o755)).unwrap();
+        let controller = Controller::default();
+        let scan = controller.list_sources().unwrap();
+        let json = serde_json::to_value(&scan).unwrap();
+        let lite = json["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["serial"] == "v4l")
+            .unwrap();
+        let label = "RTL-SDR Blog V4 Lite — tuner mode, bias tee off";
+        assert_eq!(lite["label"], label);
+        let selected = controller
+            .select_source(0, soapy(lite["id"].as_str().unwrap()))
+            .unwrap();
+        assert!(selected.requested.unwrap().label.contains(label));
+        let expired = stream_id(&scan);
+        let device = stream_id(&controller.list_sources().unwrap());
+        assert_eq!(
+            controller
+                .select_source(selected.config_revision, soapy(&expired))
+                .err()
+                .unwrap()
+                .code,
+            "StaleDevice"
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        let mut previous = 0;
+        for _ in 0..50 {
+            let file = controller
+                .select_source(
+                    controller.snapshot().config_revision,
+                    Selection::File {
+                        config_path: yaml.clone(),
+                    },
+                )
+                .unwrap();
+            let start = controller
+                .start_selected(file.config_revision, Some(decoder.clone()), dir.to_owned())
+                .unwrap();
+            assert!(
+                start.session_id > previous
+                    && start.records.is_empty()
+                    && start.last_error.is_none()
+            );
+            let finished = wait_for(&controller, Phase::Finished);
+            assert_eq!(finished.counters.unwrap().captured_samples, 3001);
+            assert_eq!(finished.effective.unwrap().readback, "fileMetadata");
+
+            let network = controller
+                .select_source(file.config_revision, rtl(endpoint.clone()))
+                .unwrap();
+            let plan = controller
+                .set_receiver(network.config_revision, receiver(240_000, 7_050_000))
+                .unwrap();
+            let start = controller
+                .start_selected(plan.config_revision, Some(decoder.clone()), dir.to_owned())
+                .unwrap();
+            thread::scope(|scope| {
+                let peer = scope.spawn(|| {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    stream.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
+                    let mut commands = [0; 35]; // seven tuner commands with manual gain
+                    stream.read_exact(&mut commands).unwrap();
+                    stream
+                        .write_all(&vec![128; 2 * (240_000 + 16_384)])
+                        .unwrap();
+                    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                });
+                let running = wait_for(&controller, Phase::Running);
+                assert!(running.swl_locked);
+                assert!(running.records.is_empty() && running.last_error.is_none());
+                assert_eq!(running.effective.unwrap().readback, "requested");
+                controller.stop(start.session_id);
+                wait_for(&controller, Phase::Idle);
+                peer.join().unwrap();
+            });
+            let native = controller
+                .select_source(plan.config_revision, soapy(&device))
+                .unwrap();
+            let failed = controller.set_receiver(
+                native.config_revision,
+                Receiver {
+                    gain: Some(GainSetting::ManualDb(100.0)),
+                    ..receiver(240_000, 14_050_000)
+                },
+            );
+            assert!(failed.is_err());
+            let plan = controller
+                .set_receiver(native.config_revision, receiver(240_000, 14_050_000))
+                .unwrap();
+            let start = controller
+                .start_selected(plan.config_revision, Some(decoder.clone()), dir.to_owned())
+                .unwrap();
+            let running = wait_for(&controller, Phase::Running);
+            assert!(running.swl_locked);
+            let effective = running.effective.unwrap();
+            assert_eq!(effective.readback, "driver");
+            assert_eq!(effective.rate_hz, 240_000);
+            assert_eq!(effective.gain_db, Some(19.7));
+            assert_eq!(controller.stop(previous).phase, Phase::Running);
+            controller.stop(start.session_id);
+            let idle = wait_for(&controller, Phase::Idle);
+            assert!(idle.records.is_empty() && idle.last_error.is_none());
+            previous = start.session_id;
+        }
+        let log = fs::read_to_string(dir.join("stream-stall.log")).unwrap();
+        let count = |event: &str| log.lines().filter(|s| *s == event).count();
+        assert_eq!(count("make"), count("unmake"));
+        assert_eq!(count("activate"), 50);
+        assert_eq!(count("deactivate"), 50);
+    }
+
+    #[test]
+    fn ordered_source_switches() {
+        if let Some(dir) = env::var_os("TDIGI_TEST_SOAPY_DIR") {
+            exercise(Path::new(&dir));
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("sample.cf32"), vec![0u8; 3001 * 8]).unwrap();
+        fixture::run_isolated(
+            temp.path(),
+            "controller::picker_tests::native::ordered_source_switches",
+        );
+    }
+}

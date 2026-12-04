@@ -1,0 +1,506 @@
+use crate::controller::CommandError;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use tdigi_core::{
+    Cancel,
+    config::{
+        Config, Profile, Slice, SoapyGain, Source, load_config, open_source, validate_desktop,
+    },
+    source::{Gain, IqSource},
+};
+
+#[cfg(feature = "soapy")]
+pub use tdigi_core::source::soapy::Capabilities;
+#[cfg(feature = "soapy")]
+use tdigi_core::source::soapy::{self, DeviceDescriptor, SoapySource};
+#[cfg(not(feature = "soapy"))]
+#[derive(Clone, Serialize)]
+pub enum Capabilities {}
+
+#[cfg(feature = "soapy")]
+pub const ENABLED: &[&str] = &["file", "rtlTcp", "soapy"];
+#[cfg(not(feature = "soapy"))]
+pub const ENABLED: &[&str] = &["file", "rtlTcp"];
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum GainSetting {
+    Auto,
+    DriverDefault,
+    ManualDb(f64),
+}
+
+impl From<SoapyGain> for GainSetting {
+    fn from(value: SoapyGain) -> Self {
+        match value {
+            SoapyGain::Auto => Self::Auto,
+            SoapyGain::DriverDefault => Self::DriverDefault,
+            SoapyGain::ManualDb(db) => Self::ManualDb(db),
+        }
+    }
+}
+
+impl From<GainSetting> for SoapyGain {
+    fn from(value: GainSetting) -> Self {
+        match value {
+            GainSetting::Auto => Self::Auto,
+            GainSetting::DriverDefault => Self::DriverDefault,
+            GainSetting::ManualDb(db) => Self::ManualDb(db),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum Selection {
+    File {
+        config_path: PathBuf,
+    },
+    RtlTcp {
+        endpoint: String,
+        profile: RtlProfile,
+        converter_offset_hz: Option<i64>,
+    },
+    Soapy {
+        id: String,
+        channel: usize,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RtlProfile {
+    Tuner,
+    DirectQ,
+    Converter,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Receiver {
+    pub rate_hz: u32,
+    pub center_hz: i64,
+    pub offset_hz: i64,
+    pub gain: Option<GainSetting>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Requested {
+    pub source: &'static str,
+    pub direct_sampling: bool,
+    pub label: String,
+    pub rate_hz: u32,
+    pub center_hz: i64,
+    pub offset_hz: i64,
+    pub dial_hz: i64,
+    pub gain: Option<GainSetting>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScannedDevice {
+    id: String,
+    driver: String,
+    serial: String,
+    label: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Scan {
+    pub soapy_available: bool,
+    pub devices: Vec<ScannedDevice>,
+}
+
+#[derive(Clone, Default)]
+pub struct Catalog {
+    #[cfg(feature = "soapy")]
+    generation: u64,
+    #[cfg(feature = "soapy")]
+    devices: Vec<DeviceDescriptor>,
+}
+
+impl Catalog {
+    pub fn scan(&mut self, cancel: &Cancel) -> Result<Scan, CommandError> {
+        #[cfg(feature = "soapy")]
+        {
+            self.generation += 1;
+            self.devices.clear();
+            self.devices = soapy::enumerate(cancel).map_err(probe_error)?;
+            let devices = self
+                .devices
+                .iter()
+                .enumerate()
+                .map(|(i, d)| ScannedDevice {
+                    id: format!("{}/{i}", self.generation),
+                    driver: d.driver.clone(),
+                    serial: d.serial.clone(),
+                    label: d.receiver_label(),
+                })
+                .collect();
+            Ok(Scan {
+                soapy_available: true,
+                devices,
+            })
+        }
+        #[cfg(not(feature = "soapy"))]
+        {
+            let _ = cancel;
+            Ok(Scan {
+                soapy_available: false,
+                devices: Vec::new(),
+            })
+        }
+    }
+
+    #[cfg(feature = "soapy")]
+    fn device(&self, id: &str) -> Result<DeviceDescriptor, CommandError> {
+        self.devices
+            .iter()
+            .enumerate()
+            .find(|(i, _)| id == format!("{}/{i}", self.generation))
+            .map(|(_, d)| d.clone())
+            .ok_or_else(|| {
+                CommandError::new(
+                    "StaleDevice",
+                    "Device selection expired. Scan again.",
+                    Some("id"),
+                )
+            })
+    }
+}
+
+fn config_error(error: impl ToString) -> CommandError {
+    CommandError::new("Config", error, Some("receiver"))
+}
+
+#[cfg(feature = "soapy")]
+fn probe_error(error: impl ToString) -> CommandError {
+    CommandError::new("Probe", error, Some("source"))
+}
+
+#[cfg(not(feature = "soapy"))]
+fn unavailable() -> CommandError {
+    CommandError::new(
+        "Unavailable",
+        "This build has no native SoapySDR support. Select file or rtl_tcp.",
+        Some("source"),
+    )
+}
+
+fn receive_plan(source: Source, offset_hz: i64) -> Config {
+    Config::new(
+        source,
+        vec![Slice {
+            name: "ft8".into(),
+            mode: "FT8".into(),
+            decoder: "jt9".into(),
+            offset_hz,
+        }],
+    )
+}
+
+#[derive(Clone)]
+pub struct Applied {
+    pub config: Config,
+    pub path: Option<PathBuf>,
+    pub capabilities: Option<Capabilities>,
+    #[cfg(feature = "soapy")]
+    device: Option<DeviceDescriptor>,
+}
+
+impl Applied {
+    fn new(config: Config, path: Option<PathBuf>) -> Self {
+        Self {
+            config,
+            path,
+            capabilities: None,
+            #[cfg(feature = "soapy")]
+            device: None,
+        }
+    }
+
+    pub fn from_path(
+        path: PathBuf,
+        replay_only: bool,
+        cancel: &Cancel,
+    ) -> Result<Self, CommandError> {
+        let config =
+            load_config(&path).map_err(|e| CommandError::new("Config", e, Some("configPath")))?;
+        if replay_only && config.source.is_live() {
+            return Err(CommandError::new(
+                "Config",
+                "Replay requires a file source",
+                Some("configPath"),
+            ));
+        }
+        let applied = if let Source::Soapy {
+            driver,
+            serial,
+            channel,
+            ..
+        } = &config.source
+        {
+            #[cfg(feature = "soapy")]
+            {
+                let device = soapy::resolve(driver, serial, cancel).map_err(probe_error)?;
+                let caps = soapy::probe(&device, *channel, cancel).map_err(probe_error)?;
+                Self {
+                    config,
+                    path: Some(path),
+                    capabilities: Some(caps),
+                    device: Some(device),
+                }
+            }
+            #[cfg(not(feature = "soapy"))]
+            {
+                let _ = (driver, serial, channel, cancel);
+                return Err(unavailable());
+            }
+        } else {
+            Self::new(config, Some(path))
+        };
+        applied.validate()?;
+        Ok(applied)
+    }
+
+    pub fn select(
+        selection: Selection,
+        catalog: &Catalog,
+        cancel: &Cancel,
+    ) -> Result<Self, CommandError> {
+        #[cfg(not(feature = "soapy"))]
+        let _ = (catalog, cancel);
+        let applied = match selection {
+            Selection::File { config_path } => return Self::from_path(config_path, false, cancel),
+            Selection::RtlTcp {
+                endpoint,
+                profile,
+                converter_offset_hz,
+            } => {
+                let source = Source::RtlTcp {
+                    endpoint,
+                    rate: 2_048_000,
+                    freq_hz: 14_050_000,
+                    receiver_profile: match profile {
+                        RtlProfile::Tuner => Profile::Tuner,
+                        RtlProfile::DirectQ => Profile::DirectQ,
+                        RtlProfile::Converter => Profile::Converter,
+                    },
+                    converter_offset_hz,
+                    converter_offset_mhz: None,
+                    invert: false,
+                    bias_tee: false,
+                    ppm: 0,
+                    gain: "auto".into(),
+                };
+                Self::new(receive_plan(source, 24_000), None)
+            }
+            Selection::Soapy { id, channel } => {
+                #[cfg(feature = "soapy")]
+                {
+                    let device = catalog.device(&id)?;
+                    let caps = soapy::probe(&device, channel, cancel).map_err(probe_error)?;
+                    let (rate, freq_hz, gain) = native_defaults(&caps)?;
+                    let config = receive_plan(
+                        Source::Soapy {
+                            driver: device.driver.clone(),
+                            serial: device.serial.clone(),
+                            channel,
+                            rate,
+                            freq_hz,
+                            gain,
+                        },
+                        if rate >= 55_000 { 24_000 } else { 0 },
+                    );
+                    Self {
+                        config,
+                        path: None,
+                        device: Some(device),
+                        capabilities: Some(caps),
+                    }
+                }
+                #[cfg(not(feature = "soapy"))]
+                {
+                    let _ = (id, channel);
+                    return Err(unavailable());
+                }
+            }
+        };
+        applied.validate()?;
+        Ok(applied)
+    }
+
+    fn validate(&self) -> Result<(), CommandError> {
+        if matches!(self.config.source, Source::RtlTcp { bias_tee: true, .. }) {
+            return Err(CommandError::new(
+                "Config",
+                "Desktop receive requires bias_tee: false",
+                Some("biasTee"),
+            ));
+        }
+        validate_desktop(&self.config).map_err(config_error)?;
+        #[cfg(feature = "soapy")]
+        if let (
+            Some(caps),
+            Source::Soapy {
+                rate,
+                freq_hz,
+                gain,
+                ..
+            },
+        ) = (&self.capabilities, &self.config.source)
+        {
+            caps.validate(*rate, *freq_hz, *gain)
+                .map_err(config_error)?;
+        }
+        Ok(())
+    }
+
+    pub fn updated(&self, receiver: Receiver) -> Result<Self, CommandError> {
+        let mut updated = self.clone();
+        updated
+            .config
+            .apply_receiver(
+                receiver.rate_hz,
+                receiver.center_hz,
+                receiver.offset_hz,
+                receiver.gain.map(Into::into),
+            )
+            .map_err(config_error)?;
+        updated.validate()?;
+        Ok(updated)
+    }
+
+    pub fn requested(&self) -> Requested {
+        let (source, label, rate_hz, center_hz, gain) = match &self.config.source {
+            Source::File {
+                path,
+                rate,
+                freq_hz,
+                ..
+            } => ("file", path.display().to_string(), *rate, *freq_hz, None),
+            Source::RtlTcp {
+                endpoint,
+                rate,
+                freq_hz,
+                ..
+            } => {
+                let rtl = self
+                    .config
+                    .source
+                    .rtl_config()
+                    .expect("validated rtl_tcp settings");
+                (
+                    "rtlTcp",
+                    endpoint.clone(),
+                    *rate,
+                    *freq_hz,
+                    Some(match rtl.gain {
+                        Gain::Auto => GainSetting::Auto,
+                        Gain::Manual(g) => GainSetting::ManualDb(f64::from(g) / 10.0),
+                    }),
+                )
+            }
+            Source::Soapy {
+                driver,
+                serial,
+                channel,
+                rate,
+                freq_hz,
+                gain,
+            } => (
+                "soapy",
+                {
+                    #[cfg(feature = "soapy")]
+                    let driver = self
+                        .device
+                        .as_ref()
+                        .filter(|d| d.driver == "rtlsdr")
+                        .map(DeviceDescriptor::receiver_label)
+                        .unwrap_or_else(|| driver.clone());
+                    format!("{driver} {serial} · RX {channel}")
+                },
+                *rate,
+                *freq_hz,
+                Some((*gain).into()),
+            ),
+        };
+        let offset_hz = self.config.slices[0].offset_hz;
+        Requested {
+            direct_sampling: matches!(
+                self.config.source,
+                Source::RtlTcp {
+                    receiver_profile: Profile::DirectQ,
+                    ..
+                }
+            ),
+            source,
+            label,
+            rate_hz,
+            center_hz,
+            offset_hz,
+            dial_hz: center_hz + offset_hz,
+            gain,
+        }
+    }
+
+    pub fn open(&self, cancel: &Cancel) -> tdigi_core::Result<Box<dyn IqSource>> {
+        #[cfg(feature = "soapy")]
+        if let (
+            Some(device),
+            Source::Soapy {
+                channel,
+                rate,
+                freq_hz,
+                gain,
+                ..
+            },
+        ) = (&self.device, &self.config.source)
+        {
+            return Ok(Box::new(SoapySource::open(
+                device, *channel, *rate, *freq_hz, *gain, cancel,
+            )?));
+        }
+        open_source(self.config.source.clone(), cancel)
+    }
+}
+
+#[cfg(feature = "soapy")]
+fn native_defaults(caps: &Capabilities) -> Result<(u32, i64, SoapyGain), CommandError> {
+    // Rates on the DSP grid are exact integer multiples of 50 Hz. Some
+    // modules advertise a list of discrete rates, others a continuous range.
+    let gain = if caps.auto_gain {
+        SoapyGain::Auto
+    } else {
+        SoapyGain::DriverDefault
+    };
+    let rate = std::iter::once(2_048_000)
+        .chain((12_000..=3_200_000).step_by(50))
+        .find(|rate| caps.rates.iter().any(|r| r.contains(f64::from(*rate))))
+        .ok_or_else(|| config_error("Device has no sample rate on the supported FT8 DSP grid"))?;
+    let centers = [14_050_000, 7_050_000]
+        .into_iter()
+        .chain(caps.frequencies.iter().flat_map(|r| {
+            let lower = r.minimum.max(1.0).ceil();
+            // A stepped tuner starting at zero may have its first positive RF
+            // setting many Hz above the first positive integer.
+            let first_step = if r.step > 0.0 {
+                r.minimum + ((lower - r.minimum) / r.step).ceil() * r.step
+            } else {
+                lower
+            };
+            [lower as i64, first_step.round() as i64]
+        }));
+    let center = centers
+        .filter(|c| *c > 0)
+        .find(|c| caps.frequencies.iter().any(|r| r.contains(*c as f64)))
+        .ok_or_else(|| config_error("Device has no supported whole-Hz RF center"))?;
+    Ok((rate, center, gain))
+}

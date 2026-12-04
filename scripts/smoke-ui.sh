@@ -117,7 +117,8 @@ with subprocess.Popen(args, cwd=tmp, env=env) as process:
         assert process.wait(timeout=10) == 0, "Window close failed"
         observed = json.loads(report.read_text())
         assert observed["phase"] == "running" and observed["state"]["phase"] == "running", observed
-        assert observed["state"]["counters"] is None, observed
+        assert observed["state"]["counters"]["capturedSamples"] > 0, observed
+        assert observed["state"]["counters"]["slotsDecoded"] == 0, observed
         assert not pathlib.Path(f"/proc/{decoder_pid}").exists(), "jt9 leaked after close"
         assert not list(close_tmp.glob("tdigi-jt9-*")), "decoder temp directory leaked"
         print("Active close observation:", report)

@@ -1,9 +1,11 @@
+import { ReceiverSettings } from "./settings.js";
+
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const el = id => document.getElementById(id);
 const text = (id, value) => { el(id).textContent = value; };
 const active = state => ["starting", "running", "stopping"].includes(state.phase);
-let state = null, settings = null, pending = [], smoke = false, smokeReplay = false, smokeCloseActive = false, smokeSent = false;
+let state = null, commandPending = false, pending = [], smoke = false, smokeReplay = false, smokeCloseActive = false, smokeSent = false;
 let heartbeats = [];
 
 function showError(error) {
@@ -12,26 +14,56 @@ function showError(error) {
   node.textContent = error ? (error.message ?? String(error)) : "";
 }
 
+const mhz = hz => (hz / 1e6).toFixed(6) + " MHz";
+const formatRate = rate => rate.toLocaleString() + " S/s";
+function formatGain(gain) {
+  if (gain === "auto") return "Auto";
+  if (gain === "driverDefault") return "Driver default";
+  return gain?.manualDb == null ? "—" : gain.manualDb + " dB";
+}
+
+const drawer = new ReceiverSettings(invoke, () => state, render, updateControls);
+
+function updateControls() {
+  const receiving = state && active(state);
+  el("start").disabled = !state?.requested || receiving || commandPending || drawer.busy;
+  el("stop").disabled = !receiving || state.phase === "stopping" || commandPending;
+  drawer.updateControls(Boolean(receiving), commandPending);
+}
+
 function render(snapshot) {
   if (state && snapshot.sequence < state.sequence) return;
   state = snapshot;
   text("phase", state.phase);
-  const e = state.effective;
-  if (!settings && e) settings = {configPath: e.configPath, fallback: null};
-  /** Frequencies are integer Hz; sample rate is samples/s. */
-  text("dial", e ? (e.dialHz / 1e6).toFixed(6) + " MHz" : "—");
-  text("center", e ? (e.centerHz / 1e6).toFixed(6) + " MHz" : "—");
-  text("rate", e ? e.rateHz.toLocaleString() + " S/s" : "—");
-  text("source", e ? (e.source === "file" ? "File replay" : "rtl_tcp (requested)") : "Not selected");
-  text("config-label", settings?.configPath ?? e?.configPath ?? "Select a receive YAML in Settings.");
-  text("decoder-label", e ? "Decoder: " + e.decoderPath : "");
-  text("records", state.decodedRecords);
-  text("slots", state.counters?.slotsDecoded ?? "—");
-  text("dropped", state.counters?.slotsDropped ?? "—");
-  text("clipped", state.counters?.clippedSamples ?? "—");
-  el("start").disabled = active(state) || !settings;
-  el("stop").disabled = !active(state) || state.phase === "stopping";
-  el("apply").disabled = active(state);
+  const requested = state.requested;
+  const effective = state.effective;
+  const plan = effective ?? requested;
+  text("dial", plan ? mhz(plan.dialHz) : "—");
+  text("center", plan ? mhz(plan.centerHz) : "—");
+  text("rate", plan ? formatRate(plan.rateHz) : "—");
+  const gain = formatGain(requested?.gain);
+  text("gain", effective?.gainDb == null ? gain : (requested?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
+  const sourceNames = { file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR" };
+  text("source", requested ? sourceNames[requested.source] + " · " + requested.label : "Choose a source in Settings.");
+  const isLive = plan && plan.source !== "file";
+  if (effective?.readback === "driver" && requested) {
+    text("config-label", "Device readback shown above. Requested " + mhz(requested.centerHz) +
+      " center · " + formatRate(requested.rateHz) + " · " + gain + " gain.");
+  } else if (plan?.source === "file") {
+    text("config-label", "File capture metadata");
+  } else if (isLive) {
+    text("config-label", plan.source === "rtlTcp" ? "Requested settings · rtl_tcp has no readback." : "Requested settings");
+  } else {
+    text("config-label", "");
+  }
+  text("timing", isLive ? "Live timing uses host UTC. Check NTP synchronization." : "");
+  text("decoder-label", effective?.decoderPath ? "Decoder: " + effective.decoderPath : "");
+  text("records", state.decodedRecords.toLocaleString());
+  for (const [id, counter] of [
+    ["slots", "slotsDecoded"], ["dropped", "slotsDropped"], ["clipped", "clippedSamples"],
+    ["captured", "capturedSamples"], ["lost", "droppedSamples"], ["overflows", "overflows"], ["unknown", "unknownGaps"]
+  ]) text(id, state.counters?.[counter]?.toLocaleString() ?? "—");
+  updateControls();
   showError(state.lastError);
   observe();
 }
@@ -66,26 +98,19 @@ function heartbeat(payload) {
   });
 }
 
-el("settings").onclick = () => {
-  el("config").value = settings?.configPath ?? state?.effective?.configPath ?? "";
-  el("fallback").value = settings?.fallback ?? "";
-  el("drawer").showModal();
-};
-el("dismiss").onclick = () => el("drawer").close();
-el("drawer").addEventListener("close", () => el("settings").focus());
-el("settings-form").onsubmit = event => {
-  event.preventDefault();
-  if (!state || active(state)) return;
-  settings = { configPath: el("config").value.trim(), fallback: el("fallback").value.trim() || null };
-  el("drawer").close();
-  render(state);
-};
-el("start").onclick = async () => {
-  try { render(await invoke("start", settings)); } catch (error) { showError(error); }
-};
-el("stop").onclick = async () => {
-  try { render(await invoke("stop", {sessionId: state.sessionId})); } catch (error) { showError(error); }
-};
+async function runCommand(command, args) {
+  if (commandPending) return;
+  commandPending = true;
+  updateControls();
+  try { render(await invoke(command, args)); }
+  catch (error) { showError(error); }
+  finally { commandPending = false; updateControls(); }
+}
+
+el("start").onclick = () => runCommand("start", {
+  expectedRevision: state.configRevision, fallback: drawer.fallback
+});
+el("stop").onclick = () => runCommand("stop", { sessionId: state.sessionId });
 
 try {
   await listen("tdigi-status", event => state ? render(event.payload) : pending.push(event.payload));

@@ -24,4 +24,5 @@ clap = { version = "4.6", features = ["derive"] }
 tempfile.workspace = true
 
 [features]
+soapy = ["tdigi-core/soapy"]
 custom-protocol = ["tauri/custom-protocol"]

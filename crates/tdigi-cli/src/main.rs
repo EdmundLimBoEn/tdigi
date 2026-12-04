@@ -176,10 +176,22 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
         }
         Source::RtlTcp { .. } => {
             eprintln!("{}", receiver_log(&source.rtl_config()?, offset)?);
+        }
+        Source::Soapy {
+            driver,
+            serial,
+            channel,
+            rate,
+            freq_hz,
+            gain,
+        } => {
             eprintln!(
-                "warning: FT8 needs the PC clock synchronized to UTC within ~1 s (enable NTP)"
+                "SoapySDR requested: {driver} serial={serial} RX channel={channel} gain={gain:?} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
+    }
+    if source.is_live() {
+        eprintln!("warning: FT8 needs the PC clock synchronized to UTC within ~1 s (enable NTP)");
     }
     Ok(())
 }
