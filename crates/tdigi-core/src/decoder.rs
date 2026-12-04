@@ -393,6 +393,18 @@ pub fn resolve_executable(path: &Path) -> Result<PathBuf> {
     for root in roots {
         let candidate = root.join(path);
         if candidate.is_file() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if candidate.metadata()?.permissions().mode() & 0o111 == 0 {
+                    if is_basename {
+                        continue;
+                    }
+                    return Err(
+                        format!("jt9 at '{}' is not executable", candidate.display()).into(),
+                    );
+                }
+            }
             return Ok(candidate.canonicalize()?);
         }
         #[cfg(windows)]

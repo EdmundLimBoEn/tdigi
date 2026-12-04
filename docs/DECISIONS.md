@@ -225,7 +225,7 @@ can explicitly drain the same tap deterministically. File playback paces
 at the RF sample clock only while listening is enabled. No TX code is
 introduced.
 
-The same session event channel carries keyed VFO and slice transitions.
+Live capture coalesces pending VFO state by receiver and VFO and wakes the subscriber without waiting. Decoder records retain their own queue allowances. Band changes prepare all required decoder backends before capture ends or the receiver tunes.
 Completed slotted jobs retain the capture epoch, session and slice identity,
 even if processed after a hardware tune. Absolute decoder dials remain
 unchanged; retuning recomputes offsets and reacquires full UTC slots. Source
@@ -243,8 +243,7 @@ rational rate conversion, demodulator and audio conditioner. WFM supports
 50/75 µs de-emphasis. CW adds a positive BFO, independent from the CW text
 decoder. CPAL 0.18.2 on the desktop plays receive PCM only, with ALSA
 (or a PipeWire ALSA bridge) on Linux and WASAPI on Windows. The bounded
-callback FIFO has 60 ms capacity and 25 ms prefill; the owning audio worker
-controls the output stream. Null/WAV sinks exercise the same DSP without
+callback FIFO holds at least 60 ms or two requested periods, whichever is larger. Playback prefills at least 25 ms or one period. Setup checks the negotiated period before starting the stream. Null/WAV sinks exercise the same DSP without
 hardware. On device error decoding continues.
 
 Full scope uses the established 2,048-bin FFT; zoom mixes and anti-aliases

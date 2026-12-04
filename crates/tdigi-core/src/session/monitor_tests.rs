@@ -215,3 +215,57 @@ fn unavailable_new_decoder_rejects_band_before_ending_cw_capture_or_tuning() {
     assert!(rejected);
     assert_eq!(stats.captured_samples, 3 * BLOCK as u64);
 }
+
+#[test]
+fn enabling_listener_renders_the_only_iq_block_in_its_revision() {
+    use crate::listen::{Demodulator, WavSink};
+    let control = MonitorControl::default();
+    let commands = control.clone();
+    let plan = VfoPlan::new(CENTER, ListenMode::Usb);
+    let samples: Vec<_> = (0..BLOCK)
+        .map(|n| {
+            num_complex::Complex32::from_polar(
+                0.5,
+                std::f32::consts::TAU * 700.0 * n as f32 / RATE as f32,
+            )
+        })
+        .collect();
+    let mut reference = Demodulator::new(RATE, CENTER, plan, 48_000).unwrap();
+    let mut expected = reference.push(&samples).unwrap();
+    expected.extend(reference.finish().unwrap());
+    assert!(expected.iter().any(|sample| sample.abs() > 0.001));
+    let mut reads = 0;
+    let source = Source {
+        live: false,
+        read: move |_: &Cancel| {
+            let next = match reads {
+                0 => {
+                    commands.listen(1, true, plan);
+                    block(0)
+                }
+                1 => IqBlock {
+                    first_index: BLOCK as u64,
+                    samples: samples.clone(),
+                },
+                _ => return Ok(None),
+            };
+            reads += 1;
+            Ok(Some(next))
+        },
+    };
+    let (session, mut monitor) = setup(source, control);
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("one-block.wav");
+    let output = wav.clone();
+    monitor.sink = Box::new(move || Ok(Box::new(WavSink::new(&output, 48_000)?)));
+    monitor.offline_drain = true;
+    session
+        .run_monitored(&Cancel::new(), |_| {}, monitor)
+        .unwrap();
+    let actual: Vec<f32> = hound::WavReader::open(wav)
+        .unwrap()
+        .samples()
+        .collect::<std::result::Result<_, _>>()
+        .unwrap();
+    assert_eq!(actual, expected);
+}

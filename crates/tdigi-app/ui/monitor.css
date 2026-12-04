@@ -87,7 +87,8 @@ button:not(.seg button):not(:disabled):hover { border-color:var(--mint); }
 .row.cq .dt,.row.cq .fr { color:var(--mint); }
 .row.own { background:var(--ownbg);color:var(--ownfg); }
 .row.own .dt,.row.own .fr { color:var(--ownfg); }
-.pane.inactive { opacity:.35; }
+.pane.inactive:not(:has(.row)) { opacity:.35; }
+.pane.inactive:has(.row) .ph { opacity:.65; }
 .empty { color:var(--dim);margin:6px 8px;font-size:11px; }
 .legend { color:var(--mute);white-space:nowrap; }
 .legend b { padding:1px 5px;border-radius:3px; }
