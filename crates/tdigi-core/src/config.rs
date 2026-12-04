@@ -185,7 +185,25 @@ pub fn parse_config(input: &str) -> Result<Config> {
 }
 
 pub fn load_config(path: &Path) -> Result<Config> {
-    let mut config = parse_config(&std::fs::read_to_string(path)?)?;
+    use std::io::Read;
+    let not_regular = || format!("not a regular config file: {}", path.display());
+    if !path.metadata()?.is_file() {
+        return Err(not_regular().into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_regular().into());
+    }
+    let mut input = String::new();
+    file.read_to_string(&mut input)?;
+    let mut config = parse_config(&input)?;
     if let Source::File { path: iq, .. } = &mut config.source {
         *iq = path.parent().unwrap_or(Path::new(".")).join(&*iq);
     }
@@ -245,6 +263,26 @@ pub fn open_source(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_non_regular_config_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(
+            load_config(temp.path())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("not a regular config file")
+        );
+        #[cfg(unix)]
+        assert!(
+            load_config(Path::new("/dev/null"))
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("not a regular config file")
+        );
+    }
+
     #[test]
     fn locked_receive_config() {
         let good = include_str!("../../../examples/m1-file.yaml");

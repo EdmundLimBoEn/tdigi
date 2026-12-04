@@ -59,7 +59,7 @@ tdigi-desktop --replay "$PWD/examples/m1-file.yaml"
 
 The YAML resolves its IQ path relative to the YAML itself. The receiver should reach the finished phase without an error. Closing or stopping a running replay cancels the decoder. See [M1](M1.md) for the two expected test messages and the equivalent CLI invocation. The complete feed and waterfall are M4 work.
 
-On other supported Linux distributions, download the AppImage instead, verify its SHA256SUMS, make the AppImage executable, and run it. You need host wsjtx on PATH. If the host lacks FUSE, extract the AppImage with `--appimage-extract` and launch `squashfs-root/AppRun`. The AppImage does not include the native SoapySDR adapter.
+On Ubuntu 24.04, download the `tdigi-deb-x86_64` artifact, verify its SHA256SUMS, and install with `sudo apt install ./TDIGI_*.deb` (use the actual artifact filename). System packages supply GTK/WebKitGTK and wsjtx. The Debian package does not include the native SoapySDR adapter. AppImage distribution is deferred pending a bundled-library source and notice audit.
 
 ## Reproduce the desktop smoke test on Ubuntu or Debian
 
@@ -83,10 +83,12 @@ cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol
 scripts/smoke-ui.sh --app "$PWD/target/release/tdigi-desktop"
 ```
 
-The M0 test launches the real app in Xvfb and checks increasing DOM heartbeat values, replay completion and shutdown. The native test does not require FUSE. To build the AppImage, also install `patchelf` and `squashfs-tools`; run the following from `crates/tdigi-app`:
+The M0 test launches the real app in Xvfb and checks increasing DOM heartbeat values, replay completion, and ordinary window close while a real jt9 child is active; it verifies child and temporary-directory cleanup. To build the Debian package, run the following from the repository root:
 
 ```sh
-cargo +1.100.1 tauri build --ci --bundles appimage -- --locked
+cargo +1.100.1 install cargo-about --version 0.9.3 --locked --features cli
+bash packaging/generate-notices.sh linux
+(cd crates/tdigi-app && cargo +1.100.1 tauri build --ci --bundles deb --config ../../packaging/tauri-bundle.json -- --locked)
 ```
 
 M2 adds `libsoapysdr-dev` for native device builds, and `soapysdr-tools soapysdr-module-rtlsdr rtl-sdr` for the RTL hardware test.

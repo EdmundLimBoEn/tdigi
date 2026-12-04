@@ -17,9 +17,36 @@ fn executable(path: &Path) -> Option<PathBuf> {
     tdigi_core::decoder::resolve_executable(&path.canonicalize().ok()?).ok()
 }
 
+fn standard_locations() -> Vec<PathBuf> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    let mut roots = vec![PathBuf::from(r"C:\WSJT\wsjtx")];
+    for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if let Some(root) = std::env::var_os(var) {
+            let root = PathBuf::from(root);
+            roots.extend([
+                root.join("wsjtx"),
+                root.join("WSJT").join("wsjtx"),
+                root.join("Programs").join("wsjtx"),
+            ]);
+        }
+    }
+    roots.into_iter().map(|root| root.join("bin")).collect()
+}
+
 pub fn discover(
     resource: &Path,
     path: impl IntoIterator<Item = PathBuf>,
+    fallback: Option<&Path>,
+) -> tdigi_core::Result<PathBuf> {
+    discover_with_locations(resource, path, standard_locations(), fallback)
+}
+
+fn discover_with_locations(
+    resource: &Path,
+    path: impl IntoIterator<Item = PathBuf>,
+    standard: impl IntoIterator<Item = PathBuf>,
     fallback: Option<&Path>,
 ) -> tdigi_core::Result<PathBuf> {
     let bundled = resource.join("decoders/wsjtx").join(BASENAME);
@@ -28,9 +55,10 @@ pub fn discover(
             path.into_iter()
                 .find_map(|dir| executable(&dir.join(BASENAME)))
         })
+        .or_else(|| standard.into_iter().find_map(|dir| executable(&dir.join(BASENAME))))
         .or_else(|| fallback.filter(|p| p.is_absolute()).and_then(executable))
         .ok_or_else(|| {
-            "jt9 not found: install WSJT-X or supply an absolute custom fallback path".into()
+            "jt9 not found: install WSJT-X (https://wsjt.sourceforge.io/wsjtx.html), then add its bin directory to PATH or supply the absolute jt9 path in Settings".into()
         })
 }
 
@@ -58,22 +86,35 @@ mod tests {
         let fallback = create(&root.join("custom path").join(BASENAME));
         let path = || [root.join("absent"), bin.clone()];
         assert_eq!(
-            discover(&resources, path(), Some(&fallback)).unwrap(),
+            discover_with_locations(&resources, path(), [], Some(&fallback)).unwrap(),
             fallback
+        );
+        let standard = create(&root.join("standard").join(BASENAME));
+        assert_eq!(
+            discover_with_locations(
+                &resources,
+                path(),
+                [standard.parent().unwrap().to_owned()],
+                Some(&fallback)
+            )
+            .unwrap(),
+            standard
         );
         let system = create(&bin.join(BASENAME));
         assert_eq!(
-            discover(&resources, path(), Some(&fallback)).unwrap(),
+            discover_with_locations(&resources, path(), [], Some(&fallback)).unwrap(),
             system
         );
         let bundled = create(&resources.join("decoders/wsjtx").join(BASENAME));
         assert_eq!(
-            discover(&resources, path(), Some(&fallback)).unwrap(),
+            discover_with_locations(&resources, path(), [], Some(&fallback)).unwrap(),
             bundled
         );
         fs::remove_file(bundled).unwrap();
         fs::remove_file(system).unwrap();
-        assert!(discover(&resources, path(), Some(Path::new(BASENAME))).is_err());
-        assert!(discover(&resources, path(), None).is_err());
+        assert!(
+            discover_with_locations(&resources, path(), [], Some(Path::new(BASENAME))).is_err()
+        );
+        assert!(discover_with_locations(&resources, path(), [], None).is_err());
     }
 }

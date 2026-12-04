@@ -3,7 +3,7 @@ const { listen } = window.__TAURI__.event;
 const el = id => document.getElementById(id);
 const text = (id, value) => { el(id).textContent = value; };
 const active = state => ["starting", "running", "stopping"].includes(state.phase);
-let state = null, settings = null, pending = [], smoke = false, smokeReplay = false, smokeSent = false;
+let state = null, settings = null, pending = [], smoke = false, smokeReplay = false, smokeCloseActive = false, smokeSent = false;
 let heartbeats = [];
 
 function showError(error) {
@@ -25,10 +25,10 @@ function render(snapshot) {
   text("source", e ? (e.source === "file" ? "File replay" : "rtl_tcp (requested)") : "Not selected");
   text("config-label", settings?.configPath ?? e?.configPath ?? "Select a receive YAML in Settings.");
   text("decoder-label", e ? "Decoder: " + e.decoderPath : "");
-  text("records", state.records.length);
-  text("slots", state.counters.slotsDecoded);
-  text("dropped", state.counters.slotsDropped);
-  text("clipped", state.counters.clippedSamples);
+  text("records", state.decodedRecords);
+  text("slots", state.counters?.slotsDecoded ?? "—");
+  text("dropped", state.counters?.slotsDropped ?? "—");
+  text("clipped", state.counters?.clippedSamples ?? "—");
   el("start").disabled = active(state) || !settings;
   el("stop").disabled = !active(state) || state.phase === "stopping";
   el("apply").disabled = active(state);
@@ -37,13 +37,13 @@ function render(snapshot) {
 }
 
 function observe() {
-  if (!smoke || smokeSent || heartbeats.length < 2 || !state || active(state) || (smokeReplay && state.sessionId === 0)) return;
+  if (!smoke || smokeSent || heartbeats.length < 2 || !state || (smokeCloseActive ? state.phase !== "running" : active(state)) || (smokeReplay && state.sessionId === 0)) return;
   smokeSent = true;
   requestAnimationFrame(() => requestAnimationFrame(async () => {
     try {
       const node = el("heartbeat");
       if (!node.getClientRects().length || !el("swl").getClientRects().length) throw new Error("Smoke elements not visible");
-      await invoke("smoke_observed", { observation: {
+      smokeSent = await invoke("smoke_observed", { observation: {
         heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
         error: el("error").hidden ? null : el("error").textContent
       }});
@@ -90,7 +90,7 @@ el("stop").onclick = async () => {
 try {
   await listen("tdigi-status", event => state ? render(event.payload) : pending.push(event.payload));
   await listen("tdigi-heartbeat", event => heartbeat(event.payload));
-  [smoke, smokeReplay] = await invoke("smoke_enabled");
+  [smoke, smokeReplay, smokeCloseActive] = await invoke("smoke_enabled");
   render(await invoke("get_state"));
   for (const snapshot of pending) render(snapshot);
   pending = [];

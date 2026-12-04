@@ -59,6 +59,8 @@ chown builder:builder "$work/tdigi/"*
     done
 )
 pacman -Qk tdigi-desktop
+test -s /usr/share/licenses/tdigi-desktop/RUST-NOTICES.html
+cp /usr/share/licenses/tdigi-desktop/RUST-NOTICES.html "$out/"
 command -v jt9
 command -v ft8sim
 ldd /usr/bin/tdigi-desktop | tee "$out/ldd.txt"

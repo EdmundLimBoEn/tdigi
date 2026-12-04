@@ -17,3 +17,4 @@ dist/
 
 /crates/tdigi-app/gen/
 /crates/tdigi-app/decoders/
+/packaging/generated/

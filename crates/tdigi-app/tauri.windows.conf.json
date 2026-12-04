@@ -1,9 +1,15 @@
 {
   "bundle": {
-    "resources": { "decoders/wsjtx/": "decoders/wsjtx/" },
     "windows": {
-      "webviewInstallMode": { "type": "skip" },
-      "nsis": { "installMode": "currentUser" }
-    }
+      "webviewInstallMode": {
+        "type": "skip"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "targets": [
+      "nsis"
+    ]
   }
 }

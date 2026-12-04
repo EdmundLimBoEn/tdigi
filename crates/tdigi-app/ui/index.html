@@ -33,9 +33,9 @@
     <header><h2 id="session-title">FT8 session</h2><span class="dim">jt9 · USB</span></header>
     <dl>
       <div><dt>Decoded records</dt><dd id="records">0</dd></div>
-      <div><dt>Decoded slots</dt><dd id="slots">0</dd></div>
-      <div><dt>Dropped slots</dt><dd id="dropped">0</dd></div>
-      <div><dt>Clipped PCM samples</dt><dd id="clipped">0</dd></div>
+      <div><dt>Decoded slots (final)</dt><dd id="slots">—</dd></div>
+      <div><dt>Dropped slots (final)</dt><dd id="dropped">—</dd></div>
+      <div><dt>Clipped PCM samples (final)</dt><dd id="clipped">—</dd></div>
     </dl>
     <p class="dim">Detailed activity and spectrum will be available in the monitor increment.</p>
   </section>
@@ -49,7 +49,7 @@
     <p>Use an M1 file or rtl_tcp receive configuration. Native USB support is planned.</p>
     <label for="fallback">Custom jt9 fallback path (optional)</label>
     <input id="fallback" type="text" placeholder="/absolute/path/to/jt9">
-    <p>Bundled decoder and PATH take precedence.</p>
+    <p>Bundled decoder, PATH and standard WSJT-X installation folders take precedence.</p>
     <button id="apply" type="submit">Apply</button>
   </form>
 </dialog>

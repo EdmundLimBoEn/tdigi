@@ -133,9 +133,21 @@ pub struct Snapshot {
     swl_locked: bool,
     enabled_source_types: [&'static str; 2],
     effective: Option<Effective>,
-    counters: Counters,
+    counters: Option<Counters>,
+    decoded_records: u64,
     pub records: VecDeque<Record>,
     pub last_error: Option<CommandError>,
+}
+impl Snapshot {
+    fn record_decode(&mut self, decode: Decode) {
+        self.sequence += 1;
+        self.decoded_records += 1;
+        if self.records.len() == 500 {
+            self.records.pop_front();
+        }
+        self.records
+            .push_back(Record::new(self.session_id, self.sequence, decode));
+    }
 }
 impl Default for Snapshot {
     fn default() -> Self {
@@ -147,7 +159,8 @@ impl Default for Snapshot {
             swl_locked: true,
             enabled_source_types: ["file", "rtlTcp"],
             effective: None,
-            counters: Counters::default(),
+            counters: None,
+            decoded_records: 0,
             records: VecDeque::new(),
             last_error: None,
         }
@@ -206,7 +219,8 @@ impl Controller {
             state.phase = Phase::Starting;
             state.records.clear();
             state.last_error = None;
-            state.counters = Counters::default();
+            state.counters = None;
+            state.decoded_records = 0;
             state.effective = None;
             (state.clone(), cancel)
         };
@@ -237,7 +251,7 @@ impl Controller {
             state.sequence += 1;
             match result {
                 Ok(stats) => {
-                    state.counters = stats.into();
+                    state.counters = Some(stats.into());
                     state.phase = if stopping {
                         Phase::Idle
                     } else {
@@ -330,13 +344,7 @@ impl Controller {
                 let mut inner = self.0.lock().unwrap();
                 let state = &mut inner.state;
                 if state.session_id == generation && state.phase == Phase::Running {
-                    state.sequence += 1;
-                    if state.records.len() == 500 {
-                        state.records.pop_front();
-                    }
-                    state
-                        .records
-                        .push_back(Record::new(generation, state.sequence, decode));
+                    state.record_decode(decode);
                 }
             })
             .map_err(|e| {
@@ -390,6 +398,61 @@ mod tests {
             assert!(Instant::now() < end, "controller transition timed out");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn total_decodes_outlive_retained_history() {
+        let mut state = Snapshot::default();
+        for i in 0..501 {
+            state.record_decode(Decode {
+                slot_utc: time::OffsetDateTime::UNIX_EPOCH,
+                slice: "ft8".into(),
+                mode: tdigi_core::decoder::Mode::Ft8,
+                dial_hz: 14_074_000,
+                df_hz: 1200,
+                snr_db: 0,
+                dt_s: 0.0,
+                message: i.to_string(),
+                low_confidence: false,
+                off_air: None,
+                provenance: tdigi_core::decoder::Provenance::Replay,
+            });
+        }
+        assert_eq!(state.decoded_records, 501);
+        assert_eq!(state.records.len(), 500);
+        assert_eq!(state.records.front().unwrap().message, "1");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_regular_config_does_not_block_close() {
+        let temp = tempfile::tempdir().unwrap();
+        let fifo = temp.path().join("config.yaml");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let controller = Controller::default();
+        controller
+            .start(fifo.clone(), None, temp.path().into(), true)
+            .unwrap();
+        wait_until(|| controller.snapshot().phase == Phase::Failed);
+        assert!(
+            controller
+                .snapshot()
+                .last_error
+                .unwrap()
+                .message
+                .contains("not a regular config file")
+        );
+        controller
+            .start(fifo, None, temp.path().into(), true)
+            .unwrap();
+        controller.close();
+        wait_until(|| controller.snapshot().phase == Phase::Idle);
     }
 
     #[test]

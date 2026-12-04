@@ -22,6 +22,8 @@ struct Args {
     replay: Option<PathBuf>,
     #[arg(long, hide = true)]
     smoke_report: Option<PathBuf>,
+    #[arg(long, hide = true, requires_all = ["smoke_report", "replay"])]
+    smoke_close_ready: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -35,6 +37,7 @@ struct Heartbeat {
 struct Smoke {
     report: Mutex<Option<PathBuf>>,
     replay: bool,
+    close_ready: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -81,8 +84,12 @@ fn stop(controller: State<'_, Controller>, session_id: u64) -> Snapshot {
 }
 
 #[tauri::command]
-fn smoke_enabled(smoke: State<'_, Smoke>) -> (bool, bool) {
-    (smoke.report.lock().unwrap().is_some(), smoke.replay)
+fn smoke_enabled(smoke: State<'_, Smoke>) -> (bool, bool, bool) {
+    (
+        smoke.report.lock().unwrap().is_some(),
+        smoke.replay,
+        smoke.close_ready.is_some(),
+    )
 }
 
 #[tauri::command]
@@ -91,12 +98,18 @@ fn smoke_observed(
     controller: State<'_, Controller>,
     smoke: State<'_, Smoke>,
     observation: Observation,
-) -> Result<(), CommandError> {
+) -> Result<bool, CommandError> {
     let mut path = smoke.report.lock().unwrap();
     let report = path
         .as_ref()
         .ok_or_else(|| CommandError::new("Disabled", "Smoke mode not enabled", None))?;
     let snapshot = controller.snapshot();
+    let close_active = smoke.close_ready.is_some();
+    if let Some(ready) = &smoke.close_ready
+        && (snapshot.phase != controller::Phase::Running || !ready.is_file())
+    {
+        return Ok(false);
+    }
     if observation.heartbeats.len() != 2
         || observation.heartbeats[0] >= observation.heartbeats[1]
         || observation.banner.len() > 100
@@ -105,7 +118,7 @@ fn smoke_observed(
             .error
             .as_ref()
             .is_some_and(|message| message.len() > 8192)
-        || (smoke.replay && (snapshot.phase.active() || snapshot.session_id == 0))
+        || (smoke.replay && !close_active && (snapshot.phase.active() || snapshot.session_id == 0))
     {
         return Err(CommandError::new(
             "Observation",
@@ -129,9 +142,17 @@ fn smoke_observed(
     .and_then(|_| std::fs::rename(&tmp, report))
     .map_err(|e| CommandError::new("Report", e, None))?;
     *path = None;
-    controller.close();
-    app.exit(0);
-    Ok(())
+    drop(path);
+    if close_active {
+        app.get_webview_window("main")
+            .ok_or_else(|| CommandError::new("Window", "Main window missing", None))?
+            .close()
+            .map_err(|e| CommandError::new("Window", e, None))?;
+    } else {
+        controller.close();
+        app.exit(0);
+    }
+    Ok(true)
 }
 
 fn publish(app: AppHandle, controller: Controller) {
@@ -188,6 +209,7 @@ fn main() {
     let smoke = Smoke {
         replay: args.replay.is_some(),
         report: Mutex::new(args.smoke_report),
+        close_ready: args.smoke_close_ready,
     };
     tauri::Builder::default()
         .manage(Controller::new(args.replay))

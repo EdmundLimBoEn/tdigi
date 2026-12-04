@@ -26,17 +26,17 @@ For the later WS, JS8Call and fldigi GUI path, Linux uses a PipeWire or Pulse-co
 
 ### Decoder lookup and package profiles
 
-The desktop resolves jt9 from its bundled decoder resources first, then searches PATH, then checks an optional absolute custom fallback path. The selected executable is reported. An existing decoder that fails to start is an error, not a reason to silently try another decoder. The CLI keeps its original explicit `--jt9` behavior.
+The desktop resolves jt9 from its bundled decoder resources first, then searches PATH, then standard Windows installation locations, then checks an optional absolute custom fallback path. The selected executable is reported. An existing decoder that fails to start is an error, not a reason to silently try another decoder. The CLI keeps its original explicit `--jt9` behavior.
 
 - Native Arch: system wsjtx supplies jt9. Build the pinned AUR qt5-websockets and wsjtx recipes before the native TDIGI package. The native SoapySDR adapter arrives in M2; the M0 package does not yet use it. The `tdigi-arch-x86_64` workflow artifact includes the package, PKGBUILD and exact source archive.
-- Linux AppImage: file replay and rtl_tcp profile, with host wsjtx. No native USB SDK or bundled decoder. The build uses Ubuntu 22.04 as the portable baseline, with extracted AppImage smoke on Ubuntu 24.04.
-- Windows x64 NSIS: file replay and rtl_tcp package profile. CI extracts jt9.exe and its DLL closure from the checksummed official WSJT-X 3.0.2 installer. The installed OS Evergreen WebView2 runtime is a prerequisite. Windows native USB and virtual audio drivers are separate future work. The `tdigi-windows-x86_64` workflow artifact includes the NSIS installer, decoder manifest and notices, TDIGI source archive, and checksummed WSJT-X 3.0.2 source archive.
+- Linux Debian package: Ubuntu 24.04 build and installed-package smoke; system GTK/WebKitGTK and wsjtx dependencies, no bundled native libraries or decoder. The AppImage is deferred until a matching-source and notice audit of its bundled LGPL GTK/WebKit libraries is complete.
+- Windows x64 NSIS: installs TDIGI only, with file replay and rtl_tcp. Install WSJT-X separately; its official 3.0.2 CPack NSIS configuration sets the default root to `C:\WSJT` and package directory to `wsjtx` (`C:\WSJT\wsjtx\bin\jt9.exe`). TDIGI also searches Program Files and LocalAppData variants; for other locations use PATH or the Settings fallback. CI extracts the checksummed official installer to runner scratch space solely for tests. Evergreen WebView2 is a prerequisite. Bundling jt9 and DLLs is deferred until the MSYS2/Qt/FFTW corresponding-source and notice audit is complete. The Windows artifact includes the installer, TDIGI source archive and notices, but no WSJT-X binaries or source archive.
 
 The M0 desktop Settings can start a file or rtl_tcp receive session from an existing M1 YAML configuration. The command-line startup flag `--replay` accepts file configurations only. M2 adds the dedicated desktop source picker and receiver controls.
 
 ### Build and CI
 
-M1's Ubuntu and Windows core and CLI checks remain headless. Desktop CI builds and tests the Tauri build and launch path separately, including Ubuntu native WebKit smoke, Linux AppImage, native Arch makepkg and Windows NSIS. Rust is pinned to 1.100.1, Tauri to 2.13.0, tauri-build to 2.8.0 and Tauri CLI to 2.13.0. Build commands use the shared Cargo.lock.
+M1's Ubuntu and Windows core and CLI checks remain headless. Desktop CI builds and tests the Tauri build and launch path separately, including Ubuntu native WebKit smoke, a native Debian package, native Arch makepkg and Windows NSIS. Rust is pinned to 1.100.1, Tauri to 2.13.0, tauri-build to 2.8.0 and Tauri CLI to 2.13.0. Build commands use the shared Cargo.lock.
 
 CI produces unsigned artifacts, not GitHub Releases. Download the artifact for your platform and check SHA256SUMS before installation. See [Arch test guide](ARCH-TEST.md) for the install and replay steps.
 
@@ -46,7 +46,9 @@ Apply to [SignPath Foundation](https://signpath.org/terms) for free open-source 
 
 PR #2 owns the change from CC BY-NC 4.0 to GPL-3.0-or-later. Desktop work inherits that change without editing the licence files. It permits linked GPL-compatible libraries and redistributed GPL decoders with their applicable notices and corresponding source. M1 still runs external jt9, ft8sim and rtl_tcp programs independently. Do not redistribute the official WSJT-X sample WAV until permission is established.
 
-CI-stage Windows decoder binaries are accompanied by their hashes, upstream notices and source information. Before publishing a Windows release, trace every redistributed MSYS2 runtime DLL to its exact corresponding source, patches and build scripts. Preserve the applicable LGPL and GCC runtime exception terms, and make the source available with the binary distribution. An upstream repository link alone does not identify the matching MSYS2 source. Audit the shipped AppImage native libraries for the same obligations.
+The Windows installer and Linux packages ship TDIGI only. Before revisiting a bundled Windows decoder, trace every MSYS2, Qt and FFTW runtime DLL to its exact corresponding source, patches and build scripts; preserve the applicable terms and make the matching source available. An upstream repository link alone does not identify the matching MSYS2 source. The AppImage is likewise deferred pending the native-library source and notice audit.
+
+Each package includes `RUST-NOTICES.html`, generated from the locked desktop dependency graph for that target with cargo-about 0.9.3 and the actual custom-protocol feature. Generation is fail-closed against the GPL-compatible FOSS allowlist; see `packaging/about.toml`. The corresponding TDIGI source archive includes the dependency lockfile and recipes.
 
 ### Open questions for Edmund
 
