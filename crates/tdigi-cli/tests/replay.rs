@@ -13,6 +13,7 @@ use std::{
 use support::{CENTER, OFFSET, RATE, START};
 use tdigi_core::{
     Cancel, Session,
+    config::{load_config, open_source, validate},
     decoder::Provenance,
     source::{Gain, ReceiverProfile, RtlConfig, RtlSource},
 };
@@ -246,6 +247,98 @@ fn replay_expected_messages() {
     assert_golden(&replay_tcp(&iq, &jt9), "usb");
 }
 
+fn assert_combined(records: &[Record]) {
+    let mut expected_count = 0;
+    for row in include_str!("data/combined-expected.tsv").lines().skip(1) {
+        let columns: Vec<_> = row.split('\t').collect();
+        let [_slice, _dial_hz, slot, mode, df, message] = <[_; 6]>::try_from(columns).unwrap();
+        expected_count += 1;
+        let record = records
+            .iter()
+            .find(|r| r.message == message)
+            .unwrap_or_else(|| panic!("missing {message:?} in {records:?}"));
+        assert_eq!(record.slot, slot);
+        assert_eq!(record.mode, mode);
+        assert!(record.df_hz.abs_diff(df.parse::<u32>().unwrap()) <= 4);
+        assert!(record.dt_s.is_finite() && record.dt_s.abs() <= 0.6);
+        println!(
+            "{} {:+} {:+.1} {} {} {}",
+            record.slot, record.snr_db, record.dt_s, record.df_hz, record.mode, record.message
+        );
+    }
+    assert_eq!(
+        records.len(),
+        expected_count,
+        "unexpected records: {records:?}"
+    );
+}
+
+#[test]
+fn combined_replay_exact_messages() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture_dir = temp.path().join("demo-iq");
+    fs::create_dir(&fixture_dir).unwrap();
+    let iq = support::combined_fixture(&fixture_dir);
+    support::export_combined_fixture(&iq);
+    let jt9 = support::executable("TDIGI_JT9", "jt9");
+    let config_dir = temp.path().join("examples");
+    fs::create_dir(&config_dir).unwrap();
+    let config_path = config_dir.join("m3-ft8-ft4-file.yaml");
+    fs::write(
+        &config_path,
+        include_str!("../../../examples/m3-ft8-ft4-file.yaml"),
+    )
+    .unwrap();
+    let cancel = Cancel::new();
+    let config = load_config(&config_path).unwrap();
+    validate(&config, false).unwrap();
+    let source = open_source(config.source, &cancel).unwrap();
+    let mut records = Vec::new();
+    let stats = Session::new_multi(source, &config.slices, &jt9)
+        .unwrap()
+        .run(&cancel, |record| {
+            let oracle = include_str!("data/combined-expected.tsv")
+                .lines()
+                .skip(1)
+                .find(|row| row.rsplit('\t').next() == Some(record.message.as_str()))
+                .unwrap_or_else(|| panic!("unexpected decode: {record:?}"));
+            let mut columns = oracle.split('\t');
+            assert_eq!(record.slice, columns.next().unwrap());
+            assert_eq!(
+                record.dial_hz,
+                columns.next().unwrap().parse::<i64>().unwrap()
+            );
+            assert_eq!(record.provenance, Provenance::Replay);
+            records.push(Record {
+                slot: record.slot_utc.format(&Rfc3339).unwrap(),
+                snr_db: record.snr_db,
+                dt_s: record.dt_s,
+                df_hz: record.df_hz,
+                mode: record.mode.to_string(),
+                message: record.message,
+            });
+        })
+        .unwrap();
+    assert_combined(&records);
+    assert_eq!(stats.captured_samples, support::FRAMES);
+    assert_eq!(stats.slots_decoded, 3);
+    assert_eq!(stats.slots_dropped, 0);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "replay", "--config"])
+        .arg(&config_path)
+        .arg("--jt9")
+        .arg(&jt9)
+        .output()
+        .expect("run mixed-mode YAML replay");
+    assert!(
+        output.status.success(),
+        "combined YAML replay failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_combined(&parse_terminal(&output.stdout));
+}
+
 #[test]
 fn live_cli_receiver_log_and_wire_settings() {
     for (flags, expected, log) in [
@@ -335,4 +428,89 @@ fn live_cli_receiver_log_and_wire_settings() {
         assert!(stderr.contains("closed during startup IQ"));
         server.join().unwrap();
     }
+}
+
+#[test]
+#[ignore = "explicit wide IQ fixture for desktop spectrum smoke"]
+fn generate_wide_spectrum_fixture() {
+    let root = tempfile::tempdir().unwrap();
+    let output = std::path::PathBuf::from(std::env::var_os("TDIGI_WIDE_FIXTURE_DIR").unwrap());
+    fs::create_dir_all(&output).unwrap();
+    support::wide_spectrum_fixture(root.path(), &output.join("wide.cf32"));
+}
+
+#[cfg(unix)]
+#[test]
+fn js8_checksum_rejection_is_diagnostic_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = |name: &str, body: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    };
+    let decoder = script(
+        "js8",
+        r#"
+if test "$1" = "-h"; then
+    echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats'
+    exit
+fi
+for wav do :; done
+case "$wav" in
+    *_120000.wav) echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   ' ;;
+    *_120015.wav) echo '120015  12  0.0 1500 A  uYuMzodwMXfN         2   ' ;;
+    *) exit 1 ;;
+esac
+echo '<DecodeFinished>   1'
+"#,
+    );
+    let text = script(
+        "tdigi-js8-text",
+        r#"
+case "$1" in
+    --version) echo 'tdigi-js8-text 2.2.0 protocol 2' ;;
+    --verify) exit 0 ;;
+    1) echo '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}' ;;
+    2) echo '{"kind":4,"message":"BAD PAYLOAD CRC","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    fs::File::create(dir.path().join("input.cf32"))
+        .unwrap()
+        .set_len(30 * 24_000 * 8)
+        .unwrap();
+    let config = dir.path().join("test.yaml");
+    fs::write(
+        &config,
+        r#"swl: true
+source:
+  type: file
+  path: input.cf32
+  format: cf32le
+  rate: 24000
+  freq_hz: 14071000
+  start_utc: "2026-12-04T12:00:00Z"
+slices:
+  - {name: js8, mode: JS8Call, offset_hz: 7000, decoder: js8call}
+"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "replay", "--config"])
+        .arg(config)
+        .env("TDIGI_JS8", decoder)
+        .env("TDIGI_JS8_TEXT", text)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        output.stdout.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(stderr.contains("rejected JS8 checksum"), "{stderr}");
 }

@@ -3,53 +3,48 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TDIGI — Monitor</title>
+<title>TDIGI — Contest</title>
 <link rel="stylesheet" href="monitor.css">
 <script type="module" src="ipc.js"></script>
 </head>
 <body>
 <header class="titlebar">
-  <span class="logo" aria-hidden="true">TDG</span>
-  <strong>TDIGI</strong><span class="dim">FT8 monitor</span>
-  <span class="spacer"></span><span id="heartbeat" role="status">Waiting for backend</span>
-  <button id="settings" aria-haspopup="dialog" aria-controls="drawer">Settings</button>
+  <div class="brand"><span class="logo" aria-hidden="true">TDG</span><strong>TDIGI</strong><span class="dim">Total Digital</span><span class="dim">·</span><span class="layout-tag">Contest</span></div>
+  <div class="title-mid"><span id="dial" class="freq-big">—</span><span id="band" class="band-pill" hidden></span></div>
+  <div class="title-right"><span id="heartbeat" role="status">Waiting for backend</span><button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button></div>
 </header>
 <div class="banner" id="swl">SWL MODE — RX ONLY, TX DISABLED</div>
-<main>
-  <section class="receiver" aria-labelledby="receiver-title">
-    <header><h2 id="receiver-title">Receiver</h2><span id="phase" class="pill">idle</span><span class="spacer"></span><div class="controls"><button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button></div></header>
-    <dl>
-      <div><dt>USB dial</dt><dd id="dial">—</dd></div>
-      <div><dt>RF center</dt><dd id="center">—</dd></div>
-      <div><dt>Sample rate</dt><dd id="rate">—</dd></div>
-      <div><dt>Gain</dt><dd id="gain">—</dd></div>
-    </dl>
-    <p id="source">Choose a source in Settings.</p>
-    <div class="receiver-detail"><p id="config-label" class="dim"></p><p id="decoder-label" class="dim"></p></div>
-    <p id="error" class="error" role="alert" hidden></p>
-  </section>
-  <section class="scope" aria-labelledby="scope-title">
-    <header><h2 id="scope-title">Shared spectrum</h2><span class="dim" id="scope-info">Relative dBFS / FFT bin</span></header>
-    <div class="scope-plot">
-      <canvas id="trace" aria-label="RF spectrum trace"></canvas>
-      <canvas id="waterfall" aria-label="RF waterfall"></canvas>
-      <div id="dial-marker" hidden></div>
-    </div>
-    <div class="axis" id="axis"></div>
-    <div class="scale"><span>−110 dBFS</span><div class="gradient"></div><span>0 dBFS</span><span class="spacer"></span><span id="scope-status">Waiting for IQ</span></div>
-  </section>
-  <section class="activity" aria-labelledby="activity-title">
-    <header><h2 id="activity-title">Activity <span id="records">0</span></h2><span class="dim" id="feed-count"></span><span class="spacer"></span><label for="filter">Show</label><select id="filter"><option value="all">All</option><option value="cq">CQ</option></select></header>
-    <div class="feed-scroll" tabindex="0" aria-label="Decoded activity">
-      <table id="feed"><thead><tr><th scope="col">Slot UTC</th><th scope="col">Slot SGT</th><th scope="col">Mode</th><th scope="col">RF (MHz)</th><th scope="col">DF (Hz)</th><th scope="col">SNR (dB)</th><th scope="col">DT (s)</th><th scope="col">Message</th></tr></thead><tbody></tbody></table>
-      <p id="feed-empty" class="dim">No decoded messages yet.</p>
-    </div>
-  </section>
-</main>
+<div class="toolbar">
+  <span id="source" title="Source">Choose a source in Settings.</span>
+  <div class="seg" id="bands" aria-label="Band"></div>
+  <div class="spacer"></div>
+  <span id="phase" class="pill">idle</span>
+  <button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button>
+  <div class="mults" hidden></div>
+  <span class="stat"><b id="records">0</b> decodes</span>
+  <label for="filter" class="dim">Show</label><select id="filter"><option value="all">All</option><option value="cq">CQ</option></select>
+</div>
+<p id="error" class="error" role="alert" hidden></p>
+<section class="scope" aria-label="Shared spectrum">
+  <div class="bandmap" id="bandmap"></div>
+  <div class="scope-plot">
+    <canvas id="trace" aria-label="RF spectrum trace"></canvas>
+    <canvas id="waterfall" aria-label="RF waterfall"></canvas>
+    <div id="markers"></div>
+  </div>
+  <div class="axis" id="axis"></div>
+  <div class="scale"><span id="scale-floor">— dBFS</span><div class="gradient"></div><span id="scale-ceiling">— dBFS</span><span id="scope-info" class="dim">Relative dBFS / FFT bin</span><span class="spacer"></span><span id="scope-status">Waiting for IQ</span></div>
+</section>
+<main class="grid" id="panels" aria-label="Activity"></main>
+<div class="qso-bar">
+  <div class="log-bar" hidden></div>
+  <span>RF center <b id="center">—</b></span><span>Sample rate <b id="rate">—</b></span><span>Gain <b id="gain">—</b></span>
+  <span id="config-label"></span><span class="spacer"></span>
+  <span class="legend"><b class="cq">CQ</b> calling <span id="own-legend" hidden><b id="own-call"></b> own call</span></span>
+</div>
 <footer class="statusbar">
-  <div class="status-line" id="receiver-status"></div>
-  <div class="status-line"><span id="utc">UTC —</span><span id="sgt">SGT —</span><span class="spacer"></span><span id="timing"></span></div>
-  <div class="status-line counters"><span>IQ <b id="captured">—</b></span><span>Lost samples <b id="lost">—</b></span><span>Overflows <b id="overflows">—</b></span><span>Unknown gaps <b id="unknown">—</b></span><span>Slots <b id="slots">—</b></span><span>Dropped slots <b id="dropped">—</b></span><span>Clipped PCM <b id="clipped">—</b></span></div>
+  <div class="status-line"><span class="call" id="station"></span><span id="receiver-status"></span><span class="spacer"></span><span id="sgt">SGT —</span><span id="utc">UTC —</span></div>
+  <div class="status-line counters"><span>IQ <b id="captured">—</b></span><span>Lost samples <b id="lost">—</b></span><span>Overflows <b id="overflows">—</b></span><span>Unknown gaps <b id="unknown">—</b></span><span>Slots <b id="slots">—</b></span><span>Dropped slots <b id="dropped">—</b></span><span>Clipped PCM <b id="clipped">—</b></span><span id="cw-drops" hidden></span><span class="spacer"></span><span id="timing"></span></div>
 </footer>
 <dialog id="drawer" aria-labelledby="settings-title">
   <div class="banner">SWL MODE — RX ONLY, TX DISABLED</div><header><h2 id="settings-title">Receive settings</h2><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
@@ -97,10 +92,6 @@
     <h3 id="selected-label">Receiver</h3>
     <p id="capabilities"></p>
     <fieldset id="receiver-fields">
-      <div class="presets" id="presets" aria-label="FT8 band presets">
-        <button type="button" id="preset-20">20 m · 14.074 MHz</button>
-        <button type="button" id="preset-40">40 m · 7.074 MHz</button>
-      </div>
       <div class="fields">
         <div><label for="center-input">RF center (Hz)</label><input id="center-input" type="number" min="1" step="1" required></div>
         <div><label for="offset-input">Slice offset (Hz)</label><input id="offset-input" type="number" step="1" required></div>

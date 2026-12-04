@@ -72,10 +72,23 @@ jobs:
             dpkg-query -W
           } > dist/deb/build-manifest.txt
           (cd dist/deb && sha256sum *.deb tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md RUST-NOTICES.html build-manifest.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
+      - name: Verify Olivia generated IQ for both profiles
+        run: |
+          c++ -std=c++14 -O2 -Icrates/tdigi-core/vendor/olivia scripts/olivia-fixture.cpp -o "$RUNNER_TEMP/olivia-fixture"
+          TDIGI_OLIVIA_FIXTURE="$RUNNER_TEMP/olivia-fixture" cargo test --release --locked -p tdigi-core text::olivia::tests::exact_olivia_8_and_16_through_iq -- --ignored --exact --nocapture
+      - name: Verify pinned JS8 receive helper
+        run: |
+          sudo apt-get install -y --no-install-recommends js8call=2.2.0+ds-5build2 qtbase5-dev python3-numpy python3-scipy minimodem
+          git clone --depth 1 --branch v2.2.0-ga https://github.com/js8call/js8call "$RUNNER_TEMP/js8call"
+          helpers/js8/build.sh "$RUNNER_TEMP/js8call" "$RUNNER_TEMP/tdigi-js8-text"
+          echo "TDIGI_JS8=$(command -v js8)" >> "$GITHUB_ENV"
+          echo "TDIGI_JS8_TEXT=$RUNNER_TEMP/tdigi-js8-text" >> "$GITHUB_ENV"
+          cargo test --release --locked -p tdigi-core text::rtty::tests::minimodem_agrees_on_the_real_usb_slice -- --ignored --exact --nocapture
+          TDIGI_JS8_TEXT="$RUNNER_TEMP/tdigi-js8-text" TDIGI_JS8="$(command -v js8)" cargo test --release --locked -p tdigi-core js8::iq_tests -- --ignored --nocapture --test-threads=1
       - name: Verify native monitor DOM and capture replay screenshot
         run: |
           bash scripts/smoke-ui.sh --app "$(command -v tdigi-desktop)" --out "$PWD/dist/native-smoke"
-          (cd dist/native-smoke && sha256sum *.json tdigi-replay.png > SHA256SUMS)
+          (cd dist/native-smoke && sha256sum *.json *.png > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: tdigi-deb-x86_64
@@ -111,7 +124,7 @@ jobs:
             archlinux:latest bash /repo/packaging/arch/build-in-container.sh
           (
             cd dist/arch
-            sha256sum *.pkg.tar.zst PKGBUILD tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md RUST-NOTICES.html container-image.txt ldd.txt build-manifest.txt smoke/*.json smoke/tdigi-replay.png > SHA256SUMS
+            sha256sum *.pkg.tar.zst PKGBUILD tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md RUST-NOTICES.html container-image.txt ldd.txt build-manifest.txt smoke/*.json smoke/*.png > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
       - uses: actions/upload-artifact@v4

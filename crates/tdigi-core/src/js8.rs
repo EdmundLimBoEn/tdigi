@@ -1,0 +1,1281 @@
+//! JS8Call 2.2 WAV receive backend and conservative, per-slice frame assembly.
+use crate::{
+    Cancel, Decode, Result,
+    decoder::{Mode, Provenance, resolve_executable, run_decoder},
+    slice::AUDIO_RATE_HZ,
+    slot::Slot,
+};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+    sync::OnceLock,
+    time::Duration,
+};
+use tempfile::TempDir;
+use time::{OffsetDateTime, UtcOffset};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+const NORMAL_FIRST: &str =
+    "4256130662756604151552666571120633554256130674270267562477226415127107544256130";
+
+fn executable(env: &str, default: &str) -> Result<PathBuf> {
+    resolve_executable(Path::new(
+        &std::env::var_os(env).unwrap_or_else(|| default.into()),
+    ))
+}
+
+// js8 2.2 does not implement --version. Qualify its WAV command interface
+// as well as the versioned text protocol; a path alone is not sufficient.
+fn qualify(decoder: PathBuf, text: PathBuf) -> Result<(PathBuf, PathBuf)> {
+    let probe = tempfile::tempdir()?;
+    let mut command = Command::new(&text);
+    command.current_dir(probe.path()).arg("--version");
+    if run_decoder(command, &text, Duration::from_secs(5), &Cancel::new())?.trim()
+        != "tdigi-js8-text 2.2.0 protocol 2"
+    {
+        return Err("JS8 frame helper must be version 2.2.0 protocol 2".into());
+    }
+    let mut command = Command::new(&decoder);
+    command.current_dir(probe.path()).arg("-h");
+    let help = run_decoder(command, &decoder, Duration::from_secs(5), &Cancel::new())?;
+    if ![
+        "Reads data from *.wav files.",
+        "--js8",
+        "--sub-mode",
+        "--syncStats",
+    ]
+    .iter()
+    .all(|flag| help.contains(flag))
+    {
+        return Err("incompatible JS8 WAV decoder (requires JS8Call 2.2)".into());
+    }
+    // The upstream binary has no version command. Require the v2.2 receive
+    // protocol and known normal-speed frame rather than guessing from a path.
+    let name = "261204_120000.wav";
+    let mut wav = hound::WavWriter::create(
+        probe.path().join(name),
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: AUDIO_RATE_HZ,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )?;
+    let mut phase = 0.0f64;
+    for i in 0..Mode::Js8.frames_per_slot() {
+        let sample = if (6000..6000 + 1920 * NORMAL_FIRST.len()).contains(&i) {
+            let tone = NORMAL_FIRST.as_bytes()[(i - 6000) / 1920] - b'0';
+            phase += std::f64::consts::TAU * (1500.0 + 6.25 * f64::from(tone))
+                / f64::from(AUDIO_RATE_HZ);
+            (phase.cos() * 16000.0) as i16
+        } else {
+            0
+        };
+        wav.write_sample(sample)?;
+    }
+    wav.finalize()?;
+    let mut command = Command::new(&decoder);
+    command
+        .current_dir(probe.path())
+        .env("OMP_NUM_THREADS", "1")
+        .args([
+            "-8", "-b", "A", "-L", "300", "-H", "3000", "-d", "2", "-m", "1", "-w", "0", "-a", ".",
+            name,
+        ]);
+    let output = run_decoder(command, &decoder, TIMEOUT, &Cancel::new())?;
+    let frames = parse(
+        &output,
+        time::macros::datetime!(2026-12-04 12:00 UTC),
+        "probe",
+        0,
+        Mode::Js8,
+    )?;
+    if !frames.iter().any(|frame| {
+        frame.token == "tYuMzodwMXfN" && frame.flags == 1 && !frame.decode.low_confidence
+    }) {
+        return Err("JS8 WAV decoder failed v2.2 reference-frame qualification".into());
+    }
+    Ok((decoder, text))
+}
+
+fn helpers() -> Result<(PathBuf, PathBuf)> {
+    static HELPERS: OnceLock<std::result::Result<(PathBuf, PathBuf), String>> = OnceLock::new();
+    HELPERS
+        .get_or_init(|| {
+            (|| {
+                qualify(
+                    executable("TDIGI_JS8", "js8")?,
+                    executable("TDIGI_JS8_TEXT", "tdigi-js8-text")?,
+                )
+            })()
+            .map_err(|e| e.to_string())
+        })
+        .clone()
+        .map_err(Into::into)
+}
+
+pub fn available() -> bool {
+    helpers().is_ok()
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Js8Frame {
+    pub slot_utc: String,
+    pub token: String,
+    pub flags: u8,
+    pub speed: char,
+    pub snr_db: i32,
+    pub dt_s: f64,
+    pub df_hz: u32,
+    pub low_confidence: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Js8Metadata {
+    pub sender: Option<String>,
+    pub complete: bool,
+    pub cq: bool,
+    pub frames: Vec<Js8Frame>,
+    #[serde(skip)]
+    checksum: Option<(usize, u32)>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct FrameText {
+    kind: u8,
+    message: String,
+    compound: String,
+    from: String,
+    to: String,
+    command: String,
+    extra: String,
+    checksum: u32,
+    cq: bool,
+}
+
+impl FrameText {
+    fn sender(&self) -> Option<String> {
+        let from = if self.from.is_empty() {
+            &self.compound
+        } else {
+            &self.from
+        };
+        (!from.is_empty() && from != "<....>").then(|| from.clone())
+    }
+}
+#[derive(Debug)]
+struct Frame {
+    decode: Decode,
+    token: String,
+    flags: u8,
+}
+
+fn parse(
+    stdout: &str,
+    utc: OffsetDateTime,
+    slice: &str,
+    dial_hz: i64,
+    mode: Mode,
+) -> Result<Vec<Frame>> {
+    let stamp = utc.format(time::macros::format_description!("[hour][minute][second]"))?;
+    let speed = mode.js8_speed().ok_or("not a JS8 mode")?.0;
+    let mut frames = Vec::new();
+    let mut finished = None;
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("<DecodeFinished>") {
+            if finished.is_some() {
+                return Err("duplicate JS8 completion".into());
+            }
+            finished = Some(rest.trim().parse::<usize>()?);
+        } else if line.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            if finished.is_some()
+                || !line.is_ascii()
+                || line.len() < 46
+                || line[..6] != stamp
+                || line.as_bytes()[21] != speed as u8
+            {
+                return Err(format!("unexpected JS8 frame: {line:?}").into());
+            }
+            let dt_s: f64 = line[10..15].trim().parse()?;
+            let token = &line[24..36];
+            if !dt_s.is_finite()
+                || !token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+-/".contains(&b))
+            {
+                return Err("invalid JS8 frame".into());
+            }
+            let low_confidence = line.as_bytes()[45] == b'?';
+            let flags: u8 = if low_confidence {
+                0
+            } else {
+                line[36..46].trim().parse()?
+            };
+            if flags > 7 {
+                return Err("invalid JS8 flag".into());
+            }
+            frames.push(Frame {
+                token: token.into(),
+                flags,
+                decode: Decode {
+                    slot_utc: utc,
+                    snr_db: line[6..10].trim().parse()?,
+                    dt_s,
+                    df_hz: line[15..20].trim().parse()?,
+                    mode,
+                    message: String::new(),
+                    slice: slice.into(),
+                    dial_hz,
+                    low_confidence,
+                    off_air: None,
+                    provenance: Provenance::Replay,
+                    js8: None,
+                },
+            });
+        }
+    }
+    if finished != Some(frames.len()) {
+        return Err("JS8 completion count mismatch".into());
+    }
+    Ok(frames)
+}
+
+enum Parts {
+    Data,
+    Compound,
+    Directed { header_len: usize, checksum: u32 },
+}
+
+struct Pending {
+    last: OffsetDateTime,
+    // Frequency of the latest accepted frame. Later slots drift from this,
+    // not from the first frame stored on the assembled decode.
+    anchor_hz: u32,
+    record: Decode,
+    parts: Parts,
+}
+
+#[derive(Default)]
+struct Assembly {
+    pending: Vec<Pending>,
+}
+
+fn partial(mut record: Decode) -> Decode {
+    record.low_confidence = true;
+    if let Some(meta) = &mut record.js8 {
+        meta.complete = false;
+    }
+    record
+}
+
+fn complete(record: &mut Decode, parts: &Parts) {
+    let meta = record.js8.as_mut().expect("JS8 metadata");
+    meta.complete = true;
+    if let Parts::Directed {
+        header_len,
+        checksum,
+    } = parts
+        && *checksum != 0
+    {
+        meta.checksum = Some((*header_len, *checksum));
+    }
+}
+
+fn merge_metadata(target: &mut Decode, mut next: Decode) {
+    target.low_confidence |= next.low_confidence;
+    target.js8.as_mut().unwrap().cq |= next.js8.as_ref().unwrap().cq;
+    target
+        .js8
+        .as_mut()
+        .unwrap()
+        .frames
+        .append(&mut next.js8.as_mut().unwrap().frames);
+}
+
+impl Assembly {
+    fn flush_expired(&mut self, utc: OffsetDateTime, period: i128, out: &mut Vec<Decode>) {
+        self.pending.retain_mut(|item| {
+            if utc.unix_timestamp_nanos() - item.last.unix_timestamp_nanos() <= period {
+                return true;
+            }
+            out.push(partial(item.record.clone()));
+            false
+        });
+    }
+
+    fn push_slot(&mut self, frames: Vec<(Decode, u8, FrameText)>, out: &mut Vec<Decode>) {
+        // A standalone first frame, including FIRST+LAST @ALLCALL, is not a
+        // continuation. Resolve joins from eligible continuations first.
+        let continuation = |flags: u8| flags & 1 == 0;
+        let matches: Vec<Vec<usize>> = frames
+            .iter()
+            .map(|(record, flags, _)| {
+                if !continuation(*flags) {
+                    return Vec::new();
+                }
+                self.pending
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| {
+                        p.anchor_hz.abs_diff(record.df_hz) <= 10
+                            && record.slot_utc.unix_timestamp_nanos()
+                                - p.last.unix_timestamp_nanos()
+                                == record.mode.period_nanos()
+                    })
+                    .map(|(i, _)| i)
+                    .collect()
+            })
+            .collect();
+        let mut counts = vec![0; self.pending.len()];
+        for candidates in &matches {
+            for &i in candidates {
+                counts[i] += 1;
+            }
+        }
+        let ambiguous: Vec<bool> = matches
+            .iter()
+            .map(|candidates| candidates.len() > 1 || candidates.iter().any(|&i| counts[i] > 1))
+            .collect();
+        let mut reject = vec![false; self.pending.len()];
+        for (candidates, ambiguous) in matches.iter().zip(&ambiguous) {
+            if *ambiguous {
+                for &i in candidates {
+                    reject[i] = true;
+                }
+            }
+        }
+        for (i, reject) in reject.into_iter().enumerate().rev() {
+            if reject {
+                out.push(partial(self.pending.remove(i).record));
+            }
+        }
+        let (continuations, firsts): (Vec<_>, Vec<_>) = frames
+            .into_iter()
+            .zip(ambiguous)
+            .partition(|((_, flags, _), _)| continuation(*flags));
+        for group in [continuations, firsts] {
+            for ((mut record, flags, text), ambiguous) in group {
+                record.low_confidence |= ambiguous;
+                self.push(record, flags, text, out);
+            }
+        }
+    }
+
+    fn push(&mut self, mut record: Decode, flags: u8, text: FrameText, out: &mut Vec<Decode>) {
+        let first = flags & 1 != 0;
+        let last = flags & 2 != 0;
+        let period = record.mode.period_nanos();
+        let utc = record.slot_utc;
+        let kind = text.kind;
+        record.message = text.message.clone();
+        record.js8.as_mut().unwrap().sender = text.sender();
+        record.js8.as_mut().unwrap().cq = text.cq;
+        if record.low_confidence {
+            out.push(partial(record));
+            return;
+        }
+        let matches: Vec<_> = self
+            .pending
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.anchor_hz.abs_diff(record.df_hz) <= 10
+                    && utc.unix_timestamp_nanos() - p.last.unix_timestamp_nanos() == period
+            })
+            .map(|(i, _)| i)
+            .collect();
+
+        if !first && matches.len() == 1 {
+            let i = matches[0];
+            let mut p = self.pending.remove(i);
+            let joined = match (&p.parts, kind) {
+                (Parts::Data | Parts::Directed { .. }, 4) => {
+                    p.record.message.push_str(&text.message);
+                    true
+                }
+                (Parts::Compound, 2 | 3)
+                    if text.from == "<....>" && !text.to.is_empty() && text.to != "<....>" =>
+                {
+                    let sender = p
+                        .record
+                        .js8
+                        .as_ref()
+                        .unwrap()
+                        .sender
+                        .as_deref()
+                        .unwrap_or("");
+                    p.record.message = format!("{sender}: {}{} ", text.to, text.command);
+                    if !text.extra.is_empty() {
+                        p.record.message.push_str(&text.extra);
+                        p.record.message.push(' ');
+                    }
+                    p.parts = Parts::Directed {
+                        header_len: p.record.message.len(),
+                        checksum: if last { 0 } else { text.checksum },
+                    };
+                    true
+                }
+                _ => false,
+            };
+            if joined
+                && p.record.message.len() <= 4096
+                && p.record.js8.as_ref().unwrap().frames.len() < 128
+            {
+                let df_hz = record.df_hz;
+                merge_metadata(&mut p.record, record);
+                p.last = utc;
+                p.anchor_hz = df_hz;
+                if last {
+                    complete(&mut p.record, &p.parts);
+                    out.push(p.record);
+                } else {
+                    self.pending.push(p);
+                }
+                return;
+            }
+            out.push(partial(p.record));
+        } else if !matches.is_empty() {
+            // A new first frame or ambiguous nearby station closes older candidates.
+            for i in matches.into_iter().rev() {
+                out.push(partial(self.pending.remove(i).record));
+            }
+        }
+
+        let parts = match kind {
+            4 => Some(Parts::Data),
+            1 if !text.compound.is_empty() => Some(Parts::Compound),
+            3 if text.from != "<....>" && text.to != "<....>" => Some(Parts::Directed {
+                header_len: record.message.len(),
+                checksum: if last { 0 } else { text.checksum },
+            }),
+            _ => None,
+        };
+        if first && last && kind != 2 && (kind != 3 || text.from != "<....>" && text.to != "<....>")
+        {
+            complete(&mut record, &Parts::Data);
+            out.push(record);
+        } else if first
+            && !last
+            && self.pending.len() < 128
+            && let Some(parts) = parts
+        {
+            self.pending.push(Pending {
+                last: utc,
+                anchor_hz: record.df_hz,
+                record,
+                parts,
+            });
+        } else {
+            out.push(partial(record));
+        }
+    }
+}
+
+/// Checksum failure reported by the JS8 backend. The rejected payload is not a decode.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Js8ChecksumRejection {
+    pub slice: String,
+    pub slot_utc: OffsetDateTime,
+    pub df_hz: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Js8Slot {
+    pub decodes: Vec<Decode>,
+    pub rejections: Vec<Js8ChecksumRejection>,
+}
+
+pub struct Js8Backend {
+    decoder: PathBuf,
+    text: PathBuf,
+    dir: TempDir,
+    mode: Mode,
+    slice: String,
+    dial_hz: i64,
+    assembly: Assembly,
+}
+
+impl Js8Backend {
+    pub fn new(mode: Mode, slice: String, dial_hz: i64) -> Result<Self> {
+        if mode.js8_speed().is_none() {
+            return Err("not a JS8 mode".into());
+        }
+        let (decoder, text) = helpers()?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("tdigi-js8-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        Ok(Self {
+            decoder,
+            text,
+            dir: builder.tempdir()?,
+            mode,
+            slice,
+            dial_hz,
+            assembly: Assembly::default(),
+        })
+    }
+
+    pub(crate) fn finish_segment(&mut self) -> Vec<Decode> {
+        self.assembly
+            .pending
+            .drain(..)
+            .map(|pending| partial(pending.record))
+            .collect()
+    }
+
+    pub fn decode_slot(&mut self, slot: Slot, cancel: &Cancel) -> Result<Js8Slot> {
+        let result = self.receive(slot, cancel);
+        if result.is_err() {
+            self.assembly = Assembly::default();
+        }
+        result
+    }
+
+    fn receive(&mut self, slot: Slot, cancel: &Cancel) -> Result<Js8Slot> {
+        if cancel.is_cancelled() {
+            return Err("decoder cancelled".into());
+        }
+        let mode = self.mode;
+        let utc = slot.utc.to_offset(UtcOffset::UTC);
+        if slot.pcm.len() != mode.frames_per_slot()
+            || utc.unix_timestamp_nanos().rem_euclid(mode.period_nanos()) != 0
+        {
+            return Err("JS8 requires a complete aligned slot".into());
+        }
+        let name = utc.format(time::macros::format_description!(
+            "[year repr:last_two][month][day]_[hour][minute][second].wav"
+        ))?;
+        let path = self.dir.path().join(&name);
+        let mut wav = hound::WavWriter::create(
+            &path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: AUDIO_RATE_HZ,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )?;
+        for sample in slot.pcm {
+            wav.write_sample(sample)?;
+        }
+        wav.finalize()?;
+        let (letter, number) = mode.js8_speed().unwrap();
+        let mut command = Command::new(&self.decoder);
+        command
+            .current_dir(self.dir.path())
+            .env("OMP_NUM_THREADS", "1")
+            .args([
+                "-8",
+                "-b",
+                &letter.to_string(),
+                "-L",
+                "300",
+                "-H",
+                "3000",
+                "-d",
+                "2",
+                "-m",
+                "1",
+                "-w",
+                "0",
+                "-a",
+                ".",
+                &name,
+            ]);
+        let result = run_decoder(command, &self.decoder, TIMEOUT, cancel);
+        std::fs::remove_file(path)?;
+        let mut frames = parse(&result?, utc, &self.slice, self.dial_hz, mode)?;
+        frames.sort_by(|a, b| {
+            (a.decode.df_hz, &a.token, a.flags).cmp(&(b.decode.df_hz, &b.token, b.flags))
+        });
+        frames.dedup_by(|a, b| {
+            a.decode.df_hz == b.decode.df_hz && a.token == b.token && a.flags == b.flags
+        });
+        let offsets: Vec<_> = frames.iter().map(|frame| frame.decode.df_hz).collect();
+        let mut out = Vec::new();
+        self.assembly
+            .flush_expired(utc, mode.period_nanos(), &mut out);
+        let mut interpreted = Vec::new();
+        for Frame {
+            mut decode,
+            token,
+            flags,
+        } in frames
+        {
+            if offsets
+                .iter()
+                .filter(|&&df| df.abs_diff(decode.df_hz) <= 10)
+                .count()
+                > 1
+            {
+                decode.low_confidence = true;
+            }
+            let mut command = Command::new(&self.text);
+            command.current_dir(self.dir.path()).args([
+                flags.to_string(),
+                number.to_string(),
+                token.clone(),
+            ]);
+            let text = run_decoder(command, &self.text, Duration::from_secs(5), cancel)?;
+            if text.is_empty() {
+                continue;
+            }
+            let text: FrameText = serde_json::from_str(&text)?;
+            if text.message.is_empty() || text.message.chars().any(char::is_control) {
+                continue;
+            }
+            decode.js8 = Some(Js8Metadata {
+                sender: None,
+                complete: false,
+                cq: false,
+                frames: vec![Js8Frame {
+                    slot_utc: decode
+                        .slot_utc
+                        .format(&time::format_description::well_known::Rfc3339)?,
+                    token,
+                    flags,
+                    speed: letter,
+                    snr_db: decode.snr_db,
+                    dt_s: decode.dt_s,
+                    df_hz: decode.df_hz,
+                    low_confidence: decode.low_confidence,
+                }],
+                checksum: None,
+            });
+            interpreted.push((decode, flags, text));
+        }
+        self.assembly.push_slot(interpreted, &mut out);
+        let mut decodes = Vec::new();
+        let mut rejections = Vec::new();
+        for mut record in out {
+            let meta = record.js8.as_mut().unwrap();
+            let rejected = if let Some((header_len, bits)) = meta.checksum.take() {
+                let mut command = Command::new(&self.text);
+                command.current_dir(self.dir.path()).args([
+                    "--verify",
+                    &bits.to_string(),
+                    &record.message[header_len..],
+                ]);
+                let verified = run_decoder(command, &self.text, Duration::from_secs(5), cancel)?;
+                if verified.is_empty() {
+                    true
+                } else {
+                    record.message.truncate(header_len);
+                    record.message.push_str(&verified);
+                    false
+                }
+            } else {
+                false
+            };
+            if rejected {
+                rejections.push(Js8ChecksumRejection {
+                    slice: record.slice,
+                    slot_utc: record.slot_utc,
+                    df_hz: record.df_hz,
+                });
+            } else {
+                decodes.push(record);
+            }
+        }
+        Ok(Js8Slot {
+            decodes,
+            rejections,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
+    #[cfg(unix)]
+    #[test]
+    fn both_helper_interfaces_must_qualify() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let decoder = script(
+            "js8",
+            r#"if test "$1" = "-h"; then
+echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats'
+else
+echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   '
+echo '<DecodeFinished>   1'
+fi"#,
+        );
+        let text = script("text", "echo 'tdigi-js8-text 2.2.0 protocol 2'");
+        let wrong = script("wrong", "echo incompatible");
+        assert!(qualify(decoder.clone(), text.clone()).is_ok());
+        assert!(qualify(wrong.clone(), text).is_err());
+        assert!(qualify(decoder, wrong).is_err());
+    }
+
+    #[test]
+    fn parses_case_sensitive_frame_and_merges_only_contiguous_data() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let mut records = parse(
+            "120000  12  0.0 1500 A  tYuMzodwMXfN         1   \n<DecodeFinished>   1",
+            utc,
+            "js8",
+            14_078_000,
+            Mode::Js8,
+        )
+        .unwrap();
+        let first = records.pop().unwrap();
+        assert_eq!(first.token, "tYuMzodwMXfN");
+        let mut record = first.decode;
+        record.js8 = Some(Js8Metadata {
+            sender: None,
+            complete: false,
+            cq: false,
+            frames: vec![],
+            checksum: None,
+        });
+        let mut a = Assembly::default();
+        let mut out = Vec::new();
+        a.push(
+            record.clone(),
+            first.flags,
+            FrameText {
+                kind: 4,
+                message: "HELLO WORLD THIS IS A ".into(),
+                ..Default::default()
+            },
+            &mut out,
+        );
+        assert!(out.is_empty());
+        record.slot_utc += time::Duration::seconds(15);
+        a.push(
+            record,
+            2,
+            FrameText {
+                kind: 4,
+                message: "RECEIVE ONLY RADIO TEST".into(),
+                ..Default::default()
+            },
+            &mut out,
+        );
+        assert_eq!(
+            out[0].message,
+            "HELLO WORLD THIS IS A RECEIVE ONLY RADIO TEST"
+        );
+    }
+    fn record(utc: OffsetDateTime, df_hz: u32) -> Decode {
+        Decode {
+            slot_utc: utc,
+            snr_db: -5,
+            dt_s: 0.0,
+            df_hz,
+            mode: Mode::Js8,
+            message: String::new(),
+            slice: "js8".into(),
+            dial_hz: 14_078_000,
+            low_confidence: false,
+            off_air: None,
+            provenance: Provenance::Replay,
+            js8: Some(Js8Metadata {
+                sender: None,
+                complete: false,
+                cq: false,
+                frames: vec![],
+                checksum: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn directs_only_contiguous_frames_and_compound_sender() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let t1 = utc + time::Duration::seconds(15);
+        let mut a = Assembly::default();
+        let mut out = Vec::new();
+        a.push(
+            record(utc, 1500),
+            1,
+            FrameText {
+                kind: 3,
+                from: "K1ABC".into(),
+                to: "K2ABC".into(),
+                command: " MSG".into(),
+                message: "K1ABC: K2ABC MSG ".into(),
+                checksum: 16,
+                ..Default::default()
+            },
+            &mut out,
+        );
+        a.push(
+            record(t1, 1504),
+            2,
+            FrameText {
+                kind: 4,
+                message: "RECEIVE ONLY TEST XYZ".into(),
+                ..Default::default()
+            },
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        let record = &out[0];
+        assert_eq!(record.message, "K1ABC: K2ABC MSG RECEIVE ONLY TEST XYZ");
+        let meta = record.js8.as_ref().unwrap();
+        assert_eq!(meta.sender.as_deref(), Some("K1ABC"));
+        assert_eq!(meta.checksum, Some(("K1ABC: K2ABC MSG ".len(), 16)));
+
+        let mut a = Assembly::default();
+        let mut out = Vec::new();
+        a.push(
+            self::record(utc, 1500),
+            1,
+            FrameText {
+                kind: 1,
+                compound: "K1ABC/P".into(),
+                message: "K1ABC/P: ".into(),
+                ..Default::default()
+            },
+            &mut out,
+        );
+        a.push(
+            self::record(t1, 1502),
+            2,
+            FrameText {
+                kind: 2,
+                compound: "K2ABC/P".into(),
+                from: "<....>".into(),
+                to: "K2ABC/P".into(),
+                command: " ACK".into(),
+                message: "K2ABC/P ACK ".into(),
+                ..Default::default()
+            },
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].message, "K1ABC/P: K2ABC/P ACK ");
+        let meta = out[0].js8.as_ref().unwrap();
+        assert_eq!(meta.sender.as_deref(), Some("K1ABC/P"));
+        assert!(meta.complete);
+    }
+
+    #[test]
+    fn one_pending_with_two_distinct_endings_is_ambiguous() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let mut a = Assembly::default();
+        let mut out = Vec::new();
+        let text = || FrameText {
+            kind: 4,
+            message: "DATA".into(),
+            ..Default::default()
+        };
+        a.push_slot(vec![(record(utc, 1500), 1, text())], &mut out);
+        a.push_slot(
+            [1491, 1509]
+                .into_iter()
+                .map(|df| (record(utc + time::Duration::seconds(15), df), 2, text()))
+                .collect(),
+            &mut out,
+        );
+        assert_eq!(out.len(), 3);
+        assert!(out.iter().all(|r| !r.js8.as_ref().unwrap().complete));
+        assert!(a.pending.is_empty());
+    }
+
+    #[test]
+    fn ambiguous_channels_and_missing_slots_never_claim_a_complete_message() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let mut a = Assembly::default();
+        let mut out = Vec::new();
+        for df in [1500, 1510] {
+            a.push(
+                record(utc, df),
+                1,
+                FrameText {
+                    kind: 4,
+                    message: "FIRST ".into(),
+                    ..Default::default()
+                },
+                &mut out,
+            );
+        }
+        a.push(
+            record(utc + time::Duration::seconds(15), 1505),
+            2,
+            FrameText {
+                kind: 4,
+                message: "LAST".into(),
+                ..Default::default()
+            },
+            &mut out,
+        );
+        assert_eq!(out.len(), 3);
+        assert!(
+            out.iter()
+                .all(|r| r.low_confidence && !r.js8.as_ref().unwrap().complete)
+        );
+        assert!(a.pending.is_empty());
+
+        a.push(
+            record(utc, 1500),
+            1,
+            FrameText {
+                kind: 4,
+                message: "FIRST ".into(),
+                ..Default::default()
+            },
+            &mut out,
+        );
+        a.flush_expired(
+            utc + time::Duration::seconds(30),
+            Mode::Js8.period_nanos(),
+            &mut out,
+        );
+        assert!(out.last().unwrap().low_confidence);
+        assert!(a.pending.is_empty());
+    }
+
+    fn data(message: &str) -> FrameText {
+        FrameText {
+            kind: 4,
+            message: message.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn continuation_frequency_tracks_the_last_accepted_frame() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let t1 = utc + time::Duration::seconds(15);
+        let t2 = utc + time::Duration::seconds(30);
+        let run = |third: Vec<(u32, &str)>| {
+            let mut assembly = Assembly::default();
+            let mut out = Vec::new();
+            assembly.push_slot(vec![(record(utc, 1500), 1, data("ONE "))], &mut out);
+            assembly.push_slot(vec![(record(t1, 1509), 0, data("TWO "))], &mut out);
+            assembly.push_slot(
+                third
+                    .into_iter()
+                    .map(|(df, message)| (record(t2, df), 2, data(message)))
+                    .collect(),
+                &mut out,
+            );
+            out
+        };
+
+        let joined = run(vec![(1518, "NEAR-LAST")]);
+        assert_eq!(joined.len(), 1, "{joined:?}");
+        assert_eq!(joined[0].message, "ONE TWO NEAR-LAST");
+        assert!(joined[0].js8.as_ref().unwrap().complete);
+
+        // 1501 Hz and 1518 Hz are both within 10 Hz of the last accepted
+        // frame at 1509 Hz, so neither ending may complete the message.
+        let both = run(vec![(1501, "NEAR-START"), (1518, "NEAR-LAST")]);
+        assert!(
+            both.iter()
+                .all(|record| !record.js8.as_ref().unwrap().complete),
+            "{both:?}"
+        );
+    }
+
+    #[test]
+    fn standalone_allcall_is_not_a_continuation() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let mut assembly = Assembly::default();
+        let mut out = Vec::new();
+        assembly.push_slot(vec![(record(utc, 1500), 1, data("HELLO "))], &mut out);
+        assembly.push_slot(
+            vec![
+                (
+                    record(utc + time::Duration::seconds(15), 1509),
+                    3,
+                    FrameText {
+                        kind: 3,
+                        from: "K1ABC".into(),
+                        to: "@ALLCALL".into(),
+                        command: " CQ".into(),
+                        message: "K1ABC: @ALLCALL CQ ".into(),
+                        cq: true,
+                        ..Default::default()
+                    },
+                ),
+                (
+                    record(utc + time::Duration::seconds(15), 1491),
+                    2,
+                    data("WORLD"),
+                ),
+            ],
+            &mut out,
+        );
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(
+            out.iter()
+                .all(|record| record.js8.as_ref().unwrap().complete)
+        );
+        assert_eq!(
+            out.iter()
+                .find(|record| record.df_hz == 1500)
+                .unwrap()
+                .message,
+            "HELLO WORLD"
+        );
+        let cq = out.iter().find(|record| record.df_hz == 1509).unwrap();
+        assert_eq!(cq.message, "K1ABC: @ALLCALL CQ ");
+        assert!(cq.js8.as_ref().unwrap().cq);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checksum_rejection_is_not_a_public_decode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let decoder = script(
+            "js8",
+            r#"wav=
+for arg in "$@"; do wav=$arg; done
+case "$wav" in
+  *120015.wav)
+    printf '%s\n' '120015  -5  0.0 1500 A  DIRECTED0001         1   ' '<DecodeFinished>   1' ;;
+  *120030.wav)
+    printf '%s\n' '120030  -5  0.0 1504 A  DIRECTED0002         2   ' '<DecodeFinished>   1' ;;
+  *) echo "unexpected $wav" >&2; exit 1 ;;
+esac"#,
+        );
+        let text = script(
+            "text",
+            r#"if [ "$1" = "--verify" ]; then exit 0; fi
+case "$3" in
+  DIRECTED0001) printf '%s\n' '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}' ;;
+  DIRECTED0002) printf '%s\n' '{"kind":4,"message":"BADPAYLOAD","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+  *) echo "unexpected token $3" >&2; exit 1 ;;
+esac"#,
+        );
+        let mut backend = Js8Backend {
+            decoder,
+            text,
+            dir: tempfile::tempdir().unwrap(),
+            mode: Mode::Js8,
+            slice: "js8".into(),
+            dial_hz: 14_078_000,
+            assembly: Assembly::default(),
+        };
+        let slot = |second| Slot {
+            utc: datetime!(2026-12-04 12:00 UTC) + time::Duration::seconds(second),
+            pcm: vec![0; Mode::Js8.frames_per_slot()],
+            clipped: 0,
+        };
+        let cancel = Cancel::new();
+        let first = backend.decode_slot(slot(15), &cancel).unwrap();
+        assert!(first.decodes.is_empty(), "{first:?}");
+        assert!(first.rejections.is_empty(), "{first:?}");
+        let second = backend.decode_slot(slot(30), &cancel).unwrap();
+        assert!(
+            second.decodes.is_empty(),
+            "rejected text must not be a decode: {:?}",
+            second.decodes
+        );
+        assert_eq!(second.rejections.len(), 1);
+        assert_eq!(second.rejections[0].slice, "js8");
+        assert_eq!(second.rejections[0].df_hz, 1500);
+        assert!(!format!("{second:?}").contains("BADPAYLOAD"));
+    }
+}
+
+#[cfg(test)]
+mod iq_tests {
+    use super::*;
+    use crate::{
+        Session,
+        config::Slice,
+        source::{IqBlock, IqSource, SourceInfo},
+    };
+    use num_complex::Complex32;
+    use time::macros::datetime;
+
+    // 79 tones per frame generated with JS8Call v2.2.0-ga genjs8/encode174,
+    // using upstream-packed frames for HELLO WORLD THIS IS A RECEIVE ONLY RADIO TEST.
+    const NORMAL: [&str; 2] = [
+        NORMAL_FIRST,
+        "4256130470205266655173746110560711364256130707266753136645472217777216124256130",
+    ];
+    const FAST: [&str; 2] = [
+        "0623541677506720250224764207273635461502364361341336712375132064537577222506413",
+        "0623541256207176022637450207274271271502364435333654573226351077777610402506413",
+    ];
+
+    struct Fixture {
+        mode: Mode,
+        next: u64,
+        noise: bool,
+        phase: f64,
+        seed: u32,
+        patterns: Option<[&'static str; 2]>,
+    }
+    const RATE: u32 = 24_000;
+    const OFFSET: i64 = 7000;
+    impl IqSource for Fixture {
+        fn info(&self) -> SourceInfo {
+            SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: 14_071_000,
+                start_utc: datetime!(2026-12-04 12:00 UTC),
+            }
+        }
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            let len = (self.mode.frames_per_slot() * 2) as u64;
+            let (nsps, delay, patterns) = match self.mode {
+                Mode::Js8 => (3840, 12000, NORMAL),
+                Mode::Js8Fast => (2400, 4800, FAST),
+                Mode::Js8Turbo => (1200, 2400, FAST),
+                Mode::Js8Slow => (7680, 12000, FAST),
+                _ => unreachable!(),
+            };
+            let patterns = self.patterns.unwrap_or(patterns);
+            if self.next >= len * 2 {
+                return Ok(None);
+            }
+            let first_index = self.next;
+            let mut samples = Vec::new();
+            while self.next < (first_index + 8192).min(len * 2) {
+                let f = (self.next / len) as usize;
+                let at = self.next % len;
+                let mut sample = Complex32::default();
+                if !self.noise && at >= delay && (at - delay) / nsps < 79 {
+                    let tone = patterns[f].as_bytes()[((at - delay) / nsps) as usize] - b'0';
+                    let freq =
+                        OFFSET as f64 + 1500.0 + f64::from(tone) * f64::from(RATE) / nsps as f64;
+                    self.phase = (self.phase + std::f64::consts::TAU * freq / f64::from(RATE))
+                        .rem_euclid(std::f64::consts::TAU);
+                    sample = Complex32::from_polar(0.6, self.phase as f32);
+                }
+                let mut noise = || {
+                    self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (self.seed as f32 / u32::MAX as f32 - 0.5) * 0.10
+                };
+                sample += Complex32::new(noise(), noise());
+                self.next += 1;
+                samples.push(sample);
+            }
+            Ok(Some(IqBlock {
+                first_index,
+                samples,
+            }))
+        }
+    }
+
+    fn replay(mode: Mode, noise: bool, offset: i64) -> Vec<Decode> {
+        replay_patterns(mode, noise, offset, None)
+    }
+
+    fn replay_patterns(
+        mode: Mode,
+        noise: bool,
+        offset: i64,
+        patterns: Option<[&'static str; 2]>,
+    ) -> Vec<Decode> {
+        let fixture = Fixture {
+            mode,
+            next: 0,
+            noise,
+            phase: 0.0,
+            seed: 1337,
+            patterns,
+        };
+        let slice = Slice {
+            name: "js8".into(),
+            mode,
+            offset_hz: offset,
+            decoder: "js8call".into(),
+        };
+        let session = Session::new_multi(Box::new(fixture), &[slice], Path::new("unused")).unwrap();
+        let mut records = Vec::new();
+        let start = std::time::Instant::now();
+        let stats = session
+            .run_with_diagnostics(
+                &Cancel::new(),
+                |record| records.push(record),
+                |diagnostic| eprintln!("{diagnostic}"),
+            )
+            .unwrap();
+        eprintln!(
+            "{mode:?}: {:.2?}, {} slots, {} records",
+            start.elapsed(),
+            stats.slots_decoded,
+            records.len()
+        );
+        assert_eq!(stats.slots_decoded, 2);
+        records
+    }
+
+    #[test]
+    #[ignore = "requires system JS8Call 2.2 and built tdigi-js8-text helper"]
+    fn known_text_all_speeds_through_iq() {
+        assert!(available());
+        for mode in [Mode::Js8, Mode::Js8Fast, Mode::Js8Turbo, Mode::Js8Slow] {
+            let records = replay(mode, false, OFFSET);
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert_eq!(
+                records[0].message,
+                "HELLO WORLD THIS IS A RECEIVE ONLY RADIO TEST"
+            );
+            assert_eq!(records[0].slice, "js8");
+            assert!(records[0].df_hz.abs_diff(1500) <= 5);
+            assert!(records[0].js8.as_ref().unwrap().complete);
+            assert_eq!(records[0].js8.as_ref().unwrap().frames.len(), 2);
+        }
+        assert!(replay(Mode::Js8, true, OFFSET).is_empty());
+        assert!(replay(Mode::Js8, false, 1000).is_empty());
+    }
+    #[test]
+    #[ignore = "requires the built tdigi-js8-text helper"]
+    fn upstream_cq_classification_survives_assembly() {
+        let (_, helper) = helpers().unwrap();
+        let mut command = Command::new(&helper);
+        command.args(["3", "0", "2URtg4DOPiD1"]);
+        let output = run_decoder(command, &helper, Duration::from_secs(5), &Cancel::new()).unwrap();
+        let text: FrameText = serde_json::from_str(&output).unwrap();
+        assert!(text.cq);
+        assert_eq!(text.message.trim(), "K1ABC: @ALLCALL CQ DX FN42");
+    }
+
+    // Tokens from helpers/js8/fixture.cpp and v2.2 genjs8. The last
+    // mutation is an otherwise valid physical frame with a wrong message checksum.
+    #[test]
+    #[ignore = "requires system JS8Call 2.2 and built tdigi-js8-text helper"]
+    fn directed_compound_and_checksum_through_iq() {
+        let directed =
+            "4256130235111225361402304700762755464256130375606043436704170664400144024256130";
+        let data =
+            "4256130271066172660350251573550545134256130707266753131645450504307256124256130";
+        let compound =
+            "4256130122452143524311062454241221064256130123633675204731540541500142464256130";
+        let ack = "4256130715022370416363532461437606254256130223651140753317540772500232544256130";
+        let invalid_crc =
+            "4256130423247534073200402267264166224256130707266753131645450504047216064256130";
+        let records = replay_patterns(Mode::Js8, false, OFFSET, Some([directed, data]));
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].message, "K1ABC: K2ABC MSG RECEIVE ONLY TEST");
+        let meta = records[0].js8.as_ref().unwrap();
+        assert_eq!(meta.sender.as_deref(), Some("K1ABC"));
+        assert!(meta.complete);
+        assert_eq!(meta.frames.len(), 2);
+        let records = replay_patterns(Mode::Js8, false, OFFSET, Some([compound, ack]));
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].message, "K1ABC/P: K2ABC/P ACK ");
+        assert!(records[0].js8.as_ref().unwrap().complete);
+        let records = replay_patterns(Mode::Js8, false, OFFSET, Some([directed, invalid_crc]));
+        assert!(records.is_empty(), "{records:?}");
+    }
+}

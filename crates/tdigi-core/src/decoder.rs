@@ -1,9 +1,4 @@
-use crate::{
-    Cancel, Result,
-    decoder_process::ProcessTree,
-    slice::AUDIO_RATE_HZ,
-    slot::{FRAMES_PER_SLOT, Slot},
-};
+use crate::{Cancel, Result, decoder_process::ProcessTree, slice::AUDIO_RATE_HZ, slot::Slot};
 use std::{
     env, fmt, fs,
     io::Read,
@@ -19,14 +14,110 @@ const STDOUT_LIMIT: usize = 128 * 1024;
 const STDERR_LIMIT: usize = 8 * 1024;
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum Mode {
     Ft8,
+    Ft4,
+    Cw,
+    Rtty,
+    Psk31,
+    Olivia,
+    #[serde(rename = "OLIVIA16")]
+    Olivia16,
+    #[serde(rename = "JS8Call", alias = "JS8")]
+    Js8,
+    #[serde(rename = "JS8Fast")]
+    Js8Fast,
+    #[serde(rename = "JS8Turbo")]
+    Js8Turbo,
+    #[serde(rename = "JS8Slow")]
+    Js8Slow,
+}
+
+impl Mode {
+    /// Zero for a streaming mode without a UTC slot period.
+    pub const fn period_nanos(self) -> i128 {
+        match self {
+            Self::Ft8 => 15_000_000_000,
+            Self::Ft4 => 7_500_000_000,
+            Self::Cw | Self::Rtty | Self::Psk31 | Self::Olivia | Self::Olivia16 => 0,
+            Self::Js8 => 15_000_000_000,
+            Self::Js8Fast => 10_000_000_000,
+            Self::Js8Turbo => 6_000_000_000,
+            Self::Js8Slow => 30_000_000_000,
+        }
+    }
+
+    pub const fn frames_per_slot(self) -> usize {
+        (self.period_nanos() * AUDIO_RATE_HZ as i128 / 1_000_000_000) as usize
+    }
+
+    pub const fn js8_speed(self) -> Option<(char, u8)> {
+        match self {
+            Self::Js8 => Some(('A', 0)),
+            Self::Js8Fast => Some(('B', 1)),
+            Self::Js8Turbo => Some(('C', 2)),
+            Self::Js8Slow => Some(('E', 4)),
+            _ => None,
+        }
+    }
+
+    pub const fn profile(self) -> Option<&'static str> {
+        match self {
+            Self::Js8 => Some("Normal"),
+            Self::Js8Fast => Some("Fast"),
+            Self::Js8Turbo => Some("Turbo"),
+            Self::Js8Slow => Some("Slow"),
+            Self::Rtty => Some("45.45 baud"),
+            Self::Psk31 => Some("31.25 baud"),
+            Self::Olivia => Some("8/500"),
+            Self::Olivia16 => Some("16/500"),
+            _ => None,
+        }
+    }
+
+    pub const fn is_jt9(self) -> bool {
+        matches!(self, Self::Ft8 | Self::Ft4)
+    }
+
+    const fn jt9_flag(self) -> &'static str {
+        match self {
+            Self::Ft8 => "-8",
+            Self::Ft4 => "-5",
+            _ => unreachable!(),
+        }
+    }
+
+    // jt9's CLI accepts integer seconds; FT4 itself uses a 7.5 s frame.
+    const fn jt9_period(self) -> &'static str {
+        match self {
+            Self::Ft8 => "15",
+            Self::Ft4 => "7",
+            _ => unreachable!(),
+        }
+    }
+
+    const fn jt9_marker(self) -> &'static str {
+        match self {
+            Self::Ft8 => " ~  ",
+            Self::Ft4 => " +  ",
+            _ => unreachable!(),
+        }
+    }
 }
 
 impl fmt::Display for Mode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("FT8")
+        f.write_str(match self {
+            Self::Ft8 => "FT8",
+            Self::Ft4 => "FT4",
+            Self::Cw => "CW",
+            Self::Rtty => "RTTY",
+            Self::Psk31 => "PSK31",
+            Self::Olivia | Self::Olivia16 => "Olivia",
+            _ => "JS8Call",
+        })
     }
 }
 
@@ -49,6 +140,7 @@ pub struct Decode {
     pub low_confidence: bool,
     pub off_air: Option<bool>,
     pub provenance: Provenance,
+    pub js8: Option<crate::js8::Js8Metadata>,
 }
 
 impl fmt::Display for Decode {
@@ -72,10 +164,18 @@ pub struct Jt9Backend {
     slice: String,
     dial_hz: i64,
     timeout: Duration,
+    mode: Mode,
 }
 
 impl Jt9Backend {
     pub fn new(path: &Path, slice: String, dial_hz: i64) -> Result<Self> {
+        Self::with_mode(path, slice, dial_hz, Mode::Ft8)
+    }
+
+    pub fn with_mode(path: &Path, slice: String, dial_hz: i64, mode: Mode) -> Result<Self> {
+        if !mode.is_jt9() {
+            return Err("not a jt9 mode".into());
+        }
         let mut builder = tempfile::Builder::new();
         builder.prefix("tdigi-jt9-");
         #[cfg(unix)]
@@ -89,18 +189,30 @@ impl Jt9Backend {
             slice,
             dial_hz,
             timeout: Duration::from_secs(30),
+            mode,
         })
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
     }
 
     pub fn decode_slot(&mut self, slot: Slot, cancel: &Cancel) -> Result<Vec<Decode>> {
         if cancel.is_cancelled() {
             return Err("decoder cancelled".into());
         }
-        if slot.pcm.len() != FRAMES_PER_SLOT {
-            return Err("jt9 requires exactly one complete 15-second audio slot".into());
+        if slot.pcm.len() != self.mode.frames_per_slot() {
+            return Err(
+                format!("jt9 requires exactly one complete {} audio slot", self.mode).into(),
+            );
         }
         let utc = slot.utc.to_offset(UtcOffset::UTC);
-        if !utc.second().is_multiple_of(15) || utc.nanosecond() != 0 {
+        if utc
+            .unix_timestamp_nanos()
+            .rem_euclid(self.mode.period_nanos())
+            != 0
+        {
             return Err("jt9 requires a UTC slot boundary".into());
         }
         let basename = utc.format(time::macros::format_description!(
@@ -109,7 +221,7 @@ impl Jt9Backend {
         let wav = self.workdir.path().join(&basename);
         let result = self
             .write_and_decode(&wav, &basename, slot, cancel)
-            .and_then(|stdout| parse_jt9(&stdout, utc, &self.slice, self.dial_hz));
+            .and_then(|stdout| parse_jt9_mode(&stdout, utc, &self.slice, self.dial_hz, self.mode));
         let cleanup = fs::remove_file(&wav);
         match result {
             Err(error) => Err(error),
@@ -151,79 +263,105 @@ impl Jt9Backend {
         command
             .current_dir(self.workdir.path())
             .args([
-                "-8", "-p", "15", "-m", "1", "-d", "2", "-w", "0", "-a", ".", "-t", ".", basename,
+                self.mode.jt9_flag(),
+                "-p",
+                self.mode.jt9_period(),
+                "-m",
+                "1",
+                "-d",
+                "2",
+                "-w",
+                "0",
+                "-a",
+                ".",
+                "-t",
+                ".",
+                basename,
             ])
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(target_os = "linux")]
-        isolate_host_decoder(&mut command, &self.executable);
-        let (mut child, mut tree) = ProcessTree::spawn(&mut command)
-            .map_err(|error| format!("could not start {}: {error}", self.executable.display()))?;
-        // Drain both pipes concurrently: waiting on a full child pipe would deadlock.
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
-        let stdout_reader = thread::spawn(move || read_bounded(stdout, STDOUT_LIMIT));
-        let stderr_reader = thread::spawn(move || read_bounded(stderr, STDERR_LIMIT));
-        let start = Instant::now();
-        let completion: Result<()> = loop {
-            match tree.has_exited(&mut child) {
-                Ok(true) => break Ok(()),
-                Err(error) => break Err(error.into()),
-                Ok(false) => {}
-            }
-            if cancel.is_cancelled() {
-                break Err("decoder cancelled".into());
-            }
-            if start.elapsed() >= self.timeout {
-                break Err(format!("jt9 timed out after {:?}", self.timeout).into());
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
-        if tree.reaped() {
-            // Any PID-based kill or wait could now hit an unrelated process.
-            return Err(
-                "jt9 was reaped outside TDIGI (SIGCHLD ignored after spawn); exit status lost"
-                    .into(),
-            );
-        }
-        // Even a normally exited wrapper can leave children holding the pipes.
-        let terminated = tree.terminate();
-        if completion.is_err() {
-            let _ = child.kill();
-        }
-        let status = child.wait()?;
-        let deadline = Instant::now() + PIPE_DRAIN_GRACE;
-        while !(stdout_reader.is_finished() && stderr_reader.is_finished())
-            && Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(5));
-        }
-        completion?;
-        terminated?;
-        if !(stdout_reader.is_finished() && stderr_reader.is_finished()) {
-            return Err("jt9 output pipes did not close after process tree termination".into());
-        }
-        let stdout = stdout_reader
-            .join()
-            .map_err(|_| "jt9 stdout reader panicked")??;
-        let stderr = stderr_reader
-            .join()
-            .map_err(|_| "jt9 stderr reader panicked")??;
-        if !status.success() {
-            return Err(format!(
-                "jt9 exited with {status}: {}{}",
-                String::from_utf8_lossy(&stderr.0),
-                if stderr.1 { " [truncated]" } else { "" }
-            )
-            .into());
-        }
-        if stdout.1 {
-            return Err("jt9 stdout exceeded its limit".into());
-        }
-        Ok(String::from_utf8(stdout.0)?)
+        run_decoder(command, &self.executable, self.timeout, cancel)
     }
+}
+
+pub(crate) fn run_decoder(
+    mut command: Command,
+    executable: &Path,
+    timeout: Duration,
+    cancel: &Cancel,
+) -> Result<String> {
+    command
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "linux")]
+    isolate_host_decoder(&mut command, executable);
+    let (mut child, mut tree) = ProcessTree::spawn(&mut command)
+        .map_err(|error| format!("could not start {}: {error}", executable.display()))?;
+    // Drain both pipes concurrently: waiting on a full child pipe would deadlock.
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let stdout_reader = thread::spawn(move || read_bounded(stdout, STDOUT_LIMIT));
+    let stderr_reader = thread::spawn(move || read_bounded(stderr, STDERR_LIMIT));
+    let start = Instant::now();
+    let completion: Result<()> = loop {
+        match tree.has_exited(&mut child) {
+            Ok(true) => break Ok(()),
+            Err(error) => break Err(error.into()),
+            Ok(false) => {}
+        }
+        if cancel.is_cancelled() {
+            break Err("decoder cancelled".into());
+        }
+        if start.elapsed() >= timeout {
+            break Err(format!("decoder timed out after {:?}", timeout).into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    if tree.reaped() {
+        // Any PID-based kill or wait could now hit an unrelated process.
+        return Err(
+            "decoder was reaped outside TDIGI (SIGCHLD ignored after spawn); exit status lost"
+                .into(),
+        );
+    }
+    // Even a normally exited wrapper can leave children holding the pipes.
+    let terminated = tree.terminate();
+    if completion.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let deadline = Instant::now() + PIPE_DRAIN_GRACE;
+    while !(stdout_reader.is_finished() && stderr_reader.is_finished()) && Instant::now() < deadline
+    {
+        thread::sleep(Duration::from_millis(5));
+    }
+    completion?;
+    terminated?;
+    if !(stdout_reader.is_finished() && stderr_reader.is_finished()) {
+        return Err("decoder output pipes did not close after process tree termination".into());
+    }
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| "decoder stdout reader panicked")??;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| "decoder stderr reader panicked")??;
+    if !status.success() {
+        return Err(format!(
+            "decoder exited with {status}: {}{}",
+            String::from_utf8_lossy(&stderr.0),
+            if stderr.1 { " [truncated]" } else { "" }
+        )
+        .into());
+    }
+    if stdout.1 {
+        return Err("decoder stdout exceeded its limit".into());
+    }
+    Ok(String::from_utf8(stdout.0)?)
 }
 
 // AppImage's library paths belong to the webview, not a host-installed decoder.
@@ -297,7 +435,7 @@ pub fn resolve_executable(path: &Path) -> Result<PathBuf> {
             }
         }
     }
-    Err(format!("jt9 executable '{}' was not found", path.display()).into())
+    Err(format!("decoder executable '{}' was not found", path.display()).into())
 }
 
 /// Parse the observed jt9 FT8 console format without reading decoder scratch files.
@@ -307,6 +445,19 @@ pub fn parse_jt9(
     slice: &str,
     dial_hz: i64,
 ) -> Result<Vec<Decode>> {
+    parse_jt9_mode(stdout, slot_utc, slice, dial_hz, Mode::Ft8)
+}
+
+pub fn parse_jt9_mode(
+    stdout: &str,
+    slot_utc: OffsetDateTime,
+    slice: &str,
+    dial_hz: i64,
+    mode: Mode,
+) -> Result<Vec<Decode>> {
+    if !mode.is_jt9() {
+        return Err("not a jt9 mode".into());
+    }
     let utc = slot_utc.to_offset(UtcOffset::UTC);
     let hhmmss = utc.format(time::macros::format_description!("[hour][minute][second]"))?;
     let mut records = Vec::new();
@@ -330,9 +481,9 @@ pub fn parse_jt9(
             || !line.is_ascii()
             || line.len() <= 24
             || line[..6] != hhmmss
-            || &line[20..24] != " ~  "
+            || &line[20..24] != mode.jt9_marker()
         {
-            return Err(format!("unexpected jt9 FT8 candidate: {line:?}").into());
+            return Err(format!("unexpected jt9 {mode} candidate: {line:?}").into());
         }
         let snr_db: i32 = line[6..10].trim().parse()?;
         let dt_s: f64 = line[10..15].trim().parse()?;
@@ -357,13 +508,14 @@ pub fn parse_jt9(
             snr_db,
             dt_s,
             df_hz,
-            mode: Mode::Ft8,
+            mode,
             message,
             slice: slice.into(),
             dial_hz,
             low_confidence,
             off_air: None,
             provenance: Provenance::Replay,
+            js8: None,
         });
     }
     if finished != Some(records.len()) {
@@ -379,6 +531,7 @@ pub fn parse_jt9(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::slot::FRAMES_PER_SLOT;
     use time::macros::datetime;
 
     const UTC: OffsetDateTime = datetime!(2026-12-04 12:00 UTC);
@@ -402,6 +555,27 @@ mod tests {
             "2026-12-04T12:00:00Z -12 -0.2 2200 FT8 K1ABC <W9XYZ> RR73; CQ TEST"
         );
         assert!(!records[1].low_confidence);
+    }
+
+    #[test]
+    fn ft4_candidate_retains_fractional_utc_and_requires_its_marker() {
+        let utc = datetime!(2026-12-04 12:00:07.5 UTC);
+        let stdout = "120007  24 -0.2 1500 +  K2ABC W1XYZ -09\n<DecodeFinished> 0 1 0";
+        let records = parse_jt9_mode(stdout, utc, "ft4", 14_080_000, Mode::Ft4).unwrap();
+        assert_eq!(records[0].slot_utc, utc);
+        assert_eq!(records[0].mode, Mode::Ft4);
+        assert_eq!(records[0].message, "K2ABC W1XYZ -09");
+        assert!(parse_jt9_mode(stdout, utc, "ft8", 14_074_000, Mode::Ft8).is_err());
+        assert!(
+            parse_jt9_mode(
+                &stdout.replace(" +  ", " ~  "),
+                utc,
+                "ft4",
+                14_080_000,
+                Mode::Ft4
+            )
+            .is_err()
+        );
     }
 
     #[test]

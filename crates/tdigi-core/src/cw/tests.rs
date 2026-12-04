@@ -1,0 +1,812 @@
+use super::*;
+use crate::{
+    Cancel, Session,
+    config::Slice,
+    decoder::{Mode, Provenance},
+    session::{ReceiveRecord, SessionEvent, SlicePhase},
+    source::{FileFormat, FileSource, GapKind, IqBlock, IqSource, ReadOutcome, SourceInfo},
+};
+use std::{
+    io::{BufWriter, Write},
+    path::Path,
+    time::Instant,
+};
+use time::macros::datetime;
+
+const START: OffsetDateTime = datetime!(2026-12-04 12:00 UTC);
+const TEXT: &str = "CQ TEST 0123456789? <AR> <SK> <BT> <KN>";
+const RATE: u32 = 24_000;
+const OFFSET: i64 = 7000;
+
+struct Rng(u64);
+impl Rng {
+    fn uniform(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (((self.0 >> 40) as f32) + 0.5) / 16777216.0
+    }
+    fn normal(&mut self) -> f32 {
+        (-2.0 * self.uniform().ln()).sqrt() * (TAU * self.uniform()).cos()
+    }
+}
+
+// Independent fixture alphabet: test expectations do not come from decoder table.
+fn code(s: &str) -> &str {
+    match s {
+        "A" => ".-",
+        "B" => "-...",
+        "D" => "-..",
+        "F" => "..-.",
+        "G" => "--.",
+        "H" => "....",
+        "I" => "..",
+        "J" => ".---",
+        "K" => "-.-",
+        "L" => ".-..",
+        "M" => "--",
+        "N" => "-.",
+        "O" => "---",
+        "P" => ".--.",
+        "R" => ".-.",
+        "U" => "..-",
+        "V" => "...-",
+        "W" => ".--",
+        "X" => "-..-",
+        "Y" => "-.--",
+        "Z" => "--..",
+        "." => ".-.-.-",
+        "," => "--..--",
+        "'" => ".----.",
+        "!" => "-.-.--",
+        "/" => "-..-.",
+        ")" => "-.--.-",
+        ":" => "---...",
+        ";" => "-.-.-.",
+        "-" => "-....-",
+        "_" => "..--.-",
+        "\"" => ".-..-.",
+        "$" => "...-..-",
+        "@" => ".--.-.",
+        "<KA>" => "-.-.-",
+        "<HH>" => "........",
+        "<SOS>" => "...---...",
+        "&" => ".-...",
+        "C" => "-.-.",
+        "Q" => "--.-",
+        "T" => "-",
+        "E" => ".",
+        "S" => "...",
+        "0" => "-----",
+        "1" => ".----",
+        "2" => "..---",
+        "3" => "...--",
+        "4" => "....-",
+        "5" => ".....",
+        "6" => "-....",
+        "7" => "--...",
+        "8" => "---..",
+        "9" => "----.",
+        "?" => "..--..",
+        "<AR>" => ".-.-.",
+        "<SK>" => "...-.-",
+        "<BT>" => "-...-",
+        "<KN>" => "-.--.",
+        _ => panic!("unknown fixture character {s}"),
+    }
+}
+
+fn envelope(text: &str, rate: u32, wpm: f32, jitter: f32) -> Vec<bool> {
+    let mut rng = Rng(21);
+    let mut out = vec![false; rate as usize / 2];
+    let mut span = |mark, units: f32| {
+        let samples = (units * 1.2 / wpm
+            * rate as f32
+            * (1.0 + jitter * (2.0 * rng.uniform() - 1.0)))
+            .round() as usize;
+        out.extend(std::iter::repeat_n(mark, samples));
+    };
+    for (wi, word) in text.split_whitespace().enumerate() {
+        if wi > 0 {
+            span(false, 7.0);
+        }
+        let symbols: Vec<_> = if word.starts_with('<') {
+            vec![word]
+        } else {
+            (0..word.len()).map(|i| &word[i..i + 1]).collect()
+        };
+        for (i, symbol) in symbols.iter().enumerate() {
+            if i > 0 {
+                span(false, 3.0);
+            }
+            for (j, ch) in code(symbol).chars().enumerate() {
+                if j > 0 {
+                    span(false, 1.0);
+                }
+                span(true, if ch == '.' { 1.0 } else { 3.0 });
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n(false, rate as usize * 2));
+    out
+}
+
+// Complex white noise: E[|n|²] = 2*sigma², isotropic across complex Fs.
+// Mark power = 1; SNR referenced to a 500 Hz RF bandwidth.
+fn iq(text: &str, wpm: f32, hz: f32, snr: f32, jitter: f32) -> Vec<Complex32> {
+    let mut rng = Rng(17);
+    let sigma = (RATE as f32 / 1000.0 * 10.0_f32.powf(-snr / 10.0)).sqrt();
+    envelope(text, RATE, wpm, jitter)
+        .into_iter()
+        .enumerate()
+        .map(|(i, mark)| {
+            let phase = (f64::from(hz) * i as f64 / f64::from(RATE)).fract() as f32 * TAU;
+            Complex32::from_polar(if mark { 1.0 } else { 0.0 }, phase)
+                + Complex32::new(rng.normal() * sigma, rng.normal() * sigma)
+        })
+        .collect()
+}
+
+fn audio(text: &str, wpm: f32, hz: f32, snr: f32, jitter: f32) -> Vec<f32> {
+    let mut rng = Rng(17);
+    let sigma = (AUDIO_RATE_HZ as f32 / 2000.0 * 10.0_f32.powf(-snr / 10.0)).sqrt();
+    envelope(text, AUDIO_RATE_HZ, wpm, jitter)
+        .into_iter()
+        .enumerate()
+        .map(|(i, mark)| {
+            let phase = (f64::from(hz) * i as f64 / f64::from(AUDIO_RATE_HZ)).fract() as f32 * TAU;
+            (if mark { phase.cos() } else { 0.0 }) + rng.normal() * sigma
+        })
+        .collect()
+}
+
+fn decode_audio(samples: &[f32], decoder: &mut CwDecoder) -> Vec<CwEvent> {
+    let mut out = Vec::new();
+    for (i, chunk) in samples.chunks(1379).enumerate() {
+        out.extend(
+            decoder
+                .push(AudioBlock {
+                    first_index: (i * 1379) as u64,
+                    rate_hz: AUDIO_RATE_HZ,
+                    mono: chunk.to_vec(),
+                })
+                .unwrap(),
+        );
+    }
+    out
+}
+
+fn decode_iq(samples: &[Complex32], offset: i64) -> Vec<CwEvent> {
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    {
+        let mut writer = BufWriter::new(&mut file);
+        for z in samples {
+            writer.write_all(&z.re.to_le_bytes()).unwrap();
+            writer.write_all(&z.im.to_le_bytes()).unwrap();
+        }
+        writer.flush().unwrap();
+    }
+    let source = FileSource::open(
+        file.path(),
+        FileFormat::Cf32le,
+        SourceInfo {
+            rate_hz: RATE,
+            rf_center_hz: 14_000_000,
+            start_utc: START,
+        },
+    )
+    .unwrap();
+    let configs = [
+        Slice {
+            name: "cw".into(),
+            mode: Mode::Cw,
+            decoder: "cw".into(),
+            offset_hz: offset,
+        },
+        Slice {
+            name: "other".into(),
+            mode: Mode::Cw,
+            decoder: "cw".into(),
+            offset_hz: 5000,
+        },
+    ];
+    let session =
+        Session::new_multi(Box::new(source), &configs, Path::new("nonexistent-jt9")).unwrap();
+    let mut out = Vec::new();
+    let mut phases = Vec::new();
+    let stats = session
+        .run_events(
+            &Cancel::new(),
+            |event| match event {
+                SessionEvent::Decode(ReceiveRecord::Cw(record)) => {
+                    assert_eq!(
+                        record.slice, "cw",
+                        "unexpected off-frequency record {record:?}"
+                    );
+                    assert_eq!(record.dial_hz, 14_000_000 + offset);
+                    assert_eq!(record.provenance, Provenance::Replay);
+                    out.push(record.event);
+                }
+                SessionEvent::SliceState(state) => phases.push((state.slice, state.phase)),
+                _ => panic!("unexpected slotted event"),
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        phases,
+        [
+            ("cw".into(), SlicePhase::Capturing),
+            ("other".into(), SlicePhase::Capturing),
+            ("cw".into(), SlicePhase::CaptureEnded),
+            ("other".into(), SlicePhase::CaptureEnded),
+        ]
+    );
+    assert_eq!(stats.captured_samples, samples.len() as u64);
+    assert_eq!(stats.slots_decoded, 0);
+    out
+}
+
+fn text(events: &[CwEvent]) -> String {
+    events.iter().map(|e| e.text.as_str()).collect()
+}
+
+fn verify(events: &[CwEvent], expected: &str, wpm: f32, hz: f32) {
+    assert_eq!(text(events), expected, "{wpm} WPM, {hz} Hz");
+    let last = events.last().unwrap();
+    assert!(
+        (last.wpm - wpm).abs() / wpm <= 0.12,
+        "estimated {}, expected {wpm}",
+        last.wpm
+    );
+    for event in events {
+        assert!(
+            (event.tone_hz - hz).abs() < 35.0,
+            "{event:?}, expected {hz}"
+        );
+        assert!(event.mark_start_utc >= START && event.mark_start_utc <= event.utc);
+        assert!((0.0..=1.0).contains(&event.confidence));
+    }
+    assert!(events.windows(2).all(|e| e[0].utc <= e[1].utc));
+    eprintln!("{wpm:2} WPM => {:.2} WPM, {:.1} Hz", last.wpm, last.tone_hz);
+}
+
+#[test]
+fn audio_speeds() {
+    for wpm in [5., 8., 12., 15., 20., 25., 30., 40., 50.] {
+        let samples = audio(TEXT, wpm, 713.0, f32::INFINITY, 0.04);
+        verify(
+            &decode_audio(&samples, &mut CwDecoder::new(START)),
+            TEXT,
+            wpm,
+            713.0,
+        );
+    }
+}
+
+#[test]
+fn iq_file_speeds() {
+    for (i, wpm) in [8., 12., 15., 20., 25., 30., 35., 40.]
+        .into_iter()
+        .enumerate()
+    {
+        let hz = 493.0 + i as f32 * 81.0;
+        for snr in [f32::INFINITY, 12.0] {
+            let samples = iq(TEXT, wpm, OFFSET as f32 + hz, snr, 0.04);
+            verify(&decode_iq(&samples, OFFSET), TEXT, wpm, hz);
+        }
+    }
+}
+
+#[test]
+fn mutations_fail() {
+    let samples = iq("CQ TEST", 20.0, OFFSET as f32 + 700.0, f32::INFINITY, 0.0);
+    assert_eq!(text(&decode_iq(&samples, OFFSET)), "CQ TEST");
+    assert_ne!(text(&decode_iq(&samples, OFFSET + 1500)), "CQ TEST");
+    let samples = audio("CQ TEST", 20.0, 700.0, f32::INFINITY, 0.0);
+    let mut decoder = CwDecoder::new(START);
+    // Force the wrong timing unit in the actual receiver, including tone extraction.
+    let mut wrong = CwDecoder::new(START);
+    wrong.clock.forced_dit = Some(120.0);
+    assert_ne!(text(&decode_audio(&samples, &mut wrong)), "CQ TEST");
+    assert_eq!(text(&decode_audio(&samples, &mut decoder)), "CQ TEST");
+}
+
+#[test]
+fn pure_noise_and_cpu() {
+    let mut rng = Rng(77);
+    let samples: Vec<_> = (0..60 * AUDIO_RATE_HZ).map(|_| rng.normal()).collect();
+    let start = Instant::now();
+    let output = decode_audio(&samples, &mut CwDecoder::new(START));
+    eprintln!(
+        "white noise (60s): {:?}; elapsed {:?}",
+        text(&output),
+        start.elapsed()
+    );
+    assert!(text(&output).len() <= 2);
+}
+
+#[test]
+fn rejects_discontinuities() {
+    let mut decoder = CwDecoder::new(START);
+    assert!(
+        decoder
+            .push(AudioBlock {
+                first_index: 1,
+                rate_hz: AUDIO_RATE_HZ,
+                mono: vec![0.0]
+            })
+            .is_err()
+    );
+    assert!(
+        decoder
+            .push(AudioBlock {
+                first_index: 0,
+                rate_hz: 8000,
+                mono: vec![0.0]
+            })
+            .is_err()
+    );
+    assert!(
+        decoder
+            .push(AudioBlock {
+                first_index: 0,
+                rate_hz: AUDIO_RATE_HZ,
+                mono: vec![f32::NAN]
+            })
+            .is_err()
+    );
+    assert!(CwDecoder::with_window(START, 1100.0, 350.0).is_err());
+}
+
+#[test]
+fn measure_audio_snr() {
+    // Sweep below the all-speed IQ guarantee. Fixed seed, not a sensitivity specification.
+    for snr in [12., 9., 6., 3., 0., -3.] {
+        let mut exact = 0;
+        for wpm in [8., 12., 15., 20., 25., 30., 40.] {
+            let samples = audio("CQ TEST 123", wpm, 713.0, snr, 0.04);
+            let events = decode_audio(&samples, &mut CwDecoder::new(START));
+            exact += usize::from(text(&events) == "CQ TEST 123");
+        }
+        eprintln!("audio SNR {snr:>3} dB / 500 Hz: {exact}/7 exact");
+        if snr == 12.0 {
+            assert_eq!(exact, 7);
+        }
+    }
+}
+
+#[test]
+fn squelch_requires_sustained_tone_and_expires_after_fade() {
+    let mut squelch = Squelch::default();
+    let frame = HOP as u64;
+    assert!(!squelch.update(frame, SQUELCH_OPEN_RATIO, true));
+    assert!(!squelch.update(2 * frame, SQUELCH_OPEN_RATIO, true));
+    assert!(squelch.update(3 * frame, SQUELCH_OPEN_RATIO, true));
+
+    assert!(!squelch.update(4 * frame, 0.0, false));
+    assert!(squelch.open(4 * frame));
+    for i in 5..8 {
+        assert!(!squelch.update(i * frame, 22.0, true));
+    }
+    let refresh = SQUELCH_HOLD_SAMPLES;
+    assert!(!squelch.update(refresh, SQUELCH_HOLD_RATIO, true));
+    assert!(!squelch.update(refresh + frame, SQUELCH_HOLD_RATIO, true));
+    assert!(squelch.update(refresh + 2 * frame, SQUELCH_HOLD_RATIO, true));
+    let expired = refresh + 2 * frame + SQUELCH_HOLD_SAMPLES + frame;
+    assert!(!squelch.update(expired, 0.0, false));
+    assert!(!squelch.update(expired + frame, SQUELCH_HOLD_RATIO, true));
+}
+
+#[test]
+fn weak_signal_squelch_rejects_insertions() {
+    // +2 dB in 500 Hz is approximately -5 dB in a 2.5 kHz band.
+    let reference = "CQ TEST 123 CQ TEST 123 CQ TEST 123";
+    let samples = audio(reference, 20.0, 713.0, 2.0, 0.04);
+    let received = text(&decode_audio(&samples, &mut CwDecoder::new(START)));
+    let mut mutant = CwDecoder::new(START);
+    mutant.clock.bypass_gate = true;
+    let ungated = text(&decode_audio(&samples, &mut mutant));
+    eprintln!("weak signal: gated {received:?}, ungated {ungated:?}");
+    assert!(received.is_empty(), "invented characters: {received:?}");
+
+    // Levenshtein alignment, minimizing insertions among minimum-cost edits.
+    // Even when deletions mask the flood in the total output length, it inserts
+    // characters which were not keyed.
+    let mut prior: Vec<_> = (0..=ungated.len()).map(|j| (j, j)).collect();
+    for (i, expected) in reference.bytes().enumerate() {
+        let mut row = vec![(i + 1, 0)];
+        for (j, actual) in ungated.bytes().enumerate() {
+            let (cost, inserted) = prior[j + 1];
+            let (left_cost, left_inserted) = row[j];
+            let (diagonal_cost, diagonal_inserted) = prior[j];
+            row.push(
+                (cost + 1, inserted)
+                    .min((left_cost + 1, left_inserted + 1))
+                    .min((
+                        diagonal_cost + usize::from(expected != actual),
+                        diagonal_inserted,
+                    )),
+            );
+        }
+        prior = row;
+    }
+    assert!(
+        prior.last().unwrap().1 > 0,
+        "fixture must reject an ungated decoder: {ungated:?}"
+    );
+}
+
+#[test]
+fn alphabet_punctuation_and_prosigns() {
+    let expected = "ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 .,?'!/) :;-_\"$@& <AR> <BT> <KN> <SK> <KA> <HH> <SOS>";
+    let samples = audio(expected, 25.0, 700.0, f32::INFINITY, 0.02);
+    verify(
+        &decode_audio(&samples, &mut CwDecoder::new(START)),
+        expected,
+        25.0,
+        700.0,
+    );
+}
+
+#[test]
+fn tracks_a_drifting_tone() {
+    let marks = envelope("CQ TEST 123", AUDIO_RATE_HZ, 20.0, 0.02);
+    let len = marks.len() as f64;
+    let samples: Vec<f32> = marks
+        .into_iter()
+        .enumerate()
+        .map(|(i, mark)| {
+            let n = i as f64;
+            let cycles = (500.0 * n + 100.0 * n * n / len) / f64::from(AUDIO_RATE_HZ);
+            if mark {
+                (std::f64::consts::TAU * cycles).cos() as f32
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let events = decode_audio(&samples, &mut CwDecoder::new(START));
+    assert_eq!(text(&events), "CQ TEST 123");
+    assert!(events.last().unwrap().tone_hz > events.first().unwrap().tone_hz + 100.0);
+}
+
+#[test]
+fn gaps_reset_pending_symbols_and_publish_slice_state() {
+    struct Gaps {
+        steps: VecDeque<ReadOutcome>,
+        info: SourceInfo,
+        after_gap: bool,
+    }
+    impl IqSource for Gaps {
+        fn info(&self) -> SourceInfo {
+            self.info
+        }
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            Err("test source must use read_next".into())
+        }
+        fn read_next(&mut self, _: &Cancel) -> Result<ReadOutcome> {
+            let step = self.steps.pop_front().unwrap_or(ReadOutcome::End);
+            if self.after_gap {
+                self.info.start_utc = START + Duration::seconds(60);
+            }
+            if matches!(step, ReadOutcome::Gap { .. }) {
+                self.after_gap = true;
+            }
+            Ok(step)
+        }
+    }
+    // Leave a partial character pending before the gap. It must not join the next one.
+    let prefix: Vec<_> = iq("C", 20.0, OFFSET as f32 + 700.0, f32::INFINITY, 0.0)
+        .into_iter()
+        .take((0.8 * RATE as f32) as usize)
+        .collect();
+    let later = START + Duration::seconds(60);
+    let source = Gaps {
+        steps: [
+            ReadOutcome::Block(IqBlock {
+                first_index: 0,
+                samples: prefix,
+            }),
+            ReadOutcome::Gap {
+                kind: GapKind::Discontinuity,
+                missing_samples: None,
+            },
+            ReadOutcome::Block(IqBlock {
+                first_index: 100_000,
+                samples: iq("CQ TEST", 20.0, OFFSET as f32 + 700.0, f32::INFINITY, 0.0),
+            }),
+        ]
+        .into(),
+        info: SourceInfo {
+            rate_hz: RATE,
+            rf_center_hz: 14_000_000,
+            start_utc: START,
+        },
+        after_gap: false,
+    };
+    let session = Session::new_multi(
+        Box::new(source),
+        &[Slice {
+            name: "cw".into(),
+            mode: Mode::Cw,
+            offset_hz: OFFSET,
+            decoder: "cw".into(),
+        }],
+        Path::new("nonexistent-jt9"),
+    )
+    .unwrap();
+    let mut phases = Vec::new();
+    let mut output = Vec::new();
+    let stats = session
+        .run_events(
+            &Cancel::new(),
+            |event| match event {
+                SessionEvent::SliceState(state) => {
+                    assert_eq!(state.slice, "cw");
+                    phases.push(state.phase);
+                }
+                SessionEvent::Decode(ReceiveRecord::Cw(record)) => {
+                    assert!(record.event.utc >= later);
+                    output.push(record.event);
+                }
+                _ => panic!("unexpected event"),
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(stats.unknown_gaps, 1);
+    assert_eq!(
+        phases,
+        [
+            SlicePhase::Capturing,
+            SlicePhase::Gap,
+            SlicePhase::Capturing,
+            SlicePhase::CaptureEnded
+        ]
+    );
+    assert_eq!(text(&output), "CQ TEST");
+}
+
+#[test]
+fn reacquires_tone_and_timing_between_stations() {
+    for (first, second) in [(8., 40.), (40., 8.)] {
+        let mut samples = audio("CQ TEST", first, 650.0, f32::INFINITY, 0.0);
+        // Fixture tail (2 s) plus next leading silence (0.5 s).
+        samples.extend(audio("CQ TEST", second, 850.0, f32::INFINITY, 0.0));
+        let events = decode_audio(&samples, &mut CwDecoder::new(START));
+        assert_eq!(text(&events), "CQ TEST CQ TEST", "{first} -> {second}");
+        let first_events = &events[..7];
+        let second_events = &events[8..];
+        verify(first_events, "CQ TEST", first, 650.0);
+        verify(second_events, "CQ TEST", second, 850.0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn paused_live_cw_consumer_does_not_stall_ft8() {
+    use std::{fs, os::unix::fs::PermissionsExt, sync::mpsc, thread, time::Duration as Wait};
+
+    struct LiveSource {
+        samples: Vec<Complex32>,
+        index: usize,
+        paused: mpsc::Receiver<()>,
+        gaps: usize,
+        after_gap: bool,
+    }
+    impl IqSource for LiveSource {
+        fn info(&self) -> SourceInfo {
+            SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: 14_000_000,
+                start_utc: START
+                    + if self.gaps > 0 {
+                        Duration::seconds(60 + self.gaps as i64)
+                    } else {
+                        Duration::ZERO
+                    },
+            }
+        }
+        fn is_live(&self) -> bool {
+            true
+        }
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            unreachable!("uses read_next")
+        }
+        fn read_next(&mut self, _: &Cancel) -> Result<ReadOutcome> {
+            if self.index == 2 * RATE as usize {
+                self.paused.recv_timeout(Wait::from_secs(180))?;
+            }
+            if self.index >= self.samples.len() {
+                if self.after_gap {
+                    self.after_gap = false;
+                    let first = self.index;
+                    self.index += RATE as usize / 10;
+                    return Ok(ReadOutcome::Block(IqBlock {
+                        first_index: first as u64,
+                        samples: vec![Complex32::default(); RATE as usize / 10],
+                    }));
+                }
+                if self.gaps == 45 {
+                    return Ok(ReadOutcome::End);
+                }
+                self.gaps += 1;
+                self.after_gap = true;
+                return Ok(ReadOutcome::Gap {
+                    kind: GapKind::Overflow,
+                    missing_samples: if self.gaps.is_multiple_of(2) {
+                        Some(7)
+                    } else {
+                        None
+                    },
+                });
+            }
+            let first = self.index;
+            self.index = (first + RATE as usize).min(self.samples.len());
+            Ok(ReadOutcome::Block(IqBlock {
+                first_index: first as u64,
+                samples: self.samples[first..self.index].to_vec(),
+            }))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let jt9 = dir.path().join("jt9");
+    fs::write(
+        &jt9,
+        r#"#!/bin/sh
+for wav do :; done
+slot=${wav%.wav}
+i=0
+while test "$i" -lt 65; do
+  echo "${slot#*_} -12 -0.2 1200 ~  CQ K1ABC FN42"
+  i=$((i + 1))
+done
+echo '<DecodeFinished> 0 65 0'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&jt9, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let expected = "E".repeat(260);
+    let samples = iq(&expected, 40., OFFSET as f32 + 700., f32::INFINITY, 0.);
+    let sample_count = samples.len() as u64 + 45 * u64::from(RATE / 10);
+    let (pause, paused) = mpsc::sync_channel(1);
+    let session = Session::new_multi(
+        Box::new(LiveSource {
+            samples,
+            index: 0,
+            paused,
+            gaps: 0,
+            after_gap: false,
+        }),
+        &[
+            Slice {
+                name: "cw".into(),
+                mode: Mode::Cw,
+                offset_hz: OFFSET,
+                decoder: "cw".into(),
+            },
+            Slice {
+                name: "ft8".into(),
+                mode: Mode::Ft8,
+                offset_hz: 0,
+                decoder: "jt9".into(),
+            },
+        ],
+        &jt9,
+    )
+    .unwrap();
+    let progress = session.progress();
+    let mut cw = String::new();
+    let mut digital = Vec::new();
+    let mut paused_stats = None;
+    let mut phases = std::collections::BTreeMap::new();
+    let error = session
+        .run_events(
+            &Cancel::new(),
+            |event| match event {
+                SessionEvent::Decode(ReceiveRecord::Cw(record)) => {
+                    if cw.is_empty() {
+                        pause.send(()).unwrap();
+                        // Resume only after both FT8 slots have completed, or on
+                        // timeout so the old blocking implementation can fail cleanly.
+                        let deadline = Instant::now() + Wait::from_secs(180);
+                        loop {
+                            let snapshot = progress.snapshot();
+                            if (snapshot.captured_samples == sample_count
+                                && snapshot.slots_decoded == 2)
+                                || Instant::now() >= deadline
+                            {
+                                paused_stats = Some(snapshot);
+                                break;
+                            }
+                            thread::sleep(Wait::from_millis(10));
+                        }
+                    }
+                    cw.push_str(&record.event.text);
+                }
+                SessionEvent::Decode(ReceiveRecord::Digital(record)) => digital.push(record),
+                SessionEvent::SliceState(state) => {
+                    phases.insert(state.slice, state.phase);
+                }
+                SessionEvent::Diagnostic(_) => {}
+                SessionEvent::Decode(ReceiveRecord::Text(_)) => panic!("unexpected text mode"),
+            },
+            None,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("disconnected"), "{error}");
+    let paused = paused_stats.unwrap();
+    assert_eq!(paused.captured_samples, sample_count);
+    assert_eq!(paused.slots_decoded, 2);
+    assert_eq!(paused.overflows, 45);
+    assert_eq!(paused.unknown_gaps, 23);
+    assert_eq!(paused.dropped_samples, 22 * 7);
+    assert!(paused.cw_events_dropped["cw"] > 0);
+    let final_stats = progress.snapshot();
+    assert_eq!(final_stats.cw_events_dropped.len(), 1);
+    assert_eq!(
+        cw.len() as u64 + final_stats.cw_events_dropped["cw"],
+        expected.len() as u64
+    );
+    assert_eq!(digital.len(), 130);
+    assert_eq!(final_stats.digital_events_dropped["ft8"], 0);
+    assert_eq!(phases["cw"], SlicePhase::CaptureEnded);
+    assert_eq!(phases["ft8"], SlicePhase::CaptureEnded);
+    assert!(
+        digital
+            .iter()
+            .all(|record| record.slice == "ft8" && record.message == "CQ K1ABC FN42")
+    );
+}
+
+// Synthetic re-review fixture: strong CQ TEST followed by unkeyed narrowband noise.
+#[test]
+fn strong_signal_followed_by_narrowband_noise() {
+    let wav = hound::WavReader::new(std::io::Cursor::new(include_bytes!(
+        "fixtures/strong-to-noise.wav"
+    )))
+    .unwrap();
+    let samples: Vec<_> = wav
+        .into_samples::<i16>()
+        .map(|s| f32::from(s.unwrap()) / 32768.0)
+        .collect();
+    assert_eq!(
+        text(&decode_audio(&samples, &mut CwDecoder::new(START))),
+        "CQ TEST"
+    );
+    assert!(
+        decode_audio(
+            &samples[4 * AUDIO_RATE_HZ as usize..],
+            &mut CwDecoder::new(START)
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn rejected_character_does_not_emit_pending_separator() {
+    let mut timing = Timing {
+        dit: Some(60.0),
+        ..Timing::default()
+    };
+    let mut events = Vec::new();
+    let mark = |start, quality| Pulse {
+        mark: true,
+        ms: 60.0,
+        start,
+        end: start + 720,
+        quality,
+        confirmed: true,
+        tone: 700.0,
+    };
+    timing.consume(mark(0, 1.0), START, &mut events);
+    timing.silence(420.0, START, &mut events);
+    timing.consume(mark(5760, 0.0), START, &mut events);
+    timing.silence(420.0, START, &mut events);
+    assert_eq!(text(&events), "E");
+    timing.consume(mark(11520, 1.0), START, &mut events);
+    timing.silence(180.0, START, &mut events);
+    assert_eq!(text(&events), "E E");
+    assert_eq!(events[1].mark_start_utc, events[2].mark_start_utc);
+}

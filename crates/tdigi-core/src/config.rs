@@ -2,12 +2,14 @@
 
 use crate::{
     Cancel, Result,
+    decoder::Mode,
     slice::validate_channel,
     source::{
         FileFormat, FileSource, Gain, IqSource, ReceiverProfile, RtlConfig, RtlSource, SourceInfo,
     },
 };
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -50,7 +52,7 @@ struct Station {
 #[serde(deny_unknown_fields)]
 pub struct Slice {
     pub name: String,
-    pub mode: String,
+    pub mode: Mode,
     pub offset_hz: i64,
     pub decoder: String,
 }
@@ -240,6 +242,10 @@ impl Source {
 }
 
 impl Config {
+    pub fn station_call(&self) -> Option<&str> {
+        self._station.as_ref().map(|station| station._call.as_str())
+    }
+
     /// Construct a receive-only configuration from already parsed command-line fields.
     pub fn new(source: Source, slices: Vec<Slice>) -> Self {
         Self {
@@ -251,6 +257,7 @@ impl Config {
     }
 
     /// Replace the desktop receiver settings only after the whole new plan validates.
+    /// The current picker edits the primary (first) slice; other offsets come from the plan.
     pub fn apply_receiver(
         &mut self,
         rate: u32,
@@ -259,9 +266,7 @@ impl Config {
         gain: Option<SoapyGain>,
     ) -> Result<()> {
         let mut next = self.clone();
-        let [slice] = next.slices.as_mut_slice() else {
-            return Err("expected one receive slice".into());
-        };
+        let slice = next.slices.first_mut().ok_or("expected a receive slice")?;
         slice.offset_hz = offset_hz;
         match &mut next.source {
             Source::File {
@@ -366,24 +371,46 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
     if !config.swl {
         return Err("SWL must be true".into());
     }
-    let [slice] = config.slices.as_slice() else {
-        return Err("M1 requires exactly one slice".into());
-    };
-    if slice.mode != "FT8" || slice.decoder != "jt9" || slice.name.trim().is_empty() {
-        return Err("M1 requires a named FT8 USB slice using jt9".into());
-    }
     if config.source.is_live() != live {
         return Err("source type does not match replay/live command".into());
     }
     config.source.validate_settings()?;
     let (rate, center) = config.source.rate_and_center();
-    validate_channel(rate, slice.offset_hz)?;
-    if center <= 0
-        || center
-            .checked_add(slice.offset_hz)
-            .is_none_or(|dial| dial <= 0)
-    {
-        return Err("invalid RF center or dial frequency".into());
+    validate_slices(&config.slices, rate, center)
+}
+
+pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Result<()> {
+    if slices.is_empty() {
+        return Err("at least one receive slice is required".into());
+    }
+    let mut names = HashSet::new();
+    for slice in slices {
+        let expected = if slice.mode == Mode::Cw {
+            "cw"
+        } else if slice.mode == Mode::Rtty {
+            "rtty"
+        } else if slice.mode == Mode::Psk31 {
+            "psk31"
+        } else if matches!(slice.mode, Mode::Olivia | Mode::Olivia16) {
+            "olivia"
+        } else if slice.mode.js8_speed().is_some() {
+            "js8call"
+        } else {
+            "jt9"
+        };
+        if slice.decoder != expected || slice.name.trim().is_empty() || !names.insert(&slice.name) {
+            return Err(
+                "receive slices require unique nonempty names and a matching decoder".into(),
+            );
+        }
+        validate_channel(rate, slice.offset_hz)?;
+        if center <= 0
+            || center
+                .checked_add(slice.offset_hz)
+                .is_none_or(|dial| dial <= 0)
+        {
+            return Err("invalid RF center or dial frequency".into());
+        }
     }
     Ok(())
 }
@@ -578,11 +605,76 @@ mod tests {
             good.replace("swl: true", "swl: on"),
             good.replace("swl: true", ""),
             good.replace("swl: true", "swl: true\nptt: true"),
-            good.replace("mode: FT8", "mode: FT4"),
+            good.replace("mode: FT8", "mode: JS8"),
+            good.replace("mode: FT8", "mode: ft4"),
         ] {
             assert!(parse_config(&bad).map_or(true, |c| validate(&c, false).is_err()));
         }
     }
+
+    #[test]
+    fn multiple_receive_slices_are_strict_and_applied_atomically() {
+        let yaml = include_str!("../../../examples/m1-file.yaml").replace(
+            "decoder: jt9}]",
+            "decoder: jt9}, {name: ft4, mode: FT4, offset_hz: 30000, decoder: jt9}]",
+        );
+        let mut config = parse_config(&yaml).unwrap();
+        validate(&config, false).unwrap();
+        assert_eq!(config.slices[0].mode, Mode::Ft8);
+        assert_eq!(config.slices[1].mode, Mode::Ft4);
+        config
+            .apply_receiver(240_000, 14_050_000, 20_000, None)
+            .unwrap();
+        assert_eq!(config.slices[0].offset_hz, 20_000);
+        assert_eq!(config.slices[1].offset_hz, 30_000);
+        let mut live = parse_config(&include_str!("../../../examples/m1-rtl-tcp.yaml").replace(
+            "decoder: jt9}]",
+            "decoder: jt9}, {name: ft4, mode: FT4, offset_hz: 200000, decoder: jt9}]",
+        ))
+        .unwrap();
+        validate(&live, true).unwrap();
+        // The primary still fits the reduced sample rate; the secondary does not.
+        assert!(live.apply_receiver(240_000, 14_050_000, 0, None).is_err());
+        assert_eq!(live.source.rate_and_center(), (2_048_000, 14_050_000));
+        assert_eq!(live.slices[0].offset_hz, 24_000);
+        assert_eq!(live.slices[1].offset_hz, 200_000);
+        for bad in [
+            yaml.replace("name: ft4", "name: ft8"),
+            yaml.replace("name: ft4", "name: ''"),
+            yaml.replace("mode: FT4", "mode: CW"),
+            yaml.replace("mode: FT4", "mode: FT4, bandwidth: 3000"),
+            yaml.replace("offset_hz: 30000", "offset_hz: 120000"),
+            yaml.replace("offset_hz: 30000", "offset_hz: 3.5"),
+            yaml.replace("decoder: jt9}]", "decoder: other}]"),
+            yaml.lines()
+                .filter(|line| !line.starts_with("slices:"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\nslices: []\n",
+        ] {
+            assert!(
+                parse_config(&bad).map_or(true, |config| validate(&config, false).is_err()),
+                "accepted {bad}"
+            );
+        }
+    }
+    #[test]
+    fn cw_configuration_requires_its_in_tree_decoder() {
+        let yaml = include_str!("../../../examples/m1-file.yaml")
+            .replace("mode: FT8", "mode: CW")
+            .replace("decoder: jt9", "decoder: cw");
+        let config = parse_config(&yaml).unwrap();
+        assert_eq!(config.slices[0].mode, Mode::Cw);
+        validate(&config, false).unwrap();
+        assert!(
+            validate(
+                &parse_config(&yaml.replace("decoder: cw", "decoder: jt9")).unwrap(),
+                false
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn live_config_radio_options() {
         let good = include_str!("../../../examples/m1-rtl-tcp.yaml");

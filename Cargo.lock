@@ -3669,6 +3669,7 @@ dependencies = [
 name = "tdigi-core"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "hound",
  "libc",
  "num-complex",
@@ -3676,6 +3677,7 @@ dependencies = [
  "rustfft",
  "serde",
  "serde-saphyr",
+ "serde_json",
  "soapysdr",
  "tempfile",
  "time",

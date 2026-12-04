@@ -6,6 +6,8 @@ use tdigi_core::{
     config::{
         Config, Profile, Slice, SoapyGain, Source, load_config, open_source, validate_desktop,
     },
+    decoder::Mode,
+    slice::validate_channel,
     source::{Gain, IqSource},
 };
 
@@ -100,6 +102,22 @@ pub struct Requested {
     pub offset_hz: i64,
     pub dial_hz: i64,
     pub gain: Option<GainSetting>,
+    pub slices: Vec<RequestedSlice>,
+    pub planned_slices: Vec<RequestedSlice>,
+    pub station_call: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestedSlice {
+    pub name: String,
+    pub mode: String,
+    pub offset_hz: i64,
+    pub dial_hz: i64,
+    pub decoder: String,
+    pub decoder_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -194,16 +212,54 @@ fn unavailable() -> CommandError {
     )
 }
 
+fn receive_slices(rate_hz: u32, center_hz: i64, offset_hz: i64) -> Vec<Slice> {
+    receive_slices_with_js8(rate_hz, center_hz, offset_hz, tdigi_core::js8::available())
+}
+
+fn receive_slices_with_js8(
+    rate_hz: u32,
+    center_hz: i64,
+    offset_hz: i64,
+    js8_available: bool,
+) -> Vec<Slice> {
+    let mut slices = vec![Slice {
+        name: "ft8".into(),
+        mode: Mode::Ft8,
+        decoder: "jt9".into(),
+        offset_hz,
+    }];
+    // Activate implemented band slices only when the actual IQ passband covers them.
+    let Some(band) = center_hz.checked_add(offset_hz).and_then(|dial| {
+        tdigi_core::bands::PRESETS
+            .iter()
+            .find(|band| band.ft8_hz == dial)
+    }) else {
+        return slices;
+    };
+    for preset in band.slices() {
+        let mode = match preset.mode {
+            "FT4" => Mode::Ft4,
+            "CW" => Mode::Cw,
+            "JS8Call" if js8_available => Mode::Js8,
+            _ => continue,
+        };
+        if let Some(offset_hz) = (band.center_hz + preset.offset_hz).checked_sub(center_hz)
+            && validate_channel(rate_hz, offset_hz).is_ok()
+        {
+            slices.push(Slice {
+                name: preset.name.into(),
+                mode,
+                decoder: preset.decoder.into(),
+                offset_hz,
+            });
+        }
+    }
+    slices
+}
+
 fn receive_plan(source: Source, offset_hz: i64) -> Config {
-    Config::new(
-        source,
-        vec![Slice {
-            name: "ft8".into(),
-            mode: "FT8".into(),
-            decoder: "jt9".into(),
-            offset_hz,
-        }],
-    )
+    let (rate, center) = source.rate_and_center();
+    Config::new(source, receive_slices(rate, center, offset_hz))
 }
 
 #[derive(Clone)]
@@ -365,6 +421,10 @@ impl Applied {
 
     pub fn updated(&self, receiver: Receiver) -> Result<Self, CommandError> {
         let mut updated = self.clone();
+        if updated.path.is_none() {
+            updated.config.slices =
+                receive_slices(receiver.rate_hz, receiver.center_hz, receiver.offset_hz);
+        }
         updated
             .config
             .apply_receiver(
@@ -372,6 +432,31 @@ impl Applied {
                 receiver.center_hz,
                 receiver.offset_hz,
                 receiver.gain.map(Into::into),
+            )
+            .map_err(config_error)?;
+        updated.validate()?;
+        Ok(updated)
+    }
+
+    pub fn updated_band(&self, band: tdigi_core::bands::BandPreset) -> Result<Self, CommandError> {
+        let mut updated = self.clone();
+        if !updated.config.source.is_live() {
+            return Err(config_error("Band presets require a live source"));
+        }
+        // Only activate decoders implemented by this build. The preset retains
+        // the other mode dials for future decoder integrations.
+        updated.config.slices = receive_slices(
+            tdigi_core::bands::PRESET_RATE,
+            band.center_hz,
+            band.ft8_hz - band.center_hz,
+        );
+        updated
+            .config
+            .apply_receiver(
+                tdigi_core::bands::PRESET_RATE,
+                band.center_hz,
+                band.ft8_hz - band.center_hz,
+                None,
             )
             .map_err(config_error)?;
         updated.validate()?;
@@ -433,6 +518,50 @@ impl Applied {
             ),
         };
         let offset_hz = self.config.slices[0].offset_hz;
+        let dial_hz = center_hz + offset_hz;
+        let slices: Vec<_> = self
+            .config
+            .slices
+            .iter()
+            .map(|slice| RequestedSlice {
+                name: slice.name.clone(),
+                mode: slice.mode.to_string(),
+                offset_hz: slice.offset_hz,
+                dial_hz: center_hz + slice.offset_hz,
+                decoder: slice.decoder.clone(),
+                decoder_available: false,
+                profile: slice.mode.profile(),
+            })
+            .collect();
+        let planned_slices = if self.config.source.is_live() {
+            tdigi_core::bands::PRESETS
+                .iter()
+                .find(|band| band.ft8_hz == dial_hz)
+                .map(|band| {
+                    band.slices()
+                        .filter(|slice| {
+                            !slices
+                                .iter()
+                                .any(|configured| configured.mode == slice.mode)
+                        })
+                        .map(|slice| {
+                            let dial_hz = band.center_hz + slice.offset_hz;
+                            RequestedSlice {
+                                name: slice.name.into(),
+                                mode: slice.mode.into(),
+                                offset_hz: dial_hz - center_hz,
+                                dial_hz,
+                                decoder: slice.decoder.into(),
+                                decoder_available: false,
+                                profile: (slice.mode == "JS8Call").then_some("Normal"),
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         Requested {
             direct_sampling: matches!(
                 self.config.source,
@@ -446,8 +575,11 @@ impl Applied {
             rate_hz,
             center_hz,
             offset_hz,
-            dial_hz: center_hz + offset_hz,
+            dial_hz,
             gain,
+            slices,
+            planned_slices,
+            station_call: self.config.station_call().map(str::to_owned),
         }
     }
 
@@ -503,4 +635,23 @@ fn native_defaults(caps: &Capabilities) -> Result<(u32, i64, SoapyGain), Command
         .find(|c| caps.frequencies.iter().any(|r| r.contains(*c as f64)))
         .ok_or_else(|| config_error("Device has no supported whole-Hz RF center"))?;
     Ok((rate, center, gain))
+}
+
+#[cfg(test)]
+mod js8_tests {
+    use super::*;
+    #[test]
+    fn unusable_js8_does_not_remove_other_preset_slices() {
+        let band = tdigi_core::bands::PRESETS
+            .iter()
+            .find(|band| band.js8_hz.is_some() && band.ft4_hz.is_some())
+            .unwrap();
+        let offset = band.ft8_hz - band.center_hz;
+        let without = receive_slices_with_js8(240_000, band.center_hz, offset, false);
+        let with = receive_slices_with_js8(240_000, band.center_hz, offset, true);
+        assert_eq!(with.len(), without.len() + 1);
+        assert!(without.iter().any(|s| s.mode == Mode::Ft8));
+        assert!(without.iter().any(|s| s.mode == Mode::Ft4));
+        assert!(without.iter().any(|s| s.mode == Mode::Cw));
+    }
 }
