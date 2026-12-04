@@ -208,6 +208,12 @@ def assert_mixed(combined):
 
 
 assert_mixed(combined)
+try:
+    assert_mixed(dict(combined, records=combined["records"][:-1] + combined["records"][:1]))
+except AssertionError:
+    print("Mutation rejected: duplicate retained record replaces unique mixed-mode message")
+else:
+    raise AssertionError("Combined message oracle accepted a duplicate and missing record")
 
 wide = run("wide-spectrum.yaml", "wide-replay.json", capture=True)
 assert wide["phase"] == "finished" and wide["error"] is None, wide
