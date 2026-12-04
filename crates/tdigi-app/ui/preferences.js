@@ -319,8 +319,10 @@ export class StationPreferences {
 
   async disable() {
     await this.operation(async () => {
-      // Use the committed snapshot, never the other fields of an unapplied draft.
-      const snapshot = await this.refresh();
+      // Revoke from the last committed snapshot immediately; even a stale
+      // revision closes the backend reporting gate before rejecting persistence.
+      const snapshot = this.snapshot;
+      if (!snapshot) return;
       const settings = clone(snapshot.settings);
       settings.reporting.psk_reporter = { enabled:false };
       try { this.accept(await this.invoke("apply_settings",{expectedRevision:snapshot.revision,settings}),false); }

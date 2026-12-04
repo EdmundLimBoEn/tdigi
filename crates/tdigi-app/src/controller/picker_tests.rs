@@ -710,11 +710,19 @@ fn settings_consent_is_identity_bound_and_revoked_even_when_save_fails() {
     candidate.reporting.psk_reporter.enabled = true;
     controller.apply_settings(1, candidate).unwrap();
     assert!(controller.0.lock().unwrap().reporter.status().enabled);
+    let mut stale = controller.0.lock().unwrap().settings.clone();
+    stale.reporting.psk_reporter.enabled = false;
+    assert!(controller.apply_settings(1, stale).is_err());
+    assert!(!controller.0.lock().unwrap().reporter.status().enabled);
+    let mut reenabled = controller.0.lock().unwrap().settings.clone();
+    reenabled.reporting.psk_reporter.enabled = true;
+    controller.apply_settings(2, reenabled).unwrap();
+    assert!(controller.0.lock().unwrap().reporter.status().enabled);
     let bytes = fs::read(&path).unwrap();
     fs::write(&path, [bytes.as_slice(), b"\n# separate writer\n"].concat()).unwrap();
     let mut candidate = controller.0.lock().unwrap().settings.clone();
     candidate.reporting.psk_reporter.enabled = false;
-    assert!(controller.apply_settings(2, candidate).is_err());
+    assert!(controller.apply_settings(3, candidate).is_err());
     assert!(!controller.0.lock().unwrap().reporter.status().enabled);
 }
 
