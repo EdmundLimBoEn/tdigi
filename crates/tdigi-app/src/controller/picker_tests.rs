@@ -54,6 +54,12 @@ fn band_presets_decode_three_modes_on_the_same_receiver() {
     let selected = controller
         .select_source(0, rtl("127.0.0.1:1234".into()))
         .unwrap();
+    let requested = selected.requested.as_ref().unwrap();
+    assert_eq!(requested.planned_slices.len(), 1);
+    assert_eq!(requested.planned_slices[0].mode, "JS8Call");
+    assert_eq!(requested.planned_slices[0].dial_hz, 14_078_000);
+    assert!(!requested.planned_slices[0].decoder_available);
+    assert!(!requested.slices.iter().any(|slice| slice.mode == "JS8Call"));
     let dials = || {
         let inner = controller.0.lock().unwrap();
         let config = &inner.applied.as_ref().unwrap().config;
@@ -1021,6 +1027,11 @@ fn stale_writer_can_reload_and_reapply() {
     let mut draft = controller.settings_view().settings;
     draft.station.antenna = "My draft".into();
     assert!(controller.apply_settings(0, draft.clone()).is_err());
+    let valid = fs::read(&path).unwrap();
+    fs::write(&path, "swl: false").unwrap();
+    assert!(controller.reload_settings().is_err());
+    assert_eq!(controller.settings_view().revision, 0);
+    fs::write(&path, valid).unwrap();
     controller.reload_settings().unwrap();
     assert_eq!(
         controller.settings_view().settings.station.antenna,

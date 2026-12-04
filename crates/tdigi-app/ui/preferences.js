@@ -68,7 +68,8 @@ export class StationPreferences {
     el("frequency-reset").onclick = () => this.resetRows();
     el("my-call").oninput = el("my-grid").oninput = () => this.updateConsent(true);
     el("reporting-enabled").onchange = () => {
-      if (!el("reporting-enabled").checked && this.snapshot?.reporter?.enabled) this.disable();
+      if (!el("reporting-enabled").checked && (this.snapshot?.reporter?.enabled || this.busy)) this.disable();
+      this.showStatus();
     };
     el("reporting-disable").onclick = () => this.disable();
     el("settings-reload").onclick = () => this.operation(async () => {
@@ -247,7 +248,7 @@ export class StationPreferences {
     for (const count of ["queued","sent","datagrams","dropped","deduplicated","expired"]) el("reporting-"+count).textContent = reporter?.[count] ?? 0;
     el("reporting-last-send").textContent = reporter?.lastSendUtc == null ? "—" : new Date(reporter.lastSendUtc*1000).toISOString();
     el("reporting-error").textContent = reporter?.lastError ?? "—";
-    el("reporting-disable").hidden = !reporter?.enabled;
+    el("reporting-disable").hidden = !reporter?.enabled && !el("reporting-enabled").checked;
   }
 
   updateControls(receiving, busy) {

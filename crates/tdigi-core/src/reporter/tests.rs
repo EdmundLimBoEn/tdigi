@@ -623,9 +623,17 @@ fn revoke_while_socket_setup_is_blocked() {
     reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE)));
     advance(&reporter, &clock, 300);
     started.recv_timeout(Duration::from_secs(3)).unwrap();
-    reporter.configure(None).unwrap();
-    assert_eq!(reporter.status().queued, 0);
+    let (finished, result) = std::sync::mpsc::channel();
+    let revoker = reporter.clone();
+    let worker = thread::spawn(move || {
+        revoker.configure(None).unwrap();
+        finished.send(()).unwrap();
+    });
+    let revoked = result.recv_timeout(Duration::from_secs(1));
     release.send(()).unwrap();
+    worker.join().unwrap();
+    revoked.expect("revocation blocked by socket setup");
+    assert_eq!(reporter.status().queued, 0);
     listener
         .set_read_timeout(Some(Duration::from_millis(100)))
         .unwrap();
