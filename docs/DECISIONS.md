@@ -5,7 +5,7 @@
 - **M1 decoder:** Session-owned jt9 subprocess reads local 12 kHz PCM WAV slots and returns records. This is an intentional staging change from SPEC-v1’s GUI/null-sink/UDP pipeline: it removes device, display, and wall-clock playback dependencies from deterministic CI. The tested, receive-only UDP Decode parser and timed audio blocks are M2 seams, not an active network collector. M2 restores the GUI/48 kHz virtual-audio/UDP path.
 - **M2 audio:** Linux PipeWire/Pulse-compatible named null sink and its monitor. Windows needs a virtual playback/recording endpoint pair. VB-CABLE is closed-source donationware, not approved under the FOSS rule; Faderust Cable (MIT) with usbip-win2 is an experimental FOSS candidate awaiting a signed-driver/Secure Boot and WS input test. Synchronous Audio Router (GPLv3) is another candidate with ASIO host/signing overhead. WASAPI loopback alone is not a recording endpoint for the unmodified GUI.
 - **CI:** ubuntu-latest and windows-latest, native Rust build, lint, unit tests and external decode replay. No physical RF or desktop audio routing in CI.
-- **License boundary:** All GPL components run separately: jt9 and test-only ft8sim through files/stdout, rtl_tcp through TCP (librtlsdr links in that program only). Future WS, JS8Call, fldigi and GNU Radio are external processes only. No soapysdr crate, librtlsdr FFI, or in-process SoapyRTLSDR plugin (would load GPL librtlsdr); any linked feature or bundled binary needs separate licensing review under CC BY-NC. Do not redistribute the official sample WAV until permission is established.
+- **Licence:** GPL-3.0-or-later (relicensed from CC BY-NC 4.0 on 4 Dec 2026, as SPEC.md §3 #5 recommends; Edmund wants TDIGI FOSS and shareable). TDIGI may now link GPL-compatible libraries in-process (for example SoapySDR modules that load librtlsdr) and bundle GPL decoders such as jt9, provided their licence texts and source offers ship with the installer. M1 itself still runs jt9, ft8sim and rtl_tcp as separate programs. Do not redistribute the official WSJT-X sample WAV until permission is established.
 
 
 ## Edmund's preferences (recorded, not started in M1)
@@ -19,7 +19,7 @@
 ## Conflicts with docs/SPEC.md (pending Edmund, not resolved)
 
 1. **Platforms:** Edmund chose Windows + Linux only, no macOS; SPEC.md §3 #1 recommends macOS + Windows first-class, Linux best-effort. M1 stays Windows + Linux.
-2. **Licence:** The repository is CC BY-NC 4.0, which is not an OSI/FSF free licence; SPEC.md §3 #5 recommends GPL-3.0-or-later, and Edmund wants FOSS. No relicensing in M1.
+2. **Licence:** Resolved: GPL-3.0-or-later, as SPEC.md §3 #5 recommends (was CC BY-NC 4.0).
 3. **Closed/paid pieces:** SPEC.md §3 #4 recommends allowing FTDI D3XX and VB-Cable. Edmund wants FOSS / build our own; M1 dependencies stay FOSS-only. Windows virtual audio (Faderust vs building our own vs other) is pending; VB-Cable has not been chosen.
 4. **M1 fixture:** SPEC.md M1 calls for the official WSJT-X sample WAV golden list with at least 90% recovery and SNR within 2 dB. M1 retains in-tree ft8sim-generated fixtures because WAV redistribution permission is unconfirmed.
 5. **Example frequencies/input:** SPEC.md sample config uses 28.074 MHz and Soapy; M1 live defaults stay 20 m / 14.074 MHz via rtl_tcp per kevin, with 40 m fallback.
