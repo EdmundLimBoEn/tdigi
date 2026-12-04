@@ -107,6 +107,8 @@ pub struct Counters {
     unknown_gaps: u64,
     slots_decoded: u64,
     slots_dropped: u64,
+    slots_dropped_by_slice: std::collections::BTreeMap<String, u64>,
+    slots_failed_by_slice: std::collections::BTreeMap<String, u64>,
     clipped_samples: u64,
 }
 impl From<SessionStats> for Counters {
@@ -118,6 +120,8 @@ impl From<SessionStats> for Counters {
             unknown_gaps: stats.unknown_gaps,
             slots_decoded: stats.slots_decoded,
             slots_dropped: stats.slots_dropped,
+            slots_dropped_by_slice: stats.slots_dropped_by_slice,
+            slots_failed_by_slice: stats.slots_failed_by_slice,
             clipped_samples: stats.clipped_samples,
         }
     }
@@ -629,7 +633,7 @@ impl Controller {
                         state.record_decode(decode);
                     }
                 },
-                |_| {},
+                |diagnostic| eprintln!("warning: {diagnostic}"),
                 Some(&mut observe),
             )
             .map_err(|e| {

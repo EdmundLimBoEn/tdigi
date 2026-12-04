@@ -34,6 +34,7 @@ printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
 export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/runtime"
 xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" <<'PY'
 import json, math, os, pathlib, shutil, signal, socket, subprocess, sys, threading, time
+from collections import Counter
 app, tmp, out, expected_path, combined_path = sys.argv[1:]
 tmp, out = pathlib.Path(tmp), pathlib.Path(out)
 
@@ -144,20 +145,34 @@ combined = run("m3-ft8-ft4-file.yaml", "combined-replay.json")
 assert combined["phase"] == "finished" and combined["error"] is None, combined
 assert combined["state"]["counters"]["slotsDecoded"] == 3, combined
 expected_combined = [line.split("\t") for line in pathlib.Path(combined_path).read_text().splitlines()[1:]]
-assert len(combined["records"]) == len(expected_combined), combined
-oracle = {message: (slice_name, dial, utc, mode, df)
+expected_messages = Counter((mode, message) for _, _, _, mode, _, message in expected_combined)
+def check_combined_messages(records):
+    actual = Counter((record["mode"], record["message"]) for record in records)
+    assert actual == expected_messages, (actual, expected_messages)
+
+check_combined_messages(combined["records"])
+# A duplicate replacing a different retained record must fail even at the right count.
+try:
+    check_combined_messages(combined["records"][:-1] + combined["records"][:1])
+except AssertionError:
+    pass
+else:
+    raise AssertionError("Combined message oracle accepted a duplicate and missing record")
+
+oracle = {(mode, message): (slice_name, dial, utc, df)
           for slice_name, dial, utc, mode, df, message in expected_combined}
 for record in combined["records"]:
-    slice_name, dial, utc, mode, df = oracle[record["message"]]
-    assert (record["slice"], record["dialHz"], record["slotUtc"], record["mode"]) == (slice_name, int(dial), utc, mode), record
+    slice_name, dial, utc, df = oracle[record["mode"], record["message"]]
+    assert (record["slice"], record["dialHz"], record["slotUtc"]) == (slice_name, int(dial), utc), record
     assert abs(record["dfHz"] - int(df)) <= 4, record
-# observe() reports only fully visible rows in the scrolling feed. With two
-# messages per mode the three visible rows must include both FT8 and FT4.
-assert {row["cells"][2] for row in combined["rows"]} == {"FT8", "FT4"}, combined
+# observe() reports only fully visible rows; font metrics and viewport height
+# can leave only one mode visible. The retained multiset above proves both modes.
+visible = Counter((row["cells"][2], row["cells"][-1]) for row in combined["rows"])
+assert visible and not (visible - expected_messages), visible
 for row in combined["rows"]:
     cells = row["cells"]
-    _, dial, _, mode, df = oracle[cells[-1]]
-    assert cells[2] == mode and abs(int(cells[4]) - int(df)) <= 4, row
+    _, dial, _, df = oracle[cells[2], cells[-1]]
+    assert abs(int(cells[4]) - int(df)) <= 4, row
     assert abs(float(cells[3]) * 1e6 - (int(dial) + int(cells[4]))) < 0.01, row
 
 # Exactly one 2048-sample FFT before EOF leaves every older row transparent.
