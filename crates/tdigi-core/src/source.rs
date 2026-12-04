@@ -1,4 +1,7 @@
-use crate::{Cancel, Cancelled, Result};
+use crate::{
+    Cancel, Cancelled, Result,
+    radio::{CentreProvenance, RetuneOutcome, TuningCapability, TuningRange},
+};
 use num_complex::Complex32;
 use std::{
     fs::File,
@@ -62,6 +65,38 @@ pub trait IqSource: Send {
     }
     fn is_live(&self) -> bool {
         false
+    }
+    fn tuning_capability(&self) -> TuningCapability {
+        TuningCapability::Fixed
+    }
+    fn centre_provenance(&self) -> CentreProvenance {
+        CentreProvenance::Verified
+    }
+    /// Only the capture owner may call this between reads. On success, the
+    /// next retained block begins at index zero with a new UTC origin.
+    fn set_rx_center(&mut self, _hz: i64, _cancel: &Cancel) -> Result<RetuneOutcome> {
+        Err("fixed source: hardware retune unavailable".into())
+    }
+    fn set_interactive(&mut self, _interactive: bool) {}
+}
+
+fn take_first(first: &mut Option<IqBlock>, max_samples: usize) -> Option<IqBlock> {
+    let mut block = first.take()?;
+    if block.samples.len() > max_samples {
+        let remainder = block.samples.split_off(max_samples);
+        *first = Some(IqBlock {
+            first_index: block.first_index + max_samples as u64,
+            samples: remainder,
+        });
+    }
+    Some(block)
+}
+
+fn block_samples(rate_hz: u32, interactive: bool) -> usize {
+    if interactive {
+        (rate_hz as usize * 8 / 1000).clamp(1, BLOCK_SAMPLES)
+    } else {
+        BLOCK_SAMPLES
     }
 }
 
@@ -147,6 +182,13 @@ impl FileSource {
 }
 
 impl IqSource for FileSource {
+    fn set_interactive(&mut self, interactive: bool) {
+        self.raw.resize(
+            block_samples(self.info.rate_hz, interactive) * self.format.bytes_per_sample(),
+            0,
+        );
+    }
+
     fn info(&self) -> SourceInfo {
         self.info
     }
@@ -251,10 +293,21 @@ pub struct RtlSource {
     raw: Vec<u8>,
     first: Option<IqBlock>,
     invert: bool,
+    config: RtlConfig,
+    valid: bool,
+    interactive: bool,
 }
 
 impl RtlSource {
     pub fn connect(config: RtlConfig, cancel: &Cancel) -> Result<Self> {
+        Self::connect_with_block_size(config, cancel, false)
+    }
+
+    fn connect_with_block_size(
+        config: RtlConfig,
+        cancel: &Cancel,
+        interactive: bool,
+    ) -> Result<Self> {
         config.validate()?;
         if cancel.is_cancelled() {
             return Err(Cancelled.into());
@@ -288,7 +341,7 @@ impl RtlSource {
         receiver_command(&mut stream, 0x0e, u32::from(config.bias_tee))?;
 
         // Discard one second of configured-rate samples as a settling heuristic.
-        let mut raw = vec![0; BLOCK_SAMPLES * 2];
+        let mut raw = vec![0; block_samples(config.rate_hz, interactive) * 2];
         let mut remaining = config.rate_hz as usize * 2;
         while remaining > 0 {
             let count = remaining.min(raw.len());
@@ -326,11 +379,54 @@ impl RtlSource {
             raw,
             first: Some(first),
             invert: config.invert,
+            config,
+            valid: true,
+            interactive,
         })
     }
 }
 
 impl IqSource for RtlSource {
+    fn tuning_capability(&self) -> TuningCapability {
+        TuningCapability::RequestedOnly(vec![TuningRange {
+            minimum_hz: 1,
+            maximum_hz: i64::from(u32::MAX) - self.config.converter_offset_hz,
+            step_hz: 0,
+        }])
+    }
+    fn centre_provenance(&self) -> CentreProvenance {
+        CentreProvenance::Requested
+    }
+    fn set_interactive(&mut self, interactive: bool) {
+        self.interactive = interactive;
+        self.raw
+            .resize(block_samples(self.info.rate_hz, interactive) * 2, 0);
+    }
+    fn set_rx_center(&mut self, hz: i64, cancel: &Cancel) -> Result<RetuneOutcome> {
+        let mut config = self.config.clone();
+        config.rf_center_hz = hz;
+        // A retune is not part of the startup fixture's old UTC segment.
+        config.origin_override = None;
+        config.validate()?;
+        if cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        self.valid = false;
+        self.first = None;
+        // Reconnect to abandon the queued TCP bytes and reapply the complete
+        // receive configuration. Stock rtl_tcp offers no command ack or IQ
+        // epoch, so even a fresh connection + discard is only a request.
+        self.stream.shutdown(std::net::Shutdown::Both)?;
+        let source = Self::connect_with_block_size(config, cancel, self.interactive)?;
+        let outcome = RetuneOutcome {
+            info: source.info(),
+            provenance: CentreProvenance::Requested,
+            discarded_samples: u64::from(source.info().rate_hz),
+        };
+        *self = source;
+        Ok(outcome)
+    }
+
     fn info(&self) -> SourceInfo {
         self.info
     }
@@ -339,7 +435,13 @@ impl IqSource for RtlSource {
         if cancel.is_cancelled() {
             return Ok(None);
         }
-        if let Some(first) = self.first.take() {
+        if !self.valid {
+            return Err("RTL RX centre transition failed; reopen receiver".into());
+        }
+        if let Some(first) = take_first(
+            &mut self.first,
+            block_samples(self.info.rate_hz, self.interactive),
+        ) {
             return Ok(Some(first));
         }
         read_tcp_block(
@@ -699,6 +801,91 @@ mod tests {
             drop(source);
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn fixed_source_short_interactive_reads_preserve_metadata() {
+        let file = write_file(&vec![0; (BLOCK_SAMPLES + 1) * 4]);
+        let mut source = FileSource::open(file.path(), FileFormat::S16le, info()).unwrap();
+        assert_eq!(source.tuning_capability(), TuningCapability::Fixed);
+        let cancel = Cancel::default();
+        assert!(source.set_rx_center(14_200_000, &cancel).is_err());
+        source.set_interactive(true);
+        let first = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(first.first_index, 0);
+        assert_eq!(first.samples.len(), 1920);
+        assert_eq!(source.info().rf_center_hz, info().rf_center_hz);
+        assert_eq!(source.info().start_utc, info().start_utc);
+        source.set_interactive(false);
+        let second = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(second.first_index, 1920);
+        assert_eq!(
+            second.samples.len() + first.samples.len(),
+            BLOCK_SAMPLES + 1
+        );
+    }
+
+    #[test]
+    fn rtl_retune_reconnects_preserves_profile_but_does_not_confirm_centre() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = config(&listener, ReceiverProfile::Converter);
+        config.converter_offset_hz = 125_000_000;
+        config.invert = true;
+        let server = thread::spawn(move || {
+            for (rf, retained) in [(14_050_000, BLOCK_SAMPLES), (14_170_000, 1920)] {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+                socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
+                for (id, value) in [
+                    (9, 0),
+                    (2, 240_000),
+                    (1, rf + 125_000_000),
+                    (3, 0),
+                    (5, 0),
+                    (14, 0),
+                ] {
+                    let mut command = [0; 5];
+                    socket.read_exact(&mut command).unwrap();
+                    assert_eq!(command[0], id);
+                    assert_eq!(u32::from_be_bytes(command[1..].try_into().unwrap()), value);
+                }
+                // rtl_tcp can deliver old IQ longer than the discard policy;
+                // a reconnect must not be mistaken for verified stream identity.
+                socket.write_all(&vec![128; 480_000]).unwrap();
+                socket.write_all(&[64, 192].repeat(retained)).unwrap();
+                assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
+            }
+        });
+        let cancel = Cancel::default();
+        let mut source = RtlSource::connect(config, &cancel).unwrap();
+        assert_eq!(source.centre_provenance(), CentreProvenance::Requested);
+        assert!(matches!(
+            source.tuning_capability(),
+            TuningCapability::RequestedOnly(_)
+        ));
+        assert!(!source.tuning_capability().can_tune(i64::from(u32::MAX)));
+        assert!(source.set_rx_center(i64::from(u32::MAX), &cancel).is_err());
+        source.set_interactive(true);
+        let first = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(first.first_index, 0);
+        assert_eq!(first.samples.len(), 1920);
+        let second = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(second.first_index, 1920);
+        assert_eq!(second.samples.len(), 1920);
+        let outcome = source.set_rx_center(14_170_000, &cancel).unwrap();
+        assert_eq!(outcome.provenance, CentreProvenance::Requested);
+        assert_eq!(outcome.info.rf_center_hz, 14_170_000);
+        assert_eq!(outcome.discarded_samples, 240_000);
+        assert_ne!(outcome.info.start_utc, info().start_utc);
+        let retained = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(retained.first_index, 0);
+        assert_eq!(retained.samples.len(), 1920);
+        assert_eq!(
+            retained.samples[0],
+            Complex32::new(-63.5 / 127.5, -64.5 / 127.5)
+        );
+        drop(source);
+        server.join().unwrap();
     }
 
     #[test]
