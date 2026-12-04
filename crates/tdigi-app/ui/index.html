@@ -12,7 +12,7 @@
   <span class="logo" aria-hidden="true">TDG</span>
   <strong>TDIGI</strong><span class="dim">FT8 monitor</span>
   <span class="spacer"></span><span id="heartbeat" role="status">Waiting for backend</span>
-  <button id="settings">Settings</button>
+  <button id="settings" aria-haspopup="dialog" aria-controls="drawer">Settings</button>
 </header>
 <div class="banner" id="swl">SWL MODE — RX ONLY, TX DISABLED</div>
 <main>
@@ -22,36 +22,101 @@
       <div><dt>USB dial</dt><dd id="dial">—</dd></div>
       <div><dt>RF center</dt><dd id="center">—</dd></div>
       <div><dt>Sample rate</dt><dd id="rate">—</dd></div>
-      <div><dt>Source</dt><dd id="source">Not selected</dd></div>
+      <div><dt>Gain</dt><dd id="gain">—</dd></div>
     </dl>
-    <p id="config-label" class="dim">Select a receive YAML in Settings.</p>
+    <p id="source">Choose a source in Settings.</p>
+    <p id="config-label" class="dim"></p>
+    <p id="timing" class="dim"></p>
     <p id="decoder-label" class="dim"></p>
     <div class="controls"><button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button></div>
-    <p id="error" role="alert" hidden></p>
+    <p id="error" class="error" role="alert" hidden></p>
   </section>
   <section class="session" aria-labelledby="session-title">
     <header><h2 id="session-title">FT8 session</h2><span class="dim">jt9 · USB</span></header>
     <dl>
+      <div><dt>Captured IQ samples</dt><dd id="captured">0</dd></div>
+      <div><dt>Known lost samples</dt><dd id="lost">0</dd></div>
+      <div><dt>Overflow incidents</dt><dd id="overflows">0</dd></div>
+      <div><dt>Unknown-length gaps</dt><dd id="unknown">0</dd></div>
       <div><dt>Decoded records</dt><dd id="records">0</dd></div>
-      <div><dt>Decoded slots (final)</dt><dd id="slots">—</dd></div>
-      <div><dt>Dropped slots (final)</dt><dd id="dropped">—</dd></div>
-      <div><dt>Clipped PCM samples (final)</dt><dd id="clipped">—</dd></div>
+      <div><dt>Decoded slots</dt><dd id="slots">—</dd></div>
+      <div><dt>Dropped decoder slots</dt><dd id="dropped">—</dd></div>
+      <div><dt>Clipped PCM samples</dt><dd id="clipped">—</dd></div>
     </dl>
-    <p class="dim">Detailed activity and spectrum will be available in the monitor increment.</p>
   </section>
 </main>
 <footer><span id="utc">UTC —</span><span id="sgt">SGT —</span><span class="spacer"></span><span>Receive only</span></footer>
-<dialog id="drawer">
-  <form id="settings-form">
-    <header><h2>Receive settings</h2><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
-    <label for="config">Receive YAML path</label>
-    <input id="config" type="text" placeholder="/path/to/config.yaml" required>
-    <p>Use an M1 file or rtl_tcp receive configuration. Native USB support is planned.</p>
+<dialog id="drawer" aria-labelledby="settings-title">
+  <header><h2 id="settings-title">Receive settings</h2><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
+  <p id="edit-status" role="status"></p>
+  <details id="source-picker" open>
+    <summary>Source</summary>
+    <form id="source-form">
+      <label for="kind">Source type</label>
+      <select id="kind">
+        <option value="file">File / receive YAML</option>
+        <option value="rtlTcp">rtl_tcp server</option>
+        <option value="soapy">Local SDR (SoapySDR)</option>
+      </select>
+      <p id="soapy-unavailable" hidden>This build has no native SoapySDR support. Use file replay or an rtl_tcp server.</p>
+      <fieldset id="file-fields">
+        <label for="config">Receive YAML path</label>
+        <input id="config" type="text" placeholder="/path/to/config.yaml" spellcheck="false" required>
+      </fieldset>
+      <fieldset id="rtlTcp-fields" hidden disabled>
+        <label for="endpoint">rtl_tcp endpoint</label>
+        <input id="endpoint" type="text" value="127.0.0.1:1234" spellcheck="false" required>
+        <label for="profile">Receiver profile</label>
+        <select id="profile">
+          <option value="tuner">Normal tuner (Blog V4 / V4L)</option>
+          <option value="directQ">Direct sampling (Q)</option>
+          <option value="converter">External upconverter</option>
+        </select>
+        <div id="converter-field" hidden>
+          <label for="converter">Converter offset (Hz)</label>
+          <input id="converter" type="number" min="1" step="1" value="125000000" required disabled>
+        </div>
+      </fieldset>
+      <fieldset id="soapy-fields" hidden disabled>
+        <button id="scan" type="button">Scan for devices</button>
+        <p id="scan-status" role="status"></p>
+        <label for="device">Device</label>
+        <select id="device" required><option value="">Scan to find a device</option></select>
+        <label for="channel">RX channel (from 0)</label>
+        <input id="channel" type="number" min="0" step="1" value="0" required>
+      </fieldset>
+      <button id="select-source" type="submit">Select source</button>
+    </form>
+  </details>
+  <form id="settings-form" hidden>
+    <h3 id="selected-label">Receiver</h3>
+    <p id="capabilities"></p>
+    <fieldset id="receiver-fields">
+      <div class="presets" id="presets" aria-label="FT8 band presets">
+        <button type="button" id="preset-20">20 m · 14.074 MHz</button>
+        <button type="button" id="preset-40">40 m · 7.074 MHz</button>
+      </div>
+      <div class="fields">
+        <div><label for="center-input">RF center (Hz)</label><input id="center-input" type="number" min="1" step="1" required></div>
+        <div><label for="offset-input">Slice offset (Hz)</label><input id="offset-input" type="number" step="1" required></div>
+      </div>
+      <div class="dial-preview"><span>USB dial</span><output id="draft-dial" for="center-input offset-input">—</output></div>
+      <label for="rate-input">Sample rate (S/s)</label>
+      <input id="rate-input" type="number" min="12000" max="3200000" step="50" list="supported-rates" required>
+      <datalist id="supported-rates"></datalist>
+      <div class="fields" id="gain-fields">
+        <div><label for="gain-mode">Gain mode</label>
+          <select id="gain-mode"><option value="auto">Automatic</option><option value="manual">Manual</option><option value="driverDefault">Driver default</option></select>
+        </div>
+        <div id="gain-input-wrap"><label for="gain-input">Manual gain (dB)</label><input id="gain-input" type="number" step="any" required></div>
+      </div>
+    </fieldset>
     <label for="fallback">Custom jt9 fallback path (optional)</label>
-    <input id="fallback" type="text" placeholder="/absolute/path/to/jt9">
-    <p>Bundled decoder, PATH and standard WSJT-X installation folders take precedence.</p>
-    <button id="apply" type="submit">Apply</button>
+    <input id="fallback" type="text" placeholder="Absolute path to jt9" spellcheck="false">
+    <p>TDIGI checks PATH and standard WSJT-X installation folders before this path.</p>
+    <button id="apply" type="submit">Apply settings</button>
   </form>
+  <p id="settings-error" class="error" role="alert" hidden></p>
 </dialog>
 </body>
 </html>

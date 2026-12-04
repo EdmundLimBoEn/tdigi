@@ -1,0 +1,205 @@
+const el = id => document.getElementById(id);
+const number = id => el(id).valueAsNumber;
+const setValue = (id, value) => { el(id).value = value ?? ""; };
+
+function formatRange({ minimum, maximum, step }) {
+  const range = minimum === maximum ? minimum.toLocaleString() : minimum.toLocaleString() + "–" + maximum.toLocaleString();
+  return step > 0 && minimum !== maximum ? range + " (step " + step.toLocaleString() + ")" : range;
+}
+
+export class ReceiverSettings {
+  constructor(invoke, getState, render, refresh) {
+    this.invoke = invoke;
+    this.getState = getState;
+    this.render = render;
+    this.refresh = refresh;
+    this.busy = false;
+    this.fallback = null;
+    this.revision = 0;
+
+    el("settings").onclick = () => this.open();
+    el("dismiss").onclick = () => el("drawer").close();
+    el("drawer").addEventListener("close", () => el("settings").focus());
+    el("kind").onchange = () => this.refresh();
+    el("profile").onchange = () => this.refresh();
+    el("gain-mode").onchange = () => this.refresh();
+    el("scan").onclick = () => this.scan();
+    el("source-form").onsubmit = event => {
+      event.preventDefault();
+      this.selectSource();
+    };
+    el("settings-form").onsubmit = event => {
+      event.preventDefault();
+      this.applyReceiver();
+    };
+    el("center-input").oninput = el("offset-input").oninput = () => this.updateDial();
+    for (const [id, centerHz] of [["preset-20", 14050000], ["preset-40", 7050000]]) {
+      el(id).onclick = () => {
+        setValue("center-input", centerHz);
+        setValue("offset-input", 24000);
+        setValue("rate-input", 2048000);
+        this.updateDial();
+      };
+    }
+  }
+
+  open() {
+    const state = this.getState();
+    if (!state) return;
+    this.showError(null);
+    this.loadReceiver(state);
+    el("source-picker").open = !state.requested;
+    setValue("fallback", this.fallback);
+    this.refresh();
+    el("drawer").showModal();
+  }
+
+  loadReceiver(state) {
+    this.revision = state.configRevision;
+    const plan = state.requested;
+    el("settings-form").hidden = !plan;
+    if (!plan) return;
+    el("selected-label").textContent = plan.label;
+    setValue("center-input", plan.centerHz);
+    setValue("offset-input", plan.offsetHz);
+    setValue("rate-input", plan.rateHz);
+    this.updateDial();
+    const isFile = plan.source === "file";
+    el("center-input").readOnly = isFile;
+    el("rate-input").readOnly = isFile;
+    el("presets").hidden = isFile;
+    el("gain-fields").hidden = isFile;
+    const caps = state.capabilities;
+    const hints = [];
+    const rates = el("supported-rates");
+    rates.replaceChildren();
+    if (caps) {
+      hints.push(caps.channels + " RX channel" + (caps.channels === 1 ? "" : "s"));
+      if (caps.rates.length) hints.push("Rates (S/s) " + caps.rates.map(formatRange).join(", "));
+      if (caps.frequencies.length) hints.push("RF (Hz) " + caps.frequencies.map(formatRange).join(", "));
+      if (caps.manualGain) hints.push("Manual gain (dB) " + formatRange(caps.manualGain));
+      for (const range of caps.rates) {
+        if (range.minimum === range.maximum) rates.append(new Option(String(range.minimum)));
+      }
+    }
+    el("capabilities").textContent = hints.join(" · ");
+    const mode = el("gain-mode");
+    for (const option of mode.options) {
+      option.disabled = option.value === "driverDefault" ? plan.source !== "soapy"
+        : option.value === "auto" ? !!caps && !caps.autoGain : !!caps && !caps.manualGain;
+    }
+    mode.value = typeof plan.gain === "object" && plan.gain !== null ? "manual" : plan.gain ?? "auto";
+    const manual = el("gain-input");
+    if (caps?.manualGain) {
+      manual.min = caps.manualGain.minimum;
+      manual.max = caps.manualGain.maximum;
+    } else {
+      manual.removeAttribute("min");
+      manual.removeAttribute("max");
+    }
+    setValue("gain-input", plan.gain?.manualDb ?? caps?.manualGain?.minimum);
+  }
+
+  updateDial() {
+    const hz = number("center-input") + number("offset-input");
+    el("draft-dial").value = Number.isSafeInteger(hz) && hz > 0 ? (hz / 1e6).toFixed(6) + " MHz" : "—";
+  }
+
+  updateControls(receiving, commandPending) {
+    const state = this.getState();
+    const blocked = !state || receiving || commandPending || this.busy;
+    const kind = el("kind").value;
+    const native = state?.enabledSourceTypes.includes("soapy");
+    el("settings").disabled = !state || this.busy;
+    el("soapy-unavailable").hidden = native;
+    el("kind").querySelector('[value="soapy"]').disabled = !native;
+    el("kind").disabled = this.busy;
+    for (const type of ["file", "rtlTcp", "soapy"]) {
+      const fields = el(type + "-fields");
+      fields.hidden = type !== kind;
+      fields.disabled = fields.hidden || this.busy;
+    }
+    const converter = el("profile").value === "converter";
+    el("converter-field").hidden = !converter;
+    el("converter").disabled = !converter;
+    el("scan").disabled = blocked;
+    el("select-source").disabled = blocked || (kind === "soapy" && !el("device").value);
+    const manual = state?.requested?.source !== "file" && el("gain-mode").value === "manual";
+    el("gain-input-wrap").hidden = !manual;
+    el("gain-input").disabled = !manual;
+    el("receiver-fields").disabled = this.busy;
+    el("fallback").disabled = this.busy;
+    el("apply").disabled = blocked;
+    el("edit-status").textContent = receiving ? "Stop receiving to apply changes or scan for devices." : "";
+  }
+
+  showError(error) {
+    const node = el("settings-error");
+    node.hidden = !error;
+    node.textContent = error ? (error.message ?? String(error)) : "";
+    if (error && el("drawer").open) node.scrollIntoView({ block: "nearest" });
+  }
+
+  async perform(action) {
+    if (this.busy) return;
+    this.busy = true;
+    this.showError(null);
+    this.refresh();
+    try { await action(); return true; }
+    catch (error) { this.showError(error); return false; }
+    finally { this.busy = false; this.refresh(); }
+  }
+
+  scan() {
+    this.perform(async () => {
+      const select = el("device");
+      select.replaceChildren();
+      el("scan-status").textContent = "Scanning…";
+      let devices;
+      try { ({ devices } = await this.invoke("list_sources")); }
+      finally { el("scan-status").textContent = ""; }
+      for (const device of devices) {
+        const details = [device.driver, device.serial].filter(Boolean).join(" · ");
+        select.append(new Option(device.label + (details ? " · " + details : ""), device.id));
+      }
+      el("scan-status").textContent = devices.length
+        ? devices.length + (devices.length === 1 ? " device found." : " devices found.")
+        : "No local devices found. Check the connection and device permissions, then scan again.";
+    });
+  }
+
+  async selectSource() {
+    const selected = await this.perform(async () => {
+      const type = el("kind").value;
+      let selection;
+      if (type === "file") selection = { type, configPath: el("config").value.trim() };
+      else if (type === "rtlTcp") {
+        const profile = el("profile").value;
+        selection = { type, endpoint: el("endpoint").value.trim(), profile,
+          converterOffsetHz: profile === "converter" ? number("converter") : 0 };
+      } else {
+        selection = { type, id: el("device").value, channel: number("channel") };
+      }
+      const state = await this.invoke("select_source", { selection, expectedRevision: this.revision });
+      this.render(state);
+      this.loadReceiver(this.getState());
+      el("source-picker").open = false;
+    });
+    if (selected && el("drawer").open) el("offset-input").focus();
+  }
+
+  async applyReceiver() {
+    const applied = await this.perform(async () => {
+      const mode = el("gain-mode").value;
+      const gain = this.getState().requested.source === "file" ? null
+        : mode === "manual" ? { manualDb: number("gain-input") } : mode;
+      const receiver = { rateHz: number("rate-input"), centerHz: number("center-input"),
+        offsetHz: number("offset-input"), gain };
+      const state = await this.invoke("set_receiver", { receiver, expectedRevision: this.revision });
+      this.fallback = el("fallback").value.trim() || null;
+      this.render(state);
+      this.loadReceiver(this.getState());
+    });
+    if (applied) el("drawer").close();
+  }
+}

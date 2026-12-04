@@ -2,6 +2,7 @@
 
 mod controller;
 mod discovery;
+mod picker;
 
 use clap::Parser;
 use controller::{CommandError, Controller, Snapshot};
@@ -72,10 +73,41 @@ fn view_ready(app: AppHandle, controller: State<'_, Controller>) -> Result<Snaps
 fn start(
     app: AppHandle,
     controller: State<'_, Controller>,
-    config_path: PathBuf,
+    expected_revision: u64,
     fallback: Option<PathBuf>,
 ) -> Result<Snapshot, CommandError> {
-    controller.start(config_path, fallback, resource_dir(&app)?, false)
+    controller.start_selected(expected_revision, fallback, resource_dir(&app)?)
+}
+
+#[tauri::command]
+async fn list_sources(controller: State<'_, Controller>) -> Result<picker::Scan, CommandError> {
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || controller.list_sources())
+        .await
+        .map_err(|e| CommandError::new("Worker", e, None))?
+}
+
+#[tauri::command]
+async fn select_source(
+    controller: State<'_, Controller>,
+    expected_revision: u64,
+    selection: picker::Selection,
+) -> Result<Snapshot, CommandError> {
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        controller.select_source(expected_revision, selection)
+    })
+    .await
+    .map_err(|e| CommandError::new("Worker", e, None))?
+}
+
+#[tauri::command]
+fn set_receiver(
+    controller: State<'_, Controller>,
+    expected_revision: u64,
+    receiver: picker::Receiver,
+) -> Result<Snapshot, CommandError> {
+    controller.set_receiver(expected_revision, receiver)
 }
 
 #[tauri::command]
@@ -228,7 +260,7 @@ fn main() {
                 let controller = app.state::<Controller>().inner().clone();
                 controller.close();
                 thread::spawn(move || {
-                    while controller.snapshot().phase.active() {
+                    while controller.working() {
                         thread::sleep(Duration::from_millis(50));
                     }
                     app.exit(0);
@@ -238,6 +270,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_state,
             view_ready,
+            list_sources,
+            select_source,
+            set_receiver,
             start,
             stop,
             smoke_enabled,
