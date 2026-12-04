@@ -217,10 +217,13 @@ fn receive_slices(rate_hz: u32, center_hz: i64, offset_hz: i64) -> Vec<Slice> {
     }];
     // The existing picker edits the primary FT8 dial. Add the matching FT4
     // dial when the receive plan covers both working frequencies.
-    let ft4_dial = match center_hz.checked_add(offset_hz) {
-        Some(14_074_000) => 14_080_000_i64,
-        Some(7_074_000) => 7_047_500_i64,
-        _ => return slices,
+    let Some(ft4_dial) = center_hz.checked_add(offset_hz).and_then(|dial| {
+        tdigi_core::bands::PRESETS
+            .iter()
+            .find(|band| band.ft8_hz == dial)?
+            .ft4_hz
+    }) else {
+        return slices;
     };
     if let Some(ft4_offset) = ft4_dial.checked_sub(center_hz)
         && validate_channel(rate_hz, ft4_offset).is_ok()
@@ -423,7 +426,11 @@ impl Applied {
         }
         // Only activate decoders implemented by this build. The preset retains
         // the other mode dials for future decoder integrations.
-        updated.config.slices = band.slices().filter(|slice| slice.mode == "FT8").collect();
+        updated.config.slices = receive_slices(
+            tdigi_core::bands::PRESET_RATE,
+            band.center_hz,
+            band.ft8_hz - band.center_hz,
+        );
         updated
             .config
             .apply_receiver(

@@ -278,9 +278,8 @@ async function completedReplayChecks() {
   dialog.close();
   const selected = await invoke("select_source", { selection: { type: "rtlTcp", endpoint: "127.0.0.1:1234", profile: "tuner" }, expectedRevision: state.configRevision });
   render(selected);
-  render(await invoke("set_receiver", { expectedRevision: selected.configRevision, receiver: {
-    rateHz: 240000, centerHz: 7050000, offsetHz: 24000, gain: "auto"
-  }}));
+  el("bands").querySelector('[data-meters="40"]').click();
+  while (commandPending) await paint();
   await paint();
   return { before, resized, tabForward, tabBackward, status: el("receiver-status").textContent,
     source: el("source").textContent, after: scope.observe() };

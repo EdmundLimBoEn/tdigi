@@ -55,7 +55,22 @@ TDIGI_FIXTURE_DIR="$PWD/demo-iq" cargo +1.100.1 test --locked -p tdigi-cli \
 tdigi-desktop --replay "$PWD/examples/m1-file.yaml"
 ```
 
-The YAML resolves its IQ path relative to the YAML itself. The receiver should reach the finished phase without an error. Closing or stopping a running replay cancels the decoder. See [M1](M1.md) for the two expected test messages and the equivalent CLI invocation. The Activity table should show both golden messages with UTC and SGT slot times, and the shared spectrum should retain its final scanline. The All/CQ selector filters the decoded rows without changing the total counter.
+The YAML resolves its IQ path relative to the YAML itself. The receiver should reach the finished phase without an error. Closing or stopping a running replay cancels the decoder. See [M1](M1.md) for the two expected test messages and the equivalent CLI invocation. The FT8 panel should show both golden messages with UTC and SGT slot times, and the shared spectrum should retain its final scanline. The All/CQ selector filters the decoded rows without changing the total counter.
+
+To check both panels and shared-waterfall markers using the same generated
+RF capture, run the combined fixture from the matching source revision:
+
+```sh
+TDIGI_COMBINED_FIXTURE_DIR="$PWD/demo-iq" cargo +1.100.1 test --locked -p tdigi-cli \
+    --release --test replay combined_replay_exact_messages -- --exact
+tdigi-desktop --replay "$PWD/examples/m3-ft8-ft4-file.yaml"
+```
+
+Expect two rows in FT8 (`CQ K1ABC FN42`, `K1ABC W9XYZ -12`) and two
+in FT4 (`CQ K2ABC FN31`, `K2ABC W1XYZ -09`). The other panels show
+Inactive. The 20 m chip and both markers should match the captured
+frequencies; no transmit controls should appear. Close the replay and
+choose the live source in Settings before selecting another band.
 
 On Ubuntu 24.04, download the `tdigi-deb-x86_64` artifact, verify its SHA256SUMS, and install with `sudo apt install ./TDIGI_*.deb` (use the actual artifact filename). The package enables native SoapySDR. System packages supply the RTL module, GTK/WebKitGTK and wsjtx. AppImage distribution is deferred pending a bundled-library source and notice audit.
 
@@ -81,7 +96,7 @@ cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol,
 scripts/smoke-ui.sh --app "$PWD/target/release/tdigi-desktop"
 ```
 
-The smoke launches the real webview under Xvfb, waits for a terminal DOM observation, verifies the actual visible activity cells and max-pooled waterfall RGB against the M1 fixture oracle, and captures the still-mapped window as `tdigi-replay.png` in the printed output directory. It checks frozen-waterfall resizing, Settings keyboard focus wrapping, and completed-session attribution after selecting a different receiver. A paced synthetic localhost receiver measures delivered FPS, produced-but-skipped frames, delivered-but-undrawn frames and desktop process-tree CPU over at least five seconds; see `performance.json`. No connected radio is needed. It also tests a wrong-offset replay, invalid config, idle heartbeat and ordinary window close while a real jt9 child is active. CI includes the screenshot and JSON reports in `tdigi-native-linux-smoke` and in the Arch artifact under `smoke/`. To build the Debian package, run the following from the repository root:
+The smoke launches the real webview under Xvfb, waits for a terminal DOM observation, verifies the actual visible activity cells and max-pooled waterfall RGB against the M1 fixture oracle, and captures the still-mapped combined FT8/FT4 window at 1440×900 as `tdigi-replay.png`, plus `tdigi-replay-comparison.png` (actual replay | mockup 1) in the printed output directory. It verifies the configured slice markers and mode panels against the real replay, including a valid fixture with its FT4 slice removed. It checks frozen-waterfall resizing, Settings keyboard focus wrapping, and completed-session attribution after selecting a different receiver. A paced synthetic localhost receiver measures delivered FPS, produced-but-skipped frames, delivered-but-undrawn frames and desktop process-tree CPU over at least five seconds; see `performance.json`. No connected radio is needed. It also tests a wrong-offset replay, invalid config, idle heartbeat and ordinary window close while a real jt9 child is active. CI includes the screenshot and JSON reports in `tdigi-native-linux-smoke` and in the Arch artifact under `smoke/`. To build the Debian package, run the following from the repository root:
 
 ```sh
 cargo +1.100.1 install cargo-about --version 0.9.3 --locked --features cli
@@ -145,9 +160,9 @@ Run the USB checks and TDIGI as the signed-in desktop user.
 
 5. Check `timedatectl status` or your NTP client's sync status. The PC's UTC clock should be accurate to within one second for FT8 and FT4.
 
-6. Launch `tdigi-desktop 2>&1 | tee tdigi-desktop.log`. Open Settings, choose SoapySDR, scan, and select the device matching your serial and RX channel 0. Use the 20 m preset, 2,048,000 samples/s and automatic gain. Apply the selection and start receiving. Check the 14,050,000 Hz center and +24,000 Hz slice offset, which place the primary USB dial at **14.074 MHz** (FT8). The same preset also decodes **14.080 MHz** (FT4, +30,000 Hz). The RTL driver handles V4 frequency translation. Leave the passive antenna unpowered.
+6. Launch `tdigi-desktop 2>&1 | tee tdigi-desktop.log`. Open Settings, choose SoapySDR, scan, and select the device matching your serial and RX channel 0. Select the live source and close Settings; click the **20 m** band chip, then Start receive. The preset requests 2,048,000 samples/s. Use automatic gain (or a supported manual gain in Settings). Check the 14,050,000 Hz center and +24,000 Hz slice offset, which place the primary USB dial at **14.074 MHz** (FT8). The same preset also decodes **14.080 MHz** (FT4, +30,000 Hz). The RTL driver handles V4 frequency translation. Leave the passive antenna unpowered.
 
-7. Observe at least four complete 15-second UTC slots after the first partial slot. If reception is quiet, stop, try the 40 m preset (7,050,000 Hz center, **7.074 MHz** FT8 and **7.0475 MHz** FT4 dials, +24,000 and −2,500 Hz), apply and restart. Then try a manual gain in dB within the probed range. Record the requested and applied settings and whether decoded slots and messages increase. Overflow incidents, known dropped IQ samples, unknown-length gaps and dropped decoder slots measure different conditions.
+7. Observe at least four complete 15-second UTC slots after the first partial slot. If reception is quiet, stop, try the 40 m chip (7,010,000 Hz center, **7.074 MHz** FT8 and **7.0475 MHz** FT4 dials, +64,000 and +37,500 Hz), restart. Then try a manual gain in dB within the probed range. Record the requested and applied settings and whether decoded slots and messages increase. Overflow incidents, known dropped IQ samples, unknown-length gaps and dropped decoder slots measure different conditions.
 
 8. Compare the same UTC slots with a public KiwiSDR or WebSDR tuned to the same dial, or use PSKReporter observations for that band and time. Include the comparison receiver's location. Propagation and reporting delays affect which callsigns appear.
 
@@ -160,4 +175,4 @@ If a system-installed module crashes during an all-device scan, try the RTL-only
 - UTC interval, clock synchronization, driver/serial, gain mode and dB, sample rate, center, offset and resulting dial. Include requested settings and receiver readbacks.
 - Screenshot of the monitor, receiver status line (source, sample rate, center/dial, phase), all loss counters, decoded FT8/FT4 rows and the remote comparison. Attach the captured `tdigi-desktop.log`. The waterfall is relative dBFS, not calibrated RF power. Include DF, SNR and DT when available. If reception fails, include the exact error and the outcome of the file-replay test above.
 
-The current monitor keeps up to 500 newest decoded rows, while the decode counter covers the entire session. The shared waterfall is an opt-in 2,048-bin FFT of raw IQ, with up to eight display updates per second. It freezes at stop/EOF and clears on a gap or receiver reconfiguration. Docks, theme/layout switching, zoom, logging, remote access, other decoders and per-mode waterfalls are deferred. Both presets use the [WSJT-X default working frequencies](https://github.com/WSJTX/wsjtx/blob/master/models/FrequencyList.cpp); the existing monitor shows modes per row.
+The current monitor keeps up to 500 newest decoded rows, while the decode counter covers the entire session. The shared waterfall is an opt-in 2,048-bin FFT of raw IQ, with up to eight display updates per second. It freezes at stop/EOF and clears on a gap or receiver reconfiguration. Docks, theme/layout switching, zoom, logging, remote access, other decoders and per-mode waterfalls are deferred. The ten Region 3 band presets use the dials documented in [DECISIONS.md](DECISIONS.md#region-3-receive-presets); both FT8 and FT4 decode when defined for the band. 160 m has no FT4 preset; the other decoders remain inactive. 60 m is listen-only and is not a Singapore amateur transmit allocation.

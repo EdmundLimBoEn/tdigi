@@ -28,7 +28,7 @@ messages or invented station details are displayed.
 | `crates/tdigi-app/ui/feed.js:35` | {mode} Activity | Accessible name of each scrollable mode panel. |
 | `crates/tdigi-app/ui/index.html:19` | Band | Accessible name of the band selector. |
 | `crates/tdigi-app/ui/index.html:23` | {count} decodes | Receive-only replacement for the mock contest counters. The mockup uses “decodes” in the FT8 and FT4 headers. |
-| `crates/tdigi-app/ui/feed.js:61` | engine: {decoder} | Actual configured decoder, rather than the mockup's simulated engine labels. |
+| `crates/tdigi-app/ui/feed.js:62` | engine: {decoder} | Actual configured decoder, rather than the mockup's simulated engine labels. |
 
 ## Differences from the mockup
 
@@ -46,5 +46,5 @@ messages or invented station details are displayed.
 
 | File and line | Text | Purpose |
 | --- | --- | --- |
-| `crates/tdigi-app/src/controller.rs` | Unknown band preset | Invalid preset request. |
-| `crates/tdigi-app/src/picker.rs` | Band presets require a live source | Refuse retuning a recorded file. |
+| `crates/tdigi-app/src/controller.rs:418` | Unknown band preset | Invalid preset request. |
+| `crates/tdigi-app/src/picker.rs:425` | Band presets require a live source | Refuse retuning a recorded file. |

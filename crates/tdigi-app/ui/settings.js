@@ -45,7 +45,6 @@ export class ReceiverSettings {
       this.applyReceiver();
     };
     el("center-input").oninput = el("offset-input").oninput = () => this.updateDial();
-
   }
 
   focusable() {
