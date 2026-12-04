@@ -350,6 +350,32 @@ fn read_bounded(mut reader: impl Read, limit: usize) -> std::io::Result<(Vec<u8>
     }
 }
 
+#[cfg(unix)]
+fn check_execute_access(path: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: path is a live, NUL-terminated pathname. Use the same credentials as exec.
+    if unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) } == 0
+    {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn check_execute_access(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+    // Let the loader validate the image and access rights without running decoder code.
+    let mut child = Command::new(path)
+        .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+        .spawn()?;
+    child.kill()?;
+    child.wait()?;
+    Ok(())
+}
+
 pub fn resolve_executable(path: &Path) -> Result<PathBuf> {
     let is_basename = path.file_name() == Some(path.as_os_str());
     let roots = if is_basename {
@@ -359,32 +385,37 @@ pub fn resolve_executable(path: &Path) -> Result<PathBuf> {
     } else {
         vec![PathBuf::new()]
     };
+    let mut last_error = None;
     for root in roots {
         let candidate = root.join(path);
-        if candidate.is_file() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if candidate.metadata()?.permissions().mode() & 0o111 == 0 {
-                    if is_basename {
-                        continue;
-                    }
-                    return Err(
-                        format!("jt9 at '{}' is not executable", candidate.display()).into(),
-                    );
-                }
-            }
-            return Ok(candidate.canonicalize()?);
-        }
         #[cfg(windows)]
-        if candidate.extension().is_none() {
-            let candidate = candidate.with_extension("exe");
-            if candidate.is_file() {
-                return Ok(candidate.canonicalize()?);
+        let candidates = [
+            Some(candidate.clone()),
+            candidate
+                .extension()
+                .is_none()
+                .then(|| candidate.with_extension("exe")),
+        ];
+        #[cfg(unix)]
+        let candidates = [Some(candidate)];
+        for candidate in candidates.into_iter().flatten().filter(|p| p.is_file()) {
+            match candidate.canonicalize().and_then(|resolved| {
+                check_execute_access(&resolved)?;
+                Ok(resolved)
+            }) {
+                Ok(resolved) => return Ok(resolved),
+                Err(error) => {
+                    last_error = Some(format!(
+                        "jt9 at '{}' is not executable: {error}",
+                        candidate.display()
+                    ))
+                }
             }
         }
     }
-    Err(format!("jt9 executable '{}' was not found", path.display()).into())
+    Err(last_error
+        .unwrap_or_else(|| format!("jt9 executable '{}' was not found", path.display()))
+        .into())
 }
 
 /// Parse the observed jt9 FT8 console format without reading decoder scratch files.

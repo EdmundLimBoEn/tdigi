@@ -3,17 +3,6 @@ use std::path::{Path, PathBuf};
 pub const BASENAME: &str = if cfg!(windows) { "jt9.exe" } else { "jt9" };
 
 fn executable(path: &Path) -> Option<PathBuf> {
-    let metadata = path.metadata().ok()?;
-    if !metadata.is_file() {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o111 == 0 {
-            return None;
-        }
-    }
     tdigi_core::decoder::resolve_executable(&path.canonicalize().ok()?).ok()
 }
 
@@ -63,15 +52,17 @@ fn discover_with_locations(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
-    fn create(path: &Path) -> PathBuf {
+    pub(crate) fn create(path: &Path) -> PathBuf {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "").unwrap();
+        #[cfg(windows)]
+        fs::copy(std::env::current_exe().unwrap(), path).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
         }
         path.canonicalize().unwrap()
@@ -110,7 +101,12 @@ mod tests {
             discover_with_locations(&resources, path(), [], Some(&fallback)).unwrap(),
             bundled
         );
-        fs::remove_file(bundled).unwrap();
+        fs::remove_file(&bundled).unwrap();
+        fs::write(&bundled, b"not an executable").unwrap();
+        assert_eq!(
+            discover_with_locations(&resources, path(), [], Some(&fallback)).unwrap(),
+            system
+        );
         fs::remove_file(system).unwrap();
         assert!(
             discover_with_locations(&resources, path(), [], Some(Path::new(BASENAME))).is_err()

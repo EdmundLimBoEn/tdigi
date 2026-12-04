@@ -1593,12 +1593,7 @@ mod tests {
         )
         .unwrap();
         let decoder = temp.path().join(discovery::BASENAME);
-        fs::write(&decoder, []).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&decoder, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        discovery::tests::create(&decoder);
 
         let controller = Controller::default();
         let accepted = controller

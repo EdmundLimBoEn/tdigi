@@ -9,7 +9,7 @@ use rubato::{
 };
 use std::{
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
@@ -39,7 +39,7 @@ struct PcmQueue {
     write: AtomicU64,
     generation: AtomicU64,
     overflow: AtomicBool,
-    failed: AtomicBool,
+    failed: Arc<AtomicBool>,
     stopped: AtomicBool,
     draining: AtomicBool,
     dropped: AtomicU64,
@@ -63,7 +63,7 @@ impl PcmQueue {
             write: AtomicU64::new(0),
             generation: AtomicU64::new(1),
             overflow: AtomicBool::new(false),
-            failed: AtomicBool::new(false),
+            failed: Arc::default(),
             stopped: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             dropped: AtomicU64::new(0),
@@ -506,21 +506,12 @@ fn open_config(
         stream_config.buffer_size = BufferSize::Fixed((rate / 100).clamp(min, max));
     }
     let make = |stream_config: cpal::StreamConfig| -> Result<_> {
-        let period = match stream_config.buffer_size {
-            BufferSize::Fixed(n) => n,
-            BufferSize::Default => 1024,
-        };
-        if period == 0 || period > rate {
-            return Err("Unsupported audio output period".into());
-        }
-        let queue = Arc::new(PcmQueue::new(rate, period as usize));
-
         macro_rules! stream {
             ($sample:ty) => {
-                build_stream::<$sample>(device, stream_config, Arc::clone(&queue))
+                build_stream::<$sample>(device, stream_config)
             };
         }
-        let stream = match config.sample_format() {
+        match config.sample_format() {
             SampleFormat::F32 => stream!(f32),
             SampleFormat::F64 => stream!(f64),
             SampleFormat::I8 => stream!(i8),
@@ -534,47 +525,77 @@ fn open_config(
             SampleFormat::U32 => stream!(u32),
             SampleFormat::U64 => stream!(u64),
             _ => Err("Unsupported PCM audio output format".into()),
-        }?;
-        let actual = match (stream.buffer_size(), stream_config.buffer_size) {
-            (Ok(n), _) => n,
-            (Err(_), BufferSize::Fixed(n)) => n,
-            (Err(error), BufferSize::Default) => return Err(error.into()),
-        };
-        if actual == 0 || actual as usize > queue.target {
-            return Err(format!(
-                "Audio output period {actual} exceeds supported prefill {}",
-                queue.target
-            )
-            .into());
         }
-        Ok((queue, stream))
     };
     let (queue, stream) = make(stream_config).or_else(|_| make(config.config()))?;
-    stream.play()?;
     Ok((queue, rate, stream))
+}
+
+fn negotiated_queue(rate: u32, period: usize, failed: Arc<AtomicBool>) -> Result<Arc<PcmQueue>> {
+    if period == 0 || period > rate as usize {
+        return Err(format!("Unsupported audio output period {period} at {rate} Hz").into());
+    }
+    Ok(Arc::new(PcmQueue {
+        failed,
+        ..PcmQueue::new(rate, period)
+    }))
 }
 
 fn build_stream<T: SizedSample + FromSample<f32>>(
     device: &Device,
     config: cpal::StreamConfig,
-    queue: Arc<PcmQueue>,
-) -> Result<Stream> {
+) -> Result<(Arc<PcmQueue>, Stream)> {
     let channels = config.channels as usize;
-    let mut consumer = Consumer::new(Arc::clone(&queue));
-    Ok(device.build_output_stream(
+    let queue = Arc::new(OnceLock::<Arc<PcmQueue>>::new());
+    let playback = Arc::clone(&queue);
+    let status = Arc::clone(&queue);
+    let (observed, first_period) = mpsc::sync_channel(1);
+    let mut observed = Some(observed);
+    let mut consumer: Option<Consumer> = None;
+    let failed = Arc::new(AtomicBool::new(false));
+    let stream_failed = Arc::clone(&failed);
+    let stream = device.build_output_stream(
         config,
-        move |data: &mut [T], _| consumer.render(data, channels),
+        move |data: &mut [T], _| {
+            if consumer.is_none() {
+                if let Some(queue) = playback.get() {
+                    consumer = Some(Consumer::new(Arc::clone(queue)));
+                } else {
+                    if let Some(observed) = observed.take() {
+                        let _ = observed.try_send(data.len() / channels);
+                    }
+                    data.fill(T::from_sample(0.0));
+                    return;
+                }
+            }
+            consumer.as_mut().unwrap().render(data, channels);
+        },
         move |error| match error.kind() {
             ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => {}
             ErrorKind::Xrun => {
-                queue.underruns.fetch_add(1, Ordering::Relaxed);
+                if let Some(queue) = status.get() {
+                    queue.underruns.fetch_add(1, Ordering::Relaxed);
+                }
             }
-            _ => {
-                queue.failed.store(true, Ordering::Release);
-            }
+            _ => stream_failed.store(true, Ordering::Release),
         },
         Some(Duration::from_secs(2)),
-    )?)
+    )?;
+    let reported = stream.buffer_size().ok().filter(|&n| n > 0);
+    let period = match reported {
+        Some(n) => n as usize,
+        None => {
+            // Some backends expose the period only through their first callback.
+            stream.play()?;
+            first_period.recv_timeout(Duration::from_secs(1))?
+        }
+    };
+    let fifo = negotiated_queue(config.sample_rate, period, failed)?;
+    queue.set(Arc::clone(&fifo)).ok().unwrap();
+    if reported.is_some() {
+        stream.play()?;
+    }
+    Ok((fifo, stream))
 }
 
 #[cfg(test)]
@@ -666,15 +687,18 @@ mod tests {
 
     #[test]
     fn low_rate_device_drains_full_periods_without_silence() {
-        let queue = Arc::new(PcmQueue::new(16_000, 1024));
-        let mut consumer = Consumer::new(queue.clone());
-        let mut data = [0.0; 2048];
-        for _ in 0..8 {
-            assert_eq!(queue.push(&[0.5; 1024]).dropped, 0);
-            consumer.render(&mut data, 2);
-            assert_eq!(data, [0.5f32; 2048]);
+        for period in [1024, 2048] {
+            let queue = negotiated_queue(16_000, period, Arc::default()).unwrap();
+            let mut consumer = Consumer::new(queue.clone());
+            let mono = vec![0.5f32; period];
+            let mut stereo = vec![0.0f32; 2 * period];
+            for _ in 0..8 {
+                assert_eq!(queue.push(&mono).dropped, 0);
+                consumer.render(&mut stereo, 2);
+                assert!(stereo.iter().all(|&sample| sample == 0.5));
+            }
+            assert_eq!(queue.underruns.load(Ordering::Relaxed), 0);
         }
-        assert_eq!(queue.underruns.load(Ordering::Relaxed), 0);
     }
 
     #[test]
