@@ -27,6 +27,10 @@ export function entityForCall(value) {
   if (parts.length === 2 && !suffix.test(parts[1])) {
     const fullCall = part => /^[A-Z0-9]*[0-9][A-Z]+$/.test(part);
     const [first, second] = parts;
+    if (prefixes.has(first) !== prefixes.has(second)) {
+      const [operating, home] = prefixes.has(first) ? [first, second] : [second, first];
+      if (fullCall(home)) return eligible(prefixes.get(operating));
+    }
     // An operating prefix (VE3, EA8, F) is not a complete callsign.
     if (fullCall(first) && !fullCall(second)) prefix = second;
     else if (!fullCall(first) && fullCall(second)) prefix = first;

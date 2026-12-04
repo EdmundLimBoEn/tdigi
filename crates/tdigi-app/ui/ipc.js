@@ -657,6 +657,15 @@ async function settingsChecks() {
   await settingsApply();
   await settingsCheckpoint("general",{keyboardTab,invalidFocus,invalidUntouched,cancelDiscarded,
     call:el("my-call").value,grid:el("my-grid").value,clockUi:el("clock-sync").textContent});
+  el("tab-colors").click();
+  change("fg-cq","#ffffff");
+  await settingsCheckpoint("external-edit");
+  el("settings-reload").click();
+  await waitFor(()=>!drawer.busy && el("station-antenna").value === "External antenna","Reload external edit");
+  await settingsApply();
+  await settingsCheckpoint("rebased");
+  change("fg-cq",initial.settings.highlights.cq.fg);
+  await settingsApply();
   el("tab-receiver").click();
   change("kind","rtlTcp");
   change("endpoint",settingsSource);

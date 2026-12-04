@@ -328,22 +328,48 @@ impl Settings {
     /// This is deliberately distinct from the YAML config loader.
     pub fn load_legacy_desktop(path: &Path) -> Result<Self> {
         #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+        enum SliceLayout {
+            BandPreset { meters: u16 },
+            YamlImport,
+            UserEdit,
+        }
+        #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct SavedReceiver {
+            #[serde(default)]
+            version: u32,
+            slice_layout: Option<SliceLayout>,
             config: Config,
             path: Option<PathBuf>,
             decoder_fallback: Option<PathBuf>,
         }
         let input = config::read_file(path)?;
         let mut settings = match serde_json::from_str::<SavedReceiver>(&input) {
-            Ok(saved) => {
+            Ok(mut saved) => {
+                let preset = match (saved.version, saved.slice_layout) {
+                    (0, None) => None,
+                    (1 | 2, Some(SliceLayout::BandPreset { meters })) => Some(meters),
+                    (1 | 2, Some(SliceLayout::YamlImport | SliceLayout::UserEdit)) => None,
+                    (1 | 2, None) => return Err("Missing saved slice layout".into()),
+                    _ => return Err("Unsupported saved receiver version".into()),
+                };
+                if saved.version < 2
+                    && saved.path.is_none()
+                    && (saved.version == 0 || preset.is_some())
+                {
+                    Self::upgrade_legacy_preset(&mut saved.config, preset);
+                }
                 let mut settings = Self::from_config(saved.config);
                 settings.decode.fallback_path = saved.decoder_fallback;
                 settings.imported_config = saved.path;
                 settings
             }
             Err(wrapper_error) => match serde_json::from_str::<Config>(&input) {
-                Ok(config) => Self::from_config(config),
+                Ok(mut config) => {
+                    Self::upgrade_legacy_preset(&mut config, None);
+                    Self::from_config(config)
+                }
                 Err(legacy_error) => {
                     return Err(format!(
                         "invalid desktop config: {wrapper_error}; legacy config: {legacy_error}"
@@ -359,6 +385,52 @@ impl Settings {
             .unwrap_or_else(|| path.to_owned());
         settings.rebase_path(&import_path)?;
         Ok(settings)
+    }
+
+    fn upgrade_legacy_preset(config: &mut Config, meters: Option<u16>) {
+        if !config.source.is_live() {
+            return;
+        }
+        let (rate, center) = config.source.rate_and_center();
+        for band in bands::PRESETS
+            .iter()
+            .filter(|band| meters.is_none_or(|m| m == band.meters))
+        {
+            let slices: Vec<_> = band
+                .slices()
+                .filter_map(|preset| {
+                    let mode = match preset.mode {
+                        "FT8" => Mode::Ft8,
+                        "FT4" => Mode::Ft4,
+                        "CW" => Mode::Cw,
+                        _ => return None,
+                    };
+                    let offset_hz = (band.center_hz + preset.offset_hz).checked_sub(center)?;
+                    (mode == Mode::Ft8 || crate::slice::validate_channel(rate, offset_hz).is_ok())
+                        .then(|| Slice {
+                            name: preset.name.into(),
+                            mode,
+                            decoder: preset.decoder.into(),
+                            offset_hz,
+                        })
+                })
+                .collect();
+            let previous: Vec<_> = slices
+                .iter()
+                .filter(|slice| slice.mode != Mode::Cw)
+                .collect();
+            if config.slices.len() == previous.len()
+                && config.slices.iter().zip(previous).all(|(old, expected)| {
+                    old.name == expected.name
+                        && old.mode == expected.mode
+                        && old.decoder == expected.decoder
+                        && old.offset_hz == expected.offset_hz
+                })
+            {
+                config.slices = slices;
+                break;
+            }
+        }
     }
 
     fn rebase_path(&mut self, path: &Path) -> Result<()> {

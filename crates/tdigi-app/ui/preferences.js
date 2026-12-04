@@ -8,6 +8,16 @@ export const highlightLabels = {
   new_dxcc: "New DXCC", new_grid: "New Grid"
 };
 
+const preferenceControls = [
+  "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "reporting-enabled",
+  ...Object.keys(highlightLabels).flatMap(name => ["rule-", "fg-", "bg-"].map(prefix => prefix + name))
+];
+const controlValue = id => el(id).type === "checkbox" ? el(id).checked : value(id);
+const setControl = (id, val) => {
+  if (el(id).type === "checkbox") el(id).checked = val;
+  else set(id, val);
+};
+
 const key = row => [row.region, row.meters, row.mode].join("/");
 export function mhzToHz(mhz) {
   const match = mhz.trim().match(/^(\d+)(?:\.(\d{1,6}))?$/);
@@ -74,10 +84,7 @@ export class StationPreferences {
     el("reporting-disable").onclick = () => this.disable();
     el("settings-reload").onclick = () => this.operation(async () => {
       this.accept(await this.invoke("reload_settings"), false);
-      if (!this.draft) this.load(this.snapshot);
-      this.revision = this.snapshot.revision;
-      this.draft.reporting.psk_reporter = clone(this.snapshot.settings.reporting.psk_reporter);
-      el("reporting-enabled").checked = this.draft.reporting.psk_reporter.enabled;
+      this.rebase(this.snapshot);
     });
     for (const [rule, label] of Object.entries(highlightLabels)) {
       const node = document.createElement("div");
@@ -154,6 +161,52 @@ export class StationPreferences {
     el("reporting-enabled").checked = reporting.psk_reporter.enabled;
     this.updateConsent();
     this.showStatus();
+    this.initialControls = new Map(preferenceControls.map(id => [id, controlValue(id)]));
+    this.initialOverrides = new Map(this.frequencyDrafts);
+  }
+
+  rebase(snapshot) {
+    if (!this.draft) {
+      this.load(snapshot);
+      return;
+    }
+    const edited = preferenceControls.filter(id => controlValue(id) !== this.initialControls.get(id))
+      .map(id => [id, controlValue(id)]);
+    const frequencyEdits = new Map();
+    for (const id of new Set([...this.initialOverrides.keys(), ...this.frequencyDrafts.keys()])) {
+      const before = this.initialOverrides.get(id), after = this.frequencyDrafts.get(id);
+      if (!after) {
+        frequencyEdits.set(id, null);
+        continue;
+      }
+      const baseline = before ?? this.frequencyInitial.get(id);
+      if (!baseline) {
+        frequencyEdits.set(id, after);
+        continue;
+      }
+      const patch = {};
+      if (after.mhzInput != null) patch.mhzInput = after.mhzInput;
+      if (after.enabled !== baseline.enabled) patch.enabled = after.enabled;
+      if (Object.keys(patch).length) frequencyEdits.set(id, {region:after.region, meters:after.meters, mode:after.mode, ...patch});
+    }
+    const oldStation = this.draft.station;
+    const oldRows = this.frequencyDrafts;
+    const band = value("frequency-band");
+    this.load(snapshot);
+    for (const [id,val] of edited) {
+      // Never carry a pending enable to a different receiver identity.
+      if (id === "reporting-enabled" && val &&
+          (oldStation.call !== this.draft.station.call || oldStation.grid !== this.draft.station.grid)) continue;
+      setControl(id,val);
+    }
+    for (const [id,patch] of frequencyEdits) {
+      if (!patch) this.frequencyDrafts.delete(id);
+      else this.frequencyDrafts.set(id, {...(this.frequencyDrafts.get(id) ?? this.frequencyInitial.get(id) ?? oldRows.get(id)), ...patch});
+    }
+    set("frequency-band",band);
+    this.renderRows();
+    this.updateConsent(true);
+    this.showStatus();
   }
 
   rows() {
@@ -201,7 +254,6 @@ export class StationPreferences {
         if (seed) this.frequencyDrafts.set(key(row), {...seed, enabled: false});
         else {
           this.frequencyDrafts.delete(key(row));
-          this.frequencyInitial.delete(key(row));
         }
         this.renderRows();
       };
@@ -338,8 +390,7 @@ export class StationPreferences {
     } finally {
       await this.refresh();
       if (this.draft) {
-        this.draft.reporting.psk_reporter = clone(this.snapshot.settings.reporting.psk_reporter);
-        this.revision = this.snapshot.revision;
+        this.rebase(this.snapshot);
         el("reporting-enabled").checked = false;
       }
     }

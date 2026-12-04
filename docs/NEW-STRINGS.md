@@ -131,7 +131,10 @@ denote live values, not placeholder text displayed in the app.
 | ui/index.html; ui/ipc.js | IQ; UTC {HH:mm}; SGT {HH:mm}; Waiting for backend; Backend · #{sequence} | Collapsible receiver detail, 24-hour clocks, heartbeat accessible label and tooltip. |
 | ui/feed.js | {grouped Hz} · {count} decodes; {grouped Hz} · Inactive; No decoded messages yet.; No CQ messages in retained activity | Per-mode activity headers and empty-state copy. |
 | src/picker.rs; src/controller.rs | Invalid config path; missing pending receive plan | Saved receiver and retune diagnostics. |
+| tdigi-core/src/settings.rs | Missing saved slice layout; Unsupported saved receiver version | Invalid saved receiver layout metadata. |
 | tdigi-core/src/session.rs | receiver settings differ from retune request | Failed hardware readback diagnostic. |
+| tdigi-core/src/config.rs:341 | the YAML boolean true | YAML SWL field type diagnostic. |
+| src/audio.rs:54 | Unsupported audio output period | Audio output validation diagnostic. |
 | tdigi-core/src/config.rs | gain must be auto, driver_default or {manual_db: <finite dB>}; SoapySDR is unavailable in this build. Select an IQ file or rtl_tcp. | Imported YAML gain and native-source availability validation. |
 | tdigi-core/src/source.rs | unsupported IQ rate {rate_hz}; use a multiple of 50 Hz between 12000 and 3200000; rtl_tcp rate must be in 225001..=300000 or 900001..=3200000 Hz; RF center must be positive | Sample rate and frequency validation. |
 | tdigi-core/src/source.rs | converter profile requires a known positive LO; converter offset requires converter profile; IQ inversion requires converter profile; direct-Q bypasses tuner gain; specify auto gain; rtl_tcp endpoint must contain a host and nonzero port; tuner frequency overflow; tuner frequency outside rtl_tcp u32 range | RTL receiver settings validation. |
@@ -242,3 +245,8 @@ outputs and uses the real listening PCM path; neither changes RX decode inputs.
 | `crates/tdigi-core/src/settings.rs:533–542` | Working Frequencies: duplicate region/band/mode; Working Frequencies: {meters} m {mode} dial is outside the supported band |
 | `crates/tdigi-app/src/controller.rs:768,776,915,1082` | No settings file to reload; Window is closing; PSK Reporter disabled locally; settings not saved: {error}; Requested dial is not the primary frequency of this band plan |
 | `crates/tdigi-core/src/settings.rs:308,348,413–446,581,593,676,698–699` | unsupported settings version; invalid desktop config: {wrapper_error}; legacy config: {legacy_error}; Band presets require a live source; expected a receive source; expected a receive plan; dial frequency overflow; config file exceeds size limit; config was replaced but directory sync failed; durability uncertain: {detail}; {error}; profile changed after replacement; {error}; could not reread profile: {reread} |
+
+| Origin | Exact text | Purpose |
+| --- | --- | --- |
+| `crates/tdigi-app/src/controller.rs:1083` | Invalid dial frequency | Reject a receiver dial whose center-plus-offset arithmetic overflows. |
+| `crates/tdigi-core/src/settings.rs:641` | an integer settings version | Strict YAML version field type diagnostic. |

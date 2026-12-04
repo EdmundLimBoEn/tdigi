@@ -11,6 +11,11 @@ test("CTY exact exceptions, longest prefix, portable prefixes and WAE-only statu
   assert.equal(entityForCall("9M6AAA"), "9M6");
   assert.equal(entityForCall("EA8/W1AW/P"), "EA8");
   assert.equal(entityForCall("W1AW/P"), "K");
+  for (const prefix of ["9A", "VP2V"]) {
+    for (const call of [prefix+"/K1ABC", "K1ABC/"+prefix, prefix+"/K1ABC/P", "K1ABC/"+prefix+"/P"]) {
+      assert.equal(entityForCall(call), prefix);
+    }
+  }
   for (const call of ["W1A/VE3", "VE3/W1A", "W1A/VE3/P"]) assert.equal(entityForCall(call), "VE");
   for (const call of ["W1A/P", "W1A/M", "W1A/QRP", "W1A/4"]) assert.equal(entityForCall(call), "K");
   assert.equal(entityForCall("W1AW/MM"), null);

@@ -327,14 +327,22 @@ impl Runtime {
                     dsp = None;
                 }
             }
-            if !cancel.is_cancelled()
-                && let (Some(dsp), Some(sink)) = (&mut dsp, &mut sink)
-                && let Ok(frames) = dsp.finish()
-            {
-                let _ = sink.write_mono(pcm_epoch, &frames);
-            }
             if let Some(mut sink) = sink {
-                if cancel.is_cancelled() {
+                // The tap may disconnect while the last sink write is in progress.
+                let current_generation = {
+                    let state = &audio_current.lock().unwrap().0;
+                    let key = (state.rf_epoch, state.revision, audio_loss.load(Relaxed));
+                    state.enabled && previous == Some(key)
+                };
+                if current_generation
+                    && !cancel.is_cancelled()
+                    && let Some(mut dsp) = dsp
+                    && let Ok(frames) = dsp.finish()
+                    && !cancel.is_cancelled()
+                {
+                    let _ = sink.write_mono(pcm_epoch, &frames);
+                }
+                if !current_generation || cancel.is_cancelled() {
                     sink.invalidate(pcm_epoch + 1);
                 }
                 let _ = sink.finish();

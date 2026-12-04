@@ -421,7 +421,6 @@ impl Reporter {
             && old.grid == new.grid
         {
             state.receiver = receiver;
-            state.generation = state.generation.wrapping_add(1);
             shared.changed.notify_one();
             return Ok(());
         }

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -411,6 +411,7 @@ struct Inner {
     settings_error: Option<String>,
     reporter: Reporter,
     reporter_revocation: u64,
+    writing_settings: bool,
     startup_done: bool,
     pending_band: Option<(Applied, Settings, PathBuf)>,
     decoder_resource: PathBuf,
@@ -535,7 +536,7 @@ enum Input {
 }
 
 #[derive(Clone, Default)]
-pub struct Controller(Arc<Mutex<Inner>>);
+pub struct Controller(Arc<Mutex<Inner>>, Arc<Condvar>);
 
 pub struct Updates {
     pub status: Status,
@@ -655,10 +656,13 @@ fn clock_sync() -> &'static str {
 
 impl Controller {
     pub fn new(pending_replay: Option<PathBuf>) -> Self {
-        Self(Arc::new(Mutex::new(Inner {
-            pending_replay,
-            ..Inner::default()
-        })))
+        Self(
+            Arc::new(Mutex::new(Inner {
+                pending_replay,
+                ..Inner::default()
+            })),
+            Arc::default(),
+        )
     }
 
     pub fn with_replay_verification(self, enabled: bool) -> Self {
@@ -748,11 +752,25 @@ impl Controller {
         inner.revoke_reporting()?;
         inner.state.config_revision += 1;
         inner.state.sequence += 1;
+        // Close the gate first, but do not acknowledge durable revocation
+        // until Apply has returned the file to us.
+        while inner.writing_settings {
+            inner = self.1.wait(inner).unwrap();
+        }
+        if inner.settings.reporting.psk_reporter.enabled {
+            inner.revoke_reporting()?;
+            inner.state.config_revision += 1;
+        }
         let candidate = inner.settings.clone();
-        // An in-flight Apply owns the file and will persist the revocation
-        // when it returns. The network gate has already closed.
         if let Some(file) = &mut inner.settings_file {
             file.save(candidate).map_err(settings_error)?;
+        } else if inner.settings_path.is_some() {
+            return Err(settings_error(
+                inner
+                    .settings_error
+                    .as_deref()
+                    .unwrap_or("No settings file to reload"),
+            ));
         }
         Ok(())
     }
@@ -888,6 +906,7 @@ impl Controller {
         // while the filesystem performs durable replacement.
         inner.probe = Some(Cancel::new());
         let revocation = inner.reporter_revocation;
+        inner.writing_settings = true;
         let mut file = inner.settings_file.take();
         drop(inner);
         before_write();
@@ -917,6 +936,8 @@ impl Controller {
         }
         inner.probe = None;
         inner.settings_file = file;
+        inner.writing_settings = false;
+        self.1.notify_all();
         if committed {
             inner.settings = candidate;
             let reporter_result = inner.configure_reporter();
@@ -2188,12 +2209,7 @@ mod tests {
         )
         .unwrap();
         let decoder = temp.path().join(discovery::BASENAME);
-        fs::write(&decoder, []).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&decoder, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        discovery::tests::create(&decoder);
 
         let controller = Controller::default();
         let accepted = controller

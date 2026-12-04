@@ -127,6 +127,11 @@ def settings_run(stages,first):
                     name="feed-ft4-only.png" if stage=="feed-ft4-only" else f"settings-{stage}.png"
                     subprocess.run(["import","-window","root",str(out/name)],check=True,timeout=15)
                     assert int(subprocess.check_output(["identify","-format","%k",str(out/name)]))>10
+                if stage == "external-edit":
+                    profile = settings_tmp / "profile/config.yaml"
+                    contents = profile.read_text()
+                    assert "antenna: ''" in contents
+                    profile.write_text(contents.replace("antenna: ''", "antenna: External antenna", 1))
                 (settings_tmp/(stage+".ready")).touch()
             assert process.wait(timeout=15)==0
         finally:
@@ -137,12 +142,14 @@ def settings_run(stages,first):
     return observed
 
 try:
-    settings_obs=settings_run(["general","mixed","reporting","revoked","default-colors","dxcc","grid","colors-feed","stopped-colors","frequencies","feed-ft4-only","done"],True)
+    settings_obs=settings_run(["general","external-edit","rebased","mixed","reporting","revoked","default-colors","dxcc","grid","colors-feed","stopped-colors","frequencies","feed-ft4-only","done"],True)
     general=settings_obs["general"]["observation"]
     assert all(general[key] for key in ["keyboardTab","invalidFocus","invalidUntouched","cancelDiscarded"]),general
     assert general["call"]=="N1DQ" and general["grid"]=="FN42hn",general
     assert not general["preferences"]["reporter"]["enabled"] and general["preferences"]["reporter"]["sent"]==0
     assert general["preferences"]["clockSync"]=="unavailable" and general["clockUi"]=="Unavailable",general
+    rebased=settings_obs["rebased"]["observation"]["preferences"]["settings"]
+    assert rebased["station"]["antenna"] == "External antenna" and rebased["highlights"]["cq"]["fg"] == "#ffffff",rebased
     mixed=settings_obs["mixed"]
     assert {s["mode"] for s in mixed["state"]["sessionRequested"]["slices"]}=={"FT8","FT4"},mixed
     assert {"CQ K1ABC FN42","K1ABC W9XYZ -12","CQ K2ABC FN31","K2ABC W1XYZ -09"}.issubset(r["message"] for r in mixed["state"]["records"])

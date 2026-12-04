@@ -925,12 +925,35 @@ fn dedicated_revoke_wins_during_apply() {
     });
     assert_eq!(reporter.status().queued, 1);
     candidate.station.antenna = "New antenna".into();
-    controller
-        .apply_settings_with(2, candidate, || {
-            controller.revoke_reporting().unwrap();
-            assert!(!controller.settings_view().reporter.enabled);
+    let (held, writing) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let apply = controller.clone();
+    let writer = thread::spawn(move || {
+        apply.apply_settings_with(2, candidate, || {
+            held.send(()).unwrap();
+            resume.recv().unwrap();
         })
-        .unwrap();
+    });
+    writing.recv_timeout(Duration::from_secs(2)).unwrap();
+    let revoke = controller.clone();
+    let reopened_path = path.clone();
+    let (done, completed) = std::sync::mpsc::channel();
+    let disabler = thread::spawn(move || {
+        revoke.revoke_reporting().unwrap();
+        let fresh = Controller::default().with_offline_reporter(true);
+        fresh.configure_startup(reopened_path);
+        done.send(fresh.settings_view().reporter.enabled).unwrap();
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while controller.settings_view().reporter.enabled && Instant::now() < deadline {
+        thread::yield_now();
+    }
+    assert!(!controller.settings_view().reporter.enabled);
+    assert!(completed.recv_timeout(Duration::from_millis(100)).is_err());
+    release.send(()).unwrap();
+    assert!(!completed.recv_timeout(Duration::from_secs(2)).unwrap());
+    disabler.join().unwrap();
+    writer.join().unwrap().unwrap();
     assert!(!controller.settings_view().reporter.enabled);
     assert!(listener.recv(&mut [0; 952]).is_err());
     assert_eq!(reporter.status().queued, 0);
@@ -1043,5 +1066,142 @@ fn stale_writer_can_reload_and_reapply() {
     assert_eq!(
         SettingsFile::load(&path).unwrap().settings.station.antenna,
         "My draft"
+    );
+}
+
+#[test]
+fn saved_preset_layouts_upgrade_but_explicit_layouts_are_preserved() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("saved.json");
+    let config = serde_json::json!({
+        "swl": true,
+        "source": {
+            "type": "rtl_tcp", "endpoint": "127.0.0.1:1234", "rate": 240000,
+            "freq_hz": 7010000, "receiver_profile": "tuner", "gain": "197"
+        },
+        "slices": [{"name": "ft8", "mode": "FT8", "offset_hz": 64000, "decoder": "jt9"},
+            {"name": "ft4", "mode": "FT4", "offset_hz": 37500, "decoder": "jt9"}]
+    });
+    let save =
+        |value: &serde_json::Value| fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+    let restore = || {
+        Applied::from_settings(
+            &Settings::load_legacy_desktop(&path).unwrap(),
+            &Cancel::new(),
+        )
+        .unwrap()
+    };
+    // Unversioned raw config and wrapped v0 files both migrate.
+    for value in [
+        config.clone(),
+        serde_json::json!({"config": config}),
+        serde_json::json!({"version": 1, "slice_layout": {"kind": "band_preset", "meters": 40}, "config": config}),
+    ] {
+        save(&value);
+        let restored = restore();
+        let requested = restored.requested();
+        assert_eq!(requested.center_hz, 7_010_000);
+        assert_eq!(requested.rate_hz, 240_000);
+        assert!(matches!(requested.gain, Some(GainSetting::ManualDb(db)) if db == 19.7));
+        assert_eq!(
+            requested
+                .slices
+                .iter()
+                .map(|s| (s.mode.as_str(), s.offset_hz))
+                .collect::<Vec<_>>(),
+            vec![("FT8", 64_000), ("FT4", 37_500), ("CW", 19_300)]
+        );
+    }
+
+    // A hand-edited version 1 preset is not regenerated on restart.
+    let mut edited = config.clone();
+    edited["slices"][0]["offset_hz"] = serde_json::json!(64100);
+    save(
+        &serde_json::json!({"version": 1, "slice_layout": {"kind": "band_preset", "meters": 40}, "config": edited}),
+    );
+    assert_eq!(restore().requested().slices[0].offset_hz, 64100);
+    assert_eq!(restore().requested().slices[1].offset_hz, 37500);
+    let mut renamed = config.clone();
+    renamed["slices"][0]["name"] = serde_json::json!("custom-ft8");
+    save(&serde_json::json!({"config": renamed}));
+    assert_eq!(restore().requested().slices[0].name, "custom-ft8");
+    assert_eq!(restore().requested().slices.len(), 2);
+
+    // An explicitly chosen layout must remain unchanged, even if it is a preset subset.
+    let mut config = config;
+    config["slices"].as_array_mut().unwrap().truncate(1);
+    for kind in ["yaml_import", "user_edit"] {
+        save(&serde_json::json!({"version": 1, "slice_layout": {"kind": kind}, "config": config}));
+        assert_eq!(restore().requested().slices.len(), 1);
+    }
+    // A v0 wrapped YAML import or custom offset also stays exactly as authored.
+    save(&serde_json::json!({"config": config, "path": temp.path().join("import.yaml")}));
+    assert_eq!(restore().requested().slices.len(), 1);
+    let mut custom = config.clone();
+    custom["slices"][0]["name"] = serde_json::json!("custom");
+    custom["slices"][0]["offset_hz"] = serde_json::json!(64001);
+    save(&custom);
+    let restored = restore();
+    assert_eq!(restored.requested().slices[0].name, "custom");
+    assert_eq!(restored.requested().slices[0].offset_hz, 64001);
+    assert_eq!(restored.requested().slices.len(), 1);
+}
+
+#[test]
+fn saved_user_edit_preserves_secondary_slices_when_primary_offset_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("saved.json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1, "slice_layout": {"kind": "user_edit"},
+            "config": {"swl": true,
+                "source": {"type": "rtl_tcp", "endpoint": "127.0.0.1:1234", "rate": 240000,
+                    "freq_hz": 7010000, "receiver_profile": "tuner", "gain": "auto"},
+                "slices": [
+                    {"name": "custom-ft8", "mode": "FT8", "offset_hz": 64000, "decoder": "jt9"},
+                    {"name": "custom-ft4", "mode": "FT4", "offset_hz": 37500, "decoder": "jt9"},
+                    {"name": "custom-cw", "mode": "CW", "offset_hz": 19300, "decoder": "cw"}
+                ]}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut settings = Settings::load_legacy_desktop(&path).unwrap();
+    let restored = Applied::from_settings(&settings, &Cancel::new()).unwrap();
+    let updated = restored
+        .updated(Receiver {
+            rate_hz: 240000,
+            center_hz: 7010000,
+            offset_hz: 64100,
+            gain: None,
+        })
+        .unwrap();
+    settings.replace_runtime(updated.config);
+    let yaml = temp.path().join("config.yaml");
+    SettingsFile::load(&yaml).unwrap().save(settings).unwrap();
+    let result = Applied::restore(&yaml, &Cancel::new()).unwrap().unwrap();
+    assert_eq!(
+        result
+            .config
+            .slices
+            .iter()
+            .map(|s| (s.name.as_str(), s.offset_hz))
+            .collect::<Vec<_>>(),
+        vec![
+            ("custom-ft8", 64100),
+            ("custom-ft4", 37500),
+            ("custom-cw", 19300)
+        ]
+    );
+    assert!(
+        result
+            .updated(Receiver {
+                rate_hz: 50000,
+                center_hz: 7010000,
+                offset_hz: 0,
+                gain: None
+            })
+            .is_err()
     );
 }

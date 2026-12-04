@@ -567,7 +567,7 @@ fn antenna_change_preserves_dedupe_and_counters() {
     reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
     reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE)));
     advance(&reporter, &clock, 300);
-    receive(&listener);
+    let (first, first_addr) = receive(&listener);
     wait(&reporter, |s| s.sent == 1);
     reporter
         .configure(Some(Receiver {
@@ -579,6 +579,16 @@ fn antenna_change_preserves_dedupe_and_counters() {
     assert_eq!(reporter.status().sent, 1);
     assert_eq!(reporter.status().deduplicated, 1);
     assert_eq!(reporter.status().queued, 0);
+    reporter.on_event(&event(0, decode("CQ K1ABC FN42", BASE + 300)));
+    advance(&reporter, &clock, 300);
+    let (next, next_addr) = receive(&listener);
+    assert_eq!(next_addr, first_addr);
+    assert_eq!(domain(&next), domain(&first));
+    assert_eq!(sequence(&next), sequence(&first) + 1);
+    assert!(
+        next.windows(b"vertical".len())
+            .any(|part| part == b"vertical")
+    );
 }
 
 #[test]

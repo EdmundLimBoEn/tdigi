@@ -220,6 +220,8 @@ after a completed capture apply to the next session.
   documents SOTA CW at 5.353 MHz, within R3's 5.3515–5.354 MHz CW/narrowband segment.
   The CW preset slice's USB dial is 700 Hz below the published activity
   frequency, so that the CW signal falls at 700 Hz in the audio passband.
+  On 40 m the 7.030 MHz carrier corresponds to a 7.0293 MHz USB dial
+  (+19,300 Hz at the 7.010 MHz receive centre).
   The integrated CW decoder is activated in the default receive plan when the
   actual capture bandwidth covers that offset. JS8Call remains a planned slice.
 - 5 MHz is not a Singapore amateur transmit allocation under the brief's

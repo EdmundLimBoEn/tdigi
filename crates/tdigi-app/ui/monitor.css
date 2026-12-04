@@ -184,7 +184,8 @@ dialog p:empty { display: none; }
 #listen-controls #listen-frequency { width:100px; }
 #listen-controls input[type=range] { width:75px; }
 #listen-status { color:var(--warn);font-size:11px;max-width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
-.h-cw .row.low-confidence .message { color:var(--dim); }
+.h-cw .row.low-confidence:not([data-custom-highlight]) .message { color:var(--dim); }
+.h-cw .row.low-confidence[data-custom-highlight] .message { text-decoration: underline dotted; }
 .h-cw .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }
 
 /* Settings drawer */
