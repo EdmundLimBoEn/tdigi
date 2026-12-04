@@ -39,7 +39,8 @@ corresponding to files in the AppDir or compiled into the private decoder,
 including Boost CRC headers and actually linked static archives, not all 279
 builder source packages. The Linux Rust source pack retains source for the
 Linux target and resolution stubs for other platforms, not Windows SDK
-binaries. CI rebuilds the application from this archive with no network or
+binaries. It includes the generated Rust notice required by the application
+resource configuration. CI rebuilds the application from this archive with no network or
 registry cache, and compares two clean final AppImage builds by SHA-256.
 The run-specific link is delivered next to the image in ci-run.txt; installed
 notices and the source index identify the immutable source revision.

@@ -9,7 +9,7 @@ scripts=/repo/packaging/appimage
 mkdir -p /out/product /out/runtime-licenses /work
 cd /work
 mkdir -p source
-cp "$scripts"/runtime-packages.lock "$scripts"/runtime-build.sh "$scripts"/runtime-package-sources.py "$scripts"/runtime-relink.md source/
+cp "$scripts"/runtime-packages.lock "$scripts"/runtime-build.sh "$scripts"/runtime-package-sources.py "$scripts"/runtime-relink.md "$scripts"/../reproducible_tar.py source/
 download() {
   curl -fL --retry 3 --max-time 600 -o "$2" "$1"
   printf '%s  %s\n' "$3" "$2" | sha256sum -c -

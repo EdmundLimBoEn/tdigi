@@ -17,6 +17,10 @@ if [[ $# -ge 2 ]]; then
 else
   git archive HEAD | tar -x -C "$tmp/tdigi"
 fi
+if [[ "$profile" == linux ]]; then
+  mkdir -p "$tmp/tdigi/packaging/generated"
+  cp packaging/generated/RUST-NOTICES.html "$tmp/tdigi/packaging/generated/"
+fi
 (
   cd "$tmp/tdigi"
   mkdir -p .cargo

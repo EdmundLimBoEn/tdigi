@@ -40,8 +40,7 @@ docker run --rm --network none -e SOURCE_DATE_EPOCH="$source_epoch" -e LC_ALL=C.
       tar xf /source/tdigi-source.tar.gz -C /work/app
       cd /work/app/tdigi
       test -z "$(find vendor -type f \( -iname "WebView2Loader*.dll" -o -iname "WebView2Loader*.lib" -o -iname "WebView2Loader*.a" \) -print -quit)"
-      mkdir -p packaging/generated
-      cp /source/RUST-NOTICES.html packaging/generated/
+      test -s packaging/generated/RUST-NOTICES.html
       export CARGO_HOME=/work/cargo-home CARGO_TARGET_DIR=/work/app-target RUSTUP_TOOLCHAIN=1.100.1
       cargo build --locked --offline --release -p tdigi-app --features custom-protocol
       test -x /work/app-target/release/tdigi-desktop
