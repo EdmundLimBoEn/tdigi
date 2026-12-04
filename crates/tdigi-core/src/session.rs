@@ -1164,18 +1164,17 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
             offline_drain: false,
             observer: Box::new(|_, _, _, _, _| {}),
         };
-        let session = Session::new(Box::new(source), "old".into(), 0, &decoder).unwrap();
+        let mut session = Session::new(Box::new(source), "old".into(), 0, &decoder).unwrap();
+        // The fake decoder deliberately blocks across two later slots.
+        // Its latency is not the production jt9 timeout under test here.
+        session.slices[0]
+            .1
+            .as_mut()
+            .unwrap()
+            .set_timeout(Duration::from_secs(180));
         let cancel = Cancel::new();
         let selected = Cell::new(OLD);
-        let progress = session.progress();
         let release = dir.path().join("release");
-        let gate = thread::spawn(move || {
-            let end = Instant::now() + Duration::from_secs(180);
-            while progress.snapshot().slots_dropped < 2 && Instant::now() < end {
-                thread::sleep(Duration::from_millis(5));
-            }
-            fs::write(release, []).unwrap();
-        });
         let mut records = Vec::new();
         let stats = session
             .run_monitored(
@@ -1197,7 +1196,18 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
                         }
                         records.push(record);
                     }
+                    // The capture-ended event is sent after old slots are
+                    // discarded, before joining the already-running worker.
+                    // Release the old decoder on the actual fence, not a timer.
+                    SessionEvent::SliceState(state)
+                        if state.slice == "old" && state.phase == SlicePhase::CaptureEnded =>
+                    {
+                        fs::write(&release, []).unwrap();
+                    }
                     SessionEvent::BandRetuned(outcome) => {
+                        if records.len() != 1 {
+                            cancel.cancel();
+                        }
                         assert_eq!(outcome.info.rf_center_hz, NEW);
                         assert_eq!(
                             records.len(),
@@ -1218,7 +1228,6 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
                 monitor,
             )
             .unwrap();
-        gate.join().unwrap();
         assert_eq!(*calls.lock().unwrap(), vec![NEW]);
         assert_eq!(
             records.iter().map(|r| r.slice.as_str()).collect::<Vec<_>>(),

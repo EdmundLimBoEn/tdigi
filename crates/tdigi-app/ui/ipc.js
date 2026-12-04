@@ -357,6 +357,8 @@ function listenObservation(extra = {}) {
     viewRevision: Number(axis.viewRevision), rfEpoch: Number(axis.rfEpoch), frameId: Number(scope.canvas.dataset.frameId),
     dialHz: Number(overlay.dialHz), filterLowHz: Number(overlay.lowHz), filterHighHz: Number(overlay.highHz),
     vfoRevision: Number(overlay.revision), passbandWidth: passband.width, plotWidth: plot.width,
+    appliedPhase: state.listen?.phase, observedFrames: state.listen?.audioStats?.observedFrames,
+    observedPeak: state.listen?.audioStats?.observedPeak,
     handle: {x: handle.left + handle.width / 2, y: handle.top + 26},
     ...extra
   };
@@ -405,15 +407,25 @@ async function listenGestureChecks() {
   await waitFor(() => state.listen.revision > revision && !listener.listenCommands.busy
     && Number(el("listen-overlay").dataset.dialHz) === state.listen.plan.dialHz, "click tune");
 
-  // Enable the listener and expose the effective filter to the operator.
+  // The headless sink is the same playback boundary as CPAL. Disable AGC
+  // so the admitted RF tone raises the measured audio peak predictably.
   if (el("listen-controls").hidden) el("listen-settings").click();
+  if (state.listen.plan.agc) {
+    el("listen-agc").checked = false;
+    el("listen-agc").dispatchEvent(new Event("change", {bubbles: true}));
+    await waitFor(() => !state.listen.plan.agc && !listener.listenCommands.busy, "AGC disabled");
+  }
   if (!state.listen.enabled) el("listen-toggle").click();
-  await waitFor(() => state.listen.enabled && ["listening", "audioUnavailable"].includes(state.listen.phase)
-    && !listener.listenCommands.busy, "audio branch");
+  const appliedAudio = () => state.listen.enabled && state.listen.phase === "listening"
+    && state.listen.audioStats?.observedFrames >= 4800
+    && Number.isFinite(state.listen.audioStats?.observedPeak)
+    && state.listen.audioStats.observedPeak > 0 && !listener.listenCommands.busy;
+  await waitFor(appliedAudio, "applied audio branch");
   const beforeDrag = listenObservation();
   await screenshotCheckpoint("zoom", {anchorFraction, zoomed, panned, clickFraction, expectedTuneHz});
-  await waitFor(() => !listener.listenCommands.busy && !listener.drag && state.listen.revision > beforeDrag.vfoRevision
-    && state.listen.plan.highHz !== beforeDrag.filterHighHz, "trusted passband drag");
+  await waitFor(() => appliedAudio() && !listener.drag && state.listen.revision > beforeDrag.vfoRevision
+    && state.listen.plan.highHz !== beforeDrag.filterHighHz
+    && state.listen.audioStats.observedPeak > 2.5 * beforeDrag.observedPeak, "trusted passband drag admitting RF tone");
   await screenshotCheckpoint("filter", {});
 }
 

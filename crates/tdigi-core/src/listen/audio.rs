@@ -18,6 +18,9 @@ pub struct AudioSinkStats {
     pub high_water: usize,
     pub device_error: bool,
     pub correction_ppm: f64,
+    /// Null-sink observations for the current PCM generation (CI only).
+    pub observed_frames: u64,
+    pub observed_peak: Option<f32>,
 }
 
 pub trait AudioSink: Send {
@@ -38,6 +41,8 @@ pub struct NullSink {
     epoch: u64,
     frames: u64,
     peak: f32,
+    epoch_frames: u64,
+    epoch_peak: f32,
 }
 
 impl NullSink {
@@ -47,6 +52,8 @@ impl NullSink {
             epoch: 0,
             frames: 0,
             peak: 0.0,
+            epoch_frames: 0,
+            epoch_peak: 0.0,
         }
     }
 
@@ -59,6 +66,14 @@ impl NullSink {
 }
 
 impl AudioSink for NullSink {
+    fn stats(&self) -> AudioSinkStats {
+        AudioSinkStats {
+            rate_hz: self.rate,
+            observed_frames: self.epoch_frames,
+            observed_peak: Some(self.epoch_peak),
+            ..Default::default()
+        }
+    }
     fn rate_hz(&self) -> u32 {
         self.rate
     }
@@ -70,11 +85,13 @@ impl AudioSink for NullSink {
                 dropped: frames.len(),
             });
         }
-        self.epoch = epoch;
+        self.invalidate(epoch);
         self.frames += frames.len() as u64;
-        self.peak = frames
+        self.epoch_frames += frames.len() as u64;
+        self.epoch_peak = frames
             .iter()
-            .fold(self.peak, |peak, frame| peak.max(frame.abs()));
+            .fold(self.epoch_peak, |peak, frame| peak.max(frame.abs()));
+        self.peak = self.peak.max(self.epoch_peak);
         Ok(WriteReport {
             written: frames.len(),
             dropped: 0,
@@ -82,7 +99,11 @@ impl AudioSink for NullSink {
     }
 
     fn invalidate(&mut self, epoch: u64) {
-        self.epoch = self.epoch.max(epoch);
+        if epoch > self.epoch {
+            self.epoch = epoch;
+            self.epoch_frames = 0;
+            self.epoch_peak = 0.0;
+        }
     }
     fn finish(&mut self) -> Result<()> {
         Ok(())

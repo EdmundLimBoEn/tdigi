@@ -373,6 +373,7 @@ impl AudioSink for CpalSink {
             high_water: self.queue.high_water.load(Ordering::Relaxed) as usize,
             device_error: self.queue.failed.load(Ordering::Acquire),
             correction_ppm: self.drift.as_ref().map_or(0.0, |drift| drift.servo.ppm),
+            ..Default::default()
         }
     }
 

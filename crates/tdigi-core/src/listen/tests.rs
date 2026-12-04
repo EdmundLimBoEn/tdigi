@@ -305,6 +305,19 @@ fn cw_bfo_sign_and_squelch() {
 }
 
 #[test]
+fn widening_usb_passband_admits_the_previously_rejected_tone() {
+    let mut p = plan(ListenMode::Usb, 21_000);
+    let fixture = |t| tone(22_000.0, t) * 0.08 + tone(24_100.0, t) * 0.45;
+    let narrow = spectrum(&recover(240_000, p, 48_000, 1.3, fixture), 48_000);
+    p.high_hz = 3_300;
+    let wide = spectrum(&recover(240_000, p, 48_000, 1.3, fixture), 48_000);
+    assert!((0.07..0.09).contains(&narrow[1000]));
+    assert!((0.07..0.09).contains(&wide[1000]));
+    assert!((0.40..0.49).contains(&wide[3100]));
+    assert!(narrow[3100] < wide[3100] * 10f32.powf(-45.0 / 20.0));
+}
+
+#[test]
 fn volume_mute_agc_and_short_tail() {
     let mut p = plan(ListenMode::Usb, 0);
     let fixture = |t| tone(1_200.0, t) * 0.25;

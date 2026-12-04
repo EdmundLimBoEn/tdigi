@@ -361,7 +361,16 @@ def paced_iq():
                 if not chunk:
                     return
                 commands.extend(chunk)
-            block = bytes([132, 128, 128, 132, 124, 128, 128, 124]) * 3000
+            # 12,000 samples: both tones have an integer number of cycles
+            # per block, so the loopback stream is phase-continuous.
+            # Gesture oracle tunes +21 kHz. The +22 kHz tone passes the
+            # original USB filter; +24.1 kHz enters only after widening.
+            block = bytearray()
+            for n in range(12000):
+                a, b = math.tau * 22000*n/240000, math.tau * 24100*n/240000
+                i = .08*math.cos(a) + .45*math.cos(b)
+                q = .08*math.sin(a) + .45*math.sin(b)
+                block.extend([round(127.5 + 127.5*i), round(127.5 + 127.5*q)])
             deadline = time.monotonic()
             try:
                 while not stop_stream.is_set():
@@ -450,7 +459,17 @@ with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endp
         assert c["dialHz"] == z["dialHz"] and c["filterHighHz"] > z["filterHighHz"]
         assert c["vfoRevision"] > z["vfoRevision"] and c["passbandWidth"] > z["passbandWidth"]
         assert all(item["frameId"] > 0 for item in (f,z,c))
-        print("Listening scope: zoom, anchored pan, click-to-tune and captured handle drag verified")
+        # Do not mistake an optimistic IPC acknowledgement for applied DSP.
+        for stage, observation in [(zoom, z), (changed, c)]:
+            listen = stage["state"]["listen"]
+            assert observation["appliedPhase"] == listen["phase"] == "listening"
+            assert listen["enabled"] and not listen["plan"]["agc"]
+            assert listen["revision"] == observation["vfoRevision"]
+            assert observation["observedFrames"] >= 4800 and listen["audioStats"]["observedFrames"] >= 4800
+            assert observation["observedPeak"] > 0 and listen["audioStats"]["observedPeak"] > 0
+        assert c["observedPeak"] > 2.5 * z["observedPeak"]
+        assert changed["state"]["listen"]["audioStats"]["observedPeak"] > 2.5 * zoom["state"]["listen"]["audioStats"]["observedPeak"]
+        print(f"Listening scope: zoom, pan, click, captured filter drag, applied audio peak {z['observedPeak']:.4f} → {c['observedPeak']:.4f}")
         assert perf_path.exists(), "Timed spectrum observation missing"
         perf = json.loads(perf_path.read_text())
         metrics = perf["performance"]
@@ -469,6 +488,11 @@ with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endp
     finally:
         stop_stream.set()
         if process.poll() is None:
+            if not perf_path.exists():
+                try:
+                    subprocess.run(["import", "-window", "root", str(out / "listen-failed.png")], check=False, timeout=15)
+                except subprocess.TimeoutExpired:
+                    pass
             process.kill()
             process.wait()
 
