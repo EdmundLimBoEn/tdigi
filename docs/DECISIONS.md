@@ -113,9 +113,13 @@ publishes the unseen rows in bounded batches using the existing 125 ms IPC
 gate. A gap clears the history; the real frame order is preserved. The live
 source continues publishing at the original gate rate. The UI paints every
 received FFT row, estimates the median quantized bin noise floor per row,
-and maps a ~33 dB span starting ~2 dB below the median to a navy/blue/cyan/
-mint palette. The latest row's displayed dBFS limits follow the actual range.
-There is no synthetic fill or repeated history.
+and maps a ~40 dB span starting ~2 dB below the median to a mockup 1 classic blue–cyan–yellow palette. The latest row's displayed dBFS limits follow the actual range.
+A captured row occupies a CSS-pixel-height line using rounded device pixel
+ratio (two pixels on a DPR 2 display), and the actual trace has a mockup 1 mint
+gradient area fill. There is no synthetic fill or repeated time history.
+At 2.048 MS/s, 2048 bins provide 1 kHz/bin, so narrow mode tones cannot
+be resolved individually in the full-band view. The default zoomed
+~96 kHz digital-slice FFT is deferred to the listen/zoom PR (#10).
 
 The wide spectrum smoke generates 15 seconds (30,720,000 complex samples)
 at 2.048 MS/s and 14.050 MHz RF centre. Independent ft8sim and checked-in

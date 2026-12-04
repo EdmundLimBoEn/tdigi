@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { waterfallStep } from "../ui/spectrum.js";
 import { Feed } from "../ui/feed.js";
 import { bandFor, configuredSlices } from "../ui/modes.js";
 
@@ -73,3 +74,7 @@ feed.render([], { ...cwState, sessionRequested: { ...cwState.sessionRequested,
 } });
 assert.equal(cw.pane.dataset.active, "false");
 assert.equal(cw.meta.textContent, "14.059.300 · Inactive");
+
+assert.equal(waterfallStep(1), 1);
+assert.equal(waterfallStep(1.5), 2);
+assert.equal(waterfallStep(2), 2);

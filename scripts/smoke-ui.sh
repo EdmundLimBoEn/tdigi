@@ -94,7 +94,8 @@ def assert_layout(data, expected_slices, expected_band):
         assert marker["mode"] == configured["mode"], marker
         assert marker["dialHz"] == plan["centerHz"] + configured["offsetHz"], marker
         assert abs(marker["fraction"] - (.5 + configured["offsetHz"] / plan["rateHz"])) < 1 / data["spectrum"]["width"], marker
-        assert marker["label"] == marker["mode"] + " " + f'{marker["dialHz"] / 1e6:.6f}'.rstrip("0").rstrip("."), marker
+        whole, fraction = f'{marker["dialHz"] / 1e6:.6f}'.split(".")
+        assert marker["label"] == marker["mode"] + " " + whole + "." + fraction.rstrip("0").ljust(3, "0"), marker
     for panel in layout["panels"]:
         assert panel["headers"] == (["UTC", "SGT", "dB", "DT", "Freq", "Message"] if panel["mode"] in ("FT8", "FT4") else ["UTC", "SGT", "SNR", "Freq", "Call", "Message"] if panel["mode"] == "JS8Call" else ["UTC", "SGT", "Freq", "Text"]), panel
         assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
@@ -135,13 +136,26 @@ assert spectrum["rows"] > 0 and spectrum["nonempty"] and spectrum["sequence"] > 
 assert spectrum["width"] > 100 and spectrum["height"] > 40, spectrum
 assert spectrum["sequence"] == data["state"]["spectrum"]["sequence"] and len(data["state"]["spectrum"]["bins"]) == 2048, spectrum
 assert "14.074.000" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14.170" in spectrum["axis"], spectrum
-# Independent pixel oracle: compare every max-pooled column to the median-ranged cool palette.
+# Independent pixel oracle: compare every max-pooled column to the median-ranged mockup classic palette.
 # The fixture peaks are on the positive-frequency side of the FFT.
 def palette(level):
-    stops = [(5, 12, 27), (17, 42, 94), (24, 104, 160), (48, 194, 211), (206, 255, 232)]
-    p = level / 255 * 4
-    j = min(3, int(p))
-    return [math.floor(a + (b-a)*(p-j) + 0.5) for a, b in zip(stops[j], stops[j+1])] + [255]
+    v = level / 255
+    if v < .22:
+        t = v/.22
+        rgb = (4+8*t, 6+18*t, 14+50*t)
+    elif v < .45:
+        t = (v-.22)/.23
+        rgb = (8+10*t, 24+70*t, 64+110*t)
+    elif v < .65:
+        t = (v-.45)/.20
+        rgb = (18+20*t, 94+90*t, 174-40*t)
+    elif v < .82:
+        t = (v-.65)/.17
+        rgb = (38+180*t, 184+40*t, 134-90*t)
+    else:
+        t = (v-.82)/.18
+        rgb = (218+37*t, 224+31*t, 44+200*t)
+    return [round(c) for c in rgb] + [255]
 
 def check_pixels(spectrum, bins):
     width = spectrum["pixelWidth"]
@@ -149,7 +163,7 @@ def check_pixels(spectrum, bins):
     assert len(pixels) == 4*width
     expected = []
     floor = max(0, sorted(bins)[len(bins)//2] - 5)
-    ceiling = min(255, floor + 76)
+    ceiling = min(255, floor + 93)
     for x in range(width):
         lo = x*len(bins)//width
         hi = max(lo+1, (x+1)*len(bins)//width)
