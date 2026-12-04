@@ -78,6 +78,7 @@ pacman -Q >> "$out/build-manifest.txt"
 (
     cd "$work/tdigi/src/tdigi-0.1.0"
     as_builder env CARGO_BUILD_JOBS=2 cargo test --locked --release -p tdigi-core -p tdigi-cli --features soapy -- --nocapture
+    trap 'if [[ -d "$work/smoke" ]]; then cp -r "$work/smoke" "$out/"; fi' EXIT
     as_builder bash scripts/smoke-ui.sh --app /usr/bin/tdigi-desktop --out "$work/smoke"
 )
 python3 - "$work/smoke/idle.json" <<'PYTHON'
@@ -88,4 +89,3 @@ with open(sys.argv[1]) as report:
 if "soapy" not in sources:
     sys.exit(f"Installed tdigi-desktop is missing SoapySDR support: {sources}")
 PYTHON
-cp -r "$work/smoke" "$out/"

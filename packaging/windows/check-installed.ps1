@@ -56,10 +56,11 @@ try {
     if ($observed.banner -ne 'SWL MODE — RX ONLY, TX DISABLED') { throw 'RX-only banner missing' }
     $expected = @(Import-Csv "$repo/crates/tdigi-cli/tests/data/expected.tsv" -Delimiter "`t" | Where-Object { $_.sideband -eq 'usb' })
     if ($observed.state.decodedRecords -ne 2 -or $observed.state.counters.slotsDecoded -ne 1) { throw "Incorrect final counters" }
-    if ($expected.Count -ne 2 -or $observed.records.Count -ne $expected.Count) { throw 'Expected exactly two golden records' }
+    if (-not $observed.spectrum.nonempty -or $observed.spectrum.rows -lt 1) { throw "No rendered spectrum" }
+    if ($expected.Count -ne 2 -or $observed.rows.Count -ne $expected.Count) { throw 'Expected exactly two golden records' }
     foreach ($row in $expected) {
-        $record = @($observed.records | Where-Object { $_.message -ceq $row.message })
-        if ($record.Count -ne 1 -or [Math]::Abs($record[0].dfHz - [int]$row.df_hz) -gt 4) {
+        $record = @($observed.rows | Where-Object { $_.cells[7] -ceq $row.message })
+        if ($record.Count -ne 1 -or [Math]::Abs([int]$record[0].cells[4] - [int]$row.df_hz) -gt 4) {
             throw "Missing or incorrect decode: $($row.message)"
         }
     }

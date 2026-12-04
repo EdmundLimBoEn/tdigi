@@ -8,6 +8,7 @@ license.workspace = true
 soapysdr = { version = "=0.5.1", optional = true, default-features = false }
 num-complex.workspace = true
 rubato.workspace = true
+rustfft = "=6.4.1"
 hound.workspace = true
 time.workspace = true
 tempfile.workspace = true
