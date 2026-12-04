@@ -1045,7 +1045,11 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
         let mut slices = test_slices();
         slices[1].name = "alternate-dial".into();
         let mut session = Session::new_multi(Box::new(source), &slices, &decoder).unwrap();
-        session.slices[1].1.set_timeout(Duration::from_secs(1));
+        session.slices[1]
+            .1
+            .as_mut()
+            .unwrap()
+            .set_timeout(Duration::from_secs(1));
         let failed = Cell::new(false);
         let recovered_ft4 = Cell::new(false);
         let decoded_ft8 = Cell::new(false);
