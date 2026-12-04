@@ -1,0 +1,1590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TDIGI — Daylight</title>
+<style>
+
+
+:root{
+  --bg:#0b0d12;
+  --bg0:#0e1016;
+  --bg1:#151821;
+  --bg2:#1b1f2a;
+  --bg3:#232836;
+  --line:#2c3342;
+  --line2:#3a4254;
+  --text:#e7e9ef;
+  --dim:#8d93a3;
+  --mute:#5d6474;
+  --ft8:#4ade80;
+  --ft4:#22d3ee;
+  --js8:#c4b5fd;
+  --oli:#fbbf24;
+  --rtty:#fb7185;
+  --cw:#7dd3fc;
+  --psk:#fb923c;
+  --cqbg:#123326;
+  --cqfg:#86efac;
+  --ownbg:#3f1320;
+  --ownfg:#fda4af;
+  --dxbg:#3a2710;
+  --dxfg:#fdba74;
+  --good:#4ade80;
+  --warn:#fbbf24;
+  --bad:#fb7185;
+  --focus:#6ee7b7;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--text);
+  font:12.5px/1.35 system-ui,-apple-system,"Segoe UI","Liberation Sans",sans-serif;
+  letter-spacing:.01em}
+.app{display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;background:var(--bg)}
+button,input,select{font:inherit;color:inherit}
+.titlebar{display:flex;align-items:center;gap:16px;height:36px;padding:0 12px;
+  background:linear-gradient(180deg,#171b24,#12151c);border-bottom:1px solid var(--line);flex:0 0 auto}
+.brand{display:flex;align-items:center;gap:8px;min-width:0}
+.logo{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:4px;
+  background:#10261c;color:var(--focus);font:700 9px/1 ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace;
+  letter-spacing:.08em;border:1px solid #1d4a36}
+.name{font-weight:650;letter-spacing:.04em;font-size:13px}
+.sub{color:var(--dim);font-size:12px}
+.dot{color:var(--mute)}
+.layout-tag{color:var(--mute);font-size:11px;padding:1px 7px;border:1px solid var(--line);border-radius:999px;letter-spacing:.04em;text-transform:uppercase}
+.title-mid{flex:1;display:flex;align-items:center;justify-content:center;gap:10px;min-width:0}
+.freq-big{font:600 14px/1 ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace;letter-spacing:.02em}
+.band-pill{font-size:11px;color:var(--focus);background:#10261c;border:1px solid #1d4a36;padding:2px 7px;border-radius:4px}
+.title-right{display:flex;align-items:center;gap:8px}
+.badge{font-size:10.5px;letter-spacing:.04em;text-transform:uppercase;color:#fde68a;background:#2a2410;
+  border:1px solid #5b4b16;padding:2px 8px;border-radius:4px;white-space:nowrap}
+.toolbar{display:flex;align-items:center;gap:10px;height:34px;padding:0 10px;background:var(--bg1);
+  border-bottom:1px solid var(--line);flex:0 0 auto}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:5px;overflow:hidden;background:var(--bg0)}
+.seg button{background:transparent;border:0;color:var(--dim);padding:3px 10px;cursor:pointer;font-size:11.5px}
+.seg button+button{border-left:1px solid var(--line)}
+.seg button.on{background:var(--bg3);color:var(--text);font-weight:600}
+.spacer{flex:1}
+.mults{display:flex;gap:6px;align-items:center}
+.stat{background:var(--bg0);border:1px solid var(--line);border-radius:5px;padding:2px 8px;color:var(--dim);font-size:11.5px;white-space:nowrap}
+.stat b{color:var(--text);font-weight:650;font-variant-numeric:tabular-nums;padding-right:4px}
+.stat.warn b{color:var(--bad)}
+.stat.good b{color:var(--good)}
+.scope{position:relative;flex:0 0 auto;display:flex;flex-direction:column;background:#07080c;border-bottom:1px solid var(--line)}
+.spectrum{display:block;width:100%;height:38px}
+.waterfall{display:block;width:100%;height:96px}
+.freq-axis{height:22px;position:relative;background:var(--bg0);border-top:1px solid var(--line);color:var(--mute);
+  font:10.5px/22px ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace}
+.freq-axis span{position:absolute;top:0;transform:translateX(-50%);white-space:nowrap}
+.markers{position:absolute;inset:0 0 22px 0;pointer-events:none}
+.mk{position:absolute;top:0;bottom:0;width:0;border-left:1px dashed rgba(255,255,255,.18)}
+.mk i{position:absolute;top:4px;left:4px;font-style:normal;font-size:10px;letter-spacing:.03em;
+  padding:1px 5px;border-radius:3px;white-space:nowrap;font-weight:650;color:#0b0d12}
+.mk.ft8 i{background:var(--ft8)}.mk.ft4 i{background:var(--ft4)}.mk.js8 i{background:var(--js8)}
+.mk.oli i{background:var(--oli)}.mk.rtty i{background:var(--rtty)}.mk.cw i{background:var(--cw)}
+.mk.psk i{background:var(--psk)}
+.seg-band{position:absolute;top:0;bottom:0;opacity:.09}
+.grid{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr 1fr;grid-template-rows:1fr 1fr;gap:6px;padding:6px 8px}
+.pane{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--bg1);
+  border:1px solid var(--line);border-radius:6px;border-left-width:3px}
+.pane.h-ft8{border-left-color:var(--ft8)}.pane.h-ft4{border-left-color:var(--ft4)}
+.pane.h-js8{border-left-color:var(--js8)}.pane.h-oli{border-left-color:var(--oli)}
+.pane.h-rtty{border-left-color:var(--rtty)}.pane.h-cw{border-left-color:var(--cw)}
+.pane.h-psk{border-left-color:var(--psk)}
+.ph{display:flex;align-items:center;gap:8px;padding:4px 8px;background:var(--bg2);border-bottom:1px solid var(--line);flex:0 0 auto}
+.ph .m{font-weight:700;letter-spacing:.04em;font-size:12px}
+.ph .m.ft8{color:var(--ft8)}.ph .m.ft4{color:var(--ft4)}.ph .m.js8{color:var(--js8)}
+.ph .m.oli{color:var(--oli)}.ph .m.rtty{color:var(--rtty)}.ph .m.cw{color:var(--cw)}.ph .m.psk{color:var(--psk)}
+.ph .meta{color:var(--dim);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ph .engine{margin-left:auto;color:var(--mute);font-size:10.5px;white-space:nowrap}
+.cols,.row{display:grid;align-items:center;font:11.5px/1.25 ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace;
+  font-variant-numeric:tabular-nums}
+.cols{grid-template-columns:44px 36px 36px 44px 1fr;padding:2px 8px;color:var(--mute);font-size:10px;letter-spacing:.04em;
+  text-transform:uppercase;border-bottom:1px solid var(--line);background:var(--bg0);flex:0 0 auto}
+.cols.js8{grid-template-columns:44px 36px 52px 64px 1fr}
+.cols.txt{grid-template-columns:44px 70px 1fr}
+.rows{flex:1;min-height:0;overflow:auto}
+.row{grid-template-columns:44px 36px 36px 44px 1fr;padding:2px 8px;color:var(--text);border-bottom:1px solid rgba(44,51,66,.45)}
+.row.js8{grid-template-columns:44px 36px 52px 64px 1fr}
+.row.txt{grid-template-columns:44px 70px 1fr}
+.row:hover{background:rgba(255,255,255,.03)}
+.row .db{text-align:right;padding-right:6px;color:#cbd5e1}
+.row .dt,.row .fr{color:var(--dim)}
+.row.cq{background:var(--cqbg);color:var(--cqfg)}
+.row.cq .dt,.row.cq .fr{color:#6ee7b7}
+.row.own{background:var(--ownbg);color:var(--ownfg)}
+.row.own .dt,.row.own .fr{color:#fda4af}
+.row.dxcc{background:var(--dxbg);color:var(--dxfg)}
+.row.dxcc .dt,.row.dxcc .fr{color:#fdba74}
+.qso-bar{display:flex;align-items:center;gap:10px;height:46px;padding:0 10px;background:var(--bg1);
+  border-top:1px solid var(--line);flex:0 0 auto}
+.qso-bar label{display:flex;align-items:center;gap:6px;color:var(--dim);font-size:11px}
+.qso-bar input,.qso-bar select{background:var(--bg0);border:1px solid var(--line);border-radius:4px;padding:4px 7px;outline:none}
+.qso-bar input:focus,.qso-bar select:focus{border-color:var(--focus)}
+.qso-bar input.call{width:96px;font:600 13px ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace;text-transform:uppercase}
+.qso-bar input.sm{width:64px;font:12px ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace}
+.qso-bar .btn{background:#134e36;border:1px solid #1d6b4a;color:#ecfdf5;padding:5px 14px;border-radius:5px;font-weight:650;cursor:pointer}
+.lasts{display:flex;flex-direction:column;gap:0;color:var(--dim);font:11px/1.3 ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace;min-width:240px}
+.legend{display:flex;gap:8px;margin-left:auto;color:var(--mute);font-size:11px}
+.legend b{font-weight:650;padding:1px 5px;border-radius:3px;margin-right:3px}
+.legend .l-cq b{background:var(--cqbg);color:var(--cqfg)}
+.legend .l-own b{background:var(--ownbg);color:var(--ownfg)}
+.legend .l-dx b{background:var(--dxbg);color:var(--dxfg)}
+.statusbar{display:flex;align-items:center;gap:12px;height:26px;padding:0 12px;background:#10131a;border-top:1px solid var(--line);
+  color:var(--dim);font-size:11px;flex:0 0 auto;white-space:nowrap;overflow:hidden}
+.statusbar .sep{color:var(--line2)}
+.statusbar .ok{color:var(--good)}
+.statusbar .call{color:var(--text);font-weight:650;letter-spacing:.04em}
+.mono{font-family:ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+
+/* monitor */
+.filters{display:flex;align-items:center;gap:8px;min-height:34px;padding:5px 10px;background:var(--bg1);border-bottom:1px solid var(--line);flex:0 0 auto}
+.filters .lab{color:var(--mute);font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;padding-right:2px}
+.chip{background:var(--bg0);border:1px solid var(--line);color:var(--dim);padding:2px 9px;border-radius:999px;cursor:pointer;font-size:11.5px}
+.chip.on{color:#0b0d12;font-weight:650;border-color:transparent}
+.chip.on.all{background:var(--text)}
+.chip.on.ft8{background:var(--ft8)}.chip.on.ft4{background:var(--ft4)}
+.chip.on.js8{background:var(--js8)}.chip.on.oli{background:var(--oli)}
+.chip.on.rtty{background:var(--rtty)}.chip.on.cw{background:var(--cw)}.chip.on.psk{background:var(--psk)}
+.main-mon{flex:1;min-height:0;display:flex;flex-direction:column}
+.scope.tall{flex:0 1 270px;min-height:168px;max-height:320px}
+.scope.tall .spectrum{height:56px;flex:0 0 56px}
+.scope.tall .waterfall{flex:1;height:auto;min-height:80px}
+.feed-wrap{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--bg1)}
+.feed-head{display:flex;align-items:center;padding:6px 12px;border-bottom:1px solid var(--line);color:var(--dim);font-size:11.5px;flex:0 0 auto}
+.feed-head b{color:var(--text);font-weight:650;padding-right:6px}
+.feed-cols,.feed-row{display:grid;grid-template-columns:84px 72px 70px 108px 48px 88px 56px 1fr;align-items:center;gap:0;padding:0 12px;
+  font:12px/1.3 ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+.feed-cols{height:24px;color:var(--mute);font-size:10px;letter-spacing:.05em;text-transform:uppercase;background:var(--bg0);border-bottom:1px solid var(--line);flex:0 0 auto}
+.feed{flex:1;min-height:0;overflow:auto}
+.feed-row{min-height:26px;border-bottom:1px solid rgba(44,51,66,.45);color:var(--text)}
+.feed-row:hover{background:rgba(255,255,255,.03)}
+.feed-row.cq{background:var(--cqbg);color:var(--cqfg)}
+.feed-row.own{background:var(--ownbg);color:var(--ownfg)}
+.feed-row.dxcc{background:var(--dxbg);color:var(--dxfg)}
+.feed-row.hide{display:none}
+.mc{display:inline-block;font-size:10px;font-weight:700;letter-spacing:.04em;padding:1px 6px;border-radius:3px;color:#0b0d12;min-width:52px;text-align:center}
+.mc.ft8{background:var(--ft8)}.mc.ft4{background:var(--ft4)}.mc.js8{background:var(--js8)}
+.mc.oli{background:var(--oli)}.mc.rtty{background:var(--rtty)}.mc.cw{background:var(--cw)}.mc.psk{background:var(--psk)}
+.snr{text-align:right;padding-right:8px}
+
+/* split */
+.split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(360px,42%) 1fr}
+.scope.side{height:100%;border-bottom:0;border-right:1px solid var(--line)}
+.scope.side .spectrum{height:80px;flex:0 0 80px}
+.scope.side .waterfall{flex:1;height:auto;min-height:80px}
+.right{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg)}
+.tabs{display:flex;align-items:stretch;gap:0;height:32px;padding:0 8px;background:var(--bg0);border-bottom:1px solid var(--line);flex:0 0 32px}
+.tab{background:transparent;border:0;border-bottom:2px solid transparent;color:var(--dim);padding:0 12px;cursor:pointer;font-weight:600;font-size:12px}
+.tab.on{color:var(--text)}
+.tab.on.ft8{color:var(--ft8);border-bottom-color:var(--ft8)}
+.tab.on.ft4{color:var(--ft4);border-bottom-color:var(--ft4)}
+.tab.on.js8{color:var(--js8);border-bottom-color:var(--js8)}
+.tab.on.oli{color:var(--oli);border-bottom-color:var(--oli)}
+.tab.on.rtty{color:var(--rtty);border-bottom-color:var(--rtty)}
+.tab.on.cw{color:var(--cw);border-bottom-color:var(--cw)}
+.tab.on.psk{color:var(--psk);border-bottom-color:var(--psk)}
+.mode-stage{flex:1;min-height:0;display:flex;flex-direction:column}
+.mode-panel{display:none;flex:1;min-height:0;flex-direction:column}
+.mode-panel.on{display:flex}
+.dual{flex:1;min-height:0;display:grid;grid-template-columns:1.15fr 0.85fr;gap:6px;padding:6px}
+.dual .pane{min-height:0}
+.single{flex:1;min-height:0;display:flex;flex-direction:column;padding:6px}
+.single .pane{flex:1}
+.ph-sub{color:var(--mute);font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;margin-left:4px}
+
+
+.bandmap{position:relative;height:24px;flex:0 0 24px;background:var(--bg0);border-bottom:1px solid var(--line);z-index:2}
+.bm{position:absolute;top:3px;font-size:10px;font-weight:700;letter-spacing:.03em;padding:1px 6px;border-radius:3px;color:#0b0d12;white-space:nowrap}
+.bm-cw{background:var(--cw)}.bm-rtty{background:var(--rtty)}.bm-oli{background:var(--oli)}
+.bm-group{position:absolute;top:3px;display:flex;gap:4px;white-space:nowrap}
+.bm-group span{font-size:10px;font-weight:700;letter-spacing:.03em;padding:1px 5px;border-radius:3px;color:#0b0d12}
+.bm-group span.psk{background:var(--psk)}.bm-group span.ft8{background:var(--ft8)}
+.bm-group span.js8{background:var(--js8)}.bm-group span.ft4{background:var(--ft4)}
+.bm-group i{font-style:normal;opacity:.8;padding-left:4px;font-weight:650}
+.scope.side .bm-group i{display:none}
+.mk{border-left-color:rgba(255,255,255,.28)}
+.mk.ft8{border-left-color:var(--ft8)}.mk.ft4{border-left-color:var(--ft4)}
+.mk.js8{border-left-color:var(--js8)}.mk.oli{border-left-color:var(--oli)}
+.mk.rtty{border-left-color:var(--rtty)}.mk.cw{border-left-color:var(--cw)}
+.mk.psk{border-left-color:var(--psk)}
+.mk::before{content:"";position:absolute;top:0;left:-3px;width:5px;height:5px;border-radius:1px;background:currentColor}
+.mk.ft8::before{background:var(--ft8)}.mk.ft4::before{background:var(--ft4)}
+.mk.js8::before{background:var(--js8)}.mk.oli::before{background:var(--oli)}
+.mk.rtty::before{background:var(--rtty)}.mk.cw::before{background:var(--cw)}
+.mk.psk::before{background:var(--psk)}
+.wide-note{color:var(--dim)}
+@media (max-width:1360px){.wide-note{display:none}}
+
+
+
+/* ===== themes ===== */
+body[data-theme="light"]{
+  --bg:#e7e9ee;--bg0:#ffffff;--bg1:#f4f5f8;--bg2:#eceef3;--bg3:#e1e4eb;
+  --line:#c5cad4;--line2:#9aa2b0;--text:#171a22;--dim:#4e5563;--mute:#6b7382;
+  --cqbg:#c7f0d8;--cqfg:#065f46;--ownbg:#ffd6dc;--ownfg:#9f1239;
+  --dxbg:#ffe3c2;--dxfg:#9a3412;--focus:#0f766e;
+}
+body[data-theme="light"] .titlebar{background:linear-gradient(180deg,#f7f8fb,#eceef3)}
+body[data-theme="light"] .statusbar{background:#dfe3ea;color:var(--dim)}
+body[data-theme="light"] .scope,body[data-theme="light"] .scope.tall,body[data-theme="light"] .scope.side{background:#d5d8e0}
+body[data-theme="light"] .logo{background:#d1fae5;color:#065f46;border-color:#6ee7b7}
+body[data-theme="light"] .badge{color:#7c5e10;background:#fde68a;border-color:#ca8a04}
+body[data-theme="daylight"]{
+  --bg:#efe6c9;--bg0:#fffaf0;--bg1:#f6eed6;--bg2:#efe4c0;--bg3:#e6d7a8;
+  --line:#b9a56a;--line2:#8a7840;--text:#14110b;--dim:#3f3824;--mute:#6a5e38;
+  --cqbg:#b7e4c7;--cqfg:#033d2a;--ownbg:#ffc9c9;--ownfg:#7f1d1d;
+  --dxbg:#ffd19a;--dxfg:#7c2d12;--focus:#1d4d2b;
+  --ft8:#157a3a;--ft4:#0e7490;--js8:#6d28d9;--oli:#a16207;--rtty:#be123c;--cw:#075985;--psk:#c2410c;
+}
+body[data-theme="daylight"]{font-size:14.5px}
+body[data-theme="daylight"] .titlebar{background:linear-gradient(180deg,#fff6dc,#efe6c9);height:40px}
+body[data-theme="daylight"] .toolbar,body[data-theme="daylight"] .qso-bar{height:50px}
+body[data-theme="daylight"] .statusbar{background:#e4d7a6;font-size:12.5px;height:28px}
+body[data-theme="daylight"] .row,.feed-row,.cols,.feed-cols{font-size:13px}
+body[data-theme="daylight"] .freq-big{font-size:16px}
+body[data-theme="daylight"] .scope{background:#d9cc9a}
+body[data-theme="daylight"] .logo{background:#1d4d2b;color:#f6eed6;border-color:#1d4d2b}
+body[data-theme="daylight"] .badge{color:#14110b;background:#f5d76e;border-color:#8a6d12;font-weight:700}
+
+/* ===== header controls ===== */
+.icon-btn,.swl-toggle{
+  background:var(--bg0);border:1px solid var(--line);color:var(--text);
+  height:26px;padding:0 8px;border-radius:5px;cursor:pointer;font-size:11.5px;font-weight:650;
+  display:inline-flex;align-items:center;gap:5px;white-space:nowrap;
+}
+.icon-btn:hover,.swl-toggle:hover{border-color:var(--line2)}
+.icon-btn .gear{width:13px;height:13px;display:block}
+.swl-toggle[aria-pressed="true"],body.swl .swl-toggle{
+  background:#1e3a5f;border-color:#60a5fa;color:#dbeafe;
+}
+body[data-theme="daylight"] .swl-toggle[aria-pressed="true"],
+body[data-theme="daylight"].swl .swl-toggle,
+body[data-theme="light"] .swl-toggle[aria-pressed="true"],
+body[data-theme="light"].swl .swl-toggle{background:#1d4ed8;color:#eff6ff;border-color:#1e40af}
+.swl-banner{
+  display:none;align-items:center;justify-content:center;gap:10px;flex:0 0 24px;height:24px;
+  background:#1e3a8a;color:#dbeafe;font-size:11px;font-weight:750;letter-spacing:.06em;
+  text-transform:uppercase;border-bottom:1px solid #1d4ed8;
+}
+body.swl .swl-banner{display:flex}
+.swl-banner b{font-weight:800}
+body:not(.swl) .lbl-heard{display:none}
+body.swl .lbl-qso{display:none}
+body.swl .tx-only,body.swl .tx-action{
+  opacity:.42;filter:grayscale(.45);pointer-events:none;cursor:not-allowed;
+}
+body.swl .btn-heard{opacity:1;filter:none;pointer-events:auto;cursor:pointer;
+  background:#1e3a5f;border-color:#3b82f6;color:#eff6ff}
+.tx-lamp{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--dim)}
+.tx-lamp i{width:8px;height:8px;border-radius:50%;background:#4ade80;display:inline-block}
+body.swl .tx-lamp i{background:#64748b}
+body.swl .tx-lamp span::after{content:" · TX locked"}
+
+/* ===== drawers ===== */
+.backdrop{position:fixed;inset:0;background:rgba(0,0,0,.45);opacity:0;pointer-events:none;z-index:80;transition:opacity .15s}
+.backdrop.open{opacity:1;pointer-events:auto}
+.drawer{
+  position:fixed;top:0;right:0;bottom:0;width:min(440px,100vw);background:var(--bg1);color:var(--text);
+  border-left:1px solid var(--line);z-index:90;transform:translateX(110%);transition:transform .18s ease;
+  display:flex;flex-direction:column;box-shadow:none;
+}
+.drawer.open{transform:translateX(0);box-shadow:-16px 0 40px rgba(0,0,0,.35)}
+.drawer.wide{width:min(720px,100vw)}
+.drawer-h{display:flex;align-items:center;gap:10px;height:44px;padding:0 14px;border-bottom:1px solid var(--line);
+  background:var(--bg2);flex:0 0 auto}
+.drawer-h h2{font-size:14px;font-weight:700;letter-spacing:.03em;flex:1}
+.drawer-h .x{background:transparent;border:0;color:var(--dim);font-size:20px;cursor:pointer;line-height:1;padding:4px 8px}
+.drawer-body{flex:1;min-height:0;overflow:auto;padding:12px 16px 28px}
+.drawer section{margin:0 0 18px;padding:0 0 14px;border-bottom:1px solid var(--line)}
+.drawer section:last-child{border-bottom:0}
+.drawer h3{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);margin:0 0 8px}
+.drawer p.hint{color:var(--dim);font-size:11.5px;margin:6px 0 0;line-height:1.45}
+.field{display:flex;flex-direction:column;gap:4px;margin:0 0 8px}
+.field.row{flex-direction:row;align-items:center;gap:10px}
+.field label,.chk{font-size:12px;color:var(--text)}
+.field input[type="text"],.field input[type="password"],.field input[type="number"],.field select,textarea.box{
+  background:var(--bg0);border:1px solid var(--line);border-radius:5px;padding:6px 8px;color:var(--text);font:inherit;
+}
+.field input:focus,.field select:focus{outline:none;border-color:var(--focus)}
+.chk{display:flex;align-items:center;gap:8px;margin:5px 0;cursor:pointer}
+.choices{display:flex;flex-direction:column;gap:4px}
+.choices label{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;line-height:1.35;cursor:pointer;padding:4px 0}
+.engine-row{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:12.5px}
+.engine-row .m{font-weight:700;width:64px}
+.pill-note{display:inline-block;font-size:10.5px;padding:1px 6px;border-radius:999px;border:1px solid var(--line);color:var(--dim)}
+.stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.stat-card{background:var(--bg0);border:1px solid var(--line);border-radius:6px;padding:8px 10px}
+.stat-card .k{font-size:10.5px;color:var(--mute);letter-spacing:.06em;text-transform:uppercase}
+.stat-card .v{font-size:15px;font-weight:700;margin-top:2px}
+.btn-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.btn-row button,.linkish{
+  background:var(--bg0);border:1px solid var(--line);color:var(--text);border-radius:5px;padding:5px 10px;
+  font-size:12px;font-weight:650;cursor:pointer;
+}
+.btn-row button.primary{background:#134e36;border-color:#1d6b4a;color:#ecfdf5}
+body.swl .upload-qso{opacity:.42;pointer-events:none;filter:grayscale(.4)}
+.swl-log-note{display:none;background:#1e3a5f;color:#dbeafe;border-radius:6px;padding:8px 10px;font-size:12px;margin:8px 0}
+body.swl .swl-log-note{display:block}
+
+/* ===== waterfall modes ===== */
+.scope-widezoom{display:none;flex-direction:column;flex:0 0 auto;border-bottom:1px solid var(--line);background:#07080c}
+body[data-wf="widezoom"] .scope-widezoom{display:flex}
+body[data-wf="widezoom"] .scope-shared{display:none}
+body[data-wf="per-mode"] .scope-shared,body[data-wf="per-mode"] .scope-widezoom{display:none}
+.wide-block{display:flex;flex-direction:column}
+.wide-block .spectrum{height:28px;flex:0 0 28px}
+.wide-block .waterfall{height:70px}
+.wide-block .freq-axis{height:18px;font-size:10px;line-height:18px}
+.zoom-block .spectrum{height:32px}
+.zoom-block .waterfall{height:80px}
+.zoom-tag,.wide-tag{position:absolute;top:4px;left:8px;z-index:3;font-size:10px;font-weight:700;letter-spacing:.06em;
+  text-transform:uppercase;background:rgba(0,0,0,.55);color:#e2e8f0;padding:1px 6px;border-radius:3px;pointer-events:none}
+.zoom-window{position:absolute;top:0;bottom:18px;border:1px solid rgba(110,231,183,.85);background:rgba(110,231,183,.08);pointer-events:none}
+.mini-wf-wrap{display:none;height:36px;background:#07080c;border-bottom:1px solid var(--line);flex:0 0 36px}
+body[data-wf="per-mode"] .mini-wf-wrap{display:block}
+.mini-wf-wrap canvas{display:block;width:100%;height:36px}
+body[data-wf="per-mode"] .grid{grid-template-rows:1fr 1fr}
+/* monitor per-mode: show a row of mini waterfalls instead of the big scope */
+.per-mode-row{display:none;grid-template-columns:repeat(7,1fr);gap:4px;padding:6px 8px;background:var(--bg0);
+  border-bottom:1px solid var(--line);flex:0 0 auto}
+body[data-wf="per-mode"] .per-mode-row{display:grid}
+.per-mode-row .cell{background:#07080c;border:1px solid var(--line);border-radius:4px;overflow:hidden;min-width:0}
+.per-mode-row .cell .lab{font-size:10px;font-weight:700;padding:2px 6px;background:var(--bg2)}
+.per-mode-row canvas{display:block;width:100%;height:52px}
+
+/* time columns */
+body[data-time="utc"] .col-sgt{display:none}
+body[data-time="sgt"] .col-utc{display:none}
+body[data-ft8="off"] .pane.h-ft8,body[data-ft8="off"] .feed-row[data-mode="ft8"],body[data-ft8="off"] .tab.ft8{opacity:.35}
+body[data-ft4="off"] .pane.h-ft4,body[data-ft4="off"] .feed-row[data-mode="ft4"],body[data-ft4="off"] .tab.ft4{opacity:.35}
+body[data-js8="off"] .pane.h-js8,body[data-js8="off"] .feed-row[data-mode="js8"],body[data-js8="off"] .tab.js8{opacity:.35}
+body[data-oli="off"] .pane.h-oli,body[data-oli="off"] .feed-row[data-mode="oli"],body[data-oli="off"] .tab.oli{opacity:.35}
+body[data-rtty="off"] .pane.h-rtty,body[data-rtty="off"] .feed-row[data-mode="rtty"],body[data-rtty="off"] .tab.rtty{opacity:.35}
+body[data-cw="off"] .pane.h-cw,body[data-cw="off"] .feed-row[data-mode="cw"],body[data-cw="off"] .tab.cw{opacity:.35}
+body[data-psk="off"] .pane.h-psk,body[data-psk="off"] .feed-row[data-mode="psk"],body[data-psk="off"] .tab.psk{opacity:.35}
+
+/* ===== log table ===== */
+.log-table{width:100%;border-collapse:collapse;font:11.5px/1.35 ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace}
+.log-table th{text-align:left;font-size:10px;letter-spacing:.05em;text-transform:uppercase;color:var(--mute);
+  border-bottom:1px solid var(--line);padding:4px 6px;background:var(--bg0)}
+.log-table td{border-bottom:1px solid rgba(44,51,66,.35);padding:4px 6px;vertical-align:top}
+.log-table tr.override{background:var(--dxbg);color:var(--dxfg)}
+.qth-default{background:var(--bg0);border:1px solid var(--line);border-radius:6px;padding:8px 10px;margin-bottom:8px}
+.qth-default strong{font-weight:700}
+
+/* ===== sdr-console layout ===== */
+.app.sdr{background:#05060a}
+.app.sdr .titlebar{background:#0a0c11}
+.sdr-main{flex:1;min-height:0;display:flex;flex-direction:column}
+.sdr-scope{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;background:#000}
+.sdr-scope .spectrum{height:90px;flex:0 0 90px}
+.sdr-scope .waterfall{flex:1;height:auto;min-height:120px}
+.sdr-docks{flex:0 0 230px;display:grid;grid-template-columns:repeat(6,1fr);gap:4px;padding:4px;background:#08090d;min-height:0}
+.dock{background:#10131a;border:1px solid #2a303c;border-radius:4px;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.dock-h{display:flex;align-items:center;gap:6px;height:22px;padding:0 6px;background:#171b24;border-bottom:1px solid #2a303c;font-size:10.5px;font-weight:700;letter-spacing:.04em;flex:0 0 22px}
+.dock-h .win{margin-left:auto;display:flex;gap:4px;color:var(--mute)}
+.dock-h .win b{font-weight:400;font-size:9px;border:1px solid var(--line);padding:0 3px;border-radius:2px}
+.sdr-side{display:none}
+/* side meters when wide */
+@media (min-width:1600px){
+  .sdr-wrap{display:flex;flex:1;min-height:0}
+}
+
+/* ===== cards layout ===== */
+.app.cards{background:#0e1014}
+.cards-wrap{flex:1;min-height:0;display:flex;flex-direction:column;padding:12px 16px 8px;gap:12px}
+.cards-scope{flex:0 0 200px;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#07080c}
+.cards-scope .spectrum{height:44px}
+.cards-scope .waterfall{flex:1}
+.card-grid{flex:1;min-height:0;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:1fr 1fr;gap:14px}
+.card{background:var(--bg1);border:1px solid var(--line);border-radius:14px;padding:0;display:flex;flex-direction:column;min-height:0;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,.18)}
+.card .ph{background:transparent;border-bottom:0;padding:10px 14px 4px}
+.card .ph .m{font-size:15px;letter-spacing:0}
+.card .cols{background:transparent;border-bottom:0;padding:0 14px;color:var(--mute)}
+.card .rows{padding:0 6px 10px}
+.card .row{border-bottom:0;padding:3px 8px;border-radius:6px}
+
+/* ===== remote client ===== */
+.remote-bar{display:flex;align-items:center;gap:10px;height:32px;padding:0 10px;background:#0b1220;
+  border-bottom:1px solid #1e3a5f;flex:0 0 32px;font-size:11.5px;color:#93c5fd;flex-wrap:nowrap;overflow:hidden}
+.ts-badge{background:#0ea5e9;color:#082f49;font-weight:800;font-size:10px;letter-spacing:.06em;text-transform:uppercase;
+  padding:2px 7px;border-radius:999px}
+.host{font-family:ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace;color:#e2e8f0}
+.ph-tag{font-size:10px;color:#fde68a;border:1px dashed #5b4b16;padding:1px 6px;border-radius:3px;letter-spacing:.04em;text-transform:uppercase}
+.role-seg button.lock{color:#fca5a5}
+.remote-main{flex:1;min-height:0;display:flex;flex-direction:column}
+.remote-main .scope{flex:0 0 220px}
+.remote-tabs{display:flex;gap:0;overflow-x:auto;flex:0 0 32px;background:var(--bg0);border-bottom:1px solid var(--line)}
+.remote-feed{flex:1;min-height:0;overflow:auto}
+
+@media (max-width:720px){
+  .title-mid{display:none}
+  .sub,.layout-tag,.dot{display:none}
+  .toolbar{flex-wrap:wrap;height:auto;min-height:34px;row-gap:4px}
+  .mults{display:none}
+  .grid{grid-template-columns:1fr;grid-template-rows:none;overflow:auto}
+  .split{grid-template-columns:1fr}
+  .scope.side{height:180px;border-right:0;border-bottom:1px solid var(--line)}
+  .card-grid{grid-template-columns:1fr;grid-template-rows:none;overflow:auto}
+  .sdr-docks{grid-template-columns:1fr 1fr;flex:0 0 280px}
+  .feed-cols,.feed-row{grid-template-columns:48px 58px 78px 70px 1fr}
+  .feed-cols span:nth-child(2),.feed-row span:nth-child(2),
+  .feed-cols span:nth-child(5),.feed-row span:nth-child(5),
+  .feed-cols span:nth-child(7),.feed-row span:nth-child(7){display:none} /* UTC, SNR, grid */
+  .qso-bar{flex-wrap:wrap;height:auto;padding:6px 8px}
+  .legend,.lasts{display:none}
+  .statusbar{gap:8px;font-size:10.5px}
+  .wide-note,.statusbar .sep{display:none}
+  .drawer,.drawer.wide{width:100vw}
+  .remote-bar{height:auto;flex-wrap:wrap;padding:6px 8px;row-gap:4px}
+  .remote-main .scope{flex:0 0 150px}
+  .per-mode-row{grid-template-columns:repeat(3,1fr)}
+  .swl-banner{height:auto;min-height:24px;padding:3px 8px;text-align:center;line-height:1.3}
+}
+
+/* logging page (same fields as the drawer, but in the main column) */
+.log-main section{margin:0 0 16px;padding:0 0 14px;border-bottom:1px solid var(--line)}
+.log-main h3{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--mute);margin:0 0 8px}
+.log-main p.hint{color:var(--dim);font-size:11.5px;margin:6px 0 0;line-height:1.45}
+@media (min-width:1100px){
+  .log-main{display:grid;grid-template-columns:1.15fr 1fr;gap:8px 28px;align-content:start}
+  .log-main > p,.log-main > .swl-log-note{grid-column:1 / -1}
+}
+
+/* phone header / remote */
+@media (max-width:720px){
+  .titlebar{flex-wrap:wrap;height:auto;min-height:36px;padding:6px 8px;gap:8px}
+  .title-right{flex-wrap:wrap;margin-left:auto}
+  .name{display:inline}
+  .remote-bar{overflow:visible}
+  .remote-bar .host{flex:1 1 100%;word-break:break-all;margin:2px 0}
+  .feed-cols span:nth-child(5),
+  .feed-row span:nth-child(5),
+  .feed-cols span:nth-child(7),
+  .feed-row span:nth-child(7){display:none !important}
+}
+
+
+/* harden SDR console layout */
+.app.sdr .sdr-main{flex:1 1 auto;min-height:0;width:100%;display:flex !important;flex-direction:column !important;overflow:hidden}
+.app.sdr .sdr-scope{flex:1 1 auto !important;min-height:160px;width:100%;overflow:hidden}
+.app.sdr .sdr-scope .waterfall{flex:1 1 auto !important;width:100% !important;height:auto !important;min-height:80px}
+.app.sdr .sdr-docks{flex:0 0 220px !important;width:100% !important;display:grid !important;grid-template-columns:repeat(6,minmax(0,1fr)) !important;z-index:2}
+.app.sdr .qso-bar,.app.sdr .statusbar{flex:0 0 auto;z-index:3;width:100%}
+
+
+/* input source (round 3) */
+.src-opts{margin-top:8px;padding:8px 10px;background:var(--bg0);border:1px solid var(--line);border-radius:6px}
+.field-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.field-row .field{flex:1;min-width:120px}
+.src-rx-note{background:#1e3a5f;color:#dbeafe;border-radius:6px;padding:8px 10px;margin-top:8px}
+body[data-swl-locked="1"] .swl-toggle,
+.swl-toggle:disabled,
+#opt-swl:disabled{opacity:.55;cursor:not-allowed;pointer-events:none}
+#src-status{color:var(--text)}
+
+</style>
+</head>
+<body data-theme="daylight" data-wf="shared" data-time="both" data-palette="classic">
+<div class="app">
+
+<header class="titlebar">
+  <div class="brand">
+    <span class="logo">TDG</span>
+    <span class="name">TDIGI</span>
+    <span class="sub">Total Digital</span>
+    <span class="dot">·</span>
+    <span class="layout-tag">Daylight</span>
+  </div>
+  <div class="title-mid">
+    <span class="freq-big mono">14.074.00</span>
+    <span class="band-pill">20 m</span>
+  </div>
+  <div class="title-right">
+    <button type="button" class="swl-toggle" aria-pressed="false" title="SWL / Listen-only">SWL</button>
+    <button type="button" class="icon-btn" data-open="log">Log</button>
+    <button type="button" class="icon-btn" data-open="settings" title="Settings" aria-label="Settings"><svg class="gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button>
+    <span class="badge">MOCKUP — placeholder data</span>
+  </div>
+</header>
+<div class="swl-banner" role="status"><b>SWL MODE — RX ONLY, TX DISABLED</b><span>no PTT or CAT-TX is ever sent</span></div>
+
+<div class="toolbar">
+  <div class="seg" data-radios>
+    <button type="button" class="on" data-r="7760">IC-7760</button>
+    <button type="button" data-r="g90">Xiegu G90</button>
+  </div>
+  <div class="seg" data-bands>
+    <button type="button">40 m</button>
+    <button type="button" class="on">20 m</button>
+    <button type="button">15 m</button>
+    <button type="button">10 m</button>
+  </div>
+  <div class="spacer"></div>
+  <div class="mults" title="Contest counters (placeholder)">
+    <span class="stat"><b>47</b>QSO</span>
+    <span class="stat warn"><b>2</b>DUP</span>
+    <span class="stat good"><b>18</b>MULT</span>
+    <span class="stat"><b>62</b>/hr</span>
+  </div>
+</div>
+<div class="scope scope-shared" style="flex-basis:auto">
+  <div class="bandmap">
+    <div class="bm bm-cw" style="left:3%">CW</div>
+    <div class="bm-group" style="left:48%;transform:translateX(-50%)">
+      <span class="psk">PSK<i>14.070</i></span>
+      <span class="ft8">FT8<i>14.074</i></span>
+      <span class="js8">JS8<i>14.078</i></span>
+      <span class="ft4">FT4<i>14.080</i></span>
+    </div>
+    <div class="bm bm-rtty" style="left:62%">RTTY</div>
+    <div class="bm bm-oli" style="left:80.2%">Olivia 14.107</div>
+  </div>
+<canvas id="spec" class="spectrum" width="1440" height="42"></canvas>
+  <canvas id="wf" class="waterfall" width="1440" height="108"></canvas>
+      <div class="markers">
+      <div class="seg-band" style="left:0;width:41.7%;background:#7dd3fc"></div>
+      <div class="seg-band" style="left:52.1%;width:19.8%;background:#fb7185"></div>
+      <div class="mk cw" style="left:8%"></div>
+      <div class="mk psk" style="left:41.7%"></div>
+      <div class="mk ft8" style="left:45.8%"></div>
+      <div class="mk js8" style="left:50.0%"></div>
+      <div class="mk ft4" style="left:52.1%"></div>
+      <div class="mk rtty" style="left:62%"></div>
+      <div class="mk oli" style="left:80.2%"></div>
+    </div>
+<div class="freq-axis">
+    <span style="left:0;transform:none">14.030</span>
+    <span style="left:10.4%">14.040</span>
+    <span style="left:20.8%">14.050</span>
+    <span style="left:31.3%">14.060</span>
+    <span style="left:41.7%">14.070</span>
+    <span style="left:52.1%">14.080</span>
+    <span style="left:62.5%">14.090</span>
+    <span style="left:72.9%">14.100</span>
+    <span style="left:83.3%">14.110</span>
+    <span style="left:93.8%">14.120</span>
+  </div>
+</div>
+
+<div class="scope-widezoom">
+  <div class="wide-block scope" style="position:relative">
+    <span class="wide-tag">IC-7760 1.66 MHz (wide)</span>
+    <canvas id="spec-wide" class="spectrum" width="1440" height="28"></canvas>
+    <canvas id="wf-wide" class="waterfall" width="1440" height="70"></canvas>
+    <div class="zoom-window" style="left:47.35%;width:5.78%"></div>
+    <div class="freq-axis">
+      <span style="left:0;transform:none">13.244</span>
+      <span style="left:25%">13.660</span>
+      <span style="left:47.5%">14.030</span>
+      <span style="left:75%">14.490</span>
+      <span style="left:100%;transform:translateX(-100%)">14.904</span>
+    </div>
+  </div>
+  <div class="zoom-block scope" style="position:relative">
+    <span class="zoom-tag">Zoomed digital slice 14.030–14.126</span>
+    <canvas id="spec-zoom" class="spectrum" width="1440" height="32"></canvas>
+    <canvas id="wf-zoom" class="waterfall" width="1440" height="80"></canvas>
+    <div class="markers">
+      <div class="seg-band" style="left:0;width:41.7%;background:#7dd3fc"></div>
+      <div class="seg-band" style="left:52.1%;width:19.8%;background:#fb7185"></div>
+      <div class="mk cw" style="left:8%"></div>
+      <div class="mk psk" style="left:41.7%"></div>
+      <div class="mk ft8" style="left:45.8%"></div>
+      <div class="mk js8" style="left:50.0%"></div>
+      <div class="mk ft4" style="left:52.1%"></div>
+      <div class="mk rtty" style="left:62%"></div>
+      <div class="mk oli" style="left:80.2%"></div>
+    </div>
+    <div class="freq-axis">
+      <span style="left:0;transform:none">14.030</span>
+      <span style="left:20.8%">14.050</span>
+      <span style="left:41.7%">14.070</span>
+      <span style="left:52.1%">14.080</span>
+      <span style="left:72.9%">14.100</span>
+      <span style="left:93.8%">14.120</span>
+    </div>
+  </div>
+</div>
+
+
+<div class="per-mode-row">
+  <div class="cell"><div class="lab" style="color:var(--ft8)">FT8</div><canvas id="pm-ft8" height="52"></canvas></div>
+  <div class="cell"><div class="lab" style="color:var(--ft4)">FT4</div><canvas id="pm-ft4" height="52"></canvas></div>
+  <div class="cell"><div class="lab" style="color:var(--js8)">JS8</div><canvas id="pm-js8" height="52"></canvas></div>
+  <div class="cell"><div class="lab" style="color:var(--oli)">Olivia</div><canvas id="pm-oli" height="52"></canvas></div>
+  <div class="cell"><div class="lab" style="color:var(--rtty)">RTTY</div><canvas id="pm-rtty" height="52"></canvas></div>
+  <div class="cell"><div class="lab" style="color:var(--cw)">CW</div><canvas id="pm-cw" height="52"></canvas></div>
+  <div class="cell"><div class="lab" style="color:var(--psk)">PSK31</div><canvas id="pm-psk" height="52"></canvas></div>
+</div>
+
+<main class="grid">
+  <section class="pane h-ft8">
+    <div class="mini-wf-wrap"><canvas class="mini-wf" id="mini-ft8-1"></canvas></div>
+    <div class="ph"><span class="m ft8">FT8</span><span class="meta">14.074.000 · 26 decodes</span><span class="engine">engine: WSJT-X Improved</span></div>
+    <div class="cols"><span>UTC</span><span>dB</span><span>DT</span><span>Freq</span><span>Message</span></div>
+    <div class="rows">
+      <div class="row cq"><span>0451</span><span class="db">-12</span><span class="dt">0.2</span><span class="fr">814</span><span>CQ DX K1ABC FN42</span></div>
+      <div class="row cq"><span>0451</span><span class="db">-18</span><span class="dt">0.3</span><span class="fr">456</span><span>CQ JA1DXY PM95</span></div>
+      <div class="row dxcc"><span>0451</span><span class="db">+2</span><span class="dt">0.0</span><span class="fr">301</span><span>CQ P44W FK52</span></div>
+      <div class="row own"><span>0451</span><span class="db">-7</span><span class="dt">0.1</span><span class="fr">1203</span><span>K0EDL W9XYZ -07</span></div>
+      <div class="row cq"><span>0451</span><span class="db">-21</span><span class="dt">-0.2</span><span class="fr">622</span><span>CQ VU2TS MK82</span></div>
+      <div class="row"><span>0451</span><span class="db">-4</span><span class="dt">0.4</span><span class="fr">1488</span><span>W1AW K3LR 73</span></div>
+      <div class="row cq"><span>0452</span><span class="db">-24</span><span class="dt">0.5</span><span class="fr">980</span><span>CQ LU5FF FF57</span></div>
+      <div class="row"><span>0452</span><span class="db">-15</span><span class="dt">0.1</span><span class="fr">540</span><span>K1ABC F6HKA R-14</span></div>
+      <div class="row cq"><span>0452</span><span class="db">+8</span><span class="dt">0.0</span><span class="fr">233</span><span>CQ N7QT CN87</span></div>
+      <div class="row"><span>0452</span><span class="db">-19</span><span class="dt">0.3</span><span class="fr">1102</span><span>BA4RF VK3XDX -11</span></div>
+      <div class="row cq dxcc"><span>0452</span><span class="db">-9</span><span class="dt">-0.1</span><span class="fr">875</span><span>CQ ZS6BKW KG33</span></div>
+      <div class="row cq"><span>0453</span><span class="db">-22</span><span class="dt">0.2</span><span class="fr">401</span><span>CQ G0NFT IO91</span></div>
+      <div class="row own"><span>0453</span><span class="db">-3</span><span class="dt">0.1</span><span class="fr">1310</span><span>K0EDL VE7CC R-03</span></div>
+      <div class="row cq"><span>0453</span><span class="db">-16</span><span class="dt">0.4</span><span class="fr">708</span><span>CQ S56A JN76</span></div>
+      <div class="row cq"><span>0454</span><span class="db">-11</span><span class="dt">0.0</span><span class="fr">952</span><span>CQ DX KH6YY BL01</span></div>
+      <div class="row cq"><span>0454</span><span class="db">-25</span><span class="dt">0.6</span><span class="fr">318</span><span>CQ 9V1YC OJ11</span></div>
+      <div class="row"><span>0454</span><span class="db">+5</span><span class="dt">0.2</span><span class="fr">588</span><span>DL1ABC ON4KST -08</span></div>
+      <div class="row cq"><span>0455</span><span class="db">-14</span><span class="dt">0.3</span><span class="fr">1220</span><span>CQ EA8TR IL18</span></div>
+      <div class="row own"><span>0456</span><span class="db">-6</span><span class="dt">0.3</span><span class="fr">1203</span><span>W9XYZ K0EDL R-06</span></div>
+      <div class="row cq"><span>0457</span><span class="db">+10</span><span class="dt">0.0</span><span class="fr">205</span><span>CQ K4XR EM64</span></div>
+      <div class="row cq"><span>0458</span><span class="db">-23</span><span class="dt">0.4</span><span class="fr">833</span><span>CQ JA7GSO QM07</span></div>
+    </div>
+  </section>
+  <section class="pane h-ft4">
+    <div class="mini-wf-wrap"><canvas class="mini-wf" id="mini-ft4-2"></canvas></div>
+    <div class="ph"><span class="m ft4">FT4</span><span class="meta">14.080.000 · 14 decodes</span><span class="engine">engine: WSJT-X Improved</span></div>
+    <div class="cols"><span>UTC</span><span>dB</span><span>DT</span><span>Freq</span><span>Message</span></div>
+    <div class="rows">
+      <div class="row cq"><span>0452</span><span class="db">-8</span><span class="dt">0.1</span><span class="fr">412</span><span>CQ W1RM FN31</span></div>
+      <div class="row"><span>0452</span><span class="db">-15</span><span class="dt">0.0</span><span class="fr">880</span><span>K3LR N2QT -11</span></div>
+      <div class="row cq"><span>0453</span><span class="db">-21</span><span class="dt">0.3</span><span class="fr">256</span><span>CQ JA1DXY PM95</span></div>
+      <div class="row cq"><span>0453</span><span class="db">+1</span><span class="dt">0.0</span><span class="fr">1033</span><span>CQ DX F6HKA JN18</span></div>
+      <div class="row own"><span>0454</span><span class="db">-10</span><span class="dt">0.2</span><span class="fr">640</span><span>K0EDL S56A -10</span></div>
+      <div class="row"><span>0454</span><span class="db">-17</span><span class="dt">-0.1</span><span class="fr">721</span><span>W1RM VE7CC R-08</span></div>
+      <div class="row cq"><span>0455</span><span class="db">-13</span><span class="dt">0.2</span><span class="fr">498</span><span>CQ VK2GR QF56</span></div>
+      <div class="row dxcc"><span>0455</span><span class="db">-6</span><span class="dt">0.1</span><span class="fr">155</span><span>CQ P44W FK52</span></div>
+      <div class="row"><span>0456</span><span class="db">-19</span><span class="dt">0.4</span><span class="fr">1190</span><span>JA1DXY BA4RF -16</span></div>
+      <div class="row cq"><span>0456</span><span class="db">-4</span><span class="dt">0.0</span><span class="fr">330</span><span>CQ N7QT CN87</span></div>
+      <div class="row own"><span>0457</span><span class="db">-12</span><span class="dt">0.1</span><span class="fr">640</span><span>S56A K0EDL R-09</span></div>
+      <div class="row cq"><span>0457</span><span class="db">-24</span><span class="dt">0.5</span><span class="fr">902</span><span>CQ LU2FA FF57</span></div>
+      <div class="row"><span>0458</span><span class="db">+3</span><span class="dt">0.0</span><span class="fr">214</span><span>K3LR W1RM 73</span></div>
+      <div class="row cq"><span>0458</span><span class="db">-16</span><span class="dt">0.2</span><span class="fr">1088</span><span>CQ G0NFT IO91</span></div>
+    </div>
+  </section>
+  <section class="pane h-js8">
+    <div class="mini-wf-wrap"><canvas class="mini-wf" id="mini-js8-3"></canvas></div>
+    <div class="ph"><span class="m js8">JS8Call</span><span class="meta">14.078.000 · 9 frames</span><span class="engine">engine: JS8Call</span></div>
+    <div class="cols js8"><span>UTC</span><span>SNR</span><span>Freq</span><span>Call</span><span>Message</span></div>
+    <div class="rows">
+      <div class="row js8 cq"><span>0452</span><span class="db">-11</span><span class="fr">14.078</span><span>K1ABC</span><span>HEARTBEAT FN42</span></div>
+      <div class="row js8"><span>0453</span><span class="db">-8</span><span class="fr">14.078</span><span>N7QT</span><span>HB INFO ENSEMBLE</span></div>
+      <div class="row js8"><span>0454</span><span class="db">-16</span><span class="fr">14.078</span><span>G0NFT</span><span>SNR -12</span></div>
+      <div class="row js8 own"><span>0455</span><span class="db">-5</span><span class="fr">14.078</span><span>W9XYZ</span><span>K0EDL: GM</span></div>
+      <div class="row js8 cq"><span>0456</span><span class="db">-19</span><span class="fr">14.078</span><span>VK3XDX</span><span>HEARTBEAT QF22</span></div>
+      <div class="row js8 cq"><span>0457</span><span class="db">-13</span><span class="fr">14.078</span><span>EA8TR</span><span>CQ CQ JS8</span></div>
+      <div class="row js8 own"><span>0458</span><span class="db">-7</span><span class="fr">14.078</span><span>VE7CC</span><span>K0EDL: RR TNX</span></div>
+      <div class="row js8"><span>0458</span><span class="db">-22</span><span class="fr">14.078</span><span>BA4RF</span><span>SNR -18</span></div>
+      <div class="row js8 cq"><span>0458</span><span class="db">-10</span><span class="fr">14.078</span><span>ON4KST</span><span>HEARTBEAT JO21</span></div>
+    </div>
+  </section>
+  <section class="pane h-oli">
+    <div class="mini-wf-wrap"><canvas class="mini-wf" id="mini-oli-4"></canvas></div>
+    <div class="ph"><span class="m oli">Olivia</span><span class="meta">14.107.000 · 8/250 · 4 lines</span><span class="engine">engine: fldigi-style</span></div>
+    <div class="cols txt"><span>UTC</span><span>Freq</span><span>Text</span></div>
+    <div class="rows">
+      <div class="row txt cq"><span>0451</span><span class="fr">14.107.2</span><span>CQ CQ DE EA8TR EA8TR K</span></div>
+      <div class="row txt own"><span>0454</span><span class="fr">14.107.2</span><span>K0EDL DE VK3XDX VK3XDX GM</span></div>
+      <div class="row txt"><span>0456</span><span class="fr">14.107.2</span><span>TNX FER CALL BT UR 599 599</span></div>
+      <div class="row txt cq"><span>0458</span><span class="fr">14.106.8</span><span>CQ OLIVIA DE DL1DSH JO31</span></div>
+    </div>
+  </section>
+  <section class="pane h-rtty">
+    <div class="mini-wf-wrap"><canvas class="mini-wf" id="mini-rtty-5"></canvas></div>
+    <div class="ph"><span class="m rtty">RTTY</span><span class="meta">14.083–14.099 · 45.45 baud</span><span class="engine">engine: text decoder</span></div>
+    <div class="cols txt"><span>UTC</span><span>Freq</span><span>Text</span></div>
+    <div class="rows">
+      <div class="row txt cq"><span>0452</span><span class="fr">14.083.0</span><span>CQ CQ DE W1AW W1AW CQ</span></div>
+      <div class="row txt"><span>0453</span><span class="fr">14.085.5</span><span>RYRYRYRYRYRYRYRY</span></div>
+      <div class="row txt own"><span>0454</span><span class="fr">14.083.0</span><span>K0EDL W3LPL 599 045 045</span></div>
+      <div class="row txt cq"><span>0455</span><span class="fr">14.088.2</span><span>CQ TEST KH6YY KH6YY</span></div>
+      <div class="row txt"><span>0456</span><span class="fr">14.083.0</span><span>W3LPL TU 73 DE K0EDL</span></div>
+      <div class="row txt cq"><span>0457</span><span class="fr">14.090.1</span><span>CQ CQ DE S56A S56A TEST</span></div>
+      <div class="row txt"><span>0458</span><span class="fr">14.085.5</span><span>VA7DX 599 012 012</span></div>
+    </div>
+  </section>
+  <section class="pane h-cw">
+    <div class="mini-wf-wrap"><canvas class="mini-wf" id="mini-cw-6"></canvas></div>
+    <div class="ph"><span class="m cw">CW</span><span class="meta">14.026–14.060 · ~28 WPM</span><span class="engine">engine: CW decoder</span></div>
+    <div class="cols txt"><span>UTC</span><span>Freq</span><span>Text</span></div>
+    <div class="rows">
+      <div class="row txt cq"><span>0451</span><span class="fr">14.033.0</span><span>CQ TEST K4AA K4AA TEST</span></div>
+      <div class="row txt own"><span>0452</span><span class="fr">14.041.5</span><span>K0EDL DE F6HKA 5NN TU</span></div>
+      <div class="row txt cq"><span>0453</span><span class="fr">14.026.0</span><span>CQ DX JA1DXY JA1DXY</span></div>
+      <div class="row txt"><span>0454</span><span class="fr">14.033.0</span><span>K4AA 5NN 03</span></div>
+      <div class="row txt cq"><span>0455</span><span class="fr">14.052.0</span><span>CQ CQ DE G0NFT</span></div>
+      <div class="row txt"><span>0456</span><span class="fr">14.041.5</span><span>TNX FER QSO 73</span></div>
+      <div class="row txt cq"><span>0457</span><span class="fr">14.038.0</span><span>CQ TEST N7QT N7QT</span></div>
+      <div class="row txt"><span>0458</span><span class="fr">14.033.0</span><span>TU K4AA QRZ</span></div>
+    </div>
+  </section>
+</main>
+<div class="qso-bar">
+  <div class="lasts">
+    <div>0455  FT8  W9XYZ  EN61  -07</div>
+    <div>0453  FT8  VE7CC  CN89  -03</div>
+  </div>
+  <label>Call <input class="call" value="W9XYZ" readonly></label>
+  <label>RST <input class="sm" value="-07" readonly></label>
+  <label>Exch <input class="sm" value="EN61" readonly></label>
+  <label>Mode
+    <select disabled><option selected>FT8</option><option>FT4</option><option>JS8</option><option>Olivia</option><option>RTTY</option><option>CW</option></select>
+  </label>
+  <label>Freq <input class="sm" value="14074" readonly></label>
+  <button type="button" class="btn tx-only" title="Tune / PTT — disabled in SWL">Tune</button>
+  <span class="tx-lamp tx-only"><i></i><span>TX idle</span></span>
+  <button type="button" class="btn btn-heard" data-open="log"><span class="lbl-qso">LOG</span><span class="lbl-heard">Log heard station</span></button>
+  <div class="legend">
+    <span class="l-cq"><b>CQ</b>calling</span>
+    <span class="l-own"><b>K0EDL</b>own call</span>
+    <span class="l-dx"><b>DX</b>new DXCC</span>
+  </div>
+</div>
+<footer class="statusbar">
+  <button type="button" class="swl-toggle" style="height:20px;font-size:10.5px" title="SWL / Listen-only">SWL</button>
+  <span class="call">K0EDL</span>
+  <span>grid FN30</span>
+  <span class="sep">|</span>
+  <span id="src-status" class="mono">SRC: IC-7760 · 1.92 MS/s</span>
+  <span id="radio-name" hidden>Radio: IC-7760</span>
+  <span id="iq-source" hidden>IQ: USB 3.0 port</span>
+  <span id="iq-rate" class="mono" hidden>1.92 MS/s  ·  1.66 MHz BW</span>
+  <span class="sep">|</span>
+  <span>CPU 18%</span>
+  <span class="sep">|</span>
+  <span class="ok">clock sync 2 ms</span>
+  <span class="sep">|</span>
+  <span class="mono">12:58 SGT · 04:58 UTC</span>
+  <span class="sep">|</span>
+  <span class="wide-note">scope 14.030–14.126 (96 kHz window)</span>
+</footer>
+
+
+<div class="backdrop" id="backdrop" hidden></div>
+<aside class="drawer" id="settings" aria-label="Settings" hidden>
+  <div class="drawer-h"><h2>Settings</h2><button type="button" class="x" data-close="settings" aria-label="Close">×</button></div>
+  <div class="drawer-body">
+    <section>
+      <h3>Station</h3>
+      <div class="field"><label>Call</label><input type="text" value="K0EDL" readonly></div>
+      <div class="field"><label>Operating grid (status)</label><input type="text" value="FN30" readonly></div>
+      <p class="hint">Upload QTH for logs is set separately under Logging and defaults to Oregon (OR, CN85).</p>
+    </section>
+    <section>
+      <h3>Input source</h3>
+      <p class="hint">Compatible with transceivers and standalone SDRs. Device lists, sample rates, gain, and hosts are <strong>mockup / placeholder</strong> values — not claimed per-device specs.</p>
+      <p class="hint" id="src-remote-note" hidden>Host source (read-only). Change it on the host, not in this browser client.</p>
+      <div class="choices" data-set="source">
+        <label><input type="radio" name="source" value="7760" checked> Icom IC-7760 — USB 3.0 IQ, 1.92 MHz <span class="pill-note">transceiver</span></label>
+        <label><input type="radio" name="source" value="g90"> Xiegu G90 — IQ via stereo sound card <span class="pill-note">transceiver</span></label>
+        <label><input type="radio" name="source" value="soapy"> SDR via SoapySDR <span class="pill-note">RX only</span></label>
+        <label><input type="radio" name="source" value="network"> Network IQ (rtl_tcp) <span class="pill-note">RX only</span></label>
+      </div>
+      <div id="src-g90-opts" class="src-opts" hidden>
+        <div class="field"><label>Sound-card sample rate (placeholder)</label>
+          <select id="opt-g90-rate">
+            <option value="96" selected>96 kHz (±48 kHz)</option>
+            <option value="48">48 kHz (±24 kHz)</option>
+          </select>
+        </div>
+      </div>
+      <div id="src-soapy-opts" class="src-opts" hidden>
+        <div class="field"><label>SoapySDR device (placeholder list)</label>
+          <select id="opt-soapy-dev">
+            <option value="rtlsdr" selected>RTL-SDR</option>
+            <option value="airspy">Airspy</option>
+            <option value="sdrplay">SDRplay</option>
+            <option value="hackrf">HackRF</option>
+            <option value="other">Other SoapySDR device</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <div class="field"><label>Sample rate (placeholder)</label><input type="text" id="opt-soapy-rate" value="2.048 MS/s"></div>
+          <div class="field"><label>Center freq (placeholder)</label><input type="text" id="opt-soapy-freq" value="14.074 MHz"></div>
+          <div class="field"><label>Gain (placeholder)</label><input type="text" id="opt-soapy-gain" value="Auto"></div>
+        </div>
+      </div>
+      <div id="src-net-opts" class="src-opts" hidden>
+        <div class="field"><label>rtl_tcp host:port (placeholder — not a real host)</label>
+          <input type="text" id="opt-rtl-tcp" value="sdr-host.tailnet-name.ts.net:1234">
+        </div>
+        <div class="field-row">
+          <div class="field"><label>Sample rate (placeholder)</label><input type="text" id="opt-net-rate" value="2.048 MS/s"></div>
+          <div class="field"><label>Center freq (placeholder)</label><input type="text" id="opt-net-freq" value="14.074 MHz"></div>
+          <div class="field"><label>Gain (placeholder)</label><input type="text" id="opt-net-gain" value="Auto"></div>
+        </div>
+      </div>
+      <p class="hint src-rx-note" id="src-rx-note" hidden>RX-only source: pair with a transceiver to transmit. SWL is on and locked.</p>
+    </section>
+    <section>
+      <h3>Waterfall</h3>
+      <div class="choices" data-set="wf">
+        <label><input type="radio" name="wf" value="shared" checked> One shared waterfall <span class="pill-note">default</span></label>
+        <label><input type="radio" name="wf" value="per-mode"> Waterfall per mode</label>
+        <label><input type="radio" name="wf" value="widezoom"> Wide IC-7760 waterfall + zoomed digital slice</label>
+      </div>
+      <div class="field" style="margin-top:8px"><label>Zoom / slice</label>
+        <select id="opt-slice">
+          <option selected>14.030–14.126 MHz (96 kHz digital slice)</option>
+          <option>14.000–14.350 MHz (20 m band)</option>
+          <option>Full IQ span</option>
+        </select>
+      </div>
+      <div class="field"><label>Palette</label>
+        <select id="opt-palette">
+          <option value="classic" selected>Classic (blue–cyan–yellow)</option>
+          <option value="viridis">Viridis</option>
+          <option value="gray">Grayscale</option>
+        </select>
+      </div>
+    </section>
+    <section>
+      <h3>Theme</h3>
+      <div class="choices" data-set="theme">
+        <label><input type="radio" name="theme" value="dark" checked> Dark</label>
+        <label><input type="radio" name="theme" value="light"> Light</label>
+        <label><input type="radio" name="theme" value="daylight"> Daylight / field (high contrast)</label>
+      </div>
+    </section>
+    <section>
+      <h3>Listen-only (SWL)</h3>
+      <label class="chk"><input type="checkbox" id="opt-swl"> SWL / Listen-only — receive only, never transmit</label>
+      <p class="hint">When on, Tune, PTT and CAT-TX are disabled. You can still log heard stations. LoTW/QRZ contact uploads are blocked or marked as SWL reports only. eQSL / SWL cards stay optional.</p>
+    </section>
+    <section>
+      <h3>Decode engines</h3>
+      <div class="engine-row"><span class="m ft8" style="color:var(--ft8)">FT8</span><span>WSJT-X Improved</span><label class="chk" style="margin-left:auto"><input type="checkbox" data-eng="ft8" checked> On</label></div>
+      <div class="engine-row"><span class="m ft4" style="color:var(--ft4)">FT4</span><span>WSJT-X Improved</span><label class="chk" style="margin-left:auto"><input type="checkbox" data-eng="ft4" checked> On</label></div>
+      <div class="engine-row"><span class="m js8" style="color:var(--js8)">JS8</span><span>JS8Call</span><label class="chk" style="margin-left:auto"><input type="checkbox" data-eng="js8" checked> On</label></div>
+      <div class="engine-row"><span class="m oli" style="color:var(--oli)">Olivia</span><span>fldigi-style</span><label class="chk" style="margin-left:auto"><input type="checkbox" data-eng="oli" checked> On</label></div>
+      <div class="engine-row"><span class="m rtty" style="color:var(--rtty)">RTTY</span><span>fldigi-style</span><label class="chk" style="margin-left:auto"><input type="checkbox" data-eng="rtty" checked> On</label></div>
+      <div class="engine-row"><span class="m cw" style="color:var(--cw)">CW</span><span>fldigi-style</span><label class="chk" style="margin-left:auto"><input type="checkbox" data-eng="cw" checked> On</label></div>
+      <div class="engine-row"><span class="m psk" style="color:var(--psk)">PSK31</span><span>fldigi-style</span><label class="chk" style="margin-left:auto"><input type="checkbox" data-eng="psk" checked> On</label></div>
+    </section>
+    <section>
+      <h3>Time display</h3>
+      <div class="choices" data-set="time">
+        <label><input type="radio" name="time" value="both" checked> UTC and SGT</label>
+        <label><input type="radio" name="time" value="utc"> UTC only</label>
+        <label><input type="radio" name="time" value="sgt"> SGT only</label>
+      </div>
+    </section>
+    <section>
+      <h3>Clock sync</h3>
+      <p class="hint">Status: <span class="ok">OK, 2 ms</span> versus UTC. Source: system clock (placeholder). No transmit if offset exceeds a safe limit — in SWL mode this never matters because TX is off.</p>
+    </section>
+    <section>
+      <h3>Remote access</h3>
+      <label class="chk"><input type="checkbox" id="opt-web"> Enable web server (browser client)</label>
+      <div class="field"><label>Bind address</label><input type="text" value="127.0.0.1" id="opt-bind"></div>
+      <div class="field"><label>Port</label><input type="number" value="8443" id="opt-port"></div>
+      <div class="choices" data-set="access">
+        <label><input type="radio" name="access" value="tailscale" checked> Tailscale only (recommended)</label>
+        <label><input type="radio" name="access" value="lan"> LAN (not recommended)</label>
+      </div>
+      <div class="field"><label>Auth token / passcode (masked placeholder — not a real secret)</label><input type="password" value="••••••••••••" readonly></div>
+      <label class="chk"><input type="checkbox" id="opt-ro" checked> Read-only default for remote viewers</label>
+      <label class="chk"><input type="checkbox" id="opt-txlock" checked> TX lock (remote cannot transmit unless explicitly enabled)</label>
+      <p class="hint">Example host, placeholder only: tdigi-host.tailnet-name.ts.net:8443</p>
+    </section>
+    <section>
+      <h3>Logging</h3>
+      <p class="hint">Local ADIF, LoTW (via TQSL), QRZ Logbook, optional eQSL, and contest-logger hooks (N1MM Logger+ UDP, Cabrillo) are available in the Logging panel.</p>
+      <p class="hint">Default upload QTH: Oregon, OR, CN85. Only the 7.190 HHH net uses New York, FN30, as a per-contact override.</p>
+      <div class="btn-row"><button type="button" data-open="log">Open Logging panel</button></div>
+    </section>
+  </div>
+</aside>
+<aside class="drawer wide" id="logging" aria-label="Logging" hidden>
+  <div class="drawer-h"><h2>Logging</h2><button type="button" class="x" data-close="log" aria-label="Close">×</button></div>
+  <div class="drawer-body">
+    <div class="swl-log-note">SWL mode is on. Two-way contact uploads to LoTW and QRZ are disabled. You can still keep a local heard-station ADIF and, optionally, send SWL reports / eQSL SWL cards. Nothing here is a real upload.</div>
+    <section>
+      <h3>Upload QTH</h3>
+      <div class="qth-default"><strong>Default for uploads:</strong> Oregon, OR, CN85 · station call K0EDL<br>
+        <span style="color:var(--dim);font-size:12px">7.188 and the 3905 net also use Oregon. Only the 7.190 HHH net uses New York, FN30, as a per-contact override (example row below).</span>
+      </div>
+    </section>
+    <section>
+      <h3>Local ADIF</h3>
+      <div class="btn-row">
+        <button type="button">Export ADIF</button>
+        <button type="button">Import ADIF</button>
+        <button type="button" class="btn-heard">Log heard station</button>
+      </div>
+      <table class="log-table" style="margin-top:10px">
+        <thead><tr><th>UTC</th><th>Mode</th><th>Freq</th><th>Call</th><th>RST</th><th>Grid</th><th>Upload QTH</th></tr></thead>
+        <tbody>
+          <tr><td>04:55</td><td>FT8</td><td>14.074</td><td>W9XYZ</td><td>-07</td><td>EN61</td><td>OR, CN85</td></tr>
+          <tr><td>04:53</td><td>FT8</td><td>14.074</td><td>VE7CC</td><td>-03</td><td>CN89</td><td>OR, CN85</td></tr>
+          <tr><td>04:54</td><td>RTTY</td><td>14.083</td><td>W3LPL</td><td>599</td><td>FM19</td><td>OR, CN85</td></tr>
+          <tr class="override"><td>02:10</td><td>SSB</td><td>7.190</td><td>K2ABC</td><td>59</td><td>FN20</td><td>NY, FN30 (override · HHH net)</td></tr>
+          <tr><td>04:52</td><td>CW</td><td>14.041</td><td>F6HKA</td><td>5NN</td><td>JN18</td><td>OR, CN85</td></tr>
+        </tbody>
+      </table>
+    </section>
+    <section>
+      <h3>LoTW</h3>
+      <div class="stat-grid">
+        <div class="stat-card"><div class="k">TQSL</div><div class="v">Ready (placeholder)</div></div>
+        <div class="stat-card"><div class="k">Last upload</div><div class="v">2 Dec 2026, 21:14 SGT</div></div>
+        <div class="stat-card"><div class="k">Confirmations</div><div class="v">165</div></div>
+        <div class="stat-card"><div class="k">Queued</div><div class="v">3</div></div>
+      </div>
+      <div class="btn-row"><button type="button" class="primary upload-qso">Upload QSOs via TQSL</button></div>
+      <p class="hint">In SWL mode this button stays disabled — LoTW does not accept SWL heard-station reports as QSOs.</p>
+    </section>
+    <section>
+      <h3>QRZ Logbook</h3>
+      <div class="field"><label>API key (masked placeholder — not a real key)</label><input type="password" value="••••••••••••••••" readonly></div>
+      <label class="chk upload-qso"><input type="checkbox" checked> Auto-upload QSOs</label>
+      <p class="hint">Status: last push OK (placeholder) · book #487476</p>
+      <div class="btn-row"><button type="button" class="upload-qso">Upload now</button></div>
+    </section>
+    <section>
+      <h3>eQSL / SWL cards</h3>
+      <label class="chk"><input type="checkbox"> Enable eQSL (optional)</label>
+      <label class="chk"><input type="checkbox"> Allow SWL card / heard-station reports</label>
+      <p class="hint">Optional. In SWL mode this is the path for heard-station reports, not two-way QSL credits.</p>
+    </section>
+    <section>
+      <h3>Contest logger hooks</h3>
+      <div class="field"><label>Contest</label>
+        <select>
+          <option selected>CQ WW CW</option>
+          <option>CQ WW SSB</option>
+          <option>ARRL DX</option>
+          <option>FT8 Contest</option>
+          <option>None / casual</option>
+        </select>
+      </div>
+      <div class="field row"><label>Exchange</label><input type="text" value="599 03" style="width:120px">
+        <label class="chk"><input type="checkbox" checked> Dupe check</label>
+        <label class="chk"><input type="checkbox" checked> Multipliers</label>
+      </div>
+      <label class="chk"><input type="checkbox" checked> N1MM Logger+ UDP broadcast (127.0.0.1:12060)</label>
+      <div class="btn-row"><button type="button">Export Cabrillo</button></div>
+      <p class="hint">Hooks only — this mockup does not send UDP or write a real Cabrillo file.</p>
+    </section>
+  </div>
+</aside>
+
+</div>
+<script>
+
+
+(function(){
+  function resize(c){
+    const r=c.getBoundingClientRect();
+    const dpr=Math.min(window.devicePixelRatio||1,2);
+    const w=Math.max(1,Math.floor(r.width*dpr));
+    const h=Math.max(1,Math.floor(r.height*dpr));
+    if(c.width!==w||c.height!==h){c.width=w;c.height=h;return true;}
+    return false;
+  }
+  function hash(i){i|=0;i=Math.imul(i^i>>>16,2246822519);i=Math.imul(i^i>>>13,3266489917);return ((i^i>>>16)>>>0)/4294967296;}
+  function cmap(v){
+    v=Math.max(0,Math.min(1,v));
+    if(v<0.22){const t=v/0.22;return [4+t*8,6+t*18,14+t*50];}
+    if(v<0.45){const t=(v-0.22)/0.23;return [8+t*10,24+t*70,64+t*110];}
+    if(v<0.65){const t=(v-0.45)/0.20;return [18+t*20,94+t*90,174-t*40];}
+    if(v<0.82){const t=(v-0.65)/0.17;return [38+t*180,184+t*40,134-t*90];}
+    const t=(v-0.82)/0.18;return [218+t*37,224+t*31,44+t*200];
+  }
+  window.tdigiScope=function(specId,wfId,opts){
+    const spec=document.getElementById(specId);
+    const wf=document.getElementById(wfId);
+    if(!wf)return;
+    const signals=opts.signals||[];
+    let frame=0, seeded=false, freeze=false;
+    function lineData(w,seed){
+      const arr=new Float32Array(w);
+      for(let x=0;x<w;x++){
+        const n=0.12+0.10*hash(seed*131+x*17)+0.05*hash(seed*7+x);
+        arr[x]=n;
+      }
+      for(const s of signals){
+        const cx=s.f*(w-1);
+        const wid=s.w*w;
+        const amp=s.a*(0.82+0.18*Math.sin(frame*0.07+s.f*40));
+        const x0=Math.max(0,Math.floor(cx-wid*4));
+        const x1=Math.min(w-1,Math.ceil(cx+wid*4));
+        for(let x=x0;x<=x1;x++){
+          const d=(x-cx)/wid;
+          arr[x]+=amp*Math.exp(-0.5*d*d);
+        }
+        if(s.cluster){
+          for(let k=0;k<s.cluster;k++){
+            const ox=cx+(hash(seed+k*99)-0.5)*s.span*w;
+            const a=amp*(0.25+0.55*hash(seed+k*3+frame));
+            const ww=wid*0.35;
+            const z0=Math.max(0,Math.floor(ox-ww*3));
+            const z1=Math.min(w-1,Math.ceil(ox+ww*3));
+            for(let x=z0;x<=z1;x++){
+              const d=(x-ox)/ww;
+              arr[x]+=a*Math.exp(-0.5*d*d);
+            }
+          }
+        }
+      }
+      return arr;
+    }
+    function paintLine(img,y,w,h,data){
+      const row=y*w*4;
+      for(let x=0;x<w;x++){
+        const [r,g,b]=cmap(data[x]*0.55);
+        const i=row+x*4;
+        img.data[i]=r;img.data[i+1]=g;img.data[i+2]=b;img.data[i+3]=255;
+      }
+    }
+    function drawSpec(data){
+      if(!spec)return;
+      resize(spec);
+      const ctx=spec.getContext('2d');
+      const w=spec.width,h=spec.height;
+      ctx.fillStyle='#07080c';
+      ctx.fillRect(0,0,w,h);
+      ctx.beginPath();
+      ctx.moveTo(0,h);
+      for(let x=0;x<w;x++){
+        const y=h-Math.min(h-1,data[x]*h*0.72);
+        ctx.lineTo(x,y);
+      }
+      ctx.lineTo(w,h);
+      ctx.closePath();
+      const g=ctx.createLinearGradient(0,0,0,h);
+      g.addColorStop(0,'rgba(110,231,183,0.45)');
+      g.addColorStop(1,'rgba(110,231,183,0.02)');
+      ctx.fillStyle=g;
+      ctx.fill();
+      ctx.strokeStyle='rgba(167,243,208,0.85)';
+      ctx.lineWidth=Math.max(1,w/900);
+      ctx.beginPath();
+      for(let x=0;x<w;x++){
+        const y=h-Math.min(h-1,data[x]*h*0.72);
+        if(x===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+      }
+      ctx.stroke();
+    }
+    function tick(){
+      const changed=resize(wf);
+      const ctx=wf.getContext('2d');
+      const w=wf.width,h=wf.height;
+      if(!seeded||changed){
+        const img=ctx.createImageData(w,h);
+        for(let y=0;y<h;y++){
+          paintLine(img,y,w,h,lineData(w,1000+y*13));
+        }
+        ctx.putImageData(img,0,0);
+        seeded=true;
+        drawSpec(lineData(w,1000));
+      }else if(!freeze){
+        ctx.drawImage(wf,0,1);
+        const img=ctx.getImageData(0,0,w,1);
+        const data=lineData(w,2000+frame);
+        for(let x=0;x<w;x++){
+          const [r,g,b]=cmap(data[x]*0.55);
+          const i=x*4;img.data[i]=r;img.data[i+1]=g;img.data[i+2]=b;img.data[i+3]=255;
+        }
+        ctx.putImageData(img,0,0);
+        drawSpec(data);
+      }
+      frame++;
+      requestAnimationFrame(tick);
+    }
+    window.addEventListener('resize',function(){seeded=false;});
+    requestAnimationFrame(tick);
+  };
+  window.tdigiRadio=function(){
+    const root=document.querySelector('[data-radios]');
+    if(!root)return;
+    root.addEventListener('click',function(e){
+      const b=e.target.closest('button');
+      if(!b)return;
+      root.querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));
+      const iq=document.getElementById('iq-source');
+      const sr=document.getElementById('iq-rate');
+      if(b.dataset.r==='g90'){
+        if(iq)iq.textContent='IQ: 3.5 mm analogue (sound card)';
+        if(sr)sr.textContent='96 kHz  ·  ±48 kHz';
+      }else{
+        if(iq)iq.textContent='IQ: USB 3.0 port';
+        if(sr)sr.textContent='1.92 MS/s  ·  1.66 MHz BW';
+      }
+    });
+  };
+})();
+
+
+(function(){
+  const tabs=document.getElementById("tabs");
+  if(tabs){
+    tabs.addEventListener("click",function(e){
+      const b=e.target.closest(".tab");
+      if(!b)return;
+      tabs.querySelectorAll(".tab").forEach(x=>x.classList.remove("on"));
+      b.classList.add("on");
+      document.querySelectorAll(".mode-panel").forEach(p=>{
+        p.classList.toggle("on", p.getAttribute("data-panel")===b.getAttribute("data-tab"));
+      });
+    });
+  }
+  const filters=document.getElementById("filters");
+  if(filters){
+    filters.addEventListener("click",function(e){
+      const b=e.target.closest("[data-filter]");
+      if(!b)return;
+      filters.querySelectorAll("[data-filter]").forEach(x=>x.classList.remove("on"));
+      b.classList.add("on");
+      const f=b.getAttribute("data-filter");
+      document.querySelectorAll("#feed .feed-row").forEach(r=>{
+        r.classList.toggle("hide", f!=="all" && r.getAttribute("data-mode")!==f);
+      });
+    });
+  }
+  const rootEl=document.querySelector("[data-radios]");
+  if(rootEl){
+    rootEl.addEventListener("click",function(e){
+      const b=e.target.closest("button");
+      if(!b)return;
+      const name=document.getElementById("radio-name");
+      if(name) name.textContent = b.dataset.r==="g90" ? "Radio: Xiegu G90" : "Radio: IC-7760";
+    });
+  }
+})();
+
+
+  
+
+(function(){
+  function resize(c){
+    const r=c.getBoundingClientRect();
+    if(r.width<2||r.height<2)return false;
+    const dpr=Math.min(window.devicePixelRatio||1,2);
+    const w=Math.max(1,Math.floor(r.width*dpr));
+    const h=Math.max(1,Math.floor(r.height*dpr));
+    if(c.width!==w||c.height!==h){c.width=w;c.height=h;return true;}
+    return false;
+  }
+  function hash(i){i|=0;i=Math.imul(i^i>>>16,2246822519);i=Math.imul(i^i>>>13,3266489917);return ((i^i>>>16)>>>0)/4294967296;}
+  function cmap(v){
+    v=Math.max(0,Math.min(1,v));
+    const pal=document.body.getAttribute("data-palette")||"classic";
+    if(pal==="gray"){const g=Math.floor(12+v*230);return [g,g,g];}
+    if(pal==="viridis"){
+      if(v<0.25){const t=v/0.25;return [68+t*12,1+t*50,84+t*40];}
+      if(v<0.5){const t=(v-0.25)/0.25;return [80+t*20,51+t*70,124-t*40];}
+      if(v<0.75){const t=(v-0.5)/0.25;return [33+t*60,144+t*40,140-t*80];}
+      const t=(v-0.75)/0.25;return [94+t*159,184+t*37,60-t*20];
+    }
+    if(v<0.22){const t=v/0.22;return [4+t*8,6+t*18,14+t*50];}
+    if(v<0.45){const t=(v-0.22)/0.23;return [8+t*10,24+t*70,64+t*110];}
+    if(v<0.65){const t=(v-0.45)/0.20;return [18+t*20,94+t*90,174-t*40];}
+    if(v<0.82){const t=(v-0.65)/0.17;return [38+t*180,184+t*40,134-t*90];}
+    const t=(v-0.82)/0.18;return [218+t*37,224+t*31,44+t*200];
+  }
+  window.tdigiScope=function(specId,wfId,opts){
+    const spec=document.getElementById(specId);
+    const wf=document.getElementById(wfId);
+    if(!wf)return;
+    const signals=(opts&&opts.signals)||[];
+    let frame=0, seeded=false;
+    function lineData(w,seed){
+      const arr=new Float32Array(w);
+      for(let x=0;x<w;x++){
+        arr[x]=0.12+0.10*hash(seed*131+x*17)+0.05*hash(seed*7+x);
+      }
+      for(const s of signals){
+        const cx=s.f*(w-1);
+        const wid=Math.max(1,s.w*w);
+        const amp=s.a*(0.82+0.18*Math.sin(frame*0.07+s.f*40));
+        const x0=Math.max(0,Math.floor(cx-wid*4));
+        const x1=Math.min(w-1,Math.ceil(cx+wid*4));
+        for(let x=x0;x<=x1;x++){
+          const d=(x-cx)/wid;
+          arr[x]+=amp*Math.exp(-0.5*d*d);
+        }
+        if(s.cluster){
+          for(let k=0;k<s.cluster;k++){
+            const ox=cx+(hash(seed+k*99)-0.5)*s.span*w;
+            const a=amp*(0.25+0.55*hash(seed+k*3+frame));
+            const ww=wid*0.35;
+            const z0=Math.max(0,Math.floor(ox-ww*3));
+            const z1=Math.min(w-1,Math.ceil(ox+ww*3));
+            for(let x=z0;x<=z1;x++){
+              const d=(x-ox)/ww;
+              arr[x]+=a*Math.exp(-0.5*d*d);
+            }
+          }
+        }
+      }
+      return arr;
+    }
+    function drawSpec(data){
+      if(!spec)return;
+      resize(spec);
+      const ctx=spec.getContext("2d");
+      const w=spec.width,h=spec.height;
+      ctx.fillStyle="#07080c";
+      ctx.fillRect(0,0,w,h);
+      const g=ctx.createLinearGradient(0,0,0,h);
+      g.addColorStop(0,"rgba(110,231,183,0.45)");
+      g.addColorStop(1,"rgba(110,231,183,0.02)");
+      ctx.beginPath();ctx.moveTo(0,h);
+      for(let x=0;x<w;x++){ctx.lineTo(x,h-Math.min(h-1,data[x]*h*0.72));}
+      ctx.lineTo(w,h);ctx.closePath();ctx.fillStyle=g;ctx.fill();
+      ctx.strokeStyle="rgba(167,243,208,0.85)";
+      ctx.lineWidth=Math.max(1,w/900);
+      ctx.beginPath();
+      for(let x=0;x<w;x++){
+        const y=h-Math.min(h-1,data[x]*h*0.72);
+        if(x===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+      }
+      ctx.stroke();
+    }
+    function tick(){
+      const changed=resize(wf);
+      const ctx=wf.getContext("2d");
+      const w=wf.width,h=wf.height;
+      if(w<2||h<2){requestAnimationFrame(tick);return;}
+      if(!seeded||changed){
+        const img=ctx.createImageData(w,h);
+        for(let y=0;y<h;y++){
+          const data=lineData(w,1000+y*13);
+          const row=y*w*4;
+          for(let x=0;x<w;x++){
+            const [r,g,b]=cmap(data[x]*0.55);
+            img.data[row+x*4]=r;img.data[row+x*4+1]=g;img.data[row+x*4+2]=b;img.data[row+x*4+3]=255;
+          }
+        }
+        ctx.putImageData(img,0,0);
+        seeded=true;
+        drawSpec(lineData(w,1000));
+      }else{
+        ctx.drawImage(wf,0,1);
+        const img=ctx.getImageData(0,0,w,1);
+        const data=lineData(w,2000+frame);
+        for(let x=0;x<w;x++){
+          const [r,g,b]=cmap(data[x]*0.55);
+          const i=x*4;img.data[i]=r;img.data[i+1]=g;img.data[i+2]=b;img.data[i+3]=255;
+        }
+        ctx.putImageData(img,0,0);
+        drawSpec(data);
+      }
+      frame++;
+      requestAnimationFrame(tick);
+    }
+    window.addEventListener("resize",function(){seeded=false;});
+    requestAnimationFrame(tick);
+  };
+})();
+
+tdigiScope("spec","wf",{signals:[
+    {f:0.031,a:0.70,w:0.004},{f:0.115,a:0.85,w:0.0035},{f:0.229,a:0.60,w:0.003},
+    {f:0.417,a:0.55,w:0.002,cluster:3,span:0.010},
+    {f:0.458,a:0.95,w:0.003,cluster:14,span:0.028},
+    {f:0.500,a:0.80,w:0.003,cluster:6,span:0.020},
+    {f:0.521,a:0.90,w:0.003,cluster:8,span:0.018},
+    {f:0.552,a:0.70,w:0.004},{f:0.604,a:0.65,w:0.004},{f:0.625,a:0.50,w:0.003},
+    {f:0.802,a:0.75,w:0.006}
+  ]});
+tdigiScope("spec-wide","wf-wide",{signals:[
+    {f:0.12,a:0.45,w:0.003,cluster:5,span:0.03},
+    {f:0.28,a:0.35,w:0.002},
+    {f:0.502,a:1.0,w:0.004,cluster:18,span:0.04},
+    {f:0.70,a:0.4,w:0.003,cluster:4,span:0.02},
+    {f:0.88,a:0.3,w:0.002}
+  ]});
+tdigiScope("spec-zoom","wf-zoom",{signals:[
+    {f:0.031,a:0.70,w:0.004},{f:0.115,a:0.85,w:0.0035},{f:0.229,a:0.60,w:0.003},
+    {f:0.417,a:0.55,w:0.002,cluster:3,span:0.010},
+    {f:0.458,a:0.95,w:0.003,cluster:14,span:0.028},
+    {f:0.500,a:0.80,w:0.003,cluster:6,span:0.020},
+    {f:0.521,a:0.90,w:0.003,cluster:8,span:0.018},
+    {f:0.552,a:0.70,w:0.004},{f:0.604,a:0.65,w:0.004},{f:0.625,a:0.50,w:0.003},
+    {f:0.802,a:0.75,w:0.006}
+  ]});
+["ft8","ft4","js8","oli","rtty","cw","psk"].forEach(function(m){
+  tdigiScope(null,"pm-"+m,{signals:[
+    {f:0.031,a:0.70,w:0.004},{f:0.115,a:0.85,w:0.0035},{f:0.229,a:0.60,w:0.003},
+    {f:0.417,a:0.55,w:0.002,cluster:3,span:0.010},
+    {f:0.458,a:0.95,w:0.003,cluster:14,span:0.028},
+    {f:0.500,a:0.80,w:0.003,cluster:6,span:0.020},
+    {f:0.521,a:0.90,w:0.003,cluster:8,span:0.018},
+    {f:0.552,a:0.70,w:0.004},{f:0.604,a:0.65,w:0.004},{f:0.625,a:0.50,w:0.003},
+    {f:0.802,a:0.75,w:0.006}
+  ]});
+});
+document.querySelectorAll("canvas.mini-wf").forEach(function(c,i){
+  if(!c.id) c.id="mini-auto-"+i;
+  tdigiScope(null,c.id,{signals:[
+    {f:0.031,a:0.70,w:0.004},{f:0.115,a:0.85,w:0.0035},{f:0.229,a:0.60,w:0.003},
+    {f:0.417,a:0.55,w:0.002,cluster:3,span:0.010},
+    {f:0.458,a:0.95,w:0.003,cluster:14,span:0.028},
+    {f:0.500,a:0.80,w:0.003,cluster:6,span:0.020},
+    {f:0.521,a:0.90,w:0.003,cluster:8,span:0.018},
+    {f:0.552,a:0.70,w:0.004},{f:0.604,a:0.65,w:0.004},{f:0.625,a:0.50,w:0.003},
+    {f:0.802,a:0.75,w:0.006}
+  ]});
+});
+if(typeof tdigiRadio==="function") tdigiRadio();
+(function(){
+  const body=document.body;
+  const backdrop=document.getElementById("backdrop");
+
+  function setOpen(id, on){
+    const el=document.getElementById(id==="log"?"logging":id);
+    if(!el||!backdrop)return;
+    el.classList.toggle("open", on);
+    el.hidden=!on;
+    const other=id==="settings"?"logging":"settings";
+    const o=document.getElementById(other);
+    if(on && o){o.classList.remove("open");o.hidden=true;}
+    const any=document.querySelector(".drawer.open");
+    backdrop.classList.toggle("open", !!any);
+    backdrop.hidden=!any;
+  }
+  document.addEventListener("click",function(e){
+    const open=e.target.closest("[data-open]");
+    if(open){ e.preventDefault(); setOpen(open.getAttribute("data-open"), true); return; }
+    const close=e.target.closest("[data-close]");
+    if(close){ setOpen(close.getAttribute("data-close")||"settings", false); return; }
+    if(e.target===backdrop){ setOpen("settings",false); setOpen("log",false); }
+  });
+  document.addEventListener("keydown",function(e){
+    if(e.key==="Escape"){ setOpen("settings",false); setOpen("log",false); }
+  });
+
+  function setSwl(on){
+    if(body.getAttribute("data-swl-locked")==="1") on=true;
+    body.classList.toggle("swl", on);
+    document.querySelectorAll(".swl-toggle").forEach(b=>b.setAttribute("aria-pressed", on?"true":"false"));
+    const cb=document.getElementById("opt-swl");
+    if(cb) cb.checked=on;
+    if(typeof refreshSrcStatus==="function") refreshSrcStatus();
+  }
+  document.querySelectorAll(".swl-toggle").forEach(b=>{
+    b.addEventListener("click",function(){
+      if(b.disabled || body.getAttribute("data-swl-locked")==="1") return;
+      setSwl(!body.classList.contains("swl"));
+    });
+  });
+  const swlCb=document.getElementById("opt-swl");
+  if(swlCb) swlCb.addEventListener("change",function(){ setSwl(this.checked); });
+  if(body.classList.contains("swl")) setSwl(true);
+
+  function isRxOnlySource(v){ return v==="soapy"||v==="network"; }
+  const SOAPY_META={
+    rtlsdr:{label:"RTL-SDR",rate:"2.048 MS/s"},
+    airspy:{label:"Airspy",rate:"6 MS/s"},
+    sdrplay:{label:"SDRplay",rate:"2 MS/s"},
+    hackrf:{label:"HackRF",rate:"8 MS/s"},
+    other:{label:"SoapySDR",rate:"2 MS/s"}
+  };
+  function currentSource(){
+    const el=document.querySelector("[data-set='source'] input:checked");
+    return el?el.value:"7760";
+  }
+  function srcStatusText(){
+    const v=currentSource();
+    let text="SRC: IC-7760 · 1.92 MS/s";
+    if(v==="g90"){
+      const r=document.getElementById("opt-g90-rate");
+      text="SRC: G90 · "+((r&&r.value==="48")?"48 kHz":"96 kHz");
+    }else if(v==="soapy"){
+      const d=document.getElementById("opt-soapy-dev");
+      const meta=SOAPY_META[(d&&d.value)||"rtlsdr"]||SOAPY_META.rtlsdr;
+      const rateEl=document.getElementById("opt-soapy-rate");
+      const rate=(rateEl&&rateEl.value.trim())||meta.rate;
+      text="SRC: "+meta.label+" · "+rate;
+    }else if(v==="network"){
+      const rateEl=document.getElementById("opt-net-rate");
+      text="SRC: rtl_tcp · "+((rateEl&&rateEl.value.trim())||"2.048 MS/s");
+    }
+    if(document.body.classList.contains("swl")) text+=" · SWL";
+    return text;
+  }
+  function refreshSrcStatus(){
+    const el=document.getElementById("src-status");
+    if(el) el.textContent=srcStatusText();
+  }
+  function lockSwl(lock){
+    body.setAttribute("data-swl-locked", lock?"1":"0");
+    document.querySelectorAll(".swl-toggle").forEach(b=>{
+      b.disabled=!!lock;
+      b.setAttribute("aria-disabled", lock?"true":"false");
+    });
+    const cb=document.getElementById("opt-swl");
+    if(cb) cb.disabled=!!lock;
+    const note=document.getElementById("src-rx-note");
+    if(note) note.hidden=!lock;
+    if(lock) setSwl(true);
+  }
+  function applySource(v){
+    document.querySelectorAll(".src-opts").forEach(p=>{ p.hidden=true; });
+    if(v==="g90"){ const p=document.getElementById("src-g90-opts"); if(p)p.hidden=false; }
+    if(v==="soapy"){ const p=document.getElementById("src-soapy-opts"); if(p)p.hidden=false; }
+    if(v==="network"){ const p=document.getElementById("src-net-opts"); if(p)p.hidden=false; }
+    lockSwl(isRxOnlySource(v));
+    document.querySelectorAll("[data-radios] button").forEach(x=>{
+      if(v==="7760") x.classList.toggle("on", x.dataset.r==="7760");
+      else if(v==="g90") x.classList.toggle("on", x.dataset.r==="g90");
+      else x.classList.remove("on");
+    });
+    const iq=document.getElementById("iq-source");
+    const sr=document.getElementById("iq-rate");
+    const name=document.getElementById("radio-name");
+    if(v==="7760"){
+      if(iq)iq.textContent="IQ: USB 3.0 port";
+      if(sr)sr.textContent="1.92 MS/s  ·  1.66 MHz BW";
+      if(name)name.textContent="Radio: IC-7760";
+    }else if(v==="g90"){
+      const r=document.getElementById("opt-g90-rate");
+      if(iq)iq.textContent="IQ: 3.5 mm analogue (sound card)";
+      if(sr)sr.textContent=(r&&r.value==="48")?"48 kHz  ·  ±24 kHz":"96 kHz  ·  ±48 kHz";
+      if(name)name.textContent="Radio: Xiegu G90";
+    }else if(v==="soapy"){
+      const d=document.getElementById("opt-soapy-dev");
+      const meta=SOAPY_META[(d&&d.value)||"rtlsdr"]||SOAPY_META.rtlsdr;
+      if(iq)iq.textContent="IQ: SoapySDR (placeholder)";
+      if(sr)sr.textContent=meta.rate+"  ·  mockup";
+      if(name)name.textContent="SDR: "+meta.label;
+    }else{
+      if(iq)iq.textContent="IQ: rtl_tcp (placeholder)";
+      if(sr)sr.textContent="2.048 MS/s  ·  mockup";
+      if(name)name.textContent="Network IQ";
+    }
+    refreshSrcStatus();
+  }
+  function applyRadio(v){
+    if(v==="g90-96"||v==="g90-48"){
+      const r=document.getElementById("opt-g90-rate");
+      if(r) r.value=v==="g90-48"?"48":"96";
+      const el=document.querySelector("[data-set='source'] input[value='g90']");
+      if(el){ el.checked=true; }
+      applySource("g90");
+    }else{
+      const el=document.querySelector("[data-set='source'] input[value='7760']");
+      if(el){ el.checked=true; }
+      applySource("7760");
+    }
+  }
+  document.querySelectorAll("[data-set='source'] input").forEach(i=>{
+    i.addEventListener("change",function(){ if(this.checked) applySource(this.value); });
+  });
+  const soapyDev=document.getElementById("opt-soapy-dev");
+  if(soapyDev) soapyDev.addEventListener("change",function(){
+    const meta=SOAPY_META[this.value]||SOAPY_META.rtlsdr;
+    const rate=document.getElementById("opt-soapy-rate");
+    if(rate) rate.value=meta.rate;
+    applySource("soapy");
+  });
+  ["opt-g90-rate","opt-soapy-rate","opt-net-rate"].forEach(function(id){
+    const el=document.getElementById(id);
+    if(el) el.addEventListener("change",function(){ applySource(currentSource()); });
+  });
+  document.querySelectorAll("[data-set='radio'] input").forEach(i=>{
+    i.addEventListener("change",function(){ if(this.checked) applyRadio(this.value); });
+  });
+  document.querySelectorAll("[data-radios]").forEach(root=>{
+    root.addEventListener("click",function(){
+      const on=root.querySelector("button.on");
+      const v=on && on.dataset.r==="g90"?"g90":"7760";
+      const el=document.querySelector("[data-set='source'] input[value='"+v+"']");
+      if(el){ el.checked=true; }
+      applySource(v);
+    });
+  });
+
+  document.querySelectorAll("[data-set='wf'] input").forEach(i=>{
+    i.addEventListener("change",function(){ if(this.checked) body.setAttribute("data-wf", this.value); });
+  });
+  document.querySelectorAll("[data-set='theme'] input").forEach(i=>{
+    i.addEventListener("change",function(){ if(this.checked) body.setAttribute("data-theme", this.value); });
+  });
+  document.querySelectorAll("[data-set='time'] input").forEach(i=>{
+    i.addEventListener("change",function(){ if(this.checked) body.setAttribute("data-time", this.value); });
+  });
+  document.querySelectorAll("input[data-eng]").forEach(i=>{
+    i.addEventListener("change",function(){ body.setAttribute("data-"+this.getAttribute("data-eng"), this.checked?"on":"off"); });
+  });
+
+  const pal=document.getElementById("opt-palette");
+  if(pal) pal.addEventListener("change",function(){ body.setAttribute("data-palette", this.value); });
+
+  // default attrs
+  if(!body.getAttribute("data-wf")) body.setAttribute("data-wf","shared");
+  if(!body.getAttribute("data-theme")) body.setAttribute("data-theme","dark");
+  if(!body.getAttribute("data-time")) body.setAttribute("data-time","both");
+
+  // sync theme radio to body
+  const th=body.getAttribute("data-theme");
+  document.querySelectorAll("[data-set='theme'] input").forEach(i=>{ i.checked=i.value===th; });
+  if(body.classList.contains("swl")){
+    const c=document.getElementById("opt-swl"); if(c)c.checked=true;
+  }
+
+  // remote role
+  document.querySelectorAll("[data-roles] button").forEach(b=>{
+    b.addEventListener("click",function(){
+      document.querySelectorAll("[data-roles] button").forEach(x=>x.classList.toggle("on",x===b));
+      body.setAttribute("data-role", b.dataset.role);
+      if(b.dataset.role==="viewer") setSwl(true);
+    });
+  });
+
+  // mode tabs can also filter a combined feed (remote client)
+  const tabsEl=document.getElementById("tabs");
+  const feedEl=document.getElementById("feed");
+  if(tabsEl && feedEl){
+    tabsEl.addEventListener("click",function(e){
+      const b=e.target.closest("[data-tab]");
+      if(!b)return;
+      const f=b.getAttribute("data-tab");
+      if(!f)return;
+      feedEl.querySelectorAll(".feed-row").forEach(r=>{
+        r.classList.toggle("hide", f!=="all" && r.getAttribute("data-mode")!==f);
+      });
+    });
+  }
+
+
+  // apply input source last, after all helpers exist
+  (function bootInputSource(){
+    if(document.body.hasAttribute("data-remote-client")){
+      document.querySelectorAll("[data-set='source'] input, .src-opts input, .src-opts select").forEach(function(el){ el.disabled=true; });
+      const rn=document.getElementById("src-remote-note");
+      if(rn) rn.hidden=false;
+    }
+    var v="7760";
+    try{
+      var q=new URLSearchParams(location.search);
+      if(q.get("device")){
+        var d=document.getElementById("opt-soapy-dev");
+        if(d) d.value=q.get("device");
+      }
+      if(q.get("source")) v=q.get("source");
+    }catch(e){}
+    var el=document.querySelector("[data-set='source'] input[value='"+v+"']");
+    if(el) el.checked=true;
+    applySource(v);
+    try{
+      var q2=new URLSearchParams(location.search);
+      if(q2.get("settings")==="1" && typeof setOpen==="function") setOpen("settings", true);
+    }catch(e){}
+    document.documentElement.setAttribute("data-boot-src", srcStatusText());
+  })();
+
+})();
+
+
+</script>
+</body>
+</html>
