@@ -118,7 +118,7 @@ export class Scope {
         const label = document.createElement("span");
         label.className = "bm " + slice.key;
         label.dataset.slice = slice.name;
-        label.textContent = slice.mode + " " + freq(dialHz).slice(0, -3);
+        label.textContent = slice.mode + " " + freq(dialHz).replace(/0+$/, "").replace(/\.$/, "");
         bandmap.append(label);
         const left = Math.max(previousLabelEnd, Math.min(bandmap.clientWidth - label.offsetWidth, fraction * bandmap.clientWidth - label.offsetWidth / 2));
         label.style.left = left + "px";

@@ -87,7 +87,7 @@ pub const PRESETS: &[BandPreset] = &[
     BandPreset {
         meters: 40,
         low_hz: 7_000_000,
-        high_hz: 7_300_000,
+        high_hz: 7_200_000,
         center_hz: 7_010_000,
         ft8_hz: 7_074_000,
         ft4_hz: Some(7_047_500),
@@ -206,5 +206,10 @@ mod tests {
         }
         assert!(preset(160).unwrap().ft4_hz.is_none());
         assert!(preset(60).unwrap().js8_hz.is_none());
+        assert!(
+            !PRESETS
+                .iter()
+                .any(|band| (band.low_hz..=band.high_hz).contains(&7_250_000))
+        );
     }
 }

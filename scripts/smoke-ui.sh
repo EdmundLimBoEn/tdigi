@@ -94,14 +94,16 @@ def assert_layout(data, expected_slices, expected_band):
         assert marker["mode"] == configured["mode"], marker
         assert marker["dialHz"] == plan["centerHz"] + configured["offsetHz"], marker
         assert abs(marker["fraction"] - (.5 + configured["offsetHz"] / plan["rateHz"])) < 1 / data["spectrum"]["width"], marker
-        assert marker["label"].startswith(marker["mode"] + " "), marker
+        assert marker["label"] == marker["mode"] + " " + f'{marker["dialHz"] / 1e6:.6f}'.rstrip("0").rstrip("."), marker
     for panel in layout["panels"]:
+        assert panel["headers"] == ["UTC", "SGT", "dB", "DT", "Freq", "Message"], panel
         assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
         for row in panel["rows"]:
             observed, = [r for r in data["rows"] if r["cells"][-1] == row["message"]]
             assert row["utc"] == observed["cells"][0][-8:].replace(":", ""), row
             assert row["sgt"] == observed["cells"][1][-8:].replace(":", ""), row
             assert row["cq"] == row["message"].startswith("CQ "), row
+            assert row["dtFits"], row
         assert (panel["active"] == "true") == bool(panel["slices"]), panel
         if not panel["slices"]:
             assert panel["meta"] == "Inactive" and not panel["rows"], panel
@@ -159,7 +161,7 @@ def check_pixels(spectrum, bins):
 bins = data["state"]["spectrum"]["bins"]
 check_pixels(spectrum, bins)
 reg = data["regression"]
-assert reg["tabForward"] and reg["tabBackward"], reg
+assert reg["tabForward"] and reg["tabBackward"] and reg["hiddenTuneRejected"], reg
 assert "finished · File replay" in reg["status"] and "Dial 14.074000 MHz · 2 decodes" in reg["status"], reg["status"]
 assert "Next: rtl_tcp · 7.074000 MHz" in reg["source"], reg["source"]
 assert data["state"]["requested"]["dialHz"] == 7074000
@@ -268,6 +270,19 @@ assert before["rows"] == shorter["rows"] == restored["rows"] == 1
 assert before["sequence"] == shorter["sequence"] == restored["sequence"]
 assert all(alpha == 255 for alpha in before["pixels"][3::4]) and before["nonempty"]
 assert before["pixels"] == shorter["pixels"] == restored["pixels"], "Newest waterfall row changed on height resize"
+
+# 40 m FT4 is a half-kHz dial. A real one-frame session must expose the
+# complete visible label, and the R3 7.200 MHz band edge excludes 7.250 MHz.
+config40 = (tmp / "examples/m3-ft8-ft4-file.yaml").read_text().replace(
+    "../combined-iq/combined.cf32", "../demo-iq/one-frame.cf32").replace(
+    "freq_hz: 14050000", "freq_hz: 7050000").replace("offset_hz: 30000", "offset_hz: -2500")
+(tmp / "examples/40m-marker.yaml").write_text(config40)
+marker40 = run("40m-marker.yaml", "40m-marker.json")
+assert_layout(marker40, ["ft8", "ft4"], "40 m")
+assert any(marker["label"] == "FT4 7.0475" for marker in marker40["layout"]["markers"])
+(tmp / "examples/outside-band.yaml").write_text(config.replace("freq_hz: 14050000", "freq_hz: 7226000"))
+outside = run("outside-band.yaml", "outside-band.json")
+assert outside["phase"] == "finished" and not any(band["selected"] for band in outside["layout"]["bands"])
 
 # Remove FT4 from the valid combined fixture, leaving the original FT8 IQ
 # and decoder intact. The DOM must lose the FT4 slice marker and activity.

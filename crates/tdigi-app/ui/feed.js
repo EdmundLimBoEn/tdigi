@@ -28,15 +28,26 @@ export class Feed {
       const meta = element("span", "meta");
       const engine = element("span", "engine");
       header.append(element("span", "m " + mode.key, mode.name), meta, engine);
-      const cols = element("div", "cols");
-      for (const name of ["UTC", "SGT", "dB", "DT", "Freq", "Message"]) cols.append(element("span", "", name));
+      const cols = element("tr", "cols");
+      for (const name of ["UTC", "SGT", "dB", "DT", "Freq", "Message"]) {
+        const th = element("th", "", name);
+        th.scope = "col";
+        cols.append(th);
+      }
+      const table = element("table", "decode-table");
+      table.setAttribute("aria-label", mode.name);
+      const head = element("thead", "");
+      head.append(cols);
+      const body = element("tbody", "");
+      table.append(head, body);
       const rows = element("div", "rows");
       rows.tabIndex = 0;
       rows.setAttribute("aria-label", mode.name + " Activity");
       const empty = element("p", "empty");
-      pane.append(header, cols, rows);
+      rows.append(table, empty);
+      pane.append(header, rows);
       this.grid.append(pane);
-      this.panels.set(mode.key, { pane, meta, engine, rows, empty });
+      this.panels.set(mode.key, { pane, meta, engine, rows, body, empty });
     }
   }
 
@@ -65,30 +76,28 @@ export class Feed {
       panel.engine.title = configured.length ? state.effective?.decoderPath ?? "" : "";
       const fragment = document.createDocumentFragment();
       for (const record of [...visible].reverse()) {
-        const row = element("div", "row");
+        const row = element("tr", "row");
         row.dataset.session = record.sessionId;
         row.dataset.mode = record.mode;
         if (cq(record)) row.classList.add("cq");
-        else if (call && record.message.split(/\s+/).includes(call.toUpperCase())) row.classList.add("own");
+        else if (call && record.message.split(/\s+/).some(token => token.replace(/^<([^<>]+)>$/, "$1").toUpperCase() === call.toUpperCase())) row.classList.add("own");
         const stamp = new Date(record.slotUtc);
         for (const formatter of [utc, sgt]) {
           const full = formatter.format(stamp);
-          const time = element("span", "time", full.match(/\d{2}:\d{2}:\d{2}/)[0].replaceAll(":", ""));
+          const time = element("td", "time", full.match(/\d{2}:\d{2}:\d{2}/)[0].replaceAll(":", ""));
           time.title = full;
           row.append(time);
         }
-        const df = element("span", "fr", String(record.dfHz));
+        const df = element("td", "fr", String(record.dfHz));
         df.title = freq(record.dialHz + record.dfHz);
-        const message = element("span", "message", record.message);
+        const message = element("td", "message", record.message);
         message.title = record.message;
-        row.append(element("span", "db", record.snrDb == null ? "—" : String(record.snrDb)), element("span", "dt", record.dtS == null ? "—" : record.dtS.toFixed(2)), df, message);
+        row.append(element("td", "db", record.snrDb == null ? "—" : String(record.snrDb)), element("td", "dt", record.dtS == null ? "—" : record.dtS.toFixed(2)), df, message);
         fragment.append(row);
       }
-      if (!visible.length && configured.length) {
-        panel.empty.textContent = retained.length ? "No CQ messages in retained activity" : "No decoded messages yet.";
-        fragment.append(panel.empty);
-      }
-      panel.rows.replaceChildren(fragment);
+      panel.empty.hidden = visible.length > 0 || !configured.length;
+      if (!panel.empty.hidden) panel.empty.textContent = retained.length ? "No CQ messages in retained activity" : "No decoded messages yet.";
+      panel.body.replaceChildren(fragment);
     }
   }
 

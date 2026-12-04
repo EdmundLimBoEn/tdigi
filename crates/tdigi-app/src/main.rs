@@ -109,6 +109,7 @@ struct ReplayRegression {
     after: ObservedSpectrum,
     tab_forward: bool,
     tab_backward: bool,
+    hidden_tune_rejected: bool,
     status: String,
     source: String,
 }

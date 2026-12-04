@@ -62,6 +62,7 @@ The Unix SIGCHLD residual documented in PR #1 is accepted for later work. M1 doe
 
 ### Region 3 receive presets
 
+The 40 m Region 3 chip ends at 7.200 MHz; 7.250 MHz must not activate it.
 The ten HF presets in `tdigi-core/src/bands.rs` are listening defaults, not a
 licence or transmission plan. Selecting a band with a live receiver sets a
 2.048 MS/s requested rate, RF centre and supported decoder slices; hardware
@@ -98,3 +99,32 @@ after a completed capture apply to the next session.
 - Centre values are TDIGI receiver choices, not upstream calling frequencies.
   All planned slice offsets must be 5–900 kHz from the centre; unit tests
   also reject changes moving a centre onto a dial or outside the usable span.
+
+### Spectrum history and intensity
+
+The accelerated file receiver generates one actual 2048-bin FFT per 125 ms
+of captured IQ, but the wall-clock IPC gate used to publish only its newest
+frame. A 15-second recording decoded in less than a second could therefore
+leave only three painted waterfall rows. The fixed -110 to 0 dBFS display
+span also left signals and receiver noise relatively close in colour.
+
+File replay now retains up to 256 contiguous sample-time FFT frames and
+publishes the unseen rows in bounded batches using the existing 125 ms IPC
+gate. A gap clears the history; the real frame order is preserved. The live
+source continues publishing at the original gate rate. The UI paints every
+received FFT row, estimates the median quantized bin noise floor per row,
+and maps a ~33 dB span starting ~2 dB below the median to a navy/blue/cyan/
+mint palette. The latest row's displayed dBFS limits follow the actual range.
+There is no synthetic fill or repeated history.
+
+The wide spectrum smoke generates 15 seconds (30,720,000 complex samples)
+at 2.048 MS/s and 14.050 MHz RF centre. Independent ft8sim and checked-in
+ft4sim audio bursts are translated to the 20 m FT8/FT4 dials and additional
+test offsets, with different amplitudes, independent Gaussian IQ noise,
+two synthetic CW carriers and a wider amplitude-modulated carrier. It is
+offline test data; nothing is transmitted. The actual 1440×900 app screenshot
+and comparison use this capture. The canvas oracle requires at least 80
+non-background lines, multiple real palette colours, and frequency-selective
+brightness at known offsets over neighbouring noise. A flat-spectrum
+mutation must be rejected. The separate golden replay still proves the exact
+two FT8 and two FT4 messages.
