@@ -134,7 +134,7 @@ Run the USB checks and TDIGI as the signed-in desktop user.
 
 8. Compare the same UTC slots with a public KiwiSDR or WebSDR tuned to the same dial, or use PSKReporter observations for that band and time. Include the comparison receiver's location. Propagation and reporting delays affect which callsigns appear.
 
-You can also load the [Soapy YAML example](../examples/m2-soapy.yaml) after substituting your device serial. Manual gain uses `gain: {manual_db: 19.7}`. For a networked rtl_tcp receiver, see the [M1 live receiver guide](M1.md#live-rtl-sdr-hardware-test-pending).
+If a system-installed module crashes during an all-device scan, try the RTL-only `--find` command above. When it finds the dongle, open **File / receive YAML** in Settings and load the [Soapy YAML example](../examples/m2-soapy.yaml) with your own serial. This path enumerates only the configured driver. Manual gain uses `gain: {manual_db: 19.7}`. For a networked rtl_tcp receiver, see the [M1 live receiver guide](M1.md#live-rtl-sdr-hardware-test-pending).
 
 ## Report results
 
