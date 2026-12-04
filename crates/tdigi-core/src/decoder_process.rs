@@ -16,6 +16,26 @@ impl ProcessTree {
         Ok((child, tree))
     }
 
+    /// Report exit without reaping, so the group ID stays reserved until `terminate`.
+    pub fn has_exited(&self, _child: &mut Child) -> io::Result<bool> {
+        // SAFETY: an all-zero siginfo_t is valid; waitid only writes into it.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: self.0 is our unreaped child; WNOWAIT leaves it waitable.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                self.0 as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: waitid filled info; si_pid stays zero when no child has exited.
+        Ok(unsafe { info.si_pid() } != 0)
+    }
+
     pub fn terminate(self) -> io::Result<()> {
         // SAFETY: the negative PID identifies the dedicated group created at spawn.
         if unsafe { libc::kill(-(self.0 as libc::pid_t), libc::SIGKILL) } == 0 {
@@ -40,23 +60,19 @@ mod windows {
         mem::size_of,
         os::windows::{
             io::{AsRawHandle, FromRawHandle, OwnedHandle},
-            process::CommandExt,
+            process::{ChildExt, CommandExt},
         },
         ptr::null,
     };
     use windows_sys::Win32::{
         Foundation::{HANDLE, INVALID_HANDLE_VALUE},
         System::{
-            Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
-                Thread32Next,
-            },
             JobObjects::{
                 AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
                 SetInformationJobObject, TerminateJobObject,
             },
-            Threading::{CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+            Threading::{CREATE_SUSPENDED, ResumeThread},
         },
     };
 
@@ -91,15 +107,16 @@ mod windows {
             }
             // Prevent a fast wrapper from spawning children before being assigned to its job.
             let mut child = command.creation_flags(CREATE_SUSPENDED).spawn()?;
-            // SAFETY: both owned handles remain live for this call.
-            let result =
-                if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) }
-                    == 0
-                {
-                    Err(io::Error::last_os_error())
-                } else {
-                    resume_primary_thread(child.id())
-                };
+            // SAFETY: the job, process and main thread handles all remain live for these calls.
+            let started = unsafe {
+                AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0
+                    && ResumeThread(child.main_thread_handle().as_raw_handle()) != u32::MAX
+            };
+            let result = if started {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            };
             if let Err(error) = result {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -108,43 +125,16 @@ mod windows {
             Ok((child, Self(job)))
         }
 
+        pub fn has_exited(&self, child: &mut Child) -> io::Result<bool> {
+            Ok(child.try_wait()?.is_some())
+        }
+
         pub fn terminate(self) -> io::Result<()> {
             // SAFETY: this is our live job handle, containing only the decoder tree.
             if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
                 Err(io::Error::last_os_error())
             } else {
                 Ok(())
-            }
-        }
-    }
-
-    fn resume_primary_thread(pid: u32) -> io::Result<()> {
-        // std::process::Child does not expose the initial thread handle. A suspended
-        // process has only its initial thread; find it by the still-live process ID.
-        // SAFETY: this snapshot requests only system thread entries.
-        let snapshot = checked_handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) })?;
-        let mut entry = THREADENTRY32 {
-            dwSize: size_of::<THREADENTRY32>() as u32,
-            ..Default::default()
-        };
-        // SAFETY: entry is initialized with its size and the snapshot is live.
-        unsafe {
-            if Thread32First(snapshot.as_raw_handle(), &mut entry) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            loop {
-                if entry.th32OwnerProcessID == pid {
-                    let handle =
-                        checked_handle(OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID))?;
-                    if ResumeThread(handle.as_raw_handle()) == u32::MAX {
-                        return Err(io::Error::last_os_error());
-                    }
-                    return Ok(());
-                }
-                entry.dwSize = size_of::<THREADENTRY32>() as u32;
-                if Thread32Next(snapshot.as_raw_handle(), &mut entry) == 0 {
-                    return Err(io::Error::last_os_error());
-                }
             }
         }
     }

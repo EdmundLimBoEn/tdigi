@@ -165,11 +165,11 @@ impl Jt9Backend {
         let stdout_reader = thread::spawn(move || read_bounded(stdout, STDOUT_LIMIT));
         let stderr_reader = thread::spawn(move || read_bounded(stderr, STDERR_LIMIT));
         let start = Instant::now();
-        let completion: Result<_> = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Ok(status),
+        let completion: Result<()> = loop {
+            match tree.has_exited(&mut child) {
+                Ok(true) => break Ok(()),
                 Err(error) => break Err(error.into()),
-                Ok(None) => {}
+                Ok(false) => {}
             }
             if cancel.is_cancelled() {
                 break Err("decoder cancelled".into());
@@ -183,15 +183,15 @@ impl Jt9Backend {
         let terminated = tree.terminate();
         if completion.is_err() {
             let _ = child.kill();
-            child.wait()?;
         }
+        let status = child.wait()?;
         let deadline = Instant::now() + PIPE_DRAIN_GRACE;
         while !(stdout_reader.is_finished() && stderr_reader.is_finished())
             && Instant::now() < deadline
         {
             thread::sleep(Duration::from_millis(5));
         }
-        let status = completion?;
+        completion?;
         terminated?;
         if !(stdout_reader.is_finished() && stderr_reader.is_finished()) {
             return Err("jt9 output pipes did not close after process tree termination".into());

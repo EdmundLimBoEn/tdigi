@@ -404,7 +404,12 @@ fn fill_block(
         if cancel.is_cancelled() {
             return Ok(None);
         }
-        match reader.read(&mut buffer[filled..]) {
+        let read = reader.read(&mut buffer[filled..]);
+        // An operator stop that raced a receiver EOF or error is still a stop.
+        if !matches!(read, Ok(count) if count > 0) && cancel.is_cancelled() {
+            return Ok(None);
+        }
+        match read {
             Ok(0) => break,
             Ok(count) => {
                 filled += count;
@@ -525,6 +530,29 @@ mod tests {
         )
         .unwrap();
         assert!(cancelled.is_none());
+    }
+
+    #[test]
+    fn cancellation_wins_over_eof_and_errors() {
+        struct CancelThen(Cancel, Option<io::ErrorKind>);
+        impl Read for CancelThen {
+            fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+                self.0.cancel();
+                match self.1 {
+                    Some(kind) => Err(kind.into()),
+                    None => Ok(0),
+                }
+            }
+        }
+        for outcome in [None, Some(io::ErrorKind::ConnectionReset)] {
+            let cancel = Cancel::default();
+            let mut reader = CancelThen(cancel.clone(), outcome);
+            let result = fill_block(&mut reader, &mut [0; 2], &cancel, Some(SOCKET_IDLE));
+            assert!(result.unwrap().is_none(), "{outcome:?}");
+        }
+        let mut eof: &[u8] = &[];
+        let uncancelled = fill_block(&mut eof, &mut [0; 2], &Cancel::default(), None);
+        assert_eq!(uncancelled.unwrap(), Some(0));
     }
 
     fn config(listener: &TcpListener, profile: ReceiverProfile) -> RtlConfig {
