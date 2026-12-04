@@ -28,12 +28,15 @@ const colors = source => [...source.matchAll(colorPattern)].map(([literal]) => {
 });
 const styles = html => [
   ...[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map(m => m[1]),
-  ...[...html.matchAll(/\bstyle="([^"]*)"/gi)].map(m => m[1])
+  ...[...html.matchAll(/\bstyle=(["'])([\s\S]*?)\1/gi)].map(m => m[2])
 ].join("\n");
 const scripts = html => [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]).join("\n");
 const declarations = css => [...css.matchAll(/(?:^|[;{])\s*[-\w]+\s*:\s*([^;{}]+)/gm)].map(m => m[1]).join("\n");
-const strings = js => [...js.matchAll(/(["'`])((?:\\.|(?!\1)[^\\])*)\1/g)].map(m => m[2]).join("\n");
-const allowed = new Set(colors(declarations(styles(mockup))).concat(colors(strings(scripts(mockup)))));
+const jsColors = js => [...js.matchAll(/(["'`])((?:\\.|(?!\1)[^\\])*)\1/g)].flatMap(([, , value]) =>
+  colors(value.trim().match(/^(?:#[\da-f]{3,8}|rgba?\([^)]*\)|transparent)$/i) || /gradient\(/i.test(value) ?
+    value : declarations(value))
+);
+const allowed = new Set(colors(declarations(styles(mockup))).concat(jsColors(scripts(mockup))));
 const rgb = channels => [...Uint8ClampedArray.from(channels), 1].join(",");
 const mockupCmap = mockup.match(/function cmap\(v\)\{[\s\S]*?\n  \}/)[0];
 const appCmap = read("../ui/spectrum.js").match(/function classic\(v\) \{[\s\S]*?\n\}/)[0];
@@ -49,10 +52,10 @@ for (const mode of ["classic", "gray", "viridis"]) {
 for (const file of readdirSync(new URL("../ui/", import.meta.url), { recursive: true })) {
   if (!/\.(?:css|js|html)$/.test(file)) continue;
   const source = read(`../ui/${file}`);
-  const literals = file.endsWith(".css") ? declarations(source) :
-    file.endsWith(".js") ? strings(source) :
-    file.endsWith(".html") ? declarations(styles(source)) + "\n" + strings(scripts(source)) : "";
-  for (const color of colors(literals)) assert(allowed.has(color), `Non-mockup colour in ${file}: ${color}`);
+  const literals = file.endsWith(".css") ? colors(declarations(source)) :
+    file.endsWith(".js") ? jsColors(source) :
+    file.endsWith(".html") ? colors(declarations(styles(source))).concat(jsColors(scripts(source))) : [];
+  for (const color of literals) assert(allowed.has(color), `Non-mockup colour in ${file}: ${color}`);
 }
 
 const record = {
