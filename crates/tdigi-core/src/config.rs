@@ -6,6 +6,7 @@ use crate::{
     slice::validate_channel,
     source::{
         FileFormat, FileSource, Gain, IqSource, ReceiverProfile, RtlConfig, RtlSource, SourceInfo,
+        kiwi::KiwiIqConfig,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -95,6 +96,29 @@ pub enum Source {
         freq_hz: i64,
         gain: SoapyGain,
     },
+    WebSdr {
+        url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        password: Option<String>,
+        #[serde(default)]
+        callsign: String,
+        rate: u32,
+        freq_hz: i64,
+        #[serde(default = "kiwi_low_cut")]
+        low_cut_hz: i32,
+        #[serde(default = "kiwi_high_cut")]
+        high_cut_hz: i32,
+        #[serde(default)]
+        opted_in: bool,
+    },
+}
+
+fn kiwi_low_cut() -> i32 {
+    -5_000
+}
+
+fn kiwi_high_cut() -> i32 {
+    5_000
 }
 
 /// Manual native gain is expressed in dB. rtl_tcp's YAML/CLI uses tenths of a dB.
@@ -178,7 +202,8 @@ impl Source {
         match self {
             Self::File { rate, freq_hz, .. }
             | Self::RtlTcp { rate, freq_hz, .. }
-            | Self::Soapy { rate, freq_hz, .. } => (*rate, *freq_hz),
+            | Self::Soapy { rate, freq_hz, .. }
+            | Self::WebSdr { rate, freq_hz, .. } => (*rate, *freq_hz),
         }
     }
 
@@ -211,8 +236,38 @@ impl Source {
                 }
                 OffsetDateTime::parse(start_utc, &Rfc3339)?;
             }
+            Self::WebSdr { .. } => {
+                self.kiwi_config()?;
+            }
         }
         Ok(())
+    }
+
+    pub fn kiwi_config(&self) -> Result<KiwiIqConfig> {
+        let Self::WebSdr {
+            url,
+            password,
+            callsign,
+            freq_hz,
+            low_cut_hz,
+            high_cut_hz,
+            opted_in,
+            ..
+        } = self
+        else {
+            return Err("expected web SDR source".into());
+        };
+        let config = KiwiIqConfig {
+            url: url.clone(),
+            password: password.clone().filter(|password| !password.is_empty()),
+            callsign: callsign.clone(),
+            dial_hz: *freq_hz,
+            low_cut_hz: *low_cut_hz,
+            high_cut_hz: *high_cut_hz,
+            opted_in: *opted_in,
+        };
+        config.validate()?;
+        Ok(config)
     }
 
     pub fn rtl_config(&self) -> Result<RtlConfig> {
@@ -330,6 +385,14 @@ impl Config {
                     *new_gain = setting;
                 }
             }
+            Source::WebSdr {
+                rate: new_rate,
+                freq_hz: new_center,
+                ..
+            } => {
+                *new_rate = rate;
+                *new_center = freq_hz;
+            }
         }
         validate_desktop(&next)?;
         *self = next;
@@ -429,6 +492,11 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
         return Err("source type does not match replay/live command".into());
     }
     config.source.validate_settings()?;
+    if matches!(config.source, Source::WebSdr { .. })
+        && (config.slices.len() != 1 || config.slices[0].offset_hz != 0)
+    {
+        return Err("pending:websdr.one_slice".into());
+    }
     let (rate, center) = config.source.rate_and_center();
     validate_slices(&config.slices, rate, center)
 }
@@ -509,6 +577,10 @@ pub fn open_source(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>>
         }
         #[cfg(not(feature = "soapy"))]
         Source::Soapy { .. } => return Err(NO_SOAPY.into()),
+        Source::WebSdr { .. } => Box::new(crate::source::kiwi::KiwiIqSource::connect(
+            source.kiwi_config()?,
+            cancel,
+        )?),
     })
 }
 

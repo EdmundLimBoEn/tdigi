@@ -18,9 +18,9 @@ use tdigi_core::source::soapy::{self, DeviceDescriptor, SoapySource};
 pub enum Capabilities {}
 
 #[cfg(feature = "soapy")]
-pub const ENABLED: &[&str] = &["file", "rtlTcp", "soapy"];
+pub const ENABLED: &[&str] = &["file", "rtlTcp", "soapy", "webSdr"];
 #[cfg(not(feature = "soapy"))]
-pub const ENABLED: &[&str] = &["file", "rtlTcp"];
+pub const ENABLED: &[&str] = &["file", "rtlTcp", "webSdr"];
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -69,6 +69,11 @@ pub enum Selection {
     Soapy {
         id: String,
         channel: usize,
+    },
+    WebSdr {
+        url: String,
+        password: Option<String>,
+        opted_in: bool,
     },
 }
 
@@ -427,6 +432,30 @@ impl Applied {
                     return Err(unavailable());
                 }
             }
+            Selection::WebSdr {
+                url,
+                password,
+                opted_in,
+            } => {
+                if !opted_in {
+                    return Err(CommandError::new(
+                        "Config",
+                        "pending:websdr.opt_in",
+                        Some("optedIn"),
+                    ));
+                }
+                let source = Source::WebSdr {
+                    url,
+                    password: password.filter(|password| !password.is_empty()),
+                    callsign: String::new(),
+                    rate: 12_000,
+                    freq_hz: 14_074_000,
+                    low_cut_hz: -5_000,
+                    high_cut_hz: 5_000,
+                    opted_in: true,
+                };
+                Self::new(receive_plan(source, 0), None)
+            }
         };
         applied.validate()?;
         Ok(applied)
@@ -542,6 +571,9 @@ impl Applied {
                     }),
                 )
             }
+            Source::WebSdr {
+                url, rate, freq_hz, ..
+            } => ("webSdr", url.clone(), *rate, *freq_hz, None),
             Source::Soapy {
                 driver,
                 serial,
@@ -582,6 +614,7 @@ impl Applied {
             })
             .collect();
         let planned_slices = if self.config.source.is_live()
+            && !matches!(self.config.source, Source::WebSdr { .. })
             && !slices.iter().any(|slice| slice.mode == "JS8Call")
         {
             tdigi_core::bands::PRESETS
@@ -640,7 +673,13 @@ impl Applied {
                 device, *channel, *rate, *freq_hz, *gain, cancel,
             )?));
         }
-        open_source(self.config.source.clone(), cancel)
+        let mut source = self.config.source.clone();
+        if let Source::WebSdr { callsign, .. } = &mut source
+            && let Some(call) = self.config.station_call().filter(|call| !call.is_empty())
+        {
+            *callsign = call.to_owned();
+        }
+        open_source(source, cancel)
     }
 }
 

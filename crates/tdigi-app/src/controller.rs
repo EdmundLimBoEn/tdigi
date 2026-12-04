@@ -618,7 +618,11 @@ fn select_runtime(settings: &Settings, plan: Applied) -> Result<(Applied, Settin
     let mut candidate = settings.clone();
     candidate.imported_config = None;
     let dial = plan.requested().dial_hz;
-    if let Some(meters) = selected_band(&candidate, dial) {
+    if !matches!(
+        plan.config.source,
+        tdigi_core::config::Source::WebSdr { .. }
+    ) && let Some(meters) = selected_band(&candidate, dial)
+    {
         candidate
             .set_band(plan.config.source.clone(), meters)
             .map_err(settings_error)?;

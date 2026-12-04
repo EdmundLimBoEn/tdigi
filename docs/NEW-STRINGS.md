@@ -250,3 +250,39 @@ outputs and uses the real listening PCM path; neither changes RX decode inputs.
 | --- | --- | --- |
 | `crates/tdigi-app/src/controller.rs:1087` | Invalid dial frequency | Reject a receiver dial whose center-plus-offset arithmetic overflows. |
 | `crates/tdigi-core/src/settings.rs:641` | an integer settings version | Strict YAML version field type diagnostic. |
+
+## Web SDR input — pending Edmund
+
+Placeholder tokens only. Do not treat them as final copy.
+
+| Origin | Exact text | Purpose |
+| --- | --- | --- |
+| `crates/tdigi-app/ui/index.html` | pending:websdr.option | Source picker entry for a KiwiSDR or Web-888 URL. |
+| `crates/tdigi-app/ui/index.html` | pending:websdr.url_label | Label for the typed WebSocket URL. |
+| `crates/tdigi-app/ui/index.html` | pending:websdr.url_placeholder | Empty-URL hint. |
+| `crates/tdigi-app/ui/index.html` | pending:websdr.password_label | Optional private-receiver password. |
+| `crates/tdigi-app/ui/index.html` | pending:websdr.opt_in_label | Per-server opt-in checkbox. |
+| `crates/tdigi-app/ui/index.html` | pending:websdr.one_slice | One connection is one slice. |
+| `crates/tdigi-app/ui/ipc.js` | pending:websdr.name | Toolbar and status name for this source. |
+| `crates/tdigi-app/src/picker.rs` | pending:websdr.opt_in | Reject selection without the checkbox. |
+| `crates/tdigi-core` | pending:websdr.url | Reject a URL that is not `ws://` or `wss://`. |
+| `crates/tdigi-core` | pending:websdr.password | Reject a password that would break the auth line. |
+| `crates/tdigi-core` | pending:websdr.callsign | Reject an ident that is not a short callsign. |
+| `crates/tdigi-core` | pending:websdr.one_slice | Reject a second slice, a non-zero offset, or a band preset. |
+| `crates/tdigi-core` | pending:websdr.rate | Reject a server rate the pipeline cannot use. |
+| `crates/tdigi-core` | pending:websdr.wideband | Reject a `/wb/` URL. |
+| `crates/tdigi-core` | pending:websdr.camp | Reject a camp query. |
+| `crates/tdigi-core` | pending:websdr.dial | Reject a dial outside the tuning range. |
+| `crates/tdigi-core` | pending:websdr.frame | Reject a short or partial `SND` frame. |
+| `crates/tdigi-core` | pending:websdr.compressed | Reject ADPCM `SND`. |
+| `crates/tdigi-core` | pending:websdr.not_iq | Reject a `SND` frame that is not IQ. |
+| `crates/tdigi-core` | pending:websdr.sample | Reject a non-finite sample. |
+| `crates/tdigi-core` | pending:websdr.closed | The socket closed before the stream was armed. |
+| `crates/tdigi-core` | pending:websdr.tls | TLS on this build could not take a read timeout. |
+| `crates/tdigi-core` | pending:websdr.too_busy {value} | Server has no free channel. Stop. |
+| `crates/tdigi-core` | pending:websdr.down {value} | Receiver disabled. Stop. |
+| `crates/tdigi-core` | pending:websdr.redirect {value} | Overflow redirect. Do not follow it. |
+| `crates/tdigi-core` | pending:websdr.badp {value} | Password or access kick. Stop. |
+| `crates/tdigi-core` | pending:websdr.backoff {value} | Busy backoff. Stop. Do not loop. |
+| `crates/tdigi-core` | pending:websdr.inactivity {value} | Inactivity kick. Stop. |
+| `crates/tdigi-core` | web SDR discontinuity: {kind:?} | `read_block` saw a sequence gap. `read_next` reports the gap instead. |

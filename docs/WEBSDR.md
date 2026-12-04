@@ -1,6 +1,12 @@
 # WebSDR receive inputs
 
-Research only. No product code. Sources were read from GitHub; no public receiver was connected.
+## v1 status
+
+KiwiSDR and Web-888 IQ (`mod=iq`, compression off, little-endian) are implemented as `KiwiIqSource` in `crates/tdigi-core`. One typed URL, one `SND` socket. The pipeline rate is `MSG audio_rate` after `validate_rate`. Samples are resampled from `MSG sample_rate`. A dial is `Requested` until a `SND` frame sets the new-frequency flag, then `Verified`. `too_busy`, `down`, `redirect`, `badp`, `backoff`, and inactivity stop the socket. There is no reconnect.
+
+OpenWebRX is deferred. Its socket carries demodulated audio, not IQ, and needs an audio path that does not enter `UsbSlice`. OpenWebRX+ `mod=iq` is also deferred.
+
+The rest of this file is the protocol reference. Sources were read from GitHub; no public receiver was connected. Do not copy GPL or AGPL sources.
 
 Citations are `commit:path:lines` on the default branch of each repo unless noted.
 
