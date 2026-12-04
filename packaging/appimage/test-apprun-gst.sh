@@ -52,9 +52,11 @@ assert_clean() {
 
 launch() {
   local appdir="$1"
-  env -u GST_PLUGIN_SYSTEM_PATH -u GST_PLUGIN_SYSTEM_PATH_1_0 \
+  # The probe binary only prints its environment. Bound the wait so a GUI
+  # target, a stdin read, or a stuck child fails the test instead of CI.
+  timeout 5s env -u GST_PLUGIN_SYSTEM_PATH -u GST_PLUGIN_SYSTEM_PATH_1_0 \
     APPDIR="$appdir" QT_PLUGIN_PATH="$host" \
-    "$appdir/AppRun.wrapped" > "$appdir/env.txt"
+    "$appdir/AppRun.wrapped" </dev/null > "$appdir/env.txt"
 }
 
 old="$scratch/old"

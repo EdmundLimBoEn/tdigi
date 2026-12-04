@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Retrieve WS 3.2.0 build 260924 inputs using verified content-addressed paths."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import hashlib
 from http.client import HTTPException
@@ -52,14 +52,14 @@ def range_download(url, part, size):
         for attempt in range(2):
             try:
                 request = Request(resolved, headers={"Range": f"bytes={start}-{end}", "User-Agent": "curl/8"})
-                with urlopen(request, timeout=45) as response:
+                with urlopen(request, timeout=15) as response:
                     if response.status != 206 or response.headers.get("Content-Range") != expected:
                         return None
                     data = response.read(end - start + 2)
                 if len(data) == end - start + 1:
                     path = part.parent / f"range-{start}"
                     path.write_bytes(data)
-                    return path
+                    return start, path
             except (OSError, ValueError, HTTPException):
                 if attempt == 1:
                     return None
@@ -68,13 +68,24 @@ def range_download(url, part, size):
     first = chunk(ranges[0])
     if first is None:
         return False
+    pieces = {first[0]: first[1]}
     with ThreadPoolExecutor(max_workers=6) as pool:
-        pieces = [first, *pool.map(chunk, ranges[1:])]
-    if any(piece is None for piece in pieces):
+        futures = [pool.submit(chunk, bounds) for bounds in ranges[1:]]
+        try:
+            for fut in as_completed(futures):
+                piece = fut.result()
+                if piece is None:
+                    return False
+                pieces[piece[0]] = piece[1]
+        finally:
+            for fut in futures:
+                fut.cancel()
+            pool.shutdown(wait=False, cancel_futures=True)
+    if len(pieces) != len(ranges):
         return False
     with part.open("wb") as out:
-        for piece in pieces:
-            with piece.open("rb") as data:
+        for start, _end in ranges:
+            with pieces[start].open("rb") as data:
                 shutil.copyfileobj(data, out)
     return True
 
@@ -114,25 +125,28 @@ def fetch(cache, key, local=None):
             "https://netix.dl.sourceforge.net/project/wsjt-x-improved/WS_v3.2.0/" + item["path"],
             "https://pilotfiber.dl.sourceforge.net/project/wsjt-x-improved/WS_v3.2.0/" + item["path"],
         ]
+        def accept(origin, via):
+            os.replace(part, dest)
+            record(dest, item, origin)
+            print(f"Verified {item['file']} {via} {origin}", file=sys.stderr)
+            return dest.resolve()
+
+        # Range fetches fail in seconds on a throttled mirror. A single-stream
+        # curl used to sit on --max-time 600, three times, before the next mirror.
         for url in mirrors:
             part.unlink(missing_ok=True)
             if range_download(url, part, item["bytes"]) and verify(part, item):
-                os.replace(part, dest)
-                record(dest, item, url)
-                print(f"Verified {item['file']} via ranges from {url}", file=sys.stderr)
-                return dest.resolve()
+                return accept(url, "via ranges from")
+        for url in mirrors:
             part.unlink(missing_ok=True)
-            for attempt in range(3):
+            for _attempt in range(2):
                 result = subprocess.run(
-                    ["curl", "--fail", "--location", "--connect-timeout", "20",
-                     "--max-time", "600", "--continue-at", "-", "--output", str(part), url],
+                    ["curl", "--fail", "--location", "--connect-timeout", "15",
+                     "--max-time", "90", "--continue-at", "-", "--output", str(part), url],
                     stdout=sys.stderr,
                 )
                 if verify(part, item):
-                    print(f"Verified {item['file']} from {url}", file=sys.stderr)
-                    os.replace(part, dest)
-                    record(dest, item, url)
-                    return dest.resolve()
+                    return accept(url, "from")
                 if result.returncode not in (18, 28, 56):
                     break
         raise RuntimeError(f"Unable to download verified WS input {key}")
