@@ -1,0 +1,259 @@
+//! Tuned US Baudot 45.45 bit/s receiver, 170 Hz shift (USB mark high).
+const BIT: usize = 264;
+const HOP: usize = 22;
+const LTRS: &[u8; 32] = b"\0E\nA SIU\rDRJNFCKTZLWHYPQOBG\0MXV\0";
+const FIGS: &[u8; 32] = b"\x003\n- \x0787\r$4',!:(5\x22)2#6019?&\x00./;\x00";
+
+fn kernels(hz: f64) -> [(f64, f64); BIT] {
+    std::array::from_fn(|j| (std::f64::consts::TAU * hz * j as f64 / 12000.0).sin_cos())
+}
+
+fn energy(history: &[f64; BIT], head: usize, kernel: &[(f64, f64); BIT]) -> f64 {
+    let (mut i, mut q) = (0.0, 0.0);
+    for (x, (sn, cs)) in history[head..].iter().chain(&history[..head]).zip(kernel) {
+        i += x * cs;
+        q += x * sn;
+    }
+    i * i + q * q
+}
+
+pub struct Rtty {
+    mark: [(f64, f64); BIT],
+    space: [(f64, f64); BIT],
+    history: [f64; BIT],
+    head: usize,
+    hop: usize,
+    tick: u64,
+    high_ticks: u32,
+    idle_ticks: u32,
+    start: Option<u64>,
+    byte: usize,
+    figures: bool,
+}
+
+impl Rtty {
+    pub fn new() -> Self {
+        Self {
+            mark: kernels(1585.0),
+            space: kernels(1415.0),
+            history: [0.0; BIT],
+            head: 0,
+            hop: 0,
+            tick: 0,
+            high_ticks: 0,
+            idle_ticks: 0,
+            start: None,
+            byte: 0,
+            figures: false,
+        }
+    }
+
+    pub fn push(&mut self, sample: f32) -> Option<char> {
+        self.history[self.head] = f64::from(sample);
+        self.head = (self.head + 1) % BIT;
+        self.hop += 1;
+        if self.hop != HOP {
+            return None;
+        }
+        self.hop = 0;
+        self.tick += 1;
+        let m = energy(&self.history, self.head, &self.mark);
+        let s = energy(&self.history, self.head, &self.space);
+        let total = self.history.iter().map(|x| x * x).sum::<f64>() * BIT as f64;
+        let present = m.max(s) > 2.0 && (m + s) > total * 0.12;
+        let high = m > s;
+        let mut result = None;
+        if !present {
+            self.idle_ticks = self.idle_ticks.saturating_add(1);
+            if self.idle_ticks >= 24 {
+                self.start = None;
+                self.figures = false;
+            }
+        } else {
+            self.idle_ticks = 0;
+        }
+        if let Some(t0) = self.start {
+            let age = self.tick - t0;
+            if age % 12 == 6 {
+                let pos = age / 12;
+                if !present || m.max(s) < 1.6 * m.min(s) || (pos == 0 && high) {
+                    self.start = None;
+                } else if (1..=5).contains(&pos) {
+                    self.byte |= usize::from(high) << (pos - 1);
+                } else if pos == 6 {
+                    if high {
+                        match self.byte {
+                            0 => (),
+                            27 => self.figures = true,
+                            31 => self.figures = false,
+                            v => {
+                                let ch = if self.figures { FIGS[v] } else { LTRS[v] };
+                                if ch.is_ascii_graphic() || matches!(ch, b' ' | b'\r' | b'\n') {
+                                    result = Some(char::from(ch));
+                                }
+                            }
+                        }
+                    }
+                    self.start = None;
+                }
+            }
+        } else if !high && self.high_ticks >= 6 && present {
+            self.start = Some(self.tick);
+            self.byte = 0;
+        }
+        self.high_ticks = if high && present {
+            self.high_ticks.saturating_add(1)
+        } else {
+            0
+        };
+        result
+    }
+}
+
+impl Default for Rtty {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FIGS, LTRS};
+    use crate::{
+        Cancel, Result, Session,
+        config::Slice,
+        decoder::Mode,
+        session::ReceiveRecord,
+        source::{IqBlock, IqSource, SourceInfo},
+    };
+    use num_complex::Complex32;
+    use std::path::Path;
+    use time::macros::datetime;
+
+    const RATE: u32 = 24000;
+    const OFFSET: i64 = 7000;
+
+    struct Fixture(Vec<Complex32>, usize);
+    impl IqSource for Fixture {
+        fn info(&self) -> SourceInfo {
+            SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: 14_076_000,
+                start_utc: datetime!(2026-12-04 12:00 UTC),
+            }
+        }
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            if self.1 == self.0.len() {
+                return Ok(None);
+            }
+            let end = (self.1 + 1637).min(self.0.len());
+            let block = IqBlock {
+                first_index: self.1 as u64,
+                samples: self.0[self.1..end].to_vec(),
+            };
+            self.1 = end;
+            Ok(Some(block))
+        }
+    }
+
+    fn signal(text: &str, baud: f64, shift: f64, noise_only: bool) -> Vec<Complex32> {
+        let mut figures = false;
+        let mut symbols = vec![31];
+        for ch in text.bytes() {
+            if ch != b' ' && ch.is_ascii_digit() != figures {
+                figures = ch.is_ascii_digit();
+                symbols.push(if figures { 27 } else { 31 });
+            }
+            symbols.push(
+                (if figures { FIGS } else { LTRS })
+                    .iter()
+                    .position(|c| *c == ch)
+                    .unwrap(),
+            );
+        }
+        let mut bits = vec![(true, 14.0)];
+        for byte in symbols {
+            bits.push((false, 1.0));
+            bits.extend((0..5).map(|i| ((byte >> i) & 1 != 0, 1.0)));
+            bits.push((true, 1.5));
+        }
+        bits.push((true, 14.0));
+        let mut phase = 0.0_f64;
+        let mut ticks = 0.0_f64;
+        let mut iq = Vec::new();
+        let mut seed = 373u32;
+        for (mark, duration) in bits {
+            ticks += duration;
+            let end = (ticks * f64::from(RATE) / baud).round() as usize;
+            let hz = OFFSET as f64 + 1500.0 + if mark { shift / 2.0 } else { -shift / 2.0 };
+            while iq.len() < end {
+                phase = (phase + std::f64::consts::TAU * hz / f64::from(RATE))
+                    .rem_euclid(std::f64::consts::TAU);
+                let mut noise = || {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (seed as f32 / u32::MAX as f32 - 0.5) * 0.2
+                };
+                let z = if noise_only {
+                    Complex32::default()
+                } else {
+                    Complex32::from_polar(0.5, phase as f32)
+                };
+                iq.push(z + Complex32::new(noise(), noise()));
+            }
+        }
+        iq
+    }
+
+    fn replay(samples: Vec<Complex32>, offset: i64) -> String {
+        let slice = Slice {
+            name: "rtty".into(),
+            mode: Mode::Rtty,
+            offset_hz: offset,
+            decoder: "rtty".into(),
+        };
+        let session =
+            Session::new_multi(Box::new(Fixture(samples, 0)), &[slice], Path::new("unused"))
+                .unwrap();
+        let start = std::time::Instant::now();
+        let mut text = String::new();
+        session
+            .run_received(
+                &Cancel::new(),
+                |record| {
+                    let ReceiveRecord::Text(record) = record else {
+                        panic!("not text")
+                    };
+                    assert_eq!(record.slice, "rtty");
+                    assert_eq!(record.event.audio_hz, 1500);
+                    text.push_str(&record.event.text);
+                },
+                |_| {},
+                None,
+            )
+            .unwrap();
+        eprintln!("RTTY replay: {:.2?} {text:?}", start.elapsed());
+        text
+    }
+
+    #[test]
+    fn baudot_iq_known_text_and_negative_controls() {
+        assert_eq!(
+            replay(signal("CQ TEST 73", 45.45, 170.0, false), OFFSET),
+            "CQ TEST 73"
+        );
+        assert_eq!(
+            replay(signal("73 CQ 73 TEST", 45.45, 170.0, false), OFFSET),
+            "73 CQ 73 TEST"
+        );
+        assert!(replay(signal("CQ TEST 73", 45.45, 170.0, true), OFFSET).is_empty());
+        assert_ne!(
+            replay(signal("CQ TEST 73", 60.0, 170.0, false), OFFSET),
+            "CQ TEST 73"
+        );
+        assert_ne!(
+            replay(signal("CQ TEST 73", 45.45, 400.0, false), OFFSET),
+            "CQ TEST 73"
+        );
+        assert!(replay(signal("CQ TEST 73", 45.45, 170.0, false), OFFSET - 1500).is_empty());
+    }
+}

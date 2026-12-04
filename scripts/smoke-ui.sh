@@ -34,6 +34,7 @@ sed 's@../demo-iq/combined.cf32@../wide-iq/wide.cf32@;s/rate: 240000/rate: 20480
 sed 's/offset_hz: 24000/offset_hz: 60000/' "$tmp/examples/m1-file.yaml" > "$tmp/examples/wrong-offset.yaml"
 printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
 python3 scripts/cw-smoke-fixture.py "$tmp"
+python3 scripts/rtty-smoke-fixture.py "$tmp"
 if [[ -n "${TDIGI_JS8_TEXT:-}" ]]; then
   python3 scripts/js8-smoke-fixture.py "$tmp"
 fi
@@ -243,6 +244,13 @@ assert panel["headers"] == ["UTC", "Freq", "Text"], panel
 assert len(panel["rows"]) == 1 and panel["rows"][0]["message"] == "CQ TEST", panel
 assert [marker["label"] for marker in cw["layout"]["markers"]] == ["CW 14.0593"], cw
 assert len(cw["rows"]) == 1 and cw["rows"][0]["cells"][2] == "CW" and cw["rows"][0]["cells"][-1] == "CQ TEST", cw
+
+rtty = run("rtty.yaml", "rtty-replay.json", capture="tdigi-rtty-replay.png")
+assert rtty["phase"] == "finished" and rtty["error"] is None, rtty
+assert "".join(r["message"] for r in rtty["records"]) == "CQ TEST 73", rtty
+panel, = [p for p in rtty["layout"]["panels"] if p["mode"] == "RTTY"]
+assert panel["active"] == "true" and panel["headers"] == ["UTC", "Freq", "Text"], panel
+assert panel["rows"][0]["message"] == "CQ TEST 73", panel
 
 if (tmp / "examples" / "js8.yaml").exists():
     js8 = run("js8.yaml", "js8-replay.json", capture="tdigi-js8-replay.png")

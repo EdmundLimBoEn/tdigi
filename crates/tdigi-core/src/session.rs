@@ -7,6 +7,7 @@ use crate::{
     slot::{Slot, SlotFramer},
     source::{GapKind, IqSource, ReadOutcome, SourceInfo},
     spectrum::{BINS, Spectrum},
+    text::{TextDecoder, TextEvent},
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -34,6 +35,7 @@ pub struct SessionStats {
     pub clipped_samples: u64,
     /// Live CW records discarded when the consumer cannot keep up, by slice name.
     pub cw_events_dropped: BTreeMap<String, u64>,
+    pub text_events_dropped: BTreeMap<String, u64>,
     /// Live digital records discarded when the consumer cannot keep up, by slice name.
     pub digital_events_dropped: BTreeMap<String, u64>,
 }
@@ -49,6 +51,7 @@ pub struct SessionProgress {
     slots_failed_by_slice: BTreeMap<String, AtomicU64>,
     clipped_samples: AtomicU64,
     cw_events_dropped: BTreeMap<String, AtomicU64>,
+    text_events_dropped: BTreeMap<String, AtomicU64>,
     digital_events_dropped: BTreeMap<String, AtomicU64>,
 }
 
@@ -68,9 +71,14 @@ impl SessionProgress {
                 .filter(|slice| slice.mode == Mode::Cw)
                 .map(|slice| (slice.name.clone(), AtomicU64::new(0)))
                 .collect(),
+            text_events_dropped: slices
+                .iter()
+                .filter(|slice| slice.mode.period_nanos() == 0 && slice.mode != Mode::Cw)
+                .map(|slice| (slice.name.clone(), AtomicU64::new(0)))
+                .collect(),
             digital_events_dropped: slices
                 .iter()
-                .filter(|slice| slice.mode != Mode::Cw)
+                .filter(|slice| slice.mode.period_nanos() > 0)
                 .map(|slice| (slice.name.clone(), AtomicU64::new(0)))
                 .collect(),
             ..Self::default()
@@ -96,6 +104,7 @@ impl SessionProgress {
             slots_failed_by_slice: snapshot(&self.slots_failed_by_slice),
             clipped_samples: self.clipped_samples.load(Relaxed),
             cw_events_dropped: snapshot(&self.cw_events_dropped),
+            text_events_dropped: snapshot(&self.text_events_dropped),
             digital_events_dropped: snapshot(&self.digital_events_dropped),
         }
     }
@@ -149,9 +158,20 @@ pub struct CwRecord {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct TextRecord {
+    pub mode: Mode,
+    pub slice: String,
+    pub dial_hz: i64,
+    pub provenance: Provenance,
+    pub segment: u64,
+    pub event: TextEvent,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum ReceiveRecord {
     Digital(Decode),
     Cw(CwRecord),
+    Text(TextRecord),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -219,6 +239,14 @@ impl LiveDelivery {
                     >= EVENT_CAPACITY
                 {
                     progress.cw_events_dropped[&record.slice].fetch_add(1, Relaxed);
+                    return;
+                }
+            }
+            DeliveryItem::Event(SessionEvent::Decode(ReceiveRecord::Text(record))) => {
+                if pending.iter().filter(|entry|
+                    matches!(entry, DeliveryItem::Event(SessionEvent::Decode(ReceiveRecord::Text(old))) if old.slice == record.slice)
+                ).count() >= EVENT_CAPACITY {
+                    progress.text_events_dropped[&record.slice].fetch_add(1, Relaxed);
                     return;
                 }
             }
@@ -358,12 +386,15 @@ impl SlotBackend {
 enum CaptureDecoder {
     Slotted(SlotFramer),
     Cw(Box<CwDecoder>),
+    Text(Box<TextDecoder>),
 }
 
 impl CaptureDecoder {
     fn new(mode: Mode, start: time::OffsetDateTime) -> Result<Self> {
         Ok(if mode == Mode::Cw {
             Self::Cw(Box::new(CwDecoder::new(start)))
+        } else if mode.period_nanos() == 0 {
+            Self::Text(Box::new(TextDecoder::new(mode, start)?))
         } else {
             Self::Slotted(SlotFramer::with_mode(start, mode)?)
         })
@@ -400,6 +431,24 @@ impl SliceCapture {
     fn audio(&mut self, audio: AudioBlock, live: bool, tx: &EventSender<'_>) -> Result<Vec<Slot>> {
         match &mut self.capture_decoder {
             CaptureDecoder::Slotted(framer) => framer.push(audio),
+            CaptureDecoder::Text(decoder) => {
+                for event in decoder.push(audio)? {
+                    let record = TextRecord {
+                        mode: self.mode,
+                        slice: self.name.clone(),
+                        dial_hz: self.dial_hz,
+                        provenance: if live {
+                            Provenance::Live
+                        } else {
+                            Provenance::Replay
+                        },
+                        segment: self.segment,
+                        event,
+                    };
+                    tx.send(SessionEvent::Decode(ReceiveRecord::Text(record)))?;
+                }
+                Ok(Vec::new())
+            }
             CaptureDecoder::Cw(decoder) => {
                 for event in decoder.push(audio)? {
                     let record = CwRecord {
@@ -519,7 +568,7 @@ impl Session {
                         last_slot: None,
                         segment: 0,
                     },
-                    if config.mode == Mode::Cw {
+                    if config.mode.period_nanos() == 0 {
                         None
                     } else if config.mode.js8_speed().is_some() {
                         Some(SlotBackend::Js8(crate::js8::Js8Backend::new(
@@ -570,8 +619,12 @@ impl Session {
         diagnostic: impl FnMut(Diagnostic),
         observer: Option<&mut SpectrumObserver<'_>>,
     ) -> Result<SessionStats> {
-        if self.slices.iter().any(|(slice, _)| slice.mode == Mode::Cw) {
-            return Err("CW reception requires the receive-record callback".into());
+        if self
+            .slices
+            .iter()
+            .any(|(slice, _)| slice.mode.period_nanos() == 0)
+        {
+            return Err("streaming reception requires the receive-record callback".into());
         }
         self.run_received(
             cancel,

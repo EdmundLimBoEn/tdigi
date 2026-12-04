@@ -131,3 +131,11 @@ has no sender field; its Call cell remains empty.
 | JS8 backend | not a JS8 mode; JS8 requires a complete aligned slot | Reject unsupported mode and incomplete UTC slots. |
 | JS8 decoder diagnostics | unexpected JS8 frame; invalid JS8 frame; invalid JS8 flag; duplicate JS8 completion; JS8 completion count mismatch; malformed JS8 text helper response | Report malformed backend output rather than displaying packed tokens. |
 | Shared decoder diagnostics | decoder executable {path} was not found; decoder timed out; decoder exited; decoder output pipes did not close; decoder stdout exceeded its limit | Use mode-independent process errors for JT9 and JS8. |
+
+## Continuous text receivers
+
+| Location | Text / format | Purpose |
+| --- | --- | --- |
+| Core API | text receiver requires contiguous 12 kHz audio; not a streaming text mode | Reject an incorrect audio format or mode. |
+| Core API | streaming mode is not a slotted mode; streaming reception requires the receive-record callback | Generalize existing CW-only errors for text modes. |
+| CLI output | `{utc} {mode} {slice} {dial} {audio} Hz {text}` | Report a received character with nominal audio frequency, without inventing SNR or timing. |

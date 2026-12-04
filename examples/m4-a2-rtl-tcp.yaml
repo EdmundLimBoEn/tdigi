@@ -1,0 +1,19 @@
+# Tuned receive-only channels. Adjust offsets for the signals of interest.
+swl: true
+source:
+  type: rtl_tcp
+  endpoint: 127.0.0.1:1234
+  receiver_profile: tuner
+  converter_offset_hz: 0
+  rate: 2048000
+  freq_hz: 14050000
+  gain: auto
+  ppm: 0
+  bias_tee: false
+  invert: false
+slices:
+  - {name: ft8, mode: FT8, offset_hz: 24000, decoder: jt9}
+  - {name: ft4, mode: FT4, offset_hz: 30000, decoder: jt9}
+  - {name: js8, mode: JS8Call, offset_hz: 28000, decoder: js8call}
+  - {name: cw, mode: CW, offset_hz: 9300, decoder: cw}
+  - {name: rtty, mode: RTTY, offset_hz: 33000, decoder: rtty}

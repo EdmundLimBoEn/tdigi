@@ -10,13 +10,13 @@ const cq = record => /^CQ(?:\s|$)/.test(record.message);
 
 // CW events are characters/prosigns; keep them as raw records but present
 // contiguous text by slice. A long silent interval starts a new line.
-function cwLines(records) {
+function textLines(records) {
   const lines = [], latest = new Map();
   for (const record of records) {
     const stamp = Date.parse(record.slotUtc);
     let line = latest.get(record.slice);
     const gap = Math.max(3000, 16800 / (record.wpm || 20));
-    if (!line || stamp - line.lastStamp > gap || record.dialHz !== line.dialHz
+    if (!line || stamp - line.lastStamp > gap || record.segment !== line.segment || (record.fragmentIndex != null && record.fragmentIndex !== line.lastFragment + 1) || record.dialHz !== line.dialHz
         || Math.abs(record.dfHz - line.dfHz) > 100) {
       line = { ...record, message: "", lastStamp: stamp };
       lines.push(line);
@@ -24,6 +24,7 @@ function cwLines(records) {
     }
     line.message += record.message;
     line.lastStamp = stamp;
+    line.lastFragment = record.fragmentIndex;
   }
   return lines;
 }
@@ -87,9 +88,9 @@ export class Feed {
     for (const [mode, panel] of this.panels) {
       const configured = slices.filter(slice => slice.key === mode);
       const retained = records.filter(record => modeKey(record.mode) === mode);
-      const lines = mode === "cw" ? cwLines(retained) : retained;
+      const lines = continuous(mode) ? textLines(retained) : retained;
       // CQ is a message-based filter, not a filter on continuous CW text.
-      const visible = this.filter.value === "cq" && mode !== "cw" ? lines.filter(cq) : lines;
+      const visible = this.filter.value === "cq" && !continuous(mode) ? lines.filter(cq) : lines;
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
       const available = configured.some(slice => slice.decoderAvailable && state.sliceStates?.[slice.name]);
       const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);

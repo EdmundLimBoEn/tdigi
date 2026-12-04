@@ -37,3 +37,11 @@ to the binaries. This is a system-installed receive backend, not a bundled
 copy of JS8Call. No JS8Call GUI, rig, shared-memory or transmit API is used.
 
 Written by gpt-6.2-sol in Codex on behalf of Edmund.
+
+The example `examples/m4-a2-rtl-tcp.yaml` explicitly tunes the continuous
+RTTY channel at a 1500 Hz audio midpoint (USB mark 1585, space 1415);
+45.45 baud, 5-bit US Baudot letters/figures, 1 start and stop polarity
+check. No reverse polarity or automatic channel search is claimed.
+A gap resets the receiver. The displayed RF frequency is the nominal
+channel midpoint, not a measured carrier. Load the YAML in the source
+picker or use the CLI's configuration workflow.

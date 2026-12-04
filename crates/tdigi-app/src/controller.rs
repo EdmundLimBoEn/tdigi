@@ -12,7 +12,7 @@ use std::{
 };
 use tdigi_core::{
     Cancel, Decode, Session, SessionStats,
-    session::{CwRecord, ReceiveRecord, SessionEvent, SessionProgress, SliceState},
+    session::{CwRecord, ReceiveRecord, SessionEvent, SessionProgress, SliceState, TextRecord},
 };
 use tdigi_core::{source::SourceInfo, spectrum::BINS};
 use time::format_description::well_known::Rfc3339;
@@ -78,6 +78,10 @@ pub struct Record {
     confidence: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tone_hz: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    segment: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fragment_index: Option<u64>,
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     low_confidence: Option<bool>,
@@ -100,6 +104,8 @@ impl Record {
             wpm: None,
             confidence: None,
             tone_hz: None,
+            segment: None,
+            fragment_index: None,
             message: decode.message,
             low_confidence: Some(decode.low_confidence),
             off_air: decode.off_air,
@@ -109,6 +115,33 @@ impl Record {
             },
         }
     }
+    fn new_text(session_id: u64, sequence: u64, ordinal: u64, record: TextRecord) -> Self {
+        Self {
+            session_id,
+            sequence,
+            ordinal,
+            slot_utc: record.event.utc.format(&Rfc3339).unwrap_or_default(),
+            slice: record.slice,
+            mode: record.mode.to_string(),
+            dial_hz: record.dial_hz,
+            df_hz: record.event.audio_hz,
+            snr_db: None,
+            dt_s: None,
+            wpm: None,
+            confidence: None,
+            tone_hz: None,
+            segment: Some(record.segment),
+            fragment_index: Some(record.event.fragment_index),
+            message: record.event.text,
+            low_confidence: None,
+            off_air: None,
+            provenance: match record.provenance {
+                tdigi_core::decoder::Provenance::Live => "live",
+                tdigi_core::decoder::Provenance::Replay => "replay",
+            },
+        }
+    }
+
     fn new_cw(session_id: u64, sequence: u64, ordinal: u64, record: CwRecord) -> Self {
         Self {
             session_id,
@@ -124,6 +157,8 @@ impl Record {
             wpm: Some(record.event.wpm),
             confidence: Some(record.event.confidence),
             tone_hz: Some(record.event.tone_hz),
+            segment: None,
+            fragment_index: None,
             message: record.event.text,
             low_confidence: None,
             off_air: None,
@@ -148,6 +183,7 @@ pub struct Counters {
     slots_failed_by_slice: std::collections::BTreeMap<String, u64>,
     clipped_samples: u64,
     cw_events_dropped: BTreeMap<String, u64>,
+    text_events_dropped: BTreeMap<String, u64>,
     digital_events_dropped: BTreeMap<String, u64>,
 }
 impl From<SessionStats> for Counters {
@@ -163,6 +199,7 @@ impl From<SessionStats> for Counters {
             slots_failed_by_slice: stats.slots_failed_by_slice,
             clipped_samples: stats.clipped_samples,
             cw_events_dropped: stats.cw_events_dropped,
+            text_events_dropped: stats.text_events_dropped,
             digital_events_dropped: stats.digital_events_dropped,
         }
     }
@@ -253,6 +290,9 @@ impl Snapshot {
         let record = match record {
             ReceiveRecord::Digital(decode) => {
                 Record::new(self.session_id, self.sequence, self.decoded_records, decode)
+            }
+            ReceiveRecord::Text(record) => {
+                Record::new_text(self.session_id, self.sequence, self.decoded_records, record)
             }
             ReceiveRecord::Cw(record) => {
                 Record::new_cw(self.session_id, self.sequence, self.decoded_records, record)
