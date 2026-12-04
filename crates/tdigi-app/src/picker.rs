@@ -246,9 +246,62 @@ fn receive_plan(source: Source, offset_hz: i64) -> Config {
     Config::new(source, receive_slices(rate, center, offset_hz))
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum SliceLayout {
+    BandPreset { meters: u16 },
+    YamlImport,
+    UserEdit,
+}
+
+impl SliceLayout {
+    fn infer(config: &Config, path: Option<&std::path::Path>) -> Self {
+        if path.is_some() {
+            return Self::YamlImport;
+        }
+        if !config.source.is_live() || config.slices.is_empty() {
+            return Self::UserEdit;
+        }
+        let (_, center) = config.source.rate_and_center();
+        for band in tdigi_core::bands::PRESETS {
+            if config.slices.iter().enumerate().all(|(i, slice)| {
+                let mode = slice.mode.to_string();
+                !config.slices[..i]
+                    .iter()
+                    .any(|prior| prior.mode == slice.mode && prior.offset_hz == slice.offset_hz)
+                    && band.slices().any(|preset| {
+                        preset.mode == mode
+                            && center.checked_add(slice.offset_hz)
+                                == Some(band.center_hz + preset.offset_hz)
+                    })
+            }) {
+                return Self::BandPreset {
+                    meters: band.meters,
+                };
+            }
+        }
+        Self::UserEdit
+    }
+
+    fn refresh(self, config: &mut Config) -> Result<(), CommandError> {
+        if let Self::BandPreset { meters } = self {
+            let band = tdigi_core::bands::preset(meters)
+                .ok_or_else(|| config_error("Unknown saved band preset"))?;
+            let (rate, center) = config.source.rate_and_center();
+            let offset = band
+                .ft8_hz
+                .checked_sub(center)
+                .ok_or_else(|| config_error("Invalid saved band center"))?;
+            config.slices = receive_slices(rate, center, offset);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct Applied {
     pub config: Config,
+    slice_layout: SliceLayout,
     pub path: Option<PathBuf>,
     pub decoder_fallback: Option<PathBuf>,
     pub capabilities: Option<Capabilities>,
@@ -258,6 +311,10 @@ pub struct Applied {
 
 #[derive(Serialize, Deserialize)]
 struct SavedReceiver {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    slice_layout: Option<SliceLayout>,
     config: Config,
     path: Option<PathBuf>,
     decoder_fallback: Option<PathBuf>,
@@ -271,9 +328,10 @@ enum PersistedReceiver {
 }
 
 impl Applied {
-    fn new(config: Config, path: Option<PathBuf>) -> Self {
+    fn new(config: Config, path: Option<PathBuf>, slice_layout: SliceLayout) -> Self {
         Self {
             config,
+            slice_layout,
             path,
             decoder_fallback: None,
             capabilities: None,
@@ -297,12 +355,13 @@ impl Applied {
                 Some("configPath"),
             ));
         }
-        Self::from_config(config, Some(path), cancel)
+        Self::from_config(config, Some(path), SliceLayout::YamlImport, cancel)
     }
 
     fn from_config(
         config: Config,
         path: Option<PathBuf>,
+        slice_layout: SliceLayout,
         cancel: &Cancel,
     ) -> Result<Self, CommandError> {
         let applied = if let Source::Soapy {
@@ -318,6 +377,7 @@ impl Applied {
                 let caps = soapy::probe(&device, *channel, cancel).map_err(probe_error)?;
                 Self {
                     config,
+                    slice_layout,
                     path,
                     decoder_fallback: None,
                     capabilities: Some(caps),
@@ -330,7 +390,7 @@ impl Applied {
                 return Err(unavailable());
             }
         } else {
-            Self::new(config, path)
+            Self::new(config, path, slice_layout)
         };
         applied.validate()?;
         Ok(applied)
@@ -343,11 +403,24 @@ impl Applied {
             Err(error) => return Err(config_error(error)),
         };
         let saved: PersistedReceiver = serde_json::from_reader(file).map_err(config_error)?;
-        let (config, path, decoder_fallback) = match saved {
-            PersistedReceiver::Current(saved) => (saved.config, saved.path, saved.decoder_fallback),
-            PersistedReceiver::Legacy(config) => (config, None, None),
+        let (mut config, path, decoder_fallback, slice_layout) = match saved {
+            PersistedReceiver::Current(saved) => {
+                let layout = match saved.version {
+                    0 => SliceLayout::infer(&saved.config, saved.path.as_deref()),
+                    1 => saved
+                        .slice_layout
+                        .ok_or_else(|| config_error("Missing saved slice layout"))?,
+                    _ => return Err(config_error("Unsupported saved receiver version")),
+                };
+                (saved.config, saved.path, saved.decoder_fallback, layout)
+            }
+            PersistedReceiver::Legacy(config) => {
+                let layout = SliceLayout::infer(&config, None);
+                (config, None, None, layout)
+            }
         };
-        let mut applied = Self::from_config(config, path, cancel)?;
+        slice_layout.refresh(&mut config)?;
+        let mut applied = Self::from_config(config, path, slice_layout, cancel)?;
         applied.decoder_fallback = decoder_fallback;
         Ok(Some(applied))
     }
@@ -362,6 +435,8 @@ impl Applied {
         serde_json::to_writer(
             tmp.as_file_mut(),
             &SavedReceiver {
+                version: 1,
+                slice_layout: Some(self.slice_layout),
                 config: self.config.clone(),
                 path: self.path.clone(),
                 decoder_fallback: self.decoder_fallback.clone(),
@@ -435,7 +510,9 @@ impl Applied {
                     ppm: 0,
                     gain: "auto".into(),
                 };
-                Self::new(receive_plan(source, 24_000), None)
+                let config = receive_plan(source, 24_000);
+                let layout = SliceLayout::infer(&config, None);
+                Self::new(config, None, layout)
             }
             Selection::Soapy { id, channel } => {
                 #[cfg(feature = "soapy")]
@@ -454,8 +531,10 @@ impl Applied {
                         },
                         if rate >= 55_000 { 24_000 } else { 0 },
                     );
+                    let slice_layout = SliceLayout::infer(&config, None);
                     Self {
                         config,
+                        slice_layout,
                         path: None,
                         decoder_fallback: None,
                         device: Some(device),
@@ -502,14 +581,15 @@ impl Applied {
     pub fn updated(&self, receiver: Receiver) -> Result<Self, CommandError> {
         let mut updated = self.clone();
         let requested = self.requested();
-        if updated.path.is_none()
-            && updated.config.source.is_live()
-            && (receiver.rate_hz != requested.rate_hz
-                || receiver.center_hz != requested.center_hz
-                || receiver.offset_hz != requested.offset_hz)
-        {
-            updated.config.slices =
-                receive_slices(receiver.rate_hz, receiver.center_hz, receiver.offset_hz);
+        let layout_changed = receiver.rate_hz != requested.rate_hz
+            || receiver.center_hz != requested.center_hz
+            || receiver.offset_hz != requested.offset_hz;
+        if layout_changed {
+            updated.slice_layout = SliceLayout::UserEdit;
+            if updated.path.is_none() && updated.config.source.is_live() {
+                updated.config.slices =
+                    receive_slices(receiver.rate_hz, receiver.center_hz, receiver.offset_hz);
+            }
         }
         updated
             .config
@@ -551,6 +631,9 @@ impl Applied {
         }
         // Only activate decoders implemented by this build. The preset retains
         // the other mode dials for future decoder integrations.
+        updated.slice_layout = SliceLayout::BandPreset {
+            meters: band.meters,
+        };
         updated.config.slices = receive_slices(rate, band.center_hz, band.ft8_hz - band.center_hz);
         updated
             .config
