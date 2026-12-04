@@ -16,7 +16,6 @@ export class ReceiverSettings {
     this.render = render;
     this.refresh = refresh;
     this.busy = false;
-    this.fallback = null;
     this.revision = 0;
     this.preferences = new StationPreferences(invoke, action => this.perform(action), onPreferences);
     this.pollTimer = null;
@@ -66,7 +65,7 @@ export class ReceiverSettings {
     this.showError(null);
     this.loadReceiver(state);
     el("source-picker").open = !state.requested;
-    setValue("fallback", this.fallback);
+    setValue("fallback", state.requested?.decoderFallback);
     this.refresh();
     this.preferences.draft = null;
     this.preferences.tab("general");
@@ -80,6 +79,7 @@ export class ReceiverSettings {
   loadReceiver(state) {
     this.revision = state.configRevision;
     const plan = state.requested;
+    setValue("fallback", plan?.decoderFallback);
     el("settings-form").hidden = !plan;
     if (!plan) return;
     el("selected-label").textContent = plan.label;
@@ -220,8 +220,8 @@ export class ReceiverSettings {
         : mode === "manual" ? { manualDb: number("gain-input") } : mode;
       const receiver = { rateHz: number("rate-input"), centerHz: number("center-input"),
         offsetHz: number("offset-input"), gain };
-      const state = await this.invoke("set_receiver", { receiver, expectedRevision: this.revision });
-      this.fallback = el("fallback").value.trim() || null;
+      const fallback = el("fallback").value.trim() || null;
+      const state = await this.invoke("set_receiver", { receiver, fallback, expectedRevision: this.revision });
       this.render(state);
       this.loadReceiver(this.getState());
       await this.preferences.refresh(true);

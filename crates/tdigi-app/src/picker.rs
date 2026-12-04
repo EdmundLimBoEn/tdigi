@@ -103,6 +103,7 @@ pub struct Requested {
     pub slices: Vec<RequestedSlice>,
     pub planned_slices: Vec<RequestedSlice>,
     pub station_call: Option<String>,
+    pub decoder_fallback: Option<PathBuf>,
 }
 
 #[derive(Clone, Serialize)]
@@ -225,6 +226,7 @@ pub struct Applied {
     pub config: Config,
     pub path: Option<PathBuf>,
     pub imported_settings: Option<Settings>,
+    pub decoder_fallback: Option<PathBuf>,
     pub capabilities: Option<Capabilities>,
     #[cfg(feature = "soapy")]
     device: Option<DeviceDescriptor>,
@@ -236,6 +238,7 @@ impl Applied {
             config,
             path,
             imported_settings: None,
+            decoder_fallback: None,
             capabilities: None,
             #[cfg(feature = "soapy")]
             device: None,
@@ -263,6 +266,16 @@ impl Applied {
         Ok(applied)
     }
 
+    pub(crate) fn from_settings(
+        settings: &Settings,
+        cancel: &Cancel,
+    ) -> Result<Self, CommandError> {
+        let config = settings.runtime().map_err(config_error)?;
+        let mut applied = Self::from_config(config, settings.imported_config.clone(), cancel)?;
+        applied.decoder_fallback = settings.decode.fallback_path.clone();
+        Ok(applied)
+    }
+
     pub(crate) fn from_config(
         config: Config,
         path: Option<PathBuf>,
@@ -283,6 +296,7 @@ impl Applied {
                     config,
                     path,
                     imported_settings: None,
+                    decoder_fallback: None,
                     capabilities: Some(caps),
                     device: Some(device),
                 }
@@ -304,8 +318,18 @@ impl Applied {
         if !path.exists() {
             return Ok(None);
         }
-        let config = tdigi_core::config::load_config(path).map_err(config_error)?;
-        Self::from_config(config, None, cancel).map(Some)
+        let settings = Settings::load(path, true).map_err(config_error)?;
+        Self::from_settings(&settings, cancel).map(Some)
+    }
+
+    #[cfg(all(test, feature = "soapy"))]
+    pub fn persist(&self, path: &std::path::Path) -> Result<(), CommandError> {
+        let mut file = tdigi_core::settings::SettingsFile::load(path).map_err(config_error)?;
+        let mut settings = file.settings.clone();
+        settings.replace_runtime(self.config.clone());
+        settings.imported_config = self.path.clone();
+        settings.decode.fallback_path = self.decoder_fallback.clone();
+        file.save(settings).map_err(config_error)
     }
 
     pub fn auto_detect(cancel: &Cancel) -> Result<Option<Self>, CommandError> {
@@ -392,6 +416,7 @@ impl Applied {
                         config,
                         path: None,
                         imported_settings: None,
+                        decoder_fallback: None,
                         device: Some(device),
                         capabilities: Some(caps),
                     }
@@ -433,11 +458,27 @@ impl Applied {
         Ok(())
     }
 
-    pub fn with_config(&self, config: Config) -> Result<Self, CommandError> {
+    pub fn with_settings(&self, settings: &Settings) -> Result<Self, CommandError> {
         let mut next = self.clone();
-        next.config = config;
+        next.config = settings.runtime().map_err(config_error)?;
+        next.path = settings.imported_config.clone();
+        next.decoder_fallback = settings.decode.fallback_path.clone();
         next.validate()?;
         Ok(next)
+    }
+
+    pub fn idle_band_rate(&self) -> u32 {
+        let rate = tdigi_core::bands::PRESET_RATE;
+        #[cfg(feature = "soapy")]
+        if self.capabilities.as_ref().is_some_and(|caps| {
+            !caps
+                .rates
+                .iter()
+                .any(|range| range.contains(f64::from(rate)))
+        }) {
+            return self.config.source.rate_and_center().0;
+        }
+        rate
     }
 
     pub fn updated(&self, receiver: Receiver) -> Result<Self, CommandError> {
@@ -537,7 +578,7 @@ impl Applied {
                 offset_hz: slice.offset_hz,
                 dial_hz: center_hz + slice.offset_hz,
                 decoder: slice.decoder.clone(),
-                decoder_available: true,
+                decoder_available: false,
             })
             .collect();
         let planned_slices = Vec::new();
@@ -559,6 +600,7 @@ impl Applied {
             slices,
             planned_slices,
             station_call: self.config.station_call().map(str::to_owned),
+            decoder_fallback: self.decoder_fallback.clone(),
         }
     }
 

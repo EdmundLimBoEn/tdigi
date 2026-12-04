@@ -111,9 +111,10 @@ using the existing bounded record feed. CW records have mode `CW`,
 `slotUtc` (character time, not a UTC slot), slice name, dial Hz, rounded
 `dfHz`, fractional `toneHz`, `wpm`, `confidence`, `message`, and
 provenance; `snrDb` and `dtS` are null, and `lowConfidence` is omitted.
-The dedicated panel must consume these CW fields instead of formatting FT8
-slot metrics. Use the confidence field for the mockup's low-confidence
-styling, with no additional marker. The CW panel binds those records directly; the default slice uses the preset activity frequency minus 700 Hz. Core API: `Session::run_received`
+The CW panel assembles those records into UTC, frequency and text lines per
+slice, splitting at long silences or frequency changes. Confidence remains in
+the raw records; the CQ filter only affects message-based modes. The default
+slice uses the preset activity frequency minus 700 Hz. Core API: `Session::run_received`
 delivers distinct `ReceiveRecord::Digital` and `ReceiveRecord::Cw` variants;
 the legacy digital-only callbacks explicitly reject CW configurations.
 
@@ -124,13 +125,14 @@ decoders publish `SessionEvent::Decode`; the capture pipeline publishes
 subscribes through `Session::run_events`, retaining the latest state per
 configured slice name and decoding records in the existing bounded feed.
 Capture end is not a guarantee that queued slotted decoding has completed.
-Live CW may occupy at most 32 queued events, leaving the ordinary event budget
-available for other slices. Surplus CW events increment the per-slice
-`cwEventsDropped` counter without blocking IQ capture; replay is lossless.
-The CLI reports drop totals even if capture ends with an error. The desktop
-shows a chronological CW transcript and leaves nonapplicable SNR/DT cells blank
-(marked with an em dash). Availability is taken from the session slice states,
-not the external decoder path.
+Live CW may occupy at most 32 queued events; digital results have separate
+allowances of two complete slot batches per slice. Surplus records increment
+the per-slice `cwEventsDropped` or `digitalEventsDropped` counter. Pending slice
+state is coalesced to the latest phase per slice, while the exact gap and
+overflow counters are maintained independently. Neither capture nor decoding
+waits on live event capacity; replay is lossless. The CLI reports drop totals
+even if capture ends with an error. Availability is taken from the session
+slice states, not the external decoder path.
 Slice names are unique within a session; the controller's session ID scopes
 that identity. There is no global source or radio singleton.
 
@@ -149,11 +151,9 @@ power divided by noise power in 500 Hz bandwidth (not whole-IQ bandwidth).
 Local release results (i7-10510U, Rust 1.100.1):
 
 - Real 24 kS/s CF32 IQ file → shared multi-slice session → USB → CW:
-  exact `CQ TEST 0123456789? <AR> <SK> <BT> <KN>` at all seven speeds
-  (8, 12, 15, 20, 25, 30, 40 WPM), clean and +12 dB SNR/500 Hz; offsets
-  493–979 Hz, ±4% jitter. Final WPM estimates were 8.05, 12.12, 15.19,
-  20.00, 25.00, 30.00, 40.00 (worst relative error 1.27%). Final tone
-  estimates within 2 Hz; tests check every event within 35 Hz.
+  exact `CQ TEST 0123456789? <AR> <SK> <BT> <KN>` at all eight speeds
+  (8, 12, 15, 20, 25, 30, 35, 40 WPM), clean and +12 dB SNR/500 Hz; offsets
+  493–1060 Hz, ±4% jitter. Tests check each event within 35 Hz.
 - Clean direct audio: exact at 5–50 WPM across the tested speed grid.
   Shorter direct-audio SNR sweep (`CQ TEST 123`, same seven speeds):
   7/7 exact at +12 and +9 dB, 0/7 at +6, +3, 0 and −3 dB. Lowest

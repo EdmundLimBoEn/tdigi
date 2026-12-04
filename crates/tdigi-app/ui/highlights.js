@@ -46,7 +46,7 @@ export class HighlightReducer {
   ingest(records, session) {
     if (session !== this.session) this.reset(session);
     for (const record of records) {
-      if (record.sessionId !== session || record.ordinal <= this.lastOrdinal) continue;
+      if (record.sessionId !== session || !Number.isInteger(record.ordinal) || record.ordinal <= this.lastOrdinal) continue;
       this.lastOrdinal = record.ordinal;
       const parsed = record.parsedMessage;
       if (!parsed) continue;

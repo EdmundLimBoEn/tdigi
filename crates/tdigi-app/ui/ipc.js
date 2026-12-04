@@ -13,6 +13,7 @@ let state = null, commandPending = false, pending = [], smoke = false, smokeRepl
 let heartbeats = [], records = [], recordWatermark = 0;
 let smokeBand = false;
 let bandStages = new Set();
+let historyFetches = 0;
 let observationRunning = false, recovering = false, perfEndpoint, perfStart, perfResult;
 let smokeListen = false, smokeListenStarted = false, smokeListenDone = false;
 let smokeSettings = false, settingsSource;
@@ -34,7 +35,10 @@ function formatGain(gain) {
 }
 
 const drawer = new ReceiverSettings(invoke, () => state, render, updateControls, (snapshot,rebuild) => {
-  if (rebuild) drawer.revision = snapshot.revision;
+  if (rebuild) {
+    drawer.revision = snapshot.revision;
+    if (state?.configRevision === snapshot.revision && drawer.preferences.activeTab !== "receiver") drawer.loadReceiver(state);
+  }
   feed.setPreferences(snapshot);
   updateStation();
 });
@@ -85,7 +89,7 @@ function updateControls() {
   el("stop").disabled = !receiving || state.phase === "stopping" || commandPending;
   drawer.updateControls(Boolean(receiving), commandPending);
   for (const button of el("bands").children) {
-    button.disabled = !state?.requested || state.requested.source === "file" || state.phase === "stopping" || drawer.busy;
+    button.disabled = !state?.requested || state.requested.source === "file" || drawer.busy;
     const pending = Number(button.dataset.meters) === (queuedBand ?? inFlightBand);
     button.classList.toggle("pending", pending);
     button.setAttribute("aria-busy", String(pending));
@@ -99,13 +103,15 @@ function render(snapshot) {
     recordWatermark = 0;
 
   }
+  const previousRevision = state?.configRevision;
   state = snapshot;
+  if (el("drawer").open && previousRevision !== state.configRevision && drawer.preferences.activeTab !== "receiver") drawer.loadReceiver(state);
   scope.update(state);
   listener.update(state);
   feed.render(records, state);
   text("phase", state.phase);
   const requested = state.requested;
-  const effective = state.effective;
+  const effective = ["idle", "failed"].includes(state.phase) ? null : state.effective;
   const selectedPlan = sessionPlan(state);
   const plan = displayPlan(state);
   text("dial", plan ? mhz(plan.dialHz) : "—");
@@ -148,15 +154,17 @@ function render(snapshot) {
   } else {
     text("config-label", "");
   }
-  text("timing", isLive ? "Live · host UTC sync unmeasured; check NTP." : "");
+  text("timing", isLive ? "Live · host UTC offset unmeasured; check NTP." : "");
   text("records", state.decodedRecords.toLocaleString());
   for (const [id, counter] of [
     ["slots", "slotsDecoded"], ["dropped", "slotsDropped"], ["clipped", "clippedSamples"],
     ["captured", "capturedSamples"], ["lost", "droppedSamples"], ["overflows", "overflows"], ["unknown", "unknownGaps"]
   ]) text(id, state.counters?.[counter]?.toLocaleString() ?? "—");
   const cwDrops = Object.entries(state.counters?.cwEventsDropped ?? {}).filter(([, count]) => count > 0);
-  el("cw-drops").hidden = !cwDrops.length;
-  text("cw-drops", cwDrops.length ? "Dropped CW events: " + cwDrops.map(([slice, count]) =>
+  const digitalDrops = Object.entries(state.counters?.digitalEventsDropped ?? {}).filter(([, count]) => count > 0);
+  const drops = [...cwDrops, ...digitalDrops];
+  el("cw-drops").hidden = !drops.length;
+  text("cw-drops", drops.length ? "Dropped decode events: " + drops.map(([slice, count]) =>
     `${slice} ${count.toLocaleString()}`).join("; ") : "");
   updateControls();
   showError(state.lastError);
@@ -196,6 +204,7 @@ function decodeDelta(delta) {
 async function recoverHistory() {
   if (recovering) return;
   recovering = true;
+  historyFetches++;
   try { applySnapshot(await invoke("get_state")); }
   catch (error) { showError(error); }
   finally {
@@ -233,9 +242,9 @@ function observe() {
     return;
   }
   if (smokeSettings) return;
-  if (!smoke || smokeSent || heartbeats.length < 2 || !state || ((smokeCloseActive || perfEndpoint) ? state.phase !== "running" : active(state)) || (smokeReplay && state.sessionId === 0)) return;
+  if (!smoke || smokeSent || heartbeats.length < 2 || !state || (smokeBand ? state.phase !== "idle" || !bandStages.has("stopped") : (smokeCloseActive || perfEndpoint) ? state.phase !== "running" : active(state)) || (smokeReplay && state.sessionId === 0)) return;
   if (observationRunning || records.length !== Math.min(state.decodedRecords, 500)
-      || (state.spectrumSequence && scope.frame?.sequence !== state.spectrumSequence)) return;
+      || (state.spectrumSequence && scope.needsRecovery(state))) return;
   smokeSent = true;
   observationRunning = true;
   requestAnimationFrame(() => requestAnimationFrame(async () => {
@@ -263,7 +272,8 @@ function observe() {
       smokeSent = await invoke("smoke_observed", { observation: {
         heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
         error: el("error").hidden ? null : el("error").textContent,
-        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: { ...observeLayout(), replayClickIgnored }
+        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: { ...observeLayout(), replayClickIgnored },
+        compactNumeric: innerWidth === 1024 ? compactNumericCheck() : null
       }});
     } catch (error) { showError(error); smokeSent = false; }
     finally { observationRunning = false; }
@@ -282,13 +292,38 @@ function txControls() {
   });
 }
 
+function compactNumericCheck() {
+  const modes = ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"];
+  const sample = modes.map((mode, sequence) => ({
+    sessionId: state.sessionId, sequence, mode, slotUtc: "2026-12-04T16:00:15Z",
+    dialHz: 14074000, dfHz: 2200, snrDb: -24, dtS: -0.2, message: "CQ"
+  }));
+  const plan = { ...state.sessionRequested, source: "file", slices: modes.map(mode => ({
+    name: mode, mode, offsetHz: 14074000 - state.effective.centerHz, decoder: "test", decoderAvailable: true
+  })) };
+  feed.render(sample, { ...state, sessionRequested: plan }, true);
+  try {
+    return { width: innerWidth, panels: [...feed.panels.values()].map(({ pane, body }) => ({
+      mode: pane.dataset.mode,
+      cells: [...body.querySelectorAll("td:not(.message):not(.call)")].map(cell => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const style = getComputedStyle(cell);
+        const available = cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        return { text: cell.textContent, fits: range.getBoundingClientRect().width <= available + 0.5 };
+      })
+    })) };
+  } finally {
+    feed.render(records, state, true);
+  }
+}
+
 function observeLayout() {
   const visible = node => Boolean(node.getClientRects().length);
   return {
     panels: [...el("panels").children].filter(visible).map(pane => ({
       mode: pane.dataset.mode, slices: pane.dataset.slices, active: pane.dataset.active,
       meta: pane.querySelector(".meta").textContent,
-      transcript: pane.querySelector(".cw-transcript:not([hidden])")?.textContent ?? null,
       headers: [...pane.querySelectorAll("table thead th[scope=col]")].map(th => th.textContent),
       rows: [...pane.querySelectorAll(".row")].map(row => ({
         mode: row.dataset.mode, utc: row.children[0].textContent, sgt: row.children[1].textContent,
@@ -308,6 +343,10 @@ function observeLayout() {
         hovered: button.matches(":hover"), x, y, background: css.backgroundColor, shadow: css.boxShadow,
         hits: points.every(([px, py]) => document.elementFromPoint(px,py)?.closest("button") === button) };
     }),
+    stop: (() => {
+      const button = el("stop"), r = button.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2, disabled: button.disabled };
+    })(),
     status: document.querySelector(".statusbar").innerText,
     gridColumns: getComputedStyle(el("panels")).gridTemplateColumns,
     txControls: txControls().map(node => node.outerHTML)
@@ -315,6 +354,15 @@ function observeLayout() {
 }
 
 async function observeBandSwitch() {
+  if (smokeBand && bandStages.has("switched") && state?.phase === "idle" &&
+      bandFor(bands, state.requested?.dialHz)?.meters === 20 && !bandStages.has("stopped")) {
+    bandStages.add("stopped");
+    const fetches = historyFetches;
+    const firstHeartbeat = heartbeats.at(-1);
+    while (heartbeats.at(-1) < firstHeartbeat + 3) await paint();
+    await invoke("smoke_band_state", { stage: "stopped", layout: { ...observeLayout(), historyFetches: historyFetches - fetches } });
+    return;
+  }
   if (!smokeBand || state?.phase !== "running" || state.retuning || !scope.frame ||
       scope.frame.centerHz !== state.effective?.centerHz) return;
   const layout = observeLayout();
@@ -341,7 +389,7 @@ function heartbeat(payload) {
     if (Number.isInteger(observed) && observed > (heartbeats.at(-1) ?? 0)) {
       heartbeats = [...heartbeats.slice(-1), observed];
       if (state && ((records.at(-1)?.ordinal ?? 0) < state.decodedRecords ||
-          (!active(state) && state.spectrumSequence > (scope.frame?.sequence ?? 0)))) recoverHistory();
+          (!active(state) && scope.needsRecovery(state)))) recoverHistory();
       observe();
       observeBandSwitch().catch(showError);
     }
@@ -358,7 +406,7 @@ async function runCommand(command, args) {
 }
 
 el("start").onclick = () => runCommand("start", {
-  expectedRevision: state.configRevision, fallback: drawer.fallback
+  expectedRevision: state.configRevision, fallback: state.requested?.decoderFallback ?? null
 });
 el("stop").onclick = () => runCommand("stop", { sessionId: state.sessionId });
 
@@ -383,6 +431,7 @@ function listenObservation(extra = {}) {
   const overlay = el("listen-overlay").dataset;
   const handle = el("listen-high-handle").getBoundingClientRect();
   const plot = document.querySelector(".scope-plot").getBoundingClientRect();
+  const marker = el("listen-marker").getBoundingClientRect();
   const passband = el("listen-passband").getBoundingClientRect();
   return {
     lowHz: Number(axis.lowHz), highHz: Number(axis.highHz), binHz: Number(axis.binHz),
@@ -391,7 +440,8 @@ function listenObservation(extra = {}) {
     vfoRevision: Number(overlay.revision), passbandWidth: passband.width, plotWidth: plot.width,
     appliedPhase: state.listen?.phase, observedFrames: state.listen?.audioStats?.observedFrames,
     observedPeak: state.listen?.audioStats?.observedPeak,
-    handle: {x: handle.left + handle.width / 2, y: handle.top + 26},
+    marker: {x: marker.left + marker.width / 2, y: marker.top + marker.height / 2},
+    handle: {x: handle.left + handle.width / 2, y: handle.top + handle.height / 2},
     ...extra
   };
 }
@@ -420,8 +470,19 @@ function pointerGesture(from, to = from) {
 }
 
 async function listenGestureChecks() {
+  const selectMode = async mode => {
+    const control = el("listen-mode");
+    control.value = mode;
+    control.dispatchEvent(new Event("change", {bubbles: true}));
+    await waitFor(() => state.listen.plan.mode === mode && !listener.listenCommands.busy, mode + " filter");
+  };
+  await selectMode("CW");
   const full = listenObservation();
   await screenshotCheckpoint("full", {});
+  await waitFor(() => !listener.drag && !listener.listenCommands.busy && state.listen.plan.dialHz !== full.dialHz, "trusted full-span CW marker drag");
+  const dragged = listenObservation();
+  if (dragged.filterHighHz !== full.filterHighHz || dragged.filterLowHz !== full.filterLowHz || dragged.viewRevision !== full.viewRevision) throw new Error("CW marker drag changed the passband or viewport");
+  await selectMode("USB");
   let rect = scope.canvas.getBoundingClientRect();
   const anchorFraction = .6;
   scope.canvas.dispatchEvent(new WheelEvent("wheel", {
@@ -457,7 +518,7 @@ async function listenGestureChecks() {
     && state.listen.audioStats.observedPeak > 0 && !listener.listenCommands.busy;
   await waitFor(appliedAudio, "applied audio branch");
   const beforeDrag = listenObservation();
-  await screenshotCheckpoint("zoom", {anchorFraction, zoomed, panned, clickFraction, expectedTuneHz});
+  await screenshotCheckpoint("zoom", {anchorFraction, dragged, zoomed, panned, clickFraction, expectedTuneHz});
   const filterApplied = () => appliedAudio() && !listener.drag && state.listen.revision > beforeDrag.vfoRevision
     && state.listen.plan.highHz !== beforeDrag.filterHighHz
     && state.listen.audioStats.observedPeak > 2.5 * beforeDrag.observedPeak;
@@ -622,6 +683,7 @@ async function settingsChecks() {
   el("tab-colors").click();
   change("bg-own_call","#284360");
   for (const rule of ["new_grid","new_dxcc"]) if(!el("rule-"+rule).checked) el("rule-"+rule).click();
+  if(el("rule-cq").checked) el("rule-cq").click();
   await settingsApply();
   el("dismiss").click();
   await settingsCheckpoint("colors-feed",{sameSession:state.sessionId===firstSession});

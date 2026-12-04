@@ -302,11 +302,17 @@ fn run(cli: Cli) -> Result<()> {
                 |diagnostic| eprintln!("warning: {diagnostic}"),
                 None,
             );
-            for (slice, count) in progress.snapshot().cw_events_dropped {
-                if count > 0 {
-                    eprintln!(
-                        "warning: dropped {count} overloaded live CW events on slice {slice}"
-                    );
+            let delivery_stats = progress.snapshot();
+            for (kind, drops) in [
+                ("CW", delivery_stats.cw_events_dropped),
+                ("digital", delivery_stats.digital_events_dropped),
+            ] {
+                for (slice, count) in drops {
+                    if count > 0 {
+                        eprintln!(
+                            "warning: dropped {count} overloaded live {kind} events on slice {slice}"
+                        );
+                    }
                 }
             }
             result?

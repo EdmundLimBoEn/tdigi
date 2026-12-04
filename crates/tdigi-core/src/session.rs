@@ -1,4 +1,6 @@
 mod monitor;
+#[cfg(test)]
+mod monitor_tests;
 use crate::{
     Cancel, Decode, Result,
     config::{Slice, validate_slices},
@@ -16,7 +18,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicU64, Ordering::Relaxed},
         mpsc,
     },
     thread,
@@ -36,6 +38,7 @@ pub struct SessionStats {
     pub clipped_samples: u64,
     /// Live CW records discarded when the consumer cannot keep up, by slice name.
     pub cw_events_dropped: BTreeMap<String, u64>,
+    pub digital_events_dropped: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Default)]
@@ -49,6 +52,7 @@ pub struct SessionProgress {
     slots_failed_by_slice: Mutex<BTreeMap<String, u64>>,
     clipped_samples: AtomicU64,
     cw_events_dropped: Mutex<BTreeMap<String, u64>>,
+    digital_events_dropped: Mutex<BTreeMap<String, u64>>,
 }
 
 impl SessionProgress {
@@ -64,6 +68,10 @@ impl SessionProgress {
             for slice in slices {
                 counters.entry(slice.name.clone()).or_default();
             }
+        }
+        let mut digital = self.digital_events_dropped.lock().unwrap();
+        for slice in slices.iter().filter(|slice| slice.mode != Mode::Cw) {
+            digital.entry(slice.name.clone()).or_default();
         }
         let mut cw = self.cw_events_dropped.lock().unwrap();
         for slice in slices.iter().filter(|slice| slice.mode == Mode::Cw) {
@@ -93,6 +101,7 @@ impl SessionProgress {
             slots_failed_by_slice: snapshot(&self.slots_failed_by_slice),
             clipped_samples: self.clipped_samples.load(Relaxed),
             cw_events_dropped: snapshot(&self.cw_events_dropped),
+            digital_events_dropped: snapshot(&self.digital_events_dropped),
         }
     }
 }
@@ -206,50 +215,192 @@ fn decode_event(context: Option<RfContext>, record: ReceiveRecord) -> SessionEve
 
 const EVENT_CAPACITY: usize = 32;
 
-// CW shares FIFO ordering with ordinary events, but may occupy only its own
-// allowance. A stalled CW consumer cannot exhaust the slotted/control budget.
-#[derive(Default)]
-struct LiveCwDelivery {
-    pending: AtomicUsize,
+// A live queue has independent allowances for CW, diagnostics and each digital
+// slice. State is latest-wins; a slot's records occupy one entry regardless of
+// record count (jt9 output itself is bounded). No callback runs under the lock.
+const DIGITAL_BATCH_CAPACITY: usize = 2;
+
+// Keep bounded live events inline so capture does not allocate a box per update.
+#[allow(clippy::large_enum_variant)]
+enum DeliveryItem {
+    Event(SessionEvent),
+    Digital {
+        slice: String,
+        context: Option<RfContext>,
+        records: Vec<Decode>,
+    },
+    Wake,
 }
 
-impl LiveCwDelivery {
-    fn send(
-        &self,
-        tx: &mpsc::SyncSender<SessionEvent>,
-        record: CwRecord,
-        context: Option<RfContext>,
-        progress: &SessionProgress,
-    ) -> Result<()> {
-        let name = record.slice.clone();
-        if self.pending.load(Relaxed) < EVENT_CAPACITY {
-            self.pending.fetch_add(1, Relaxed);
-            match tx.try_send(decode_event(context, ReceiveRecord::Cw(record))) {
-                Ok(()) => return Ok(()),
-                Err(mpsc::TrySendError::Disconnected(error)) => {
-                    self.pending.fetch_sub(1, Relaxed);
-                    return Err(mpsc::SendError(error).into());
+#[derive(Default)]
+struct LiveDelivery {
+    pending: Mutex<VecDeque<DeliveryItem>>,
+}
+
+impl LiveDelivery {
+    fn push(&self, item: DeliveryItem, progress: &SessionProgress) {
+        let mut pending = self.pending.lock().unwrap();
+        match &item {
+            DeliveryItem::Event(SessionEvent::SliceState(state)) => {
+                pending.retain(|entry| {
+                    !matches!(entry,
+                    DeliveryItem::Event(SessionEvent::SliceState(old)) if old.slice == state.slice)
+                });
+            }
+            DeliveryItem::Event(SessionEvent::VfoState(state)) => {
+                let same_vfo = |old: &VfoState| {
+                    old.receiver_id == state.receiver_id && old.vfo_id == state.vfo_id
+                };
+                if pending.iter().any(|item| matches!(item, DeliveryItem::Event(SessionEvent::VfoState(old)) if same_vfo(old) && (old.rf_epoch, old.revision) > (state.rf_epoch, state.revision))) {
+                    return;
                 }
-                Err(mpsc::TrySendError::Full(_)) => {
-                    self.pending.fetch_sub(1, Relaxed);
+                pending.retain(|item| !matches!(item, DeliveryItem::Event(SessionEvent::VfoState(old)) if same_vfo(old)));
+            }
+            DeliveryItem::Event(
+                SessionEvent::BandRetuned(_) | SessionEvent::BandRetuneRejected(_),
+            ) => {}
+            DeliveryItem::Event(
+                SessionEvent::Decode(ReceiveRecord::Cw(record))
+                | SessionEvent::DecodeInEpoch {
+                    record: ReceiveRecord::Cw(record),
+                    ..
+                },
+            ) => {
+                if pending
+                    .iter()
+                    .filter(|entry| {
+                        matches!(
+                            entry,
+                            DeliveryItem::Event(
+                                SessionEvent::Decode(ReceiveRecord::Cw(_))
+                                    | SessionEvent::DecodeInEpoch {
+                                        record: ReceiveRecord::Cw(_),
+                                        ..
+                                    }
+                            )
+                        )
+                    })
+                    .count()
+                    >= EVENT_CAPACITY
+                {
+                    SessionProgress::count(&progress.cw_events_dropped, &record.slice, 1);
+                    return;
                 }
             }
+            DeliveryItem::Digital { slice, records, .. } => {
+                if records.is_empty() {
+                    return;
+                }
+                if pending
+                    .iter()
+                    .filter(|entry| {
+                        matches!(entry,
+                    DeliveryItem::Digital { slice: old, .. } if old == slice)
+                    })
+                    .count()
+                    >= DIGITAL_BATCH_CAPACITY
+                {
+                    SessionProgress::count(
+                        &progress.digital_events_dropped,
+                        slice,
+                        records.len() as u64,
+                    );
+                    return;
+                }
+            }
+            DeliveryItem::Event(SessionEvent::Diagnostic(_)) => {
+                if pending
+                    .iter()
+                    .filter(|entry| {
+                        matches!(entry, DeliveryItem::Event(SessionEvent::Diagnostic(_)))
+                    })
+                    .count()
+                    >= EVENT_CAPACITY
+                {
+                    return;
+                }
+            }
+            _ => unreachable!("only live events and slot batches enter the live queue"),
         }
-        SessionProgress::count(&progress.cw_events_dropped, &name, 1);
-        Ok(())
+        pending.push_back(item);
     }
 
-    fn received(&self, event: &SessionEvent) {
-        if matches!(
-            event,
-            SessionEvent::Decode(ReceiveRecord::Cw(_))
-                | SessionEvent::DecodeInEpoch {
-                    record: ReceiveRecord::Cw(_),
-                    ..
+    fn pop(&self) -> Option<DeliveryItem> {
+        self.pending.lock().unwrap().pop_front()
+    }
+}
+
+#[derive(Clone)]
+struct EventSender<'a> {
+    tx: mpsc::SyncSender<DeliveryItem>,
+    live: Option<&'a LiveDelivery>,
+    progress: &'a SessionProgress,
+}
+
+impl EventSender<'_> {
+    fn publish(&self, item: DeliveryItem) -> Result<()> {
+        if let Some(live) = self.live {
+            live.push(item, self.progress);
+            // A single outstanding wake is enough: the receiver drains the
+            // queue before waiting again, and a full wake channel never blocks.
+            match self.tx.try_send(DeliveryItem::Wake) {
+                Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    Err("event receiver disconnected".into())
                 }
-        ) {
-            self.pending.fetch_sub(1, Relaxed);
+            }
+        } else {
+            self.tx
+                .send(item)
+                .map_err(|_| "event receiver disconnected".into())
         }
+    }
+
+    fn send(&self, event: SessionEvent) -> Result<()> {
+        self.publish(DeliveryItem::Event(event))
+    }
+
+    fn digital(
+        &self,
+        slice: String,
+        context: Option<RfContext>,
+        mut records: Vec<Decode>,
+    ) -> Result<()> {
+        if self.live.is_some() {
+            for record in &mut records {
+                record.provenance = Provenance::Live;
+            }
+            self.publish(DeliveryItem::Digital {
+                slice,
+                context,
+                records,
+            })
+        } else {
+            for record in records {
+                self.send(decode_event(
+                    context.clone(),
+                    ReceiveRecord::Digital(record),
+                ))?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn dispatch(item: DeliveryItem, consume: &mut impl FnMut(SessionEvent)) {
+    match item {
+        DeliveryItem::Event(event) => consume(event),
+        DeliveryItem::Digital {
+            records, context, ..
+        } => {
+            for record in records {
+                consume(decode_event(
+                    context.clone(),
+                    ReceiveRecord::Digital(record),
+                ));
+            }
+        }
+        DeliveryItem::Wake => unreachable!("wake is not a session event"),
     }
 }
 
@@ -327,13 +478,7 @@ impl SliceCapture {
         Ok(())
     }
 
-    fn audio(
-        &mut self,
-        audio: AudioBlock,
-        live: bool,
-        tx: &mpsc::SyncSender<SessionEvent>,
-        delivery: Option<(&LiveCwDelivery, &SessionProgress)>,
-    ) -> Result<Vec<Slot>> {
+    fn audio(&mut self, audio: AudioBlock, live: bool, tx: &EventSender<'_>) -> Result<Vec<Slot>> {
         let context = self.context();
         match &mut self.capture_decoder {
             CaptureDecoder::Slotted(framer) => framer.push(audio),
@@ -349,11 +494,7 @@ impl SliceCapture {
                         },
                         event,
                     };
-                    if let Some((delivery, progress)) = delivery {
-                        delivery.send(tx, record, context.clone(), progress)?;
-                    } else {
-                        tx.send(decode_event(context.clone(), ReceiveRecord::Cw(record)))?;
-                    }
+                    tx.send(decode_event(context.clone(), ReceiveRecord::Cw(record)))?;
                 }
                 Ok(Vec::new())
             }
@@ -367,7 +508,7 @@ impl SliceCapture {
         live: bool,
         cancel: &Cancel,
         progress: &SessionProgress,
-        tx: &mpsc::SyncSender<SessionEvent>,
+        tx: &EventSender<'_>,
     ) {
         for slot in slots {
             // A fresh receipt-time anchor can overlap a completed UTC slot.
@@ -398,7 +539,7 @@ impl SliceCapture {
             queue.1.notify_all();
             drop(state);
             if let Some((dropped, _)) = dropped {
-                let _ = tx.try_send(SessionEvent::Diagnostic(Diagnostic::DroppedSlot {
+                let _ = tx.send(SessionEvent::Diagnostic(Diagnostic::DroppedSlot {
                     slice: self.name.clone(),
                     mode: self.mode,
                     utc: dropped.utc,
@@ -417,9 +558,11 @@ pub struct CentreRetune {
     pub slices: Vec<Slice>,
 }
 
-struct CaptureDelivery<'a> {
-    progress: &'a SessionProgress,
-    cw: Option<&'a LiveCwDelivery>,
+type DecoderSlices = Vec<(SliceCapture, Option<Jt9Backend>)>;
+
+struct PreparedBand {
+    request: CentreRetune,
+    slices: DecoderSlices,
 }
 
 /// A single-use decoding session. Running it consumes the source and DSP state.
@@ -603,9 +746,12 @@ impl Session {
         mut observer: Option<&mut SpectrumObserver<'_>>,
         monitor: Option<Monitor<'_>>,
     ) -> Result<SessionStats> {
-        let cw_delivery = self.source.is_live().then(LiveCwDelivery::default);
-        let (tx, rx) =
-            mpsc::sync_channel(EVENT_CAPACITY * (1 + usize::from(cw_delivery.is_some())));
+        let live_delivery = self.source.is_live().then(LiveDelivery::default);
+        let (tx, rx) = mpsc::sync_channel(if live_delivery.is_some() {
+            1
+        } else {
+            EVENT_CAPACITY
+        });
         let Self {
             progress,
             mut source,
@@ -614,11 +760,15 @@ impl Session {
             mut slices,
         } = self;
         thread::scope(|scope| {
+            let tx = EventSender {
+                tx,
+                live: live_delivery.as_ref(),
+                progress: &progress,
+            };
             let mut monitor =
                 monitor.map(|monitor| monitor::Runtime::start(monitor, scope, tx.clone(), cancel));
             let progress = &*progress;
             let capture_tx = tx.clone();
-            let delivery = cw_delivery.as_ref();
             let capture = scope.spawn(move || -> Result<()> {
                 if monitor.is_some() {
                     source.set_interactive(true);
@@ -631,13 +781,10 @@ impl Session {
                             slice.rf_epoch = runtime.state.rf_epoch;
                         }
                     }
-                    let Some(request) = Self::run_capture_epoch(
+                    let Some(prepared) = Self::run_capture_epoch(
                         &mut *source,
                         slices,
-                        CaptureDelivery {
-                            progress,
-                            cw: delivery,
-                        },
+                        (&jt9, depth),
                         cancel,
                         &capture_tx,
                         &mut observer,
@@ -649,6 +796,7 @@ impl Session {
                     if cancel.is_cancelled() {
                         break;
                     }
+                    let request = prepared.request;
                     let old = source.info();
                     let outcome = crate::radio::RadioControl::set_rx_center(
                         &mut *source,
@@ -661,7 +809,10 @@ impl Session {
                         return Err("receiver settings differ from retune request".into());
                     }
                     progress.register_slices(&request.slices);
-                    slices = Self::build_slices(outcome.info, &request.slices, &jt9, depth)?;
+                    slices = prepared.slices;
+                    for (slice, _) in &mut slices {
+                        slice.reanchor(outcome.info)?;
+                    }
                     if outcome.provenance != crate::radio::CentreProvenance::Verified {
                         for (slice, _) in &mut slices {
                             slice.paused = Some(SlicePhase::CentreUnverified);
@@ -682,10 +833,13 @@ impl Session {
             });
             drop(tx);
             for event in rx {
-                if let Some(delivery) = &cw_delivery {
-                    delivery.received(&event);
+                if let Some(delivery) = &live_delivery {
+                    while let Some(item) = delivery.pop() {
+                        dispatch(item, &mut consume);
+                    }
+                } else {
+                    dispatch(event, &mut consume);
                 }
-                consume(event);
             }
             capture.join().map_err(|_| "capture worker panicked")??;
             Ok(progress.snapshot())
@@ -695,16 +849,13 @@ impl Session {
     fn run_capture_epoch(
         source: &mut dyn IqSource,
         slices: Vec<(SliceCapture, Option<Jt9Backend>)>,
-        delivery: CaptureDelivery<'_>,
+        (jt9, depth): (&Path, Depth),
         cancel: &Cancel,
-        capture_tx: &mpsc::SyncSender<SessionEvent>,
+        capture_tx: &EventSender<'_>,
         observer: &mut Option<&mut SpectrumObserver<'_>>,
         monitor: &mut Option<monitor::Runtime>,
-    ) -> Result<Option<CentreRetune>> {
-        let CaptureDelivery {
-            progress,
-            cw: cw_delivery,
-        } = delivery;
+    ) -> Result<Option<PreparedBand>> {
+        let progress = capture_tx.progress;
         let live = source.is_live();
         let (mut slices, decoders): (Vec<_>, Vec<_>) = slices.into_iter().unzip();
         let identities: Vec<_> = slices
@@ -754,11 +905,8 @@ impl Session {
                                     }
                                 };
                                 if cancel.is_cancelled() { break; }
+                                capture_tx.digital(slice.clone(), context, records)?;
                                 progress.slots_decoded.fetch_add(1, Relaxed);
-                                for mut record in records {
-                                    if live { record.provenance = Provenance::Live; }
-                                    capture_tx.send(decode_event(context.clone(), ReceiveRecord::Digital(record)))?;
-                                }
                             }
                             Ok(())
                         })();
@@ -770,7 +918,7 @@ impl Session {
                     })
                 }).collect();
 
-            let result = (|| -> Result<Option<CentreRetune>> {
+            let result = (|| -> Result<Option<PreparedBand>> {
                 let mut spectrum = observer
                     .as_ref()
                     .map(|_| Spectrum::new(source.info().rate_hz));
@@ -779,35 +927,46 @@ impl Session {
                 let mut segment_first = 0;
                 while !cancel.is_cancelled() {
                     if let Some(runtime) = monitor.as_mut()
-                        && let Some(request) = runtime.take_band()
+                        && let Some((request, decoder_path)) = runtime.take_band()
                     {
                         let info = source.info();
-                        let preflight =
-                            validate_slices(&request.slices, info.rate_hz, request.center_hz)
-                                .and_then(|_| {
-                                    if source.tuning_capability().can_tune(request.center_hz) {
-                                        Ok(())
-                                    } else {
-                                        Err("fixed or unsupported receiver centre".into())
-                                    }
-                                });
-                        if let Err(error) = preflight {
-                            capture_tx.send(SessionEvent::BandRetuneRejected(error.to_string()))?;
-                            runtime.reject_band(error.to_string(), capture_tx)?;
+                        let prepared = if source.tuning_capability().can_tune(request.center_hz) {
+                            Self::build_slices(
+                                SourceInfo {
+                                    rf_center_hz: request.center_hz,
+                                    ..info
+                                },
+                                &request.slices,
+                                decoder_path.as_deref().unwrap_or(jt9),
+                                depth,
+                            )
                         } else {
-                            runtime.begin_band(request.center_hz, capture_tx)?;
-                            for (slice, queue) in slices.iter_mut().zip(&queues) {
-                                slice.rf_epoch = runtime.state.rf_epoch;
-                                capture_tx.send(slice.state(SlicePhase::Gap))?;
-                                let mut pending = queue.0.lock().unwrap();
-                                SessionProgress::count(
-                                    &progress.slots_dropped_by_slice,
-                                    &slice.name,
-                                    pending.slots.len() as u64,
-                                );
-                                pending.slots.clear();
+                            Err("fixed or unsupported receiver centre".into())
+                        };
+                        match prepared {
+                            Err(error) => {
+                                capture_tx
+                                    .send(SessionEvent::BandRetuneRejected(error.to_string()))?;
+                                runtime.reject_band(error.to_string(), capture_tx)?;
                             }
-                            return Ok(Some(request));
+                            Ok(prepared) => {
+                                runtime.begin_band(request.center_hz, capture_tx)?;
+                                for (slice, queue) in slices.iter_mut().zip(&queues) {
+                                    slice.rf_epoch = runtime.state.rf_epoch;
+                                    capture_tx.send(slice.state(SlicePhase::Gap))?;
+                                    let mut pending = queue.0.lock().unwrap();
+                                    SessionProgress::count(
+                                        &progress.slots_dropped_by_slice,
+                                        &slice.name,
+                                        pending.slots.len() as u64,
+                                    );
+                                    pending.slots.clear();
+                                }
+                                return Ok(Some(PreparedBand {
+                                    request,
+                                    slices: prepared,
+                                }));
+                            }
                         }
                     }
                     if let Some(monitor) = monitor.as_mut()
@@ -882,12 +1041,7 @@ impl Session {
                                 let Some(audio) = slice.slice.push(&block)? else {
                                     continue;
                                 };
-                                let slots = slice.audio(
-                                    audio,
-                                    live,
-                                    capture_tx,
-                                    cw_delivery.map(|delivery| (delivery, progress)),
-                                )?;
+                                let slots = slice.audio(audio, live, capture_tx)?;
                                 slice.enqueue(slots, queue, live, cancel, progress, capture_tx);
                             }
                         }
@@ -934,12 +1088,7 @@ impl Session {
                             continue;
                         }
                         if let Some(audio) = slice.slice.finish()? {
-                            let slots = slice.audio(
-                                audio,
-                                live,
-                                capture_tx,
-                                cw_delivery.map(|delivery| (delivery, progress)),
-                            )?;
+                            let slots = slice.audio(audio, live, capture_tx)?;
                             slice.enqueue(slots, queue, live, cancel, progress, capture_tx);
                         }
                     }
@@ -974,6 +1123,81 @@ mod delivery_tests {
     use time::OffsetDateTime;
 
     #[test]
+    fn slot_batches_and_latest_states_have_independent_allowances() {
+        let slices = ["ft8-a", "ft8-b"].map(|name| Slice {
+            name: name.into(),
+            mode: Mode::Ft8,
+            decoder: "jt9".into(),
+            offset_hz: 0,
+        });
+        let progress = SessionProgress::new(&slices);
+        let delivery = LiveDelivery::default();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let tx = EventSender {
+            tx,
+            live: Some(&delivery),
+            progress: &progress,
+        };
+        let records = |name: &str| {
+            vec![
+                Decode {
+                    slot_utc: OffsetDateTime::UNIX_EPOCH,
+                    snr_db: -12,
+                    dt_s: 0.2,
+                    df_hz: 1200,
+                    mode: Mode::Ft8,
+                    message: "CQ K1ABC FN42".into(),
+                    slice: name.into(),
+                    dial_hz: 14_074_000,
+                    low_confidence: false,
+                    off_air: None,
+                    provenance: Provenance::Replay,
+                };
+                65
+            ]
+        };
+        for _ in 0..(DIGITAL_BATCH_CAPACITY + 1) {
+            tx.digital("ft8-a".into(), None, records("ft8-a")).unwrap();
+        }
+        tx.digital("ft8-b".into(), None, records("ft8-b")).unwrap();
+        for phase in [
+            SlicePhase::Capturing,
+            SlicePhase::Gap,
+            SlicePhase::CaptureEnded,
+        ] {
+            for slice in &slices {
+                tx.send(SessionEvent::SliceState(SliceState {
+                    slice: slice.name.clone(),
+                    mode: slice.mode,
+                    receiver_id: "default".into(),
+                    session_id: 1,
+                    rf_epoch: 0,
+                    dial_hz: 0,
+                    offset_hz: Some(0),
+                    phase,
+                }))
+                .unwrap();
+            }
+        }
+        assert_eq!(
+            progress.snapshot().digital_events_dropped,
+            BTreeMap::from([("ft8-a".into(), 65), ("ft8-b".into(), 0)])
+        );
+        assert_eq!(
+            delivery.pending.lock().unwrap().len(),
+            DIGITAL_BATCH_CAPACITY + 1 + slices.len()
+        );
+        let mut events = Vec::new();
+        while let Some(item) = delivery.pop() {
+            dispatch(item, &mut |event| events.push(event));
+        }
+        assert_eq!(events.iter().filter(|event| matches!(event,
+            SessionEvent::Decode(ReceiveRecord::Digital(record)) if record.provenance == Provenance::Live)).count(), 195);
+        assert!(events[195..].iter().all(|event| matches!(event,
+            SessionEvent::SliceState(state) if state.phase == SlicePhase::CaptureEnded)));
+    }
+
+    #[test]
     fn live_cw_allowance_is_bounded_and_losses_are_attributed() {
         let slices = ["cw-a", "cw-b"].map(|name| Slice {
             name: name.into(),
@@ -982,8 +1206,13 @@ mod delivery_tests {
             offset_hz: 0,
         });
         let progress = SessionProgress::new(&slices);
-        let delivery = LiveCwDelivery::default();
-        let (tx, rx) = mpsc::sync_channel(EVENT_CAPACITY * 2);
+        let delivery = LiveDelivery::default();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let tx = EventSender {
+            tx,
+            live: Some(&delivery),
+            progress: &progress,
+        };
         let record = |name: &str| CwRecord {
             slice: name.into(),
             dial_hz: 14_059_300,
@@ -997,18 +1226,21 @@ mod delivery_tests {
             },
         };
         for _ in 0..EVENT_CAPACITY {
-            delivery.send(&tx, record("cw-a"), None, &progress).unwrap();
+            tx.send(SessionEvent::Decode(ReceiveRecord::Cw(record("cw-a"))))
+                .unwrap();
         }
-        delivery.send(&tx, record("cw-a"), None, &progress).unwrap();
+        tx.send(SessionEvent::Decode(ReceiveRecord::Cw(record("cw-a"))))
+            .unwrap();
         for _ in 0..2 {
-            delivery.send(&tx, record("cw-b"), None, &progress).unwrap();
+            tx.send(SessionEvent::Decode(ReceiveRecord::Cw(record("cw-b"))))
+                .unwrap();
         }
         assert_eq!(
             progress.snapshot().cw_events_dropped,
             BTreeMap::from([("cw-a".into(), 1), ("cw-b".into(), 2)])
         );
         for _ in 0..EVENT_CAPACITY {
-            tx.try_send(SessionEvent::SliceState(SliceState {
+            tx.send(SessionEvent::SliceState(SliceState {
                 slice: "ft8".into(),
                 mode: Mode::Ft8,
                 phase: SlicePhase::Capturing,
@@ -1020,8 +1252,15 @@ mod delivery_tests {
             }))
             .unwrap();
         }
-        delivery.received(&rx.recv().unwrap());
-        delivery.send(&tx, record("cw-b"), None, &progress).unwrap();
+        assert_eq!(delivery.pending.lock().unwrap().len(), EVENT_CAPACITY + 1);
+        assert!(matches!(
+            delivery.pop(),
+            Some(DeliveryItem::Event(SessionEvent::Decode(
+                ReceiveRecord::Cw(_)
+            )))
+        ));
+        tx.send(SessionEvent::Decode(ReceiveRecord::Cw(record("cw-b"))))
+            .unwrap();
         assert_eq!(progress.snapshot().cw_events_dropped["cw-b"], 2);
     }
 }
@@ -1092,15 +1331,18 @@ mod tests {
                         let mut old_view = ScopeView::full(OLD, RATE);
                         old_view.revision = 12;
                         self.control.view(old_view);
-                        self.control.retune_band(CentreRetune {
-                            center_hz: NEW,
-                            slices: vec![Slice {
-                                name: "new".into(),
-                                mode: Mode::Ft8,
-                                offset_hz: 2_000,
-                                decoder: "jt9".into(),
-                            }],
-                        });
+                        self.control.retune_band_with_decoder(
+                            CentreRetune {
+                                center_hz: NEW,
+                                slices: vec![Slice {
+                                    name: "new".into(),
+                                    mode: Mode::Ft8,
+                                    offset_hz: 2_000,
+                                    decoder: "jt9".into(),
+                                }],
+                            },
+                            Some(self.dir.join("jt9-retuned")),
+                        );
                         (31, 15, 700, 0.2)
                     }
                     (NEW, 0) => (0, 16, 3_200, 0.5),
@@ -1150,13 +1392,20 @@ cp "$wav" "$dest"
 if test "$wav" = 261204_120000.wav; then
   touch "$(dirname "$0")/started"
   while test ! -e "$(dirname "$0")/release"; do sleep .05; done
+  test "$(basename "$0")" = jt9 || exit 11
+else
+  test "$(basename "$0")" = jt9-retuned || exit 12
 fi
+test "$6" = -d && test "$7" = 3 || exit 13
 utc=$(printf '%s' "$wav" | cut -c8-13)
 printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
 "#,
         )
         .unwrap();
         fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        let retuned_decoder = dir.path().join("jt9-retuned");
+        fs::copy(&decoder, &retuned_decoder).unwrap();
+        fs::set_permissions(retuned_decoder, fs::Permissions::from_mode(0o700)).unwrap();
         let control = MonitorControl::default();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let source = TaggedSource {
@@ -1178,7 +1427,18 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
             offline_drain: false,
             observer: Box::new(|_, _, _, _, _| {}),
         };
-        let mut session = Session::new(Box::new(source), "old".into(), 0, &decoder).unwrap();
+        let mut session = Session::new_multi_with_depth(
+            Box::new(source),
+            &[Slice {
+                name: "old".into(),
+                mode: Mode::Ft8,
+                offset_hz: 0,
+                decoder: "jt9".into(),
+            }],
+            &decoder,
+            Depth::Deep,
+        )
+        .unwrap();
         // The fake decoder deliberately blocks across two later slots.
         // Its latency is not the production jt9 timeout under test here.
         session.slices[0]
@@ -1236,7 +1496,11 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
                         assert!(state.scope_view.revision > 12);
                         assert_eq!(state.scope_view.center_hz, NEW as f64);
                     }
-                    SessionEvent::BandRetuneRejected(error) => panic!("{error}"),
+                    SessionEvent::BandRetuneRejected(error)
+                    | SessionEvent::Diagnostic(Diagnostic::DecoderFailed { error, .. }) => {
+                        cancel.cancel();
+                        panic!("{error}");
+                    }
                     _ => {}
                 },
                 monitor,
@@ -1672,6 +1936,12 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
                     clipped: 0,
                 })
                 .collect();
+            let delivery = LiveDelivery::default();
+            let tx = EventSender {
+                tx,
+                live: Some(&delivery),
+                progress: &session.progress,
+            };
             session.slices[1].0.enqueue(
                 slots,
                 &queue,

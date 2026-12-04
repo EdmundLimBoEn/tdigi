@@ -51,6 +51,7 @@ export class Scope {
     if (this.sessionId !== state.sessionId || this.receiverId !== state.listen?.receiverId) {
       this.sessionId = state.sessionId;
       this.frame = null;
+      this.processedSequence = 0;
       this.pendingFrames = [];
       this.renderEpoch = null;
       this.delivered = 0;
@@ -62,7 +63,8 @@ export class Scope {
     this.rfEpoch = state.listen?.rfEpoch;
     this.viewRevision = state.scopeView?.revision;
     const center = displayPlan(state)?.centerHz;
-    if (this.frame && ((center != null && center !== this.frame.centerHz)
+    this.superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== state.configRevision;
+    if (this.frame && (this.superseded || (center != null && center !== this.frame.centerHz)
         || (this.rfEpoch ?? 0) > (this.frame.rfEpoch ?? this.frame.epoch ?? 0)
         || (this.viewRevision ?? 0) > (this.frame.viewRevision ?? 0))) {
       this.frame = null;
@@ -70,6 +72,9 @@ export class Scope {
       this.renderEpoch = null;
       this.clear();
       this.schedule();
+    }
+    if (this.superseded) {
+      this.processedSequence = Math.max(this.processedSequence ?? 0, state.spectrumSequence);
     }
     this.center = center;
     this.slices = configuredSlices(state);
@@ -87,7 +92,9 @@ export class Scope {
   receive(frames) {
     for (const frame of Array.isArray(frames) ? frames : [frames]) {
       const epoch = frame.rfEpoch ?? frame.epoch;
-      if (frame.sessionId !== this.sessionId || (this.center != null && frame.centerHz !== this.center)
+      if (frame.sessionId !== this.sessionId) continue;
+      this.processedSequence = Math.max(this.processedSequence ?? 0, frame.sequence);
+      if (this.superseded || (this.center != null && frame.centerHz !== this.center)
           || (frame.receiverId != null && this.receiverId != null && frame.receiverId !== this.receiverId)
           || (this.rfEpoch ?? 0) > epoch
           || (this.viewRevision ?? 0) > (frame.viewRevision ?? 0)
@@ -95,12 +102,23 @@ export class Scope {
       const priorEpoch = this.frame?.rfEpoch ?? this.frame?.epoch;
       if (this.frame && (priorEpoch > epoch || (priorEpoch === epoch
           && (this.frame.viewRevision ?? 0) > (frame.viewRevision ?? 0)))) continue;
+      if (this.frame && this.mappingKey(this.frame) !== this.mappingKey(frame)) this.pendingFrames = [];
       this.frame = frame;
       this.plan = frame;
       this.pendingFrames.push(frame);
+      this.trimPending();
       if (frame.bins.length) this.delivered++;
     }
     this.schedule();
+  }
+  needsRecovery(state) {
+    return state.spectrumSequence > (this.processedSequence ?? 0);
+  }
+  trimPending() {
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    const height = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
+    const capacity = Math.ceil(height / waterfallStep(dpr));
+    if (this.pendingFrames.length > capacity) this.pendingFrames.splice(0, this.pendingFrames.length - capacity);
   }
   clear() {
     this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
@@ -242,6 +260,7 @@ export class Scope {
     if (resized) this.row = null;
     this.renderScale();
     this.onDraw?.();
+    this.trimPending();
     const frames = this.pendingFrames;
     this.pendingFrames = [];
     for (const frame of frames) this.paintFrame(frame);
@@ -265,7 +284,7 @@ export class Scope {
       ctx.stroke();
     }
     const levels = this.levels(this.frame, this.trace.width);
-    ctx.strokeStyle = "#9de8c3";
+    ctx.strokeStyle = "rgba(167,243,208,0.85)";
     ctx.beginPath();
     for (let x = 0; x < levels.length; x++) {
       const y = (1 - this.scaled(levels[x], range) / 255) * (this.trace.height - 1);
@@ -276,8 +295,8 @@ export class Scope {
     ctx.lineTo(0, this.trace.height);
     ctx.closePath();
     const fill = ctx.createLinearGradient(0, 0, 0, this.trace.height);
-    fill.addColorStop(0, "rgba(110, 231, 183, .44)");
-    fill.addColorStop(1, "rgba(110, 231, 183, .025)");
+    fill.addColorStop(0, "rgba(110, 231, 183, 0.45)");
+    fill.addColorStop(1, "rgba(110, 231, 183, 0.02)");
     ctx.fillStyle = fill;
     ctx.fill();
     el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;

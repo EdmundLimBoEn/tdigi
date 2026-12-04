@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { waterfallStep } from "../ui/spectrum.js";
 import { Feed } from "../ui/feed.js";
-import { bandFor, configuredSlices } from "../ui/modes.js";
+import { bandFor, configuredSlices, displayPlan } from "../ui/modes.js";
 
 const record = {
   slotUtc: "2026-12-04T16:00:15Z", mode: "FT8", dialHz: 14074000,
@@ -21,7 +21,7 @@ globalThis.document = {
   createElement: makeNode
 };
 const state = {
-  sessionId: 1,
+  phase: "running", sessionId: 1,
   sessionRequested: { centerHz: 14050000, stationCall: "K0EDL", slices: [
     { name: "ft8", mode: "FT8", offsetHz: 24000, dialHz: 14074000, decoder: "jt9", decoderAvailable: true },
     { name: "ft4", mode: "FT4", offsetHz: 30000, dialHz: 14080000, decoder: "jt9", decoderAvailable: true }
@@ -59,7 +59,7 @@ assert.equal(ft4.pane.dataset.slices, "");
 assert.equal(ft4.pane.dataset.active, "false");
 
 const cwState = {
-  sessionId: 2, sessionRequested: { centerHz: 14050000, slices: [
+  phase: "running", sessionId: 2, sessionRequested: { centerHz: 14050000, slices: [
     { name: "cw", mode: "CW", offsetHz: 9300, dialHz: 14059300, decoder: "cw", decoderAvailable: true }
   ] }, effective: { centerHz: 14050000, decoderPath: "" },
   sliceStates: { cw: { phase: "capturing" } }
@@ -87,11 +87,18 @@ const cwRecords = [..."CQ TEST"].map((message, i) => ({
   dfHz: 700, toneHz: 700.1, wpm: 20, confidence: 0.9, snrDb: null, dtS: null, message
 }));
 feed.render([{ ...record, sessionId: 2, sequence: 10 }, ...cwRecords], mixed);
-assert.equal(cw.transcript.textContent, "CQ TEST");
-assert.equal(cw.transcript.hidden, false);
+assert.equal(cw.body.children.length, 1);
 assert.equal(cw.body.children[0].children.length, 4);
-assert.equal(cw.body.children[0].children[2].textContent, "14.060.000");
+assert.equal(cw.body.children[0].children[3].textContent, "CQ TEST");
+nodes.filter.value = "cq";
+nodes.filter.onchange();
+assert.equal(cw.body.children.length, 1);
+assert.equal(cw.body.children[0].children[3].textContent, "CQ TEST");
+assert.equal(cw.empty.hidden, true);
 assert.equal(ft8.body.children[0].children[3].textContent, "-0.2");
+const later = { ...cwRecords[0], slotUtc: "2026-12-04T16:00:25Z", sequence: 18, message: "TEST" };
+feed.render([...cwRecords, later], mixed);
+assert.deepEqual(cw.body.children.map(row => row.children[3].textContent), ["TEST", "CQ TEST"]);
 feed.render(cwRecords, { ...mixed, sliceStates: {} });
 assert.equal(cw.pane.dataset.active, "false");
 
@@ -112,6 +119,73 @@ assert(cw.meta.textContent.includes("Outside usable span"));
 assert.equal(cw.body.children[0].children[3].textContent, "C");
 assert.equal(configuredSlices({...cwState, effective:{centerHz:10000000}})[0].dialHz,14059300);
 
+for (const [phase, slicePhase] of [["running", "gap"], ["running", "captureEnded"], ["failed", "capturing"], ["stopping", "capturing"], ["finished", "captureEnded"]]) {
+  feed.render([record], {...state, phase, sliceStates: {ft8: {phase: slicePhase}}});
+  assert.equal(ft8.pane.dataset.active, "false");
+  assert.equal(ft8.body.children[0].children.at(-1).textContent, record.message);
+}
+
 assert.equal(waterfallStep(1), 1);
 assert.equal(waterfallStep(1.5), 2);
 assert.equal(waterfallStep(2), 2);
+
+// An indefinitely paused RAF must retain only the newest drawable rows.
+const { Scope } = await import("../ui/spectrum.js");
+globalThis.devicePixelRatio = 2;
+const callbacks = [];
+globalThis.requestAnimationFrame = callback => (callbacks.push(callback), callbacks.length);
+globalThis.ResizeObserver = class { observe() {} };
+const noop = () => {};
+const ctx = {
+  clearRect: noop, drawImage: noop, putImageData: noop, beginPath: noop,
+  moveTo: noop, lineTo: noop, stroke: noop, closePath: noop, fill: noop,
+  createImageData: (width, height) => ({ height, data: new Uint8ClampedArray(width * height * 4) }),
+  createLinearGradient: () => ({ addColorStop: noop })
+};
+for (const id of ["waterfall", "trace"]) {
+  nodes[id] = { dataset: {}, clientWidth: 4, clientHeight: 3, width: 8, height: 6, getContext: () => ctx };
+}
+for (const id of ["scope-status", "scale-floor", "scale-ceiling"]) nodes[id] = {};
+const scope = new Scope();
+scope.sessionId = 1;
+scope.delivered = scope.totalDrawn = 0;
+scope.renderScale = noop;
+const frame = (sequence, epoch, bins = [40, 60, 100, 50]) => ({ sessionId: 1, sequence, epoch, bins, rateHz: 2048, centerHz: 14050000, binHz: 512 });
+scope.receive(Array.from({ length: 1000 }, (_, i) => frame(i + 1, 0)));
+assert.equal(callbacks.length, 1);
+assert.deepEqual(scope.pendingFrames.map(f => f.sequence), [998, 999, 1000]);
+scope.receive([frame(1001, 1, []), frame(1002, 1), frame(1003, 0)]);
+assert.deepEqual(scope.pendingFrames.map(f => f.sequence), [1001, 1002]);
+scope.receive(Array.from({ length: 100 }, (_, i) => frame(1003 + i, 1)));
+assert.equal(callbacks.length, 1);
+assert.deepEqual(scope.pendingFrames.map(f => f.sequence), [1100, 1101, 1102]);
+callbacks.shift()();
+assert.equal(scope.drawn, 1102);
+assert.equal(scope.rows, 6);
+assert.equal(scope.totalDrawn, 3);
+assert.equal(scope.pendingFrames.length, 0);
+scope.receive(frame(1103, 2, []));
+callbacks.shift()();
+assert.equal(scope.rows, 0);
+assert.equal(scope.drawn, null);
+scope.receive(frame(1104, 2));
+callbacks.shift()();
+assert.equal(scope.drawn, 1104);
+
+// A loaded replay source must never relabel retained live rows.
+const livePlan = { ...state.sessionRequested, source: "soapy" };
+const replayPlan = { ...livePlan, source: "file", centerHz: 7050000,
+  slices: [{ ...livePlan.slices[0], dialHz: 7074000 }] };
+feed.render([record], { ...state, phase: "running", sessionRequested: livePlan });
+assert.equal(ft8.body.children.length, 1);
+const idleState = { ...state, phase: "idle", requested: replayPlan, sessionRequested: livePlan,
+  sessionRevision: 1, configRevision: 2, spectrumSequence: 1104 };
+feed.render([record], idleState);
+assert.equal(ft8.body.children.length, 0);
+assert.equal(ft8.meta.textContent, "7.074.000 · Inactive");
+assert.equal(displayPlan({ ...idleState, phase: "failed" }), replayPlan);
+scope.update(idleState);
+assert.equal(scope.needsRecovery(idleState), false);
+scope.receive({ ...frame(1104, 2), centerHz: 14050000 });
+assert.equal(scope.needsRecovery(idleState), false);
+assert.equal(scope.frame, null);

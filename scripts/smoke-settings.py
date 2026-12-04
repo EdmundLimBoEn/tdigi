@@ -132,6 +132,7 @@ try:
     assert colors["sameSession"] and not colors["preferences"]["reporter"]["enabled"]
     own=[r for r in colors["rows"] if r["message"] in ["CQ K1ABC FN42","K1ABC W9XYZ -12"]]
     assert own and all(r.get("highlight")=="own_call" and r["background"]=="rgb(40, 67, 96)" for r in own),own
+    assert any(r.get("highlight") in ("new_grid","new_dxcc") for r in colors["rows"]),colors["rows"]
     freqs=settings_obs["frequencies"]["observation"]["preferences"]
     assert any(r["mode"]=="FT8" and r["meters"]==20 and r["region"]==3 and not r["enabled"] for r in freqs["workingFrequencies"])
     assert any(r["mode"]=="FT4" and r["meters"]==20 and r["region"]==3 and r["dial_hz"]==14080100 for r in freqs["workingFrequencies"])
