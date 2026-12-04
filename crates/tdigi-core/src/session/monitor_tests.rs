@@ -175,14 +175,13 @@ fn unavailable_new_decoder_rejects_band_before_ending_cw_capture_or_tuning() {
     std::fs::write(&decoder, b"#!/bin/sh\nexit 0\n").unwrap();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        // The owner cannot execute this even though the file has an execute bit.
-        let mode = if decoder.metadata().unwrap().uid() == 0 {
-            0o644
-        } else {
-            0o641
-        };
-        std::fs::set_permissions(&decoder, std::fs::Permissions::from_mode(mode)).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        // The wrapper itself is executable but the interpreter is not.
+        let interpreter = dir.path().join("non-executable-interpreter");
+        std::fs::write(&interpreter, b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&interpreter, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&decoder, format!("#!{}\n", interpreter.display())).unwrap();
+        std::fs::set_permissions(&decoder, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     control.retune_band_with_decoder(
         CentreRetune {

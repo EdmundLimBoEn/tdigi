@@ -82,6 +82,8 @@ pub struct Record {
     #[serde(skip_serializing_if = "Option::is_none")]
     rf_context: Option<RfContext>,
     slot_utc: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mark_start_utc: Option<String>,
     slice: String,
     mode: String,
     dial_hz: i64,
@@ -116,6 +118,7 @@ impl Record {
             ordinal,
             rf_context: None,
             slot_utc: decode.slot_utc.format(&Rfc3339).unwrap_or_default(),
+            mark_start_utc: None,
             slice: decode.slice,
             mode: decode.mode.to_string(),
             dial_hz: decode.dial_hz,
@@ -142,6 +145,7 @@ impl Record {
             ordinal,
             rf_context: None,
             slot_utc: record.event.utc.format(&Rfc3339).unwrap_or_default(),
+            mark_start_utc: record.event.mark_start_utc.format(&Rfc3339).ok(),
             slice: record.slice,
             mode: "CW".into(),
             dial_hz: record.dial_hz,
@@ -2061,7 +2065,8 @@ mod tests {
             dial_hz: 14_039_300,
             provenance: tdigi_core::decoder::Provenance::Replay,
             event: tdigi_core::cw::CwEvent {
-                utc: time::OffsetDateTime::UNIX_EPOCH,
+                utc: time::OffsetDateTime::UNIX_EPOCH + time::Duration::milliseconds(200),
+                mark_start_utc: time::OffsetDateTime::UNIX_EPOCH,
                 tone_hz: 700.25,
                 wpm: 20.0,
                 confidence: 0.5,
@@ -2070,6 +2075,8 @@ mod tests {
         }));
         let json = serde_json::to_value(&state.records[0]).unwrap();
         assert_eq!(json["mode"], "CW");
+        assert_eq!(json["markStartUtc"], "1970-01-01T00:00:00Z");
+        assert_eq!(json["slotUtc"], "1970-01-01T00:00:00.2Z");
         assert_eq!(json["slice"], "cw");
         assert_eq!(json["dialHz"], 14_039_300);
         assert_eq!(json["dfHz"], 700);

@@ -29,6 +29,8 @@ const MIN_CHAR_CONFIDENCE: f32 = 0.05;
 #[derive(Debug, Clone, PartialEq)]
 pub struct CwEvent {
     pub utc: OffsetDateTime,
+    /// UTC of the first mark, distinct from the character-end timestamp.
+    pub mark_start_utc: OffsetDateTime,
     pub tone_hz: f32,
     pub wpm: f32,
     /// Signal and timing quality heuristic, not a calibrated probability.
@@ -188,6 +190,7 @@ impl CwDecoder {
             let pulse = Pulse {
                 mark: self.stable,
                 ms: (edge - self.run_start) as f32 * HOP_MS / HOP as f32,
+                start: self.run_start,
                 end: edge,
                 quality: self.run_quality,
                 confirmed: self.run_confirmed,
@@ -232,11 +235,12 @@ impl Squelch {
             self.qualifying_frames = self.qualifying_frames.saturating_add(1);
             if self.qualifying_frames >= 3 {
                 self.last_confirmed = Some(index);
+                return true;
             }
         } else {
             self.qualifying_frames = 0;
         }
-        self.open(index)
+        false
     }
 }
 
@@ -244,6 +248,7 @@ impl Squelch {
 struct Pulse {
     mark: bool,
     ms: f32,
+    start: u64,
     end: u64,
     quality: f32,
     confirmed: bool,
@@ -262,6 +267,7 @@ struct Timing {
     pattern: String,
     word_pending: bool,
     has_text: bool,
+    first: Option<Pulse>,
     last: Option<Pulse>,
     confidence: f32,
     confirmed: bool,
@@ -273,6 +279,7 @@ impl Timing {
         self.pending.clear();
         self.dit = None;
         self.pattern.clear();
+        self.first = None;
         self.last = None;
         self.confidence = 0.0;
         self.confirmed = false;
@@ -365,15 +372,9 @@ impl Timing {
     fn consume(&mut self, p: Pulse, anchor: OffsetDateTime, out: &mut Vec<CwEvent>) {
         let n = p.ms / self.dit.unwrap();
         if p.mark {
-            let confirmed = p.confirmed;
-            #[cfg(test)]
-            let confirmed = confirmed || self.bypass_gate;
-            if self.word_pending && self.has_text && confirmed {
-                self.event(p, " ", 1.0, anchor, out);
-                self.word_pending = false;
-            }
             let target = if n < 2.0 { 1.0 } else { 3.0 };
             if self.pattern.is_empty() {
+                self.first = Some(p);
                 self.confidence = 1.0;
                 self.confirmed = false;
             }
@@ -402,7 +403,19 @@ impl Timing {
         if accepted
             && let Some((_, text)) = table::TABLE.iter().find(|(code, _)| *code == self.pattern)
         {
-            self.event(self.last.unwrap(), text, self.confidence, anchor, out);
+            let first = self.first.unwrap();
+            if self.word_pending && self.has_text {
+                self.event(first, first.start, " ", 1.0, anchor, out);
+                self.word_pending = false;
+            }
+            self.event(
+                self.last.unwrap(),
+                first.start,
+                text,
+                self.confidence,
+                anchor,
+                out,
+            );
             self.has_text = true;
         }
         self.pattern.clear();
@@ -411,6 +424,7 @@ impl Timing {
     fn event(
         &self,
         p: Pulse,
+        start: u64,
         text: &str,
         confidence: f32,
         anchor: OffsetDateTime,
@@ -418,6 +432,7 @@ impl Timing {
     ) {
         out.push(CwEvent {
             utc: anchor + Duration::seconds_f64(p.end as f64 / f64::from(AUDIO_RATE_HZ)),
+            mark_start_utc: anchor + Duration::seconds_f64(start as f64 / f64::from(AUDIO_RATE_HZ)),
             text: text.to_owned(),
             tone_hz: p.tone,
             wpm: 1200.0 / self.dit.unwrap(),

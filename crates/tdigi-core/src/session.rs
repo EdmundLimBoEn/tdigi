@@ -5,7 +5,7 @@ use crate::{
     Cancel, Decode, Result,
     config::{Slice, validate_slices},
     cw::{CwDecoder, CwEvent},
-    decoder::{Depth, Jt9Backend, Mode, Provenance},
+    decoder::{Depth, Jt9Backend, Mode, Provenance, probe_executable},
     slice::{AudioBlock, UsbSlice},
     slot::{Slot, SlotFramer},
     source::{GapKind, IqSource, ReadOutcome, SourceInfo},
@@ -930,15 +930,23 @@ impl Session {
                     {
                         let info = source.info();
                         let prepared = if source.tuning_capability().can_tune(request.center_hz) {
-                            Self::build_slices(
-                                SourceInfo {
-                                    rf_center_hz: request.center_hz,
-                                    ..info
-                                },
-                                &request.slices,
-                                decoder_path.as_deref().unwrap_or(jt9),
-                                depth,
-                            )
+                            let decoder = decoder_path.as_deref().unwrap_or(jt9);
+                            (|| {
+                                let launchable =
+                                    if request.slices.iter().any(|slice| slice.mode != Mode::Cw) {
+                                        probe_executable(decoder)?
+                                    } else {
+                                        decoder.to_owned()
+                                    };
+                                Self::build_slices(
+                                    SourceInfo {
+                                        rf_center_hz: request.center_hz,
+                                        ..info
+                                    },
+                                    &request.slices,
+                                    &launchable,
+                                )
+                            })()
                         } else {
                             Err("fixed or unsupported receiver centre".into())
                         };
@@ -1218,6 +1226,7 @@ mod delivery_tests {
             provenance: Provenance::Live,
             event: CwEvent {
                 utc: OffsetDateTime::UNIX_EPOCH,
+                mark_start_utc: OffsetDateTime::UNIX_EPOCH,
                 tone_hz: 700.,
                 wpm: 20.,
                 confidence: 1.,
@@ -1385,6 +1394,7 @@ mod tests {
         fs::write(
             &decoder,
             r#"#!/bin/sh
+[ "$1" = --help ] && exit 0
 for wav do :; done
 dest="$(dirname "$0")/$wav"
 cp "$wav" "$dest"

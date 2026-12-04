@@ -248,5 +248,5 @@ outputs and uses the real listening PCM path; neither changes RX decode inputs.
 
 | Origin | Exact text | Purpose |
 | --- | --- | --- |
-| `crates/tdigi-app/src/controller.rs:1083` | Invalid dial frequency | Reject a receiver dial whose center-plus-offset arithmetic overflows. |
+| `crates/tdigi-app/src/controller.rs:1087` | Invalid dial frequency | Reject a receiver dial whose center-plus-offset arithmetic overflows. |
 | `crates/tdigi-core/src/settings.rs:641` | an integer settings version | Strict YAML version field type diagnostic. |
