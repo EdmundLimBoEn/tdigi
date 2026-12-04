@@ -143,7 +143,7 @@ impl IqSource for FileSource {
 pub enum ReceiverProfile {
     Tuner,
     DirectQ,
-    /// Noninverting external upconverter with known positive LO.
+    /// External upconverter with known positive LO.
     Converter,
 }
 
@@ -162,6 +162,9 @@ pub struct RtlConfig {
     pub profile: ReceiverProfile,
     pub converter_offset_hz: i64,
     pub gain: Gain,
+    pub invert: bool,
+    pub bias_tee: bool,
+    pub ppm: i32,
     /// For deterministic tests; production callers use the receipt-time estimate.
     pub origin_override: Option<OffsetDateTime>,
 }
@@ -179,12 +182,15 @@ impl RtlConfig {
         }
         match self.profile {
             ReceiverProfile::Converter if self.converter_offset_hz <= 0 => {
-                return Err("converter profile requires a known positive noninverting LO".into());
+                return Err("converter profile requires a known positive LO".into());
             }
             ReceiverProfile::Tuner | ReceiverProfile::DirectQ if self.converter_offset_hz != 0 => {
                 return Err("converter offset requires converter profile".into());
             }
             _ => {}
+        }
+        if self.invert && self.profile != ReceiverProfile::Converter {
+            return Err("IQ inversion requires converter profile".into());
         }
         if self.profile == ReceiverProfile::DirectQ && self.gain != Gain::Auto {
             return Err("direct-Q bypasses tuner gain; specify auto gain".into());
@@ -198,7 +204,7 @@ impl RtlConfig {
         Ok(())
     }
 
-    fn tuner_hz(&self) -> Result<u32> {
+    pub fn tuner_hz(&self) -> Result<u32> {
         let hz = self
             .rf_center_hz
             .checked_add(self.converter_offset_hz)
@@ -213,6 +219,7 @@ pub struct RtlSource {
     next_index: u64,
     raw: Vec<u8>,
     first: Option<IqBlock>,
+    invert: bool,
 }
 
 impl RtlSource {
@@ -246,6 +253,9 @@ impl RtlSource {
             }
         }
 
+        receiver_command(&mut stream, 0x05, config.ppm as u32)?;
+        receiver_command(&mut stream, 0x0e, u32::from(config.bias_tee))?;
+
         // Discard one second of configured-rate samples as a settling heuristic.
         let mut raw = vec![0; BLOCK_SAMPLES * 2];
         let mut remaining = config.rate_hz as usize * 2;
@@ -256,7 +266,13 @@ impl RtlSource {
         }
 
         let mut next_index = 0;
-        let first = match read_tcp_block(&mut stream, &mut raw, &mut next_index, cancel)? {
+        let first = match read_tcp_block(
+            &mut stream,
+            &mut raw,
+            &mut next_index,
+            config.invert,
+            cancel,
+        )? {
             Some(first) => first,
             None if cancel.is_cancelled() => return Err(Cancelled.into()),
             None => return Err("rtl_tcp ended before first retained samples".into()),
@@ -278,6 +294,7 @@ impl RtlSource {
             next_index,
             raw,
             first: Some(first),
+            invert: config.invert,
         })
     }
 }
@@ -298,6 +315,7 @@ impl IqSource for RtlSource {
             &mut self.stream,
             &mut self.raw,
             &mut self.next_index,
+            self.invert,
             cancel,
         )
     }
@@ -341,6 +359,7 @@ fn read_tcp_block(
     stream: &mut TcpStream,
     raw: &mut [u8],
     next_index: &mut u64,
+    invert: bool,
     cancel: &Cancel,
 ) -> Result<Option<IqBlock>> {
     let Some(count) = fill_block(stream, raw, cancel, Some(SOCKET_IDLE))? else {
@@ -352,6 +371,7 @@ fn read_tcp_block(
     if !count.is_multiple_of(2) {
         return Err("rtl_tcp ended with incomplete IQ pair".into());
     }
+    let q_sign = if invert { -1.0 } else { 1.0 };
     let samples = raw[..count]
         .as_chunks::<2>()
         .0
@@ -359,7 +379,7 @@ fn read_tcp_block(
         .map(|pair| {
             Complex32::new(
                 (f32::from(pair[0]) - 127.5) / 127.5,
-                (f32::from(pair[1]) - 127.5) / 127.5,
+                q_sign * (f32::from(pair[1]) - 127.5) / 127.5,
             )
         })
         .collect();
@@ -564,34 +584,41 @@ mod tests {
             profile,
             converter_offset_hz: 0,
             gain: Gain::Auto,
+            invert: false,
+            bias_tee: false,
+            ppm: 0,
             origin_override: Some(info().start_utc),
         }
     }
 
     #[test]
     fn rtl_tcp_fragmentation_and_receiver_profiles() {
-        for profile in [
-            ReceiverProfile::Tuner,
-            ReceiverProfile::DirectQ,
-            ReceiverProfile::Converter,
+        for (profile, invert) in [
+            (ReceiverProfile::Tuner, false),
+            (ReceiverProfile::DirectQ, false),
+            (ReceiverProfile::Converter, false),
+            (ReceiverProfile::Converter, true),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let mut config = config(&listener, profile);
             if profile == ReceiverProfile::Converter {
                 config.converter_offset_hz = 125_000_000;
-                config.gain = Gain::Manual(-10);
+                config.gain = Gain::Manual(197);
+                config.invert = invert;
+                config.bias_tee = invert;
+                config.ppm = if invert { -13 } else { 13 };
             }
-            let commands = match profile {
+            let mut commands = match profile {
                 ReceiverProfile::Tuner => vec![(9, 0), (2, 240_000), (1, 14_050_000), (3, 0)],
                 ReceiverProfile::DirectQ => vec![(9, 2), (2, 240_000), (1, 14_050_000)],
-                ReceiverProfile::Converter => vec![
-                    (9, 0),
-                    (2, 240_000),
-                    (1, 139_050_000),
-                    (3, 1),
-                    (4, (-10_i32) as u32),
-                ],
+                ReceiverProfile::Converter => {
+                    vec![(9, 0), (2, 240_000), (1, 139_050_000), (3, 1), (4, 197)]
+                }
             };
+            commands.extend([
+                (0x05, config.ppm as u32),
+                (0x0e, u32::from(config.bias_tee)),
+            ]);
             let server = thread::spawn(move || {
                 let (mut socket, _) = listener.accept().unwrap();
                 socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
@@ -608,6 +635,16 @@ mod tests {
                 socket.write_all(&[0]).unwrap();
                 socket.write_all(&[255, 64]).unwrap();
                 socket.write_all(&[192]).unwrap();
+                socket
+                    .write_all(&[0, 255].repeat(BLOCK_SAMPLES - 2))
+                    .unwrap();
+                socket.write_all(&[255, 0]).unwrap();
+                socket.shutdown(std::net::Shutdown::Write).unwrap();
+                assert_eq!(
+                    socket.read(&mut [0; 1]).unwrap(),
+                    0,
+                    "unexpected extra receiver command"
+                );
             });
             let cancel = Cancel::default();
             let mut source = RtlSource::connect(config, &cancel).unwrap();
@@ -616,14 +653,19 @@ mod tests {
             assert_eq!(source.info().rf_center_hz, 14_050_000);
             let block = source.read_block(&cancel).unwrap().unwrap();
             assert_eq!(block.first_index, 0);
+            let q = if invert { -1.0 } else { 1.0 };
+            assert_eq!(block.samples.len(), BLOCK_SAMPLES);
+            assert_eq!(block.samples[0], Complex32::new(-1.0, q));
             assert_eq!(
-                block.samples,
-                vec![
-                    Complex32::new(-1.0, 1.0),
-                    Complex32::new(-63.5 / 127.5, 64.5 / 127.5),
-                ]
+                block.samples[1],
+                Complex32::new(-63.5 / 127.5, q * 64.5 / 127.5)
             );
+            assert_eq!(block.samples[BLOCK_SAMPLES - 1], Complex32::new(-1.0, q));
+            let second = source.read_block(&cancel).unwrap().unwrap();
+            assert_eq!(second.first_index, BLOCK_SAMPLES as u64);
+            assert_eq!(second.samples, vec![Complex32::new(1.0, -q)]);
             assert!(source.read_block(&cancel).unwrap().is_none());
+            drop(source);
             server.join().unwrap();
         }
     }
@@ -647,7 +689,7 @@ mod tests {
             let (mut socket, _) = listener.accept().unwrap();
             socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
             socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
-            socket.read_exact(&mut [0; 20]).unwrap();
+            socket.read_exact(&mut [0; 30]).unwrap();
             socket.write_all(&vec![128; 480_000 + 1]).unwrap();
         });
         assert!(RtlSource::connect(config, &Cancel::default()).is_err());
@@ -679,7 +721,7 @@ mod tests {
             let (mut socket, _) = listener.accept().unwrap();
             socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
             socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
-            socket.read_exact(&mut [0; 20]).unwrap();
+            socket.read_exact(&mut [0; 30]).unwrap();
             signal.cancel();
             assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
         });
@@ -696,7 +738,7 @@ mod tests {
             let (mut socket, _) = listener.accept().unwrap();
             socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
             socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
-            socket.read_exact(&mut [0; 20]).unwrap();
+            socket.read_exact(&mut [0; 30]).unwrap();
             socket
                 .write_all(&vec![128; 480_000 + BLOCK_SAMPLES * 2])
                 .unwrap();
@@ -730,6 +772,9 @@ mod tests {
         config.gain = Gain::Manual(250);
         assert!(config.validate().is_err());
         config.gain = Gain::Auto;
+        config.invert = true;
+        assert!(config.validate().is_err());
+        config.invert = false;
         config.converter_offset_hz = 125_000_000;
         assert!(config.validate().is_err());
         config.profile = ReceiverProfile::Converter;

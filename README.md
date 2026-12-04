@@ -4,7 +4,8 @@ Receive-only (SWL) multi-decoder desktop app for amateur radio. Its bundled loca
 
 **v1 has no transmit code paths.** No PTT, no CAT-TX, no TX audio, no decoder TX APIs.
 
-- Build spec: [`docs/SPEC-v1.md`](docs/SPEC-v1.md)
+- Current product spec: [`docs/SPEC.md`](docs/SPEC.md)
+- Historical spec: [`docs/SPEC-v1.md`](docs/SPEC-v1.md)
 - Mockup notes: [`docs/NOTES.md`](docs/NOTES.md), drafts in [`docs/mockups/`](docs/mockups/)
 
 M1 provides a Rust core and a terminal FT8 decoder for recorded IQ and RTL-SDR via rtl_tcp. Hardware reception is pending operator testing; the automated live adapter test uses a loopback receiver. Windows and Linux only.

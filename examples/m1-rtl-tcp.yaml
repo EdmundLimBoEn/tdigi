@@ -8,4 +8,7 @@ source:
   receiver_profile: tuner
   converter_offset_hz: 0
   gain: auto
+  invert: false
+  bias_tee: false
+  ppm: 0
 slices: [{name: ft8, mode: FT8, offset_hz: 24000, decoder: jt9}]

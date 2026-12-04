@@ -139,6 +139,8 @@ fn replay_tcp(iq: &Path, jt9: &Path) -> Vec<Record> {
             (0x02, RATE),
             (0x01, CENTER as u32),
             (0x03, 0),
+            (0x05, 0),
+            (0x0e, 0),
         ] {
             let mut bytes = [0_u8; 5];
             socket.read_exact(&mut bytes).unwrap();
@@ -162,6 +164,9 @@ fn replay_tcp(iq: &Path, jt9: &Path) -> Vec<Record> {
             profile: ReceiverProfile::Tuner,
             converter_offset_hz: 0,
             gain: Gain::Auto,
+            invert: false,
+            bias_tee: false,
+            ppm: 0,
             origin_override: Some(start),
         },
         &cancel,
@@ -216,4 +221,95 @@ fn replay_expected_messages() {
 
     println!("Loopback rtl_tcp:");
     assert_golden(&replay_tcp(&iq, &jt9), "usb");
+}
+
+#[test]
+fn live_cli_receiver_log_and_wire_settings() {
+    for (flags, expected, log) in [
+        (
+            vec!["--profile", "tuner"],
+            vec![
+                (9_u8, 0_u32),
+                (2, RATE),
+                (1, CENTER as u32),
+                (3, 0),
+                (5, 0),
+                (14, 0),
+            ],
+            "gain=auto receiver_profile=tuner rate=240000 Hz rf_center=14050000 Hz tune=14050000 Hz offset=+24000 Hz ppm=0 bias_tee=false converter_offset=0 Hz invert=false",
+        ),
+        (
+            vec![
+                "--profile",
+                "converter",
+                "--converter-offset-mhz",
+                "125",
+                "--invert",
+                "--bias-tee",
+                "--ppm",
+                "-13",
+                "--gain",
+                "197",
+            ],
+            vec![
+                (9, 0),
+                (2, RATE),
+                (1, 139_050_000),
+                (3, 1),
+                (4, 197),
+                (5, 0xfffffff3),
+                (14, 1),
+            ],
+            "gain=19.7 dB receiver_profile=converter rate=240000 Hz rf_center=14050000 Hz tune=139050000 Hz offset=+24000 Hz ppm=-13 bias_tee=true converter_offset=125000000 Hz invert=true",
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
+            for (id, value) in expected {
+                let mut bytes = [0; 5];
+                socket.read_exact(&mut bytes).unwrap();
+                let [a, b, c, d] = value.to_be_bytes();
+                assert_eq!(bytes, [id, a, b, c, d]);
+            }
+            socket.shutdown(std::net::Shutdown::Write).unwrap();
+            assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
+        });
+        let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+            .args([
+                "m1",
+                "live",
+                "--source",
+                "rtl_tcp",
+                "--endpoint",
+                &endpoint,
+                "--rate",
+                &RATE.to_string(),
+                "--center",
+                &CENTER.to_string(),
+                "--offset",
+                &OFFSET.to_string(),
+            ])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "fixture disconnect must fail");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            stderr
+                .lines()
+                .filter(|line| line.starts_with("rtl_tcp:"))
+                .collect::<Vec<_>>(),
+            vec![format!("rtl_tcp: {log}")]
+        );
+        assert!(stderr.contains("synchronized to UTC within ~1 s (enable NTP)"));
+        assert!(stderr.contains("closed during startup IQ"));
+        server.join().unwrap();
+    }
 }

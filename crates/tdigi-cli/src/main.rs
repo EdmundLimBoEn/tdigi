@@ -75,6 +75,18 @@ struct Live {
     #[arg(
         long,
         allow_negative_numbers = true,
+        conflicts_with = "converter_offset_hz"
+    )]
+    converter_offset_mhz: Option<f64>,
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    invert: Option<bool>,
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    bias_tee: Option<bool>,
+    #[arg(long, allow_negative_numbers = true)]
+    ppm: Option<i32>,
+    #[arg(
+        long,
+        allow_negative_numbers = true,
         help = "Auto or manual gain in tenths of a dB"
     )]
     gain: Option<String>,
@@ -147,10 +159,93 @@ enum Source {
         freq_hz: i64,
         receiver_profile: Profile,
         #[serde(default)]
-        converter_offset_hz: i64,
+        converter_offset_hz: Option<i64>,
+        converter_offset_mhz: Option<f64>,
+        #[serde(default)]
+        invert: bool,
+        #[serde(default)]
+        bias_tee: bool,
+        #[serde(default)]
+        ppm: i32,
         #[serde(default = "auto_gain")]
         gain: String,
     },
+}
+
+impl Source {
+    fn rtl_config(&self) -> Result<RtlConfig> {
+        let Self::RtlTcp {
+            endpoint,
+            rate,
+            freq_hz,
+            receiver_profile,
+            converter_offset_hz,
+            converter_offset_mhz,
+            gain,
+            invert,
+            bias_tee,
+            ppm,
+        } = self
+        else {
+            return Err("expected rtl_tcp source".into());
+        };
+        let converter_offset_hz = match (converter_offset_hz, converter_offset_mhz) {
+            (Some(_), Some(_)) => return Err("specify only one converter offset unit".into()),
+            (Some(hz), None) => *hz,
+            (None, Some(mhz)) => {
+                let hz = mhz * 1_000_000.0;
+                if !(0.0..=f64::from(u32::MAX)).contains(&hz) || (hz - hz.round()).abs() > 1e-6 {
+                    return Err("converter offset MHz must represent a whole Hz in range".into());
+                }
+                hz.round() as i64
+            }
+            (None, None) => 0,
+        };
+        let config = RtlConfig {
+            endpoint: endpoint.clone(),
+            rate_hz: *rate,
+            rf_center_hz: *freq_hz,
+            profile: match receiver_profile {
+                Profile::Tuner => ReceiverProfile::Tuner,
+                Profile::DirectQ => ReceiverProfile::DirectQ,
+                Profile::Converter => ReceiverProfile::Converter,
+            },
+            converter_offset_hz,
+            gain: if gain == "auto" {
+                Gain::Auto
+            } else {
+                Gain::Manual(gain.parse()?)
+            },
+            invert: *invert,
+            bias_tee: *bias_tee,
+            ppm: *ppm,
+            origin_override: None,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+}
+
+fn receiver_log(config: &RtlConfig, offset: i64) -> Result<String> {
+    let gain = match config.gain {
+        Gain::Auto => "auto".into(),
+        Gain::Manual(tenths) => format!("{:.1} dB", f64::from(tenths) / 10.0),
+    };
+    let profile = match config.profile {
+        ReceiverProfile::Tuner => "tuner",
+        ReceiverProfile::DirectQ => "direct_q",
+        ReceiverProfile::Converter => "converter",
+    };
+    Ok(format!(
+        "rtl_tcp: gain={gain} receiver_profile={profile} rate={} Hz rf_center={} Hz tune={} Hz offset={offset:+} Hz ppm={} bias_tee={} converter_offset={} Hz invert={}",
+        config.rate_hz,
+        config.rf_center_hz,
+        config.tuner_hz()?,
+        config.ppm,
+        config.bias_tee,
+        config.converter_offset_hz,
+        config.invert,
+    ))
 }
 
 fn auto_gain() -> String {
@@ -184,7 +279,11 @@ fn deserialize_swl<'de, D: serde::Deserializer<'de>>(
 fn parse_config(input: &str) -> Result<Config> {
     let mut options = serde_saphyr::Options::default();
     options.strict_booleans = true;
-    Ok(serde_saphyr::from_str_with_options(input, options)?)
+    let config: Config = serde_saphyr::from_str_with_options(input, options)?;
+    if matches!(config.source, Source::RtlTcp { .. }) {
+        config.source.rtl_config()?;
+    }
+    Ok(config)
 }
 
 fn load_config(path: &Path) -> Result<Config> {
@@ -240,7 +339,7 @@ fn validate(config: &Config, live: bool) -> Result<()> {
     Ok(())
 }
 
-fn open_source(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+fn open_source(source: Source, offset: i64, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
     Ok(match source {
         Source::File {
             path,
@@ -248,44 +347,29 @@ fn open_source(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
             rate,
             freq_hz,
             start_utc,
-        } => Box::new(FileSource::open(
-            &path,
-            match format {
-                Format::Cf32le => FileFormat::Cf32le,
-                Format::S16le => FileFormat::S16le,
-            },
-            SourceInfo {
-                rate_hz: rate,
-                rf_center_hz: freq_hz,
-                start_utc: OffsetDateTime::parse(&start_utc, &Rfc3339)?,
-            },
-        )?),
-        Source::RtlTcp {
-            endpoint,
-            rate,
-            freq_hz,
-            receiver_profile,
-            converter_offset_hz,
-            gain,
         } => {
-            let gain = if gain == "auto" {
-                Gain::Auto
-            } else {
-                Gain::Manual(gain.parse()?)
-            };
-            let config = RtlConfig {
-                endpoint,
-                rate_hz: rate,
-                rf_center_hz: freq_hz,
-                profile: match receiver_profile {
-                    Profile::Tuner => ReceiverProfile::Tuner,
-                    Profile::DirectQ => ReceiverProfile::DirectQ,
-                    Profile::Converter => ReceiverProfile::Converter,
+            eprintln!(
+                "file: gain=n/a receiver_profile=file rate={rate} Hz rf_center={freq_hz} Hz tune=n/a offset={offset:+} Hz ppm=n/a bias_tee=n/a converter_offset=n/a invert=n/a"
+            );
+            Box::new(FileSource::open(
+                &path,
+                match format {
+                    Format::Cf32le => FileFormat::Cf32le,
+                    Format::S16le => FileFormat::S16le,
                 },
-                converter_offset_hz,
-                gain,
-                origin_override: None,
-            };
+                SourceInfo {
+                    rate_hz: rate,
+                    rf_center_hz: freq_hz,
+                    start_utc: OffsetDateTime::parse(&start_utc, &Rfc3339)?,
+                },
+            )?)
+        }
+        Source::RtlTcp { .. } => {
+            let config = source.rtl_config()?;
+            eprintln!("{}", receiver_log(&config, offset)?);
+            eprintln!(
+                "warning: FT8 needs the PC clock synchronized to UTC within ~1 s (enable NTP)"
+            );
             Box::new(RtlSource::connect(config, cancel)?)
         }
     })
@@ -327,6 +411,10 @@ fn run(cli: Cli) -> Result<()> {
                     || args.endpoint.is_some()
                     || args.profile.is_some()
                     || args.converter_offset_hz.is_some()
+                    || args.converter_offset_mhz.is_some()
+                    || args.invert.is_some()
+                    || args.bias_tee.is_some()
+                    || args.ppm.is_some()
                     || args.gain.is_some()
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
@@ -339,7 +427,11 @@ fn run(cli: Cli) -> Result<()> {
                     rate: required(common.rate, "rate")?,
                     freq_hz: required(common.center, "center")?,
                     receiver_profile: required(args.profile, "profile")?,
-                    converter_offset_hz: args.converter_offset_hz.unwrap_or(0),
+                    converter_offset_hz: args.converter_offset_hz,
+                    converter_offset_mhz: args.converter_offset_mhz,
+                    invert: args.invert.unwrap_or(false),
+                    bias_tee: args.bias_tee.unwrap_or(false),
+                    ppm: args.ppm.unwrap_or(0),
                     gain: args.gain.unwrap_or_else(auto_gain),
                 };
                 common.config(source)?
@@ -353,7 +445,7 @@ fn run(cli: Cli) -> Result<()> {
     ctrlc::set_handler(move || interrupt.cancel())?;
     let slice = config.slices.into_iter().next().unwrap();
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
-    let stats = match open_source(config.source, &cancel) {
+    let stats = match open_source(config.source, slice.offset_hz, &cancel) {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
         Ok(source) => Session::new(source, slice.name, slice.offset_hz, &jt9)?
@@ -404,5 +496,81 @@ mod tests {
         ] {
             assert!(parse_config(&bad).map_or(true, |c| validate(&c, false).is_err()));
         }
+    }
+    #[test]
+    fn live_config_radio_options() {
+        let good = include_str!("../../../examples/m1-rtl-tcp.yaml");
+        let config = parse_config(good).unwrap().source.rtl_config().unwrap();
+        assert_eq!(config.gain, Gain::Auto);
+        assert_eq!(config.ppm, 0);
+        assert!(!config.bias_tee);
+        assert!(!config.invert);
+        let converter = good
+            .replace("receiver_profile: tuner", "receiver_profile: converter")
+            .replace("converter_offset_hz: 0", "converter_offset_mhz: 125")
+            .replace("gain: auto", "gain: '197'")
+            .replace("invert: false", "invert: true")
+            .replace("bias_tee: false", "bias_tee: true")
+            .replace("ppm: 0", "ppm: 13");
+        let config = parse_config(&converter)
+            .unwrap()
+            .source
+            .rtl_config()
+            .unwrap();
+        assert_eq!(config.converter_offset_hz, 125_000_000);
+        assert_eq!(config.tuner_hz().unwrap(), 139_050_000);
+        assert_eq!(config.ppm, 13);
+        assert!(config.invert && config.bias_tee);
+        assert_eq!(
+            receiver_log(&config, 24_000).unwrap(),
+            "rtl_tcp: gain=19.7 dB receiver_profile=converter rate=2048000 Hz rf_center=14050000 Hz tune=139050000 Hz offset=+24000 Hz ppm=13 bias_tee=true converter_offset=125000000 Hz invert=true"
+        );
+        let legacy = converter.replace(
+            "converter_offset_mhz: 125",
+            "converter_offset_hz: 125000000",
+        );
+        assert_eq!(
+            parse_config(&legacy)
+                .unwrap()
+                .source
+                .rtl_config()
+                .unwrap()
+                .converter_offset_hz,
+            125_000_000
+        );
+        let decimal =
+            converter.replace("converter_offset_mhz: 125", "converter_offset_mhz: 125.25");
+        assert_eq!(
+            parse_config(&decimal)
+                .unwrap()
+                .source
+                .rtl_config()
+                .unwrap()
+                .converter_offset_hz,
+            125_250_000
+        );
+        for bad in [
+            good.replace("invert: false", "invert: true"),
+            good.replace("gain: auto", "gain: auto\n  unknown: 1"),
+            converter.replace(
+                "converter_offset_mhz: 125",
+                "converter_offset_mhz: 125\n  converter_offset_hz: 125000000",
+            ),
+            converter.replace(
+                "converter_offset_mhz: 125",
+                "converter_offset_mhz: 125.0000001",
+            ),
+        ] {
+            assert!(parse_config(&bad).is_err(), "{bad}");
+        }
+        let omitted = good
+            .replace("  ppm: 0\n", "")
+            .replace("  invert: false\n", "")
+            .replace("  bias_tee: false\n", "")
+            .replace("  gain: auto\n", "");
+        let config = parse_config(&omitted).unwrap().source.rtl_config().unwrap();
+        assert_eq!(config.gain, Gain::Auto);
+        assert_eq!(config.ppm, 0);
+        assert!(!config.bias_tee && !config.invert);
     }
 }
