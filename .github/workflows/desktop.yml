@@ -1,0 +1,230 @@
+name: desktop
+on: [push, pull_request]
+permissions:
+  contents: read
+env:
+  RUSTUP_TOOLCHAIN: '1.100.1'
+  CARGO_TERM_COLOR: always
+jobs:
+  appimage:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock') }}
+      - name: Install AppImage build prerequisites
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl wget file libgtk-3-dev \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev \
+            librsvg2-dev patchelf squashfs-tools desktop-file-utils
+      - name: Install verified Tauri CLI
+        run: |
+          url=https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.0/cargo-tauri-x86_64-unknown-linux-gnu.tgz
+          curl -fL --retry 3 -o "$RUNNER_TEMP/tauri-cli.tgz" "$url"
+          echo "b1c20ce3911604d27a61b7c7db67bf621e316c6e9d75f52c4b77d78c7069d42a  $RUNNER_TEMP/tauri-cli.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/tauri-cli"
+          tar xzf "$RUNNER_TEMP/tauri-cli.tgz" -C "$RUNNER_TEMP/tauri-cli"
+          echo "$RUNNER_TEMP/tauri-cli" >> "$GITHUB_PATH"
+      - name: Build AppImage (file/rtl_tcp profile)
+        working-directory: crates/tdigi-app
+        run: |
+          cargo tauri --version
+          cargo tauri build --ci --bundles appimage -- --locked
+      - name: Assemble AppImage and matching source artifact
+        run: |
+          set -euo pipefail
+          mkdir -p dist/appimage
+          cp target/release/bundle/appimage/*.AppImage dist/appimage/
+          git archive --format=tar.gz --prefix=tdigi-0.1.0/ -o dist/appimage/tdigi-0.1.0.tar.gz HEAD
+          cp packaging/THIRD-PARTY-NOTICES.md dist/appimage/
+          {
+            git rev-parse HEAD
+            rustc --version
+            cargo tauri --version
+            ldd --version | sed -n '1p'
+            dpkg-query -W
+          } > dist/appimage/build-manifest.txt
+          (
+            cd "$RUNNER_TEMP"
+            "${GITHUB_WORKSPACE}"/dist/appimage/*.AppImage --appimage-extract
+            find squashfs-root -type f | sort > "${GITHUB_WORKSPACE}/dist/appimage/appimage-files.txt"
+          )
+          (cd dist/appimage && sha256sum *.AppImage tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md build-manifest.txt appimage-files.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tdigi-appimage-x86_64
+          path: dist/appimage/*
+          if-no-files-found: error
+
+  native-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock') }}
+      - name: Install GTK/WebKit, decoder and smoke dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config ca-certificates curl wget file libgtk-3-dev \
+            libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev \
+            librsvg2-dev wsjtx python3 xvfb xauth dbus-daemon imagemagick \
+            fonts-dejavu-core libgl1-mesa-dri
+          echo "TDIGI_JT9=$(command -v jt9)" >> "$GITHUB_ENV"
+          echo "TDIGI_FT8SIM=$(command -v ft8sim)" >> "$GITHUB_ENV"
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked -p tdigi-app --all-targets -- -D warnings
+      - run: cargo clippy --locked -p tdigi-app --all-targets --features custom-protocol -- -D warnings
+      - run: cargo test --locked -p tdigi-app --release --features custom-protocol
+      - run: cargo build --locked -p tdigi-app --release --features custom-protocol
+      - name: Verify real native webview heartbeat and replay
+        run: |
+          bash scripts/smoke-ui.sh --app "$PWD/target/release/tdigi-desktop" --out "$PWD/dist/native-smoke"
+          (cd dist/native-smoke && sha256sum *.json > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tdigi-native-linux-smoke
+          path: dist/native-smoke/*
+          if-no-files-found: error
+
+  appimage-smoke:
+    needs: appimage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock') }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: tdigi-appimage-x86_64
+          path: dist/appimage
+      - name: Install host decoder and runtime/smoke dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config wsjtx python3 xvfb xauth dbus-daemon imagemagick \
+            libwebkit2gtk-4.1-0 libgtk-3-0t64 librsvg2-2 fonts-dejavu-core libgl1-mesa-dri
+      - name: Verify extracted AppRun on a newer distribution
+        run: |
+          mkdir -p "$RUNNER_TEMP/appimage"
+          (
+            cd dist/appimage
+            sha256sum -c SHA256SUMS
+            chmod +x *.AppImage
+          )
+          (
+            cd "$RUNNER_TEMP/appimage"
+            "${GITHUB_WORKSPACE}"/dist/appimage/*.AppImage --appimage-extract
+          )
+          bash scripts/smoke-ui.sh --app "$RUNNER_TEMP/appimage/squashfs-root/AppRun" --out "$PWD/dist/appimage-smoke"
+          (cd dist/appimage-smoke && sha256sum *.json > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tdigi-appimage-smoke
+          path: dist/appimage-smoke/*
+          if-no-files-found: error
+
+  arch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare source recipe
+        run: |
+          set -euo pipefail
+          mkdir -p dist/arch
+          git archive --format=tar.gz --prefix=tdigi-0.1.0/ -o dist/arch/tdigi-0.1.0.tar.gz HEAD
+          digest=$(sha256sum dist/arch/tdigi-0.1.0.tar.gz | cut -d' ' -f1)
+          sed "s/@SOURCE_SHA256@/$digest/" packaging/arch/PKGBUILD > dist/arch/PKGBUILD
+          cp packaging/THIRD-PARTY-NOTICES.md dist/arch/
+      - name: Build and verify native Arch package with makepkg
+        run: |
+          docker pull archlinux:latest
+          docker image inspect archlinux:latest --format '{{json .RepoDigests}}' > dist/arch/container-image.txt
+          docker run --rm \
+            -e TDIGI_SOURCE_SHA="$(git rev-parse HEAD)" \
+            -v "$PWD:/repo:ro" -v "$PWD/dist/arch:/out" \
+            archlinux:latest bash /repo/packaging/arch/build-in-container.sh
+          (
+            cd dist/arch
+            sha256sum *.pkg.tar.zst PKGBUILD tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md container-image.txt ldd.txt build-manifest.txt smoke/*.json > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tdigi-arch-x86_64
+          path: dist/arch/
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock') }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Stage verified decoder closure and source
+        shell: pwsh
+        run: ./packaging/windows/stage.ps1
+      - name: Install verified Tauri CLI
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.0/cargo-tauri-x86_64-pc-windows-msvc.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'tauri-cli.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'tauri-cli'
+          curl.exe -fL --retry 3 -o $zip $url
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri CLI download failed' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'bc23ef46bd4fa12d8492a7b47c671b3da91aaff1599d127a39782d6fbd87d154') { throw 'Tauri CLI SHA-256 mismatch' }
+          Expand-Archive $zip $dest
+          $cli = Get-ChildItem $dest -Recurse -Filter cargo-tauri.exe | Select-Object -First 1
+          if (-not $cli) { throw 'Tauri CLI archive missing executable' }
+          $cli.DirectoryName >> $env:GITHUB_PATH
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked -p tdigi-app --all-targets -- -D warnings
+      - run: cargo clippy --locked -p tdigi-app --all-targets --features custom-protocol -- -D warnings
+      - run: cargo test --locked -p tdigi-app --release --features custom-protocol
+      - name: Build current-user NSIS installer
+        working-directory: crates/tdigi-app
+        run: |
+          cargo tauri --version
+          cargo tauri build --ci --bundles nsis -- --locked
+      - name: Verify silent install, real webview and packaged decoder
+        shell: pwsh
+        run: ./packaging/windows/check-installed.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tdigi-windows-x86_64
+          path: dist/windows/*
+          if-no-files-found: error
