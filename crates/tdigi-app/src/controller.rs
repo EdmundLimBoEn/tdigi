@@ -815,7 +815,7 @@ impl Controller {
             let stopping = inner.state.phase == Phase::Stopping;
             if result.is_err()
                 && !stopping
-                && let Some(plan) = inner.pending_band.take()
+                && let Some((plan, _)) = inner.pending_band.take()
             {
                 // Keep the attempted band editable without persisting unverified readback.
                 inner.apply(plan);
