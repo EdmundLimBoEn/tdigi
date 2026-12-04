@@ -72,7 +72,7 @@ def check_abi(file):
     if "Version needs section" in output:
         versions = re.findall(r"Name: GLIBC_(\d+)\.(\d+)", output.split("Version needs section")[-1])
         assert all(tuple(map(int, version)) <= (2, 35) for version in versions), (file, versions)
-    assert not re.match(r"(libc\.so|libm\.so|libmvec\.so|libpthread\.so|libdl\.so|librt\.so|ld-linux|.*_dri\.so)", file.name), file
+    assert not re.match(r"(libc\.so|libm\.so|libmvec\.so|libpthread\.so|libdl\.so|librt\.so|ld-linux|.*_dri\.so|libGLX_mesa\.so|libEGL_mesa\.so)", file.name), file
 
 
 def package_record(package, licenses, packages):
@@ -103,7 +103,7 @@ def native_source_pack(out, packages):
                 continue
             path = root / record["source"]
             path.mkdir()
-            subprocess.run(["apt-get", "-o", "Acquire::Retries=3", "source",
+            subprocess.run(["apt-get", "-o", "Acquire::Retries=10", "-o", "Acquire::https::Timeout=60", "source",
                             "--download-only", "--only-source", spec], cwd=path, check=True)
             files = sorted(path.iterdir())
             assert any(file.suffix == ".dsc" for file in files), spec
@@ -165,7 +165,7 @@ def main(appdir, origins_path, out):
         check_abi(file)
         if relative == "AppRun":
             item["source_asset"] = "appimage-tools-source.tar:apprun.tar.gz"
-        elif relative == "usr/bin/tdigi-desktop" or relative in {"TDIGI.png", ".DirIcon", "TDIGI.desktop"} or relative.startswith(("usr/share/icons/", "usr/share/applications/", "usr/lib/TDIGI/")) and not relative.startswith("usr/lib/TDIGI/decoders/"):
+        elif relative == "usr/bin/tdigi-desktop" or relative in {"TDIGI.png", ".DirIcon", "TDIGI.desktop"} or relative.startswith(("usr/share/icons/", "usr/share/applications/", "usr/share/doc/TDIGI/", "usr/lib/TDIGI/")) and not relative.startswith("usr/lib/TDIGI/decoders/"):
             item["source_asset"] = "tdigi-source.tar.gz"
         elif relative == "usr/lib/TDIGI/decoders/ws/jt9":
             item["source_asset"] = "ws-decoder-source.tar.gz"

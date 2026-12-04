@@ -30,9 +30,11 @@ export TDIGI_FT8SIM=/work/reference/usr/bin/ft8sim
 export TDIGI_JT9=/work/ws/build/jt9
 env TDIGI_FIXTURE_DIR=/out/fixture/demo-iq cargo test --locked -p tdigi-cli --release --test replay replay_expected_messages -- --exact
 mkdir -p /out/fixture/examples
+python3 packaging/appimage/make-wav.py /work/reference/usr/bin/ft8sim /out/fixture/261204_120000.wav
+sha256sum /work/reference/usr/bin/ft8sim > /out/fixture/simulator-sha256.txt
 cp examples/m1-file.yaml /out/fixture/examples/
 cp crates/tdigi-cli/tests/data/expected.tsv /out/fixture/
-(cd /out/fixture && sha256sum demo-iq/sample.cf32 examples/m1-file.yaml expected.tsv > SHA256SUMS)
+(cd /out/fixture && sha256sum demo-iq/sample.cf32 examples/m1-file.yaml expected.tsv 261204_120000.wav simulator-sha256.txt > SHA256SUMS)
 unset TDIGI_FT8SIM TDIGI_JT9
 bash packaging/generate-notices.sh appimage
 export LDAI_RUNTIME_FILE=/out/runtime-x86_64

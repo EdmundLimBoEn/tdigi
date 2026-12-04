@@ -36,8 +36,9 @@ for package in ["musl-dev", "zstd-static", "zlib-static", "gcc"]:
             (dest / file["name"]).write_bytes(response.read())
     distfiles = dest / "distfiles"
     distfiles.mkdir()
-    env = dict(os.environ, SRCDEST=str(distfiles))
-    subprocess.run(["abuild", "-F", "fetch"], cwd=dest, env=env, check=True)
-    subprocess.run(["abuild", "-F", "verify"], cwd=dest, env=env, check=True)
+    env = dict(os.environ, SRCDEST=str(distfiles),
+               DISTFILES_MIRROR="https://distfiles.alpinelinux.org/distfiles/v3.21")
+    subprocess.run(["abuild", "-F", "fetch"], cwd=dest, env=env, check=True, timeout=1200)
+    subprocess.run(["abuild", "-F", "verify"], cwd=dest, env=env, check=True, timeout=1200)
     index[package] = {"origin": origin, "version": record["V"], "aports_commit": commit}
 (out / "package-index.json").write_text(json.dumps(index, indent=2) + "\n")

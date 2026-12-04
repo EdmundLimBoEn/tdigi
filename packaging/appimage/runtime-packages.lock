@@ -2,7 +2,7 @@ bash=5.2.37-r0
 gcc=14.2.0-r4
 g++=14.2.0-r4
 binutils=2.43.1-r3
-make
+make=4.4.1-r2
 abuild=3.14.1-r4
 util-linux=2.40.4-r1
 strace=6.12-r0
@@ -15,6 +15,7 @@ eudev-dev=3.2.14-r5
 gettext-dev=0.22.5-r0
 linux-headers=6.6-r1
 meson=1.6.1-r0
+samurai=1.2-r6
 zstd-dev=1.6.0-r1
 zstd-static=1.6.0-r1
 zlib-dev=1.4-r0

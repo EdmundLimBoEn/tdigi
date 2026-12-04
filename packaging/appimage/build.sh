@@ -19,7 +19,7 @@ docker run --rm \
     "$image" bash /input/packaging/appimage/build-container.sh
 
 docker run --rm --network none --mount "type=bind,src=$out/product,dst=/source,readonly" \
-    "$image" bash -euc 'mkdir /rebuilt && tar xf /source/ws-decoder-source.tar.gz -C /rebuilt
-      cmake -S /rebuilt/source -B /rebuilt/build -G Ninja -DCMAKE_BUILD_TYPE=Release
-      cmake --build /rebuilt/build --parallel "$(nproc)"
-      ctest --test-dir /rebuilt/build --output-on-failure'
+    "$image" bash -euc 'mkdir -p /work/ws && tar xf /source/ws-decoder-source.tar.gz -C /work/ws
+      cmake -S /work/ws/source -B /work/ws/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTDIGI_BUILD_SIMULATORS=ON
+      cmake --build /work/ws/build --parallel "$(nproc)"
+      ctest --test-dir /work/ws/build --output-on-failure'

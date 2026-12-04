@@ -3,6 +3,7 @@
 Only the reviewed PE import closure is copied into Tauri's resource stage.
 The original WS binaries are kept in a separate runner scratch directory.
 """
+import argparse
 import concurrent.futures
 import hashlib
 import io
@@ -36,11 +37,13 @@ def verify(path, item):
         raise RuntimeError(f"Size or SHA-256 mismatch: {path}")
 
 
-def fetch(base, name, item, cache):
+def fetch(base, name, item, cache, offline=False):
     path = cache / name
     if path.exists():
         verify(path, item)
         return path
+    if offline:
+        raise RuntimeError(f"Offline rebuild requires the pinned cached archive: {name}")
     cache.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=cache) as scratch:
         partial = Path(scratch) / name
@@ -111,12 +114,12 @@ def stage_reference(cache, root):
     return root / "jt9.exe", root / "ft8sim.exe"
 
 
-def extract_toolchain(cache, dest):
+def extract_toolchain(cache, dest, offline=False):
     packages = LOCK["packages"]
     dest.mkdir()
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
         archives = list(executor.map(
-            lambda p: fetch(LOCK["binaryBaseUrl"], p["filename"], p, cache), packages
+            lambda p: fetch(LOCK["binaryBaseUrl"], p["filename"], p, cache, offline), packages
         ))
     owners = {}
     for p, archive in zip(packages, archives):
@@ -147,6 +150,22 @@ def build(source, build_dir, root, env):
          f"-DCMAKE_PREFIX_PATH={root.as_posix()}"], env=env)
     run([bin_dir / "cmake.exe", "--build", build_dir, "--parallel"], env=env)
     run([bin_dir / "ctest.exe", "--test-dir", build_dir, "--output-on-failure"], env=env)
+
+
+def build_environment(root):
+    return dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
+                SOURCE_DATE_EPOCH="1790208000", LC_ALL="C")
+
+
+def rebuild_from_pack(archive, dest, root, env):
+    dest.mkdir()
+    source = dest / "source"
+    source.mkdir()
+    with tarfile.open(archive) as tar:
+        tar.extractall(source, filter="data")
+    build_dir = dest / "build"
+    build(source / "ws-file-decoder", build_dir, root, env)
+    return build_dir
 
 
 def stage_closure(exe, target, root, owners):
@@ -221,6 +240,18 @@ def deliver_sources(source, root, cache, generated, graph):
             raise RuntimeError(f"Missing locked corresponding source for {name}")
         path = fetch(LOCK["sourceBaseUrl"], name, LOCK["correspondingSources"][name], cache)
         shutil.copy2(path, sources / name)
+    recipes = {}
+    for name in selected_sources:
+        archive = sources / name
+        recipe = next(member for member in tar_contents(archive) if member.endswith("/PKGBUILD"))
+        recipes[name] = hashlib.sha256(tar_member(archive, recipe)).hexdigest()
+    for package in packages:
+        record = tar_member(cache / package["filename"], ".BUILDINFO").decode("utf-8")
+        recorded_hash = next(line.split(" = ", 1)[1] for line in record.splitlines()
+                             if line.startswith("pkgbuild_sha256sum = "))
+        if recorded_hash != recipes[package["source"]]:
+            raise RuntimeError(f"PKGBUILD digest does not match binary package: {package['name']}")
+    graph["packageRecipeSha256"] = recipes
     for package in packages:
         name = package["name"].removeprefix(PREFIX)
         package_license = root / "share" / "licenses" / name
@@ -240,6 +271,34 @@ def deliver_sources(source, root, cache, generated, graph):
             (licenses / "fftw" / name).write_bytes(tar.extractfile(member).read())
     for fn in ("msys2.lock.json", "decoder-policy.json", "stage-decoder.py", "requirements.txt"):
         shutil.copy2(HERE / fn, sources)
+    (sources / "REBUILD-WINDOWS.md").write_text(
+        """# Rebuilding the Windows decoder
+
+These are the actual modified WS file decoder sources, without restricted
+or unused upstream components. They include the exact CMake build definition,
+source file inventory and applicable patches.
+
+With Windows and Python 3.12, install the PE inspector (pinned in
+requirements.txt). From this directory:
+
+```powershell
+python -m pip install --require-hashes --only-binary=:all: -r requirements.txt
+python stage-decoder.py --rebuild-from ws-file-decoder-source.tar.gz --cache ./cache --work-dir ./rebuild
+```
+
+This downloads and verifies only the exact native MSYS2 compiler/toolchain
+packages in msys2.lock.json, rebuilds the source pack and writes a runtime
+closure to rebuild/decoders/ws. To build without network access, retain
+the verified package archives in cache, choose a fresh work directory,
+disconnect and add `--offline`. The CI job re-extracts this same source
+archive, rebuilds it with the locked toolchain and tests the output against
+the independent, private stock WS reference.
+
+The corresponding MSYS2 source archives beside this document contain
+each required upstream source plus its exact package recipe and patches.
+Package build records identify the original makepkg inputs; PKGBUILD
+digests were matched against each binary package's .BUILDINFO.
+""", encoding="utf-8")
     graph["sourceArchives"] = [
         {"name": path.name, "bytes": path.stat().st_size, "sha256": digest(path)}
         for path in sorted(sources.glob("*.tar.*"))
@@ -318,8 +377,7 @@ def main():
     source = scratch / "source"
     run([sys.executable, WS / "prepare-source.py", source_archive, source])
     root, owners = extract_toolchain(cache, scratch / "toolchain")
-    env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
-               SOURCE_DATE_EPOCH="1790208000", LC_ALL="C")
+    env = build_environment(root)
     build_dir = scratch / "build"
     build(source, build_dir, root, env)
     decoder = generated / "decoders" / "ws"
@@ -348,12 +406,8 @@ def main():
 
     # Rebuild from the publishable source archive alone (not the original WS
     # archive or the working source tree), using the same pre-fetched toolchain.
-    rebuilt_src = scratch / "offline-source"
-    rebuilt_src.mkdir()
-    with tarfile.open(generated / "source" / "ws-file-decoder-source.tar.gz") as archive:
-        archive.extractall(rebuilt_src, filter="data")
-    rebuild_dir = scratch / "offline-build"
-    build(rebuilt_src / "ws-file-decoder", rebuild_dir, root, env)
+    rebuild_dir = rebuild_from_pack(generated / "source" / "ws-file-decoder-source.tar.gz",
+                                    scratch / "offline-rebuild", root, env)
     stage_closure(rebuild_dir / "jt9.exe", scratch / "offline-stage", root, owners)
     compare_args[compare_args.index("--candidate") + 1] = scratch / "offline-stage" / "jt9.exe"
     run(compare_args, env=test_env)
@@ -382,4 +436,22 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rebuild-from", type=Path)
+    parser.add_argument("--cache", type=Path)
+    parser.add_argument("--work-dir", type=Path)
+    parser.add_argument("--offline", action="store_true")
+    args = parser.parse_args()
+    if args.rebuild_from:
+        if not args.cache or not args.work_dir:
+            parser.error("--rebuild-from requires --cache and --work-dir")
+        args.cache = args.cache.resolve()
+        args.work_dir = args.work_dir.resolve()
+        args.work_dir.mkdir(parents=True)
+        root, owners = extract_toolchain(args.cache, args.work_dir / "toolchain", args.offline)
+        result = rebuild_from_pack(args.rebuild_from, args.work_dir / "rebuild", root,
+                                   build_environment(root))
+        graph = stage_closure(result / "jt9.exe", args.work_dir / "decoders" / "ws", root, owners)
+        (args.work_dir / "decoder-manifest.json").write_text(json.dumps(graph, indent=2) + "\n")
+    else:
+        main()
