@@ -1,6 +1,10 @@
 # TDIGI v1 build spec (receive-only / SWL)
 
-IQ host on Linux (edserve) that takes wideband IQ, cuts it into narrow USB audio slices, feeds existing decoders, and shows all decodes in one web UI with a single shared waterfall. **No transmit code paths in v1.** Free / open-source dependencies only.
+**Desktop app** with a bundled local IQ host (runs on the operator's own computer) that takes wideband IQ, cuts it into narrow USB audio slices, feeds existing decoders, and shows all decodes in one app window with a single shared waterfall. Optional built-in web server (off by default) serves the read-only browser client over Tailscale (M4).
+
+> **Correction (4 Dec 2026):** an earlier draft assumed a Linux server on edserve. That was wrong. TDIGI is a desktop app; edserve is only the T3 build machine and hosts nothing. Target platforms and UI framework are Edmund's call (open question, section 9).
+
+**No transmit code paths in v1.** Free / open-source dependencies only.
 
 Mockups and notes: `/workspace/tdigi-mockups/` (default: one shared waterfall; SWL always on for SDR and network sources). Station call in the UI remains K0EDL; times in SGT and UTC (SGT is UTC+8).
 
@@ -12,7 +16,7 @@ Run in **T3 Code on edserve**. Orchestrator: **Opus 5.5 medium through Cursor**.
 
 - Ingest IQ from SoapySDR devices (RTL-SDR, Airspy, HackRF; SDRplay only if the closed vendor API is explicitly waived — see Risks), from `rtl_tcp`, and from a recorded IQ file (for tests).
 - Tune N slices (default: FT8, FT4, JS8, and one CW/RTTY/PSK window), USB-demodulate each to ~48 kHz audio, and route it to a decoder instance: **WS (formerly WSJT-X Improved)** for FT8/FT4, **JS8Call** for JS8, **fldigi** for CW/RTTY/PSK.
-- Collect decodes over each program’s published interface and present them in a unified, read-only web UI with **one shared waterfall** (the mockup default).
+- Collect decodes over each program’s published interface and present them in a unified, read-only app UI with **one shared waterfall** (the mockup default).
 - Support a live RTL-SDR and file replay with no transmitter attached. SWL is hard-on: no PTT, no CAT-TX, no TX audio, no “Accept UDP requests” / TX API calls.
 
 ## 2. Non-goals (v1)
@@ -46,7 +50,7 @@ flowchart LR
   UI -.->|M4 Tailscale| REM[Browser client]
 ```
 
-The host is a supervisor plus an IQ pipeline. Decoders are **separate processes**; TDIGI does not link their code. On a headless edserve, run their GUIs under Xvfb (or a real display if one is attached).
+The host is a supervisor plus an IQ pipeline. Decoders are **separate processes**; TDIGI does not link their code. Decoders run on the same desktop as TDIGI with its normal display; the app launches and supervises them as local processes.
 
 ## 4. Suggested stack
 
@@ -54,7 +58,7 @@ The host is a supervisor plus an IQ pipeline. Decoders are **separate processes*
 | --- | --- | --- |
 | Device I/O | [SoapySDR](https://github.com/pothosware/SoapySDR/wiki) + [SoapyRTLSDR](https://github.com/pothosware/SoapyRTLSDR), [SoapyAirspy](https://github.com/pothosware/SoapyAirspy), [SoapyHackRF](https://github.com/pothosware/SoapyHackRF) | Vendor-neutral, plugin modules, C/Python/Go/Rust bindings, Boost Software License 1.0. |
 | Network IQ | osmocom [`rtl_tcp`](https://osmocom.org/projects/rtl-sdr/wiki) (default port 1234, default 2.048 MS/s). Optional later: [SoapyRemote](https://github.com/pothosware/SoapyRemote) | `rtl_tcp` matches the mockup; both are FOSS. |
-| DSP | **GNU Radio 3.10** + [Soapy Source](https://wiki.gnuradio.org/index.php/Soapy) + [Frequency Xlating FIR Filter](https://wiki.gnuradio.org/index.php/Frequency_Xlating_FIR_Filter) + USB demod + audio sink, with a **File Source** for replay | Fastest path to M1: packaged on Debian/Ubuntu, already has device, slice, file, and audio blocks. Run the flowgraph as a **subprocess** so the controller is not forced to GPLv3 by linking (or license the host GPLv3 and embed it). Lighter fallback if GNU Radio is too heavy on edserve: SoapySDR + [liquid-dsp](https://github.com/jgaeddert/liquid-dsp) or a [csdr](https://github.com/ha7ilm/csdr) pipeline. Do not write a new DSP library. |
+| DSP | **GNU Radio 3.10** + [Soapy Source](https://wiki.gnuradio.org/index.php/Soapy) + [Frequency Xlating FIR Filter](https://wiki.gnuradio.org/index.php/Frequency_Xlating_FIR_Filter) + USB demod + audio sink, with a **File Source** for replay | Fastest path to M1: packaged on Debian/Ubuntu, already has device, slice, file, and audio blocks. Run the flowgraph as a **subprocess** so the controller is not forced to GPLv3 by linking (or license the host GPLv3 and embed it). Lighter fallback if GNU Radio is too heavy to bundle in a desktop app: SoapySDR + [liquid-dsp](https://github.com/jgaeddert/liquid-dsp) or a [csdr](https://github.com/ha7ilm/csdr) pipeline. Do not write a new DSP library. |
 | Supervisor, collector, HTTP | Python 3 (FastAPI or equivalent) + WebSocket | Decoder clients and Soapy/GNU Radio Python bindings are straightforward; iterate quickly. Rust/Go is a later rewrite option (Soapy has official bindings). |
 | Virtual audio | [PipeWire `module-null-sink`](https://docs.pipewire.org/page_pulse_module_null_sink.html) (PulseAudio-compatible) | One sink per slice; the decoder’s input is the sink’s **monitor**. Officially documented. |
 | Frontend | Static web UI in the mockup spirit (contest/monitor layout is fine) | One shared waterfall, unified activity feed, SWL banner, source in the status bar. No enabled TX controls. |
@@ -135,7 +139,7 @@ All tests must pass with **no transmitter**. Do not key any radio.
 **M2 — Multiple slices and decoders**
 
 - Two WS instances (FT8 + FT4, distinct `--rig-name` and ports), one JS8Call, one fldigi (CW or PSK), all fed from the same IQ source (live or file).
-- Tests: concurrent decodes tagged with slice/mode; fldigi started with `main.rx_only` and the official `--xmlrpc-deny` TX filter; killing one decoder does not stall the host; CPU/RAM noted on edserve.
+- Tests: concurrent decodes tagged with slice/mode; fldigi started with `main.rx_only` and the official `--xmlrpc-deny` TX filter; killing one decoder does not stall the host; CPU/RAM noted on the target desktop.
 - Pass: still no TX code paths or TX API calls.
 
 **M3 — Web UI with one shared waterfall**
@@ -153,7 +157,8 @@ All tests must pass with **no transmitter**. Do not key any radio.
 - **IC-7760 on Linux:** official support is Windows + closed drivers. Unverified on Linux; out of v1.
 - **FOSS-only vs SDRplay / D3XX:** those vendor libraries are not open source. Skip them in v1.
 - **No official public FT8 IQ fixture** found; rely on official WAVs (audio path), local recordings, and live RTL-SDR.
-- **Headless GUIs:** WS, fldigi, and JS8Call normally need a display. Xvfb is the planned approach; **not tested on edserve in this spec**.
+- **Per-OS audio routing:** slices must reach each decoder as an audio device. Linux: PipeWire/Pulse null sinks; macOS and Windows need a virtual audio driver (e.g. BlackHole, VB-Cable). Unverified which works best; check in M2.
+- **Platforms / framework:** not decided; Edmund's call.
 - **GNU Radio weight vs liquid-dsp/csdr:** start with GNU Radio; switch if it is too heavy. Decision in M1.
 - **Slice CPU:** four audio decoders + a 2 MS/s FFT may stress a small host. Measure in M2 before adding slices.
 - **Audio clock / 48 kHz:** WSJT-X requires 48 kHz / 16-bit OS audio ([system requirements](https://wsjtx.github.io/wsjtx/guide-full.html)). Pulse/PipeWire resampling must not wreck FT8; verify in M1.
