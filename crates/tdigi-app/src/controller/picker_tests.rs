@@ -20,6 +20,87 @@ fn receiver(rate_hz: u32, center_hz: i64) -> Receiver {
 }
 
 #[test]
+fn band_presets_decode_both_modes_on_the_same_receiver() {
+    let controller = Controller::default();
+    let selected = controller
+        .select_source(0, rtl("127.0.0.1:1234".into()))
+        .unwrap();
+    let dials = || {
+        let inner = controller.0.lock().unwrap();
+        let config = &inner.applied.as_ref().unwrap().config;
+        let (_, center) = config.source.rate_and_center();
+        config
+            .slices
+            .iter()
+            .map(|slice| (slice.mode, slice.offset_hz, center + slice.offset_hz))
+            .collect::<Vec<_>>()
+    };
+    use tdigi_core::decoder::Mode;
+    assert_eq!(
+        dials(),
+        vec![
+            (Mode::Ft8, 24_000, 14_074_000),
+            (Mode::Ft4, 30_000, 14_080_000)
+        ]
+    );
+    let selected = controller
+        .set_receiver(selected.config_revision, receiver(240_000, 7_050_000))
+        .unwrap();
+    assert_eq!(
+        dials(),
+        vec![
+            (Mode::Ft8, 24_000, 7_074_000),
+            (Mode::Ft4, -2_500, 7_047_500)
+        ]
+    );
+    controller
+        .set_receiver(selected.config_revision, receiver(240_000, 14_050_000))
+        .unwrap();
+    assert_eq!(
+        dials(),
+        vec![
+            (Mode::Ft8, 24_000, 14_074_000),
+            (Mode::Ft4, 30_000, 14_080_000)
+        ]
+    );
+}
+
+#[test]
+fn loaded_multi_slice_plan_preserves_secondary_offsets() {
+    let controller = Controller::default();
+    let root = tempfile::tempdir().unwrap();
+    let yaml = root.path().join("multi.yaml");
+    fs::write(
+        &yaml,
+        include_str!("../../../../examples/m1-file.yaml").replace(
+            "decoder: jt9}]",
+            "decoder: jt9}, {name: custom, mode: FT4, offset_hz: 31000, decoder: jt9}]",
+        ),
+    )
+    .unwrap();
+    let selected = controller
+        .select_source(0, Selection::File { config_path: yaml })
+        .unwrap();
+    controller
+        .set_receiver(
+            selected.config_revision,
+            Receiver {
+                rate_hz: 240_000,
+                center_hz: 14_050_000,
+                offset_hz: 20_000,
+                gain: None,
+            },
+        )
+        .unwrap();
+    let inner = controller.0.lock().unwrap();
+    let slices = &inner.applied.as_ref().unwrap().config.slices;
+    assert_eq!(slices[0].offset_hz, 20_000);
+    assert_eq!(slices[1].name, "custom");
+    assert_eq!(slices[1].mode, tdigi_core::decoder::Mode::Ft4);
+    assert_eq!(slices[1].offset_hz, 31_000);
+}
+
+#[test]
 fn picker_applies_receive_plans_atomically_and_locks_swl() {
     let controller = Controller::default();
     let selected = controller

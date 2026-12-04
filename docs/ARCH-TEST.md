@@ -112,7 +112,7 @@ blacklist dvb_usb_rtl28xxu
 
 SoapyRTLSDR 0.3.4 can report a 24 MHz lower limit for the V4 Lite. TDIGI's `include_blog_hf` includes the down-to-300 kHz tuner range for the matching USB identity. In Settings, check the model label, then start reception and verify the center-frequency readback. [SoapyRTLSDR frequency ranges](https://github.com/pothosware/SoapyRTLSDR/blob/soapy-rtlsdr-0.3.4/Settings.cpp#L400-L499)
 
-## Receive FT8 on the ThinkPad
+## Receive FT8 and FT4 on the ThinkPad
 
 Run the USB checks and TDIGI as the signed-in desktop user.
 
@@ -143,11 +143,11 @@ Run the USB checks and TDIGI as the signed-in desktop user.
 
 	Replace `<actual>` with the discovered serial. Record the USB identity, driver, gain range, sample rates and RF ranges.
 
-5. Check `timedatectl status` or your NTP client's sync status. The PC's UTC clock should be accurate to within one second for FT8.
+5. Check `timedatectl status` or your NTP client's sync status. The PC's UTC clock should be accurate to within one second for FT8 and FT4.
 
-6. Launch `tdigi-desktop 2>&1 | tee tdigi-desktop.log`. Open Settings, choose SoapySDR, scan, and select the device matching your serial and RX channel 0. Use the 20 m preset, 2,048,000 samples/s and automatic gain. Apply the selection and start receiving. Check the 14,050,000 Hz center and +24,000 Hz slice offset, which place the USB dial at **14.074 MHz**. The RTL driver handles V4 frequency translation. Leave the passive antenna unpowered.
+6. Launch `tdigi-desktop 2>&1 | tee tdigi-desktop.log`. Open Settings, choose SoapySDR, scan, and select the device matching your serial and RX channel 0. Use the 20 m preset, 2,048,000 samples/s and automatic gain. Apply the selection and start receiving. Check the 14,050,000 Hz center and +24,000 Hz slice offset, which place the primary USB dial at **14.074 MHz** (FT8). The same preset also decodes **14.080 MHz** (FT4, +30,000 Hz). The RTL driver handles V4 frequency translation. Leave the passive antenna unpowered.
 
-7. Observe at least four complete 15-second UTC slots after the first partial slot. If reception is quiet, stop, try the 40 m preset (7,050,000 Hz center, **7.074 MHz** dial), apply and restart. Then try a manual gain in dB within the probed range. Record the requested and applied settings and whether decoded slots and messages increase. Overflow incidents, known dropped IQ samples, unknown-length gaps and dropped decoder slots measure different conditions.
+7. Observe at least four complete 15-second UTC slots after the first partial slot. If reception is quiet, stop, try the 40 m preset (7,050,000 Hz center, **7.074 MHz** FT8 and **7.0475 MHz** FT4 dials, +24,000 and −2,500 Hz), apply and restart. Then try a manual gain in dB within the probed range. Record the requested and applied settings and whether decoded slots and messages increase. Overflow incidents, known dropped IQ samples, unknown-length gaps and dropped decoder slots measure different conditions.
 
 8. Compare the same UTC slots with a public KiwiSDR or WebSDR tuned to the same dial, or use PSKReporter observations for that band and time. Include the comparison receiver's location. Propagation and reporting delays affect which callsigns appear.
 
@@ -158,6 +158,6 @@ If a system-installed module crashes during an all-device scan, try the RTL-only
 - Arch version, kernel, TDIGI build SHA, package checksum and output of `pacman -Q rtl-sdr soapysdr soapyrtlsdr wsjtx`.
 - Dongle identity, antenna, USB access or driver errors, and output from `SoapySDRUtil --info`, `--find`, `--probe` and `rtl_test`.
 - UTC interval, clock synchronization, driver/serial, gain mode and dB, sample rate, center, offset and resulting dial. Include requested settings and receiver readbacks.
-- Screenshot of the monitor, receiver status line (source, sample rate, center/dial, phase), all loss counters, decoded FT8 rows and the remote comparison. Attach the captured `tdigi-desktop.log`. The waterfall is relative dBFS, not calibrated RF power. Include DF, SNR and DT when available. If reception fails, include the exact error and the outcome of the file-replay test above.
+- Screenshot of the monitor, receiver status line (source, sample rate, center/dial, phase), all loss counters, decoded FT8/FT4 rows and the remote comparison. Attach the captured `tdigi-desktop.log`. The waterfall is relative dBFS, not calibrated RF power. Include DF, SNR and DT when available. If reception fails, include the exact error and the outcome of the file-replay test above.
 
-The current monitor keeps up to 500 newest decoded rows, while the decode counter covers the entire session. The shared waterfall is an opt-in 2,048-bin FFT of raw IQ, with up to eight display updates per second. It freezes at stop/EOF and clears on a gap or receiver reconfiguration. Docks, theme/layout switching, zoom, logging, remote access, additional decoders and per-mode waterfalls are deferred.
+The current monitor keeps up to 500 newest decoded rows, while the decode counter covers the entire session. The shared waterfall is an opt-in 2,048-bin FFT of raw IQ, with up to eight display updates per second. It freezes at stop/EOF and clears on a gap or receiver reconfiguration. Docks, theme/layout switching, zoom, logging, remote access, other decoders and per-mode waterfalls are deferred. Both presets use the [WSJT-X default working frequencies](https://github.com/WSJTX/wsjtx/blob/master/models/FrequencyList.cpp); the existing monitor shows modes per row.

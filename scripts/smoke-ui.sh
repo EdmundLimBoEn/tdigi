@@ -27,12 +27,14 @@ chmod 700 "$tmp/runtime"
 out="$(realpath "$out")"
 cp examples/m1-file.yaml "$tmp/examples/"
 TDIGI_FIXTURE_DIR="$tmp/demo-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay replay_expected_messages -- --exact
+TDIGI_COMBINED_FIXTURE_DIR="$tmp/combined-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay combined_replay_exact_messages -- --exact
+sed 's@../demo-iq/combined.cf32@../combined-iq/combined.cf32@' examples/m3-ft8-ft4-file.yaml > "$tmp/examples/m3-ft8-ft4-file.yaml"
 sed 's/offset_hz: 24000/offset_hz: 60000/' "$tmp/examples/m1-file.yaml" > "$tmp/examples/wrong-offset.yaml"
 printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
 export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/runtime"
-xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" <<'PY'
+xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" <<'PY'
 import json, math, os, pathlib, shutil, signal, socket, subprocess, sys, threading, time
-app, tmp, out, expected_path = sys.argv[1:]
+app, tmp, out, expected_path, combined_path = sys.argv[1:]
 tmp, out = pathlib.Path(tmp), pathlib.Path(out)
 
 def run(config, filename, capture=False):
@@ -137,6 +139,17 @@ for old_row, new_row in zip(before["rowSamples"], resized["rowSamples"]):
         assert any(actual == old_row[4*k:4*k+4]
                    for k in {max(0, math.floor(source)), min(before["pixelWidth"]-1, math.ceil(source))}), (x, actual)
 assert data["state"]["spectrumProduced"] >= spectrum["delivered"] >= spectrum["drawn"] > 0
+
+combined = run("m3-ft8-ft4-file.yaml", "combined-replay.json")
+assert combined["phase"] == "finished" and combined["error"] is None, combined
+assert combined["state"]["counters"]["slotsDecoded"] == 3, combined
+expected_combined = [line.split("\t") for line in pathlib.Path(combined_path).read_text().splitlines()[1:]]
+assert len(combined["rows"]) == len(expected_combined), combined
+for _, dial, _, mode, df, message in expected_combined:
+    row, = [r for r in combined["rows"] if r["cells"][-1] == message]
+    cells = row["cells"]
+    assert cells[2] == mode and abs(int(cells[4]) - int(df)) <= 4, row
+    assert abs(float(cells[3]) * 1e6 - (int(dial) + int(cells[4]))) < 0.01, row
 
 # Exactly one 2048-sample FFT before EOF leaves every older row transparent.
 with (tmp / "demo-iq/sample.cf32").open("rb") as iq:

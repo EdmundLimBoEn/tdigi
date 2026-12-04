@@ -80,7 +80,7 @@ impl UsbSlice {
     }
 
     /// Feed the next contiguous IQ block. A discontinuity requires a new slice.
-    pub fn push(&mut self, block: IqBlock) -> Result<Option<AudioBlock>> {
+    pub fn push(&mut self, block: &IqBlock) -> Result<Option<AudioBlock>> {
         if self.finished {
             return Err("cannot feed a finished USB slice".into());
         }
@@ -96,7 +96,7 @@ impl UsbSlice {
         }
         let first_index = self.next_audio;
         let mut mono = Vec::new();
-        for iq in block.samples {
+        for &iq in &block.samples {
             let mixed = iq
                 * Complex32::from_polar(
                     1.0,
@@ -229,7 +229,7 @@ mod tests {
             }
             let end = (first + size).min(samples.len());
             if let Some(block) = slice
-                .push(IqBlock {
+                .push(&IqBlock {
                     first_index: first as u64,
                     samples: samples[first..end].to_vec(),
                 })
@@ -314,7 +314,7 @@ mod tests {
         let mut slice = UsbSlice::new(240_000, 24_000).unwrap();
         assert!(
             slice
-                .push(IqBlock {
+                .push(&IqBlock {
                     first_index: 1,
                     samples: vec![]
                 })
@@ -322,7 +322,7 @@ mod tests {
         );
         assert!(
             slice
-                .push(IqBlock {
+                .push(&IqBlock {
                     first_index: 0,
                     samples: vec![Complex32::new(f32::NAN, 0.0)],
                 })
@@ -331,7 +331,7 @@ mod tests {
         assert!(slice.finish().unwrap().is_none());
         assert!(
             slice
-                .push(IqBlock {
+                .push(&IqBlock {
                     first_index: 0,
                     samples: vec![]
                 })

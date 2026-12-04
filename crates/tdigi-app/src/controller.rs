@@ -583,13 +583,8 @@ impl Controller {
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
-        let session = Session::new(
-            source,
-            slice.name.clone(),
-            slice.offset_hz,
-            &effective.decoder_path,
-        )
-        .map_err(|e| CommandError::new("Decoder", e, None))?;
+        let session = Session::new_multi(source, &plan.config.slices, &effective.decoder_path)
+            .map_err(|e| CommandError::new("Decoder", e, None))?;
         {
             let mut inner = self.0.lock().unwrap();
             let state = &mut inner.state;
@@ -714,6 +709,28 @@ mod tests {
         assert_eq!(state.decoded_records, 501);
         assert_eq!(state.records.len(), 500);
         assert_eq!(state.records.front().unwrap().message, "1");
+    }
+
+    #[test]
+    fn decode_event_preserves_ft4_mode_and_slice() {
+        let mut state = Snapshot::default();
+        state.record_decode(Decode {
+            slot_utc: time::OffsetDateTime::UNIX_EPOCH,
+            slice: "ft4-custom".into(),
+            mode: tdigi_core::decoder::Mode::Ft4,
+            dial_hz: 14_080_000,
+            df_hz: 1200,
+            snr_db: 0,
+            dt_s: 0.0,
+            message: "CQ K1ABC FN42".into(),
+            low_confidence: false,
+            off_air: None,
+            provenance: tdigi_core::decoder::Provenance::Replay,
+        });
+        let json = serde_json::to_value(&state.records[0]).unwrap();
+        assert_eq!(json["mode"], "FT4");
+        assert_eq!(json["slice"], "ft4-custom");
+        assert_eq!(json["dialHz"], 14_080_000);
     }
 
     #[test]

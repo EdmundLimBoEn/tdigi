@@ -17,7 +17,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Parser)]
-#[command(version, about = "TDIGI — receive-only FT8 desktop")]
+#[command(version, about = "TDIGI — receive-only FT8/FT4 desktop")]
 struct Args {
     #[arg(long)]
     replay: Option<PathBuf>,

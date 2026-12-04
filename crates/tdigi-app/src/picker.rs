@@ -6,6 +6,8 @@ use tdigi_core::{
     config::{
         Config, Profile, Slice, SoapyGain, Source, load_config, open_source, validate_desktop,
     },
+    decoder::Mode,
+    slice::validate_channel,
     source::{Gain, IqSource},
 };
 
@@ -194,16 +196,36 @@ fn unavailable() -> CommandError {
     )
 }
 
-fn receive_plan(source: Source, offset_hz: i64) -> Config {
-    Config::new(
-        source,
-        vec![Slice {
-            name: "ft8".into(),
-            mode: "FT8".into(),
+fn receive_slices(rate_hz: u32, center_hz: i64, offset_hz: i64) -> Vec<Slice> {
+    let mut slices = vec![Slice {
+        name: "ft8".into(),
+        mode: Mode::Ft8,
+        decoder: "jt9".into(),
+        offset_hz,
+    }];
+    // The existing picker edits the primary FT8 dial. Add the matching FT4
+    // dial when the receive plan covers both working frequencies.
+    let ft4_dial = match center_hz.checked_add(offset_hz) {
+        Some(14_074_000) => 14_080_000_i64,
+        Some(7_074_000) => 7_047_500_i64,
+        _ => return slices,
+    };
+    if let Some(ft4_offset) = ft4_dial.checked_sub(center_hz)
+        && validate_channel(rate_hz, ft4_offset).is_ok()
+    {
+        slices.push(Slice {
+            name: "ft4".into(),
+            mode: Mode::Ft4,
             decoder: "jt9".into(),
-            offset_hz,
-        }],
-    )
+            offset_hz: ft4_offset,
+        });
+    }
+    slices
+}
+
+fn receive_plan(source: Source, offset_hz: i64) -> Config {
+    let (rate, center) = source.rate_and_center();
+    Config::new(source, receive_slices(rate, center, offset_hz))
 }
 
 #[derive(Clone)]
@@ -365,6 +387,10 @@ impl Applied {
 
     pub fn updated(&self, receiver: Receiver) -> Result<Self, CommandError> {
         let mut updated = self.clone();
+        if updated.path.is_none() {
+            updated.config.slices =
+                receive_slices(receiver.rate_hz, receiver.center_hz, receiver.offset_hz);
+        }
         updated
             .config
             .apply_receiver(
