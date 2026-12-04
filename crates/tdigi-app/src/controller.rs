@@ -793,35 +793,36 @@ impl Controller {
                             state.slice_states.insert(slice.slice.clone(), slice);
                             state.sequence += 1;
                         }
-                        SessionEvent::VfoState(vfo) if state.phase == Phase::Running => {
-                            if state.listen.as_ref().is_none_or(|old| {
-                                (vfo.revision, vfo.rf_epoch) >= (old.revision, old.rf_epoch)
-                            }) {
-                                if state
-                                    .listen
-                                    .as_ref()
-                                    .is_some_and(|old| old.rf_epoch != vfo.rf_epoch)
-                                {
-                                    state.spectrum = None;
-                                }
-                                if let Some(effective) = &mut state.effective {
-                                    effective.center_hz = vfo.center_hz;
-                                    effective.offset_hz = effective.dial_hz - vfo.center_hz;
-                                    if vfo.requested_center_hz.is_some() && !vfo.centre_verified {
-                                        effective.readback = "requested";
-                                    } else if vfo.centre_verified && effective.source == "soapy" {
-                                        effective.readback = "driver";
-                                    }
-                                }
-                                if state
-                                    .scope_view
-                                    .is_none_or(|view| view.revision <= vfo.scope_view.revision)
-                                {
-                                    state.scope_view = Some(vfo.scope_view);
-                                }
-                                state.listen = Some(vfo);
-                                state.sequence += 1;
+                        SessionEvent::VfoState(vfo)
+                            if state.phase == Phase::Running
+                                && state.listen.as_ref().is_none_or(|old| {
+                                    (vfo.revision, vfo.rf_epoch) >= (old.revision, old.rf_epoch)
+                                }) =>
+                        {
+                            if state
+                                .listen
+                                .as_ref()
+                                .is_some_and(|old| old.rf_epoch != vfo.rf_epoch)
+                            {
+                                state.spectrum = None;
                             }
+                            if let Some(effective) = &mut state.effective {
+                                effective.center_hz = vfo.center_hz;
+                                effective.offset_hz = effective.dial_hz - vfo.center_hz;
+                                if vfo.requested_center_hz.is_some() && !vfo.centre_verified {
+                                    effective.readback = "requested";
+                                } else if vfo.centre_verified && effective.source == "soapy" {
+                                    effective.readback = "driver";
+                                }
+                            }
+                            if state
+                                .scope_view
+                                .is_none_or(|view| view.revision <= vfo.scope_view.revision)
+                            {
+                                state.scope_view = Some(vfo.scope_view);
+                            }
+                            state.listen = Some(vfo);
+                            state.sequence += 1;
                         }
                         _ => {}
                     }
