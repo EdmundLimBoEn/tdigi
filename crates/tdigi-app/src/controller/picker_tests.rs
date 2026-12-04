@@ -394,7 +394,11 @@ mod native {
         )
         .unwrap();
         let decoder = dir.join("jt9");
-        fs::write(&decoder, "#!/bin/sh\nexit 91\n").unwrap();
+        fs::write(
+            &decoder,
+            "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\nexit 91\n",
+        )
+        .unwrap();
         fs::set_permissions(&decoder, fs::Permissions::from_mode(0o755)).unwrap();
         let controller = Controller::default();
         let scan = controller.list_sources().unwrap();

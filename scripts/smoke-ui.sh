@@ -642,7 +642,7 @@ __attribute__((constructor)) static void hold_jt9(void) {
 }
 """, text=True, check=True)
 wrapper = bin_dir / "jt9"
-wrapper.write_text('#!/bin/sh\n' 'export LD_PRELOAD="$TDIGI_CLOSE_PRELOAD"\n' 'exec "$TDIGI_REAL_JT9" "$@"\n')
+wrapper.write_text('#!/bin/sh\n' '[ "$1" = --help ] && exec "$TDIGI_REAL_JT9" "$@"\n' 'export LD_PRELOAD="$TDIGI_CLOSE_PRELOAD"\n' 'exec "$TDIGI_REAL_JT9" "$@"\n')
 wrapper.chmod(0o755)
 env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", TMPDIR=str(close_tmp),
            TDIGI_CLOSE_PID=str(pidfile), TDIGI_REAL_JT9=str(real_jt9), TDIGI_CLOSE_PRELOAD=str(preload))
