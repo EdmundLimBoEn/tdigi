@@ -8,19 +8,19 @@ use crate::{
         FileFormat, FileSource, Gain, IqSource, ReceiverProfile, RtlConfig, RtlSource, SourceInfo,
     },
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     Cf32le,
     S16le,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
     Tuner,
@@ -28,7 +28,7 @@ pub enum Profile {
     Converter,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(rename = "station")]
@@ -39,7 +39,7 @@ pub struct Config {
     pub slices: Vec<Slice>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Station {
     #[serde(rename = "call")]
@@ -48,7 +48,7 @@ struct Station {
     _tz: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slice {
     pub name: String,
@@ -57,7 +57,7 @@ pub struct Slice {
     pub decoder: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
     File {
@@ -102,6 +102,24 @@ pub enum SoapyGain {
     Auto,
     DriverDefault,
     ManualDb(f64),
+}
+
+impl Serialize for SoapyGain {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => serializer.serialize_str("auto"),
+            Self::DriverDefault => serializer.serialize_str("driver_default"),
+            Self::ManualDb(db) => {
+                use serde::ser::SerializeStruct;
+                let mut map = serializer.serialize_struct("GainYaml", 1)?;
+                map.serialize_field("manual_db", db)?;
+                map.end()
+            }
+        }
+    }
 }
 
 impl SoapyGain {

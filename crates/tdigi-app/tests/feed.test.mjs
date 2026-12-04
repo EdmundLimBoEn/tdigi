@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { waterfallStep } from "../ui/spectrum.js";
 import { Feed } from "../ui/feed.js";
 import { bandFor, configuredSlices } from "../ui/modes.js";
 
@@ -67,14 +68,14 @@ feed.render([{ ...record, sessionId: 2, mode: "CW", slice: "cw", dialHz: 1405930
   snrDb: null, dtS: null, message: "CQ K0EDL", sequence: 4 }], cwState);
 const cw = feed.panels.get("cw");
 assert.equal(cw.pane.dataset.active, "true");
-assert.equal(cw.body.children[0].children[2].textContent, "—");
-assert.equal(cw.body.children[0].children[3].textContent, "—");
-assert.equal(cw.body.children[0].children[5].textContent, "CQ K0EDL");
+assert.equal(cw.body.children[0].children.length, 4);
+assert.equal(cw.body.children[0].children[2].textContent, "14.060.000");
+assert.equal(cw.body.children[0].children[3].textContent, "CQ K0EDL");
 feed.render([], { ...cwState, sessionRequested: { ...cwState.sessionRequested,
   plannedSlices: [{ ...cwState.sessionRequested.slices[0], decoderAvailable: false }], slices: []
 } });
 assert.equal(cw.pane.dataset.active, "false");
-assert.equal(cw.meta.textContent, "14.059300 · Inactive");
+assert.equal(cw.meta.textContent, "14.059.300 · Inactive");
 
 const mixed = {
   ...cwState, sessionRequested: { ...cwState.sessionRequested, slices: [
@@ -88,9 +89,9 @@ const cwRecords = [..."CQ TEST"].map((message, i) => ({
 feed.render([{ ...record, sessionId: 2, sequence: 10 }, ...cwRecords], mixed);
 assert.equal(cw.transcript.textContent, "CQ TEST");
 assert.equal(cw.transcript.hidden, false);
-assert.equal(cw.body.children[0].children[2].textContent, "—");
-assert.equal(cw.body.children[0].children[3].textContent, "—");
-assert.equal(ft8.body.children[0].children[3].textContent, "-0.20");
+assert.equal(cw.body.children[0].children.length, 4);
+assert.equal(cw.body.children[0].children[2].textContent, "14.060.000");
+assert.equal(ft8.body.children[0].children[3].textContent, "-0.2");
 feed.render(cwRecords, { ...mixed, sliceStates: {} });
 assert.equal(cw.pane.dataset.active, "false");
 
@@ -102,11 +103,15 @@ feed.render([pausedRecord], {...cwState, effective: {centerHz:14000000,decoderPa
 assert.equal(cw.pane.dataset.active, "true");
 assert(cw.meta.textContent.includes("~20 WPM"));
 assert(cw.body.children[0].classList.has("low-confidence"));
-assert.equal(cw.body.children[0].children[4].title,"14.060000");
+assert.equal(cw.body.children[0].children[2].title,"14.060000");
 feed.render([pausedRecord], {...cwState, effective: {centerHz:10000000,decoderPath:""}, sliceStates:{
   cw:{phase:"outsideUsableSpan",dialHz:14059300}
 }});
 assert.equal(cw.pane.dataset.active, "false");
 assert(cw.meta.textContent.includes("Outside usable span"));
-assert.equal(cw.body.children[0].children[5].textContent, "C");
+assert.equal(cw.body.children[0].children[3].textContent, "C");
 assert.equal(configuredSlices({...cwState, effective:{centerHz:10000000}})[0].dialHz,14059300);
+
+assert.equal(waterfallStep(1), 1);
+assert.equal(waterfallStep(1.5), 2);
+assert.equal(waterfallStep(2), 2);

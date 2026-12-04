@@ -15,12 +15,13 @@ use tdigi_core::spectrum::BINS;
 use tdigi_core::{
     Cancel, Decode, Session, SessionStats,
     session::{
-        CwRecord, Monitor, MonitorControl, ReceiveRecord, RfContext, SessionEvent, SessionProgress,
-        SliceState, VfoState,
+        CentreRetune, CwRecord, Monitor, MonitorControl, ReceiveRecord, RfContext, SessionEvent,
+        SessionProgress, SliceState, VfoState,
     },
 };
 use tdigi_core::{
     listen::VfoPlan,
+    radio::CentreProvenance,
     source::SourceInfo,
     spectrum::{ScopeView, SpectrumMapping},
 };
@@ -233,6 +234,8 @@ pub struct Status {
     pub sequence: u64,
     pub phase: Phase,
     config_revision: u64,
+    retuning: bool,
+    decoding_paused: bool,
     swl_locked: bool,
     enabled_source_types: &'static [&'static str],
     requested: Option<Requested>,
@@ -310,6 +313,8 @@ impl Default for Status {
             sequence: 0,
             phase: Phase::Idle,
             config_revision: 0,
+            retuning: false,
+            decoding_paused: false,
             swl_locked: true,
             enabled_source_types: picker::ENABLED,
             requested: None,
@@ -344,6 +349,9 @@ struct Inner {
     null_audio: bool,
 
     pending_replay: Option<PathBuf>,
+    settings_path: Option<PathBuf>,
+    startup_done: bool,
+    pending_band: Option<Applied>,
 }
 
 impl Inner {
@@ -361,6 +369,13 @@ impl Inner {
                 "Settings changed. Refresh the source selection.",
                 Some("expectedRevision"),
             ));
+        }
+        Ok(())
+    }
+
+    fn save(&self, plan: &Applied) -> Result<(), CommandError> {
+        if let Some(path) = &self.settings_path {
+            plan.persist(path)?;
         }
         Ok(())
     }
@@ -441,6 +456,7 @@ impl Controller {
         inner.state.clone()
     }
 
+    #[cfg(test)]
     pub fn status(&self) -> Status {
         let mut inner = self.0.lock().unwrap();
         Self::refresh_progress(&mut inner);
@@ -518,6 +534,7 @@ impl Controller {
         if inner.closing {
             return Err(CommandError::new("Closing", "Window is closing", None));
         }
+        inner.save(&applied)?;
         inner.apply(applied);
         Ok(inner.state.status.clone())
     }
@@ -530,6 +547,7 @@ impl Controller {
             .as_ref()
             .ok_or_else(no_selection)?
             .updated(receiver)?;
+        inner.save(&applied)?;
         inner.apply(applied);
         Ok(inner.state.status.clone())
     }
@@ -538,14 +556,110 @@ impl Controller {
         let band = tdigi_core::bands::preset(meters)
             .ok_or_else(|| CommandError::new("Config", "Unknown band preset", Some("band")))?;
         let mut inner = self.0.lock().unwrap();
+        if inner.state.phase == Phase::Running
+            && inner.monitor.is_some()
+            && inner
+                .state
+                .listen
+                .as_ref()
+                .is_some_and(|vfo| vfo.tuning_capability != "fixed")
+        {
+            if inner.closing || inner.state.retuning || revision != inner.state.config_revision {
+                return Err(CommandError::new(
+                    "Busy",
+                    "Receiver is active, probing or closing",
+                    None,
+                ));
+            }
+            let rate = inner.state.effective.as_ref().unwrap().rate_hz;
+            let applied = inner
+                .applied
+                .as_ref()
+                .ok_or_else(no_selection)?
+                .updated_band_at_rate(band, rate)?;
+            let requested = applied.requested();
+            if inner.state.effective.as_ref().unwrap().center_hz == requested.center_hz
+                && inner
+                    .applied
+                    .as_ref()
+                    .unwrap()
+                    .config
+                    .slices
+                    .iter()
+                    .map(|s| (&s.name, s.mode, s.offset_hz))
+                    .eq(applied
+                        .config
+                        .slices
+                        .iter()
+                        .map(|s| (&s.name, s.mode, s.offset_hz)))
+            {
+                return Ok(inner.state.status.clone());
+            }
+            inner.monitor.as_ref().unwrap().retune_band(CentreRetune {
+                center_hz: requested.center_hz,
+                slices: applied.config.slices.clone(),
+            });
+            inner.pending_band = Some(applied);
+            inner.state.last_error = None;
+            inner.state.retuning = true;
+            inner.state.sequence += 1;
+            return Ok(inner.state.status.clone());
+        }
         inner.idle(Some(revision))?;
         let applied = inner
             .applied
             .as_ref()
             .ok_or_else(no_selection)?
             .updated_band(band)?;
+        inner.save(&applied)?;
         inner.apply(applied);
         Ok(inner.state.status.clone())
+    }
+
+    pub fn configure_startup(&self, settings_path: PathBuf) {
+        self.0.lock().unwrap().settings_path = Some(settings_path);
+    }
+
+    pub fn auto_start(&self, resource: PathBuf) -> Result<Status, CommandError> {
+        let path = {
+            let mut inner = self.0.lock().unwrap();
+            if inner.startup_done || inner.settings_path.is_none() {
+                return Ok(inner.state.status.clone());
+            }
+            inner.startup_done = true;
+            inner.settings_path.clone().unwrap()
+        };
+        let probe = self.reserve_probe(None)?;
+        let result = Applied::restore(&path, &probe.cancel).and_then(|plan| match plan {
+            Some(plan) => Ok(Some(plan)),
+            None => Applied::auto_detect(&probe.cancel),
+        });
+        let revision = {
+            let mut inner = self.0.lock().unwrap();
+            if inner.closing {
+                return Ok(inner.state.status.clone());
+            }
+            match result.and_then(|plan| {
+                if let Some(plan) = plan {
+                    inner.save(&plan)?;
+                    inner.apply(plan);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }) {
+                Ok(true) => inner.state.config_revision,
+                Ok(false) => return Ok(inner.state.status.clone()),
+                Err(error) => {
+                    inner.state.phase = Phase::Failed;
+                    inner.state.last_error = Some(error);
+                    inner.state.sequence += 1;
+                    return Ok(inner.state.status.clone());
+                }
+            }
+        };
+        drop(probe);
+        self.start_selected(revision, None, resource)
     }
 
     pub fn take_replay(&self) -> Option<PathBuf> {
@@ -592,6 +706,8 @@ impl Controller {
             state.session_id += 1;
             state.sequence += 1;
             state.phase = Phase::Starting;
+            state.retuning = false;
+            state.decoding_paused = false;
             state.records.clear();
             state.slice_states.clear();
             state.spectrum = None;
@@ -657,6 +773,8 @@ impl Controller {
                 listen.phase = "disabled";
             }
             inner.cancel = None;
+            inner.pending_band = None;
+            inner.state.retuning = false;
         });
         Ok(accepted)
     }
@@ -779,7 +897,7 @@ impl Controller {
             let frame = Arc::new(SpectrumFrame {
                 session_id: generation,
                 sequence: state.spectrum_sequence,
-                dial_hz: effective.dial_hz,
+                dial_hz: state.effective.as_ref().unwrap().dial_hz,
                 epoch,
                 center_hz: info.rf_center_hz,
                 rate_hz: info.rate_hz,
@@ -812,10 +930,53 @@ impl Controller {
                 cancel,
                 |event| {
                     let mut inner = self.0.lock().unwrap();
-                    let state = &mut inner.state;
-                    if state.session_id != generation {
+                    if inner.state.session_id != generation {
                         return;
                     }
+                    if let SessionEvent::BandRetuned(outcome) = &event {
+                        if inner.state.phase != Phase::Running {
+                            return;
+                        }
+                        let Some(plan) = inner.pending_band.take() else {
+                            return;
+                        };
+                        // Apply actual hardware state even if writing remembered settings fails.
+                        let save_error = inner.save(&plan).err();
+                        inner.apply(plan);
+                        let state = &mut inner.state;
+                        state.session_requested = state.requested.clone();
+                        state.session_revision = Some(state.config_revision);
+                        let offset = state.session_requested.as_ref().unwrap().offset_hz;
+                        let paused = outcome.provenance != CentreProvenance::Verified;
+                        state.decoding_paused = paused;
+                        let active = state.effective.as_mut().unwrap();
+                        active.center_hz = outcome.info.rf_center_hz;
+                        active.offset_hz = offset;
+                        active.dial_hz = active.center_hz + offset;
+                        if paused {
+                            active.readback = "requested";
+                        } else if active.source == "soapy" {
+                            active.readback = "driver";
+                        }
+                        state.retuning = false;
+                        state.slice_states.clear();
+                        state.spectrum = None;
+                        state.spectrum_history.clear();
+                        if let Some(error) = save_error {
+                            state.last_error = Some(error);
+                        }
+                        state.sequence += 1;
+                        return;
+                    }
+                    if let SessionEvent::BandRetuneRejected(error) = &event {
+                        inner.pending_band = None;
+                        inner.state.retuning = false;
+                        inner.state.last_error =
+                            Some(CommandError::new("Config", error, Some("band")));
+                        inner.state.sequence += 1;
+                        return;
+                    }
+                    let state = &mut inner.state;
                     match event {
                         SessionEvent::Decode(record) if state.phase == Phase::Running => {
                             state.record_received(record)
@@ -835,6 +996,10 @@ impl Controller {
                                     (vfo.revision, vfo.rf_epoch) >= (old.revision, old.rf_epoch)
                                 }) =>
                         {
+                            if vfo.phase != "settling" {
+                                state.decoding_paused =
+                                    vfo.requested_center_hz.is_some() && !vfo.centre_verified;
+                            }
                             if state
                                 .listen
                                 .as_ref()
@@ -913,6 +1078,7 @@ impl Controller {
         if receiver_id != "default"
             || vfo_id != "listen"
             || inner.state.phase != Phase::Running
+            || inner.state.retuning
             || inner.state.session_id != session_id
         {
             return Err(CommandError::new(
@@ -990,6 +1156,7 @@ impl Controller {
         let mut inner = self.0.lock().unwrap();
         if receiver_id != "default"
             || inner.state.phase != Phase::Running
+            || inner.state.retuning
             || inner.state.session_id != session_id
         {
             return Err(CommandError::new(

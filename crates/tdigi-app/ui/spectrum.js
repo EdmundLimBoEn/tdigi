@@ -1,10 +1,14 @@
-import { configuredSlices, freq } from "./modes.js";
-// One fixed scale: deep navy → blue → cyan → pale mint.
-const stops = [[5, 12, 27], [17, 42, 94], [24, 104, 160], [48, 194, 211], [206, 255, 232]];
-const palette = Array.from({length: 256}, (_, i) => {
-  const p = i / 255 * (stops.length - 1), j = Math.min(stops.length - 2, Math.floor(p));
-  return stops[j].map((v, k) => Math.round(v + (stops[j + 1][k] - v) * (p - j)));
-});
+import { configuredSlices, freq, displayPlan } from "./modes.js";
+// Mockup 1's classic (blue–cyan–yellow) palette applied to actual FFT power.
+function classic(v) {
+  if (v < 0.22) { const t = v / 0.22; return [4 + t*8, 6 + t*18, 14 + t*50]; }
+  if (v < 0.45) { const t = (v - 0.22) / 0.23; return [8 + t*10, 24 + t*70, 64 + t*110]; }
+  if (v < 0.65) { const t = (v - 0.45) / 0.20; return [18 + t*20, 94 + t*90, 174 - t*40]; }
+  if (v < 0.82) { const t = (v - 0.65) / 0.17; return [38 + t*180, 184 + t*40, 134 - t*90]; }
+  const t = (v - 0.82) / 0.18;
+  return [218 + t*37, 224 + t*31, 44 + t*200];
+}
+const palette = Array.from({length: 256}, (_, i) => Uint8ClampedArray.from(classic(i / 255)));
 const el = id => document.getElementById(id);
 export function rfViewport(frame) {
   if (!frame) return null;
@@ -31,6 +35,7 @@ export function levelForPixel(bins, viewport, pixel, width) {
   for (let i = start; i < end; i++) level = Math.max(level, bins[i]);
   return level;
 }
+export const waterfallStep = dpr => Math.max(1, Math.round(Math.min(2, dpr || 1)));
 export class Scope {
   constructor() {
     this.canvas = el("waterfall");
@@ -38,6 +43,7 @@ export class Scope {
     this.context = this.canvas.getContext("2d", { willReadFrequently: true });
     this.traceContext = this.trace.getContext("2d");
     this.rows = 0;
+    this.lineHeight = 1;
     this.pendingFrames = [];
     new ResizeObserver(() => this.schedule()).observe(this.canvas);
   }
@@ -55,7 +61,7 @@ export class Scope {
     this.receiverId = state.listen?.receiverId;
     this.rfEpoch = state.listen?.rfEpoch;
     this.viewRevision = state.scopeView?.revision;
-    const center = state.effective?.centerHz;
+    const center = displayPlan(state)?.centerHz;
     if (this.frame && ((center != null && center !== this.frame.centerHz)
         || (this.rfEpoch ?? 0) > (this.frame.rfEpoch ?? this.frame.epoch ?? 0)
         || (this.viewRevision ?? 0) > (this.frame.viewRevision ?? 0))) {
@@ -67,7 +73,7 @@ export class Scope {
     }
     this.center = center;
     this.slices = configuredSlices(state);
-    const plan = this.frame ?? state.effective ?? (state.sessionId ? state.sessionRequested : state.requested);
+    const plan = this.frame ?? displayPlan(state);
     if (this.plan?.centerHz !== plan?.centerHz || this.plan?.rateHz !== plan?.rateHz ||
         this.plan?.dialHz !== plan?.dialHz || this.plan?.viewRevision !== plan?.viewRevision) {
       this.plan = plan;
@@ -175,7 +181,7 @@ export class Scope {
         const label = document.createElement("span");
         label.className = "bm " + slice.key;
         label.dataset.slice = slice.name;
-        label.textContent = slice.mode + " " + freq(dialHz).replace(/0+$/, "").replace(/\.$/, "");
+        label.textContent = slice.mode + " " + freq(dialHz).replace(/(\.\d{3}\d*?)0+$/, "$1");
         bandmap.append(label);
         const left = Math.max(previousLabelEnd, Math.min(bandmap.clientWidth - label.offsetWidth, fraction * bandmap.clientWidth - label.offsetWidth / 2));
         label.style.left = left + "px";
@@ -184,12 +190,12 @@ export class Scope {
     }
   }
   // The median of the quantized dBFS FFT bins is a robust noise-floor
-  // estimator: a few signals cannot pull it up. Render a 33 dB span, starting
+  // estimator: a few signals cannot pull it up. Render a 40 dB span, starting
   // about 2 dB below the median, rather than mapping the whole -110..0 range.
   range(bins) {
     const sorted = Uint8Array.from(bins).sort();
     const low = Math.max(0, sorted[sorted.length >> 1] - 5);
-    return { low, high: Math.min(255, low + 76) };
+    return { low, high: Math.min(255, low + 93) };
   }
   levels(frame, width) {
     const viewport = rfViewport(frame);
@@ -209,7 +215,8 @@ export class Scope {
     }
     if (!frame.bins.length) return;
     const {width, height} = this.canvas;
-    if (!this.row) this.row = this.context.createImageData(width, 1);
+    const step = Math.min(height, this.lineHeight);
+    if (!this.row || this.row.height !== step) this.row = this.context.createImageData(width, step);
     const range = this.range(frame.bins);
     const levels = this.levels(frame, width);
     for (let x = 0; x < width; x++) {
@@ -218,14 +225,18 @@ export class Scope {
       this.row.data[i] = r; this.row.data[i + 1] = g;
       this.row.data[i + 2] = b; this.row.data[i + 3] = 255;
     }
-    if (height > 1) this.context.drawImage(this.canvas, 0, 0, width, height - 1, 0, 1, width, height - 1);
+    for (let y = 1; y < step; y++) {
+      this.row.data.copyWithin(y * width * 4, 0, width * 4);
+    }
+    if (height > step) this.context.drawImage(this.canvas, 0, 0, width, height - step, 0, step, width, height - step);
     this.context.putImageData(this.row, 0, 0);
     this.drawn = frame.sequence;
     this.canvas.dataset.frameId = frame.sequence;
-    this.rows = Math.min(this.rows + 1, height);
+    this.rows = Math.min(this.rows + step, height);
     this.totalDrawn++;
   }
   draw() {
+    this.lineHeight = waterfallStep(devicePixelRatio);
     const resized = this.resize(this.canvas);
     this.resize(this.trace);
     if (resized) this.row = null;
@@ -261,6 +272,14 @@ export class Scope {
       if (x === 0) ctx.moveTo(0, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
+    ctx.lineTo(levels.length - 1, this.trace.height);
+    ctx.lineTo(0, this.trace.height);
+    ctx.closePath();
+    const fill = ctx.createLinearGradient(0, 0, 0, this.trace.height);
+    fill.addColorStop(0, "rgba(110, 231, 183, .44)");
+    fill.addColorStop(1, "rgba(110, 231, 183, .025)");
+    ctx.fillStyle = fill;
+    ctx.fill();
     el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;
   }
   flatMutation() {
@@ -275,7 +294,7 @@ export class Scope {
       row: null, rows: 0, drawn: null, totalDrawn: 0, renderEpoch: this.mappingKey(this.frame) });
     try {
       const bins = new Array(this.frame.bins.length).fill(0);
-      for (let i = 0; i < saved.rows; i++) this.paintFrame({ ...this.frame, bins });
+      for (let i = 0; i < Math.ceil(saved.rows / this.lineHeight); i++) this.paintFrame({ ...this.frame, bins });
       return this.observe();
     } finally {
       Object.assign(this, saved);
@@ -295,7 +314,7 @@ export class Scope {
     for (let y = 0; y < this.canvas.height; y++) {
       const row = all.subarray(y * this.canvas.width * 4, (y + 1) * this.canvas.width * 4);
       if (row.some((alpha, i) => i % 4 === 3 && alpha &&
-          (row[i - 3] !== 5 || row[i - 2] !== 12 || row[i - 1] !== 27))) paintedRows++;
+          (row[i - 3] !== palette[0][0] || row[i - 2] !== palette[0][1] || row[i - 1] !== palette[0][2]))) paintedRows++;
     }
     return { rowSamples, historySamples, paintedRows, sequence: this.drawn ?? null, rows: this.rows, width: Math.round(bounds.width),
       height: Math.round(bounds.height), pixelWidth: this.canvas.width, pixelHeight: this.canvas.height,

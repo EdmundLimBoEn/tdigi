@@ -284,6 +284,14 @@ impl Applied {
                 Some("configPath"),
             ));
         }
+        Self::from_config(config, Some(path), cancel)
+    }
+
+    fn from_config(
+        config: Config,
+        path: Option<PathBuf>,
+        cancel: &Cancel,
+    ) -> Result<Self, CommandError> {
         let applied = if let Source::Soapy {
             driver,
             serial,
@@ -297,7 +305,7 @@ impl Applied {
                 let caps = soapy::probe(&device, *channel, cancel).map_err(probe_error)?;
                 Self {
                     config,
-                    path: Some(path),
+                    path,
                     capabilities: Some(caps),
                     device: Some(device),
                 }
@@ -308,10 +316,73 @@ impl Applied {
                 return Err(unavailable());
             }
         } else {
-            Self::new(config, Some(path))
+            Self::new(config, path)
         };
         applied.validate()?;
         Ok(applied)
+    }
+
+    pub fn restore(path: &std::path::Path, cancel: &Cancel) -> Result<Option<Self>, CommandError> {
+        let file = match std::fs::File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(config_error(error)),
+        };
+        let config: Config = serde_json::from_reader(file).map_err(config_error)?;
+        Self::from_config(config, None, cancel).map(Some)
+    }
+
+    pub fn persist(&self, path: &std::path::Path) -> Result<(), CommandError> {
+        use std::io::Write;
+        let parent = path
+            .parent()
+            .ok_or_else(|| config_error("Invalid config path"))?;
+        std::fs::create_dir_all(parent).map_err(config_error)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(config_error)?;
+        serde_json::to_writer(tmp.as_file_mut(), &self.config).map_err(config_error)?;
+        tmp.flush().map_err(config_error)?;
+        tmp.as_file().sync_all().map_err(config_error)?;
+        tmp.persist(path).map_err(config_error)?;
+        Ok(())
+    }
+
+    pub fn auto_detect(cancel: &Cancel) -> Result<Option<Self>, CommandError> {
+        #[cfg(feature = "soapy")]
+        {
+            let mut catalog = Catalog::default();
+            catalog.scan(cancel)?;
+            let candidate = catalog
+                .devices
+                .iter()
+                .position(|d| d.profile().hf_upconverter);
+            if let Some(index) = candidate {
+                let device = &catalog.devices[index];
+                // An indistinguishable serial cannot be restored safely.
+                if catalog
+                    .devices
+                    .iter()
+                    .filter(|d| d.driver == device.driver && d.serial == device.serial)
+                    .count()
+                    != 1
+                {
+                    return soapy::resolve(&device.driver, &device.serial, cancel)
+                        .map_err(probe_error)
+                        .map(|_| None);
+                }
+                return Self::select(
+                    Selection::Soapy {
+                        id: format!("{}/{index}", catalog.generation),
+                        channel: 0,
+                    },
+                    &catalog,
+                    cancel,
+                )
+                .map(Some);
+            }
+        }
+        #[cfg(not(feature = "soapy"))]
+        let _ = cancel;
+        Ok(None)
     }
 
     pub fn select(
@@ -409,7 +480,7 @@ impl Applied {
 
     pub fn updated(&self, receiver: Receiver) -> Result<Self, CommandError> {
         let mut updated = self.clone();
-        if updated.path.is_none() {
+        if updated.path.is_none() && updated.config.source.is_live() {
             updated.config.slices =
                 receive_slices(receiver.rate_hz, receiver.center_hz, receiver.offset_hz);
         }
@@ -427,25 +498,24 @@ impl Applied {
     }
 
     pub fn updated_band(&self, band: tdigi_core::bands::BandPreset) -> Result<Self, CommandError> {
+        self.updated_band_at_rate(band, tdigi_core::bands::PRESET_RATE)
+    }
+
+    pub fn updated_band_at_rate(
+        &self,
+        band: tdigi_core::bands::BandPreset,
+        rate: u32,
+    ) -> Result<Self, CommandError> {
         let mut updated = self.clone();
         if !updated.config.source.is_live() {
             return Err(config_error("Band presets require a live source"));
         }
         // Only activate decoders implemented by this build. The preset retains
         // the other mode dials for future decoder integrations.
-        updated.config.slices = receive_slices(
-            tdigi_core::bands::PRESET_RATE,
-            band.center_hz,
-            band.ft8_hz - band.center_hz,
-        );
+        updated.config.slices = receive_slices(rate, band.center_hz, band.ft8_hz - band.center_hz);
         updated
             .config
-            .apply_receiver(
-                tdigi_core::bands::PRESET_RATE,
-                band.center_hz,
-                band.ft8_hz - band.center_hz,
-                None,
-            )
+            .apply_receiver(rate, band.center_hz, band.ft8_hz - band.center_hz, None)
             .map_err(config_error)?;
         updated.validate()?;
         Ok(updated)

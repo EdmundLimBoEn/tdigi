@@ -417,12 +417,12 @@ pub struct CentreRetune {
     pub slices: Vec<Slice>,
 }
 
-/// A single-use decoding session. Running it consumes the source and DSP state.
 struct CaptureDelivery<'a> {
     progress: &'a SessionProgress,
     cw: Option<&'a LiveCwDelivery>,
 }
 
+/// A single-use decoding session. Running it consumes the source and DSP state.
 pub struct Session {
     progress: Arc<SessionProgress>,
     source: Box<dyn IqSource>,
@@ -1021,6 +1021,225 @@ mod tests {
     struct ScriptedSource {
         info: SourceInfo,
         steps: VecDeque<(Option<OffsetDateTime>, ReadOutcome)>,
+    }
+
+    #[test]
+    fn band_retune_drains_old_work_and_replaces_slice_and_sample_epoch() {
+        use crate::{
+            listen::{ListenMode, NullSink, VfoPlan},
+            radio::{CentreProvenance, RetuneOutcome, TuningCapability, TuningRange},
+            spectrum::ScopeView,
+        };
+        use std::{
+            cell::Cell,
+            time::{Duration, Instant},
+        };
+        const RATE: u32 = 12_000;
+        const OLD: i64 = 14_050_000;
+        const NEW: i64 = 7_010_000;
+        struct TaggedSource {
+            info: SourceInfo,
+            step: usize,
+            control: MonitorControl,
+            calls: Arc<Mutex<Vec<i64>>>,
+            dir: std::path::PathBuf,
+        }
+        impl IqSource for TaggedSource {
+            fn info(&self) -> SourceInfo {
+                self.info
+            }
+            fn is_live(&self) -> bool {
+                true
+            }
+            fn tuning_capability(&self) -> TuningCapability {
+                TuningCapability::Verified(vec![TuningRange {
+                    minimum_hz: NEW,
+                    maximum_hz: OLD,
+                    step_hz: 0,
+                }])
+            }
+            fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>> {
+                let (first, seconds, freq, amplitude) = match (self.info.rf_center_hz, self.step) {
+                    (OLD, 0) => (0, 16, 700, 0.2),
+                    (OLD, 1) => {
+                        let end = Instant::now() + Duration::from_secs(10);
+                        while !self.dir.join("started").exists() {
+                            assert!(Instant::now() < end);
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        (16, 15, 700, 0.2)
+                    }
+                    (OLD, 2) => {
+                        // These old-viewport commands must not survive explicit band selection.
+                        self.control
+                            .listen(99, false, VfoPlan::new(OLD, ListenMode::Usb));
+                        let mut old_view = ScopeView::full(OLD, RATE);
+                        old_view.revision = 12;
+                        self.control.view(old_view);
+                        self.control.retune_band(CentreRetune {
+                            center_hz: NEW,
+                            slices: vec![Slice {
+                                name: "new".into(),
+                                mode: Mode::Ft8,
+                                offset_hz: 2_000,
+                                decoder: "jt9".into(),
+                            }],
+                        });
+                        (31, 15, 700, 0.2)
+                    }
+                    (NEW, 0) => (0, 16, 3_200, 0.5),
+                    (NEW, _) => {
+                        let end = Instant::now() + Duration::from_secs(10);
+                        while !cancel.is_cancelled() && Instant::now() < end {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        return Ok(None);
+                    }
+                    _ => return Err("source did not retune".into()),
+                };
+                self.step += 1;
+                Ok(Some(IqBlock {
+                    first_index: first * u64::from(RATE),
+                    samples: (0..seconds * RATE)
+                        .map(|i| {
+                            Complex32::from_polar(
+                                amplitude,
+                                std::f32::consts::TAU * freq as f32 * i as f32 / RATE as f32,
+                            )
+                        })
+                        .collect(),
+                }))
+            }
+            fn set_rx_center(&mut self, hz: i64, _: &Cancel) -> Result<RetuneOutcome> {
+                self.calls.lock().unwrap().push(hz);
+                // A correctly fenced source returns only the new tagged tone at index zero.
+                self.info.rf_center_hz = hz;
+                self.info.start_utc += time::Duration::minutes(1);
+                self.step = 0;
+                Ok(RetuneOutcome {
+                    info: self.info,
+                    provenance: CentreProvenance::Verified,
+                    discarded_samples: RATE.into(),
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = dir.path().join("jt9");
+        fs::write(
+            &decoder,
+            r#"#!/bin/sh
+for wav do :; done
+dest="$(dirname "$0")/$wav"
+cp "$wav" "$dest"
+if test "$wav" = 261204_120000.wav; then
+  touch "$(dirname "$0")/started"
+  while test ! -e "$(dirname "$0")/release"; do sleep .05; done
+fi
+utc=$(printf '%s' "$wav" | cut -c8-13)
+printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        let control = MonitorControl::default();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let source = TaggedSource {
+            info: SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: OLD,
+                start_utc: datetime!(2026-12-04 12:00 UTC),
+            },
+            step: 0,
+            control: control.clone(),
+            calls: calls.clone(),
+            dir: dir.path().into(),
+        };
+        let monitor = Monitor {
+            state: VfoState::initial(&source, 43, OLD),
+            view: ScopeView::full(OLD, RATE),
+            control,
+            sink: Box::new(|| Ok(Box::new(NullSink::new(48_000)))),
+            offline_drain: false,
+            observer: Box::new(|_, _, _, _, _| {}),
+        };
+        let session = Session::new(Box::new(source), "old".into(), 0, &decoder).unwrap();
+        let cancel = Cancel::new();
+        let selected = Cell::new(OLD);
+        let progress = session.progress();
+        let release = dir.path().join("release");
+        let gate = thread::spawn(move || {
+            let end = Instant::now() + Duration::from_secs(15);
+            while progress.snapshot().slots_dropped < 2 && Instant::now() < end {
+                thread::sleep(Duration::from_millis(5));
+            }
+            fs::write(release, []).unwrap();
+        });
+        let mut records = Vec::new();
+        let stats = session
+            .run_monitored(
+                &cancel,
+                |event| match event {
+                    SessionEvent::DecodeInEpoch {
+                        context,
+                        record: ReceiveRecord::Digital(record),
+                    } => {
+                        assert_eq!(context.receiver_id, "default");
+                        assert_eq!(context.session_id, 43);
+                        if selected.get() == OLD {
+                            assert_eq!(record.dial_hz, OLD);
+                            assert_eq!(context.rf_epoch, 0);
+                        } else {
+                            assert_eq!(record.dial_hz, NEW + 2_000);
+                            assert_eq!(context.rf_epoch, 1);
+                            cancel.cancel();
+                        }
+                        records.push(record);
+                    }
+                    SessionEvent::BandRetuned(outcome) => {
+                        assert_eq!(outcome.info.rf_center_hz, NEW);
+                        assert_eq!(
+                            records.len(),
+                            1,
+                            "old work must drain before the band event"
+                        );
+                        selected.set(NEW);
+                    }
+                    SessionEvent::VfoState(state) if state.center_hz == NEW => {
+                        assert_eq!(state.rf_epoch, 1);
+                        assert!(state.revision > 99);
+                        assert!(state.scope_view.revision > 12);
+                        assert_eq!(state.scope_view.center_hz, NEW);
+                    }
+                    SessionEvent::BandRetuneRejected(error) => panic!("{error}"),
+                    _ => {}
+                },
+                monitor,
+            )
+            .unwrap();
+        gate.join().unwrap();
+        assert_eq!(*calls.lock().unwrap(), vec![NEW]);
+        assert_eq!(
+            records.iter().map(|r| r.slice.as_str()).collect::<Vec<_>>(),
+            ["old", "new"]
+        );
+        assert_eq!(stats.slots_dropped_by_slice["old"], 2);
+        assert!(!dir.path().join("261204_120015.wav").exists());
+        assert!(!dir.path().join("261204_120030.wav").exists());
+        let mut wav = hound::WavReader::open(dir.path().join("261204_120100.wav")).unwrap();
+        let samples: Vec<_> = wav.samples::<i16>().map(|v| v.unwrap() as f64).collect();
+        // Correlate the retained audio against the correct re-offset 1200 Hz tone,
+        // not the old 700 Hz tag or the unshifted 3200 Hz RF tone.
+        let power = |hz: f64| {
+            let (re, im) = samples
+                .iter()
+                .enumerate()
+                .fold((0., 0.), |(re, im), (i, &v)| {
+                    let phase = std::f64::consts::TAU * hz * i as f64 / f64::from(RATE);
+                    (re + v * phase.cos(), im + v * phase.sin())
+                });
+            re.hypot(im)
+        };
+        assert!(power(1200.) > 20. * power(700.).max(power(3200.)));
     }
 
     #[test]

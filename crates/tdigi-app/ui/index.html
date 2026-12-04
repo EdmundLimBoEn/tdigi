@@ -11,7 +11,7 @@
 <header class="titlebar">
   <div class="brand"><span class="logo" aria-hidden="true">TDG</span><strong>TDIGI</strong><span class="dim">Total Digital</span><span class="dim">·</span><span class="layout-tag">Contest</span></div>
   <div class="title-mid"><span id="dial" class="freq-big">—</span><span id="band" class="band-pill" hidden></span></div>
-  <div class="title-right"><span id="heartbeat" role="status">Waiting for backend</span><button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button></div>
+  <div class="title-right"><button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button></div>
 </header>
 <div class="banner" id="swl">SWL MODE — RX ONLY, TX DISABLED</div>
 <div class="toolbar">
@@ -55,15 +55,22 @@
   </div>
 </section>
 <main class="grid" id="panels" aria-label="Activity"></main>
-<div class="qso-bar">
-  <div class="log-bar" hidden></div>
-  <span>RF center <b id="center">—</b></span><span>Sample rate <b id="rate">—</b></span><span>Gain <b id="gain">—</b></span>
-  <span id="config-label"></span><span class="spacer"></span>
-  <span class="legend"><b class="cq">CQ</b> calling <span id="own-legend" hidden><b id="own-call"></b> own call</span></span>
-</div>
+<div class="log-bar" hidden></div>
 <footer class="statusbar">
-  <div class="status-line"><span class="call" id="station"></span><span id="receiver-status"></span><span class="spacer"></span><span id="sgt">SGT —</span><span id="utc">UTC —</span></div>
-  <div class="status-line counters"><span>IQ <b id="captured">—</b></span><span>Lost samples <b id="lost">—</b></span><span>Overflows <b id="overflows">—</b></span><span>Unknown gaps <b id="unknown">—</b></span><span>Slots <b id="slots">—</b></span><span>Dropped slots <b id="dropped">—</b></span><span>Clipped PCM <b id="clipped">—</b></span><span id="cw-drops" hidden></span><span class="spacer"></span><span id="timing"></span></div>
+  <div class="status-line">
+    <span id="heartbeat" role="status" title="Waiting for backend" aria-label="Waiting for backend"></span>
+    <span class="call" id="station"></span><span id="receiver-status"></span>
+    <details class="receiver-detail">
+      <summary>IQ</summary>
+      <div class="receiver-metrics">
+        <span>RF center <b id="center">—</b></span><span>Sample rate <b id="rate">—</b></span><span>Gain <b id="gain">—</b></span>
+        <span id="config-label"></span><span>IQ <b id="captured">—</b></span><span>Lost samples <b id="lost">—</b></span><span>Overflows <b id="overflows">—</b></span><span>Unknown gaps <b id="unknown">—</b></span><span>Slots <b id="slots">—</b></span><span>Dropped slots <b id="dropped">—</b></span><span>Clipped PCM <b id="clipped">—</b></span><span id="cw-drops" hidden></span><span id="timing"></span>
+      </div>
+    </details>
+    <span class="spacer"></span>
+    <span class="legend"><b class="cq">CQ</b> calling <span id="own-legend" hidden><b id="own-call"></b> own call</span></span>
+    <span id="sgt">SGT —</span><span id="utc">UTC —</span>
+  </div>
 </footer>
 <dialog id="drawer" aria-labelledby="settings-title">
   <div class="banner">SWL MODE — RX ONLY, TX DISABLED</div><header><h2 id="settings-title">Receive settings</h2><button type="button" id="dismiss" aria-label="Close settings">×</button></header>

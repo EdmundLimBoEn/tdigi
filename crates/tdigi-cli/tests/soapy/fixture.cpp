@@ -48,6 +48,7 @@ class Receiver final : public SoapySDR::Device {
 public:
     explicit Receiver(const std::string &id) : serial(id), iq(root() + "/sample.cf32", std::ios::binary) {
         if (!iq) throw std::runtime_error("missing CF32 test input");
+        if (rtl() && std::ifstream(root() + "/autostart-busy")) throw std::runtime_error("device busy");
         log("make");
     }
     ~Receiver() override { log("unmake"); }
@@ -152,6 +153,7 @@ public:
                 out[i] = {stale ? -1.0f : static_cast<float>(center), static_cast<float>(sample + i)};
             }
             sample += count;
+            if (std::getenv("TDIGI_TEST_SOAPY_PACED")) std::this_thread::sleep_for(std::chrono::microseconds(count * 1000000 / rate));
             return static_cast<int>(count);
         }
         if (serial == "v4l" && agc && (reads == 1 || reads == 3)) return SOAPY_SDR_OVERFLOW;
@@ -226,6 +228,7 @@ SoapySDR::Device *makeDevice(const SoapySDR::Kwargs &args) {
 }
 SoapySDR::KwargsList findBlog(const SoapySDR::Kwargs &args) {
     SoapySDR::KwargsList found;
+    if (std::getenv("TDIGI_TEST_SOAPY_DIR") && std::ifstream(root() + "/autostart-none")) return found;
     for (const auto &serial : {"v4l", "shared", "shared", "retune-ok", "retune-bad", "retune-stall"}) {
         if (args.count("serial") && args.at("serial") != serial) continue;
         found.push_back({{"driver", "rtlsdr"}, {"serial", serial}, {"manufacturer", "RTLSDRBlog"},
