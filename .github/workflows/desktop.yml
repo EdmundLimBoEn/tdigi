@@ -76,7 +76,9 @@ jobs:
       - name: Verify native monitor DOM and capture replay screenshot
         run: |
           bash scripts/smoke-ui.sh --app "$(command -v tdigi-desktop)" --out "$PWD/dist/native-smoke"
-          (cd dist/native-smoke && sha256sum *.json *.png > SHA256SUMS)
+          (cd dist/native-smoke && sha256sum *.json *.png *.ipfix > SHA256SUMS)
+      - name: Verify PSK Reporter local UDP and independent parser
+        run: bash scripts/verify-pskreporter.sh "$PWD/dist/native-smoke/pskreporter" "$PWD/dist/native-smoke"
       - name: Reject retune and stale-slot mutations
         run: bash scripts/test-band-retune-mutations.sh
       - uses: actions/upload-artifact@v4
@@ -114,7 +116,7 @@ jobs:
             archlinux:latest bash /repo/packaging/arch/build-in-container.sh
           (
             cd dist/arch
-            sha256sum *.pkg.tar.zst PKGBUILD tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md RUST-NOTICES.html container-image.txt ldd.txt build-manifest.txt smoke/*.json smoke/*.png > SHA256SUMS
+            sha256sum *.pkg.tar.zst PKGBUILD tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md RUST-NOTICES.html container-image.txt ldd.txt build-manifest.txt smoke/*.json smoke/*.png smoke/*.ipfix > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
       - uses: actions/upload-artifact@v4
@@ -165,6 +167,8 @@ jobs:
       - run: cargo clippy --locked -p tdigi-app --all-targets -- -D warnings
       - run: cargo clippy --locked -p tdigi-app --all-targets --features custom-protocol -- -D warnings
       - run: cargo test --locked -p tdigi-app --release --features custom-protocol
+      - run: cargo test --locked -p tdigi-core --release reporter --lib
+      - run: cargo test --locked -p tdigi-core --release settings --lib
       - name: Generate locked Windows Rust notices
         shell: bash
         run: |

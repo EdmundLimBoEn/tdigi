@@ -3,11 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tdigi_core::{
     Cancel,
-    config::{
-        Config, Profile, Slice, SoapyGain, Source, load_config, open_source, validate_desktop,
-    },
+    config::{Config, Profile, Slice, SoapyGain, Source, open_source, validate_desktop},
     decoder::Mode,
-    slice::validate_channel,
+    settings::Settings,
     source::{Gain, IqSource},
 };
 
@@ -210,50 +208,23 @@ fn unavailable() -> CommandError {
     )
 }
 
-fn receive_slices(rate_hz: u32, center_hz: i64, offset_hz: i64) -> Vec<Slice> {
-    let mut slices = vec![Slice {
-        name: "ft8".into(),
-        mode: Mode::Ft8,
-        decoder: "jt9".into(),
-        offset_hz,
-    }];
-    // Activate implemented band slices only when the actual IQ passband covers them.
-    let Some(band) = center_hz.checked_add(offset_hz).and_then(|dial| {
-        tdigi_core::bands::PRESETS
-            .iter()
-            .find(|band| band.ft8_hz == dial)
-    }) else {
-        return slices;
-    };
-    for preset in band.slices() {
-        let mode = match preset.mode {
-            "FT4" => Mode::Ft4,
-            "CW" => Mode::Cw,
-            _ => continue,
-        };
-        if let Some(offset_hz) = (band.center_hz + preset.offset_hz).checked_sub(center_hz)
-            && validate_channel(rate_hz, offset_hz).is_ok()
-        {
-            slices.push(Slice {
-                name: preset.name.into(),
-                mode,
-                decoder: preset.decoder.into(),
-                offset_hz,
-            });
-        }
-    }
-    slices
-}
-
 fn receive_plan(source: Source, offset_hz: i64) -> Config {
-    let (rate, center) = source.rate_and_center();
-    Config::new(source, receive_slices(rate, center, offset_hz))
+    Config::new(
+        source,
+        vec![Slice {
+            name: "ft8".into(),
+            mode: Mode::Ft8,
+            decoder: "jt9".into(),
+            offset_hz,
+        }],
+    )
 }
 
 #[derive(Clone)]
 pub struct Applied {
     pub config: Config,
     pub path: Option<PathBuf>,
+    pub imported_settings: Option<Settings>,
     pub capabilities: Option<Capabilities>,
     #[cfg(feature = "soapy")]
     device: Option<DeviceDescriptor>,
@@ -264,6 +235,7 @@ impl Applied {
         Self {
             config,
             path,
+            imported_settings: None,
             capabilities: None,
             #[cfg(feature = "soapy")]
             device: None,
@@ -276,8 +248,9 @@ impl Applied {
         cancel: &Cancel,
     ) -> Result<Self, CommandError> {
         let path = std::path::absolute(path).map_err(config_error)?;
-        let config =
-            load_config(&path).map_err(|e| CommandError::new("Config", e, Some("configPath")))?;
+        let settings = Settings::load(&path, false)
+            .map_err(|e| CommandError::new("Config", e, Some("configPath")))?;
+        let config = settings.runtime().map_err(config_error)?;
         if replay_only && config.source.is_live() {
             return Err(CommandError::new(
                 "Config",
@@ -285,10 +258,12 @@ impl Applied {
                 Some("configPath"),
             ));
         }
-        Self::from_config(config, Some(path), cancel)
+        let mut applied = Self::from_config(config, Some(path), cancel)?;
+        applied.imported_settings = Some(settings);
+        Ok(applied)
     }
 
-    fn from_config(
+    pub(crate) fn from_config(
         config: Config,
         path: Option<PathBuf>,
         cancel: &Cancel,
@@ -307,6 +282,7 @@ impl Applied {
                 Self {
                     config,
                     path,
+                    imported_settings: None,
                     capabilities: Some(caps),
                     device: Some(device),
                 }
@@ -323,28 +299,13 @@ impl Applied {
         Ok(applied)
     }
 
+    #[cfg(test)]
     pub fn restore(path: &std::path::Path, cancel: &Cancel) -> Result<Option<Self>, CommandError> {
-        let file = match std::fs::File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(config_error(error)),
-        };
-        let config: Config = serde_json::from_reader(file).map_err(config_error)?;
+        if !path.exists() {
+            return Ok(None);
+        }
+        let config = tdigi_core::config::load_config(path).map_err(config_error)?;
         Self::from_config(config, None, cancel).map(Some)
-    }
-
-    pub fn persist(&self, path: &std::path::Path) -> Result<(), CommandError> {
-        use std::io::Write;
-        let parent = path
-            .parent()
-            .ok_or_else(|| config_error("Invalid config path"))?;
-        std::fs::create_dir_all(parent).map_err(config_error)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(config_error)?;
-        serde_json::to_writer(tmp.as_file_mut(), &self.config).map_err(config_error)?;
-        tmp.flush().map_err(config_error)?;
-        tmp.as_file().sync_all().map_err(config_error)?;
-        tmp.persist(path).map_err(config_error)?;
-        Ok(())
     }
 
     pub fn auto_detect(cancel: &Cancel) -> Result<Option<Self>, CommandError> {
@@ -430,6 +391,7 @@ impl Applied {
                     Self {
                         config,
                         path: None,
+                        imported_settings: None,
                         device: Some(device),
                         capabilities: Some(caps),
                     }
@@ -445,7 +407,7 @@ impl Applied {
         Ok(applied)
     }
 
-    fn validate(&self) -> Result<(), CommandError> {
+    pub(crate) fn validate(&self) -> Result<(), CommandError> {
         if matches!(self.config.source, Source::RtlTcp { bias_tee: true, .. }) {
             return Err(CommandError::new(
                 "Config",
@@ -471,12 +433,15 @@ impl Applied {
         Ok(())
     }
 
+    pub fn with_config(&self, config: Config) -> Result<Self, CommandError> {
+        let mut next = self.clone();
+        next.config = config;
+        next.validate()?;
+        Ok(next)
+    }
+
     pub fn updated(&self, receiver: Receiver) -> Result<Self, CommandError> {
         let mut updated = self.clone();
-        if updated.path.is_none() && updated.config.source.is_live() {
-            updated.config.slices =
-                receive_slices(receiver.rate_hz, receiver.center_hz, receiver.offset_hz);
-        }
         updated
             .config
             .apply_receiver(
@@ -490,28 +455,20 @@ impl Applied {
         Ok(updated)
     }
 
-    pub fn updated_band(&self, band: tdigi_core::bands::BandPreset) -> Result<Self, CommandError> {
-        self.updated_band_at_rate(band, tdigi_core::bands::PRESET_RATE)
-    }
-
-    pub fn updated_band_at_rate(
+    pub fn source_at(
         &self,
-        band: tdigi_core::bands::BandPreset,
-        rate: u32,
-    ) -> Result<Self, CommandError> {
-        let mut updated = self.clone();
-        if !updated.config.source.is_live() {
-            return Err(config_error("Band presets require a live source"));
-        }
-        // Only activate decoders implemented by this build. The preset retains
-        // the other mode dials for future decoder integrations.
-        updated.config.slices = receive_slices(rate, band.center_hz, band.ft8_hz - band.center_hz);
-        updated
-            .config
-            .apply_receiver(rate, band.center_hz, band.ft8_hz - band.center_hz, None)
+        rate_hz: u32,
+        center_hz: i64,
+        offset_hz: i64,
+        gain: Option<GainSetting>,
+    ) -> Result<Source, CommandError> {
+        // Validate the source independently from the previous plan; the new plan
+        // is resolved and validated as a whole before it reaches the receiver.
+        let mut config = receive_plan(self.config.source.clone(), offset_hz);
+        config
+            .apply_receiver(rate_hz, center_hz, offset_hz, gain.map(Into::into))
             .map_err(config_error)?;
-        updated.validate()?;
-        Ok(updated)
+        Ok(config.source)
     }
 
     pub fn requested(&self) -> Requested {
@@ -583,34 +540,7 @@ impl Applied {
                 decoder_available: true,
             })
             .collect();
-        let planned_slices = if self.config.source.is_live() {
-            tdigi_core::bands::PRESETS
-                .iter()
-                .find(|band| band.ft8_hz == dial_hz)
-                .map(|band| {
-                    band.slices()
-                        .filter(|slice| {
-                            !slices
-                                .iter()
-                                .any(|configured| configured.mode == slice.mode)
-                        })
-                        .map(|slice| {
-                            let dial_hz = band.center_hz + slice.offset_hz;
-                            RequestedSlice {
-                                name: slice.name.into(),
-                                mode: slice.mode.into(),
-                                offset_hz: dial_hz - center_hz,
-                                dial_hz,
-                                decoder: slice.decoder.into(),
-                                decoder_available: false,
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let planned_slices = Vec::new();
         Requested {
             direct_sampling: matches!(
                 self.config.source,

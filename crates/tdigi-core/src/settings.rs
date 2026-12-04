@@ -1,0 +1,1194 @@
+//! Versioned receiver settings and the single runtime-plan resolver.
+use crate::{
+    Result, bands,
+    config::{self, Config, Slice, Source, Station},
+    decoder::{Depth, Mode},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashSet,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
+pub const VERSION: u32 = 1;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub version: u32,
+    #[serde(deserialize_with = "config::deserialize_swl")]
+    pub swl: bool,
+    #[serde(default)]
+    pub station: StationSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_config: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receive_plan: Option<ReceivePlan>,
+    #[serde(default)]
+    pub working_frequencies: Vec<WorkingFrequency>,
+    #[serde(default)]
+    pub decode: DecodeSettings,
+    #[serde(default)]
+    pub audio: AudioSettings,
+    #[serde(default)]
+    pub highlights: HighlightSettings,
+    #[serde(default)]
+    pub reporting: ReportingSettings,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            swl: true,
+            station: StationSettings::default(),
+            source: None,
+            imported_config: None,
+            receive_plan: None,
+            working_frequencies: Vec::new(),
+            decode: DecodeSettings::default(),
+            audio: AudioSettings::default(),
+            highlights: HighlightSettings::default(),
+            reporting: ReportingSettings::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StationSettings {
+    pub call: String,
+    pub grid: String,
+    pub tz: String,
+    pub iaru_region: u8,
+    pub antenna: String,
+}
+
+impl Default for StationSettings {
+    fn default() -> Self {
+        Self {
+            call: String::new(),
+            grid: String::new(),
+            tz: String::new(),
+            iaru_region: 3,
+            antenna: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ReceivePlan {
+    Band { meters: u16 },
+    Explicit { slices: Vec<Slice> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkingFrequency {
+    pub region: u8,
+    pub meters: u16,
+    pub mode: Mode,
+    pub dial_hz: i64,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DecodeSettings {
+    pub depth: Depth,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AudioSettings {
+    pub listen_output: String,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self {
+            listen_output: "default".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HighlightRule {
+    pub enabled: bool,
+    pub fg: String,
+    pub bg: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HighlightSettings {
+    pub cq: HighlightRule,
+    pub own_call: HighlightRule,
+    pub new_grid: HighlightRule,
+    pub new_dxcc: HighlightRule,
+}
+
+impl Default for HighlightSettings {
+    fn default() -> Self {
+        let rule = |enabled, bg: &str| HighlightRule {
+            enabled,
+            fg: "#ffffff".into(),
+            bg: bg.into(),
+        };
+        Self {
+            cq: rule(true, "#165631"),
+            own_call: rule(true, "#593474"),
+            new_grid: rule(false, "#244670"),
+            new_dxcc: rule(false, "#345360"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReportingSettings {
+    pub psk_reporter: PskReporterSettings,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PskReporterSettings {
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub confirmed_call: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub confirmed_grid: String,
+}
+
+impl PskReporterSettings {
+    pub fn eligible(&self, station: &StationSettings) -> bool {
+        self.enabled
+            && valid_call(&station.call)
+            && valid_grid(&station.grid)
+            && self.confirmed_call == station.call
+            && self.confirmed_grid == station.grid
+    }
+
+    pub fn revoke(&mut self) {
+        *self = Self::default();
+    }
+}
+
+pub use crate::reporter::valid_call;
+
+pub fn valid_grid(grid: &str) -> bool {
+    crate::reporter::normalize_grid(grid).is_some()
+}
+
+fn canonical_grid(grid: &str) -> Result<String> {
+    if grid.chars().any(char::is_control) {
+        return Err("My Grid: invalid station text".into());
+    }
+    if grid.trim().is_empty() {
+        return Ok(String::new());
+    }
+    crate::reporter::normalize_grid(grid)
+        .ok_or_else(|| "My Grid: expected a four- or six-character Maidenhead locator".into())
+}
+
+fn text_field(value: &str, max: usize) -> bool {
+    value.len() <= max && !value.chars().any(char::is_control)
+}
+
+fn luminance(hex: &str) -> Option<f64> {
+    if hex.len() != 7
+        || !hex.starts_with('#')
+        || !hex.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+    {
+        return None;
+    }
+    let channel = |part: &str| -> Option<f64> {
+        let s = f64::from(u8::from_str_radix(part, 16).ok()?) / 255.0;
+        Some(if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        })
+    };
+    Some(
+        0.2126 * channel(&hex[1..3])?
+            + 0.7152 * channel(&hex[3..5])?
+            + 0.0722 * channel(&hex[5..7])?,
+    )
+}
+
+impl HighlightRule {
+    fn validate(&self) -> Result<()> {
+        let a = luminance(&self.fg).ok_or("Colors: expected six-digit foreground hex")?;
+        let b = luminance(&self.bg).ok_or("Colors: expected six-digit background hex")?;
+        if (a.max(b) + 0.05) / (a.min(b) + 0.05) < 4.5 {
+            return Err("Colors: text contrast must be at least 4.5:1".into());
+        }
+        Ok(())
+    }
+}
+
+// V1 table: do not change the seeded rows without a document migration.
+// R3 inherited from bands.rs; R1/R2 FT8/FT4 dials from WS 3.2.0
+// models/FrequencyList.cpp:73,106,109,154,157,189,194,236,240,272,275,280,286,290,293,298,304.
+// Leave 60m unseeded outside R3: its country-specific allocations are not universal.
+fn seeded_rows(region: u8, meters: u16) -> Vec<WorkingFrequency> {
+    let Some(band) = bands::preset(meters) else {
+        return vec![];
+    };
+    if region != 3 && (!matches!(region, 1 | 2) || meters == 60) {
+        return vec![];
+    }
+    let ft4 = if region != 3 && meters == 80 {
+        Some(3_575_000)
+    } else {
+        band.ft4_hz
+    };
+    [
+        (Mode::Ft8, Some(band.ft8_hz)),
+        (Mode::Ft4, ft4),
+        (
+            Mode::Cw,
+            (region == 3).then_some(band.cw_hz - bands::CW_AUDIO_HZ),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(mode, dial)| {
+        Some(WorkingFrequency {
+            region,
+            meters,
+            mode,
+            dial_hz: dial?,
+            enabled: true,
+        })
+    })
+    .collect()
+}
+
+// Bounds for the supported band in each region, not a country-specific TX allocation.
+// R1: https://www.iaru-r1.org/wp-content/uploads/2021/06/hf_r1_bandplan.pdf (2020).
+// R2: https://www.iaru-r2.org/wp-content/uploads/2020/02/IARU-Region-2-Band-plan.pdf (September 2020).
+// Keep uncertain country-specific 60m bounds out of R1/R2 entirely.
+fn band_bounds(region: u8, meters: u16) -> Option<(i64, i64)> {
+    let band = bands::preset(meters)?;
+    match (region, meters) {
+        (3, _) => Some((band.low_hz, band.high_hz)),
+        (1 | 2, 60) => None,
+        (1, 160) => Some((1_810_000, 2_000_000)),
+        (2, 160) => Some((1_800_000, 2_000_000)),
+        (1, 80) => Some((3_500_000, 3_800_000)),
+        (2, 80) => Some((3_500_000, 4_000_000)),
+        (1, 40) => Some((7_000_000, 7_200_000)),
+        (2, 40) => Some((7_000_000, 7_300_000)),
+        (1 | 2, 30) => Some((10_100_000, 10_150_000)),
+        (1 | 2, 20) => Some((14_000_000, 14_350_000)),
+        (1 | 2, 17) => Some((18_068_000, 18_168_000)),
+        (1 | 2, 15) => Some((21_000_000, 21_450_000)),
+        (1 | 2, 12) => Some((24_890_000, 24_990_000)),
+        (1 | 2, 10) => Some((28_000_000, 29_700_000)),
+        _ => None,
+    }
+}
+
+impl Settings {
+    pub fn parse(input: &str) -> Result<Self> {
+        let mut document = match version(input)? {
+            Some(VERSION) => serde_saphyr::from_str_with_options(input, yaml_options())?,
+            Some(_) => return Err("unsupported settings version".into()),
+            None => Self::from_config(config::parse_legacy_config(input)?),
+        };
+        document.normalize_validate()?;
+        Ok(document)
+    }
+
+    pub fn load(path: &Path, owned: bool) -> Result<Self> {
+        let mut settings = Self::parse(&config::read_file(path)?)?;
+        settings.rebase_path(path)?;
+        if !owned {
+            settings.reporting.psk_reporter.revoke();
+            settings.decode.fallback_path = None;
+            settings.imported_config = Some(std::path::absolute(path)?);
+        }
+        Ok(settings)
+    }
+
+    /// Migrate the pre-versioned desktop's owned last-receiver.json. Its newer
+    /// wrapper carries the already-applied config and trusted local decoder path.
+    /// This is deliberately distinct from the YAML config loader.
+    pub fn load_legacy_desktop(path: &Path) -> Result<Self> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct SavedReceiver {
+            config: Config,
+            path: Option<PathBuf>,
+            decoder_fallback: Option<PathBuf>,
+        }
+        let input = config::read_file(path)?;
+        let mut settings = match serde_json::from_str::<SavedReceiver>(&input) {
+            Ok(saved) => {
+                let mut settings = Self::from_config(saved.config);
+                settings.decode.fallback_path = saved.decoder_fallback;
+                settings.imported_config = saved.path;
+                settings
+            }
+            Err(wrapper_error) => match serde_json::from_str::<Config>(&input) {
+                Ok(config) => Self::from_config(config),
+                Err(legacy_error) => {
+                    return Err(format!(
+                        "invalid desktop config: {wrapper_error}; legacy config: {legacy_error}"
+                    )
+                    .into());
+                }
+            },
+        };
+        settings.normalize_validate()?;
+        let import_path = settings
+            .imported_config
+            .clone()
+            .unwrap_or_else(|| path.to_owned());
+        settings.rebase_path(&import_path)?;
+        Ok(settings)
+    }
+
+    fn rebase_path(&mut self, path: &Path) -> Result<()> {
+        if let Some(Source::File { path: iq, .. }) = &mut self.source {
+            *iq = std::path::absolute(path.parent().unwrap_or(Path::new(".")).join(&*iq))?;
+        }
+        Ok(())
+    }
+
+    pub fn from_config(config: Config) -> Self {
+        let mut settings = Self::default();
+        if let Some(station) = &config._station {
+            settings.station.call = station._call.clone();
+            settings.station.tz = station._tz.clone();
+        }
+        settings.replace_runtime(config);
+        settings
+    }
+
+    pub fn replace_runtime(&mut self, config: Config) {
+        self.source = Some(config.source);
+        self.receive_plan = Some(ReceivePlan::Explicit {
+            slices: config.slices,
+        });
+        self.decode.depth = config.depth;
+    }
+
+    pub fn effective_rows(&self, region: u8, meters: u16) -> Vec<WorkingFrequency> {
+        let mut rows = seeded_rows(region, meters);
+        for row in self
+            .working_frequencies
+            .iter()
+            .filter(|r| r.region == region && r.meters == meters)
+        {
+            if let Some(seed) = rows.iter_mut().find(|r| r.mode == row.mode) {
+                *seed = row.clone();
+            } else {
+                rows.push(row.clone());
+            }
+        }
+        rows.sort_by_key(|r| match r.mode {
+            Mode::Ft8 => 0,
+            Mode::Ft4 => 1,
+            Mode::Cw => 2,
+        });
+        rows
+    }
+
+    pub fn set_band(&mut self, source: Source, meters: u16) -> Result<()> {
+        let mut next = self.clone();
+        if !source.is_live() {
+            return Err("Band presets require a live source".into());
+        }
+        next.source = Some(source);
+        next.receive_plan = Some(ReceivePlan::Band { meters });
+        next.normalize_validate()?;
+        *self = next;
+        Ok(())
+    }
+
+    pub fn runtime(&self) -> Result<Config> {
+        let source = self.source.clone().ok_or("expected a receive source")?;
+        let (_, center) = source.rate_and_center();
+        self.validate_rows()?;
+        let slices = match self
+            .receive_plan
+            .as_ref()
+            .ok_or("expected a receive plan")?
+        {
+            ReceivePlan::Explicit { slices } => slices.clone(),
+            ReceivePlan::Band { meters } => {
+                if !source.is_live() {
+                    return Err("Band presets require a live source".into());
+                }
+                self.effective_rows(self.station.iaru_region, *meters)
+                    .into_iter()
+                    .filter(|r| r.enabled)
+                    .map(|row| {
+                        Ok(Slice {
+                            name: row.mode.to_string().to_ascii_lowercase(),
+                            mode: row.mode,
+                            offset_hz: row
+                                .dial_hz
+                                .checked_sub(center)
+                                .ok_or("dial frequency overflow")?,
+                            decoder: if row.mode == Mode::Cw { "cw" } else { "jt9" }.into(),
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            }
+        };
+        let mut runtime = Config::new(source, slices);
+        runtime.depth = self.decode.depth;
+        runtime._station = Some(Station {
+            _call: self.station.call.clone(),
+            _tz: self.station.tz.clone(),
+        });
+        config::validate(&runtime, runtime.source.is_live())?;
+        Ok(runtime)
+    }
+
+    pub fn normalize_validate(&mut self) -> Result<()> {
+        if self.version != VERSION || !self.swl {
+            return Err("unsupported settings version or non-SWL configuration".into());
+        }
+        if !text_field(&self.station.call, 32) {
+            return Err("My Call: invalid station text".into());
+        }
+        self.station.call = self.station.call.trim().to_ascii_uppercase();
+        self.station.grid = canonical_grid(&self.station.grid)?;
+        if !matches!(self.station.iaru_region, 1..=3) {
+            return Err("IARU Region: expected 1, 2 or 3".into());
+        }
+        if !text_field(&self.station.antenna, 128) || !text_field(&self.station.tz, 128) {
+            return Err("Station Details: invalid antenna or time zone text".into());
+        }
+        if self
+            .decode
+            .fallback_path
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+        {
+            return Err("decoder fallback must be an absolute path".into());
+        }
+        if self
+            .imported_config
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+        {
+            return Err("imported config path must be absolute".into());
+        }
+        if !text_field(&self.audio.listen_output, 1024) || self.audio.listen_output.is_empty() {
+            return Err("Output: expected a device identifier".into());
+        }
+        for rule in [
+            &self.highlights.cq,
+            &self.highlights.own_call,
+            &self.highlights.new_grid,
+            &self.highlights.new_dxcc,
+        ] {
+            rule.validate()?;
+        }
+        let consent = &mut self.reporting.psk_reporter;
+        if consent.enabled {
+            consent.confirmed_call = consent.confirmed_call.trim().to_ascii_uppercase();
+            consent.confirmed_grid = canonical_grid(&consent.confirmed_grid)?;
+            if !consent.eligible(&self.station) {
+                return Err(
+                    "PSK Reporter: valid My Call and My Grid and explicit confirmation required"
+                        .into(),
+                );
+            }
+        } else {
+            consent.revoke();
+        }
+        match (&self.source, &self.receive_plan) {
+            (None, None) => {
+                self.validate_rows()?;
+            }
+            (Some(_), Some(_)) => {
+                self.runtime()?;
+            }
+            _ => return Err("receive source and plan must both be present or absent".into()),
+        }
+        Ok(())
+    }
+
+    fn validate_rows(&self) -> Result<()> {
+        let mut seen = HashSet::new();
+        for row in &self.working_frequencies {
+            if !seen.insert((row.region, row.meters, row.mode)) {
+                return Err("Working Frequencies: duplicate region/band/mode".into());
+            }
+            if band_bounds(row.region, row.meters)
+                .is_none_or(|(low, high)| !(low..=high).contains(&row.dial_hz))
+            {
+                return Err(format!(
+                    "Working Frequencies: {} m {} dial is outside the supported band",
+                    row.meters, row.mode
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn yaml_options() -> serde_saphyr::Options {
+    let mut options = serde_saphyr::Options::default();
+    options.strict_booleans = true;
+    options
+}
+
+// A missing version selects the legacy parser. A present null, string or float must not.
+pub(crate) fn version(input: &str) -> Result<Option<u32>> {
+    #[derive(Deserialize)]
+    struct Probe {
+        #[serde(default, deserialize_with = "strict_version")]
+        version: Option<u32>,
+    }
+    fn strict_version<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<Option<u32>, D::Error> {
+        struct Visitor;
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = Option<u32>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an integer settings version")
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> std::result::Result<Self::Value, E> {
+                u32::try_from(v).map(Some).map_err(E::custom)
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> std::result::Result<Self::Value, E> {
+                u32::try_from(v).map(Some).map_err(E::custom)
+            }
+        }
+        d.deserialize_any(Visitor)
+    }
+    if input.len() > MAX_CONFIG_BYTES {
+        return Err("config file exceeds size limit".into());
+    }
+    Ok(serde_saphyr::from_str_with_options::<Probe>(input, yaml_options())?.version)
+}
+
+#[derive(Debug)]
+pub struct DurabilityUncertain(String);
+
+impl std::fmt::Display for DurabilityUncertain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "config was replaced but directory sync failed; durability uncertain: {}",
+            self.0
+        )
+    }
+}
+impl std::error::Error for DurabilityUncertain {}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PersistStep {
+    TempCreate,
+    Write,
+    FileSync,
+    Replace,
+    #[cfg(unix)]
+    DirectorySync,
+}
+
+/// Tracks the bytes loaded under a stable sibling lock so a second desktop cannot
+/// overwrite a more recent profile. The fingerprint is the exact bounded document bytes.
+pub struct SettingsFile {
+    pub settings: Settings,
+    path: PathBuf,
+    loaded: Option<String>,
+}
+
+impl SettingsFile {
+    pub fn load(path: &Path) -> Result<Self> {
+        let loaded = read_optional(path)?;
+        let mut settings = match &loaded {
+            Some(input) => Settings::parse(input)?,
+            None => Settings::default(),
+        };
+        settings.rebase_path(path)?;
+        Ok(Self {
+            settings,
+            path: path.into(),
+            loaded,
+        })
+    }
+
+    pub fn save(&mut self, candidate: Settings) -> Result<()> {
+        self.save_attempt(candidate, |_| Ok(()))
+    }
+
+    fn save_attempt(
+        &mut self,
+        mut candidate: Settings,
+        mut before: impl FnMut(PersistStep) -> std::io::Result<()>,
+    ) -> Result<()> {
+        candidate.normalize_validate()?;
+        candidate.rebase_path(&self.path)?;
+        let parent = self
+            .path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let mut lock_name = self.path.as_os_str().to_owned();
+        lock_name.push(".lock");
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_name)?;
+        lock.try_lock()
+            .map_err(|e| format!("config is locked by another writer: {e}"))?;
+        if read_optional(&self.path)? != self.loaded {
+            return Err("config changed on disk; reload settings before applying".into());
+        }
+        let serialized = serde_saphyr::to_string(&candidate)?;
+        if serialized.len() > MAX_CONFIG_BYTES {
+            return Err("config file exceeds size limit".into());
+        }
+        before(PersistStep::TempCreate)?;
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        before(PersistStep::Write)?;
+        temp.write_all(serialized.as_bytes())?;
+        temp.flush()?;
+        before(PersistStep::FileSync)?;
+        temp.as_file().sync_all()?;
+        before(PersistStep::Replace)?;
+        temp.persist(&self.path)?;
+        self.loaded = Some(serialized);
+        self.settings = candidate;
+        #[cfg(unix)]
+        if let Err(error) = before(PersistStep::DirectorySync)
+            .and_then(|()| fs::File::open(parent))
+            .and_then(|directory| directory.sync_all())
+        {
+            // The rename has happened. Retain its fingerprint unless reread proves
+            // it was replaced again; do not treat an unrelated file as our own.
+            let detail = match read_optional(&self.path) {
+                Ok(bytes) if bytes == self.loaded => error.to_string(),
+                Ok(_) => format!("{error}; profile changed after replacement"),
+                Err(reread) => format!("{error}; could not reread profile: {reread}"),
+            };
+            return Err(DurabilityUncertain(detail).into());
+        }
+        Ok(())
+    }
+}
+
+fn read_optional(path: &Path) -> Result<Option<String>> {
+    match config::read_file(path) {
+        Ok(input) => Ok(Some(input)),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const RTL_YAML: &str = include_str!("../../../examples/m1-rtl-tcp.yaml");
+    const SOAPY_YAML: &str = include_str!("../../../examples/m2-soapy.yaml");
+    const REPLAY_YAML: &str = include_str!("../../../examples/m1-file.yaml");
+
+    fn encoded(settings: &Settings) -> String {
+        serde_saphyr::to_string(settings).unwrap()
+    }
+
+    #[test]
+    fn version_probe_is_strict_and_bad_documents_do_not_load() {
+        let valid = "version: 1\nswl: true\n";
+        assert!(Settings::parse(valid).is_ok());
+        for version in [
+            "0",
+            "2",
+            "1.0",
+            "null",
+            "true",
+            "'1'",
+            "\"1\"",
+            "-1",
+            "4294967296",
+        ] {
+            assert!(
+                Settings::parse(&format!("version: {version}\nswl: true\n")).is_err(),
+                "version {version} accepted"
+            );
+        }
+        for tail in [
+            "version: 1\n",
+            "swl: false\n",
+            "station: {call: K1ABC, call: W1AW}\n",
+            "station: {grid: XZ22}\n",
+            "station: {iaru_region: 0}\n",
+            "decode: {depth: intense}\n",
+            "reporting: {psk_reporter: {enabled: 'true'}}\n",
+            "reporting: {psk_reporter: {enabled: true}}\n",
+            "radio: {ptt: true}\n",
+            "source: {type: file\n",
+        ] {
+            assert!(
+                Settings::parse(&format!("{valid}{tail}")).is_err(),
+                "tail {tail} accepted"
+            );
+        }
+        let row = seeded_rows(3, 20)[0].clone();
+        let duplicate = Settings {
+            working_frequencies: vec![row.clone(), row],
+            ..Settings::default()
+        };
+        assert!(Settings::parse(&encoded(&duplicate)).is_err());
+        assert!(Settings::parse(&"a".repeat(MAX_CONFIG_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn migrations_preserve_units_and_explicit_slice_order() {
+        let rtl = RTL_YAML.replace("gain: auto", "gain: '197'");
+        let soapy = SOAPY_YAML.replace("gain: auto", "gain: {manual_db: 19.7}");
+        let replay = REPLAY_YAML.replace(
+            "decoder: jt9}]",
+            "decoder: jt9}, {name: second, mode: FT4, offset_hz: 30000, decoder: jt9}]",
+        );
+        for legacy in [&rtl, &soapy, &replay] {
+            let old = config::parse_config(legacy).unwrap();
+            let settings = Settings::parse(legacy).unwrap();
+            assert!(matches!(
+                settings.receive_plan,
+                Some(ReceivePlan::Explicit { .. })
+            ));
+            assert_eq!(settings.station.call, "K0EDL");
+            assert_eq!(settings.station.tz, "Asia/Singapore");
+            assert_eq!(settings.station.iaru_region, 3);
+            assert!(!settings.reporting.psk_reporter.enabled);
+            let roundtrip = Settings::parse(&encoded(&settings))
+                .unwrap()
+                .runtime()
+                .unwrap();
+            assert_eq!(
+                encoded(&Settings::from_config(old.clone())),
+                encoded(&Settings::from_config(roundtrip))
+            );
+            let versioned = config::parse_config(&encoded(&settings)).unwrap();
+            assert_eq!(old.slices.len(), versioned.slices.len());
+            for (expected, actual) in old.slices.iter().zip(&versioned.slices) {
+                assert_eq!(
+                    (
+                        &expected.name,
+                        expected.mode,
+                        expected.offset_hz,
+                        &expected.decoder
+                    ),
+                    (&actual.name, actual.mode, actual.offset_hz, &actual.decoder)
+                );
+            }
+        }
+        let noncanonical = RTL_YAML.replace("K0EDL", "old station");
+        assert_eq!(
+            Settings::parse(&noncanonical).unwrap().station.call,
+            "OLD STATION"
+        );
+    }
+
+    #[test]
+    fn old_desktop_json_is_a_strict_legacy_document() {
+        let input = r#"{"station":null,"swl":true,"source":{"type":"soapy","driver":"rtlsdr","serial":"00000001","channel":0,"rate":2048000,"freq_hz":14050000,"gain":{"manual_db":19.7}},"slices":[{"name":"ft8","mode":"FT8","offset_hz":24000,"decoder":"jt9"}]}"#;
+        let settings = Settings::parse(input).unwrap();
+        assert!(settings.station.call.is_empty());
+        let Some(Source::Soapy { serial, gain, .. }) = settings.source else {
+            panic!("Soapy expected")
+        };
+        assert_eq!(serial, "00000001");
+        assert_eq!(gain, config::SoapyGain::ManualDb(19.7));
+    }
+
+    #[test]
+    fn desktop_json_wrapper_preserves_owned_fallback_and_import_provenance() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_path = dir.path().join("last-receiver.json");
+        let imported = dir.path().join("import with spaces").join("example.yaml");
+        let fallback = dir.path().join("local decoder");
+        let config = config::parse_config(REPLAY_YAML).unwrap();
+        fs::write(&settings_path, serde_json::to_string(&config).unwrap()).unwrap();
+        let old = Settings::load_legacy_desktop(&settings_path).unwrap();
+        assert!(old.decode.fallback_path.is_none());
+        assert!(old.imported_config.is_none());
+        let wrapped =
+            serde_json::json!({"config": config, "path": imported, "decoder_fallback": fallback});
+        fs::write(&settings_path, wrapped.to_string()).unwrap();
+        assert!(Settings::parse(&wrapped.to_string()).is_err());
+        let migrated = Settings::load_legacy_desktop(&settings_path).unwrap();
+        assert_eq!(migrated.decode.fallback_path.as_ref(), Some(&fallback));
+        assert_eq!(migrated.imported_config.as_ref(), Some(&imported));
+        let Some(Source::File { path, .. }) = &migrated.source else {
+            panic!("file expected")
+        };
+        assert_eq!(
+            path,
+            &std::path::absolute(imported.parent().unwrap().join("../demo-iq/sample.cf32"))
+                .unwrap()
+        );
+        let roundtrip = Settings::parse(&encoded(&migrated)).unwrap();
+        assert_eq!(roundtrip.decode.fallback_path.as_ref(), Some(&fallback));
+        assert_eq!(roundtrip.imported_config.as_ref(), Some(&imported));
+        let mut bad = wrapped.clone();
+        bad["decoder_fallback"] = serde_json::json!("relative-jt9");
+        fs::write(&settings_path, bad.to_string()).unwrap();
+        assert!(Settings::load_legacy_desktop(&settings_path).is_err());
+        let mut bad = wrapped.clone();
+        bad["extra"] = serde_json::json!(true);
+        fs::write(&settings_path, bad.to_string()).unwrap();
+        assert!(Settings::load_legacy_desktop(&settings_path).is_err());
+        let profile = dir.path().join("untrusted.yaml");
+        fs::write(&profile, encoded(&migrated)).unwrap();
+        let imported = Settings::load(&profile, false).unwrap();
+        assert!(imported.decode.fallback_path.is_none());
+        assert_eq!(imported.imported_config.as_ref(), Some(&profile));
+        assert_eq!(
+            Settings::load(&profile, true)
+                .unwrap()
+                .decode
+                .fallback_path
+                .as_ref(),
+            Some(&fallback)
+        );
+    }
+
+    #[test]
+    fn imported_replay_rebased_and_never_inherits_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let input_dir = dir.path().join("import with spaces");
+        fs::create_dir(&input_dir).unwrap();
+        let input = input_dir.join("source.yaml");
+        let mut settings = Settings::parse(REPLAY_YAML).unwrap();
+        settings.station.grid = "FN42hn".into();
+        settings.reporting.psk_reporter = PskReporterSettings {
+            enabled: true,
+            confirmed_call: "K0EDL".into(),
+            confirmed_grid: "FN42hn".into(),
+        };
+        fs::write(&input, encoded(&settings)).unwrap();
+        let imported = Settings::load(&input, false).unwrap();
+        assert!(!imported.reporting.psk_reporter.enabled);
+        assert!(
+            Settings::load(&input, true)
+                .unwrap()
+                .reporting
+                .psk_reporter
+                .enabled
+        );
+        let Some(Source::File { path, .. }) = imported.source else {
+            panic!("expected file source")
+        };
+        assert_eq!(
+            path,
+            std::path::absolute(input_dir.join("../demo-iq/sample.cf32")).unwrap()
+        );
+        assert!(path.is_absolute());
+    }
+
+    #[test]
+    fn band_plan_uses_only_enabled_rows_and_actual_center() {
+        let source = config::parse_config(RTL_YAML).unwrap().source;
+        let mut settings = Settings {
+            working_frequencies: vec![
+                WorkingFrequency {
+                    region: 3,
+                    meters: 20,
+                    mode: Mode::Ft8,
+                    dial_hz: 14_074_000,
+                    enabled: false,
+                },
+                WorkingFrequency {
+                    region: 3,
+                    meters: 20,
+                    mode: Mode::Cw,
+                    dial_hz: 14_059_300,
+                    enabled: false,
+                },
+                WorkingFrequency {
+                    region: 3,
+                    meters: 20,
+                    mode: Mode::Ft4,
+                    dial_hz: 14_081_001,
+                    enabled: true,
+                },
+            ],
+            ..Settings::default()
+        };
+        settings.set_band(source.clone(), 20).unwrap();
+        let runtime = settings.runtime().unwrap();
+        assert_eq!(runtime.slices.len(), 1);
+        assert_eq!(
+            (
+                runtime.slices[0].name.as_str(),
+                runtime.slices[0].mode,
+                runtime.slices[0].offset_hz
+            ),
+            ("ft4", Mode::Ft4, 31_001)
+        );
+        let mut invalid = settings.clone();
+        invalid.working_frequencies[2].enabled = false;
+        assert!(invalid.normalize_validate().is_err());
+        invalid.working_frequencies[2].enabled = true;
+        invalid.working_frequencies[2].dial_hz = 7_047_500;
+        assert!(invalid.normalize_validate().is_err());
+        settings.station.iaru_region = 1;
+        assert_eq!(
+            settings
+                .effective_rows(1, 80)
+                .iter()
+                .find(|r| r.mode == Mode::Ft4)
+                .unwrap()
+                .dial_hz,
+            3_575_000
+        );
+        assert_eq!(
+            settings
+                .effective_rows(3, 80)
+                .iter()
+                .find(|r| r.mode == Mode::Ft4)
+                .unwrap()
+                .dial_hz,
+            3_568_000
+        );
+        assert!(settings.effective_rows(1, 60).is_empty());
+        assert!(
+            settings
+                .effective_rows(2, 20)
+                .iter()
+                .all(|r| r.mode != Mode::Cw)
+        );
+        settings.station.iaru_region = 3;
+        let mut low_rate = source;
+        if let Source::RtlTcp { rate, freq_hz, .. } = &mut low_rate {
+            *rate = 240_000;
+            *freq_hz = 14_205_000;
+        }
+        assert!(settings.set_band(low_rate, 20).is_err());
+        assert_eq!(settings.runtime().unwrap().slices[0].offset_hz, 31_001);
+    }
+
+    #[test]
+    fn station_validation_and_explicit_consent_binding() {
+        let mut settings = Settings::default();
+        settings.station.call = " n1dq/p ".into();
+        settings.station.grid = "fn42HN".into();
+        settings.normalize_validate().unwrap();
+        assert_eq!(settings.station.call, "N1DQ/P");
+        assert_eq!(settings.station.grid, "FN42hn");
+        assert!(!settings.reporting.psk_reporter.eligible(&settings.station));
+        settings.reporting.psk_reporter = PskReporterSettings {
+            enabled: true,
+            confirmed_call: "N1DQ/P".into(),
+            confirmed_grid: "FN42hn".into(),
+        };
+        settings.normalize_validate().unwrap();
+        assert!(settings.reporting.psk_reporter.eligible(&settings.station));
+        let mut changed = settings.clone();
+        changed.station.grid = "FN31".into();
+        assert!(changed.normalize_validate().is_err());
+        assert!(changed.reporting.psk_reporter.enabled);
+        assert!(!changed.reporting.psk_reporter.eligible(&changed.station));
+        changed.reporting.psk_reporter.revoke();
+        assert!(changed.normalize_validate().is_ok());
+        changed.highlights.cq.bg = "#eeeeee".into();
+        assert!(changed.normalize_validate().is_err());
+    }
+
+    #[test]
+    fn saves_atomically_detect_stale_writer_and_preserve_bad_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.yaml");
+        let mut active = SettingsFile::load(&file).unwrap();
+        assert!(!file.exists());
+        let mut stale = SettingsFile::load(&file).unwrap();
+        let mut candidate = Settings::default();
+        candidate.station.call = "N1DQ".into();
+        candidate.station.grid = "FN42hn".into();
+        active.save(candidate.clone()).unwrap();
+        let initial = fs::read(&file).unwrap();
+        assert_eq!(
+            SettingsFile::load(&file).unwrap().settings.station.call,
+            "N1DQ"
+        );
+        let lock_path = dir.path().join("config.yaml.lock");
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(lock_path)
+            .unwrap();
+        lock.try_lock().unwrap();
+        assert!(
+            active
+                .save(candidate.clone())
+                .unwrap_err()
+                .to_string()
+                .contains("locked")
+        );
+        drop(lock);
+        assert!(stale.save(Settings::default()).is_err());
+        assert_eq!(fs::read(&file).unwrap(), initial);
+        candidate.station.grid = "blah".into();
+        assert!(active.save(candidate.clone()).is_err());
+        assert_eq!(active.settings.station.grid, "FN42hn");
+        assert_eq!(fs::read(&file).unwrap(), initial);
+        candidate.station.grid = "FN31".into();
+        active.save(candidate).unwrap();
+        assert_eq!(
+            SettingsFile::load(&file).unwrap().settings.station.grid,
+            "FN31"
+        );
+        fs::write(&file, b"broken: [").unwrap();
+        assert!(SettingsFile::load(&file).is_err());
+        assert!(active.save(Settings::default()).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"broken: [");
+    }
+
+    #[test]
+    fn pre_replace_io_failures_keep_the_previous_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let mut active = SettingsFile::load(&path).unwrap();
+        active.save(Settings::default()).unwrap();
+        let original = fs::read(&path).unwrap();
+        let mut candidate = Settings::default();
+        candidate.station.call = "W1AW".into();
+        for failure in [
+            PersistStep::TempCreate,
+            PersistStep::Write,
+            PersistStep::FileSync,
+            PersistStep::Replace,
+        ] {
+            let error = active
+                .save_attempt(candidate.clone(), |step| {
+                    if failure == step {
+                        Err(std::io::Error::other("injected persistence failure"))
+                    } else {
+                        Ok(())
+                    }
+                })
+                .unwrap_err();
+            assert!(error.to_string().contains("injected persistence failure"));
+            assert_eq!(active.settings.station.call, "");
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
+        // A retry after all of the failures still succeeds; they did not corrupt the fingerprint.
+        active.save(candidate).unwrap();
+        assert_eq!(active.settings.station.call, "W1AW");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_sync_failure_reports_a_committed_but_uncertain_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let mut active = SettingsFile::load(&path).unwrap();
+        active.save(Settings::default()).unwrap();
+        let mut candidate = Settings::default();
+        candidate.station.call = "W1AW".into();
+        let error = active
+            .save_attempt(candidate.clone(), |step| {
+                if step == PersistStep::DirectorySync {
+                    Err(std::io::Error::other("injected directory sync failure"))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap_err();
+        assert!(error.is::<DurabilityUncertain>());
+        assert_eq!(active.settings.station.call, "W1AW");
+        assert_eq!(
+            SettingsFile::load(&path).unwrap().settings.station.call,
+            "W1AW"
+        );
+        active.save(candidate).unwrap();
+    }
+
+    #[test]
+    fn lock_open_failure_does_not_replace_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let mut active = SettingsFile::load(&path).unwrap();
+        active.save(Settings::default()).unwrap();
+        let original = fs::read(&path).unwrap();
+        let lock = dir.path().join("config.yaml.lock");
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        let mut candidate = Settings::default();
+        candidate.station.call = "W1AW".into();
+        assert!(active.save(candidate).is_err());
+        assert_eq!(active.settings.station.call, "");
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn concurrent_readers_only_see_complete_documents() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let mut active = SettingsFile::load(&path).unwrap();
+        let mut candidate = Settings::default();
+        candidate.station.call = "N1DQ".into();
+        active.save(candidate.clone()).unwrap();
+        let ready = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                ready.wait();
+                for _ in 0..20 {
+                    let settings = SettingsFile::load(&path).unwrap().settings;
+                    assert!(matches!(settings.station.call.as_str(), "N1DQ" | "W1AW"));
+                }
+            });
+            ready.wait();
+            for call in ["W1AW", "N1DQ"].into_iter().cycle().take(10) {
+                candidate.station.call = call.into();
+                active.save(candidate.clone()).unwrap();
+            }
+            reader.join().unwrap();
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_sharing_violation_preserves_existing_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let mut active = SettingsFile::load(&path).unwrap();
+        active.save(Settings::default()).unwrap();
+        let original = fs::read(&path).unwrap();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let mut candidate = Settings::default();
+        candidate.station.call = "K1ABC".into();
+        assert!(active.save(candidate.clone()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(active.settings.station.call, "");
+        drop(reader);
+        active.save(candidate).unwrap();
+        assert_eq!(active.settings.station.call, "K1ABC");
+    }
+}

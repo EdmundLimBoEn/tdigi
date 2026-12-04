@@ -2,7 +2,7 @@
 
 TDIGI is intended to become a complete amateur radio contesting station.
 It is receive-only in v1: local IQ, independent decoder slices, spectrum
-and listening (where implemented), decoded activity and source settings.
+and listening (where implemented), decoded activity, source/settings profiles and opt-in PSK Reporter spotting.
 No PTT, TX audio, transmitter APIs, CAT writes that key a rig, or dead
 transmit stubs exist in v1.
 
@@ -22,8 +22,9 @@ transmit stubs exist in v1.
 - **Internal events:** the session channel carries typed `Decode` and
   `SliceState` events (digital slots and streaming CW) to subscribers.
   The controller subscribes rather than owning decoder callbacks in the
-  UI. Spot, QSO, log-entry and transmit-request events are future concepts,
-  not compiled variants. Later modules can subscribe to the same seam.
+  UI. PSK Reporter consumes the same typed receive events without calling
+  a decoder. Spot outcomes, QSO, log-entry and transmit-request events remain
+  future concepts, not compiled variants. Later modules can subscribe to the same seam.
 - **Identity:** each configured slice has a unique name (slice ID) within
   its source session. The session ID scopes records in the controller.
   Later multi-radio sessions can add explicit radio IDs to associate
@@ -41,6 +42,8 @@ transmit stubs exist in v1.
 | 3. Logging | Event subscribers and persistent QSO/log-entry model; ADIF import/export, LoTW and QRZ adapters. |
 | 4. Contest engine | A rules module consuming logged QSO events; dupes, multipliers, scoring, Cabrillo export and N1MM integration. |
 | 5. SO2R | Explicit radio IDs, independent source and control instances, and radio-aware events and UI. |
+| Local monitoring output | One-way WSJT-X UDP (schema 2) with per-slice identities, ordered status and decode records, and independent fixtures. |
+| DX cluster / RBN | Independent, explicitly enabled receive-event subscribers; no implementation in v1. |
 
 Each milestone needs its own specification, validation and operator controls;
 none is implied by the v1 receive-only interfaces.

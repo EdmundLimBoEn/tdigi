@@ -14,7 +14,7 @@ const STDOUT_LIMIT: usize = 128 * 1024;
 const STDERR_LIMIT: usize = 8 * 1024;
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Mode {
     Ft8,
@@ -108,6 +108,25 @@ impl fmt::Display for Decode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Depth {
+    Fast,
+    #[default]
+    Normal,
+    Deep,
+}
+
+impl Depth {
+    const fn argument(self) -> &'static str {
+        match self {
+            Self::Fast => "1",
+            Self::Normal => "2",
+            Self::Deep => "3",
+        }
+    }
+}
+
 pub struct Jt9Backend {
     executable: PathBuf,
     workdir: TempDir,
@@ -115,6 +134,7 @@ pub struct Jt9Backend {
     dial_hz: i64,
     timeout: Duration,
     mode: Mode,
+    depth: Depth,
 }
 
 impl Jt9Backend {
@@ -123,6 +143,16 @@ impl Jt9Backend {
     }
 
     pub fn with_mode(path: &Path, slice: String, dial_hz: i64, mode: Mode) -> Result<Self> {
+        Self::with_depth(path, slice, dial_hz, mode, Depth::Normal)
+    }
+
+    pub fn with_depth(
+        path: &Path,
+        slice: String,
+        dial_hz: i64,
+        mode: Mode,
+        depth: Depth,
+    ) -> Result<Self> {
         if mode == Mode::Cw {
             return Err("CW is not a jt9 mode".into());
         }
@@ -140,6 +170,7 @@ impl Jt9Backend {
             dial_hz,
             timeout: Duration::from_secs(30),
             mode,
+            depth,
         })
     }
 
@@ -219,7 +250,7 @@ impl Jt9Backend {
                 "-m",
                 "1",
                 "-d",
-                "2",
+                self.depth.argument(),
                 "-w",
                 "0",
                 "-a",
@@ -563,6 +594,34 @@ mod tests {
             utc: UTC,
             pcm: vec![0; FRAMES_PER_SLOT],
             clipped: 0,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configured_depth_reaches_jt9_for_both_digital_modes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        for mode in [Mode::Ft8, Mode::Ft4] {
+            for (depth, expected) in [(Depth::Fast, "1"), (Depth::Normal, "2"), (Depth::Deep, "3")]
+            {
+                let exe = dir.path().join(format!("decoder-{mode}-{expected}"));
+                fs::write(&exe, format!("#!/bin/sh\ntest \"$6\" = -d && test \"$7\" = {expected} || exit 12\necho '<DecodeFinished> 0 0 0'\n")).unwrap();
+                fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+                let mut backend =
+                    Jt9Backend::with_depth(&exe, "slice".into(), 14_074_000, mode, depth).unwrap();
+                let slot = Slot {
+                    utc: UTC,
+                    pcm: vec![0; mode.frames_per_slot()],
+                    clipped: 0,
+                };
+                assert!(
+                    backend
+                        .decode_slot(slot, &Cancel::new())
+                        .unwrap()
+                        .is_empty()
+                );
+            }
         }
     }
 

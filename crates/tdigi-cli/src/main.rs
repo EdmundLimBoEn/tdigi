@@ -281,7 +281,8 @@ fn run(cli: Cli) -> Result<()> {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
         Ok(source) => {
-            let session = Session::new_multi(source, &config.slices, &jt9)?;
+            let session =
+                Session::new_multi_with_depth(source, &config.slices, &jt9, config.depth)?;
             let progress = session.progress();
             let result = session.run_received(
                 &cancel,

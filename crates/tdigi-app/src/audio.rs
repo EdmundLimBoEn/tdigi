@@ -320,13 +320,13 @@ pub struct CpalSink {
 }
 
 impl CpalSink {
-    pub fn open(live: bool) -> Result<Self> {
+    pub fn open(live: bool, output: String) -> Result<Self> {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let (stop_tx, stop_rx) = mpsc::channel();
 
         // The stream stays on its owning backend thread (also on WASAPI).
         let stream_thread = thread::Builder::new().name("speaker-output".into()).spawn(
-            move || match open_stream() {
+            move || match open_stream(&output) {
                 Ok((queue, rate, stream)) => {
                     if ready_tx.send(Ok((queue, rate))).is_ok() {
                         let _ = stop_rx.recv();
@@ -474,10 +474,29 @@ fn select_config(
         .ok_or_else(|| "No supported mono or stereo PCM audio output configuration".into())
 }
 
-fn open_stream() -> Result<(Arc<PcmQueue>, u32, Stream)> {
-    let device = cpal::default_host()
-        .default_output_device()
-        .ok_or("No audio output device")?;
+pub fn output_devices() -> Vec<(String, String)> {
+    cpal::default_host()
+        .output_devices()
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(|device| {
+            Some((
+                device.id().ok()?.to_string(),
+                device.description().ok()?.name().to_owned(),
+            ))
+        })
+        .collect()
+}
+
+fn open_stream(output: &str) -> Result<(Arc<PcmQueue>, u32, Stream)> {
+    let host = cpal::default_host();
+    let device = if output == "default" {
+        host.default_output_device()
+    } else {
+        host.device_by_id(&output.parse()?)
+    }
+    .ok_or("No audio output device")?;
     let default = device.default_output_config()?;
     let ranges = device.supported_output_configs().ok().into_iter().flatten();
     let preferred = select_config(default, ranges)?;

@@ -68,13 +68,23 @@
       </div>
     </details>
     <span class="spacer"></span>
-    <span class="legend"><b class="cq">CQ</b> calling <span id="own-legend" hidden><b id="own-call"></b> own call</span></span>
+    <span class="legend"><span id="cq-legend"><b class="cq">CQ</b> calling</span> <span id="own-legend" hidden><b id="own-call"></b> own call</span> <span id="new-dxcc-legend" hidden><b>New DXCC</b></span> <span id="new-grid-legend" hidden><b>New Grid</b></span></span>
     <span id="sgt">SGT —</span><span id="utc">UTC —</span>
   </div>
 </footer>
 <dialog id="drawer" aria-labelledby="settings-title">
   <div class="banner">SWL MODE — RX ONLY, TX DISABLED</div><header><h2 id="settings-title">Receive settings</h2><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
+  <nav id="settings-tabs" role="tablist" aria-label="Settings">
+    <button type="button" role="tab" id="tab-general" aria-controls="panel-general" aria-selected="true">General</button>
+    <button type="button" role="tab" id="tab-receiver" aria-controls="panel-receiver" aria-selected="false" tabindex="-1">Receiver</button>
+    <button type="button" role="tab" id="tab-audio" aria-controls="panel-audio" aria-selected="false" tabindex="-1">Audio</button>
+    <button type="button" role="tab" id="tab-frequencies" aria-controls="panel-frequencies" aria-selected="false" tabindex="-1">Frequencies</button>
+    <button type="button" role="tab" id="tab-reporting" aria-controls="panel-reporting" aria-selected="false" tabindex="-1">Reporting</button>
+    <button type="button" role="tab" id="tab-colors" aria-controls="panel-colors" aria-selected="false" tabindex="-1">Colors</button>
+    <button type="button" role="tab" id="tab-advanced" aria-controls="panel-advanced" aria-selected="false" tabindex="-1">Advanced</button>
+  </nav>
   <p id="edit-status" role="status"></p>
+  <section id="panel-receiver" role="tabpanel" aria-labelledby="tab-receiver" hidden>
   <details id="source-picker" open>
     <summary>Source</summary>
     <form id="source-form">
@@ -137,6 +147,61 @@
     <input id="fallback" type="text" placeholder="Absolute path to jt9" spellcheck="false">
     <p>TDIGI checks PATH and standard WSJT-X installation folders before this path.</p>
     <button id="apply" type="submit">Apply settings</button>
+  </form>
+  </section>
+  <form id="preferences-form">
+    <section id="panel-general" role="tabpanel" aria-labelledby="tab-general">
+      <h3>Station Details</h3>
+      <div class="fields">
+        <div><label for="my-call">My Call:</label><input id="my-call" type="text" maxlength="32" spellcheck="false" autocapitalize="characters"></div>
+        <div><label for="my-grid">My Grid:</label><input id="my-grid" type="text" maxlength="6" spellcheck="false"></div>
+      </div>
+      <label for="iaru-region">IARU Region:</label>
+      <select id="iaru-region"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+      <h3>Station Information</h3>
+      <label for="station-antenna">Antenna Description</label><input id="station-antenna" type="text" maxlength="128">
+      <dl class="settings-status"><dt>Clock sync</dt><dd id="clock-sync">Unavailable</dd><dt>Observed</dt><dd id="clock-observed">—</dd></dl>
+    </section>
+    <section id="panel-audio" role="tabpanel" aria-labelledby="tab-audio" hidden>
+      <h3>Listen</h3>
+      <label for="audio-output">Output:</label>
+      <select id="audio-output"></select>
+      <p id="audio-device-status" role="status"></p>
+    </section>
+    <section id="panel-frequencies" role="tabpanel" aria-labelledby="tab-frequencies" hidden>
+      <h3>Working Frequencies</h3>
+      <label for="frequency-band">Band</label><select id="frequency-band"></select>
+      <div id="frequency-rows"></div>
+      <button id="frequency-add" type="button">Add</button><button id="frequency-reset" type="button">Reset</button>
+    </section>
+    <section id="panel-reporting" role="tabpanel" aria-labelledby="tab-reporting" hidden>
+      <h3>PSK Reporter</h3>
+      <p>Receiver call, grid, antenna (if supplied) and decoded sender data are sent to public PSK Reporter.</p>
+      <label class="check-label"><input id="reporting-enabled" type="checkbox"> Enable PSK Reporter Spotting</label>
+      <button type="button" id="reporting-disable" hidden>Disable spotting</button>
+      <dl class="settings-status">
+        <dt>Enabled</dt><dd id="reporting-state">—</dd>
+        <dt>Eligible</dt><dd id="reporting-eligible">—</dd>
+        <dt>Queued</dt><dd id="reporting-queued">0</dd>
+        <dt>Sent (UDP)</dt><dd id="reporting-sent">0</dd>
+        <dt>Datagrams</dt><dd id="reporting-datagrams">0</dd>
+        <dt>Dropped</dt><dd id="reporting-dropped">0</dd>
+        <dt>Deduplicated</dt><dd id="reporting-deduplicated">0</dd>
+        <dt>Expired</dt><dd id="reporting-expired">0</dd>
+        <dt>Last send (UTC)</dt><dd id="reporting-last-send">—</dd>
+        <dt>Last error</dt><dd id="reporting-error">—</dd>
+      </dl>
+    </section>
+    <section id="panel-colors" role="tabpanel" aria-labelledby="tab-colors" hidden>
+      <h3>Colors</h3>
+      <p>New Grid / New DXCC: Heard this session</p>
+      <div id="color-rules"></div>
+    </section>
+    <section id="panel-advanced" role="tabpanel" aria-labelledby="tab-advanced" hidden>
+      <label for="decode-depth">Decode depth</label>
+      <select id="decode-depth"><option value="fast">Fast</option><option value="normal">Normal</option><option value="deep">Deep</option></select>
+    </section>
+    <button id="preferences-apply" type="submit">Apply settings</button>
   </form>
   <p id="settings-error" class="error" role="alert" hidden></p>
 </dialog>

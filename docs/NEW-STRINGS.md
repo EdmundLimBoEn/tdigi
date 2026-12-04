@@ -155,3 +155,41 @@ Mockup 1 uses rose and amber for the RTTY and Olivia rails; we swapped them to c
 | `crates/tdigi-core/src/listen/audio.rs` | WAV sink closed | CI sink error. |
 | `crates/tdigi-core/src/radio.rs`, `source.rs`, `source/soapy.rs` | fixed source: hardware retune unavailable; fixed source: frequency outside usable RF span; VFO passband outside usable RF span; no supported RX centre fits VFO passband; RTL RX centre transition failed; reopen receiver; Soapy RX stream unavailable after failed centre transition | RX centre transition and source capability errors. |
 | `crates/tdigi-core/src/session.rs:777` | fixed or unsupported receiver centre | Reject a band retune before invalidating the current RF epoch. |
+
+## Receive settings and highlighting (PR E)
+
+WS labels below are from the pinned WS 3.2.0 inner `ws.tgz` (SHA-256
+`a30da4d10e157e5615ca063590a797d1923dacafe6c97c1261c21a1484debefe`);
+Qt mnemonic ampersands are not displayed in HTML. New wording is pending Edmund.
+
+| Origin in desktop UI | Text | Source / purpose |
+| --- | --- | --- |
+| `ui/index.html:77–84` | Settings; General; Receiver; Audio; Frequencies; Reporting; Colors; Advanced | Settings/Receiver from existing drawer; WS `Configuration.ui:96,1848,2824,2305,3036,3425`. |
+| `ui/index.html:154–163` | Station Details; My Call:; My Grid:; IARU Region:; Station Information; Antenna Description | WS `Configuration.ui:105,115,136,167,2976` and `models/StationList.cpp:374`. |
+| `ui/index.html:163`; `ui/preferences.js:230–231` | Clock sync; Observed; Synchronized; Unsynchronized; Unavailable; — | Clock sync from mockup 1 (`tdigi-1-contest.html:880`); statuses and observation timestamp pending Edmund. No invented numeric offset. |
+| `ui/index.html:166–169`; `ui/preferences.js:119–123` | Listen; Output:; System default; Audio unavailable | Existing Listen controls; WS `Configuration.ui:1876`; default and device failure pending Edmund. |
+| `ui/index.html:172–175`; `ui/preferences.js:127,161–184` | Working Frequencies; Band; {meters} m; Mode; Frequency (MHz) | WS `Configuration.ui:2933`; `models/StationList.cpp:372`; `models/FrequencyList.cpp:1216–1219`; existing meter labels. |
+| `ui/index.html:175`; `ui/preferences.js:171,179,182–184` | Add; Reset; Remove; Enabled; {mode} frequency (MHz); {mode} enabled | Frequency override controls and accessible names pending Edmund. |
+| `ui/index.html:178–180` | PSK Reporter; Enable PSK Reporter Spotting | WS `Configuration.ui:2495,2504`. |
+| `ui/index.html:179,181–192`; `ui/preferences.js:232–236` | Receiver call, grid, antenna (if supplied) and decoded sender data are sent to public PSK Reporter.; Disable spotting; Enabled; Eligible; Queued; Sent (UDP); Datagrams; Dropped; Deduplicated; Expired; Last send (UTC); Last error; Yes; No; — | Explicit disclosure, immediate disable, sender-record counts and local UDP send state; no claim of confirmed public collector delivery. Pending Edmund. |
+| `ui/index.html:71,196–197`; `ui/preferences.js:6–9` | Colors; CQ in message; My Call in message; New DXCC; New Grid | WS `Configuration.ui:3036`, `models/DecodeHighlightingModel.cpp:136–141`. |
+| `ui/index.html:197`; `ui/preferences.js:71–73` | New Grid / New DXCC: Heard this session; Foreground; Background; {rule} foreground; {rule} background | Novelty is received only, not worked-before; palette controls/accessibility pending Edmund. |
+| `ui/feed.js` | {rule} · {message} | Accessibility and tooltip label for the applicable highlight. |
+| `ui/index.html:201–204` | Decode depth; Fast; Normal; Deep; Apply settings | Depth label pending Edmund; levels WS `widgets/mainwindow.ui:5135,5210,5221`; existing Apply settings. |
+| `ui/preferences.js:14,16,264–265` | Enter MHz with up to six decimal places; Invalid frequency; Invalid call; Invalid locator | Frequency and identity draft validation (first reused from listening). Pending Edmund. |
+
+PSK Reporter and settings backend diagnostics are displayed verbatim in the
+existing error/status regions. New potential reporter diagnostics pending Edmund:
+“offline smoke transport” (test only), “valid My Call and My Grid are required for
+reporting”, “control character in receiver identity”, “invalid UTC clock for
+reporter”, “invalid receiver metadata”, “invalid sender metadata”, “no sender
+record fits packet”, “no collector address”, “partial UDP datagram”, and
+system resolver/socket error text. See `tdigi-core/src/reporter/` and
+`tdigi-core/src/settings.rs` for validation details.
+
+Country data: `ui/cty-data.js` derived from WS 3.2.0's original `cty.dat`
+(SHA-256 `9035018118c2402537d989583feb8d3f724203bd7da96b21804329c0270e95e7`);
+copyright/permission notice `ui/cty.dat_copyright.txt` is reproduced in the
+packaged THIRD-PARTY-NOTICES. Exact calls, longest matching prefixes and portable
+prefixes identify entity novelty; WAE-only and unknown entities do not claim
+DXCC novelty.

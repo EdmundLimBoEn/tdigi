@@ -10,7 +10,7 @@ pacman -Syu --needed --noconfirm \
     qt5-base qt5-declarative fftw hamlib boost-libs libgcc libgfortran libgomp \
     libstdc++ libusb portaudio qt5-multimedia qt5-serialport readline \
     asciidoc asciidoctor boost cmake gcc-fortran ninja qt5-tools \
-    python xorg-server-xvfb xorg-xauth dbus imagemagick ttf-dejavu mesa
+    python python-pip xorg-server-xvfb xorg-xauth dbus imagemagick ttf-dejavu mesa
 
 useradd -m -s /bin/bash builder
 install -d -o builder -g builder "$work"
@@ -80,6 +80,7 @@ pacman -Q >> "$out/build-manifest.txt"
     as_builder env CARGO_BUILD_JOBS=2 cargo test --locked --release -p tdigi-core -p tdigi-cli --features soapy -- --nocapture
     trap 'if [[ -d "$work/smoke" ]]; then cp -r "$work/smoke" "$out/"; fi' EXIT
     as_builder bash scripts/smoke-ui.sh --app /usr/bin/tdigi-desktop --out "$work/smoke"
+    as_builder bash scripts/verify-pskreporter.sh "$work/smoke/pskreporter" "$work/smoke"
 )
 python3 - "$work/smoke/idle.json" <<'PYTHON'
 import json, sys

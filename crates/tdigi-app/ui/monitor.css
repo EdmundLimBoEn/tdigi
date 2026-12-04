@@ -162,3 +162,31 @@ dialog p:empty { display: none; }
 .h-cw .row.low-confidence .message { color:var(--dim); }
 .cw-transcript { flex:0 1 auto;margin:0;padding:6px 8px;border-bottom:1px solid var(--line);font:13px/1.4 var(--mono);color:var(--text);max-height:4.2em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere; }
 .cw-transcript[hidden] { display:none; }
+
+/* Settings drawer */
+#drawer { width: min(510px, 100vw); }
+#settings-tabs { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 4px; margin-bottom: 14px; }
+#tab-advanced { grid-column: span 2; }
+#settings-tabs button { padding: 5px 3px; }
+#settings-tabs button[aria-selected="true"] { border-color: var(--mint); color: var(--mint); background: var(--cqbg); }
+#preferences-form { min-width: 0; }
+#preferences-apply { margin-top: 22px; }
+#preferences-apply:not(:disabled) { background:#134e36;color:#ecfdf5;border-color:#1d6b4a; }
+#preferences-form input[type=checkbox] { width: auto; margin: 0; accent-color: var(--mint); }
+#preferences-form input[type=color] { padding: 2px; width: 100%; height: 32px; }
+#preferences-form .check-label { display: flex; gap: 8px; align-items: center; }
+.settings-status { display: grid; grid-template-columns: minmax(120px,auto) minmax(0,1fr); gap: 9px 12px; font-size: 12px; }
+.settings-status dt { color: var(--dim); }
+.settings-status dd { margin: 0; overflow-wrap: anywhere; }
+.frequency-row { display: grid; grid-template-columns: 70px minmax(0,1fr) 67px auto; gap: 6px; align-items: end; padding: 4px 0 12px; border-bottom: 1px solid var(--line); }
+.frequency-row label { font-size: 11px; margin-top: 8px; }
+.frequency-row input[type=text] { font-family: ui-monospace,monospace; }
+#frequency-add,#frequency-reset,#reporting-disable { margin: 12px 4px 0 0; }
+.color-rule { display: grid; grid-template-columns: minmax(0,1fr) 86px 86px; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+.color-rule .check-label { margin-top: 28px; }
+.row[data-highlight] { background: var(--highlight-bg); color: var(--highlight-fg); }
+.row[data-highlight] td { color: inherit; }
+.row[data-highlight] .message { border-inline-start: 2px solid currentColor; }
+.row[data-highlight="new_grid"] .message { border-inline-start-style: dotted; }
+.row[data-highlight="new_dxcc"] .message { border-inline-start-style: dashed; }
+.row[data-highlight="own_call"] .message { border-inline-start: 3px double currentColor; }

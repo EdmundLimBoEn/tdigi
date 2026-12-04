@@ -42,7 +42,10 @@ fn selected_source_and_band_are_persisted_atomically() {
             .is_err()
     );
     assert_eq!(fs::read(&path).unwrap(), saved);
-    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    assert!(fs::read_dir(path.parent().unwrap()).unwrap().all(|entry| {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        name == "last-receiver.json" || name.ends_with(".lock")
+    }));
 }
 
 #[test]
@@ -596,4 +599,74 @@ fn band_presets_apply_supported_slices_and_preserve_swl() {
         controller.status().config_revision,
         selected.config_revision
     );
+}
+
+#[test]
+fn settings_apply_resolves_ft4_only_and_rejects_empty_or_invalid_plan() {
+    use tdigi_core::{decoder::Mode, settings::WorkingFrequency};
+    let controller = Controller::default();
+    let initial = controller
+        .select_source(0, rtl("127.0.0.1:1234".into()))
+        .unwrap();
+    let mut candidate = controller.0.lock().unwrap().settings.clone();
+    for (mode, dial_hz, enabled) in [
+        (Mode::Ft8, 14_074_000, false),
+        (Mode::Ft4, 14_080_500, true),
+        (Mode::Cw, 14_059_300, false),
+    ] {
+        candidate.working_frequencies.push(WorkingFrequency {
+            region: 3,
+            meters: 20,
+            mode,
+            dial_hz,
+            enabled,
+        });
+    }
+    controller
+        .apply_settings(initial.config_revision, candidate.clone())
+        .unwrap();
+    let status = controller.snapshot();
+    let requested = status.requested.as_ref().unwrap();
+    assert_eq!(requested.slices.len(), 1);
+    assert_eq!(requested.slices[0].mode, "FT4");
+    assert_eq!(requested.slices[0].dial_hz, 14_080_500);
+    assert_eq!(requested.slices[0].offset_hz, 30_500);
+    candidate.working_frequencies[1].enabled = false;
+    assert!(
+        controller
+            .apply_settings(status.config_revision, candidate)
+            .is_err()
+    );
+    assert_eq!(
+        controller.snapshot().config_revision,
+        status.config_revision
+    );
+    assert_eq!(
+        controller.snapshot().requested.as_ref().unwrap().dial_hz,
+        14_080_500
+    );
+}
+
+#[test]
+fn settings_consent_is_identity_bound_and_revoked_even_when_save_fails() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let controller = Controller::default().with_offline_reporter(true);
+    controller.configure_startup(path.clone());
+    let mut candidate = controller.0.lock().unwrap().settings.clone();
+    candidate.station.call = "N1DQ".into();
+    candidate.station.grid = "FN42hn".into();
+    candidate.reporting.psk_reporter.enabled = true;
+    controller.apply_settings(0, candidate).unwrap();
+    assert!(!controller.0.lock().unwrap().reporter.status().enabled);
+    let mut candidate = controller.0.lock().unwrap().settings.clone();
+    candidate.reporting.psk_reporter.enabled = true;
+    controller.apply_settings(1, candidate).unwrap();
+    assert!(controller.0.lock().unwrap().reporter.status().enabled);
+    let bytes = fs::read(&path).unwrap();
+    fs::write(&path, [bytes.as_slice(), b"\n# separate writer\n"].concat()).unwrap();
+    let mut candidate = controller.0.lock().unwrap().settings.clone();
+    candidate.reporting.psk_reporter.enabled = false;
+    assert!(controller.apply_settings(2, candidate).is_err());
+    assert!(!controller.0.lock().unwrap().reporter.status().enabled);
 }

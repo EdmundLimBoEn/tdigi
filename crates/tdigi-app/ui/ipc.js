@@ -15,6 +15,7 @@ let smokeBand = false;
 let bandStages = new Set();
 let observationRunning = false, recovering = false, perfEndpoint, perfStart, perfResult;
 let smokeListen = false, smokeListenStarted = false, smokeListenDone = false;
+let smokeSettings = false, settingsSource;
 const feed = new Feed(), scope = new Scope();
 const listener = new ListenControls(scope, invoke, () => state, render);
 
@@ -32,7 +33,29 @@ function formatGain(gain) {
   return gain?.manualDb == null ? "—" : gain.manualDb + " dB";
 }
 
-const drawer = new ReceiverSettings(invoke, () => state, render, updateControls);
+const drawer = new ReceiverSettings(invoke, () => state, render, updateControls, (snapshot,rebuild) => {
+  if (rebuild) drawer.revision = snapshot.revision;
+  feed.setPreferences(snapshot);
+  updateStation();
+});
+function updateStation() {
+  const settings = drawer.preferences.snapshot?.settings;
+  const call = settings && (!state || drawer.preferences.snapshot.revision === state.configRevision)
+    ? settings.station.call : sessionPlan(state ?? {})?.stationCall ?? "";
+  text("station", call);
+  text("own-call", call);
+  for (const [rule,id] of [["cq","cq-legend"],["own_call","own-legend"],["new_grid","new-grid-legend"],["new_dxcc","new-dxcc-legend"]]) {
+    const legend = el(id);
+    const config = settings?.highlights[rule];
+    legend.hidden = rule === "own_call" ? !call || config?.enabled === false : config ? !config.enabled : rule !== "cq";
+    if (config) {
+      const tag = legend.querySelector("b");
+      tag.style.backgroundColor = config.bg;
+      tag.style.color = config.fg;
+    }
+  }
+}
+let preferencesRefreshing = false;
 let bands = [], queuedBand = null, inFlightBand = null;
 function installBands(presets) {
   bands = presets;
@@ -86,7 +109,11 @@ function render(snapshot) {
   const selectedPlan = sessionPlan(state);
   const plan = displayPlan(state);
   text("dial", plan ? mhz(plan.dialHz) : "—");
-  const selectedBand = bandFor(bands, plan?.dialHz);
+  const preferences = drawer.preferences.snapshot;
+  const bandPlan = preferences?.settings.receive_plan;
+  const selectedBand = bandPlan?.kind === "band" && preferences.revision === state.configRevision &&
+      (!state.sessionId || state.sessionRevision === state.configRevision || state.phase === "idle")
+    ? bands.find(band=>band.meters===bandPlan.meters) : bandFor(bands, plan?.dialHz);
   if (!state.retuning && !commandPending) inFlightBand = null;
   text("band", selectedBand ? selectedBand.meters + " m" : "");
   el("band").hidden = !selectedBand;
@@ -95,10 +122,7 @@ function render(snapshot) {
     button.classList.toggle("on", on);
     button.setAttribute("aria-pressed", String(on));
   }
-  const call = selectedPlan?.stationCall ?? "";
-  text("station", call);
-  text("own-call", call);
-  el("own-legend").hidden = !call;
+  updateStation();
   text("center", plan ? mhz(plan.centerHz) : "—");
   text("rate", plan ? formatRate(plan.rateHz) : "—");
   const gain = formatGain(selectedPlan?.gain);
@@ -137,6 +161,10 @@ function render(snapshot) {
   updateControls();
   showError(state.lastError);
   if (!state.retuning && state.phase !== "starting") void flushBand();
+  if (!drawer.busy && !preferencesRefreshing && drawer.preferences.snapshot?.revision !== state.configRevision) {
+    preferencesRefreshing = true;
+    drawer.preferences.refresh().catch(showError).finally(()=>{ preferencesRefreshing=false; });
+  }
   observe();
 }
 
@@ -204,6 +232,7 @@ function observe() {
     }
     return;
   }
+  if (smokeSettings) return;
   if (!smoke || smokeSent || heartbeats.length < 2 || !state || ((smokeCloseActive || perfEndpoint) ? state.phase !== "running" : active(state)) || (smokeReplay && state.sessionId === 0)) return;
   if (observationRunning || records.length !== Math.min(state.decodedRecords, 500)
       || (state.spectrumSequence && scope.frame?.sequence !== state.spectrumSequence)) return;
@@ -461,7 +490,7 @@ async function completedReplayChecks() {
   const resized = scope.observe();
   scope.canvas.style.width = width;
   await paint();
-  drawer.open();
+  await drawer.open();
   const dialog = el("drawer");
   const controls = drawer.focusable();
   const first = controls[0], last = controls.at(-1);
@@ -481,6 +510,149 @@ async function completedReplayChecks() {
     source: el("source").title, after: scope.observe() };
 }
 
+async function settingsCheckpoint(stage, observation = {}) {
+  await paint();
+  const preferences = await invoke("get_settings");
+  const deadline = performance.now() + 20000;
+  while (performance.now() < deadline) {
+    if (await invoke("smoke_settings_checkpoint", {stage,observation:{
+      ...observation, preferences, drawer:el("drawer").open, tab:drawer.preferences.activeTab,
+      rows:[...el("panels").querySelectorAll(".row")].map(row => ({
+        message:row.querySelector(".message")?.textContent, mode:row.dataset.mode, highlight:row.dataset.highlight,
+        background:getComputedStyle(row).backgroundColor, color:getComputedStyle(row).color
+      }))
+    }})) return;
+    await new Promise(resolve => setTimeout(resolve,75));
+  }
+  throw new Error("Settings checkpoint timeout: " + stage);
+}
+
+async function settingsApply() {
+  await waitFor(() => !el("preferences-apply").disabled, "Settings apply available");
+  const revision = drawer.preferences.revision;
+  el("preferences-apply").click();
+  await waitFor(() => !drawer.busy && drawer.preferences.revision > revision &&
+    state.configRevision >= drawer.preferences.revision,"Settings committed");
+}
+
+async function liveMessages(session,messages) {
+  const deadline = performance.now()+85000;
+  while (performance.now() < deadline) {
+    if (state.sessionId === session && messages.every(message => records.some(record => record.message === message))) {
+      await paint();
+      return;
+    }
+    if (state.lastError || state.phase === "failed") throw new Error("Live receive failed: " + state.lastError?.message);
+    await new Promise(resolve=>setTimeout(resolve, 100));
+  }
+  throw new Error("Fixture messages missing: " + records.map(record=>record.message).join(", "));
+}
+
+function change(id,newValue) {
+  const node = el(id);
+  node.value = newValue;
+  node.dispatchEvent(new Event("input",{bubbles:true}));
+  node.dispatchEvent(new Event("change",{bubbles:true}));
+}
+
+async function settingsChecks() {
+  await drawer.open();
+  const prefs = drawer.preferences;
+  if (!settingsSource) {
+    await settingsCheckpoint("restart",{call:el("my-call").value,grid:el("my-grid").value});
+    await settingsCheckpoint("done");
+    return;
+  }
+  const initial = prefs.snapshot;
+  if (initial.settings.station.call || initial.reporter.enabled) throw new Error("Nonempty first-run profile");
+  el("tab-general").focus();
+  el("tab-general").dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true,cancelable:true}));
+  const keyboardTab = document.activeElement === el("tab-receiver") && prefs.activeTab === "receiver";
+  el("tab-receiver").dispatchEvent(new KeyboardEvent("keydown",{key:"Home",bubbles:true,cancelable:true}));
+  change("my-grid","ZZ99");
+  el("preferences-apply").click();
+  await waitFor(()=>!drawer.busy && !el("settings-error").hidden,"Invalid grid rejected");
+  const invalidFocus = document.activeElement === el("my-grid");
+  const invalidUntouched = (await invoke("get_settings")).revision === initial.revision;
+  change("my-call","K1ABC");
+  change("my-grid","FN42");
+  el("dismiss").click();
+  await drawer.open();
+  const cancelDiscarded = !el("my-call").value && !el("my-grid").value;
+  change("my-call","N1DQ");
+  change("my-grid","FN42hn");
+  await settingsApply();
+  await settingsCheckpoint("general",{keyboardTab,invalidFocus,invalidUntouched,cancelDiscarded,
+    call:el("my-call").value,grid:el("my-grid").value});
+  el("tab-receiver").click();
+  change("kind","rtlTcp");
+  change("endpoint",settingsSource);
+  el("select-source").click();
+  await waitFor(()=> !drawer.busy && state.requested?.source === "rtlTcp" && !el("settings-form").hidden, "Select loopback tuner");
+  change("rate-input","240000");
+  el("apply").click();
+  await waitFor(()=>!drawer.busy && !el("drawer").open && state.requested?.rateHz === 240000, "Apply actual rate");
+  await drawer.open();
+  el("tab-frequencies").click();
+  change("frequency-band","20");
+  const cw = el("frequency-rows").querySelector('[data-mode=CW] input[type=checkbox]');
+  if(cw?.checked) cw.click();
+  await settingsApply();
+  el("tab-reporting").click();
+  el("reporting-enabled").click();
+  await settingsApply();
+  el("dismiss").click();
+  const firstSession = state.sessionId + 1;
+  el("start").click();
+  const ft8 = ["CQ K1ABC FN42","K1ABC W9XYZ -12"], ft4 = ["CQ K2ABC FN31","K2ABC W1XYZ -09"];
+  await liveMessages(firstSession,[...ft8,...ft4]);
+  await settingsCheckpoint("mixed");
+  await drawer.open();
+  el("tab-reporting").click();
+  const sendDeadline=performance.now()+20000;
+  while (performance.now()<sendDeadline && prefs.snapshot.reporter.sent===0) {
+    await prefs.refresh();
+    await new Promise(resolve=>setTimeout(resolve,200));
+  }
+  await settingsCheckpoint("reporting",{status:el("reporting-state").textContent,sent:el("reporting-sent").textContent});
+  el("reporting-disable").click();
+  await waitFor(()=>!drawer.busy && !prefs.snapshot.reporter.enabled,"Immediate reporter disable");
+  el("tab-general").click();
+  change("my-call","K1ABC");
+  el("tab-colors").click();
+  change("bg-own_call","#284360");
+  for (const rule of ["new_grid","new_dxcc"]) if(!el("rule-"+rule).checked) el("rule-"+rule).click();
+  await settingsApply();
+  el("dismiss").click();
+  await settingsCheckpoint("colors-feed",{sameSession:state.sessionId===firstSession});
+  el("stop").click();
+  await waitFor(()=>!active(state),"Stop receive");
+  await drawer.open();
+  el("tab-frequencies").click();
+  change("frequency-band","20");
+  const frequencyRow = mode => el("frequency-rows").querySelector('[data-mode='+mode+']');
+  frequencyRow("FT8").querySelector("input[type=checkbox]").click();
+  const input = frequencyRow("FT4").querySelector("input[type=text]");
+  input.value="14.080100";
+  input.dispatchEvent(new Event("input",{bubbles:true}));
+  await settingsApply();
+  await settingsCheckpoint("frequencies");
+  // Reject an out-of-band active edit without changing the committed plan.
+  const revision = prefs.revision;
+  const invalid = frequencyRow("FT4").querySelector("input[type=text]");
+  invalid.value="1.000000";
+  invalid.dispatchEvent(new Event("input",{bubbles:true}));
+  el("preferences-apply").click();
+  await waitFor(()=>!drawer.busy && !el("settings-error").hidden,"Invalid dial rejected");
+  const invalidDialUntouched=(await invoke("get_settings")).revision===revision;
+  el("dismiss").click();
+  const secondSession=state.sessionId+1;
+  el("start").click();
+  await liveMessages(secondSession,ft4);
+  await settingsCheckpoint("feed-ft4-only",{invalidDialUntouched});
+  await settingsCheckpoint("done");
+}
+
 function subscribe(name, handler) {
   return listen(name, event => state && !recovering ? handler(event.payload) : pending.push([handler, event.payload]));
 }
@@ -490,13 +662,16 @@ try {
   await subscribe("tdigi-decode", decodeDelta);
   await subscribe("tdigi-spectrum", receiveSpectrum);
   await listen("tdigi-heartbeat", event => heartbeat(event.payload));
-  [smoke, smokeReplay, smokeCloseActive, perfEndpoint, smokeListen, smokeBand] = await invoke("smoke_enabled");
+  [smoke, smokeReplay, smokeCloseActive, perfEndpoint, smokeListen, smokeBand, smokeSettings, settingsSource] = await invoke("smoke_enabled");
   installBands(await invoke("band_presets"));
   applySnapshot(await invoke("get_state"));
+  await drawer.preferences.refresh();
   const initialEvents = pending;
   pending = [];
   for (const [handler, payload] of initialEvents) handler(payload);
   render(await invoke("view_ready"));
+  await drawer.preferences.refresh();
+  if (smokeSettings) await settingsChecks();
   if (perfEndpoint) {
     render(await invoke("select_source", { selection: {type: "rtlTcp", endpoint: perfEndpoint, profile: "tuner"}, expectedRevision: state.configRevision }));
     render(await invoke("set_receiver", { receiver: {rateHz: 240000, centerHz: 14050000, offsetHz: 24000, gain: "auto"}, expectedRevision: state.configRevision }));

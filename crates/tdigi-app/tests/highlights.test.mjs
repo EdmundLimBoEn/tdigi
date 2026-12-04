@@ -1,0 +1,43 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { HighlightReducer, entityForCall } from "../ui/highlights.js";
+import { mhzToHz } from "../ui/preferences.js";
+
+const rules = Object.fromEntries(["own_call","cq","new_grid","new_dxcc"].map(name => [name,{enabled:true,fg:"#ffffff",bg:"#234567"}]));
+const decode = (ordinal, message, sender, grid, sessionId = 1) => ({ordinal,message,sessionId,mode: ordinal % 2 ? "FT8" : "FT4",parsedMessage:{sender,grid}});
+
+test("CTY exact exceptions, longest prefix, portable prefixes and WAE-only status", () => {
+  assert.equal(entityForCall("9M6/N1UR"), "1S");
+  assert.equal(entityForCall("9M6AAA"), "9M6");
+  assert.equal(entityForCall("EA8/W1AW/P"), "EA8");
+  assert.equal(entityForCall("W1AW/P"), "K");
+  assert.equal(entityForCall("W1AW/MM"), null);
+  assert.equal(entityForCall("W1AW/AM"), null);
+  assert.equal(entityForCall("IT9ABC"), null);
+  assert.equal(entityForCall("000000"), null);
+});
+
+test("novelty is consumed once, across slices, independent of current display rules", () => {
+  const reducer = new HighlightReducer();
+  const records = [decode(1,"CQ K1ABC FN42","K1ABC","FN42"),decode(2,"K1ABC K2ABC FN42ab","K2ABC","FN42ab"),
+    decode(3,"K1ABC G2XYZ IO91","G2XYZ","IO91"),decode(4,"K1ABC K3XYZ FN31","K3XYZ","FN31")];
+  reducer.ingest(records,1);
+  assert.equal(reducer.classify(records[0],"K1ABC",rules).rule,"own_call");
+  assert.equal(reducer.classify(records[0],"K1AB",rules).rule,"cq"); // never substring
+  assert.equal(reducer.classify(records[1],"",rules),null);
+  assert.equal(reducer.classify(records[2],"",rules).rule,"new_dxcc");
+  assert.equal(reducer.classify(records[3],"",rules).rule,"new_grid");
+  const noCq = {...rules,cq:{enabled:false}};
+  reducer.ingest(records,1);
+  assert.equal(reducer.classify(records[0],"",noCq).rule,"new_dxcc");
+  const noDxcc = {...noCq,new_dxcc:{enabled:false}};
+  assert.equal(reducer.classify(records[0],"",noDxcc).rule,"new_grid");
+  reducer.ingest([decode(1,"K2ABC K3XYZ FN31","K3XYZ","FN31",2)],2);
+  assert.equal(reducer.classify({ordinal:1,message:"K2ABC K3XYZ FN31"},"",rules).rule,"new_dxcc");
+});
+
+test("frequency entry converts decimal MHz exactly and rejects fractional Hz", () => {
+  assert.equal(mhzToHz("7.047500"),7047500);
+  assert.equal(mhzToHz("14.080001"),14080001);
+  for (const value of ["NaN","1e6","14.0800001","-14","0","Infinity",""]) assert.throws(() => mhzToHz(value));
+});

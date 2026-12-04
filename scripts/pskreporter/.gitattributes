@@ -1,0 +1,3 @@
+# Upstream fixtures retain original CRLF bytes for their pinned hashes.
+python-ipfix.patch -text -diff
+PSKReporter.IESpec -text

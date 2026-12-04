@@ -3,7 +3,7 @@ use crate::{
     Cancel, Decode, Result,
     config::{Slice, validate_slices},
     cw::{CwDecoder, CwEvent},
-    decoder::{Jt9Backend, Mode, Provenance},
+    decoder::{Depth, Jt9Backend, Mode, Provenance},
     slice::{AudioBlock, UsbSlice},
     slot::{Slot, SlotFramer},
     source::{GapKind, IqSource, ReadOutcome, SourceInfo},
@@ -427,6 +427,7 @@ pub struct Session {
     progress: Arc<SessionProgress>,
     source: Box<dyn IqSource>,
     jt9: std::path::PathBuf,
+    depth: Depth,
     slices: Vec<(SliceCapture, Option<Jt9Backend>)>,
 }
 
@@ -450,12 +451,22 @@ impl Session {
     }
 
     pub fn new_multi(source: Box<dyn IqSource>, slices: &[Slice], jt9: &Path) -> Result<Self> {
+        Self::new_multi_with_depth(source, slices, jt9, Depth::Normal)
+    }
+
+    pub fn new_multi_with_depth(
+        source: Box<dyn IqSource>,
+        slices: &[Slice],
+        jt9: &Path,
+        depth: Depth,
+    ) -> Result<Self> {
         let progress = Arc::new(SessionProgress::new(slices));
-        let slices = Self::build_slices(source.info(), slices, jt9)?;
+        let slices = Self::build_slices(source.info(), slices, jt9, depth)?;
         Ok(Self {
             progress,
             source,
             jt9: jt9.into(),
+            depth,
             slices,
         })
     }
@@ -464,6 +475,7 @@ impl Session {
         info: SourceInfo,
         slices: &[Slice],
         jt9: &Path,
+        depth: Depth,
     ) -> Result<Vec<(SliceCapture, Option<Jt9Backend>)>> {
         validate_slices(slices, info.rate_hz, info.rf_center_hz)?;
         slices
@@ -490,11 +502,12 @@ impl Session {
                     if config.mode == Mode::Cw {
                         None
                     } else {
-                        Some(Jt9Backend::with_mode(
+                        Some(Jt9Backend::with_depth(
                             jt9,
                             config.name.clone(),
                             dial,
                             config.mode,
+                            depth,
                         )?)
                     },
                 ))
@@ -597,6 +610,7 @@ impl Session {
             progress,
             mut source,
             jt9,
+            depth,
             mut slices,
         } = self;
         thread::scope(|scope| {
@@ -647,7 +661,7 @@ impl Session {
                         return Err("receiver settings differ from retune request".into());
                     }
                     progress.register_slices(&request.slices);
-                    slices = Self::build_slices(outcome.info, &request.slices, &jt9)?;
+                    slices = Self::build_slices(outcome.info, &request.slices, &jt9, depth)?;
                     if outcome.provenance != crate::radio::CentreProvenance::Verified {
                         for (slice, _) in &mut slices {
                             slice.paused = Some(SlicePhase::CentreUnverified);

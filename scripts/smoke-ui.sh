@@ -556,7 +556,7 @@ with subprocess.Popen([app, "--smoke-report", str(report), "--smoke-band-dir", s
         assert next(b for b in switched["layout"]["bands"] if b["selected"])["name"] == "40 m"
         assert {m["mode"]:m["dialHz"] for m in switched["layout"]["markers"] if m["mode"] in ("FT8", "FT4")} == {"FT8":7074000,"FT4":7047500}
         assert "RF 7010000" in (band_tmp / "retune-ok.log").read_text()
-        assert json.loads(settings.read_text())["source"]["freq_hz"] == 7010000
+        assert "freq_hz: 7010000" in (config_dir / "config.yaml").read_text()
         screenshot("switched")
         (band_tmp / "ready").touch()
         assert process.wait(timeout=15) == 0
@@ -641,4 +641,6 @@ with subprocess.Popen(args, cwd=tmp, env=env) as process:
                     os.kill(decoder_pid, signal.SIGKILL)
             except (FileNotFoundError, ProcessLookupError):
                 pass
+
+subprocess.run([sys.executable, "scripts/smoke-settings.py", app, str(tmp), str(out)],check=True)
 PY

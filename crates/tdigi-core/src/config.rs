@@ -2,7 +2,7 @@
 
 use crate::{
     Cancel, Result,
-    decoder::Mode,
+    decoder::{Depth, Mode},
     slice::validate_channel,
     source::{
         FileFormat, FileSource, Gain, IqSource, ReceiverProfile, RtlConfig, RtlSource, SourceInfo,
@@ -32,20 +32,22 @@ pub enum Profile {
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(rename = "station")]
-    _station: Option<Station>,
+    pub(crate) _station: Option<Station>,
     #[serde(deserialize_with = "deserialize_swl")]
     swl: bool,
     pub source: Source,
     pub slices: Vec<Slice>,
+    #[serde(skip)]
+    pub depth: Depth,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Station {
+pub(crate) struct Station {
     #[serde(rename = "call")]
-    _call: String,
+    pub(crate) _call: String,
     #[serde(rename = "tz")]
-    _tz: String,
+    pub(crate) _tz: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -201,7 +203,14 @@ impl Source {
                     return Err("manual gain must be finite".into());
                 }
             }
-            Self::File { .. } => {}
+            Self::File {
+                path, start_utc, ..
+            } => {
+                if path.as_os_str().is_empty() {
+                    return Err("IQ file path must be nonempty".into());
+                }
+                OffsetDateTime::parse(start_utc, &Rfc3339)?;
+            }
         }
         Ok(())
     }
@@ -271,6 +280,7 @@ impl Config {
             swl: true,
             source,
             slices,
+            depth: Depth::Normal,
         }
     }
 
@@ -331,7 +341,7 @@ fn auto_gain() -> String {
     "auto".into()
 }
 
-fn deserialize_swl<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn deserialize_swl<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<bool, D::Error> {
     struct SwlVisitor;
@@ -351,7 +361,7 @@ fn deserialize_swl<'de, D: serde::Deserializer<'de>>(
     deserializer.deserialize_any(SwlVisitor)
 }
 
-pub fn parse_config(input: &str) -> Result<Config> {
+pub(crate) fn parse_legacy_config(input: &str) -> Result<Config> {
     let mut options = serde_saphyr::Options::default();
     options.strict_booleans = true;
     let config: Config = serde_saphyr::from_str_with_options(input, options)?;
@@ -359,7 +369,14 @@ pub fn parse_config(input: &str) -> Result<Config> {
     Ok(config)
 }
 
-pub fn load_config(path: &Path) -> Result<Config> {
+pub fn parse_config(input: &str) -> Result<Config> {
+    if crate::settings::version(input)?.is_some() {
+        return crate::settings::Settings::parse(input)?.runtime();
+    }
+    parse_legacy_config(input)
+}
+
+pub(crate) fn read_file(path: &Path) -> Result<String> {
     use std::io::Read;
     let not_regular = || format!("not a regular config file: {}", path.display());
     if !path.metadata()?.is_file() {
@@ -372,12 +389,21 @@ pub fn load_config(path: &Path) -> Result<Config> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK);
     }
-    let mut file = options.open(path)?;
+    let file = options.open(path)?;
     if !file.metadata()?.is_file() {
         return Err(not_regular().into());
     }
     let mut input = String::new();
-    file.read_to_string(&mut input)?;
+    file.take(crate::settings::MAX_CONFIG_BYTES as u64 + 1)
+        .read_to_string(&mut input)?;
+    if input.len() > crate::settings::MAX_CONFIG_BYTES {
+        return Err("config file exceeds size limit".into());
+    }
+    Ok(input)
+}
+
+pub fn load_config(path: &Path) -> Result<Config> {
+    let input = read_file(path)?;
     let mut config = parse_config(&input)?;
     if let Source::File { path: iq, .. } = &mut config.source {
         *iq = path.parent().unwrap_or(Path::new(".")).join(&*iq);

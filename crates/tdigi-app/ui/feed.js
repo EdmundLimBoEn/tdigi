@@ -1,3 +1,4 @@
+import { HighlightReducer } from "./highlights.js";
 import { modes, configuredSlices, plannedSlices, sessionPlan, modeKey, freq, groupedFreq } from "./modes.js";
 
 const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
@@ -20,6 +21,7 @@ export class Feed {
     this.filter = document.getElementById("filter");
     this.filter.onchange = () => this.render(this.records ?? [], this.state, true);
     this.panels = new Map();
+    this.highlights = new HighlightReducer();
     for (const mode of modes) {
       const pane = element("section", "pane h-" + mode.key);
       pane.dataset.mode = mode.name;
@@ -58,12 +60,19 @@ export class Feed {
     }
   }
 
+  setPreferences(snapshot) {
+    this.preferences = snapshot;
+    this.render(this.records ?? [], this.state);
+  }
+
   render(records, state, force = false) {
     if (!state) return;
     const slices = configuredSlices(state);
     const planned = plannedSlices(state);
-    const call = sessionPlan(state)?.stationCall;
-    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.sliceStates, state.effective?.decoderPath, state.decodingPaused, state.sessionId]);
+    const call = this.preferences && this.preferences.revision === state.configRevision ? this.preferences.settings.station.call : sessionPlan(state)?.stationCall;
+    const rules = this.preferences?.settings.highlights;
+    this.highlights.ingest(records, state.sessionId);
+    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.sliceStates, state.effective?.decoderPath, state.decodingPaused, state.sessionId, this.preferences?.revision]);
     if (!force && key === this.key) return;
     this.key = key;
     this.records = records;
@@ -102,8 +111,16 @@ export class Feed {
         const row = element("tr", "row");
         row.dataset.session = record.sessionId;
         row.dataset.mode = record.mode;
-        if (cq(record)) row.classList.add("cq");
-        else if (call && record.message.split(/\s+/).some(token => token.replace(/^<([^<>]+)>$/, "$1").toUpperCase() === call.toUpperCase())) row.classList.add("own");
+        const highlight = this.highlights.classify(record, call, rules);
+        if (highlight) {
+          row.classList.add(highlight.rule === "own_call" ? "own" : highlight.rule);
+          if (highlight.fg && highlight.bg) {
+            row.dataset.highlight = highlight.rule;
+            row.style.setProperty("--highlight-fg",highlight.fg);
+            row.style.setProperty("--highlight-bg",highlight.bg);
+          }
+          row.title = highlight.label;
+        }
         const stamp = new Date(record.slotUtc);
         for (const [, key] of panel.columns) {
           let cell;
@@ -124,7 +141,8 @@ export class Feed {
             cell = element("td", key, record.call ?? "—");
           } else {
             cell = element("td", key, record.message);
-            cell.title = record.message;
+            cell.title = highlight ? highlight.label + " · " + record.message : record.message;
+            if (highlight) cell.setAttribute("aria-label", cell.title);
           }
           row.append(cell);
         }

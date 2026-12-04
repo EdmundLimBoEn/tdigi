@@ -1,3 +1,5 @@
+import { StationPreferences } from "./preferences.js";
+
 const el = id => document.getElementById(id);
 const number = id => el(id).valueAsNumber;
 const setValue = (id, value) => { el(id).value = value ?? ""; };
@@ -8,7 +10,7 @@ function formatRange({ minimum, maximum, step }) {
 }
 
 export class ReceiverSettings {
-  constructor(invoke, getState, render, refresh) {
+  constructor(invoke, getState, render, refresh, onPreferences) {
     this.invoke = invoke;
     this.getState = getState;
     this.render = render;
@@ -16,6 +18,8 @@ export class ReceiverSettings {
     this.busy = false;
     this.fallback = null;
     this.revision = 0;
+    this.preferences = new StationPreferences(invoke, action => this.perform(action), onPreferences);
+    this.pollTimer = null;
 
     el("settings").onclick = () => this.open();
     el("dismiss").onclick = () => el("drawer").close();
@@ -31,7 +35,11 @@ export class ReceiverSettings {
         first.focus();
       }
     });
-    el("drawer").addEventListener("close", () => el("settings").focus());
+    el("drawer").addEventListener("close", () => {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+      el("settings").focus();
+    });
     el("kind").onchange = () => this.refresh();
     el("profile").onchange = () => this.refresh();
     el("gain-mode").onchange = () => this.refresh();
@@ -52,7 +60,7 @@ export class ReceiverSettings {
       .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
   }
 
-  open() {
+  async open() {
     const state = this.getState();
     if (!state) return;
     this.showError(null);
@@ -60,7 +68,13 @@ export class ReceiverSettings {
     el("source-picker").open = !state.requested;
     setValue("fallback", this.fallback);
     this.refresh();
+    this.preferences.draft = null;
+    this.preferences.tab("general");
     el("drawer").showModal();
+    await this.perform(() => this.preferences.open());
+    if (el("drawer").open) this.pollTimer = setInterval(() => {
+      if (!this.busy) this.preferences.refresh().catch(error => this.showError(error));
+    }, 4000);
   }
 
   loadReceiver(state) {
@@ -139,6 +153,7 @@ export class ReceiverSettings {
     el("receiver-fields").disabled = this.busy;
     el("fallback").disabled = this.busy;
     el("apply").disabled = blocked;
+    this.preferences.updateControls(receiving, this.busy || commandPending);
     el("edit-status").textContent = receiving ? "Stop receiving to apply changes or scan for devices." : "";
   }
 
@@ -193,6 +208,7 @@ export class ReceiverSettings {
       this.render(state);
       this.loadReceiver(this.getState());
       el("source-picker").open = false;
+      await this.preferences.refresh(true);
     });
     if (selected && el("drawer").open) el("offset-input").focus();
   }
@@ -208,6 +224,7 @@ export class ReceiverSettings {
       this.fallback = el("fallback").value.trim() || null;
       this.render(state);
       this.loadReceiver(this.getState());
+      await this.preferences.refresh(true);
     });
     if (applied) el("drawer").close();
   }
