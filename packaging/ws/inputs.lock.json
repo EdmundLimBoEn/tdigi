@@ -1,0 +1,20 @@
+{
+  "source": {
+    "file": "ws-3.2.0_260924.tgz",
+    "bytes": 80018734,
+    "sha256": "140768926112f5e17f4435c4a9a91e2a3b176256b1960960a848d110d3cb238d",
+    "path": "Source%20code/ws-3.2.0_260924.tgz"
+  },
+  "windows": {
+    "file": "WS-3.2.0-win64_260924.exe",
+    "bytes": 64070992,
+    "sha256": "0d70358d4f30b66f93e55597e92ca1ae88448831df41237677f5076bbcdf52bf",
+    "path": "WS-3.2.0-win64_260924.exe"
+  },
+  "linux": {
+    "file": "ws_3.2.0_260924_amd64.deb",
+    "bytes": 59810844,
+    "sha256": "b5683eb0aaea8563c04e7ac6d87c6afc220e30475ee9649c11b533d01534a64e",
+    "path": "Linux/ws_3.2.0_260924_amd64.deb"
+  }
+}

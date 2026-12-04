@@ -130,7 +130,8 @@ def extract_toolchain(cache, dest):
                 raise RuntimeError(f"Duplicate package owner for DLL {name}")
             owners[name] = (p, archive, member)
         # Extract only the native UCRT64 prefix, not pacman metadata or hooks.
-        run([TAR, "-xf", archive, "-C", dest, "ucrt64"])
+        if any(member.startswith("ucrt64/") for member in members):
+            run([TAR, "-xf", archive, "-C", dest, "ucrt64"])
     return dest / "ucrt64", owners
 
 
@@ -309,9 +310,9 @@ def main():
     generated = REPO / "packaging" / "generated" / "windows"
     scratch.mkdir()
     generated.mkdir(parents=True)
-    reference, sim = stage_reference(scratch / "upstream", scratch / "reference")
+    reference, sim = stage_reference(cache / "upstream", scratch / "reference")
     source_archive = Path(run(
-        [sys.executable, WS / "fetch.py", "--cache", scratch / "upstream", "source"],
+        [sys.executable, WS / "fetch.py", "--cache", cache / "upstream", "source"],
         stdout=subprocess.PIPE, text=True,
     ).stdout.strip())
     source = scratch / "source"
