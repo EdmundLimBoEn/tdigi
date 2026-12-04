@@ -339,11 +339,14 @@ const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAn
 // is driven by trusted X11 pointer events so pointer capture is exercised.
 async function waitFor(predicate, description) {
   const deadline = performance.now() + 10000;
-  while (!predicate()) {
-    if (performance.now() >= deadline) throw new Error("Gesture timeout: " + description);
+  while (performance.now() < deadline) {
+    if (predicate()) {
+      await paint();
+      if (predicate()) return;
+    }
     await new Promise(resolve => setTimeout(resolve, 25));
   }
-  await paint();
+  throw new Error("Gesture timeout: " + description);
 }
 
 function listenObservation(extra = {}) {
@@ -364,13 +367,16 @@ function listenObservation(extra = {}) {
   };
 }
 
-async function screenshotCheckpoint(stage, extra) {
-  const observation = listenObservation(extra);
+async function screenshotCheckpoint(stage, extra, eligible = () => true) {
   const deadline = performance.now() + 15000;
-  while (!(await invoke("smoke_listen_checkpoint", {stage, observation}))) {
-    if (performance.now() >= deadline) throw new Error("Screenshot timeout: " + stage);
+  while (performance.now() < deadline) {
+    // Monitor loss may reset a PCM epoch between paint and IPC. Offer a
+    // fresh observation each time; the backend only persists a matching
+    // applied revision with enough observed audio.
+    if (eligible() && await invoke("smoke_listen_checkpoint", {stage, observation: listenObservation(extra)})) return;
     await new Promise(resolve => setTimeout(resolve, 75));
   }
+  throw new Error("Screenshot timeout: " + stage);
 }
 
 function pointerGesture(from, to = from) {
@@ -423,10 +429,11 @@ async function listenGestureChecks() {
   await waitFor(appliedAudio, "applied audio branch");
   const beforeDrag = listenObservation();
   await screenshotCheckpoint("zoom", {anchorFraction, zoomed, panned, clickFraction, expectedTuneHz});
-  await waitFor(() => appliedAudio() && !listener.drag && state.listen.revision > beforeDrag.vfoRevision
+  const filterApplied = () => appliedAudio() && !listener.drag && state.listen.revision > beforeDrag.vfoRevision
     && state.listen.plan.highHz !== beforeDrag.filterHighHz
-    && state.listen.audioStats.observedPeak > 2.5 * beforeDrag.observedPeak, "trusted passband drag admitting RF tone");
-  await screenshotCheckpoint("filter", {});
+    && state.listen.audioStats.observedPeak > 2.5 * beforeDrag.observedPeak;
+  await waitFor(filterApplied, "trusted passband drag admitting RF tone");
+  await screenshotCheckpoint("filter", {}, filterApplied);
 }
 
 async function resizeWaterfallHeight() {

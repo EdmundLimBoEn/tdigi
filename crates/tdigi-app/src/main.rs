@@ -278,7 +278,22 @@ fn smoke_listen_checkpoint(
     }
     let path = dir.join(format!("listen-{stage}.json"));
     if !path.exists() {
-        let data = serde_json::json!({"observation": observation, "state": controller.snapshot()});
+        let snapshot = serde_json::to_value(controller.snapshot()).expect("serializable snapshot");
+        // A monitor loss may reset PCM between a DOM paint and this invocation.
+        // Persist only observations of the same applied VFO generation.
+        if stage != "full" {
+            let listen = &snapshot["listen"];
+            if listen["phase"] != "listening"
+                || observation["appliedPhase"] != "listening"
+                || observation["vfoRevision"] != listen["revision"]
+                || observation["rfEpoch"] != listen["rfEpoch"]
+                || observation["observedFrames"].as_u64().unwrap_or(0) < 4800
+                || listen["audioStats"]["observedFrames"].as_u64().unwrap_or(0) < 4800
+            {
+                return Ok(false);
+            }
+        }
+        let data = serde_json::json!({"observation": observation, "state": snapshot});
         let tmp = path.with_extension("partial");
         std::fs::write(
             &tmp,
