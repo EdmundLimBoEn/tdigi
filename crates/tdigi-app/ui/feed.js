@@ -6,22 +6,30 @@ const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
 });
 const utc = formatter("UTC"), sgt = formatter("Asia/Singapore");
 const continuous = mode => ["cw", "rtty", "oli", "psk"].includes(mode);
-const cq = record => /^CQ(?:\s|$)/.test(record.message);
+const cq = record => record.js8?.cq ?? /^CQ(?:\s|$)/.test(record.message);
 
 // CW events are characters/prosigns; keep them as raw records but present
 // contiguous text by slice. A long silent interval starts a new line.
 function textLines(records) {
-  const lines = [], latest = new Map();
+  const lines = [], latest = new Map(), pendingSpaces = new Set();
   for (const record of records) {
+    if (modeKey(record.mode) === "cw" && record.message === " ") {
+      pendingSpaces.add(record.slice);
+      continue;
+    }
     const stamp = Date.parse(record.slotUtc);
+    const start = Date.parse(record.markStartUtc ?? record.slotUtc);
     let line = latest.get(record.slice);
     const gap = Math.max(3000, 16800 / (record.wpm || 20));
-    if (!line || stamp - line.lastStamp > gap || record.segment !== line.segment || (record.fragmentIndex != null && record.fragmentIndex !== line.lastFragment + 1) || record.dialHz !== line.dialHz
+    if (!line || start - line.lastStamp > gap || record.segment !== line.segment || (record.fragmentIndex != null && record.fragmentIndex !== line.lastFragment + 1) || record.dialHz !== line.dialHz
         || Math.abs(record.dfHz - line.dfHz) > 100) {
       line = { ...record, message: "", lastStamp: stamp };
       lines.push(line);
       latest.set(record.slice, line);
+    } else if (pendingSpaces.has(record.slice)) {
+      line.message += " ";
     }
+    pendingSpaces.delete(record.slice);
     line.message += record.message;
     line.lastStamp = stamp;
     line.lastFragment = record.fragmentIndex;

@@ -342,6 +342,13 @@ if (tmp / "examples" / "js8.yaml").exists():
     assert not any(counters["textEventsDropped"].values()), counters
     assert not any(counters["digitalEventsDropped"].values()), counters
     assert all(p["active"] == "true" and p["rows"] for p in composite["layout"]["panels"]), composite
+# A long character is not a long silence: three 8 WPM zeros each exceed
+# the old end-to-end cutoff, but only the four-second pause starts a row.
+slow = run("cw-slow.yaml", "cw-slow-replay.json")
+assert slow["phase"] == "finished" and slow["error"] is None, slow
+assert "".join(record["message"] for record in slow["records"]) == "CQ000 TEST", slow
+panel, = [panel for panel in slow["layout"]["panels"] if panel["mode"] == "CW"]
+assert [row["message"] for row in panel["rows"]] == ["TEST", "CQ000"], panel
 
 wide = run("wide-spectrum.yaml", "wide-replay.json", capture=True)
 assert wide["phase"] == "finished" and wide["error"] is None, wide
