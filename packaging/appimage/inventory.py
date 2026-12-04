@@ -206,6 +206,9 @@ def main(appdir, origins_path, out, build):
             item["source_asset"] = "tdigi-source.tar.gz"
         elif relative == "usr/lib/TDIGI/decoders/ws/jt9":
             item["source_asset"] = "ws-decoder-source.tar.gz"
+        elif relative == "usr/bin/tdigi-gst-env":
+            item["source_asset"] = "tdigi-source.tar.gz"
+            item["generated"] = "AppRun.wrapped GST system paths limited to bundled plugin directories"
         elif relative.startswith("apprun-hooks/") or file.name in {"giomodule.cache", "loaders.cache", "immodules.cache", "gschemas.compiled"}:
             item["source_asset"] = "appimage-tools-source.tar:tauri.tar.gz"
             item["generated"] = "Tauri GTK hook (including TDIGI sandbox-helper bind in tdigi-source.tar.gz) or package cache generator"

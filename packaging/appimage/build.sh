@@ -2,6 +2,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
+bash packaging/appimage/test-apprun-gst.sh
 out="$(realpath -m "${1:-dist/appimage-build}")"
 cache="$(realpath -m "${TDIGI_APPIMAGE_CACHE:-$HOME/.cache/tdigi-appimage}")"
 mkdir -p "$out" "$cache"

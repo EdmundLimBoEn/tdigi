@@ -48,6 +48,7 @@ for name in WebKitNetworkProcess WebKitWebProcess libwebkit2gtkinjectedbundle.so
     test -n "$(find "$appdir" -name "$name" -print -quit)"
 done
 bash packaging/appimage/test-bwrap-wrapper.sh
+bash packaging/appimage/install-gst-launcher.sh "$appdir"
 python3 packaging/appimage/relocate-webkit.py "$appdir" > /out/product/webkit-relocation.txt
 python3 packaging/appimage/stage-webkit-helpers.py "$appdir" > /out/product/webkit-helpers.txt
 python3 packaging/appimage/complete-gui-closure.py "$appdir" > /out/product/gui-closure.txt
