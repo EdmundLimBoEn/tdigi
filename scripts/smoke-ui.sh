@@ -18,7 +18,7 @@ if [[ -z "$app" ]]; then
   app="$root/target/release/tdigi-desktop"
 fi
 [[ -x "$app" ]]
-command -v jt9 ft8sim xvfb-run xauth dbus-run-session python3 cc import identify
+command -v jt9 ft8sim xvfb-run xauth dbus-run-session python3 cc import identify convert
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 out="${out:-$root/target/desktop-smoke}"
@@ -32,9 +32,9 @@ sed 's@../demo-iq/combined.cf32@../combined-iq/combined.cf32@' examples/m3-ft8-f
 sed 's/offset_hz: 24000/offset_hz: 60000/' "$tmp/examples/m1-file.yaml" > "$tmp/examples/wrong-offset.yaml"
 printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
 export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/runtime"
-xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" <<'PY'
+xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" "$root/docs/mockups/preview-1.png" <<'PY'
 import json, math, os, pathlib, shutil, signal, socket, subprocess, sys, threading, time
-app, tmp, out, expected_path, combined_path = sys.argv[1:]
+app, tmp, out, expected_path, combined_path, mockup = sys.argv[1:]
 tmp, out = pathlib.Path(tmp), pathlib.Path(out)
 
 def run(config, filename, capture=False):
@@ -58,8 +58,11 @@ def run(config, filename, capture=False):
                 assert report.is_file() and process.poll() is None, "No live DOM observation"
                 dimensions, colors = subprocess.check_output(
                     ["identify", "-format", "%wx%h %k", str(png)], text=True).split()
-                assert dimensions == "1280x800" and int(colors) > 10, (dimensions, colors)
+                assert dimensions == "1440x900" and int(colors) > 10, (dimensions, colors)
+                comparison = out / "tdigi-replay-comparison.png"
+                subprocess.run(["convert", str(png), mockup, "+append", str(comparison)], check=True)
                 print("Replay screenshot:", png.resolve())
+                print("Replay comparison:", comparison.resolve())
                 ready.touch()
                 assert process.wait(timeout=10) == 0
             finally:
@@ -74,10 +77,33 @@ def run(config, filename, capture=False):
     print("Webview observation:", report)
     return data
 
+def assert_layout(data, expected_slices, expected_band):
+    layout = data["layout"]
+    assert [p["mode"] for p in layout["panels"]] == ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"], layout
+    assert len(layout["gridColumns"].split()) == 3, layout
+    assert [b["name"] for b in layout["bands"]] == ["40 m", "20 m", "15 m", "10 m"], layout
+    plan = data["state"]["sessionRequested"]
+    assert {m["name"] for m in layout["markers"]} == set(expected_slices), layout
+    assert {name for p in layout["panels"] for name in p["slices"].split(",") if name} == set(expected_slices), layout
+    assert [b["name"] for b in layout["bands"] if b["selected"]] == [expected_band], layout
+    for marker in layout["markers"]:
+        configured = next(s for s in plan["slices"] if s["name"] == marker["name"])
+        assert marker["mode"] == configured["mode"], marker
+        assert marker["dialHz"] == plan["centerHz"] + configured["offsetHz"], marker
+        assert abs(marker["fraction"] - (.5 + configured["offsetHz"] / plan["rateHz"])) < 1e-6, marker
+    for panel in layout["panels"]:
+        assert all(mode == panel["mode"] for mode in panel["rows"]), panel
+        assert (panel["active"] == "true") == bool(panel["slices"]), panel
+        if not panel["slices"]:
+            assert panel["meta"] == "Inactive" and not panel["rows"], panel
+    assert "UTC" in layout["status"] and "SGT" in layout["status"] and "Dial" in layout["status"], layout
+    assert not layout["txControls"], layout["txControls"]
+
 idle = run(None, "idle.json")
 assert idle["phase"] == "idle" and not idle["rows"], idle
-data = run("m1-file.yaml", "replay.json", capture=True)
+data = run("m1-file.yaml", "replay.json")
 assert data["phase"] == "finished" and data["error"] is None, data
+assert_layout(data, ["ft8"], "20 m")
 assert data["state"]["decodedRecords"] == len(data["rows"]), data
 assert data["state"]["counters"]["slotsDecoded"] == 1, data
 expected = [line.split("\t")[-1] for line in pathlib.Path(expected_path).read_text().splitlines()
@@ -140,8 +166,9 @@ for old_row, new_row in zip(before["rowSamples"], resized["rowSamples"]):
                    for k in {max(0, math.floor(source)), min(before["pixelWidth"]-1, math.ceil(source))}), (x, actual)
 assert data["state"]["spectrumProduced"] >= spectrum["delivered"] >= spectrum["drawn"] > 0
 
-combined = run("m3-ft8-ft4-file.yaml", "combined-replay.json")
+combined = run("m3-ft8-ft4-file.yaml", "combined-replay.json", capture=True)
 assert combined["phase"] == "finished" and combined["error"] is None, combined
+assert_layout(combined, ["ft8", "ft4"], "20 m")
 assert combined["state"]["counters"]["slotsDecoded"] == 3, combined
 expected_combined = [line.split("\t") for line in pathlib.Path(combined_path).read_text().splitlines()[1:]]
 assert len(combined["rows"]) == len(expected_combined), combined
@@ -166,6 +193,22 @@ assert before["rows"] == shorter["rows"] == restored["rows"] == 1
 assert before["sequence"] == shorter["sequence"] == restored["sequence"]
 assert all(alpha == 255 for alpha in before["pixels"][3::4]) and before["nonempty"]
 assert before["pixels"] == shorter["pixels"] == restored["pixels"], "Newest waterfall row changed on height resize"
+
+# Remove FT4 from the valid combined fixture, leaving the original FT8 IQ
+# and decoder intact. The DOM must lose the FT4 slice marker and activity.
+(tmp / "examples/missing-slice.yaml").write_text(
+    "\n".join(line for line in (tmp / "examples/m3-ft8-ft4-file.yaml").read_text().splitlines()
+              if "name: ft4" not in line) + "\n")
+missing = run("missing-slice.yaml", "missing-slice.json")
+assert missing["phase"] == "finished" and missing["error"] is None, missing
+assert_layout(missing, ["ft8"], "20 m")
+assert sorted(row["cells"][-1] for row in missing["rows"]) == sorted(expected), missing
+try:
+    assert_layout(missing, ["ft8", "ft4"], "20 m")
+except AssertionError:
+    print("Mutation rejected: removing FT4 slice fails layout assertion")
+else:
+    raise AssertionError("Layout oracle accepted missing FT4 slice")
 
 negative = run("wrong-offset.yaml", "wrong-offset.json")
 assert negative["phase"] == "finished" and negative["error"] is None, negative

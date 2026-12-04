@@ -71,6 +71,13 @@ export class ReceiverSettings {
     el("drawer").showModal();
   }
 
+  openBand(dialHz) {
+    this.open();
+    setValue("center-input", dialHz - number("offset-input"));
+    this.updateDial();
+    el("center-input").focus();
+  }
+
   loadReceiver(state) {
     this.revision = state.configRevision;
     const plan = state.requested;

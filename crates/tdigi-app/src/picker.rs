@@ -102,6 +102,18 @@ pub struct Requested {
     pub offset_hz: i64,
     pub dial_hz: i64,
     pub gain: Option<GainSetting>,
+    pub slices: Vec<RequestedSlice>,
+    pub station_call: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestedSlice {
+    pub name: String,
+    pub mode: String,
+    pub offset_hz: i64,
+    pub dial_hz: i64,
+    pub decoder: String,
 }
 
 #[derive(Serialize)]
@@ -474,6 +486,19 @@ impl Applied {
             offset_hz,
             dial_hz: center_hz + offset_hz,
             gain,
+            slices: self
+                .config
+                .slices
+                .iter()
+                .map(|slice| RequestedSlice {
+                    name: slice.name.clone(),
+                    mode: slice.mode.to_string(),
+                    offset_hz: slice.offset_hz,
+                    dial_hz: center_hz + slice.offset_hz,
+                    decoder: slice.decoder.clone(),
+                })
+                .collect(),
+            station_call: self.config.station_call().map(str::to_owned),
         }
     }
 

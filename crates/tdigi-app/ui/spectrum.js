@@ -1,3 +1,4 @@
+import { configuredSlices, freq } from "./modes.js";
 // One fixed scale: deep navy → blue → cyan → pale mint.
 const stops = [[5, 12, 27], [17, 42, 94], [24, 104, 160], [48, 194, 211], [206, 255, 232]];
 const palette = Array.from({length: 256}, (_, i) => {
@@ -23,10 +24,15 @@ export class Scope {
       this.clear();
       this.schedule();
     }
+    this.slices = configuredSlices(state);
     const plan = this.frame ?? state.effective ?? (state.sessionId ? state.sessionRequested : state.requested);
     if (this.plan?.centerHz !== plan?.centerHz || this.plan?.rateHz !== plan?.rateHz ||
         this.plan?.dialHz !== plan?.dialHz) {
       this.plan = plan;
+      this.schedule();
+    }
+    if (JSON.stringify(this.slices) !== this.sliceKey) {
+      this.sliceKey = JSON.stringify(this.slices);
       this.schedule();
     }
   }
@@ -87,9 +93,31 @@ export class Scope {
     } else {
       el("scope-info").textContent = "Relative dBFS / FFT bin";
     }
-    const fraction = plan && (plan.dialHz - plan.centerHz) / plan.rateHz + .5;
-    el("dial-marker").hidden = !(fraction >= 0 && fraction <= 1 && plan?.dialHz != null);
-    el("dial-marker").style.left = `${fraction * 100}%`;
+    const markers = el("markers"), bandmap = el("bandmap");
+    markers.replaceChildren();
+    bandmap.replaceChildren();
+    if (plan) {
+      let previousLabelEnd = 0;
+      for (const slice of [...(this.slices ?? [])].sort((a, b) => a.dialHz - b.dialHz)) {
+        const dialHz = plan.centerHz + slice.offsetHz;
+        const fraction = (dialHz - plan.centerHz) / plan.rateHz + .5;
+        if (fraction < 0 || fraction > 1) continue;
+        const marker = document.createElement("div");
+        marker.className = "mk " + slice.key;
+        marker.dataset.slice = slice.name;
+        marker.dataset.mode = slice.mode;
+        marker.dataset.dial = dialHz;
+        marker.style.left = fraction * 100 + "%";
+        markers.append(marker);
+        const label = document.createElement("span");
+        label.className = "bm " + slice.key;
+        label.textContent = slice.mode + " " + freq(dialHz).slice(0, -3);
+        bandmap.append(label);
+        const left = Math.max(previousLabelEnd, Math.min(bandmap.clientWidth - label.offsetWidth, fraction * bandmap.clientWidth - label.offsetWidth / 2));
+        label.style.left = left + "px";
+        previousLabelEnd = left + label.offsetWidth + 4;
+      }
+    }
     const bins = this.frame?.bins;
     if (!bins?.length) {
       el("scope-status").textContent = "Waiting for contiguous IQ";

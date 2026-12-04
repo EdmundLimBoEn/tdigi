@@ -14,3 +14,32 @@ FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existin
 | crates/tdigi-cli/src/main.rs:196 | warning: FT8/FT4 need the PC clock synchronized to UTC within ~1 s (enable NTP) | Live receive timing reminder. |
 | crates/tdigi-cli/src/main.rs:275 | slice: {name} {mode} offset={signed offset} Hz | Report each slice when more than one is configured. |
 | crates/tdigi-app/src/main.rs:20 | TDIGI — receive-only FT8/FT4 desktop | Desktop CLI description. |
+
+# Mockup 1 — copy for Edmund to review
+
+The contest mockup supplies the layout, mode names, column headings, band
+names, and CQ/own-call legend. Existing receive settings, error/counter
+messages, and the permanent SWL banner remain unchanged. No example
+messages or invented station details are displayed.
+
+| File and line | Text | Purpose |
+| --- | --- | --- |
+| `crates/tdigi-app/ui/feed.js:61` | Inactive | No configured slice (or session decoder not available). |
+| `crates/tdigi-app/ui/feed.js:35` | {mode} Activity | Accessible name of each scrollable mode panel. |
+| `crates/tdigi-app/ui/index.html:19` | Band | Accessible name of the band selector. |
+| `crates/tdigi-app/ui/index.html:23` | {count} decodes | Receive-only replacement for the mock contest counters. The mockup uses “decodes” in the FT8 and FT4 headers. |
+| `crates/tdigi-app/ui/feed.js:61` | engine: {decoder} | Actual configured decoder, rather than the mockup's simulated engine labels. |
+
+## Differences from the mockup
+
+- The SWL banner stays visible; no SWL toggle, TX, Tune, QSO entry,
+  logging, duplicate/multiplier/rate counters, or placeholder badge.
+- Source, actual dial/rate/gain, receiver controls, and receiver diagnostics
+  replace radio-model presets and fabricated CPU/clock-sync measurements.
+- Only configured slices have markers, based on the actual IQ bandwidth.
+  No unsupplied wide/zoom, mini waterfalls, band shading, or fake traffic.
+- Six panels retain the mockup's mode colors and 3×2 grid; the real records
+  use UTC and SGT and display full dates and absolute RF in cell tooltips.
+  Unconfigured panels stay empty; no DXCC novelty inference without a log.
+- A CQ filter remains from the earlier monitor; the settings dialog retains
+  its receive-only source picker and keyboard handling.

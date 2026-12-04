@@ -1,31 +1,51 @@
 import assert from "node:assert/strict";
-import { cells } from "../ui/feed.js";
+import { Feed } from "../ui/feed.js";
+import { bandFor, configuredSlices } from "../ui/modes.js";
 
 const record = {
   slotUtc: "2026-12-04T16:00:15Z", mode: "FT8", dialHz: 14074000,
-  dfHz: 1200, snrDb: -12, dtS: -0.2, message: "CQ K1ABC FN42"
+  dfHz: 1200, snrDb: -12, dtS: -0.2, message: "CQ K1ABC FN42",
+  sessionId: 1, sequence: 1
 };
-assert.deepEqual(cells(record), [
-  "04/12/2026, 16:00:15", "05/12/2026, 00:00:15", "FT8",
-  "14.075200", "1200", "-12", "-0.20", "CQ K1ABC FN42"
-]);
-
-const { Feed } = await import("../ui/feed.js");
-const makeNode = () => ({ children: [], append(node) { this.children.push(node); },
-  replaceChildren(node) { this.children = [node]; }, dataset: {} });
-const nodes = { filter: { value: "cq" }, "feed-count": {}, "feed-empty": {} };
+const makeNode = () => ({
+  children: [], dataset: {}, classList: { add() {}, toggle() {} },
+  append(...nodes) { this.children.push(...nodes); },
+  replaceChildren(node) { this.children = node.children; },
+  setAttribute() {}
+});
+const nodes = { filter: { value: "cq" }, panels: makeNode() };
 globalThis.document = {
-  querySelector: () => makeNode(),
   getElementById: id => nodes[id],
   createDocumentFragment: makeNode,
   createElement: makeNode
 };
+const state = {
+  sessionId: 1,
+  sessionRequested: { centerHz: 14050000, stationCall: "K0EDL", slices: [
+    { name: "ft8", mode: "FT8", offsetHz: 24000, dialHz: 14074000, decoder: "jt9" },
+    { name: "ft4", mode: "FT4", offsetHz: 30000, dialHz: 14080000, decoder: "jt9" }
+  ] },
+  effective: { centerHz: 14050000, decoderPath: "/usr/bin/jt9" }
+};
 const feed = new Feed();
-feed.render([]);
-assert.equal(nodes["feed-empty"].textContent, "No decoded messages yet.");
-feed.render([{ ...record, sequence: 1, message: "K1ABC K2DEF -10" }]);
-assert.equal(nodes["feed-empty"].textContent, "No CQ messages in retained activity");
-assert.equal(nodes["feed-count"].textContent, "0 shown · 1 retained");
+feed.render([], state);
+const ft8 = feed.panels.get("ft8"), ft4 = feed.panels.get("ft4");
+assert.equal(ft8.empty.textContent, "No decoded messages yet.");
+assert.equal(feed.panels.get("cw").pane.dataset.active, "false");
+assert.equal(ft4.pane.dataset.active, "true");
+feed.render([{ ...record, message: "K1ABC K2DEF -10" }], state);
+assert.equal(ft8.empty.textContent, "No CQ messages in retained activity");
 nodes.filter.value = "all";
 nodes.filter.onchange();
-assert.equal(nodes["feed-empty"].hidden, true);
+assert.equal(ft8.rows.children.length, 1);
+assert.equal(ft8.rows.children[0].children[0].title, "04/12/2026, 16:00:15");
+assert.equal(ft8.rows.children[0].children[1].title, "05/12/2026, 00:00:15");
+assert.equal(ft8.rows.children[0].children[4].title, "14.075200");
+feed.render([record, { ...record, mode: "FT4", dialHz: 14080000, sequence: 2 }], state);
+assert.equal(ft4.rows.children[0].dataset.mode, "FT4");
+assert.equal(ft8.rows.children[0].dataset.mode, "FT8");
+assert.deepEqual(configuredSlices(state).map(slice => slice.dialHz), [14074000, 14080000]);
+assert.equal(bandFor(14074000).name, "20 m");
+feed.render([], { ...state, sessionRequested: { ...state.sessionRequested, slices: state.sessionRequested.slices.slice(0, 1) } });
+assert.equal(ft4.pane.dataset.slices, "");
+assert.equal(ft4.pane.dataset.active, "false");

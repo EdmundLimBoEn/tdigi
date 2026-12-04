@@ -64,6 +64,7 @@ struct Observation {
     regression: Option<ReplayRegression>,
     height_resize: Option<HeightResize>,
     performance: Option<Performance>,
+    layout: serde_json::Value,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -245,6 +246,7 @@ fn smoke_observed(
         "regression": observation.regression,
         "heightResize": observation.height_resize,
         "performance": observation.performance,
+        "layout": observation.layout,
         "records": snapshot.records,
         "state": snapshot,
     });
