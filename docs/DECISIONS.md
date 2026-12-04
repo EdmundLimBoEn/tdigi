@@ -32,7 +32,7 @@ The desktop resolves jt9 from its bundled decoder resources first, then searches
 - Linux AppImage: file replay and rtl_tcp profile, with host wsjtx. No native USB SDK or bundled decoder. The build uses Ubuntu 22.04 as the portable baseline, with extracted AppImage smoke on Ubuntu 24.04.
 - Windows x64 NSIS: file replay and rtl_tcp package profile. CI extracts jt9.exe and its DLL closure from the checksummed official WSJT-X 3.0.2 installer. The installed OS Evergreen WebView2 runtime is a prerequisite. Windows native USB and virtual audio drivers are separate future work. The `tdigi-windows-x86_64` workflow artifact includes the NSIS installer, decoder manifest and notices, TDIGI source archive, and checksummed WSJT-X 3.0.2 source archive.
 
-The M0 desktop controls start file replay only. Live rtl_tcp remains available in the M1 CLI; M2 adds its desktop source selection.
+The M0 desktop Settings can start a file or rtl_tcp receive session from an existing M1 YAML configuration. The command-line startup flag `--replay` accepts file configurations only. M2 adds the dedicated desktop source picker and receiver controls.
 
 ### Build and CI
 

@@ -69,7 +69,7 @@ Install these development and display dependencies on Debian 12 or 13 or Ubuntu 
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
 	build-essential pkg-config ca-certificates curl wget file \
-	libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev \
+	libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev \
 	librsvg2-dev wsjtx python3 xvfb xauth dbus-daemon \
 	imagemagick fonts-dejavu-core libgl1-mesa-dri
 rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
