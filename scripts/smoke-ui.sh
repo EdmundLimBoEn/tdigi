@@ -138,6 +138,22 @@ for old_row, new_row in zip(before["rowSamples"], resized["rowSamples"]):
                    for k in {max(0, math.floor(source)), min(before["pixelWidth"]-1, math.ceil(source))}), (x, actual)
 assert data["state"]["spectrumProduced"] >= spectrum["delivered"] >= spectrum["drawn"] > 0
 
+# Exactly one 2048-sample FFT before EOF leaves every older row transparent.
+with (tmp / "demo-iq/sample.cf32").open("rb") as iq:
+    (tmp / "demo-iq/one-frame.cf32").write_bytes(iq.read(2048 * 8))
+config = (tmp / "examples/m1-file.yaml").read_text().replace("sample.cf32", "one-frame.cf32")
+(tmp / "examples/one-frame.yaml").write_text(config)
+single = run("one-frame.yaml", "one-frame.json")
+assert single["phase"] == "finished" and single["state"]["spectrumProduced"] == 1
+before = single["spectrum"]
+shorter, restored = (single["heightResize"][key] for key in ("shorter", "restored"))
+assert 0 < shorter["pixelHeight"] < before["pixelHeight"] == restored["pixelHeight"]
+assert before["pixelWidth"] == shorter["pixelWidth"] == restored["pixelWidth"]
+assert before["rows"] == shorter["rows"] == restored["rows"] == 1
+assert before["sequence"] == shorter["sequence"] == restored["sequence"]
+assert all(alpha == 255 for alpha in before["pixels"][3::4]) and before["nonempty"]
+assert before["pixels"] == shorter["pixels"] == restored["pixels"], "Newest waterfall row changed on height resize"
+
 negative = run("wrong-offset.yaml", "wrong-offset.json")
 assert negative["phase"] == "finished" and negative["error"] is None, negative
 assert not set(expected).intersection(row["cells"][-1] for row in negative["rows"]), negative

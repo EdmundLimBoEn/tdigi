@@ -59,7 +59,8 @@ function render(snapshot) {
   const next = state.sessionId && requested && state.sessionRevision !== state.configRevision
     ? " · Next: " + sourceNames[requested.source] + " · " + mhz(requested.dialHz) : "";
   text("source", label + next);
-  text("receiver-status", [state.phase, plan ? sourceNames[plan.source] : "No source",
+  const receiver = sessionPlan?.source === "soapy" ? sessionPlan.label : plan && sourceNames[plan.source];
+  text("receiver-status", [state.phase, receiver ?? "No source",
     plan ? formatRate(plan.rateHz) : "— S/s", plan ? "Center " + mhz(plan.centerHz) : "Center —",
     plan ? "Dial " + mhz(plan.dialHz) : "Dial —", state.decodedRecords + " decodes"].join(" · "));
   const isLive = plan && plan.source !== "file";
@@ -149,14 +150,16 @@ function observe() {
       const node = el("heartbeat");
       if (!node.getClientRects().length || !el("swl").getClientRects().length) throw new Error("Smoke elements not visible");
       const spectrum = scope.observe();
-      let regression = null;
+      let regression = null, heightResize = null;
       if (smokeReplay && !smokeCloseActive && state.phase === "finished" && records.length === 2) {
         regression = await completedReplayChecks();
+      } else if (smokeReplay && state.phase === "finished" && state.spectrumProduced === 1) {
+        heightResize = await resizeWaterfallHeight();
       }
       smokeSent = await invoke("smoke_observed", { observation: {
         heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
         error: el("error").hidden ? null : el("error").textContent,
-        rows: feed.observe(), spectrum, regression, performance: perfResult ?? null
+        rows: feed.observe(), spectrum, regression, heightResize, performance: perfResult ?? null
       }});
     } catch (error) { showError(error); smokeSent = false; }
     finally { observationRunning = false; }
@@ -195,6 +198,16 @@ el("start").onclick = () => runCommand("start", {
 el("stop").onclick = () => runCommand("stop", { sessionId: state.sessionId });
 
 const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
+async function resizeWaterfallHeight() {
+  const height = scope.canvas.style.height;
+  scope.canvas.style.height = Math.max(1, Math.floor(scope.canvas.clientHeight / 3)) + "px";
+  await paint();
+  const shorter = scope.observe();
+  scope.canvas.style.height = height;
+  await paint();
+  return { shorter, restored: scope.observe() };
+}
 
 async function completedReplayChecks() {
   const before = scope.observe();

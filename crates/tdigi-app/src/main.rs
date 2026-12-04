@@ -62,6 +62,7 @@ struct Observation {
     rows: Vec<ObservedRow>,
     spectrum: ObservedSpectrum,
     regression: Option<ReplayRegression>,
+    height_resize: Option<HeightResize>,
     performance: Option<Performance>,
 }
 
@@ -88,6 +89,13 @@ struct ObservedSpectrum {
     drawn: u64,
     axis: String,
     dial: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HeightResize {
+    shorter: ObservedSpectrum,
+    restored: ObservedSpectrum,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -235,6 +243,7 @@ fn smoke_observed(
         "rows": observation.rows,
         "spectrum": observation.spectrum,
         "regression": observation.regression,
+        "heightResize": observation.height_resize,
         "performance": observation.performance,
         "records": snapshot.records,
         "state": snapshot,

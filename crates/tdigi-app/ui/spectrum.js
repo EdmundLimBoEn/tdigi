@@ -59,13 +59,15 @@ export class Scope {
     let old;
     if (canvas === this.canvas && this.rows) {
       old = document.createElement("canvas");
-      old.width = canvas.width; old.height = canvas.height;
+      old.width = canvas.width;
+      old.height = Math.min(this.rows, height);
       old.getContext("2d").drawImage(canvas, 0, 0);
     }
     canvas.width = width; canvas.height = height;
     if (old) {
       this.context.imageSmoothingEnabled = false;
-      this.context.drawImage(old, 0, 0, width, height);
+      this.context.drawImage(old, 0, 0, width, old.height);
+      this.rows = old.height;
     }
     return true;
   }
@@ -125,7 +127,7 @@ export class Scope {
     if (newFrame) {
       this.context.putImageData(this.row, 0, 0);
       this.drawn = this.frame.sequence;
-      this.rows++;
+      this.rows = Math.min(this.rows + 1, height);
       this.totalDrawn++;
     }
     el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;
