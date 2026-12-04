@@ -270,6 +270,7 @@ impl Applied {
         replay_only: bool,
         cancel: &Cancel,
     ) -> Result<Self, CommandError> {
+        let path = std::path::absolute(path).map_err(config_error)?;
         let config =
             load_config(&path).map_err(|e| CommandError::new("Config", e, Some("configPath")))?;
         if replay_only && config.source.is_live() {
@@ -344,26 +345,18 @@ impl Applied {
     pub fn auto_detect(cancel: &Cancel) -> Result<Option<Self>, CommandError> {
         #[cfg(feature = "soapy")]
         {
-            let mut catalog = Catalog::default();
-            catalog.scan(cancel)?;
+            let catalog = Catalog {
+                generation: 1,
+                devices: soapy::enumerate_driver("rtlsdr", cancel).map_err(probe_error)?,
+            };
             let candidate = catalog
                 .devices
                 .iter()
                 .position(|d| d.profile().hf_upconverter);
             if let Some(index) = candidate {
                 let device = &catalog.devices[index];
-                // An indistinguishable serial cannot be restored safely.
-                if catalog
-                    .devices
-                    .iter()
-                    .filter(|d| d.driver == device.driver && d.serial == device.serial)
-                    .count()
-                    != 1
-                {
-                    return soapy::resolve(&device.driver, &device.serial, cancel)
-                        .map_err(probe_error)
-                        .map(|_| None);
-                }
+                // Reuse the exact selector rules used when restoring the persisted plan.
+                soapy::resolve(&device.driver, &device.serial, cancel).map_err(probe_error)?;
                 return Self::select(
                     Selection::Soapy {
                         id: format!("{}/{index}", catalog.generation),

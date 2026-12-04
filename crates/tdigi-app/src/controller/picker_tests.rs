@@ -20,6 +20,32 @@ fn receiver(rate_hz: u32, center_hz: i64) -> Receiver {
 }
 
 #[test]
+fn selected_source_and_band_are_persisted_atomically() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config/last-receiver.json");
+    let controller = Controller::default();
+    controller.configure_startup(path.clone());
+    let initial = controller
+        .select_source(0, rtl("127.0.0.1:1234".into()))
+        .unwrap();
+    let selected = controller.select_band(initial.config_revision, 40).unwrap();
+    let saved = fs::read(&path).unwrap();
+    let restored = Applied::restore(&path, &Cancel::new())
+        .unwrap()
+        .unwrap()
+        .requested();
+    assert_eq!(restored.source, "rtlTcp");
+    assert_eq!(restored.dial_hz, 7_074_000);
+    assert!(
+        controller
+            .select_band(selected.config_revision, 99)
+            .is_err()
+    );
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
 fn band_presets_decode_both_modes_on_the_same_receiver() {
     let controller = Controller::default();
     let selected = controller
