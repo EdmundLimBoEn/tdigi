@@ -49,7 +49,10 @@ struct PcmQueue {
 }
 
 impl PcmQueue {
-    fn new(rate: u32, period: usize) -> Self {
+    fn new(rate: u32, period: usize, failed: Arc<AtomicBool>) -> Result<Self> {
+        if period == 0 || period > rate as usize {
+            return Err("Unsupported audio output period".into());
+        }
         let capacity = (rate as usize * CAPACITY_MS / 1000).max(2 * period);
         let slots = (0..capacity)
             .map(|_| Frame {
@@ -57,20 +60,20 @@ impl PcmQueue {
                 generation: AtomicU64::new(0),
             })
             .collect();
-        Self {
+        Ok(Self {
             slots,
             read: AtomicU64::new(0),
             write: AtomicU64::new(0),
             generation: AtomicU64::new(1),
             overflow: AtomicBool::new(false),
-            failed: Arc::default(),
+            failed,
             stopped: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             dropped: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             high_water: AtomicU64::new(0),
             target: (rate as usize * PREFILL_MS / 1000).max(period),
-        }
+        })
     }
 
     fn fill(&self) -> usize {
@@ -531,16 +534,6 @@ fn open_config(
     Ok((queue, rate, stream))
 }
 
-fn negotiated_queue(rate: u32, period: usize, failed: Arc<AtomicBool>) -> Result<Arc<PcmQueue>> {
-    if period == 0 || period > rate as usize {
-        return Err(format!("Unsupported audio output period {period} at {rate} Hz").into());
-    }
-    Ok(Arc::new(PcmQueue {
-        failed,
-        ..PcmQueue::new(rate, period)
-    }))
-}
-
 fn build_stream<T: SizedSample + FromSample<f32>>(
     device: &Device,
     config: cpal::StreamConfig,
@@ -590,8 +583,8 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
             first_period.recv_timeout(Duration::from_secs(1))?
         }
     };
-    let fifo = negotiated_queue(config.sample_rate, period, failed)?;
-    queue.set(Arc::clone(&fifo)).ok().unwrap();
+    let fifo = Arc::new(PcmQueue::new(config.sample_rate, period, failed)?);
+    queue.get_or_init(|| Arc::clone(&fifo));
     if reported.is_some() {
         stream.play()?;
     }
@@ -601,6 +594,10 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn queue(rate: u32, period: usize) -> Arc<PcmQueue> {
+        Arc::new(PcmQueue::new(rate, period, Arc::default()).unwrap())
+    }
 
     #[test]
     fn output_configuration_prefers_48k_float_and_falls_back_to_actual_default() {
@@ -637,7 +634,7 @@ mod tests {
 
     #[test]
     fn stale_sink_epochs_and_device_errors_are_reported() {
-        let queue = Arc::new(PcmQueue::new(48_000, 480));
+        let queue = queue(48_000, 480);
         let mut sink = CpalSink {
             queue: Arc::clone(&queue),
             rate: 48_000,
@@ -668,7 +665,7 @@ mod tests {
 
     #[test]
     fn callbacks_convert_every_channel_and_unsigned_silence() {
-        let queue = Arc::new(PcmQueue::new(48_000, 480));
+        let queue = queue(48_000, 480);
         let mut consumer = Consumer::new(Arc::clone(&queue));
         queue.push(&vec![0.5; 1500]);
         for size in [64, 128, 257, 1024] {
@@ -688,7 +685,7 @@ mod tests {
     #[test]
     fn low_rate_device_drains_full_periods_without_silence() {
         for period in [1024, 2048] {
-            let queue = negotiated_queue(16_000, period, Arc::default()).unwrap();
+            let queue = queue(16_000, period);
             let mut consumer = Consumer::new(queue.clone());
             let mono = vec![0.5f32; period];
             let mut stereo = vec![0.0f32; 2 * period];
@@ -703,7 +700,7 @@ mod tests {
 
     #[test]
     fn bounded_overflow_discards_stale_latency() {
-        let queue = Arc::new(PcmQueue::new(48_000, 480));
+        let queue = queue(48_000, 480);
         let mut consumer = Consumer::new(Arc::clone(&queue));
         let input = vec![0.4; 8000];
         let report = queue.push(&input);
@@ -719,7 +716,7 @@ mod tests {
 
     #[test]
     fn generation_change_and_device_loss_gate_pcm() {
-        let queue = Arc::new(PcmQueue::new(44_100, 480));
+        let queue = queue(44_100, 480);
         let mut consumer = Consumer::new(Arc::clone(&queue));
         queue.push(&vec![0.75; 1400]);
         let mut data = [0.0_f32; 120];
@@ -736,7 +733,7 @@ mod tests {
 
     #[test]
     fn spsc_indices_keep_pcm_order_across_concurrent_ring_wraps() {
-        let queue = Arc::new(PcmQueue::new(48_000, 480));
+        let queue = queue(48_000, 480);
         let input: Vec<f32> = (0..50_000).map(|i| i as f32 / 100_000.0).collect();
         let writer_queue = Arc::clone(&queue);
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -800,7 +797,7 @@ mod tests {
     #[test]
     fn drift_converter_preserves_finite_irregular_pcm_at_44100_and_96000() {
         for rate in [44_100, 96_000] {
-            let queue = Arc::new(PcmQueue::new(rate, 480));
+            let queue = queue(rate, 480);
             let mut drift = Drift::new(rate).unwrap();
             let mut consumer = Consumer::new(Arc::clone(&queue));
             for i in 0..100 {
