@@ -179,6 +179,32 @@ fn exercise_format(dir: &Path, serial: &str, gain: &str) {
     assert!(log.lines().any(|line| line == gain_event), "{log}");
 }
 
+fn exercise_v4l(dir: &Path) {
+    for center in [14_050_000, 7_050_000] {
+        let yaml = format!(
+            "swl: true\nsource: {{type: soapy, driver: rtlsdr, serial: v4l, channel: 0, rate: {RATE}, freq_hz: {center}, gain: auto}}\nslices: [{{name: ft8, mode: FT8, offset_hz: {OFFSET}, decoder: jt9}}]"
+        );
+        let cancel = Cancel::new();
+        let mut source = open_source(parse_config(&yaml).unwrap().source, &cancel).unwrap();
+        assert_eq!(source.info().rf_center_hz, center);
+        assert!(matches!(
+            source.read_next(&cancel).unwrap(),
+            ReadOutcome::Block(_)
+        ));
+    }
+    let log = recorded(dir, "v4l");
+    for expected in ["direct_samp=0", "biastee=false"] {
+        assert_eq!(
+            log.lines().filter(|line| *line == expected).count(),
+            2,
+            "{log}"
+        );
+    }
+    for expected in ["RF 14050000", "RF 7050000"] {
+        assert!(log.lines().any(|line| line == expected), "{log}");
+    }
+}
+
 fn exercise_failures(dir: &Path) {
     let cancel = Cancel::new();
     assert!(
@@ -311,6 +337,7 @@ fn native_receiver_contract() {
         ] {
             exercise_format(&dir, serial, gain);
         }
+        exercise_v4l(&dir);
         exercise_failures(&dir);
         exercise_cancel(&dir);
         for entry in fs::read_dir(dir).unwrap() {
@@ -341,9 +368,8 @@ fn native_receiver_contract() {
 #[test]
 fn attached_rtl_device_can_be_probed() {
     let cancel = Cancel::new();
-    let radios = soapy::enumerate(&cancel).unwrap();
-    let rtl = radios.iter().find(|radio| radio.driver == "rtlsdr");
-    let Some(rtl) = rtl else {
+    let radios = soapy::enumerate_driver("rtlsdr", &cancel).unwrap();
+    let Some(rtl) = radios.first() else {
         eprintln!("SKIP physical RTL-SDR probe: no rtlsdr device in the native Soapy enumeration");
         return;
     };

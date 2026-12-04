@@ -23,6 +23,7 @@ pub fn run_isolated(dir: &Path, test_name: &str) {
     let output = Command::new(env::current_exe().unwrap())
         .args(["--exact", test_name, "--nocapture", "--color", "never"])
         .env("TDIGI_TEST_SOAPY_DIR", dir)
+        .env("SOAPY_SDR_ROOT", dir) // Isolate the test rtlsdr factory from installed hardware modules.
         .env("SOAPY_SDR_PLUGIN_PATH", dir)
         .output()
         .unwrap();

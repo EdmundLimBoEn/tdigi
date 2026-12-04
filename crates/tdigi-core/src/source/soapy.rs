@@ -95,7 +95,7 @@ pub fn enumerate(cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
     scan(Args::new(), cancel)
 }
 
-pub fn resolve(driver: &str, serial: &str, cancel: &Cancel) -> Result<DeviceDescriptor> {
+fn scan_driver(driver: &str, serial: &str, cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
     if !local_soapy_driver(driver) || serial.contains('\0') {
         return Err("unsupported Soapy driver or invalid serial".into());
     }
@@ -104,9 +104,18 @@ pub fn resolve(driver: &str, serial: &str, cancel: &Cancel) -> Result<DeviceDesc
     if !serial.is_empty() {
         args.set("serial", serial);
     }
-    let mut matches = scan(args, cancel)?
+    Ok(scan(args, cancel)?
         .into_iter()
-        .filter(|device| device.driver == driver && (serial.is_empty() || device.serial == serial));
+        .filter(|device| device.driver == driver && (serial.is_empty() || device.serial == serial))
+        .collect())
+}
+
+pub fn enumerate_driver(driver: &str, cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
+    scan_driver(driver, "", cancel)
+}
+
+pub fn resolve(driver: &str, serial: &str, cancel: &Cancel) -> Result<DeviceDescriptor> {
+    let mut matches = scan_driver(driver, serial, cancel)?.into_iter();
     let device = matches.next().ok_or_else(|| {
         format!("no Soapy RX device matches driver {driver:?}, serial {serial:?}")
     })?;

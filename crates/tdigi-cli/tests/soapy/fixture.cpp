@@ -32,6 +32,7 @@ std::string root() {
 
 class Receiver final : public SoapySDR::Device {
     std::string serial, format;
+    SoapySDR::Kwargs settings = {{"direct_samp", "2"}, {"biastee", "true"}};
     std::ifstream iq;
     double appliedRate = 0, center = 0, gain = 0;
     bool agc = false, active = false, waiting = false;
@@ -48,7 +49,7 @@ public:
         log("make");
     }
     ~Receiver() override { log("unmake"); }
-    std::string getDriverKey() const override { return driver; }
+    std::string getDriverKey() const override { return serial == "v4l" ? "rtlsdr" : driver; }
     std::string getHardwareKey() const override { return "TDIGI test receiver"; }
     size_t getNumChannels(int dir) const override { return (dir == SOAPY_SDR_RX || serial == "stream-stall") ? 1 : 0; }
     std::vector<std::string> getStreamFormats(int, size_t) const override {
@@ -71,9 +72,21 @@ public:
         appliedRate = hz + (serial == "bad-rate" ? 23 : 0);
     }
     double getSampleRate(int, size_t) const override { return appliedRate; }
-    SoapySDR::RangeList getFrequencyRange(int, size_t) const override { return {{100000, 30000000}}; }
+    SoapySDR::RangeList getFrequencyRange(int, size_t) const override {
+        return {{serial == "v4l" ? 24000000.0 : 100000.0, 30000000}};
+    }
+    void setFrequency(int, size_t, const std::string &component, double hz, const SoapySDR::Kwargs &) override {
+        if (serial != "v4l" || component != "RF") throw std::runtime_error("unsupported RF component");
+        center = hz;
+        log("RF " + std::to_string(static_cast<long>(hz)));
+    }
+    std::string readSetting(const std::string &key) const override { return settings.at(key); }
+    void writeSetting(const std::string &key, const std::string &value) override {
+        settings.at(key) = value;
+        log(key + "=" + value);
+    }
     void setFrequency(int, size_t, double hz, const SoapySDR::Kwargs &) override {
-        center = hz + (serial == "bad-frequency" ? 500000 : 0);
+        center = serial == "v4l" ? std::max(24000000.0, hz) : hz + (serial == "bad-frequency" ? 500000 : 0);
     }
     double getFrequency(int, size_t) const override { return center; }
     std::vector<std::string> listGains(int, size_t) const override { return {"TUNER"}; }
@@ -182,5 +195,11 @@ SoapySDR::Device *makeDevice(const SoapySDR::Kwargs &args) {
     if (args.at("fixture_key") != "enumerated-only") throw std::runtime_error("lost enumerated selector");
     return new Receiver(args.at("serial"));
 }
+SoapySDR::KwargsList findBlog(const SoapySDR::Kwargs &args) {
+    if (args.count("serial") && args.at("serial") != "v4l") return {};
+    return {{{"driver", "rtlsdr"}, {"serial", "v4l"}, {"manufacturer", "RTLSDRBlog"},
+             {"product", "Blog V4L"}, {"fixture_key", "enumerated-only"}}};
+}
 SoapySDR::Registry registry(driver, findDevices, makeDevice, SOAPY_SDR_ABI_VERSION);
+SoapySDR::Registry rtlRegistry("rtlsdr", findBlog, makeDevice, SOAPY_SDR_ABI_VERSION);
 }
