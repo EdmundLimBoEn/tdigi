@@ -186,6 +186,7 @@ export class StationPreferences {
       }
       const patch = {};
       if (after.mhzInput != null) patch.mhzInput = after.mhzInput;
+      if (after.dial_hz !== baseline.dial_hz) patch.dial_hz = after.dial_hz;
       if (after.enabled !== baseline.enabled) patch.enabled = after.enabled;
       if (Object.keys(patch).length) frequencyEdits.set(id, {region:after.region, meters:after.meters, mode:after.mode, ...patch});
     }
