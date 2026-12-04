@@ -1,4 +1,4 @@
-import { modes, configuredSlices, plannedSlices, sessionPlan, modeKey, freq } from "./modes.js";
+import { modes, configuredSlices, plannedSlices, sessionPlan, modeKey, freq, groupedFreq } from "./modes.js";
 
 const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
   timeZone, year: "numeric", month: "2-digit", day: "2-digit",
@@ -29,8 +29,8 @@ export class Feed {
       const engine = element("span", "engine");
       header.append(element("span", "m " + mode.key, mode.name), meta, engine);
       const cols = element("tr", "cols");
-      for (const name of ["UTC", "SGT", "dB", "DT", "Freq", "Message"]) {
-        const th = element("th", "", name);
+      for (const [name, key] of mode.columns) {
+        const th = element("th", key, name);
         th.scope = "col";
         cols.append(th);
       }
@@ -47,7 +47,7 @@ export class Feed {
       rows.append(table, empty);
       pane.append(header, rows);
       this.grid.append(pane);
-      this.panels.set(mode.key, { pane, meta, engine, rows, body, empty });
+      this.panels.set(mode.key, { pane, meta, engine, rows, body, empty, columns: mode.columns });
     }
   }
 
@@ -56,7 +56,7 @@ export class Feed {
     const slices = configuredSlices(state);
     const planned = plannedSlices(state);
     const call = sessionPlan(state)?.stationCall;
-    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.effective?.decoderPath, state.sessionId]);
+    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.effective?.decoderPath, state.decodingPaused, state.sessionId, state.phase, state.configRevision, state.sessionRevision]);
     if (!force && key === this.key) return;
     this.key = key;
     this.records = records;
@@ -64,14 +64,16 @@ export class Feed {
 
     for (const [mode, panel] of this.panels) {
       const configured = slices.filter(slice => slice.key === mode);
-      const retained = records.filter(record => modeKey(record.mode) === mode);
+      const superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== state.configRevision;
+      const retained = superseded ? [] : records.filter(record => modeKey(record.mode) === mode &&
+        (!sessionPlan(state)?.source || configured.some(slice => slice.dialHz === record.dialHz)));
       const visible = this.filter.value === "cq" ? retained.filter(cq) : retained;
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
-      const available = configured.some(slice => slice.decoderAvailable);
+      const available = !state.decodingPaused && configured.some(slice => slice.decoderAvailable);
       const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);
-      panel.meta.textContent = displayed.length ? displayed.map(slice => freq(slice.dialHz)).join(" / ") + " · " + (available ? retained.length + " decodes" : "Inactive") : "Inactive";
+      panel.meta.textContent = displayed.length ? displayed.map(slice => groupedFreq(slice.dialHz)).join(" / ") + " · " + (available ? retained.length + " decodes" : "Inactive") : "Inactive";
       panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
       panel.engine.title = configured.length ? state.effective?.decoderPath ?? "" : "";
       const fragment = document.createDocumentFragment();
@@ -82,17 +84,29 @@ export class Feed {
         if (cq(record)) row.classList.add("cq");
         else if (call && record.message.split(/\s+/).some(token => token.replace(/^<([^<>]+)>$/, "$1").toUpperCase() === call.toUpperCase())) row.classList.add("own");
         const stamp = new Date(record.slotUtc);
-        for (const formatter of [utc, sgt]) {
-          const full = formatter.format(stamp);
-          const time = element("td", "time", full.match(/\d{2}:\d{2}:\d{2}/)[0].replaceAll(":", ""));
-          time.title = full;
-          row.append(time);
+        for (const [, key] of panel.columns) {
+          let cell;
+          if (key === "utc" || key === "sgt") {
+            const full = (key === "utc" ? utc : sgt).format(stamp);
+            cell = element("td", key, full.match(/\d{2}:\d{2}:\d{2}/)[0].slice(0,5).replace(":", ""));
+            cell.title = full;
+          } else if (key === "fr") {
+            const absolute = record.dialHz + record.dfHz;
+            cell = element("td", key, mode === "ft8" || mode === "ft4" ? String(record.dfHz) : groupedFreq(absolute));
+            cell.title = freq(absolute);
+            cell.dataset.dfHz = record.dfHz;
+          } else if (key === "db") {
+            cell = element("td", key, record.snrDb == null ? "—" : (record.snrDb >= 0 ? "+" : "") + record.snrDb);
+          } else if (key === "dt") {
+            cell = element("td", key, record.dtS == null ? "—" : record.dtS.toFixed(1));
+          } else if (key === "call") {
+            cell = element("td", key, record.call ?? "—");
+          } else {
+            cell = element("td", key, record.message);
+            cell.title = record.message;
+          }
+          row.append(cell);
         }
-        const df = element("td", "fr", String(record.dfHz));
-        df.title = freq(record.dialHz + record.dfHz);
-        const message = element("td", "message", record.message);
-        message.title = record.message;
-        row.append(element("td", "db", record.snrDb == null ? "—" : String(record.snrDb)), element("td", "dt", record.dtS == null ? "—" : record.dtS.toFixed(2)), df, message);
         fragment.append(row);
       }
       panel.empty.hidden = visible.length > 0 || !configured.length;
@@ -107,9 +121,9 @@ export class Feed {
       const bounds = row.getBoundingClientRect();
       return bounds.width > 0 && bounds.height > 0 && bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
     }).map(row => {
-      const [utc, sgt, db, dt, df, message] = row.children;
+      const cell = key => row.querySelector("." + key);
       return { sessionId: Number(row.dataset.session), cells: [
-        utc.title, sgt.title, row.dataset.mode, df.title, df.textContent, db.textContent, dt.textContent, message.textContent
+        cell("utc").title, cell("sgt").title, row.dataset.mode, cell("fr").title, cell("fr").dataset.dfHz.toString(), cell("db")?.textContent ?? "—", cell("dt")?.textContent ?? "—", cell("message").textContent
       ] };
     });
   }

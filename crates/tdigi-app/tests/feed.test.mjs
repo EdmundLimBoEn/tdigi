@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { waterfallStep } from "../ui/spectrum.js";
 import { Feed } from "../ui/feed.js";
-import { bandFor, configuredSlices } from "../ui/modes.js";
+import { bandFor, configuredSlices, displayPlan } from "../ui/modes.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const paletteTokens = source => Object.fromEntries(
@@ -139,14 +139,14 @@ feed.render([{ ...record, sessionId: 2, mode: "CW", dialHz: 14059300, dfHz: 700,
   snrDb: null, dtS: null, message: "CQ K0EDL", sequence: 4 }], cwState);
 const cw = feed.panels.get("cw");
 assert.equal(cw.pane.dataset.active, "true");
-assert.equal(cw.body.children[0].children[2].textContent, "—");
-assert.equal(cw.body.children[0].children[3].textContent, "—");
-assert.equal(cw.body.children[0].children[5].textContent, "CQ K0EDL");
+assert.equal(cw.body.children[0].children.length, 4);
+assert.equal(cw.body.children[0].children[2].textContent, "14.060.000");
+assert.equal(cw.body.children[0].children[3].textContent, "CQ K0EDL");
 feed.render([], { ...cwState, sessionRequested: { ...cwState.sessionRequested,
   plannedSlices: [{ ...cwState.sessionRequested.slices[0], decoderAvailable: false }], slices: []
 } });
 assert.equal(cw.pane.dataset.active, "false");
-assert.equal(cw.meta.textContent, "14.059300 · Inactive");
+assert.equal(cw.meta.textContent, "14.059.300 · Inactive");
 
 assert.equal(waterfallStep(1), 1);
 assert.equal(waterfallStep(1.5), 2);
@@ -197,3 +197,21 @@ assert.equal(scope.drawn, null);
 scope.receive(frame(1104, 2));
 callbacks.shift()();
 assert.equal(scope.drawn, 1104);
+
+// A loaded replay source must never relabel retained live rows.
+const livePlan = { ...state.sessionRequested, source: "soapy" };
+const replayPlan = { ...livePlan, source: "file", centerHz: 7050000,
+  slices: [{ ...livePlan.slices[0], dialHz: 7074000 }] };
+feed.render([record], { ...state, phase: "running", sessionRequested: livePlan });
+assert.equal(ft8.body.children.length, 1);
+const idleState = { ...state, phase: "idle", requested: replayPlan, sessionRequested: livePlan,
+  sessionRevision: 1, configRevision: 2, spectrumSequence: 1104 };
+feed.render([record], idleState);
+assert.equal(ft8.body.children.length, 0);
+assert.equal(ft8.meta.textContent, "7.074.000 · 0 decodes");
+assert.equal(displayPlan({ ...idleState, phase: "failed" }), replayPlan);
+scope.update(idleState);
+assert.equal(scope.needsRecovery(idleState), false);
+scope.receive({ ...frame(1104, 2), centerHz: 14050000 });
+assert.equal(scope.needsRecovery(idleState), false);
+assert.equal(scope.frame, null);

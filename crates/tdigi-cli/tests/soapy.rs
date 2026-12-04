@@ -20,6 +20,7 @@ use tdigi_core::{
     Cancel, Cancelled, Result, Session,
     config::{open_source, parse_config, validate},
     decoder::Provenance,
+    radio::{CentreProvenance, TuningCapability},
     source::{GapKind, IqBlock, IqSource, ReadOutcome, SourceInfo, soapy},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -240,6 +241,96 @@ fn exercise_v4l(dir: &Path) {
     }
 }
 
+fn exercise_retune(dir: &Path) {
+    let cancel = Cancel::new();
+    let open_rx = |driver: &str, serial: &str| {
+        let selector = soapy::resolve(driver, serial, &cancel).unwrap();
+        soapy::SoapySource::open(
+            &selector,
+            0,
+            RATE,
+            CENTER,
+            tdigi_core::config::SoapyGain::Auto,
+            &cancel,
+        )
+        .unwrap()
+    };
+    let target = 14_150_000;
+    for (driver, serial, expected) in [
+        ("rtlsdr", "retune-ok", CentreProvenance::Verified),
+        (
+            "tdigi_fixture",
+            "retune-generic",
+            CentreProvenance::Requested,
+        ),
+    ] {
+        let mut source = open_rx(driver, serial);
+        assert_eq!(
+            matches!(source.tuning_capability(), TuningCapability::Verified(_)),
+            expected == CentreProvenance::Verified
+        );
+        let first = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(first.samples[0].re, CENTER as f32);
+        source.set_interactive(true);
+        let result = source.set_rx_center(target, &cancel).unwrap();
+        assert_eq!(result.info.rf_center_hz, target);
+        assert_eq!(result.provenance, expected);
+        assert_eq!(source.centre_provenance(), expected);
+        assert_eq!(result.discarded_samples, u64::from(RATE));
+        let first = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(first.first_index, 0);
+        assert!(first.samples.len() <= 1920);
+        assert!(first.samples.iter().all(|s| s.re == target as f32));
+        assert_eq!(first.samples[0].im, RATE as f32, "exact settling discard");
+        assert_eq!(source.info().start_utc, result.info.start_utc);
+        let second = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(second.first_index, first.samples.len() as u64);
+        drop(source);
+        let log = recorded(dir, serial);
+        let lines: Vec<_> = log.lines().collect();
+        let expected_sequence = [
+            "activate",
+            "deactivate",
+            "close",
+            "RF 14150000",
+            "CF32",
+            "activate",
+        ];
+        assert!(
+            lines
+                .windows(expected_sequence.len())
+                .any(|window| window == expected_sequence),
+            "{log}"
+        );
+    }
+
+    let mut source = open_rx("rtlsdr", "retune-bad");
+    assert!(source.set_rx_center(1, &cancel).is_err(), "preflight");
+    assert!(
+        source.read_block(&cancel).unwrap().is_some(),
+        "preflight must preserve prior segment"
+    );
+    let error = source.set_rx_center(target, &cancel).unwrap_err();
+    assert!(error.to_string().contains("read back"), "{error}");
+    assert!(
+        source.read_block(&cancel).is_err(),
+        "failed readback must not resume old IQ"
+    );
+    assert_eq!(source.centre_provenance(), CentreProvenance::Requested);
+    drop(source);
+    let log = recorded(dir, "retune-bad");
+    assert_eq!(log.lines().filter(|line| *line == "activate").count(), 1);
+
+    let mut source = open_rx("rtlsdr", "retune-stall");
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| source.set_rx_center(target, &cancel));
+        wait_for_event(dir, "retune-stall", "waiting");
+        cancel.cancel();
+        assert!(worker.join().unwrap().unwrap_err().is::<Cancelled>());
+    });
+    assert!(source.read_block(&Cancel::new()).is_err());
+}
+
 fn exercise_failures(dir: &Path) {
     let cancel = Cancel::new();
     assert!(
@@ -403,6 +494,7 @@ fn native_receiver_contract() {
             exercise_format(&dir, serial, gain);
         }
         exercise_v4l(&dir);
+        exercise_retune(&dir);
         exercise_failures(&dir);
         exercise_cancel(&dir);
         for entry in fs::read_dir(dir).unwrap() {

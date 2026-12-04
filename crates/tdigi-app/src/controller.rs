@@ -6,12 +6,19 @@ use serde::Serialize;
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
-use tdigi_core::{Cancel, Decode, Session, SessionStats, session::SessionProgress};
-use tdigi_core::{source::SourceInfo, spectrum::BINS};
+use tdigi_core::{
+    Cancel, Decode, Session, SessionStats,
+    session::{CentreRetune, SessionProgress, SpectrumObserver},
+};
+use tdigi_core::{
+    radio::{CentreProvenance, RetuneOutcome},
+    source::SourceInfo,
+    spectrum::BINS,
+};
 use time::format_description::well_known::Rfc3339;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -161,6 +168,8 @@ pub struct Status {
     pub sequence: u64,
     pub phase: Phase,
     config_revision: u64,
+    retuning: bool,
+    decoding_paused: bool,
     swl_locked: bool,
     enabled_source_types: &'static [&'static str],
     requested: Option<Requested>,
@@ -218,6 +227,8 @@ impl Default for Status {
             sequence: 0,
             phase: Phase::Idle,
             config_revision: 0,
+            retuning: false,
+            decoding_paused: false,
             swl_locked: true,
             enabled_source_types: picker::ENABLED,
             requested: None,
@@ -245,6 +256,10 @@ struct Inner {
     cancel: Option<Cancel>,
     closing: bool,
     pending_replay: Option<PathBuf>,
+    settings_path: Option<PathBuf>,
+    startup_done: bool,
+    tune_tx: Option<mpsc::Sender<CentreRetune>>,
+    pending_band: Option<Applied>,
 }
 
 impl Inner {
@@ -262,6 +277,13 @@ impl Inner {
                 "Settings changed. Refresh the source selection.",
                 Some("expectedRevision"),
             ));
+        }
+        Ok(())
+    }
+
+    fn save(&self, plan: &Applied) -> Result<(), CommandError> {
+        if let Some(path) = &self.settings_path {
+            plan.persist(path)?;
         }
         Ok(())
     }
@@ -337,6 +359,7 @@ impl Controller {
         inner.state.clone()
     }
 
+    #[cfg(test)]
     pub fn status(&self) -> Status {
         let mut inner = self.0.lock().unwrap();
         Self::refresh_progress(&mut inner);
@@ -409,23 +432,47 @@ impl Controller {
         selection: Selection,
     ) -> Result<Status, CommandError> {
         let probe = self.reserve_probe(Some(revision))?;
-        let applied = Applied::select(selection, &probe.catalog, &probe.cancel)?;
+        let mut applied = Applied::select(selection, &probe.catalog, &probe.cancel)?;
         let mut inner = self.0.lock().unwrap();
         if inner.closing {
             return Err(CommandError::new("Closing", "Window is closing", None));
         }
+        applied.decoder_fallback = inner
+            .applied
+            .as_ref()
+            .and_then(|plan| plan.decoder_fallback.clone());
+        inner.save(&applied)?;
         inner.apply(applied);
         Ok(inner.state.status.clone())
     }
 
+    #[cfg(test)]
     pub fn set_receiver(&self, revision: u64, receiver: Receiver) -> Result<Status, CommandError> {
+        let fallback = self
+            .0
+            .lock()
+            .unwrap()
+            .applied
+            .as_ref()
+            .and_then(|plan| plan.decoder_fallback.clone());
+        self.set_receiver_with_fallback(revision, receiver, fallback)
+    }
+
+    pub fn set_receiver_with_fallback(
+        &self,
+        revision: u64,
+        receiver: Receiver,
+        fallback: Option<PathBuf>,
+    ) -> Result<Status, CommandError> {
         let mut inner = self.0.lock().unwrap();
         inner.idle(Some(revision))?;
-        let applied = inner
+        let mut applied = inner
             .applied
             .as_ref()
             .ok_or_else(no_selection)?
             .updated(receiver)?;
+        applied.decoder_fallback = fallback;
+        inner.save(&applied)?;
         inner.apply(applied);
         Ok(inner.state.status.clone())
     }
@@ -434,14 +481,107 @@ impl Controller {
         let band = tdigi_core::bands::preset(meters)
             .ok_or_else(|| CommandError::new("Config", "Unknown band preset", Some("band")))?;
         let mut inner = self.0.lock().unwrap();
+        if inner.state.phase == Phase::Running && inner.tune_tx.is_some() {
+            if inner.closing || inner.state.retuning || revision != inner.state.config_revision {
+                return Err(CommandError::new(
+                    "Busy",
+                    "Receiver is active, probing or closing",
+                    None,
+                ));
+            }
+            let rate = inner.state.effective.as_ref().unwrap().rate_hz;
+            let applied = inner
+                .applied
+                .as_ref()
+                .ok_or_else(no_selection)?
+                .updated_band_at_rate(band, rate)?;
+            let requested = applied.requested();
+            if inner.state.effective.as_ref().unwrap().center_hz == requested.center_hz
+                && inner
+                    .applied
+                    .as_ref()
+                    .unwrap()
+                    .config
+                    .slices
+                    .iter()
+                    .map(|s| (&s.name, s.mode, s.offset_hz))
+                    .eq(applied
+                        .config
+                        .slices
+                        .iter()
+                        .map(|s| (&s.name, s.mode, s.offset_hz)))
+            {
+                return Ok(inner.state.status.clone());
+            }
+            inner
+                .tune_tx
+                .as_ref()
+                .unwrap()
+                .send(CentreRetune {
+                    center_hz: requested.center_hz,
+                    slices: applied.config.slices.clone(),
+                })
+                .map_err(|e| CommandError::new("Session", e, None))?;
+            inner.pending_band = Some(applied);
+            inner.state.retuning = true;
+            inner.state.sequence += 1;
+            return Ok(inner.state.status.clone());
+        }
         inner.idle(Some(revision))?;
         let applied = inner
             .applied
             .as_ref()
             .ok_or_else(no_selection)?
             .updated_band(band)?;
+        inner.save(&applied)?;
         inner.apply(applied);
         Ok(inner.state.status.clone())
+    }
+
+    pub fn configure_startup(&self, settings_path: PathBuf) {
+        self.0.lock().unwrap().settings_path = Some(settings_path);
+    }
+
+    pub fn auto_start(&self, resource: PathBuf) -> Result<Status, CommandError> {
+        let path = {
+            let mut inner = self.0.lock().unwrap();
+            if inner.startup_done || inner.settings_path.is_none() {
+                return Ok(inner.state.status.clone());
+            }
+            inner.startup_done = true;
+            inner.settings_path.clone().unwrap()
+        };
+        let probe = self.reserve_probe(None)?;
+        let result = Applied::restore(&path, &probe.cancel).and_then(|plan| match plan {
+            Some(plan) => Ok(Some(plan)),
+            None => Applied::auto_detect(&probe.cancel),
+        });
+        let revision = {
+            let mut inner = self.0.lock().unwrap();
+            if inner.closing {
+                return Ok(inner.state.status.clone());
+            }
+            match result.and_then(|plan| {
+                if let Some(plan) = plan {
+                    inner.save(&plan)?;
+                    inner.apply(plan);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }) {
+                Ok(true) => inner.state.config_revision,
+                Ok(false) => return Ok(inner.state.status.clone()),
+                Err(error) => {
+                    inner.state.phase = Phase::Failed;
+                    inner.state.last_error = Some(error);
+                    inner.state.sequence += 1;
+                    return Ok(inner.state.status.clone());
+                }
+            }
+        };
+        drop(probe);
+        self.start_selected(revision, None, resource)
     }
 
     pub fn take_replay(&self) -> Option<PathBuf> {
@@ -487,6 +627,8 @@ impl Controller {
             state.session_id += 1;
             state.sequence += 1;
             state.phase = Phase::Starting;
+            state.retuning = false;
+            state.decoding_paused = false;
             state.records.clear();
             state.spectrum = None;
             state.spectrum_history.clear();
@@ -525,8 +667,15 @@ impl Controller {
                 inner.state.counters = Some(progress.snapshot().into());
             }
             inner.next_progress = None;
+            let stopping = inner.state.phase == Phase::Stopping;
+            if result.is_err()
+                && !stopping
+                && let Some(plan) = inner.pending_band.take()
+            {
+                // Keep the attempted band editable without persisting unverified readback.
+                inner.apply(plan);
+            }
             let state = &mut inner.state;
-            let stopping = state.phase == Phase::Stopping;
             state.sequence += 1;
             match result {
                 Ok(stats) => {
@@ -540,10 +689,19 @@ impl Controller {
                 Err(_) if stopping => state.phase = Phase::Idle,
                 Err(error) => {
                     state.phase = Phase::Failed;
+                    state.effective = None;
+                    if let Some(plan) = &mut state.session_requested {
+                        for slice in &mut plan.slices {
+                            slice.decoder_available = false;
+                        }
+                    }
                     state.last_error = Some(error);
                 }
             }
             inner.cancel = None;
+            inner.tune_tx = None;
+            inner.pending_band = None;
+            inner.state.retuning = false;
         });
         Ok(accepted)
     }
@@ -576,7 +734,7 @@ impl Controller {
             std::env::var_os("PATH")
                 .iter()
                 .flat_map(std::env::split_paths),
-            fallback,
+            fallback.or(plan.decoder_fallback.as_deref()),
         )
         .map_err(|e| CommandError::new("Decoder", e, Some("fallback")))?;
         if cancel.is_cancelled() {
@@ -615,6 +773,8 @@ impl Controller {
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
+        let live = source.is_live();
+        let (tune_tx, mut tune_rx) = mpsc::channel();
         let session = Session::new_multi(source, &plan.config.slices, &effective.decoder_path)
             .map_err(|e| CommandError::new("Decoder", e, None))?;
         {
@@ -632,6 +792,7 @@ impl Controller {
             state.phase = Phase::Running;
             state.sequence += 1;
             inner.progress = Some(session.progress());
+            inner.tune_tx = live.then_some(tune_tx);
         }
         let retain_history = requested.source == "file";
         let mut epoch = 0;
@@ -650,7 +811,7 @@ impl Controller {
             let frame = Arc::new(SpectrumFrame {
                 session_id: generation,
                 sequence: state.spectrum_sequence,
-                dial_hz: effective.dial_hz,
+                dial_hz: state.effective.as_ref().unwrap().dial_hz,
                 epoch,
                 center_hz: info.rf_center_hz,
                 rate_hz: info.rate_hz,
@@ -670,18 +831,54 @@ impl Controller {
                 state.spectrum_history.push_back(frame);
             }
         };
+        let mut observer: Option<&mut SpectrumObserver<'_>> = Some(&mut observe);
         session
-            .run_observed(
+            .run_controlled(
                 cancel,
-                |decode| {
+                &mut |decode| {
                     let mut inner = self.0.lock().unwrap();
                     let state = &mut inner.state;
                     if state.session_id == generation && state.phase == Phase::Running {
                         state.record_decode(decode);
                     }
                 },
-                |diagnostic| eprintln!("warning: {diagnostic}"),
-                Some(&mut observe),
+                &mut |diagnostic| eprintln!("warning: {diagnostic}"),
+                &mut observer,
+                live.then_some(&mut tune_rx),
+                |outcome: RetuneOutcome| {
+                    let mut inner = self.0.lock().unwrap();
+                    if inner.state.phase != Phase::Running {
+                        return Ok(());
+                    }
+                    let plan = inner
+                        .pending_band
+                        .take()
+                        .ok_or("missing pending receive plan")?;
+                    inner.save(&plan).map_err(|e| e.message)?;
+                    inner.apply(plan);
+                    let state = &mut inner.state;
+                    state.session_requested = state.requested.clone();
+                    state.session_revision = Some(state.config_revision);
+                    let offset = state.session_requested.as_ref().unwrap().offset_hz;
+                    let paused = outcome.provenance != CentreProvenance::Verified;
+                    state.decoding_paused = paused;
+                    if let Some(plan) = &mut state.session_requested {
+                        for slice in &mut plan.slices {
+                            slice.decoder_available = !paused;
+                        }
+                    }
+                    let active = state.effective.as_mut().unwrap();
+                    active.center_hz = outcome.info.rf_center_hz;
+                    active.offset_hz = offset;
+                    active.dial_hz = active.center_hz + active.offset_hz;
+                    if paused {
+                        active.readback = "requested";
+                    }
+                    state.retuning = false;
+                    state.spectrum = None;
+                    state.sequence += 1;
+                    Ok(())
+                },
             )
             .map_err(|e| {
                 CommandError::new(

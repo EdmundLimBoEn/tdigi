@@ -14,11 +14,11 @@ while (( $# )); do
   esac
 done
 if [[ -z "$app" ]]; then
-  cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol
+  cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol,soapy
   app="$root/target/release/tdigi-desktop"
 fi
 [[ -x "$app" ]]
-command -v jt9 ft8sim xvfb-run xauth dbus-run-session python3 cc import identify convert
+command -v jt9 ft8sim xvfb-run xauth xdotool dbus-run-session python3 cc c++ import identify convert
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 out="${out:-$root/target/desktop-smoke}"
@@ -100,18 +100,18 @@ def assert_layout(data, expected_slices, expected_band):
         whole, fraction = f'{marker["dialHz"] / 1e6:.6f}'.split(".")
         assert marker["label"] == marker["mode"] + " " + whole + "." + fraction.rstrip("0").ljust(3, "0"), marker
     for panel in layout["panels"]:
-        assert panel["headers"] == ["UTC", "SGT", "dB", "DT", "Freq", "Message"], panel
+        assert panel["headers"] == (["UTC", "SGT", "dB", "DT", "Freq", "Message"] if panel["mode"] in ("FT8", "FT4") else ["UTC", "SGT", "SNR", "Freq", "Call", "Message"] if panel["mode"] == "JS8Call" else ["UTC", "SGT", "Freq", "Text"]), panel
         assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
         for row in panel["rows"]:
             observed, = [r for r in data["rows"] if r["cells"][-1] == row["message"]]
-            assert row["utc"] == observed["cells"][0][-8:].replace(":", ""), row
-            assert row["sgt"] == observed["cells"][1][-8:].replace(":", ""), row
+            assert row["utc"] == observed["cells"][0][-8:-3].replace(":", ""), row
+            assert row["sgt"] == observed["cells"][1][-8:-3].replace(":", ""), row
             assert row["cq"] == row["message"].startswith("CQ "), row
             assert row["dtFits"], row
         assert (panel["active"] == "true") == bool(panel["slices"]), panel
         if not panel["slices"]:
             assert panel["meta"] == "Inactive" and not panel["rows"], panel
-    assert "UTC" in layout["status"] and "SGT" in layout["status"] and "Dial" in layout["status"], layout
+    assert "UTC" in layout["status"] and "SGT" in layout["status"] and "Center" in layout["status"], layout
     assert not layout["txControls"], layout["txControls"]
 
 idle = run(None, "idle.json")
@@ -138,7 +138,7 @@ spectrum = data["spectrum"]
 assert spectrum["rows"] > 0 and spectrum["nonempty"] and spectrum["sequence"] > 0, spectrum
 assert spectrum["width"] > 100 and spectrum["height"] > 40, spectrum
 assert spectrum["sequence"] == data["state"]["spectrum"]["sequence"] and len(data["state"]["spectrum"]["bins"]) == 2048, spectrum
-assert "14.074000 MHz" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14.170" in spectrum["axis"], spectrum
+assert "14.074.000" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14.170" in spectrum["axis"], spectrum
 # Independent pixel oracle: compare every max-pooled column to the median-ranged mockup classic palette.
 # The fixture peaks are on the positive-frequency side of the FFT.
 def palette(level):
@@ -179,8 +179,8 @@ bins = data["state"]["spectrum"]["bins"]
 check_pixels(spectrum, bins)
 reg = data["regression"]
 assert reg["tabForward"] and reg["tabBackward"] and reg["hiddenTuneRejected"], reg
-assert "finished · File replay" in reg["status"] and "Dial 14.074000 MHz · 2 decodes" in reg["status"], reg["status"]
-assert "Next: rtl_tcp · 7.074000 MHz" in reg["source"], reg["source"]
+assert "File replay" in reg["status"] and "Center 14.050.000" in reg["status"], reg["status"]
+assert "Next: rtl_tcp · 7.074.000" in reg["source"], reg["source"]
 assert data["state"]["requested"]["dialHz"] == 7074000
 assert data["state"]["requested"]["centerHz"] == 7010000
 assert data["state"]["requested"]["rateHz"] == 2048000
@@ -232,10 +232,11 @@ assert compact["phase"] == "finished", compact
 numeric = compact["compactNumeric"]
 assert numeric["width"] == 1024 and len(numeric["panels"]) == 6, numeric
 for panel in numeric["panels"]:
-    assert len(panel["cells"]) == 5 and all(cell["fits"] for cell in panel["cells"]), panel
-    assert any(cell["text"] == "-24" for cell in panel["cells"]), panel
-    assert any(cell["text"] == "-0.20" for cell in panel["cells"]), panel
-    assert any(cell["text"] == "2200" for cell in panel["cells"]), panel
+    assert all(cell["fits"] for cell in panel["cells"]), panel
+    texts = [cell["text"] for cell in panel["cells"]]
+    expected_cells = ["1600", "0000", "-24", "-0.2", "2200"] if panel["mode"] in ("FT8", "FT4") else (
+        ["1600", "0000", "-24", "14.076.200"] if panel["mode"] == "JS8Call" else ["1600", "0000", "14.076.200"])
+    assert texts == expected_cells, panel
 # Native startup without a discovered decoder must not advertise active panels.
 empty_path = tmp / "no-decoder-path"
 empty_path.mkdir()
@@ -415,6 +416,100 @@ with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endp
             process.kill()
             process.wait()
 
+# Independently drive the native webview by X11 mouse input. The persisted
+# source is an isolated V4L fixture, with verified readback and tagged IQ.
+band_tmp = tmp / "band-switch"
+band_tmp.mkdir()
+config_home = band_tmp / "config"
+config_dir = config_home / "org.tdigi.desktop"
+config_dir.mkdir(parents=True)
+settings = config_dir / "last-receiver.json"
+settings.write_text(json.dumps({"swl": True, "source": {"type": "soapy", "driver": "rtlsdr",
+    "serial": "retune-ok", "channel": 0, "rate": 240000, "freq_hz": 14050000, "gain": "auto"},
+    "slices": [{"name": "ft8", "mode": "FT8", "offset_hz": 24000, "decoder": "jt9"},
+               {"name": "ft4", "mode": "FT4", "offset_hz": 30000, "decoder": "jt9"}]}))
+(band_tmp / "sample.cf32").write_bytes(bytes(3001 * 8))
+fixture = pathlib.Path.cwd() / "crates/tdigi-cli/tests/soapy/fixture.cpp"
+subprocess.run(["sh", "-ec", 'c++ -std=c++17 -O2 -Wall -Werror -fPIC -shared "$1" -o "$2" $(pkg-config --cflags --libs SoapySDR)',
+                "build-fixture", str(fixture), str(band_tmp / "fixtureSupport.so")], check=True)
+env = dict(os.environ, XDG_CONFIG_HOME=str(config_home), SOAPY_SDR_ROOT=str(band_tmp),
+           SOAPY_SDR_PLUGIN_PATH=str(band_tmp), TDIGI_TEST_SOAPY_DIR=str(band_tmp),
+           TDIGI_TEST_SOAPY_PACED="1")
+report = out / "live-band-switch.json"
+subprocess.run(["xdotool", "mousemove", "1400", "850"], check=True)
+with subprocess.Popen([app, "--smoke-report", str(report), "--smoke-band-dir", str(band_tmp)], cwd=tmp, env=env) as process:
+    def band_report(stage):
+        path = band_tmp / (stage + ".json")
+        deadline = time.monotonic() + 30
+        while not path.exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(.05)
+        assert path.exists(), f"Missing band stage: {stage}"
+        data = json.loads(path.read_text())
+        assert data["state"]["phase"] == ("idle" if stage == "stopped" else "running"), data["state"]
+        assert all(b["hits"] and not b["disabled"] for b in data["layout"]["bands"]), data["layout"]["bands"]
+        shutil.copy(path, out / ("band-" + stage + ".json"))
+        return data
+    def screenshot(stage):
+        path = out / ("band-" + stage + ".png")
+        subprocess.run(["import", "-window", "root", str(path)], check=True, timeout=15)
+        assert int(subprocess.check_output(["identify", "-format", "%k", str(path)])) > 10
+    try:
+        selected = band_report("selected")
+        bands = selected["layout"]["bands"]
+        active, = [b for b in bands if b["selected"]]
+        assert active["name"] == "20 m" and active["shadow"] != "none", bands
+        screenshot("selected")
+        target, = [b for b in bands if b["name"] == "40 m"]
+        window = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "^TDIGI$"], text=True).splitlines()[-1]
+        subprocess.run(["xdotool", "mousemove", "--window", window, str(round(target["x"])), str(round(target["y"]))], check=True)
+        hovered = band_report("hover")
+        hover, = [b for b in hovered["layout"]["bands"] if b["hovered"]]
+        assert hover["name"] == "40 m" and hover["background"] != target["background"] and not hover["selected"], hover
+        assert next(b for b in hovered["layout"]["bands"] if b["selected"])["name"] == "20 m"
+        screenshot("hover")
+        subprocess.run(["xdotool", "click", "1"], check=True)
+        switched = band_report("switched")
+        assert switched["state"]["sessionId"] == selected["state"]["sessionId"]
+        assert switched["state"]["effective"]["centerHz"] == 7010000
+        assert switched["state"]["effective"]["dialHz"] == 7074000
+        assert not switched["state"]["decodingPaused"]
+        assert next(b for b in switched["layout"]["bands"] if b["selected"])["name"] == "40 m"
+        assert {m["mode"]:m["dialHz"] for m in switched["layout"]["markers"] if m["mode"] in ("FT8", "FT4")} == {"FT8":7074000,"FT4":7047500}
+        assert "RF 7010000" in (band_tmp / "retune-ok.log").read_text()
+        assert json.loads(settings.read_text())["config"]["source"]["freq_hz"] == 7010000
+        assert switched["layout"]["dial"] == "7.074.000", switched["layout"]["dial"]
+        screenshot("switched")
+        # DOM state alone can get ahead of the X11 compositor. Read the actual
+        # captured pixels at the inner bottom edge of both band chips.
+        geometry = dict(line.split("=", 1) for line in subprocess.check_output(
+            ["xdotool", "getwindowgeometry", "--shell", window], text=True).splitlines())
+        png = out / "band-switched.png"
+        def underline(band):
+            chip = next(b for b in switched["layout"]["bands"] if b["name"] == band)
+            x = int(geometry["X"]) + round(chip["x"])
+            y = int(geometry["Y"]) + math.ceil(chip["bottom"]) - 1
+            return subprocess.check_output(["convert", str(png), "-crop", f"1x1+{x}+{y}",
+                                            "+repage", "-depth", "8", "rgb:-"])
+        assert underline("40 m") == bytes((110, 231, 183)), "40 m selected underline not painted"
+        assert underline("20 m") != bytes((110, 231, 183)), "Stale 20 m underline still painted"
+        stop = switched["layout"]["stop"]
+        next_band, = [b for b in switched["layout"]["bands"] if b["name"] == "20 m"]
+        subprocess.run(["xdotool", "mousemove", "--window", window, str(round(stop["x"])), str(round(stop["y"])),
+                        "click", "1", "mousemove", "--window", window, str(round(next_band["x"])), str(round(next_band["y"])),
+                        "click", "1"], check=True)
+        stopped = band_report("stopped")
+        assert stopped["state"]["requested"]["dialHz"] == 14074000
+        assert next(b for b in stopped["layout"]["bands"] if b["selected"])["name"] == "20 m"
+        assert stopped["layout"]["historyFetches"] == 0, stopped["layout"]
+        screenshot("stopped")
+        (band_tmp / "ready").touch()
+        assert process.wait(timeout=15) == 0
+        print("Verified actual hover and mid-session band switch:", out)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
 # Keep the actual jt9 executable alive with a test-only preload constructor.
 # Normal golden replay above uses unmodified jt9; this removes the race between
 # a fast decoder completing and a real window-close request reaching the worker.
@@ -471,6 +566,8 @@ with subprocess.Popen(args, cwd=tmp, env=env) as process:
         assert process.wait(timeout=10) == 0, "Window close failed"
         observed = json.loads(report.read_text())
         assert observed["phase"] == "running" and observed["state"]["phase"] == "running", observed
+        assert all(b["disabled"] and b["hits"] for b in observed["layout"]["bands"]), observed["layout"]["bands"]
+        assert observed["layout"]["replayClickIgnored"]
         assert observed["state"]["counters"]["capturedSamples"] > 0, observed
         assert observed["state"]["counters"]["slotsDecoded"] == 0, observed
         assert not pathlib.Path(f"/proc/{decoder_pid}").exists(), "jt9 leaked after close"

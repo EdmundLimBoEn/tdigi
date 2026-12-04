@@ -2,6 +2,7 @@ pub mod bands;
 pub mod config;
 pub mod decoder;
 mod decoder_process;
+pub mod radio;
 pub mod session;
 pub mod slice;
 pub mod slot;

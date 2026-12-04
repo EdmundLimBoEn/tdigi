@@ -66,7 +66,8 @@ These are **not final wording**. Reuse is not copy approval.
 ## Complete receive-screen and Settings copy audit (pending Edmund)
 
 In addition to new strings above, this is the current inventory of visible
-non-verbatim copy from the prior monitor and the contest rebuild. Existing
+non-verbatim copy from the prior monitor and the contest rebuild, including the earlier
+layouts; the live-fixes rows below identify replacements. Existing
 operational labels are kept provisionally; none is considered final. Braces
 denote live values, not placeholder text displayed in the app.
 
@@ -102,7 +103,15 @@ denote live values, not placeholder text displayed in the app.
 | src/discovery.rs | jt9 not found: install WSJT-X (https://wsjt.sourceforge.io/wsjtx.html), then add its bin directory to PATH or supply the absolute jt9 path in Settings | Missing decoder startup error. |
 | src/controller.rs | {decoder path}: {error} | Runtime session error, prefixed with the actual decoder executable. |
 | tdigi-core/src/config.rs | SWL must be true; only the slice offset is adjustable for an IQ file; rtl_tcp requires auto or manual gain; rtl_tcp manual gain must be in whole tenths of a dB; manual gain must be finite; specify only one converter offset unit; converter offset MHz must represent a whole Hz in range; not a regular config file: {path}; source type does not match replay/live command; invalid RF center or dial frequency; invalid Soapy driver/serial selector; invalid or excluded local Soapy driver; desktop receive requires bias_tee: false | Authored config and imported YAML validation diagnostics (in addition to the multi-slice text above). |
-| tdigi-core/src/config.rs:323 | the YAML boolean true | YAML SWL field type diagnostic. |
+| ui/modes.js | SNR; Call; Text | Live-fixes per-mode headings for JS8Call, Olivia, RTTY and CW. |
+| ui/ipc.js | {device} · {rate} S/s · Center {grouped Hz} · {gain}; {device} · {rate} S/s · Center {grouped Hz} · {gain} · Requested settings | Compact receiver status and its tooltip; latter indicates unverified retune readback. |
+| ui/ipc.js | {source} · {label} · Next: {source} · {grouped Hz} | Source tooltip when requested selection differs from capture; short source/model appears in toolbar. |
+| ui/index.html; ui/ipc.js | IQ; UTC {HH:mm}; SGT {HH:mm}; Waiting for backend; Backend · #{sequence} | Collapsible receiver detail, 24-hour clocks, heartbeat accessible label and tooltip. |
+| ui/feed.js | {grouped Hz} · {count} decodes; {grouped Hz} · Inactive; No decoded messages yet.; No CQ messages in retained activity | Per-mode activity headers and empty-state copy. |
+| src/picker.rs; src/controller.rs | Invalid config path; missing pending receive plan | Saved receiver and retune diagnostics. |
+| src/picker.rs | Unknown saved band preset; Invalid saved band center; Missing saved slice layout; Unsupported saved receiver version | Invalid saved receiver layout metadata. |
+| tdigi-core/src/session.rs | receiver settings differ from retune request | Failed hardware readback diagnostic. |
+| tdigi-core/src/config.rs:341 | the YAML boolean true | YAML SWL field type diagnostic. |
 | tdigi-core/src/config.rs | gain must be auto, driver_default or {manual_db: <finite dB>}; SoapySDR is unavailable in this build. Select an IQ file or rtl_tcp. | Imported YAML gain and native-source availability validation. |
 | tdigi-core/src/source.rs | unsupported IQ rate {rate_hz}; use a multiple of 50 Hz between 12000 and 3200000; rtl_tcp rate must be in 225001..=300000 or 900001..=3200000 Hz; RF center must be positive | Sample rate and frequency validation. |
 | tdigi-core/src/source.rs | converter profile requires a known positive LO; converter offset requires converter profile; IQ inversion requires converter profile; direct-Q bypasses tuner gain; specify auto gain; rtl_tcp endpoint must contain a host and nonzero port; tuner frequency overflow; tuner frequency outside rtl_tcp u32 range | RTL receiver settings validation. |
@@ -117,6 +126,16 @@ are data, not authored copy. The existing error region forwards the runtime
 diagnostic verbatim (ui/ipc.js:17, ui/settings.js:145–149); its diagnostic
 wording and all retained backend messages are likewise provisional. There is
 no authored placeholder traffic in the actual app or CI screenshots.
+
+## Live receive changes (pending Edmund)
+
+No new static UI wording. Existing “Requested settings” / “rtl_tcp has no readback” and “Inactive” communicate an unverified centre and paused slices.
+
+| Origin | New runtime diagnostic (pending Edmund) |
+| --- | --- |
+| Core retune | receiver settings differ from retune request |
+| Desktop retune | missing pending receive plan |
+| Desktop config | Invalid config path |
 
 ## Palette decision
 
