@@ -82,6 +82,7 @@ jobs:
           path: dist/deb/*
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: tdigi-native-linux-smoke
           path: dist/native-smoke/*
@@ -118,6 +119,12 @@ jobs:
           name: tdigi-arch-x86_64
           path: dist/arch/
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: tdigi-arch-smoke-diagnostics
+          path: dist/arch/smoke/
+          if-no-files-found: ignore
 
   windows:
     runs-on: windows-latest
