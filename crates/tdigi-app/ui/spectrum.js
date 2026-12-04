@@ -1,4 +1,4 @@
-import { configuredSlices, freq } from "./modes.js";
+import { configuredSlices, freq, displayPlan } from "./modes.js";
 // One fixed scale: deep navy → blue → cyan → pale mint.
 const stops = [[5, 12, 27], [17, 42, 94], [24, 104, 160], [48, 194, 211], [206, 255, 232]];
 const palette = Array.from({length: 256}, (_, i) => {
@@ -27,7 +27,7 @@ export class Scope {
       this.clear();
       this.schedule();
     }
-    const center = state.effective?.centerHz;
+    const center = displayPlan(state)?.centerHz;
     if (this.frame && center != null && center !== this.frame.centerHz) {
       this.frame = null;
       this.pendingFrames = [];
@@ -36,7 +36,7 @@ export class Scope {
     }
     this.center = center;
     this.slices = configuredSlices(state);
-    const plan = this.frame ?? state.effective ?? (state.sessionId ? state.sessionRequested : state.requested);
+    const plan = this.frame ?? displayPlan(state);
     if (this.plan?.centerHz !== plan?.centerHz || this.plan?.rateHz !== plan?.rateHz ||
         this.plan?.dialHz !== plan?.dialHz) {
       this.plan = plan;

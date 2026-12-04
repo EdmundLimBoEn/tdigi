@@ -96,18 +96,18 @@ def assert_layout(data, expected_slices, expected_band):
         assert abs(marker["fraction"] - (.5 + configured["offsetHz"] / plan["rateHz"])) < 1 / data["spectrum"]["width"], marker
         assert marker["label"] == marker["mode"] + " " + f'{marker["dialHz"] / 1e6:.6f}'.rstrip("0").rstrip("."), marker
     for panel in layout["panels"]:
-        assert panel["headers"] == ["UTC", "SGT", "dB", "DT", "Freq", "Message"], panel
+        assert panel["headers"] == (["UTC", "SGT", "dB", "DT", "Freq", "Message"] if panel["mode"] in ("FT8", "FT4") else ["UTC", "SGT", "SNR", "Freq", "Call", "Message"] if panel["mode"] == "JS8Call" else ["UTC", "SGT", "Freq", "Text"]), panel
         assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
         for row in panel["rows"]:
             observed, = [r for r in data["rows"] if r["cells"][-1] == row["message"]]
-            assert row["utc"] == observed["cells"][0][-8:].replace(":", ""), row
-            assert row["sgt"] == observed["cells"][1][-8:].replace(":", ""), row
+            assert row["utc"] == observed["cells"][0][-8:-3].replace(":", ""), row
+            assert row["sgt"] == observed["cells"][1][-8:-3].replace(":", ""), row
             assert row["cq"] == row["message"].startswith("CQ "), row
             assert row["dtFits"], row
         assert (panel["active"] == "true") == bool(panel["slices"]), panel
         if not panel["slices"]:
             assert panel["meta"] == "Inactive" and not panel["rows"], panel
-    assert "UTC" in layout["status"] and "SGT" in layout["status"] and "Dial" in layout["status"], layout
+    assert "UTC" in layout["status"] and "SGT" in layout["status"] and "Center" in layout["status"], layout
     assert not layout["txControls"], layout["txControls"]
 
 idle = run(None, "idle.json")
@@ -134,7 +134,7 @@ spectrum = data["spectrum"]
 assert spectrum["rows"] > 0 and spectrum["nonempty"] and spectrum["sequence"] > 0, spectrum
 assert spectrum["width"] > 100 and spectrum["height"] > 40, spectrum
 assert spectrum["sequence"] == data["state"]["spectrum"]["sequence"] and len(data["state"]["spectrum"]["bins"]) == 2048, spectrum
-assert "14.074000 MHz" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14.170" in spectrum["axis"], spectrum
+assert "14.074.000" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14.170" in spectrum["axis"], spectrum
 # Independent pixel oracle: compare every max-pooled column to the median-ranged cool palette.
 # The fixture peaks are on the positive-frequency side of the FFT.
 def palette(level):
@@ -162,8 +162,8 @@ bins = data["state"]["spectrum"]["bins"]
 check_pixels(spectrum, bins)
 reg = data["regression"]
 assert reg["tabForward"] and reg["tabBackward"] and reg["hiddenTuneRejected"], reg
-assert "finished · File replay" in reg["status"] and "Dial 14.074000 MHz · 2 decodes" in reg["status"], reg["status"]
-assert "Next: rtl_tcp · 7.074000 MHz" in reg["source"], reg["source"]
+assert "File replay" in reg["status"] and "Center 14.050.000" in reg["status"], reg["status"]
+assert "Next: rtl_tcp · 7.074.000" in reg["source"], reg["source"]
 assert data["state"]["requested"]["dialHz"] == 7074000
 assert data["state"]["requested"]["centerHz"] == 7010000
 assert data["state"]["requested"]["rateHz"] == 2048000

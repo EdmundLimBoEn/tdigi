@@ -65,11 +65,11 @@ feed.render([{ ...record, sessionId: 2, mode: "CW", dialHz: 14059300, dfHz: 700,
   snrDb: null, dtS: null, message: "CQ K0EDL", sequence: 4 }], cwState);
 const cw = feed.panels.get("cw");
 assert.equal(cw.pane.dataset.active, "true");
-assert.equal(cw.body.children[0].children[2].textContent, "—");
-assert.equal(cw.body.children[0].children[3].textContent, "—");
-assert.equal(cw.body.children[0].children[5].textContent, "CQ K0EDL");
+assert.equal(cw.body.children[0].children.length, 4);
+assert.equal(cw.body.children[0].children[2].textContent, "14.060.000");
+assert.equal(cw.body.children[0].children[3].textContent, "CQ K0EDL");
 feed.render([], { ...cwState, sessionRequested: { ...cwState.sessionRequested,
   plannedSlices: [{ ...cwState.sessionRequested.slices[0], decoderAvailable: false }], slices: []
 } });
 assert.equal(cw.pane.dataset.active, "false");
-assert.equal(cw.meta.textContent, "14.059300 · Inactive");
+assert.equal(cw.meta.textContent, "14.059.300 · Inactive");

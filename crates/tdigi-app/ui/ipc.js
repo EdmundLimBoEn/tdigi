@@ -1,4 +1,4 @@
-import { bandFor, sessionPlan } from "./modes.js";
+import { bandFor, sessionPlan, displayPlan, groupedFreq } from "./modes.js";
 import { Feed } from "./feed.js";
 import { Scope } from "./spectrum.js";
 import { ReceiverSettings } from "./settings.js";
@@ -21,7 +21,7 @@ function showError(error) {
   node.textContent = error ? (error.message ?? String(error)) : "";
 }
 
-const mhz = hz => (hz / 1e6).toFixed(6) + " MHz";
+const mhz = hz => groupedFreq(hz);
 const formatRate = rate => rate.toLocaleString() + " S/s";
 function formatGain(gain) {
   if (gain === "auto") return "Auto";
@@ -30,16 +30,27 @@ function formatGain(gain) {
 }
 
 const drawer = new ReceiverSettings(invoke, () => state, render, updateControls);
-let bands = [];
+let bands = [], queuedBand = null, inFlightBand = null;
 function installBands(presets) {
   bands = presets;
   for (const band of bands) {
     const button = document.createElement("button");
     button.textContent = band.meters + " m";
     button.dataset.meters = band.meters;
-    button.onclick = () => runCommand("select_band", { meters: band.meters, expectedRevision: state.configRevision });
+    button.onclick = () => { queuedBand = band.meters; updateControls(); void flushBand(); };
     el("bands").append(button);
   }
+}
+
+async function flushBand() {
+  if (queuedBand == null || commandPending || state?.retuning || drawer.busy || ["starting", "stopping"].includes(state?.phase)) return;
+  const meters = queuedBand;
+  queuedBand = null;
+  if (state?.requested?.source === "file" || !state?.requested) return;
+  inFlightBand = meters;
+  await runCommand("select_band", { meters, expectedRevision: state.configRevision });
+  if (!state.retuning && inFlightBand === meters) inFlightBand = null;
+  updateControls();
 }
 
 function updateControls() {
@@ -48,7 +59,10 @@ function updateControls() {
   el("stop").disabled = !receiving || state.phase === "stopping" || commandPending;
   drawer.updateControls(Boolean(receiving), commandPending);
   for (const button of el("bands").children) {
-    button.disabled = !state?.requested || state.requested.source === "file" || (receiving && state.phase !== "running") || state.retuning || commandPending || drawer.busy;
+    button.disabled = !state?.requested || state.requested.source === "file" || state.phase === "stopping" || drawer.busy;
+    const pending = Number(button.dataset.meters) === (queuedBand ?? inFlightBand);
+    button.classList.toggle("pending", pending);
+    button.setAttribute("aria-busy", String(pending));
   }
 }
 
@@ -66,9 +80,10 @@ function render(snapshot) {
   const requested = state.requested;
   const effective = state.effective;
   const selectedPlan = sessionPlan(state);
-  const plan = effective ?? selectedPlan;
+  const plan = displayPlan(state);
   text("dial", plan ? mhz(plan.dialHz) : "—");
   const selectedBand = bandFor(bands, plan?.dialHz);
+  if (!state.retuning && !commandPending) inFlightBand = null;
   text("band", selectedBand ? selectedBand.meters + " m" : "");
   el("band").hidden = !selectedBand;
   for (const button of el("bands").children) {
@@ -86,14 +101,13 @@ function render(snapshot) {
   text("gain", effective?.gainDb == null ? gain : (selectedPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
   const sourceNames = { file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR" };
   const label = selectedPlan ? sourceNames[selectedPlan.source] + " · " + selectedPlan.label : "Choose a source in Settings.";
-  const next = state.sessionId && requested && state.sessionRevision !== state.configRevision
+  const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== state.configRevision
     ? " · Next: " + sourceNames[requested.source] + " · " + mhz(requested.dialHz) : "";
-  text("source", label + next);
+  text("source", selectedPlan ? (selectedPlan.source === "soapy" ? selectedPlan.label.split(" · RX")[0] : sourceNames[selectedPlan.source]) : label);
   el("source").title = label + next;
   const receiver = selectedPlan?.source === "soapy" ? selectedPlan.label : plan && sourceNames[plan.source];
-  text("receiver-status", [state.phase, receiver ?? "No source",
-    plan ? formatRate(plan.rateHz) : "— S/s", plan ? "Center " + mhz(plan.centerHz) : "Center —",
-    plan ? "Dial " + mhz(plan.dialHz) : "Dial —", state.decodedRecords + " decodes"].join(" · "));
+  text("receiver-status", [receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s", plan ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent].join(" · "));
+  el("receiver-status").title = el("receiver-status").textContent;
   const isLive = plan && plan.source !== "file";
   if (effective?.readback === "driver" && selectedPlan) {
     text("config-label", "Device readback shown above. Requested " + mhz(selectedPlan.centerHz) +
@@ -113,6 +127,7 @@ function render(snapshot) {
   ]) text(id, state.counters?.[counter]?.toLocaleString() ?? "—");
   updateControls();
   showError(state.lastError);
+  if (!state.retuning && state.phase !== "starting") void flushBand();
   observe();
 }
 
@@ -228,7 +243,7 @@ function observeLayout() {
       headers: [...pane.querySelectorAll("table thead th[scope=col]")].map(th => th.textContent),
       rows: [...pane.querySelectorAll(".row")].map(row => ({
         mode: row.dataset.mode, utc: row.children[0].textContent, sgt: row.children[1].textContent,
-        message: row.children[5].textContent, cq: row.classList.contains("cq"), dtFits: row.children[3].scrollWidth <= row.children[3].clientWidth
+        message: row.querySelector(".message").textContent, cq: row.classList.contains("cq"), dtFits: !row.querySelector(".dt") || row.querySelector(".dt").scrollWidth <= row.querySelector(".dt").clientWidth
       }))
     })),
     markers: [...el("markers").children].filter(visible).map(marker => ({
@@ -264,13 +279,16 @@ async function observeBandSwitch() {
 }
 
 function heartbeat(payload) {
-  text("heartbeat", "Backend · #" + payload.sequence);
+  el("heartbeat").dataset.sequence = String(payload.sequence);
+  el("heartbeat").classList.add("connected");
+  el("heartbeat").title = "Backend · #" + payload.sequence;
+  el("heartbeat").setAttribute("aria-label", el("heartbeat").title);
   const date = new Date(payload.utc);
-  const format = timeZone => new Intl.DateTimeFormat("en-GB", { timeZone, dateStyle: "short", timeStyle: "medium" }).format(date);
+  const format = timeZone => new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
   text("utc", "UTC " + format("UTC"));
   text("sgt", "SGT " + format("Asia/Singapore"));
   requestAnimationFrame(() => {
-    const observed = Number(el("heartbeat").textContent.split("#")[1]);
+    const observed = Number(el("heartbeat").dataset.sequence);
     if (Number.isInteger(observed) && observed > (heartbeats.at(-1) ?? 0)) {
       heartbeats = [...heartbeats.slice(-1), observed];
       if (state && ((records.at(-1)?.ordinal ?? 0) < state.decodedRecords ||
@@ -287,7 +305,7 @@ async function runCommand(command, args) {
   updateControls();
   try { render(await invoke(command, args)); }
   catch (error) { showError(error); }
-  finally { commandPending = false; updateControls(); }
+  finally { commandPending = false; updateControls(); void flushBand(); }
 }
 
 el("start").onclick = () => runCommand("start", {
@@ -339,7 +357,7 @@ async function completedReplayChecks() {
   while (commandPending) await paint();
   await paint();
   return { before, resized, tabForward, tabBackward, hiddenTuneRejected, status: el("receiver-status").textContent,
-    source: el("source").textContent, after: scope.observe() };
+    source: el("source").title, after: scope.observe() };
 }
 
 function subscribe(name, handler) {
