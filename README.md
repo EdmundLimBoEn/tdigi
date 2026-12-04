@@ -16,4 +16,10 @@ Dependencies must be free and open source. SDRplay (closed API) and the IC-7760 
 
 ## License
 
-CC BY-NC 4.0, see [LICENSE](LICENSE). Third-party decoders and DSP tools (for example GPLv3 WSJT-X and GNU Radio) run as separate processes and keep their own licenses.
+GPL-3.0-or-later, see [LICENSE](LICENSE).
+
+Copyright (C) 2026 Edmund Lim (EdmundLimBoEn).
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+Third-party decoders, SDR drivers and libraries keep their own licences.
