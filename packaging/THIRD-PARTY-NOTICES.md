@@ -36,3 +36,10 @@ adapted from gmfsk; GPL-3.0-or-later. Source pin:
 https://github.com/w1hkj/fldigi/tree/61b97f4133c488063f3de1795c894d22d5032e8a
 The exact table and TDIGI receiver implementation are included in the
 matching TDIGI source archive; the project LICENSE contains GPLv3.
+
+The Olivia receiver includes eight pinned fldigi Jalocha headers (copyright
+Pawel Jalocha 1999–2004 and David Freese W1HKJ 2019, GPL-3.0-or-later),
+their COPYING, one portability patch and TDIGI's RX-only adapter in
+`crates/tdigi-core/vendor/olivia/`. All corresponding source and build
+instructions are in the TDIGI archive; see that directory's README.
+The test waveform generator is not part of the shipped application.

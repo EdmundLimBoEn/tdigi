@@ -52,3 +52,10 @@ Varicode table is preserved from the pinned fldigi source; see the third-party
 notices. The tuned receiver reacquires after carrier loss and tracks small
 clock-rate changes. A short initial fragment may be lost while acquiring a
 midstream signal; the remaining full Varicode characters are emitted.
+
+Olivia 8/500 (`mode: OLIVIA`) and 16/500 (`mode: OLIVIA16`) use the
+in-tree receive-only fldigi MFSK receiver adapter at 1500 Hz audio center.
+Both profiles have a band-energy guard against noise-induced decoded
+characters; this may reject weak signals or a delayed FEC tail. No
+unqualified profile autodetection is claimed. See the vendor README
+for source and license provenance.

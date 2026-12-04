@@ -1,4 +1,6 @@
 //! Persistent tuned text receivers sharing the capture sample clock.
+mod olivia;
+use olivia::Olivia;
 mod psk;
 mod rtty;
 use psk::Psk31;
@@ -22,6 +24,7 @@ pub struct TextEvent {
 enum Receiver {
     Rtty(Box<Rtty>),
     Psk31(Box<Psk31>),
+    Olivia(Box<Olivia>),
 }
 
 pub struct TextDecoder {
@@ -36,6 +39,8 @@ impl TextDecoder {
         let receiver = match mode {
             Mode::Rtty => Receiver::Rtty(Box::default()),
             Mode::Psk31 => Receiver::Psk31(Box::default()),
+            Mode::Olivia => Receiver::Olivia(Box::new(Olivia::new(8)?)),
+            Mode::Olivia16 => Receiver::Olivia(Box::new(Olivia::new(16)?)),
             _ => return Err("not a streaming text mode".into()),
         };
         Ok(Self {
@@ -52,11 +57,12 @@ impl TextDecoder {
         }
         let mut events = Vec::new();
         for sample in block.mono {
-            let ch = match &mut self.receiver {
-                Receiver::Rtty(rx) => rx.push(sample),
-                Receiver::Psk31(rx) => rx.push(sample),
+            let text = match &mut self.receiver {
+                Receiver::Rtty(rx) => rx.push(sample).map(|ch| ch.to_string()),
+                Receiver::Psk31(rx) => rx.push(sample).map(|ch| ch.to_string()),
+                Receiver::Olivia(rx) => rx.push(sample)?,
             };
-            if let Some(ch) = ch {
+            if let Some(text) = text {
                 events.push(TextEvent {
                     utc: self.anchor
                         + Duration::nanoseconds(
@@ -65,7 +71,7 @@ impl TextDecoder {
                         ),
                     audio_hz: 1500,
                     fragment_index: self.fragment_index,
-                    text: ch.to_string(),
+                    text,
                 });
                 self.fragment_index += 1;
             }

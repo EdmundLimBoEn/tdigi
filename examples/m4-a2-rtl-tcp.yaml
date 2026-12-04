@@ -18,3 +18,4 @@ slices:
   - {name: cw, mode: CW, offset_hz: 9300, decoder: cw}
   - {name: rtty, mode: RTTY, offset_hz: 33000, decoder: rtty}
   - {name: psk, mode: PSK31, offset_hz: 20000, decoder: psk31}
+  - {name: olivia, mode: OLIVIA, offset_hz: 57000, decoder: olivia}

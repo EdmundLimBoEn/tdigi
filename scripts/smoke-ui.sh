@@ -36,8 +36,11 @@ printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
 python3 scripts/cw-smoke-fixture.py "$tmp"
 python3 scripts/rtty-smoke-fixture.py "$tmp"
 python3 scripts/psk-smoke-fixture.py "$tmp"
+c++ -std=c++14 -O2 -Icrates/tdigi-core/vendor/olivia scripts/olivia-fixture.cpp -o "$tmp/olivia-fixture"
+python3 scripts/olivia-smoke-fixture.py "$tmp" "$tmp/olivia-fixture"
 if [[ -n "${TDIGI_JS8_TEXT:-}" ]]; then
   python3 scripts/js8-smoke-fixture.py "$tmp"
+  /usr/bin/python3 scripts/a2-composite.py "$tmp"
 fi
 export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/runtime"
 xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" "$root/docs/mockups/preview-1.png" <<'PY'
@@ -260,6 +263,14 @@ panel, = [p for p in psk["layout"]["panels"] if p["mode"] == "PSK31"]
 assert panel["active"] == "true" and panel["headers"] == ["UTC", "Freq", "Text"], panel
 assert panel["rows"][0]["message"] == "CQ TEST 73", panel
 
+for tones in (8, 16):
+    oli = run(f"olivia{tones}.yaml", f"olivia{tones}-replay.json", capture=f"tdigi-olivia{tones}-replay.png")
+    assert oli["phase"] == "finished" and oli["error"] is None, oli
+    assert "".join(r["message"] for r in oli["records"]) == "CQ TEST 73", oli
+    panel, = [p for p in oli["layout"]["panels"] if p["mode"] == "Olivia"]
+    assert panel["active"] == "true" and panel["headers"] == ["UTC", "Freq", "Text"], panel
+    assert "".join(row["message"] for row in reversed(panel["rows"])) == "CQ TEST 73", panel
+
 if (tmp / "examples" / "js8.yaml").exists():
     js8 = run("js8.yaml", "js8-replay.json", capture="tdigi-js8-replay.png")
     assert js8["phase"] == "finished" and js8["error"] is None, js8
@@ -270,6 +281,22 @@ if (tmp / "examples" / "js8.yaml").exists():
     panel, = [p for p in js8["layout"]["panels"] if p["mode"] == "JS8Call"]
     assert panel["active"] == "true" and panel["headers"] == ["UTC", "SNR", "Freq", "Call", "Message"], panel
     assert panel["rows"][0]["message"] == expected, panel
+
+    # One IQ capture drives both JT9 workers, JS8 and five streaming channels.
+    composite = run("a2-composite.yaml", "a2-composite.json", capture="tdigi-a2-composite.png")
+    assert composite["phase"] == "finished" and composite["error"] is None, composite
+    want = {"cw": "CQ TEST", "rtty": "CQ TEST 73", "psk": "CQ TEST 73", "olivia8": "CQ TEST 73", "olivia16": "CQ TEST 73", "js8": expected}
+    for name, expected_text in want.items():
+        actual = "".join(record["message"] for record in composite["records"] if record["slice"] == name)
+        assert actual == expected_text, (name, actual, expected_text)
+    assert {r["message"] for r in composite["records"] if r["slice"] == "ft8"} == {"CQ K1ABC FN42", "K1ABC W9XYZ -12"}, composite
+    assert {r["message"] for r in composite["records"] if r["slice"] == "ft4"} == {"CQ K2ABC FN31", "K2ABC W1XYZ -09"}, composite
+    counters = composite["state"]["counters"]
+    assert counters["capturedSamples"] == (tmp/"a2-composite.cf32").stat().st_size // 8, counters
+    assert not any(counters["slotsDroppedBySlice"].values()), counters
+    assert not any(counters["textEventsDropped"].values()), counters
+    assert not any(counters["digitalEventsDropped"].values()), counters
+    assert all(p["active"] == "true" and p["rows"] for p in composite["layout"]["panels"]), composite
 
 wide = run("wide-spectrum.yaml", "wide-replay.json", capture=True)
 assert wide["phase"] == "finished" and wide["error"] is None, wide

@@ -139,3 +139,10 @@ has no sender field; its Call cell remains empty.
 | Core API | text receiver requires contiguous 12 kHz audio; not a streaming text mode | Reject an incorrect audio format or mode. |
 | Core API | streaming mode is not a slotted mode; streaming reception requires the receive-record callback | Generalize existing CW-only errors for text modes. |
 | CLI output | `{utc} {mode} {slice} {dial} {audio} Hz {text}` | Report a received character with nominal audio frequency, without inventing SNR or timing. |
+
+| Location | Text / format | Purpose |
+| --- | --- | --- |
+| Olivia receiver | Olivia receiver initialization failed; Olivia receiver processing failed | Surface a native RX helper error. |
+
+PSK31 reuses the mockup's engine label and uses the streaming Text table.
+Palette follows mockup 1 exactly (Edmund t612u).
