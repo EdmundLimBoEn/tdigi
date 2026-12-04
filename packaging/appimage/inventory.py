@@ -152,7 +152,7 @@ def compiled_decoder_inputs(build, licenses, packages):
     # system archives. Correlate CRC compilation dependencies with the link map.
     link_map = (build / "jt9.map").read_text()
     assert "crc14.cpp.o" in link_map, "CRC object missing from jt9 link map"
-    dependencies = run("ninja", "-C", str(build), "-t", "deps")
+    dependencies = run("ninja", "-C", str(build), "-t", "deps", "CMakeFiles/ws_decoder.dir/lib/crc14.cpp.o")
     headers = sorted(set(re.findall(r"^\s+(/usr/include/boost/[^\s]+)$", dependencies, re.M)))
     assert "/usr/include/boost/crc.hpp" in headers, "Missing Boost CRC compile dependency"
     static_archives = sorted(set(re.findall(r"^(/[^\s(]+\.a)\(", link_map, re.M)))

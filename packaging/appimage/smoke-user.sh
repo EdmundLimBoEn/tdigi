@@ -46,5 +46,69 @@ import json, sys
 data = json.load(open(sys.argv[1]))
 assert data["phase"] == "failed" and not data["rows"], data
 PY
+# Discover a host Python wrapper on PATH through the shipped AppRun. The
+# wrapped launcher injects Python/Perl/GStreamer paths before TDIGI starts.
+# Keep the real decoder and its libraries outside AppDir for the fallback.
+mkdir -p "$tmp/host/modules" "$tmp/fallback-runtime"
+chmod 700 "$tmp/fallback-runtime"
+cp "$tmp/held-jt9" "$tmp/host/jt9-real"
+cp -a "$(dirname "$jt9")/lib" "$tmp/host/lib"
+cat > "$tmp/host/jt9" <<'PYTHON'
+#!/usr/bin/python3
+import json
+import os
+from pathlib import Path
+import sys
+import tdigi_host_probe
+
+host = Path(__file__).resolve().parent
+root = Path(os.environ["APPDIR"]).resolve()
+assert tdigi_host_probe.HOST == host / "modules"
+assert "PYTHONHOME" not in os.environ, os.environ.get("PYTHONHOME")
+keys = ("PYTHONPATH", "PERLLIB", "PERL5LIB", "GST_PLUGIN_PATH", "GST_PLUGIN_PATH_1_0")
+for key in keys:
+    assert os.environ.get(key) == str(host / "modules"), (key, os.environ.get(key))
+# AppRun.wrapped replaces these system paths; unlike the lists above, they
+# contain no host entries by the time TDIGI starts.
+system_keys = ("GST_PLUGIN_SYSTEM_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0")
+for key in system_keys:
+    assert key not in os.environ, (key, os.environ.get(key))
+for key in ("PATH", "LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "GI_TYPELIB_PATH",
+            "GTK_PATH", "XDG_DATA_DIRS", *keys):
+    assert all(not Path(entry).resolve().is_relative_to(root)
+               for entry in os.environ.get(key, "").split(":") if entry), key
+Path("/out/fallback/decoder-env.json").write_text(json.dumps(
+    {key: os.environ.get(key) for key in ("PYTHONHOME", *keys, *system_keys)}, indent=2) + "\n")
+real = host / "jt9-real"
+os.execv(real, [str(real), *sys.argv[1:]])
+PYTHON
+chmod +x "$tmp/host/jt9"
+printf 'from pathlib import Path\nHOST = Path(__file__).resolve().parent\n' > "$tmp/host/modules/tdigi_host_probe.py"
+mixed="$appdir/usr/lib:$tmp/host/modules"
+(
+  export PATH="$tmp/host:$PATH"
+  export PYTHONPATH="$mixed" PERLLIB="$mixed" PERL5LIB="$mixed"
+  export GST_PLUGIN_PATH="$mixed" GST_PLUGIN_PATH_1_0="$mixed"
+  export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/fallback-runtime"
+  timeout 90s xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- \
+    "$appdir/AppRun" --replay /build/fixture/examples/m1-file.yaml --smoke-report /out/fallback/replay.json
+)
+python3 - "$tmp/host/jt9" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+data = json.loads(Path("/out/fallback/replay.json").read_text())
+assert data["phase"] == "finished" and data["error"] is None, data
+assert data["banner"] == "SWL MODE — RX ONLY, TX DISABLED", data
+assert Path(data["state"]["effective"]["decoderPath"]).samefile(sys.argv[1]), data
+assert data["state"]["counters"]["slotsDecoded"] == 1, data
+expected = [line.split("\t") for line in Path("/build/fixture/expected.tsv").read_text().splitlines()
+            if line.startswith("usb\t")]
+assert sorted(row["cells"][-1] for row in data["rows"]) == sorted(line[-1] for line in expected), data
+for _, _, mode, frequency, message in expected:
+    row, = [row["cells"] for row in data["rows"] if row["cells"][-1] == message]
+    assert row[2] == mode and abs(int(row[4]) - int(frequency)) <= 4, row
+assert Path("/out/fallback/decoder-env.json").is_file()
+PYTHON
 mv "$tmp/held-jt9" "$jt9"
 smoke --app "$appdir/AppRun" --bundled-replay "$jt9" --out /out/restored

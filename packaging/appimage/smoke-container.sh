@@ -26,6 +26,6 @@ fi
 useradd -m -s /bin/bash tdigi
 su -s /bin/bash tdigi -c 'bwrap --ro-bind / / --proc /proc --dev /dev --unshare-all /bin/true'
 echo "Nonroot nested bubblewrap user namespace verified" > /out/sandbox.txt
-mkdir -p /out/positive /out/extracted /out/mutation /out/restored
-chown tdigi:tdigi /out/{positive,extracted,mutation,restored}
+mkdir -p /out/positive /out/extracted /out/mutation /out/fallback /out/restored
+chown tdigi:tdigi /out/{positive,extracted,mutation,fallback,restored}
 su -s /bin/bash tdigi -c 'env -u TDIGI_JT9 -u TDIGI_FT8SIM -u TDIGI_FIXTURE_DIR -u LD_LIBRARY_PATH -u LD_PRELOAD -u WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS -u WEBKIT_FORCE_SANDBOX bash /repo/packaging/appimage/smoke-user.sh'

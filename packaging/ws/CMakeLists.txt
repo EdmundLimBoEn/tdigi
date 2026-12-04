@@ -6,7 +6,16 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 add_compile_options(
     "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=ws-source"
     "-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=ws-build")
+set(source_prefix "")
 if(WIN32)
+    # Keep the compiler inputs on the build drive, with identical relative
+    # names even when the original source and build are on different volumes.
+    set(source_prefix "${CMAKE_CURRENT_BINARY_DIR}/ws-source/")
+    file(GLOB_RECURSE staged_inputs CONFIGURE_DEPENDS RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}"
+        "lib/*" "patches/*" "sort-test.f90")
+    foreach(input IN LISTS staged_inputs)
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/${input}" "${source_prefix}${input}" COPYONLY)
+    endforeach()
     # gfortran embeds the input filename into bounds-check diagnostics even
     # with -ffile-prefix-map. Pass source filenames relative to the build cwd.
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -24,8 +33,9 @@ find_package(OpenMP REQUIRED COMPONENTS Fortran)
 find_library(FFTW3F NAMES fftw3f libfftw3f-3 REQUIRED)
 find_library(FFTW3F_THREADS NAMES fftw3f_threads libfftw3f_threads-3)
 include(sources.cmake)
+list(TRANSFORM DECODER_SOURCES PREPEND "${source_prefix}")
 add_library(ws_decoder STATIC ${DECODER_SOURCES})
-target_include_directories(ws_decoder PRIVATE lib ${BOOST_INCLUDE_DIR})
+target_include_directories(ws_decoder PRIVATE "${source_prefix}lib" ${BOOST_INCLUDE_DIR})
 target_compile_options(ws_decoder PRIVATE
     $<$<COMPILE_LANGUAGE:Fortran>:-fallow-argument-mismatch;-fno-second-underscore;-fno-f2c;-fbounds-check;-funroll-all-loops>
     -ffunction-sections -fdata-sections)
@@ -34,13 +44,13 @@ if(FFTW3F_THREADS)
     target_link_libraries(ws_decoder PUBLIC ${FFTW3F_THREADS})
 endif()
 target_link_libraries(ws_decoder PUBLIC ${FFTW3F})
-add_executable(jt9 lib/jt9.f90)
+add_executable(jt9 "${source_prefix}lib/jt9.f90")
 target_link_libraries(jt9 PRIVATE ws_decoder)
 target_link_options(jt9 PRIVATE -Wl,--gc-sections -Wl,-Map,jt9.map)
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(sort-test sort-test.f90)
+    add_executable(sort-test "${source_prefix}sort-test.f90")
     target_link_libraries(sort-test PRIVATE ws_decoder)
     add_test(NAME sorting-contract COMMAND sort-test)
 endif()
@@ -48,10 +58,14 @@ endif()
 option(TDIGI_BUILD_SIMULATORS "Build simulator executables for private fixtures" OFF)
 if(TDIGI_BUILD_SIMULATORS)
     foreach(mode IN ITEMS ft8 ft4)
-        add_executable(${mode}sim lib/${mode}/${mode}sim.f90 lib/ft8/watterson.f90 lib/wavhdr.f90 patches/fixture-rng.c)
+        add_executable(${mode}sim
+            "${source_prefix}lib/${mode}/${mode}sim.f90"
+            "${source_prefix}lib/ft8/watterson.f90"
+            "${source_prefix}lib/wavhdr.f90"
+            "${source_prefix}patches/fixture-rng.c")
         set_target_properties(${mode}sim PROPERTIES Fortran_MODULE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${mode}sim-mod")
         file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${mode}sim-mod")
-        target_include_directories(${mode}sim PRIVATE lib)
+        target_include_directories(${mode}sim PRIVATE "${source_prefix}lib")
         target_compile_options(${mode}sim PRIVATE $<$<COMPILE_LANGUAGE:Fortran>:-fallow-argument-mismatch>)
         target_link_libraries(${mode}sim PRIVATE ws_decoder)
     endforeach()

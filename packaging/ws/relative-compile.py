@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Give GCC relative source filenames, including the Fortran preprocessing pass."""
+"""Give GCC relative filenames for sources staged by CMake on the build drive."""
 import os
 from pathlib import Path
 import subprocess

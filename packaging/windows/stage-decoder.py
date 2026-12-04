@@ -5,6 +5,7 @@ The original WS binaries are kept in a separate runner scratch directory.
 """
 import argparse
 import concurrent.futures
+from contextlib import contextmanager
 import hashlib
 import io
 import json
@@ -169,15 +170,33 @@ def build_environment(root):
                 SOURCE_DATE_EPOCH="1790208000", LC_ALL="C")
 
 
-def rebuild_from_pack(archive, dest, root, env):
+def rebuild_from_pack(archive, dest, root, env, build_dir=None):
     dest.mkdir()
     source = dest / "source"
     with tarfile.open(archive) as tar:
         tar.extractall(dest, filter="data")
     (dest / "ws-file-decoder").rename(source)
-    build_dir = dest / "build"
+    build_dir = build_dir if build_dir is not None else dest / "build"
     build(source, build_dir, root, env)
     return build_dir
+
+
+@contextmanager
+def separate_build_drive(directory):
+    """Exercise a distinct Windows drive letter without requiring another disk."""
+    directory.mkdir()
+    drive = next(
+        (Path(f"{letter}:\\") for letter in reversed("DEFGHIJKLMNOPQRSTUVWXYZ")
+         if not Path(f"{letter}:\\").exists()),
+        None,
+    )
+    if drive is None:
+        raise RuntimeError("No free drive letter for cross-drive rebuild")
+    run(["subst.exe", drive.drive, directory])
+    try:
+        yield drive
+    finally:
+        run(["subst.exe", drive.drive, "/D"])
 
 
 def stage_closure(exe, target, root, owners):
@@ -447,9 +466,16 @@ def main():
 
     # Rebuild from the publishable source archive alone (not the original WS
     # archive or the working source tree), using the same pre-fetched toolchain.
-    rebuild_dir = rebuild_from_pack(generated / "source" / "ws-file-decoder-source.tar.gz",
-                                    scratch / "offline-rebuild", root, env)
-    stage_closure(rebuild_dir / "jt9.exe", scratch / "offline-stage", root, owners)
+    with separate_build_drive(scratch / "offline-build-volume") as drive:
+        rebuild_dir = rebuild_from_pack(generated / "source" / "ws-file-decoder-source.tar.gz",
+                                        scratch / "offline-rebuild", root, env, drive / "build")
+        # Confirm the CMake configuration actually used different drive letters.
+        cache_text = (rebuild_dir / "CMakeCache.txt").read_text()
+        source_drive = Path(re.search(r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$", cache_text, re.M)[1]).drive
+        build_drive = Path(re.search(r"^CMAKE_CACHEFILE_DIR:INTERNAL=(.+)$", cache_text, re.M)[1]).drive
+        if not source_drive or not build_drive or source_drive.casefold() == build_drive.casefold():
+            raise RuntimeError("Source-pack rebuild did not exercise different drives")
+        stage_closure(rebuild_dir / "jt9.exe", scratch / "offline-stage", root, owners)
     first_hash = digest(decoder / "jt9.exe")
     rebuild_hash = digest(scratch / "offline-stage" / "jt9.exe")
     compare_args[compare_args.index("--candidate") + 1] = scratch / "offline-stage" / "jt9.exe"
@@ -459,6 +485,7 @@ def main():
     (generated / "source" / "offline-rebuild.txt").write_text(
         f"First build: {digest(decoder / 'jt9.exe')}\n"
         f"Source-pack rebuild: {digest(scratch / 'offline-stage' / 'jt9.exe')}\n"
+        f"Cross-drive source-pack rebuild: source {source_drive}, build {build_drive}\n"
         "Byte-identical clean builds; both passed the independent WS comparison corpus.\n",
         encoding="utf-8",
     )

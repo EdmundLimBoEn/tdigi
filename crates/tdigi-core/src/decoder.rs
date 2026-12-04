@@ -247,6 +247,13 @@ fn isolate_host_decoder(command: &mut Command, executable: &Path) {
         "GTK_PATH",
         "GTK_MODULES",
         "GI_TYPELIB_PATH",
+        "PYTHONPATH",
+        "PERLLIB",
+        "PERL5LIB",
+        "GST_PLUGIN_SYSTEM_PATH",
+        "GST_PLUGIN_SYSTEM_PATH_1_0",
+        "GST_PLUGIN_PATH",
+        "GST_PLUGIN_PATH_1_0",
         "XDG_DATA_DIRS",
         "XDG_CONFIG_DIRS",
     ] {
@@ -271,10 +278,24 @@ fn isolate_host_decoder(command: &mut Command, executable: &Path) {
         "GTK_DATA_PREFIX",
         "GSETTINGS_SCHEMA_DIR",
         "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "PYTHONUSERBASE",
+        "GST_REGISTRY",
+        "GST_REGISTRY_1_0",
+        "GST_PLUGIN_SCANNER",
+        "GST_PLUGIN_SCANNER_1_0",
     ] {
         if private || env::var_os(key).is_some_and(|path| inside_appdir(&root, Path::new(&path))) {
             command.env_remove(key);
         }
+    }
+    // PYTHONHOME can be either a prefix or a prefix:exec_prefix pair.
+    // Removing just one half changes the interpretation of the remaining path.
+    if private
+        || env::var_os("PYTHONHOME")
+            .is_some_and(|value| env::split_paths(&value).any(|path| inside_appdir(&root, &path)))
+    {
+        command.env_remove("PYTHONHOME");
     }
     if private {
         command.env("LD_LIBRARY_PATH", bundled.parent().unwrap().join("lib"));
@@ -386,6 +407,14 @@ test "$GTK_PATH" = "{host}"
 test "$XDG_DATA_DIRS" = "{host}"
 test "$GI_TYPELIB_PATH" = "{host}"
 test "$QT_PLUGIN_PATH" = "{host}"
+test "$PYTHONPATH" = "{host}"
+test "$PERLLIB" = "{host}"
+test "$PERL5LIB" = "{host}"
+test "$GST_PLUGIN_SYSTEM_PATH" = "{host}"
+test "$GST_PLUGIN_SYSTEM_PATH_1_0" = "{host}"
+test "$GST_PLUGIN_PATH" = "{host}"
+test "$GST_PLUGIN_PATH_1_0" = "{host}"
+test -z "${{PYTHONHOME+x}}"
 test -z "${{GIO_MODULE_DIR+x}}"
 test -z "${{GDK_PIXBUF_MODULE_FILE+x}}"
 test -z "${{GSETTINGS_SCHEMA_DIR+x}}"
@@ -409,6 +438,14 @@ echo host-only
         .env("XDG_DATA_DIRS", &mixed)
         .env("GI_TYPELIB_PATH", &mixed)
         .env("QT_PLUGIN_PATH", &mixed)
+        .env("PYTHONHOME", &mixed)
+        .env("PYTHONPATH", &mixed)
+        .env("PERLLIB", &mixed)
+        .env("PERL5LIB", &mixed)
+        .env("GST_PLUGIN_SYSTEM_PATH", &mixed)
+        .env("GST_PLUGIN_SYSTEM_PATH_1_0", &mixed)
+        .env("GST_PLUGIN_PATH", &mixed)
+        .env("GST_PLUGIN_PATH_1_0", &mixed)
         .env("GIO_MODULE_DIR", &gui)
         .env("GDK_PIXBUF_MODULE_FILE", gui.join("loaders.cache"))
         .env("GSETTINGS_SCHEMA_DIR", &gui)
