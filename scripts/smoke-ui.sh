@@ -49,7 +49,8 @@ def run(config, filename, capture=False, compact=False, env=None):
     if config:
         args.extend(["--replay", str(tmp/"examples"/config)])
     if capture:
-        ready = tmp / "capture-ready"
+        ready = tmp / (filename + ".capture-ready")
+        ready.unlink(missing_ok=True)
         args.extend(["--smoke-capture-ready", str(ready)])
         png = out / ("tdigi-compact.png" if compact else "tdigi-replay.png")
         png.unlink(missing_ok=True)
