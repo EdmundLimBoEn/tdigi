@@ -43,3 +43,8 @@ messages or invented station details are displayed.
   Unconfigured panels stay empty; no DXCC novelty inference without a log.
 - A CQ filter remains from the earlier monitor; the settings dialog retains
   its receive-only source picker and keyboard handling.
+
+| File and line | Text | Purpose |
+| --- | --- | --- |
+| `crates/tdigi-app/src/controller.rs` | Unknown band preset | Invalid preset request. |
+| `crates/tdigi-app/src/picker.rs` | Band presets require a live source | Refuse retuning a recorded file. |

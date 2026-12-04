@@ -81,7 +81,7 @@ def assert_layout(data, expected_slices, expected_band):
     layout = data["layout"]
     assert [p["mode"] for p in layout["panels"]] == ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"], layout
     assert len(layout["gridColumns"].split()) == 3, layout
-    assert [b["name"] for b in layout["bands"]] == ["40 m", "20 m", "15 m", "10 m"], layout
+    assert [b["name"] for b in layout["bands"]] == ["160 m", "80 m", "60 m", "40 m", "30 m", "20 m", "17 m", "15 m", "12 m", "10 m"], layout
     plan = data["state"]["sessionRequested"]
     assert {m["name"] for m in layout["markers"]} == set(expected_slices), layout
     assert {name for p in layout["panels"] for name in p["slices"].split(",") if name} == set(expected_slices), layout

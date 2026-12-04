@@ -413,6 +413,20 @@ impl Controller {
         Ok(inner.state.status.clone())
     }
 
+    pub fn select_band(&self, revision: u64, meters: u16) -> Result<Status, CommandError> {
+        let band = tdigi_core::bands::preset(meters)
+            .ok_or_else(|| CommandError::new("Config", "Unknown band preset", Some("band")))?;
+        let mut inner = self.0.lock().unwrap();
+        inner.idle(Some(revision))?;
+        let applied = inner
+            .applied
+            .as_ref()
+            .ok_or_else(no_selection)?
+            .updated_band(band)?;
+        inner.apply(applied);
+        Ok(inner.state.status.clone())
+    }
+
     pub fn take_replay(&self) -> Option<PathBuf> {
         self.0.lock().unwrap().pending_replay.take()
     }

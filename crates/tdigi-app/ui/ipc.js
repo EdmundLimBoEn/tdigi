@@ -1,4 +1,4 @@
-import { bands, bandFor, sessionPlan } from "./modes.js";
+import { bandFor, sessionPlan } from "./modes.js";
 import { Feed } from "./feed.js";
 import { Scope } from "./spectrum.js";
 import { ReceiverSettings } from "./settings.js";
@@ -28,12 +28,16 @@ function formatGain(gain) {
 }
 
 const drawer = new ReceiverSettings(invoke, () => state, render, updateControls);
-for (const band of bands) {
-  const button = document.createElement("button");
-  button.textContent = band.name;
-  button.dataset.dial = band.dial;
-  button.onclick = () => drawer.openBand(band.dial);
-  el("bands").append(button);
+let bands = [];
+function installBands(presets) {
+  bands = presets;
+  for (const band of bands) {
+    const button = document.createElement("button");
+    button.textContent = band.meters + " m";
+    button.dataset.meters = band.meters;
+    button.onclick = () => runCommand("select_band", { meters: band.meters, expectedRevision: state.configRevision });
+    el("bands").append(button);
+  }
 }
 
 function updateControls() {
@@ -62,11 +66,11 @@ function render(snapshot) {
   const selectedPlan = sessionPlan(state);
   const plan = effective ?? selectedPlan;
   text("dial", plan ? mhz(plan.dialHz) : "—");
-  const selectedBand = bandFor(plan?.dialHz);
-  text("band", selectedBand?.name ?? "");
+  const selectedBand = bandFor(bands, plan?.dialHz);
+  text("band", selectedBand ? selectedBand.meters + " m" : "");
   el("band").hidden = !selectedBand;
   for (const button of el("bands").children) {
-    const on = button.textContent === selectedBand?.name;
+    const on = Number(button.dataset.meters) === selectedBand?.meters;
     button.classList.toggle("on", on);
     button.setAttribute("aria-pressed", String(on));
   }
@@ -83,6 +87,7 @@ function render(snapshot) {
   const next = state.sessionId && requested && state.sessionRevision !== state.configRevision
     ? " · Next: " + sourceNames[requested.source] + " · " + mhz(requested.dialHz) : "";
   text("source", label + next);
+  el("source").title = label + next;
   const receiver = selectedPlan?.source === "soapy" ? selectedPlan.label : plan && sourceNames[plan.source];
   text("receiver-status", [state.phase, receiver ?? "No source",
     plan ? formatRate(plan.rateHz) : "— S/s", plan ? "Center " + mhz(plan.centerHz) : "Center —",
@@ -291,6 +296,7 @@ try {
   await subscribe("tdigi-spectrum", receiveSpectrum);
   await listen("tdigi-heartbeat", event => heartbeat(event.payload));
   [smoke, smokeReplay, smokeCloseActive, perfEndpoint] = await invoke("smoke_enabled");
+  installBands(await invoke("band_presets"));
   applySnapshot(await invoke("get_state"));
   const initialEvents = pending;
   pending = [];

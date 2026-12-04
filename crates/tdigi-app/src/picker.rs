@@ -416,6 +416,27 @@ impl Applied {
         Ok(updated)
     }
 
+    pub fn updated_band(&self, band: tdigi_core::bands::BandPreset) -> Result<Self, CommandError> {
+        let mut updated = self.clone();
+        if !updated.config.source.is_live() {
+            return Err(config_error("Band presets require a live source"));
+        }
+        // Only activate decoders implemented by this build. The preset retains
+        // the other mode dials for future decoder integrations.
+        updated.config.slices = band.slices().filter(|slice| slice.mode == "FT8").collect();
+        updated
+            .config
+            .apply_receiver(
+                tdigi_core::bands::PRESET_RATE,
+                band.center_hz,
+                band.ft8_hz - band.center_hz,
+                None,
+            )
+            .map_err(config_error)?;
+        updated.validate()?;
+        Ok(updated)
+    }
+
     pub fn requested(&self) -> Requested {
         let (source, label, rate_hz, center_hz, gain) = match &self.config.source {
             Source::File {

@@ -181,6 +181,20 @@ fn set_receiver(
 }
 
 #[tauri::command]
+fn band_presets() -> &'static [tdigi_core::bands::BandPreset] {
+    tdigi_core::bands::PRESETS
+}
+
+#[tauri::command]
+fn select_band(
+    controller: State<'_, Controller>,
+    expected_revision: u64,
+    meters: u16,
+) -> Result<Status, CommandError> {
+    controller.select_band(expected_revision, meters)
+}
+
+#[tauri::command]
 fn stop(controller: State<'_, Controller>, session_id: u64) -> Status {
     controller.stop(session_id)
 }
@@ -403,6 +417,8 @@ fn main() {
             list_sources,
             select_source,
             set_receiver,
+            band_presets,
+            select_band,
             start,
             stop,
             smoke_enabled,

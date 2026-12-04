@@ -19,10 +19,4 @@ export function configuredSlices(state) {
   }));
 }
 
-export const bands = [
-  { name: "40 m", low: 7000000, high: 7300000, dial: 7074000 },
-  { name: "20 m", low: 14000000, high: 14350000, dial: 14074000 },
-  { name: "15 m", low: 21000000, high: 21450000, dial: 21074000 },
-  { name: "10 m", low: 28000000, high: 29700000, dial: 28074000 }
-];
-export const bandFor = hz => bands.find(band => hz >= band.low && hz <= band.high);
+export const bandFor = (bands, hz) => bands.find(band => hz >= band.lowHz && hz <= band.highHz);

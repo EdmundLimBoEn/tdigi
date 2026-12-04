@@ -45,14 +45,7 @@ export class ReceiverSettings {
       this.applyReceiver();
     };
     el("center-input").oninput = el("offset-input").oninput = () => this.updateDial();
-    for (const [id, centerHz] of [["preset-20", 14050000], ["preset-40", 7050000]]) {
-      el(id).onclick = () => {
-        setValue("center-input", centerHz);
-        setValue("offset-input", 24000);
-        setValue("rate-input", 2048000);
-        this.updateDial();
-      };
-    }
+
   }
 
   focusable() {
@@ -71,13 +64,6 @@ export class ReceiverSettings {
     el("drawer").showModal();
   }
 
-  openBand(dialHz) {
-    this.open();
-    setValue("center-input", dialHz - number("offset-input"));
-    this.updateDial();
-    el("center-input").focus();
-  }
-
   loadReceiver(state) {
     this.revision = state.configRevision;
     const plan = state.requested;
@@ -91,7 +77,6 @@ export class ReceiverSettings {
     const isFile = plan.source === "file";
     el("center-input").readOnly = isFile;
     el("rate-input").readOnly = isFile;
-    el("presets").hidden = isFile;
     el("gain-fields").hidden = isFile;
     const caps = state.capabilities;
     const hints = [];

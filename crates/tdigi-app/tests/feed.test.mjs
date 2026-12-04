@@ -45,7 +45,7 @@ feed.render([record, { ...record, mode: "FT4", dialHz: 14080000, sequence: 2 }],
 assert.equal(ft4.rows.children[0].dataset.mode, "FT4");
 assert.equal(ft8.rows.children[0].dataset.mode, "FT8");
 assert.deepEqual(configuredSlices(state).map(slice => slice.dialHz), [14074000, 14080000]);
-assert.equal(bandFor(14074000).name, "20 m");
+assert.equal(bandFor([{ meters: 20, lowHz: 14000000, highHz: 14350000 }], 14074000).meters, 20);
 feed.render([], { ...state, sessionRequested: { ...state.sessionRequested, slices: state.sessionRequested.slices.slice(0, 1) } });
 assert.equal(ft4.pane.dataset.slices, "");
 assert.equal(ft4.pane.dataset.active, "false");
