@@ -10,6 +10,7 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, VecDeque},
+    fmt,
     path::Path,
     sync::{
         Arc, Condvar, Mutex,
@@ -28,6 +29,8 @@ pub struct SessionStats {
     pub unknown_gaps: u64,
     pub slots_decoded: u64,
     pub slots_dropped: u64,
+    pub slots_dropped_by_slice: BTreeMap<String, u64>,
+    pub slots_failed_by_slice: BTreeMap<String, u64>,
     pub clipped_samples: u64,
     /// Live CW records discarded when the consumer cannot keep up, by slice name.
     pub cw_events_dropped: BTreeMap<String, u64>,
@@ -40,29 +43,92 @@ pub struct SessionProgress {
     overflows: AtomicU64,
     unknown_gaps: AtomicU64,
     slots_decoded: AtomicU64,
-    slots_dropped: AtomicU64,
+    slots_dropped_by_slice: BTreeMap<String, AtomicU64>,
+    slots_failed_by_slice: BTreeMap<String, AtomicU64>,
     clipped_samples: AtomicU64,
-    cw_events_dropped: Mutex<BTreeMap<String, u64>>,
+    cw_events_dropped: BTreeMap<String, AtomicU64>,
 }
 
 impl SessionProgress {
+    fn new(slices: &[Slice]) -> Self {
+        let counters = || {
+            slices
+                .iter()
+                .map(|slice| (slice.name.clone(), AtomicU64::new(0)))
+                .collect()
+        };
+        Self {
+            slots_dropped_by_slice: counters(),
+            slots_failed_by_slice: counters(),
+            cw_events_dropped: slices
+                .iter()
+                .filter(|slice| slice.mode == Mode::Cw)
+                .map(|slice| (slice.name.clone(), AtomicU64::new(0)))
+                .collect(),
+            ..Self::default()
+        }
+    }
+
     pub fn snapshot(&self) -> SessionStats {
+        let snapshot = |counters: &BTreeMap<String, AtomicU64>| {
+            counters
+                .iter()
+                .map(|(id, count)| (id.clone(), count.load(Relaxed)))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let slots_dropped_by_slice = snapshot(&self.slots_dropped_by_slice);
         SessionStats {
             captured_samples: self.captured_samples.load(Relaxed),
             dropped_samples: self.dropped_samples.load(Relaxed),
             overflows: self.overflows.load(Relaxed),
             unknown_gaps: self.unknown_gaps.load(Relaxed),
             slots_decoded: self.slots_decoded.load(Relaxed),
-            slots_dropped: self.slots_dropped.load(Relaxed),
+            slots_dropped: slots_dropped_by_slice.values().sum(),
+            slots_dropped_by_slice,
+            slots_failed_by_slice: snapshot(&self.slots_failed_by_slice),
             clipped_samples: self.clipped_samples.load(Relaxed),
-            cw_events_dropped: self.cw_events_dropped.lock().unwrap().clone(),
+            cw_events_dropped: snapshot(&self.cw_events_dropped),
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Diagnostic {
-    DroppedSlot(time::OffsetDateTime),
+    DroppedSlot {
+        slice: String,
+        mode: Mode,
+        utc: time::OffsetDateTime,
+    },
+    DecoderFailed {
+        slice: String,
+        mode: Mode,
+        utc: time::OffsetDateTime,
+        error: String,
+    },
+}
+
+impl fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DroppedSlot { slice, mode, utc } => {
+                write!(
+                    f,
+                    "slice {slice} ({mode}): dropped overloaded live slot {utc}"
+                )
+            }
+            Self::DecoderFailed {
+                slice,
+                mode,
+                utc,
+                error,
+            } => {
+                write!(
+                    f,
+                    "slice {slice} ({mode}): decoder failed for live slot {utc}: {error}; retrying on next slot"
+                )
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,12 +199,7 @@ impl LiveCwDelivery {
                 }
             }
         }
-        *progress
-            .cw_events_dropped
-            .lock()
-            .unwrap()
-            .entry(slice)
-            .or_default() += 1;
+        progress.cw_events_dropped[&slice].fetch_add(1, Relaxed);
         Ok(())
     }
 
@@ -237,7 +298,7 @@ impl SliceCapture {
         cancel: &Cancel,
         progress: &SessionProgress,
         tx: &mpsc::SyncSender<SessionEvent>,
-    ) -> Result<()> {
+    ) {
         for slot in slots {
             // A fresh receipt-time anchor can overlap a completed UTC slot.
             if self.last_slot.is_some_and(|utc| slot.utc <= utc) {
@@ -256,18 +317,25 @@ impl SliceCapture {
                 break;
             }
             // Live capture cannot wait for any decoder. Only this slice loses its oldest slot.
-            if state.slots.len() == 2 {
-                let dropped = state.slots.pop_front().unwrap();
-                progress.slots_dropped.fetch_add(1, Relaxed);
-                tx.send(SessionEvent::Diagnostic(Diagnostic::DroppedSlot(
-                    dropped.utc,
-                )))?;
-            }
+            let dropped = if state.slots.len() == 2 {
+                progress.slots_dropped_by_slice[&self.name].fetch_add(1, Relaxed);
+                state.slots.pop_front()
+            } else {
+                None
+            };
             progress.clipped_samples.fetch_add(slot.clipped, Relaxed);
             state.slots.push_back(slot);
             queue.1.notify_all();
+            drop(state);
+            if let Some(dropped) = dropped {
+                // Warnings are best effort when the consumer is slow; counters are exact.
+                let _ = tx.try_send(SessionEvent::Diagnostic(Diagnostic::DroppedSlot {
+                    slice: self.name.clone(),
+                    mode: self.mode,
+                    utc: dropped.utc,
+                }));
+            }
         }
-        Ok(())
     }
 }
 
@@ -303,6 +371,7 @@ impl Session {
     pub fn new_multi(source: Box<dyn IqSource>, slices: &[Slice], jt9: &Path) -> Result<Self> {
         let info = source.info();
         validate_slices(slices, info.rate_hz, info.rf_center_hz)?;
+        let progress = Arc::new(SessionProgress::new(slices));
         let slices = slices
             .iter()
             .map(|config| {
@@ -334,7 +403,7 @@ impl Session {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Self {
-            progress: Arc::default(),
+            progress,
             slices,
             source,
         })
@@ -416,6 +485,10 @@ impl Session {
             slices,
         } = self;
         let (mut slices, decoders): (Vec<_>, Vec<_>) = slices.into_iter().unzip();
+        let identities: Vec<_> = slices
+            .iter()
+            .map(|slice| (slice.name.clone(), slice.mode))
+            .collect();
         let queues: Vec<_> = (0..slices.len())
             .map(|_| (Mutex::new(Pending::default()), Condvar::new()))
             .collect();
@@ -477,7 +550,7 @@ impl Session {
                                         cancel,
                                         progress,
                                         &capture_tx,
-                                    )?;
+                                    );
                                 }
                             }
                             ReadOutcome::Gap {
@@ -517,7 +590,7 @@ impl Session {
                         for (slice, queue) in slices.iter_mut().zip(queues) {
                             if let Some(audio) = slice.slice.finish()? {
                                 let slots = slice.audio(audio, live, &capture_tx, delivery)?;
-                                slice.enqueue(slots, queue, live, cancel, progress, &capture_tx)?;
+                                slice.enqueue(slots, queue, live, cancel, progress, &capture_tx);
                             }
                         }
                     }
@@ -541,8 +614,9 @@ impl Session {
             let workers: Vec<_> = decoders
                 .into_iter()
                 .zip(queues)
-                .filter_map(|(decoder, queue)| decoder.map(|decoder| (decoder, queue)))
-                .map(|(mut decoder, queue)| {
+                .zip(identities)
+                .filter_map(|((decoder, queue), identity)| decoder.map(|decoder| (decoder, queue, identity)))
+                .map(|(mut decoder, queue, (slice, mode))| {
                     let tx = tx.clone();
                     scope.spawn(move || -> Result<()> {
                         let result = (|| {
@@ -571,10 +645,23 @@ impl Session {
                                     queue.1.notify_all();
                                     slot
                                 };
+                                let utc = slot.utc;
                                 let records = match decoder.decode_slot(slot, cancel) {
                                     Ok(records) => records,
                                     Err(_) if cancel.is_cancelled() => break,
-                                    Err(error) => return Err(error),
+                                    Err(error) => {
+                                        progress.slots_failed_by_slice[&slice].fetch_add(1, Relaxed);
+                                        if !live {
+                                            return Err(format!("slice {slice} ({mode}): decoder failed for replay slot {utc}: {error}").into());
+                                        }
+                                        tx.send(SessionEvent::Diagnostic(Diagnostic::DecoderFailed {
+                                            slice: slice.clone(),
+                                            mode,
+                                            utc,
+                                            error: error.to_string(),
+                                        }))?;
+                                        continue;
+                                    }
                                 };
                                 if cancel.is_cancelled() {
                                     break;
@@ -812,6 +899,244 @@ echo '<DecodeFinished> 0 0 0'
     }
 
     #[test]
+    fn live_decoder_timeout_isolated_on_rtl_tcp_loopback() {
+        use crate::source::{Gain, ReceiverProfile, RtlConfig, RtlSource};
+        use std::{
+            cell::Cell,
+            io::{Read, Write},
+            net::TcpListener,
+            time::Duration,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = dir.path().join("jt9");
+        fs::write(
+            &decoder,
+            r#"#!/bin/sh
+mode="$1"
+for wav do :; done
+if test "$mode" = "-5"; then
+  marker="$(dirname "$0")/first-ft4"
+  if test ! -e "$marker"; then
+    touch "$marker"
+    exec sleep 30
+  fi
+  symbol='+'
+else
+  symbol='~'
+fi
+utc=$(printf '%s' "$wav" | cut -c8-13)
+printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$symbol"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let rate = 240_000;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap().to_string();
+        let (timed_out, wait_for_timeout) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(180)))
+                .unwrap();
+            socket
+                .set_write_timeout(Some(Duration::from_secs(180)))
+                .unwrap();
+            socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
+            socket.read_exact(&mut [0; 30]).unwrap();
+            let second = vec![128; rate as usize * 2];
+            // Settling + 9 seconds: only the initial FT4 slot can be decoded.
+            for _ in 0..10 {
+                socket.write_all(&second).unwrap();
+            }
+            wait_for_timeout
+                .recv_timeout(Duration::from_secs(180))
+                .unwrap();
+            // Release enough IQ for both modes only AFTER the timeout diagnostic.
+            for _ in 0..9 {
+                if let Err(error) = socket.write_all(&second) {
+                    assert!(matches!(
+                        error.kind(),
+                        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                    ));
+                    return;
+                }
+            }
+            // Keep the connection alive until the operator cancels.
+            match socket.read(&mut [0; 1]) {
+                Ok(0) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+                result => panic!("unexpected receiver result: {result:?}"),
+            }
+        });
+        let cancel = Cancel::new();
+        let start = datetime!(2026-12-04 12:00 UTC);
+        let source = RtlSource::connect(
+            RtlConfig {
+                endpoint,
+                rate_hz: rate,
+                rf_center_hz: 14_080_000,
+                profile: ReceiverProfile::Tuner,
+                converter_offset_hz: 0,
+                gain: Gain::Auto,
+                invert: false,
+                bias_tee: false,
+                ppm: 0,
+                origin_override: Some(start),
+            },
+            &cancel,
+        )
+        .unwrap();
+        let mut slices = test_slices();
+        slices[1].name = "alternate-dial".into();
+        let mut session = Session::new_multi(Box::new(source), &slices, &decoder).unwrap();
+        session.slices[1].1.set_timeout(Duration::from_secs(1));
+        let failed = Cell::new(false);
+        let recovered_ft4 = Cell::new(false);
+        let decoded_ft8 = Cell::new(false);
+        let stats = session
+            .run_with_diagnostics(
+                &cancel,
+                |record| {
+                    assert!(failed.get(), "decoded before the timeout was reported");
+                    assert!(!cancel.is_cancelled());
+                    assert_eq!(record.provenance, crate::decoder::Provenance::Live);
+                    match record.mode {
+                        Mode::Ft8 => {
+                            assert_eq!(record.slot_utc, start);
+                            decoded_ft8.set(true);
+                        }
+                        Mode::Ft4 => {
+                            assert_eq!(record.slice, "alternate-dial");
+                            assert!(record.slot_utc > start);
+                            recovered_ft4.set(true);
+                        }
+                    }
+                    if decoded_ft8.get() && recovered_ft4.get() {
+                        cancel.cancel();
+                    }
+                },
+                |event| {
+                    let Diagnostic::DecoderFailed {
+                        slice,
+                        mode,
+                        utc,
+                        error,
+                    } = event
+                    else {
+                        panic!("unexpected diagnostic: {event:?}");
+                    };
+                    assert_eq!(
+                        (slice.as_str(), mode, utc),
+                        ("alternate-dial", Mode::Ft4, start)
+                    );
+                    assert!(error.contains("timed out"), "{error}");
+                    assert!(!cancel.is_cancelled());
+                    assert!(!failed.replace(true));
+                    timed_out.send(()).unwrap();
+                },
+            )
+            .unwrap();
+        server.join().unwrap();
+        assert!(decoded_ft8.get() && recovered_ft4.get());
+        assert_eq!(stats.slots_failed_by_slice["alternate-dial"], 1);
+        assert_eq!(stats.slots_failed_by_slice["ft8"], 0);
+        assert_eq!(stats.slots_decoded, 2);
+    }
+
+    #[test]
+    fn replay_decoder_failure_is_fatal_and_attributed() {
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = dir.path().join("jt9");
+        fs::write(&decoder, "#!/bin/sh\nexit 7\n").unwrap();
+        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        let start = datetime!(2026-12-04 12:00 UTC);
+        let source = ScriptedSource {
+            info: SourceInfo {
+                rate_hz: 12_000,
+                rf_center_hz: 14_080_000,
+                start_utc: start,
+            },
+            steps: [(
+                None,
+                ReadOutcome::Block(IqBlock {
+                    first_index: 0,
+                    samples: vec![Complex32::default(); 8 * 12_000],
+                }),
+            )]
+            .into(),
+        };
+        let session = Session::new_multi(Box::new(source), &test_slices()[1..], &decoder).unwrap();
+        let progress = session.progress();
+        let cancel = Cancel::new();
+        let error = session
+            .run(&cancel, |_| panic!("unexpected decode"))
+            .unwrap_err();
+        assert!(cancel.is_cancelled());
+        assert!(
+            error
+                .to_string()
+                .contains("slice ft4 (FT4): decoder failed for replay slot"),
+            "{error}"
+        );
+        assert_eq!(progress.snapshot().slots_failed_by_slice["ft4"], 1);
+    }
+
+    #[test]
+    fn full_event_channel_does_not_block_live_queue_or_lose_drop_counts() {
+        let source = ScriptedSource {
+            info: SourceInfo {
+                rate_hz: 12_000,
+                rf_center_hz: 14_080_000,
+                start_utc: datetime!(2026-12-04 12:00 UTC),
+            },
+            steps: VecDeque::new(),
+        };
+        let mut session = Session::new_multi(
+            Box::new(source),
+            &test_slices(),
+            &std::env::current_exe().unwrap(),
+        )
+        .unwrap();
+        let progress = session.progress();
+        let (tx, rx) = mpsc::sync_channel(0);
+        let (done, completed) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let queue = (Mutex::new(Pending::default()), Condvar::new());
+            let start = datetime!(2026-12-04 12:00 UTC);
+            let slots = (0..4)
+                .map(|i| Slot {
+                    utc: start + time::Duration::milliseconds(i * 7500),
+                    pcm: Vec::new(),
+                    clipped: 0,
+                })
+                .collect();
+            session.slices[1].0.enqueue(
+                slots,
+                &queue,
+                true,
+                &Cancel::new(),
+                &session.progress,
+                &tx,
+            );
+            let state = queue.0.lock().unwrap();
+            assert_eq!(state.slots.len(), 2);
+            assert_eq!(state.slots[0].utc, start + time::Duration::seconds(15));
+            done.send(()).unwrap();
+        });
+        let result = completed.recv_timeout(std::time::Duration::from_secs(5));
+        drop(rx);
+        worker.join().unwrap();
+        result.unwrap();
+        let stats = progress.snapshot();
+        assert_eq!(stats.slots_dropped, 2);
+        assert_eq!(stats.slots_dropped_by_slice["ft4"], 2);
+        assert_eq!(stats.slots_dropped_by_slice["ft8"], 0);
+    }
+
+    #[test]
     fn live_overload_drops_only_slow_slices_slots() {
         struct PacedSource {
             directory: std::path::PathBuf,
@@ -892,7 +1217,10 @@ echo '<DecodeFinished> 0 0 0'
                 &Cancel::new(),
                 |_| {},
                 |event| {
-                    let Diagnostic::DroppedSlot(utc) = event;
+                    let Diagnostic::DroppedSlot { slice, mode, utc } = event else {
+                        panic!("unexpected diagnostic: {event:?}");
+                    };
+                    assert_eq!((slice.as_str(), mode), ("ft4", Mode::Ft4));
                     dropped.push(utc);
                 },
             )
@@ -902,6 +1230,8 @@ echo '<DecodeFinished> 0 0 0'
         assert_eq!(stats.captured_samples, 61 * 12_000);
         assert!(stats.slots_dropped >= 4, "{stats:?}");
         assert_eq!(stats.slots_dropped + stats.slots_decoded, 12);
+        assert_eq!(stats.slots_dropped_by_slice["ft8"], 0);
+        assert_eq!(stats.slots_dropped_by_slice["ft4"], stats.slots_dropped);
         assert_eq!(dropped.len() as u64, stats.slots_dropped);
         for second in ["00", "15", "30", "45"] {
             assert!(dir.path().join(format!("261204_1200{second}.wav")).exists());

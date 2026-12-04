@@ -298,15 +298,15 @@ fn run(cli: Cli) -> Result<()> {
                         record.event.text
                     ),
                 },
-                |diagnostic| match diagnostic {
-                    tdigi_core::session::Diagnostic::DroppedSlot(utc) => {
-                        eprintln!("warning: dropped overloaded live slot {utc}")
-                    }
-                },
+                |diagnostic| eprintln!("warning: {diagnostic}"),
                 None,
             );
             for (slice, count) in progress.snapshot().cw_events_dropped {
-                eprintln!("warning: dropped {count} overloaded live CW events on slice {slice}");
+                if count > 0 {
+                    eprintln!(
+                        "warning: dropped {count} overloaded live CW events on slice {slice}"
+                    );
+                }
             }
             result?
         }
@@ -315,6 +315,14 @@ fn run(cli: Cli) -> Result<()> {
         "SWL: decoded {} slots, dropped {}, clipped {} samples",
         stats.slots_decoded, stats.slots_dropped, stats.clipped_samples
     );
+    for (slice, dropped) in &stats.slots_dropped_by_slice {
+        let failed = stats.slots_failed_by_slice[slice];
+        if *dropped > 0 || failed > 0 {
+            eprintln!(
+                "SWL: slice {slice}: dropped {dropped} queued slots, {failed} decoder failures"
+            );
+        }
+    }
     Ok(())
 }
 
