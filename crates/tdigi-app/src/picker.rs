@@ -93,6 +93,7 @@ pub struct Receiver {
 #[serde(rename_all = "camelCase")]
 pub struct Requested {
     pub source: &'static str,
+    pub direct_sampling: bool,
     pub label: String,
     pub rate_hz: u32,
     pub center_hz: i64,
@@ -422,6 +423,13 @@ impl Applied {
         };
         let offset_hz = self.config.slices[0].offset_hz;
         Requested {
+            direct_sampling: matches!(
+                self.config.source,
+                Source::RtlTcp {
+                    receiver_profile: Profile::DirectQ,
+                    ..
+                }
+            ),
             source,
             label,
             rate_hz,

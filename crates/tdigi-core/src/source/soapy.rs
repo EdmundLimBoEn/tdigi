@@ -58,6 +58,14 @@ impl DeviceDescriptor {
 
     fn device(&self, cancel: &Cancel) -> Result<Device> {
         check_cancel(cancel)?;
+        // SoapyRTLSDR opens by serial even when enumeration supplied a USB index.
+        // Recheck at both probe and stream open in case the attached devices changed.
+        if self.driver == "rtlsdr" {
+            let current = resolve(&self.driver, &self.serial, cancel)?;
+            if current.serial != self.serial {
+                return Err("selected RTL-SDR is no longer available; scan again".into());
+            }
+        }
         let args: Args = self
             .args
             .iter()
@@ -101,7 +109,7 @@ fn scan_driver(driver: &str, serial: &str, cancel: &Cancel) -> Result<Vec<Device
     }
     let mut args = Args::new();
     args.set("driver", driver);
-    if !serial.is_empty() {
+    if driver != "rtlsdr" && !serial.is_empty() {
         args.set("serial", serial);
     }
     Ok(scan(args, cancel)?
@@ -119,7 +127,13 @@ pub fn resolve(driver: &str, serial: &str, cancel: &Cancel) -> Result<DeviceDesc
     let device = matches.next().ok_or_else(|| {
         format!("no Soapy RX device matches driver {driver:?}, serial {serial:?}")
     })?;
-    if matches.next().is_some() {
+    if let Some(second) = matches.next() {
+        if driver == "rtlsdr" && second.serial == device.serial {
+            return Err(format!(
+                "Ambiguous RTL-SDR serial {:?}. Dongles need distinct serials; set each one separately with rtl_eeprom -s.",
+                device.serial
+            ).into());
+        }
         return Err(
             format!("ambiguous Soapy selector for driver {driver:?}, serial {serial:?}").into(),
         );
@@ -290,6 +304,7 @@ fn check_readback(name: &str, requested: f64, actual: f64) -> Result<()> {
 
 fn configure_gain(
     device: &Device,
+    selector: &DeviceDescriptor,
     channel: usize,
     caps: &Capabilities,
     gain: SoapyGain,
@@ -308,6 +323,12 @@ fn configure_gain(
             return Err("Soapy returned nonfinite manual gain".into());
         }
         return Ok(Some(actual));
+    }
+    // SoapyRTLSDR reports the cached manual setting while AGC is active.
+    if selector.driver == "rtlsdr"
+        && (matches!(gain, SoapyGain::Auto) || (caps.auto_gain && device.gain_mode(Rx, channel)?))
+    {
+        return Ok(None);
     }
     Ok(caps
         .manual_gain
@@ -418,6 +439,7 @@ pub struct SoapySource {
     info: SourceInfo,
     gain_db: Option<f64>,
     stream: Samples,
+    settling_remaining: usize,
     next_index: u64,
     first: Option<ReadOutcome>,
     last_progress: Instant,
@@ -447,7 +469,7 @@ impl SoapySource {
             device.set_frequency(Rx, channel, freq_hz as f64, ())?;
         }
         check_cancel(cancel)?;
-        let gain_db = configure_gain(&device, channel, &caps, gain)?;
+        let gain_db = configure_gain(&device, selector, channel, &caps, gain)?;
         check_readback(
             "sample rate",
             f64::from(rate),
@@ -468,29 +490,16 @@ impl SoapySource {
             },
             gain_db,
             stream,
+            settling_remaining: if selector.driver == "rtlsdr" {
+                rate as usize
+            } else {
+                0
+            },
             next_index: 0,
             first: None,
             last_progress: Instant::now(),
         };
-        // As with rtl_tcp, allow one second of tuner/AGC settling before anchoring UTC.
-        // A discontinuity during startup is delivered to the session for accounting.
-        let mut settling = if selector.driver == "rtlsdr" {
-            rate as usize
-        } else {
-            0
-        };
-        loop {
-            let outcome = source.read_next(cancel)?;
-            if settling > 0
-                && let ReadOutcome::Block(block) = &outcome
-            {
-                settling = settling.saturating_sub(block.samples.len());
-                source.next_index = 0;
-                continue;
-            }
-            source.first = Some(outcome);
-            break;
-        }
+        source.first = Some(source.read_next(cancel)?);
         check_cancel(cancel)?;
         Ok(source)
     }
@@ -544,8 +553,16 @@ impl IqSource for SoapySource {
                 {
                     (GapKind::Corruption, Some(samples.len() as u64))
                 }
-                Ok(samples) => {
+                Ok(mut samples) => {
                     self.last_progress = Instant::now();
+                    if self.settling_remaining >= samples.len() {
+                        self.settling_remaining -= samples.len();
+                        continue;
+                    }
+                    if self.settling_remaining > 0 {
+                        samples.drain(..self.settling_remaining);
+                        self.settling_remaining = 0;
+                    }
                     if self.next_index == 0 {
                         let ns =
                             samples.len() as i64 * 1_000_000_000 / i64::from(self.info.rate_hz);

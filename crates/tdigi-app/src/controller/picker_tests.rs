@@ -71,6 +71,23 @@ fn picker_applies_receive_plans_atomically_and_locks_swl() {
 }
 
 #[test]
+fn applied_receiver_reports_direct_sampling_only_for_direct_q() {
+    let controller = Controller::default();
+    for profile in ["directQ", "tuner", "converter"] {
+        let selection = serde_json::json!({"type":"rtlTcp", "endpoint":"127.0.0.1:1234", "profile":profile,
+            "converterOffsetHz": if profile == "converter" { 125_000_000 } else { 0 }});
+        let selected = controller
+            .select_source(
+                controller.snapshot().config_revision,
+                serde_json::from_value(selection).unwrap(),
+            )
+            .unwrap();
+        let requested = serde_json::to_value(selected.requested.unwrap()).unwrap();
+        assert_eq!(requested["directSampling"], profile == "directQ");
+    }
+}
+
+#[test]
 fn close_waits_for_probe_and_blocks_concurrent_start() {
     let controller = Controller::default();
     let probe = controller.reserve_probe(Some(0)).unwrap();

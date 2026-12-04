@@ -180,17 +180,45 @@ fn exercise_format(dir: &Path, serial: &str, gain: &str) {
 }
 
 fn exercise_v4l(dir: &Path) {
-    for center in [14_050_000, 7_050_000] {
+    for (center, gain) in [(14_050_000, "auto"), (7_050_000, "{manual_db: 19.7}")] {
         let yaml = format!(
-            "swl: true\nsource: {{type: soapy, driver: rtlsdr, serial: v4l, channel: 0, rate: {RATE}, freq_hz: {center}, gain: auto}}\nslices: [{{name: ft8, mode: FT8, offset_hz: {OFFSET}, decoder: jt9}}]"
+            "swl: true\nsource: {{type: soapy, driver: rtlsdr, serial: v4l, channel: 0, rate: {RATE}, freq_hz: {center}, gain: {gain}}}\nslices: [{{name: ft8, mode: FT8, offset_hz: {OFFSET}, decoder: jt9}}]"
         );
         let cancel = Cancel::new();
         let mut source = open_source(parse_config(&yaml).unwrap().source, &cancel).unwrap();
         assert_eq!(source.info().rf_center_hz, center);
-        assert!(matches!(
-            source.read_next(&cancel).unwrap(),
-            ReadOutcome::Block(_)
-        ));
+        if gain == "auto" {
+            assert_eq!(source.gain_db(), None);
+            for _ in 0..2 {
+                assert!(matches!(
+                    source.read_next(&cancel).unwrap(),
+                    ReadOutcome::Gap {
+                        kind: GapKind::Overflow,
+                        missing_samples: None,
+                    }
+                ));
+            }
+        } else {
+            assert_eq!(source.gain_db(), Some(19.7));
+        }
+        let before = OffsetDateTime::now_utc();
+        let ReadOutcome::Block(block) = source.read_next(&cancel).unwrap() else {
+            panic!("missing first settled RTL block");
+        };
+        assert_eq!(block.first_index, 0);
+        assert_eq!(
+            block.samples[0].re, RATE as f32,
+            "discard exactly one second of valid IQ"
+        );
+        if gain == "auto" {
+            let duration = time::Duration::nanoseconds(
+                block.samples.len() as i64 * 1_000_000_000 / i64::from(RATE),
+            );
+            assert!(
+                (before..=OffsetDateTime::now_utc())
+                    .contains(&(source.info().start_utc + duration))
+            );
+        }
     }
     let log = recorded(dir, "v4l");
     for expected in ["direct_samp=0", "biastee=false"] {
@@ -214,6 +242,36 @@ fn exercise_failures(dir: &Path) {
             .contains("ambiguous")
     );
     assert!(soapy::resolve("tdigi_fixture", "nonexistent", &cancel).is_err());
+    let duplicates: Vec<_> = soapy::enumerate(&cancel)
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.driver == "rtlsdr" && d.serial == "shared")
+        .collect();
+    assert_eq!(duplicates.len(), 2);
+    for descriptor in duplicates {
+        let probe = soapy::probe(&descriptor, 0, &cancel).unwrap_err();
+        let open = soapy::SoapySource::open(
+            &descriptor,
+            0,
+            RATE,
+            CENTER,
+            tdigi_core::config::SoapyGain::Auto,
+            &cancel,
+        )
+        .err()
+        .unwrap();
+        for error in [probe, open] {
+            let message = error.to_string();
+            assert!(
+                message.contains("distinct serials") && message.contains("rtl_eeprom -s"),
+                "{message}"
+            );
+        }
+    }
+    assert!(
+        recorded(dir, "shared").is_empty(),
+        "opened an ambiguous RTL device"
+    );
     let radio = soapy::resolve("tdigi_fixture", "cf32", &cancel).unwrap();
     assert!(soapy::probe(&radio, 1, &cancel).is_err());
     for serial in ["bad-rate", "bad-frequency", "bad-scale"] {

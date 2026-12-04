@@ -129,6 +129,7 @@ public:
         flags = 0;
         timeNs = 0;
         ++reads;
+        if (serial == "v4l" && agc && (reads == 1 || reads == 3)) return SOAPY_SDR_OVERFLOW;
         if (serial == "cf32" && reads == 1) return SOAPY_SDR_TIMEOUT;
         if (serial == "cf32" && reads == 2) return 0;
         if (reads > 1 && (serial == "stream-stall" || serial == "overflow-stall")) {
@@ -168,6 +169,9 @@ public:
         }
         std::vector<std::complex<float>> values(count);
         iq.read(reinterpret_cast<char *>(values.data()), count * sizeof(values.front()));
+        if (serial == "v4l") {
+            for (size_t i = 0; i < count; ++i) values[i] = {static_cast<float>(sample + i), 0};
+        }
         if (format == "CF32") {
             std::copy(values.begin(), values.end(), static_cast<std::complex<float> *>(buffers[0]));
         } else {
@@ -196,9 +200,14 @@ SoapySDR::Device *makeDevice(const SoapySDR::Kwargs &args) {
     return new Receiver(args.at("serial"));
 }
 SoapySDR::KwargsList findBlog(const SoapySDR::Kwargs &args) {
-    if (args.count("serial") && args.at("serial") != "v4l") return {};
-    return {{{"driver", "rtlsdr"}, {"serial", "v4l"}, {"manufacturer", "RTLSDRBlog"},
-             {"product", "Blog V4L"}, {"fixture_key", "enumerated-only"}}};
+    SoapySDR::KwargsList found;
+    for (const auto &serial : {"v4l", "shared", "shared"}) {
+        if (args.count("serial") && args.at("serial") != serial) continue;
+        found.push_back({{"driver", "rtlsdr"}, {"serial", serial}, {"manufacturer", "RTLSDRBlog"},
+                         {"product", "Blog V4L"}, {"rtl", std::to_string(found.size())},
+                         {"fixture_key", "enumerated-only"}});
+    }
+    return found;
 }
 SoapySDR::Registry registry(driver, findDevices, makeDevice, SOAPY_SDR_ABI_VERSION);
 SoapySDR::Registry rtlRegistry("rtlsdr", findBlog, makeDevice, SOAPY_SDR_ABI_VERSION);

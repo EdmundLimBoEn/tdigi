@@ -73,6 +73,7 @@ export class ReceiverSettings {
     const hints = [];
     const rates = el("supported-rates");
     rates.replaceChildren();
+    if (plan.directSampling) hints.push("Direct-Q bypasses the tuner, so manual gain is unavailable.");
     if (caps) {
       hints.push(caps.channels + " RX channel" + (caps.channels === 1 ? "" : "s"));
       if (caps.rates.length) hints.push("Rates (S/s) " + caps.rates.map(formatRange).join(", "));
@@ -86,7 +87,7 @@ export class ReceiverSettings {
     const mode = el("gain-mode");
     for (const option of mode.options) {
       option.disabled = option.value === "driverDefault" ? plan.source !== "soapy"
-        : option.value === "auto" ? !!caps && !caps.autoGain : !!caps && !caps.manualGain;
+        : option.value === "auto" ? !!caps && !caps.autoGain : plan.directSampling || (!!caps && !caps.manualGain);
     }
     mode.value = typeof plan.gain === "object" && plan.gain !== null ? "manual" : plan.gain ?? "auto";
     const manual = el("gain-input");
