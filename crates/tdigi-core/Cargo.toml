@@ -1,0 +1,12 @@
+[package]
+name = "tdigi-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+num-complex.workspace = true
+rubato.workspace = true
+hound.workspace = true
+time.workspace = true
+tempfile.workspace = true

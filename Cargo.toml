@@ -1,0 +1,15 @@
+[workspace]
+members = ["crates/tdigi-core", "crates/tdigi-cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "CC-BY-NC-4.0"
+
+[workspace.dependencies]
+num-complex = "=0.4.6"
+rubato = "=0.16.2"
+hound = "=3.5.1"
+time = { version = "0.3", features = ["parsing", "formatting", "macros"] }
+tempfile = "3"

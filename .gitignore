@@ -11,3 +11,6 @@ dist/
 *.cf32
 *.cs16
 !tests/fixtures/**
+
+/target/
+/demo-iq/

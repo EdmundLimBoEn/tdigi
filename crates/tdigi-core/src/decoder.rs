@@ -1,0 +1,440 @@
+use crate::{
+    Cancel, Result,
+    slice::AUDIO_RATE_HZ,
+    slot::{FRAMES_PER_SLOT, Slot},
+};
+use std::{
+    env, fmt, fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+use tempfile::TempDir;
+use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+
+const STDOUT_LIMIT: usize = 128 * 1024;
+const STDERR_LIMIT: usize = 8 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mode {
+    Ft8,
+}
+
+impl fmt::Display for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FT8")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Provenance {
+    Replay,
+    Live,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decode {
+    pub slot_utc: OffsetDateTime,
+    pub snr_db: i32,
+    pub dt_s: f64,
+    pub df_hz: u32,
+    pub mode: Mode,
+    pub message: String,
+    pub slice: String,
+    pub dial_hz: i64,
+    pub low_confidence: bool,
+    pub off_air: Option<bool>,
+    pub provenance: Provenance,
+}
+
+impl fmt::Display for Decode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let utc = self
+            .slot_utc
+            .to_offset(UtcOffset::UTC)
+            .format(&Rfc3339)
+            .map_err(|_| fmt::Error)?;
+        write!(
+            f,
+            "{utc} {:+} {:+.1} {} {} {}",
+            self.snr_db, self.dt_s, self.df_hz, self.mode, self.message
+        )
+    }
+}
+
+pub struct Jt9Backend {
+    executable: PathBuf,
+    workdir: TempDir,
+    slice: String,
+    dial_hz: i64,
+    timeout: Duration,
+}
+
+impl Jt9Backend {
+    pub fn new(path: &Path, slice: String, dial_hz: i64) -> Result<Self> {
+        Ok(Self {
+            executable: resolve_executable(path)?,
+            workdir: tempfile::Builder::new().prefix("tdigi-jt9-").tempdir()?,
+            slice,
+            dial_hz,
+            timeout: Duration::from_secs(30),
+        })
+    }
+
+    pub fn decode_slot(&mut self, slot: Slot, cancel: &Cancel) -> Result<Vec<Decode>> {
+        if cancel.is_cancelled() {
+            return Err("decoder cancelled".into());
+        }
+        if slot.pcm.len() != FRAMES_PER_SLOT {
+            return Err("jt9 requires exactly one complete 15-second audio slot".into());
+        }
+        let utc = slot.utc.to_offset(UtcOffset::UTC);
+        if !utc.second().is_multiple_of(15) || utc.nanosecond() != 0 {
+            return Err("jt9 requires a UTC slot boundary".into());
+        }
+        let basename = utc.format(time::macros::format_description!(
+            "[year repr:last_two][month][day]_[hour][minute][second].wav"
+        ))?;
+        let wav = self.workdir.path().join(&basename);
+        let result = self
+            .write_and_decode(&wav, &basename, slot, cancel)
+            .and_then(|stdout| parse_jt9(&stdout, utc, &self.slice, self.dial_hz));
+        let cleanup = fs::remove_file(&wav);
+        match result {
+            Err(error) => Err(error),
+            Ok(records) => {
+                cleanup?;
+                Ok(records)
+            }
+        }
+    }
+
+    fn write_and_decode(
+        &self,
+        path: &Path,
+        basename: &str,
+        slot: Slot,
+        cancel: &Cancel,
+    ) -> Result<String> {
+        let mut writer = hound::WavWriter::create(
+            path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: AUDIO_RATE_HZ,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )?;
+        for sample in slot.pcm {
+            writer.write_sample(sample)?;
+        }
+        writer.finalize()?;
+        self.invoke(basename, cancel)
+    }
+
+    fn invoke(&self, basename: &str, cancel: &Cancel) -> Result<String> {
+        if cancel.is_cancelled() {
+            return Err("decoder cancelled".into());
+        }
+        let mut child = Command::new(&self.executable)
+            .current_dir(self.workdir.path())
+            .args([
+                "-8", "-p", "15", "-m", "1", "-d", "2", "-w", "0", "-a", ".", "-t", ".", basename,
+            ])
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("could not start {}: {error}", self.executable.display()))?;
+        // Drain both pipes concurrently: waiting on a full child pipe would deadlock.
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let stdout_reader = thread::spawn(move || read_bounded(stdout, STDOUT_LIMIT));
+        let stderr_reader = thread::spawn(move || read_bounded(stderr, STDERR_LIMIT));
+        let start = Instant::now();
+        let completion: Result<_> = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Err(error) => break Err(error.into()),
+                Ok(None) => {}
+            }
+            if cancel.is_cancelled() {
+                break Err("decoder cancelled".into());
+            }
+            if start.elapsed() >= self.timeout {
+                break Err(format!("jt9 timed out after {:?}", self.timeout).into());
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        if completion.is_err() {
+            let _ = child.kill();
+            child.wait()?;
+        }
+        let stdout = stdout_reader
+            .join()
+            .map_err(|_| "jt9 stdout reader panicked")??;
+        let stderr = stderr_reader
+            .join()
+            .map_err(|_| "jt9 stderr reader panicked")??;
+        let status = completion?;
+        if !status.success() {
+            return Err(format!(
+                "jt9 exited with {status}: {}{}",
+                String::from_utf8_lossy(&stderr.0),
+                if stderr.1 { " [truncated]" } else { "" }
+            )
+            .into());
+        }
+        if stdout.1 {
+            return Err("jt9 stdout exceeded its limit".into());
+        }
+        Ok(String::from_utf8(stdout.0)?)
+    }
+}
+
+fn read_bounded(mut reader: impl Read, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut truncated = false;
+    loop {
+        let count = reader.read(&mut buf)?;
+        if count == 0 {
+            return Ok((bytes, truncated));
+        }
+        let keep = count.min(limit - bytes.len());
+        bytes.extend_from_slice(&buf[..keep]);
+        truncated |= keep < count;
+    }
+}
+
+fn resolve_executable(path: &Path) -> Result<PathBuf> {
+    let is_basename = path.file_name() == Some(path.as_os_str());
+    let roots = if is_basename {
+        env::var_os("PATH")
+            .map(|paths| env::split_paths(&paths).collect::<Vec<_>>())
+            .unwrap_or_default()
+    } else {
+        vec![PathBuf::new()]
+    };
+    for root in roots {
+        let candidate = root.join(path);
+        if candidate.is_file() {
+            return Ok(candidate.canonicalize()?);
+        }
+        #[cfg(windows)]
+        if candidate.extension().is_none() {
+            let candidate = candidate.with_extension("exe");
+            if candidate.is_file() {
+                return Ok(candidate.canonicalize()?);
+            }
+        }
+    }
+    Err(format!("jt9 executable '{}' was not found", path.display()).into())
+}
+
+/// Parse the observed jt9 FT8 console format without reading decoder scratch files.
+pub fn parse_jt9(
+    stdout: &str,
+    slot_utc: OffsetDateTime,
+    slice: &str,
+    dial_hz: i64,
+) -> Result<Vec<Decode>> {
+    let utc = slot_utc.to_offset(UtcOffset::UTC);
+    let hhmmss = utc.format(time::macros::format_description!("[hour][minute][second]"))?;
+    let mut records = Vec::new();
+    let mut finished = None;
+    for line in stdout.lines() {
+        if let Some(rest) = line.strip_prefix("<DecodeFinished>") {
+            let fields: Vec<_> = rest.split_whitespace().collect();
+            if fields.len() != 3 || finished.is_some() {
+                return Err("invalid or duplicate jt9 completion record".into());
+            }
+            let _: i32 = fields[0].parse()?;
+            let count: usize = fields[1].parse()?;
+            let _: i32 = fields[2].parse()?;
+            finished = Some(count);
+            continue;
+        }
+        if !line.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            continue;
+        }
+        if finished.is_some()
+            || !line.is_ascii()
+            || line.len() <= 24
+            || line[..6] != hhmmss
+            || &line[20..24] != " ~  "
+        {
+            return Err(format!("unexpected jt9 FT8 candidate: {line:?}").into());
+        }
+        let snr_db: i32 = line[6..10].trim().parse()?;
+        let dt_s: f64 = line[10..15].trim().parse()?;
+        let df_hz: u32 = line[15..20].trim().parse()?;
+        if !dt_s.is_finite() {
+            return Err("nonfinite jt9 DT".into());
+        }
+        let end = line.len().min(61);
+        let low_confidence = line.as_bytes().get(60) == Some(&b'?');
+        let message = line[24..if low_confidence { 60 } else { end }]
+            .trim_end()
+            .to_owned();
+        if message.is_empty() || message.chars().any(char::is_control) {
+            return Err("invalid jt9 message".into());
+        }
+        // The optional fixed-width AP annotation is outside the message.
+        if line.len() > 64 || (line.len() > 61 && line.as_bytes()[61] != b' ') {
+            return Err(format!("unexpected jt9 annotation: {line:?}").into());
+        }
+        records.push(Decode {
+            slot_utc: utc,
+            snr_db,
+            dt_s,
+            df_hz,
+            mode: Mode::Ft8,
+            message,
+            slice: slice.into(),
+            dial_hz,
+            low_confidence,
+            off_air: None,
+            provenance: Provenance::Replay,
+        });
+    }
+    if finished != Some(records.len()) {
+        return Err(format!(
+            "jt9 completion count {finished:?} does not match {} parsed records",
+            records.len()
+        )
+        .into());
+    }
+    Ok(records)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
+
+    const UTC: OffsetDateTime = datetime!(2026-12-04 12:00 UTC);
+
+    #[test]
+    fn parse_candidates_and_annotations() {
+        let message = "K1ABC <W9XYZ> RR73; CQ TEST";
+        let stdout = format!(
+            "120000 -12 -0.2 2200 ~  {message:<36}? a1\r\n120000  23  0.0 1200 ~  CQ K1ABC FN42\r\n<DecodeFinished>   0   2        0\r\n"
+        );
+        let records = parse_jt9(&stdout, UTC, "ft8", 14_074_000).unwrap();
+        let decode = &records[0];
+        assert_eq!(decode.message, message);
+        assert_eq!(decode.snr_db, -12);
+        assert_eq!(decode.dt_s, -0.2);
+        assert_eq!(decode.df_hz, 2200);
+        assert!(decode.low_confidence);
+        assert_eq!(decode.dial_hz, 14_074_000);
+        assert_eq!(
+            decode.to_string(),
+            "2026-12-04T12:00:00Z -12 -0.2 2200 FT8 K1ABC <W9XYZ> RR73; CQ TEST"
+        );
+        assert!(!records[1].low_confidence);
+    }
+
+    #[test]
+    fn no_decodes_is_distinct_from_bad_output() {
+        assert!(
+            parse_jt9("<DecodeFinished>   0   0        0", UTC, "ft8", 0)
+                .unwrap()
+                .is_empty()
+        );
+        for bad in [
+            "",
+            "<DecodeFinished>   0   1        0",
+            "120000  23  0.0 1200 ~  CQ K1ABC FN42",
+            "120000  23  NaN 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0",
+            "120015  23  0.0 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0",
+            "120000 malformed\n<DecodeFinished> 0 0 0",
+            "<DecodeFinished> 0 0 0\n<DecodeFinished> 0 0 0",
+        ] {
+            assert!(parse_jt9(bad, UTC, "ft8", 0).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn missing_executable_is_setup_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Jt9Backend::new(&dir.path().join("not-present"), "ft8".into(), 0).is_err());
+    }
+
+    #[test]
+    fn bounded_read_drains_even_after_limit() {
+        let input = vec![b'x'; 12_345];
+        let (kept, truncated) = read_bounded(&input[..], 32).unwrap();
+        assert_eq!(kept.len(), 32);
+        assert!(truncated);
+    }
+
+    #[cfg(unix)]
+    fn fake_decoder(dir: &Path, script: &str) -> Jt9Backend {
+        use std::os::unix::fs::PermissionsExt;
+
+        let exe = dir.join("fake decoder with spaces");
+        fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        Jt9Backend::new(&exe, "ft8".into(), 0).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn silent_slot() -> Slot {
+        Slot {
+            utc: UTC,
+            pcm: vec![0; FRAMES_PER_SLOT],
+            clipped: 0,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_writable_workdir_and_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut decoder = fake_decoder(
+            dir.path(),
+            r#"test -f "${14}" || exit 3
+            touch scratch.tmp || exit 4
+            echo '<DecodeFinished> 0 0 0'"#,
+        );
+        let workdir = decoder.workdir.path().to_owned();
+        assert!(
+            decoder
+                .decode_slot(silent_slot(), &Cancel::new())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(workdir.join("scratch.tmp").is_file());
+        assert!(!workdir.join("261204_120000.wav").exists());
+        drop(decoder);
+        assert!(!workdir.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_and_cancel_reap_and_remove_wav() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut decoder = fake_decoder(dir.path(), "exec sleep 10");
+        decoder.timeout = Duration::from_millis(50);
+        let result = decoder.decode_slot(silent_slot(), &Cancel::new());
+        assert!(result.unwrap_err().to_string().contains("timed out"));
+        assert!(!decoder.workdir.path().join("261204_120000.wav").exists());
+
+        decoder.timeout = Duration::from_secs(5);
+        let cancel = Cancel::new();
+        let signal = cancel.clone();
+        let trigger = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            signal.cancel();
+        });
+        let result = decoder.decode_slot(silent_slot(), &cancel);
+        trigger.join().unwrap();
+        assert!(result.unwrap_err().to_string().contains("cancelled"));
+        assert!(!decoder.workdir.path().join("261204_120000.wav").exists());
+    }
+}
