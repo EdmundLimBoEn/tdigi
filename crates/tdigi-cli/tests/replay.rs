@@ -167,25 +167,28 @@ fn replay_tcp(iq: &Path, jt9: &Path) -> Vec<Record> {
         &cancel,
     )
     .unwrap();
-    let mut session = Session::new(Box::new(source), "ft8".into(), OFFSET, jt9).unwrap();
+    let session = Session::new(Box::new(source), "ft8".into(), OFFSET, jt9).unwrap();
     let mut records = Vec::new();
-    let stats = session
-        .run(&cancel, |record| {
-            assert_eq!(record.dial_hz, CENTER + OFFSET);
-            assert_eq!(record.slice, "ft8");
-            assert_eq!(record.provenance, Provenance::Live);
-            records.push(Record {
-                slot: record.slot_utc.format(&Rfc3339).unwrap(),
-                snr_db: record.snr_db,
-                dt_s: record.dt_s,
-                df_hz: record.df_hz,
-                mode: record.mode.to_string(),
-                message: record.message,
-            });
-        })
-        .unwrap();
-    assert_eq!(stats.slots_decoded, 1);
-    assert_eq!(stats.slots_dropped, 0);
+    let error = session
+        .run_with_diagnostics(
+            &cancel,
+            |record| {
+                assert_eq!(record.dial_hz, CENTER + OFFSET);
+                assert_eq!(record.slice, "ft8");
+                assert_eq!(record.provenance, Provenance::Live);
+                records.push(Record {
+                    slot: record.slot_utc.format(&Rfc3339).unwrap(),
+                    snr_db: record.snr_db,
+                    dt_s: record.dt_s,
+                    df_hz: record.df_hz,
+                    mode: record.mode.to_string(),
+                    message: record.message,
+                });
+            },
+            |diagnostic| panic!("unexpected live diagnostic: {diagnostic:?}"),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("disconnected"));
     server.join().unwrap();
     records
 }

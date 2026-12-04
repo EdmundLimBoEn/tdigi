@@ -1,5 +1,6 @@
 use crate::{
     Cancel, Result,
+    decoder_process::ProcessTree,
     slice::AUDIO_RATE_HZ,
     slot::{FRAMES_PER_SLOT, Slot},
 };
@@ -16,6 +17,7 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 const STDOUT_LIMIT: usize = 128 * 1024;
 const STDERR_LIMIT: usize = 8 * 1024;
+const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mode {
@@ -74,9 +76,16 @@ pub struct Jt9Backend {
 
 impl Jt9Backend {
     pub fn new(path: &Path, slice: String, dial_hz: i64) -> Result<Self> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("tdigi-jt9-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
         Ok(Self {
             executable: resolve_executable(path)?,
-            workdir: tempfile::Builder::new().prefix("tdigi-jt9-").tempdir()?,
+            workdir: builder.tempdir()?,
             slice,
             dial_hz,
             timeout: Duration::from_secs(30),
@@ -138,7 +147,8 @@ impl Jt9Backend {
         if cancel.is_cancelled() {
             return Err("decoder cancelled".into());
         }
-        let mut child = Command::new(&self.executable)
+        let mut command = Command::new(&self.executable);
+        command
             .current_dir(self.workdir.path())
             .args([
                 "-8", "-p", "15", "-m", "1", "-d", "2", "-w", "0", "-a", ".", "-t", ".", basename,
@@ -146,8 +156,8 @@ impl Jt9Backend {
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        let (mut child, tree) = ProcessTree::spawn(&mut command)
             .map_err(|error| format!("could not start {}: {error}", self.executable.display()))?;
         // Drain both pipes concurrently: waiting on a full child pipe would deadlock.
         let stdout = child.stdout.take().expect("piped stdout");
@@ -169,9 +179,22 @@ impl Jt9Backend {
             }
             thread::sleep(Duration::from_millis(10));
         };
+        // Even a normally exited wrapper can leave children holding the pipes.
+        let terminated = tree.terminate();
         if completion.is_err() {
             let _ = child.kill();
             child.wait()?;
+        }
+        let deadline = Instant::now() + PIPE_DRAIN_GRACE;
+        while !(stdout_reader.is_finished() && stderr_reader.is_finished())
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let status = completion?;
+        terminated?;
+        if !(stdout_reader.is_finished() && stderr_reader.is_finished()) {
+            return Err("jt9 output pipes did not close after process tree termination".into());
         }
         let stdout = stdout_reader
             .join()
@@ -179,7 +202,6 @@ impl Jt9Backend {
         let stderr = stderr_reader
             .join()
             .map_err(|_| "jt9 stderr reader panicked")??;
-        let status = completion?;
         if !status.success() {
             return Err(format!(
                 "jt9 exited with {status}: {}{}",
@@ -383,7 +405,6 @@ mod tests {
         Jt9Backend::new(&exe, "ft8".into(), 0).unwrap()
     }
 
-    #[cfg(unix)]
     fn silent_slot() -> Slot {
         Slot {
             utc: UTC,
@@ -403,6 +424,11 @@ mod tests {
             echo '<DecodeFinished> 0 0 0'"#,
         );
         let workdir = decoder.workdir.path().to_owned();
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&workdir).unwrap().permissions().mode() & 0o077,
+            0
+        );
         assert!(
             decoder
                 .decode_slot(silent_slot(), &Cancel::new())
@@ -413,6 +439,54 @@ mod tests {
         assert!(!workdir.join("261204_120000.wav").exists());
         drop(decoder);
         assert!(!workdir.exists());
+    }
+
+    #[test]
+    fn wrapper_descendant_does_not_block_cancel() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let mut decoder = fake_decoder(dir.path(), "sleep 30 & echo ready > ready; wait");
+        #[cfg(windows)]
+        let mut decoder = {
+            let exe = dir.path().join("wrapper.cmd");
+            fs::write(&exe, concat!(
+                "@echo off\r\n",
+                "powershell.exe -NoProfile -Command \"New-Item -ItemType File -Path ready | Out-Null; Start-Sleep -Seconds 30\"\r\n",
+            )).unwrap();
+            Jt9Backend::new(&exe, "ft8".into(), 0).unwrap()
+        };
+        let ready = decoder.workdir.path().join("ready");
+        let cancel = Cancel::new();
+        let signal = cancel.clone();
+        let trigger = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !ready.exists() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let cancelled_at = Instant::now();
+            signal.cancel();
+            assert!(ready.exists());
+            cancelled_at
+        });
+        let result = decoder.decode_slot(silent_slot(), &cancel);
+        let cancelled_at = trigger.join().unwrap();
+        assert!(result.unwrap_err().to_string().contains("cancelled"));
+        assert!(cancelled_at.elapsed() < Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wrapper_exit_closes_inherited_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut decoder = fake_decoder(dir.path(), "sleep 30 & echo '<DecodeFinished> 0 0 0'");
+        let start = Instant::now();
+        assert!(
+            decoder
+                .decode_slot(silent_slot(), &Cancel::new())
+                .unwrap()
+                .is_empty()
+        );
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 
     #[cfg(unix)]

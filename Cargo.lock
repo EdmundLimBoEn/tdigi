@@ -637,10 +637,12 @@ name = "tdigi-core"
 version = "0.1.0"
 dependencies = [
  "hound",
+ "libc",
  "num-complex",
  "rubato",
  "tempfile",
  "time",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

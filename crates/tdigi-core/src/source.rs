@@ -1,4 +1,4 @@
-use crate::{Cancel, Result};
+use crate::{Cancel, Cancelled, Result};
 use num_complex::Complex32;
 use std::{
     fs::File,
@@ -169,6 +169,11 @@ pub struct RtlConfig {
 impl RtlConfig {
     pub fn validate(&self) -> Result<()> {
         validate_rate(self.rate_hz)?;
+        if !(225_001..=300_000).contains(&self.rate_hz)
+            && !(900_001..=3_200_000).contains(&self.rate_hz)
+        {
+            return Err("rtl_tcp rate must be in 225001..=300000 or 900001..=3200000 Hz".into());
+        }
         if self.rf_center_hz <= 0 {
             return Err("RF center must be positive".into());
         }
@@ -213,6 +218,9 @@ pub struct RtlSource {
 impl RtlSource {
     pub fn connect(config: RtlConfig, cancel: &Cancel) -> Result<Self> {
         config.validate()?;
+        if cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
         let mut stream = connect_endpoint(&config.endpoint, cancel)?;
         stream.set_read_timeout(Some(SOCKET_POLL))?;
         stream.set_write_timeout(Some(SOCKET_IDLE))?;
@@ -248,8 +256,11 @@ impl RtlSource {
         }
 
         let mut next_index = 0;
-        let first = read_tcp_block(&mut stream, &mut raw, &mut next_index, cancel)?
-            .ok_or("rtl_tcp ended before first retained samples")?;
+        let first = match read_tcp_block(&mut stream, &mut raw, &mut next_index, cancel)? {
+            Some(first) => first,
+            None if cancel.is_cancelled() => return Err(Cancelled.into()),
+            None => return Err("rtl_tcp ended before first retained samples".into()),
+        };
         let start_utc = config.origin_override.unwrap_or_else(|| {
             // The transport provides no acquisition timestamps. Estimate once, then use the sample clock.
             OffsetDateTime::now_utc()
@@ -300,12 +311,15 @@ fn connect_endpoint(endpoint: &str, cancel: &Cancel) -> Result<TcpStream> {
     let mut last_error = None;
     for address in endpoint.to_socket_addrs()? {
         if cancel.is_cancelled() {
-            return Err("cancelled during rtl_tcp setup".into());
+            return Err(Cancelled.into());
         }
         match TcpStream::connect_timeout(&address, SOCKET_IDLE) {
             Ok(stream) => return Ok(stream),
             Err(error) => last_error = Some(error),
         }
+    }
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
     }
     Err(format!(
         "could not connect to rtl_tcp {endpoint}: {}",
@@ -372,7 +386,7 @@ fn require_block(
     match fill_block(stream, buffer, cancel, Some(SOCKET_IDLE))? {
         Some(count) if count == buffer.len() => Ok(()),
         Some(_) => Err(format!("rtl_tcp closed during {label}").into()),
-        None => Err(format!("cancelled during {label}").into()),
+        None => Err(Cancelled.into()),
     }
 }
 
@@ -403,6 +417,9 @@ fn fill_block(
                     io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
                 ) && idle_timeout.is_some() =>
             {
+                if cancel.is_cancelled() {
+                    return Ok(None);
+                }
                 if idle_timeout.is_some_and(|timeout| last_progress.elapsed() >= timeout) {
                     return Err("rtl_tcp read timed out without sample progress".into());
                 }
@@ -514,7 +531,7 @@ mod tests {
         RtlConfig {
             endpoint: listener.local_addr().unwrap().to_string(),
             // A small supported rate keeps startup test traffic small.
-            rate_hz: 12_000,
+            rate_hz: 240_000,
             rf_center_hz: 14_050_000,
             profile,
             converter_offset_hz: 0,
@@ -537,11 +554,11 @@ mod tests {
                 config.gain = Gain::Manual(-10);
             }
             let commands = match profile {
-                ReceiverProfile::Tuner => vec![(9, 0), (2, 12_000), (1, 14_050_000), (3, 0)],
-                ReceiverProfile::DirectQ => vec![(9, 2), (2, 12_000), (1, 14_050_000)],
+                ReceiverProfile::Tuner => vec![(9, 0), (2, 240_000), (1, 14_050_000), (3, 0)],
+                ReceiverProfile::DirectQ => vec![(9, 2), (2, 240_000), (1, 14_050_000)],
                 ReceiverProfile::Converter => vec![
                     (9, 0),
-                    (2, 12_000),
+                    (2, 240_000),
                     (1, 139_050_000),
                     (3, 1),
                     (4, (-10_i32) as u32),
@@ -559,7 +576,7 @@ mod tests {
                     assert_eq!(command[0], id);
                     assert_eq!(u32::from_be_bytes(command[1..].try_into().unwrap()), value);
                 }
-                socket.write_all(&[128; 24_000]).unwrap();
+                socket.write_all(&vec![128; 480_000]).unwrap();
                 socket.write_all(&[0]).unwrap();
                 socket.write_all(&[255, 64]).unwrap();
                 socket.write_all(&[192]).unwrap();
@@ -603,9 +620,78 @@ mod tests {
             socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
             socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
             socket.read_exact(&mut [0; 20]).unwrap();
-            socket.write_all(&[128; 24_000 + 1]).unwrap();
+            socket.write_all(&vec![128; 480_000 + 1]).unwrap();
         });
         assert!(RtlSource::connect(config, &Cancel::default()).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn live_rates_intersect_dsp_and_receiver_limits() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut config = config(&listener, ReceiverProfile::Tuner);
+        for rate in [12_000, 225_000, 300_050, 480_000, 900_000, 3_200_050] {
+            config.rate_hz = rate;
+            assert!(config.validate().is_err(), "{rate}");
+        }
+        for rate in [225_050, 240_000, 300_000, 900_050, 2_048_000, 3_200_000] {
+            config.rate_hz = rate;
+            assert!(config.validate().is_ok(), "{rate}");
+        }
+        assert!(validate_rate(480_000).is_ok());
+    }
+
+    #[test]
+    fn startup_cancel_is_distinct_from_closed_receiver() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = config(&listener, ReceiverProfile::Tuner);
+        let cancel = Cancel::new();
+        let signal = cancel.clone();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+            socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
+            socket.read_exact(&mut [0; 20]).unwrap();
+            signal.cancel();
+            assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
+        });
+        let error = RtlSource::connect(config, &cancel).err().unwrap();
+        assert!(error.is::<Cancelled>());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn session_cancellation_closes_receiver() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let config = config(&listener, ReceiverProfile::Tuner);
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+            socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
+            socket.read_exact(&mut [0; 20]).unwrap();
+            socket
+                .write_all(&vec![128; 480_000 + BLOCK_SAMPLES * 2])
+                .unwrap();
+            assert_eq!(socket.read(&mut [0; 1]).unwrap(), 0);
+        });
+        let cancel = Cancel::new();
+        let source = RtlSource::connect(config, &cancel).unwrap();
+        let session = crate::Session::new(
+            Box::new(source),
+            "ft8".into(),
+            24_000,
+            &std::env::current_exe().unwrap(),
+        )
+        .unwrap();
+        let signal = cancel.clone();
+        let trigger = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            signal.cancel();
+        });
+        session
+            .run(&cancel, |_| panic!("no complete slot"))
+            .unwrap();
+        trigger.join().unwrap();
         server.join().unwrap();
     }
 

@@ -1,4 +1,5 @@
 pub mod decoder;
+mod decoder_process;
 pub mod session;
 pub mod slice;
 pub mod slot;
@@ -15,6 +16,17 @@ use std::sync::{
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled by operator")
+    }
+}
+
+impl std::error::Error for Cancelled {}
 
 #[derive(Clone, Default)]
 pub struct Cancel(Arc<AtomicBool>);

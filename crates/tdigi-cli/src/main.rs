@@ -5,7 +5,7 @@ use std::{
     process::ExitCode,
 };
 use tdigi_core::{
-    Cancel, Result, Session,
+    Cancel, Cancelled, Result, Session, SessionStats,
     slice::validate_channel,
     source::{
         FileFormat, FileSource, Gain, IqSource, ReceiverProfile, RtlConfig, RtlSource, SourceInfo,
@@ -107,6 +107,7 @@ enum LiveSource {
 struct Config {
     #[serde(rename = "station")]
     _station: Option<Station>,
+    #[serde(deserialize_with = "deserialize_swl")]
     swl: bool,
     source: Source,
     slices: Vec<Slice>,
@@ -160,8 +161,34 @@ fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
     value.ok_or_else(|| format!("missing --{flag}").into())
 }
 
+fn deserialize_swl<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<bool, D::Error> {
+    struct SwlVisitor;
+    impl serde::de::Visitor<'_> for SwlVisitor {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the YAML boolean true")
+        }
+        fn visit_bool<E: serde::de::Error>(self, value: bool) -> std::result::Result<bool, E> {
+            if value {
+                Ok(true)
+            } else {
+                Err(E::custom("SWL must be true"))
+            }
+        }
+    }
+    deserializer.deserialize_any(SwlVisitor)
+}
+
+fn parse_config(input: &str) -> Result<Config> {
+    let mut options = serde_saphyr::Options::default();
+    options.strict_booleans = true;
+    Ok(serde_saphyr::from_str_with_options(input, options)?)
+}
+
 fn load_config(path: &Path) -> Result<Config> {
-    let mut config: Config = serde_saphyr::from_str(&std::fs::read_to_string(path)?)?;
+    let mut config = parse_config(&std::fs::read_to_string(path)?)?;
     if let Source::File { path: iq, .. } = &mut config.source {
         *iq = path.parent().unwrap_or(Path::new(".")).join(&*iq);
     }
@@ -326,17 +353,20 @@ fn run(cli: Cli) -> Result<()> {
     ctrlc::set_handler(move || interrupt.cancel())?;
     let slice = config.slices.into_iter().next().unwrap();
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
-    let source = open_source(config.source, &cancel)?;
-    let mut session = Session::new(source, slice.name, slice.offset_hz, &jt9)?;
-    let stats = session.run_with_diagnostics(
-        &cancel,
-        |decode| println!("{decode}"),
-        |diagnostic| match diagnostic {
-            tdigi_core::session::Diagnostic::DroppedSlot(utc) => {
-                eprintln!("warning: dropped overloaded live slot {utc}")
-            }
-        },
-    )?;
+    let stats = match open_source(config.source, &cancel) {
+        Err(error) if error.is::<Cancelled>() => SessionStats::default(),
+        Err(error) => return Err(error),
+        Ok(source) => Session::new(source, slice.name, slice.offset_hz, &jt9)?
+            .run_with_diagnostics(
+                &cancel,
+                |decode| println!("{decode}"),
+                |diagnostic| match diagnostic {
+                    tdigi_core::session::Diagnostic::DroppedSlot(utc) => {
+                        eprintln!("warning: dropped overloaded live slot {utc}")
+                    }
+                },
+            )?,
+    };
     eprintln!(
         "SWL: decoded {} slots, dropped {}, clipped {} samples",
         stats.slots_decoded, stats.slots_dropped, stats.clipped_samples
@@ -360,19 +390,19 @@ mod tests {
     #[test]
     fn locked_receive_config() {
         let good = include_str!("../../../examples/m1-file.yaml");
-        let config: Config = serde_saphyr::from_str(good).unwrap();
+        let config = parse_config(good).unwrap();
         validate(&config, false).unwrap();
         assert!(validate(&config, true).is_err());
         for bad in [
             good.replace("swl: true", "swl: false"),
+            good.replace("swl: true", r#"swl: "true""#),
+            good.replace("swl: true", "swl: yes"),
+            good.replace("swl: true", "swl: on"),
             good.replace("swl: true", ""),
             good.replace("swl: true", "swl: true\nptt: true"),
             good.replace("mode: FT8", "mode: FT4"),
         ] {
-            assert!(
-                serde_saphyr::from_str::<Config>(&bad)
-                    .map_or(true, |c| validate(&c, false).is_err())
-            );
+            assert!(parse_config(&bad).map_or(true, |c| validate(&c, false).is_err()));
         }
     }
 }

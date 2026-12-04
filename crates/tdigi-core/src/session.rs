@@ -35,6 +35,7 @@ struct Pending {
     closed: bool,
 }
 
+/// A single-use decoding session. Running it consumes the source and DSP state.
 pub struct Session {
     source: Box<dyn IqSource>,
     slice: UsbSlice,
@@ -62,12 +63,12 @@ impl Session {
         })
     }
 
-    pub fn run(&mut self, cancel: &Cancel, consume: impl FnMut(Decode)) -> Result<SessionStats> {
+    pub fn run(self, cancel: &Cancel, consume: impl FnMut(Decode)) -> Result<SessionStats> {
         self.run_with_diagnostics(cancel, consume, |_| {})
     }
 
     pub fn run_with_diagnostics(
-        &mut self,
+        self,
         cancel: &Cancel,
         mut consume: impl FnMut(Decode),
         mut diagnostic: impl FnMut(Diagnostic),
@@ -76,10 +77,10 @@ impl Session {
         let (tx, rx) = mpsc::sync_channel(32);
         let live = self.source.is_live();
         let Self {
-            source,
-            slice,
-            framer,
-            decoder,
+            mut source,
+            mut slice,
+            mut framer,
+            mut decoder,
         } = self;
         thread::scope(|scope| {
             let queue = &queue;
@@ -127,6 +128,9 @@ impl Session {
                         && let Some(audio) = slice.finish()?
                     {
                         enqueue(framer.push(audio)?)?;
+                    }
+                    if live && !cancel.is_cancelled() {
+                        return Err("live IQ source disconnected".into());
                     }
                     Ok(())
                 })();
