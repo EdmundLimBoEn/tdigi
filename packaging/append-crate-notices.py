@@ -36,6 +36,22 @@ def shipped_packages(manifest, target, features):
     return sorted(packages, key=lambda p: (p["name"], p["version"]))
 
 
+def vendored_files(directory):
+    """Return the files SOURCES.txt lists, failing if any is missing, empty or unlisted."""
+    sources = directory / "SOURCES.txt"
+    if not sources.is_file():
+        sys.exit(f"{directory}: missing SOURCES.txt")
+    listed = [url.rsplit("/", 1)[-1] for url in sources.read_text(encoding="utf-8").split()]
+    files = [directory / name for name in listed]
+    for path in files:
+        if not path.is_file() or path.stat().st_size == 0:
+            sys.exit(f"{path}: listed in SOURCES.txt but missing or empty")
+    unlisted = {p.name for p in directory.iterdir()} - set(listed) - {"SOURCES.txt"}
+    if not files or unlisted:
+        sys.exit(f"{directory}: SOURCES.txt must list every vendored file (unlisted: {sorted(unlisted)})")
+    return files
+
+
 def section(path, label):
     text = path.read_text(encoding="utf-8", errors="replace")
     return f"<h4>{html.escape(label)}</h4>\n<pre>{html.escape(text)}</pre>\n"
@@ -56,7 +72,7 @@ def main():
         root = pathlib.Path(package["manifest_path"]).parent
         packaged = sorted(p for p in root.iterdir() if p.is_file() and NOTICE_FILE.match(p.name))
         vendored_dir = VENDORED / f'{package["name"]}-{package["version"]}'
-        vendored = sorted(vendored_dir.iterdir()) if vendored_dir.is_dir() else []
+        vendored = vendored_files(vendored_dir) if vendored_dir.is_dir() else []
         body = "".join(section(p, p.name) for p in packaged)
         body += "".join(section(p, f"upstream {p.name}") for p in vendored)
         if not body:
