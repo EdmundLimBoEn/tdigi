@@ -126,7 +126,8 @@ def desktop(out):
         assert (packet[16:18] == b"\x00\x02") == (index < 3)
         parser.from_bytes(packet)
         rx, *spots = parser.namedict_iterator()
-        assert rx == dict(RX, antennaInformation="")
+        # Smoke reloads and applies "External antenna" before the first datagram.
+        assert rx == dict(RX, antennaInformation="External antenna"), rx
         assert spots
         for tx in spots:
             assert tx["informationSource"] == 1
