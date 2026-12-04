@@ -5,9 +5,9 @@
 #include "pj_mfsk.h"
 
 namespace {
-double band_power(const float *block, int n, int center) {
+double band_power(const float *block, int n, int center, double *peak = nullptr) {
     double sum = 0;
-    for (int freq = center - 225; freq <= center + 225; freq += 50) {
+    for (int freq = center - 250; freq <= center + 250; freq += 25) {
         const double coeff = 2 * std::cos(2 * std::acos(-1.0) * freq / 12000);
         double prev = 0, old = 0;
         for (int i = 0; i < n; ++i) {
@@ -15,14 +15,16 @@ double band_power(const float *block, int n, int center) {
             old = prev;
             prev = next;
         }
-        sum += old*old + prev*prev - coeff*prev*old;
+        const double power = old*old + prev*prev - coeff*prev*old;
+        sum += power;
+        if (peak && power > *peak) *peak = power;
     }
     return sum;
 }
 
 struct Rx {
     MFSK_Receiver<float> modem;
-    double pass = 0, reference = 0;
+    double pass = 0, reference = 0, tone_fraction = 0;
 };
 }
 
@@ -54,7 +56,13 @@ int tdigi_olivia_push(void *ptr, const float *block, unsigned n,
     if (!ptr || !block || !output || n != 497) return -1;
     auto &rx = *static_cast<Rx *>(ptr);
     try {
-        rx.pass = 0.85 * rx.pass + band_power(block, n, 1500);
+        double peak = 0;
+        const double channel = band_power(block, n, 1500, &peak);
+        rx.pass = 0.85 * rx.pass + channel;
+        // A valid MFSK symbol concentrates energy in a single narrow tone.
+        // Sustained concentration supplements the upstream sync S/N lock:
+        // a 500 Hz band of Gaussian noise can otherwise satisfy the guard.
+        rx.tone_fraction = 0.9 * rx.tone_fraction + 0.1 * peak / (channel + 1e-12);
         rx.reference = 0.85 * rx.reference +
             0.5 * (band_power(block, n, 850) + band_power(block, n, 2150));
         // Upstream Process reads the input without modification.
@@ -62,7 +70,7 @@ int tdigi_olivia_push(void *ptr, const float *block, unsigned n,
         unsigned char ch;
         unsigned written = 0;
         while (rx.modem.GetChar(ch) > 0) {
-            if (ch != 0 && rx.pass > 2.5 * rx.reference + 0.01) {
+            if (ch != 0 && rx.modem.SignalToNoiseRatio() >= rx.modem.SyncThreshold && rx.tone_fraction > 0.22 && rx.pass > 2.5 * rx.reference + 0.01) {
                 if (written == capacity) return -1;
                 output[written++] = ch;
             }

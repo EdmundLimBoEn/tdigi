@@ -9,7 +9,7 @@ session event bus and mode decoder.
 Release CLI, separate 24 ksample/s synthetic captures; user + system CPU
 time including the slicer, receiver and child processes, as measured by
 `getrusage(RUSAGE_CHILDREN)`. JS8 used the headless Ubuntu Noble 2.2 package
-and the pinned protocol-1 text adapter. These are measurements of this run,
+and the pinned protocol-2 text adapter. These are measurements of this run,
 not sensitivity, guaranteed real-time or other-platform performance claims.
 
 | Input | Exact output | CPU seconds |
@@ -31,15 +31,15 @@ Additional generated IQ checks:
 - JS8 Normal/Fast/Turbo/Slow: exact sentence, zero output for noise and wrong
   dial. Directed `K1ABC: K2ABC MSG RECEIVE ONLY TEST`, with upstream CRC-16
   verification; compound `K1ABC/P: K2ABC/P ACK `; a valid physical frame
-  containing a wrong message checksum is marked incomplete. Ambiguous
+  containing a wrong message checksum is rejected to diagnostics. Ambiguous
   offsets and missing UTC slots are not joined.
 - RTTY second message `73 CQ 73 TEST`; noise/wrong dial emitted no text,
   wrong baud and shift fail the exact-text oracle.
 - PSK31 second message `Cq 73, radio!` at -2.5 Hz carrier error and +500 ppm
   clock error; midstream +750 ppm acquisition recovers the exact suffix.
-  Noise and wrong dial emitted no text.
+  Noise and wrong dial emitted no text; gradual ±12 Hz carrier ramps are regression tested.
 - Olivia both profiles: second message `Radio A2 test.`; noise and wrong
-  dial emitted no text, and zero-input direct receiver test is in-tree.
+  dial emitted no text in the tested fixtures, including the 60 s Astra channel-shaped Gaussian IQ control and a separate deterministic 60 s audio control. USB-only captures decode known text and LSB-only captures must emit no text. The sync and band guard does not guarantee rejection of arbitrary noise.
 
 All were synthetic tuned tests. Live RF sensitivity, wide automatic channel
 discovery, arbitrary Olivia profiles and all possible JS8 directed/compound

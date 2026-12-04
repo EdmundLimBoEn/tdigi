@@ -213,6 +213,15 @@ fn unavailable() -> CommandError {
 }
 
 fn receive_slices(rate_hz: u32, center_hz: i64, offset_hz: i64) -> Vec<Slice> {
+    receive_slices_with_js8(rate_hz, center_hz, offset_hz, tdigi_core::js8::available())
+}
+
+fn receive_slices_with_js8(
+    rate_hz: u32,
+    center_hz: i64,
+    offset_hz: i64,
+    js8_available: bool,
+) -> Vec<Slice> {
     let mut slices = vec![Slice {
         name: "ft8".into(),
         mode: Mode::Ft8,
@@ -231,7 +240,7 @@ fn receive_slices(rate_hz: u32, center_hz: i64, offset_hz: i64) -> Vec<Slice> {
         let mode = match preset.mode {
             "FT4" => Mode::Ft4,
             "CW" => Mode::Cw,
-            "JS8Call" if tdigi_core::js8::available() => Mode::Js8,
+            "JS8Call" if js8_available => Mode::Js8,
             _ => continue,
         };
         if let Some(offset_hz) = (band.center_hz + preset.offset_hz).checked_sub(center_hz)
@@ -626,4 +635,23 @@ fn native_defaults(caps: &Capabilities) -> Result<(u32, i64, SoapyGain), Command
         .find(|c| caps.frequencies.iter().any(|r| r.contains(*c as f64)))
         .ok_or_else(|| config_error("Device has no supported whole-Hz RF center"))?;
     Ok((rate, center, gain))
+}
+
+#[cfg(test)]
+mod js8_tests {
+    use super::*;
+    #[test]
+    fn unusable_js8_does_not_remove_other_preset_slices() {
+        let band = tdigi_core::bands::PRESETS
+            .iter()
+            .find(|band| band.js8_hz.is_some() && band.ft4_hz.is_some())
+            .unwrap();
+        let offset = band.ft8_hz - band.center_hz;
+        let without = receive_slices_with_js8(240_000, band.center_hz, offset, false);
+        let with = receive_slices_with_js8(240_000, band.center_hz, offset, true);
+        assert_eq!(with.len(), without.len() + 1);
+        assert!(without.iter().any(|s| s.mode == Mode::Ft8));
+        assert!(without.iter().any(|s| s.mode == Mode::Ft4));
+        assert!(without.iter().any(|s| s.mode == Mode::Cw));
+    }
 }

@@ -37,7 +37,7 @@ python3 scripts/cw-smoke-fixture.py "$tmp"
 python3 scripts/rtty-smoke-fixture.py "$tmp"
 python3 scripts/psk-smoke-fixture.py "$tmp"
 c++ -std=c++14 -O2 -Icrates/tdigi-core/vendor/olivia scripts/olivia-fixture.cpp -o "$tmp/olivia-fixture"
-python3 scripts/olivia-smoke-fixture.py "$tmp" "$tmp/olivia-fixture"
+/usr/bin/python3 scripts/olivia-smoke-fixture.py "$tmp" "$tmp/olivia-fixture"
 if [[ -n "${TDIGI_JS8_TEXT:-}" ]]; then
   python3 scripts/js8-smoke-fixture.py "$tmp"
   /usr/bin/python3 scripts/a2-composite.py "$tmp"
@@ -315,22 +315,24 @@ for tones in (8, 16):
     panel, = [p for p in oli["layout"]["panels"] if p["mode"] == "Olivia"]
     assert panel["active"] == "true" and panel["headers"] == ["UTC", "Freq", "Text"], panel
     assert "".join(row["message"] for row in reversed(panel["rows"])) == "CQ TEST 73", panel
+    negative = run(f"olivia{tones}-lsb.yaml", f"olivia{tones}-lsb-replay.json")
+    assert negative["phase"] == "finished" and not negative["records"], negative
 
 if (tmp / "examples" / "js8.yaml").exists():
     js8 = run("js8.yaml", "js8-replay.json", capture="tdigi-js8-replay.png")
     assert js8["phase"] == "finished" and js8["error"] is None, js8
-    expected = "HELLO WORLD THIS IS A RECEIVE ONLY RADIO TEST"
+    js8_expected = "HELLO WORLD THIS IS A RECEIVE ONLY RADIO TEST"
     record, = js8["records"]
-    assert record["message"] == expected and record["mode"] == "JS8Call", record
+    assert record["message"] == js8_expected and record["mode"] == "JS8Call", record
     assert record["dialHz"] == 14078000 and abs(record["dfHz"] - 1500) <= 5, record
     panel, = [p for p in js8["layout"]["panels"] if p["mode"] == "JS8Call"]
     assert panel["active"] == "true" and panel["headers"] == ["UTC", "SNR", "Freq", "Call", "Message"], panel
-    assert panel["rows"][0]["message"] == expected, panel
+    assert panel["rows"][0]["message"] == js8_expected, panel
 
     # One IQ capture drives both JT9 workers, JS8 and five streaming channels.
     composite = run("a2-composite.yaml", "a2-composite.json", capture="tdigi-a2-composite.png")
     assert composite["phase"] == "finished" and composite["error"] is None, composite
-    want = {"cw": "CQ TEST", "rtty": "CQ TEST 73", "psk": "CQ TEST 73", "olivia8": "CQ TEST 73", "olivia16": "CQ TEST 73", "js8": expected}
+    want = {"cw": "CQ TEST", "rtty": "CQ TEST 73", "psk": "CQ TEST 73", "olivia8": "CQ TEST 73", "olivia16": "CQ TEST 73", "js8": js8_expected}
     for name, expected_text in want.items():
         actual = "".join(record["message"] for record in composite["records"] if record["slice"] == name)
         assert actual == expected_text, (name, actual, expected_text)

@@ -115,7 +115,13 @@ mod tests {
         }
     }
 
-    fn signal(generator: &Path, tones: u32, message: &str, noise_only: bool) -> Vec<Complex32> {
+    fn signal(
+        generator: &Path,
+        tones: u32,
+        message: &str,
+        noise_only: bool,
+        lsb: bool,
+    ) -> Vec<Complex32> {
         let generated = Command::new(generator)
             .args([tones.to_string(), message.to_owned()])
             .output()
@@ -128,12 +134,24 @@ mod tests {
             .iter()
             .map(|b| f32::from_le_bytes(*b))
             .collect();
-        let peak = pcm.iter().copied().map(f32::abs).fold(0.0, f32::max);
+        let mut analytic: Vec<_> = pcm.iter().map(|&v| Complex32::new(v, 0.0)).collect();
+        let n = analytic.len();
+        let mut fft = rustfft::FftPlanner::new();
+        fft.plan_fft_forward(n).process(&mut analytic);
+        for (i, value) in analytic.iter_mut().enumerate() {
+            if i > n / 2 {
+                *value = Complex32::default();
+            } else if i != 0 && i * 2 != n {
+                *value *= 2.0;
+            }
+        }
+        fft.plan_fft_inverse(n).process(&mut analytic);
+        let peak = analytic.iter().map(|z| z.norm()).fold(0.0, f32::max);
         let mut seed = 99173u32;
         (0..pcm.len() * 3)
             .map(|i| {
-                let a = pcm[i / 3];
-                let b = pcm.get(i / 3 + 1).copied().unwrap_or(0.0);
+                let a = analytic[i / 3];
+                let b = analytic.get(i / 3 + 1).copied().unwrap_or_default();
                 let interpolated = (a + (b - a) * (i % 3) as f32 / 3.0) * 0.9 / peak;
                 let phase =
                     std::f64::consts::TAU * (OFFSET as f64 * i as f64 / f64::from(RATE)).fract();
@@ -144,7 +162,12 @@ mod tests {
                 let z = if noise_only {
                     Complex32::default()
                 } else {
-                    Complex32::from_polar(interpolated, phase as f32)
+                    let ssb = if lsb {
+                        interpolated.conj()
+                    } else {
+                        interpolated
+                    };
+                    ssb * Complex32::from_polar(1.0, phase as f32)
                 };
                 z + Complex32::new(noise(), noise())
             })
@@ -188,26 +211,123 @@ mod tests {
         let generator = Path::new(&path);
         for (tones, mode) in [(8, Mode::Olivia), (16, Mode::Olivia16)] {
             assert_eq!(
-                replay(signal(generator, tones, "CQ TEST 73", false), mode, OFFSET),
+                replay(
+                    signal(generator, tones, "CQ TEST 73", false, false),
+                    mode,
+                    OFFSET
+                ),
                 "CQ TEST 73"
             );
             assert_eq!(
                 replay(
-                    signal(generator, tones, "Radio A2 test.", false),
+                    signal(generator, tones, "Radio A2 test.", false, false),
                     mode,
                     OFFSET
                 ),
                 "Radio A2 test."
             );
-            assert!(replay(signal(generator, tones, "CQ TEST 73", true), mode, OFFSET).is_empty());
+            assert!(
+                replay(
+                    signal(generator, tones, "CQ TEST 73", true, false),
+                    mode,
+                    OFFSET
+                )
+                .is_empty()
+            );
+            assert!(
+                replay(
+                    signal(generator, tones, "CQ TEST 73", false, true),
+                    mode,
+                    OFFSET
+                )
+                .is_empty()
+            );
             assert_ne!(
                 replay(
-                    signal(generator, tones, "CQ TEST 73", false),
+                    signal(generator, tones, "CQ TEST 73", false, false),
                     mode,
                     OFFSET - 2000
                 ),
                 "CQ TEST 73"
             );
+        }
+    }
+
+    fn signed_iq(bytes: &[u8]) -> Vec<Complex32> {
+        bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                Complex32::new(
+                    f32::from(pair[0] as i8) / 127.0,
+                    f32::from(pair[1] as i8) / 127.0,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn committed_single_sideband_pairs_have_exact_text_only_on_usb() {
+        for (mode, usb, lsb) in [
+            (
+                Mode::Olivia,
+                include_bytes!("fixtures/olivia8.iq8").as_slice(),
+                include_bytes!("fixtures/olivia8-lsb.iq8").as_slice(),
+            ),
+            (
+                Mode::Olivia16,
+                include_bytes!("fixtures/olivia16.iq8").as_slice(),
+                include_bytes!("fixtures/olivia16-lsb.iq8").as_slice(),
+            ),
+        ] {
+            assert_eq!(replay(signed_iq(usb), mode, OFFSET), "CQ TEST 73");
+            assert!(replay(signed_iq(lsb), mode, OFFSET).is_empty());
+        }
+    }
+
+    #[test]
+    fn reviewer_channel_noise_through_iq() {
+        let samples = include_bytes!("fixtures/channel-noise.iq8");
+        for mode in [Mode::Olivia, Mode::Olivia16] {
+            assert!(replay(signed_iq(samples), mode, OFFSET).is_empty());
+        }
+    }
+
+    #[test]
+    fn channel_shaped_gaussian_noise_is_not_text() {
+        let n = 60 * 12_000;
+        let mut seed = 99173u32;
+        let mut uniform = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (f64::from(seed) + 1.0) / (f64::from(u32::MAX) + 2.0)
+        };
+        let mut spectrum: Vec<_> = (0..n)
+            .map(|_| {
+                let sample =
+                    (-2.0 * uniform().ln()).sqrt() * (std::f64::consts::TAU * uniform()).cos();
+                Complex32::new(sample as f32, 0.0)
+            })
+            .collect();
+        let mut fft = rustfft::FftPlanner::new();
+        fft.plan_fft_forward(n).process(&mut spectrum);
+        for (i, value) in spectrum.iter_mut().enumerate() {
+            let hz = i.min(n - i) / 60;
+            if !(1250..1750).contains(&hz) {
+                *value = Complex32::default();
+            }
+        }
+        fft.plan_fft_inverse(n).process(&mut spectrum);
+        let peak = spectrum.iter().map(|z| z.re.abs()).fold(0.0, f32::max);
+        for tones in [8, 16] {
+            let mut decoder = Olivia::new(tones).unwrap();
+            let mut text = String::new();
+            for z in &spectrum {
+                if let Some(fragment) = decoder.push(z.re * 0.9 / peak).unwrap() {
+                    text.push_str(&fragment);
+                }
+            }
+            assert!(text.is_empty(), "{tones}/500: {text:?}");
         }
     }
 

@@ -4,7 +4,7 @@ TDIGI's JS8 backend accepts the headless WAV decoder from JS8Call
 **2.2.0-ga**, commit `99018054a3b273f7086f4e086f5b848c645c23c8`,
 with the matching codec. Ubuntu 24.04 package `js8call=2.2.0+ds-5build2`
 provides `/usr/bin/js8`. Newer JS8Call releases are not assumed compatible.
-The receive adapter reports `tdigi-js8-text 2.2.0 protocol 1`; rebuild old adapters.
+The receive adapter reports `tdigi-js8-text 2.2.0 protocol 2`; rebuild old adapters.
 
 Install the matching system package and build the receive-only text adapter:
 
@@ -17,8 +17,7 @@ export TDIGI_JS8_TEXT=/absolute/path/tdigi-js8-text
 ```
 
 Alternatively put both executables on PATH. JS8 is activated on supported
-band presets when both executables are available; explicit file slices require
-both. Set `mode: JS8Call` (Normal), `JS8Fast`, `JS8Turbo`, or `JS8Slow` and
+band presets after text-adapter version and WAV-decoder reference-frame qualification succeed (cached for the process); explicit file slices require both. The headless js8 2.2 binary has no version switch. Set `mode: JS8Call` (Normal), `JS8Fast`, `JS8Turbo`, or `JS8Slow` and
 `decoder: js8call` in the slice YAML. Each slice has one configured speed and
 independent UTC framing; no arbitrary mixed-speed detector is claimed.
 
@@ -66,7 +65,7 @@ token, flags, measured SNR/DT/audio offset, UTC slot and speed. The receiver
 joins only unique adjacent-offset candidates from consecutive slots on the
 same capture segment. The tested directed MSG sequence verifies the upstream
 16-bit checksum; the tested compound sender/recipient sequence reconstructs
-both calls. Unresolved placeholders, checksum failures and interrupted or
+both calls. Checksum failures are diagnostics only; unresolved placeholders and interrupted or
 ambiguous sequences remain visibly partial; not all compound variants are
 qualified. `helpers/js8/fixture.cpp` is an offline-only generator for the
 directed and compound frame vectors used by the tests, and is not part of

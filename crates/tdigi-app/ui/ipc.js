@@ -111,9 +111,9 @@ function render(snapshot) {
   ]) text(id, state.counters?.[counter]?.toLocaleString() ?? "—");
   const cwDrops = Object.entries(state.counters?.cwEventsDropped ?? {}).filter(([, count]) => count > 0);
   const digitalDrops = Object.entries(state.counters?.digitalEventsDropped ?? {}).filter(([, count]) => count > 0);
-  const drops = [...cwDrops, ...digitalDrops, ...Object.entries(state.counters?.textEventsDropped ?? {}).filter(([, count]) => count > 0)];
+  const drops = [...cwDrops, ...digitalDrops, ...Object.entries(state.counters?.audioBlocksDroppedBySlice ?? {}).filter(([, count]) => count > 0).map(([slice, count]) => [slice + " audio blocks", count]), ...Object.entries(state.counters?.textEventsDropped ?? {}).filter(([, count]) => count > 0)];
   el("cw-drops").hidden = !drops.length;
-  text("cw-drops", drops.length ? "Dropped decode events: " + drops.map(([slice, count]) =>
+  text("cw-drops", drops.length ? "Dropped live data: " + drops.map(([slice, count]) =>
     `${slice} ${count.toLocaleString()}`).join("; ") : "");
   updateControls();
   showError(state.lastError);

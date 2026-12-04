@@ -115,6 +115,24 @@ assert.deepEqual(cw.body.children.map(row => row.children[2].textContent), ["TES
 feed.render(cwRecords, { ...mixed, sliceStates: {} });
 assert.equal(cw.pane.dataset.active, "false");
 
+const js8 = feed.panels.get("js8");
+const js8State = { ...state, sliceStates: {js8: {phase: "capturing"}},
+  sessionRequested: { ...state.sessionRequested, slices: [
+    { name: "js8", mode: "JS8Call", dialHz: 14078000, decoder: "js8call", decoderAvailable: true }
+  ]}};
+const js8Records = [
+  { ...record, mode: "JS8Call", sequence: 100, message: "K1ABC: @ALLCALL CQ DX FN42", js8: {cq: true, sender: "K1ABC", complete: true} },
+  { ...record, mode: "JS8Call", sequence: 101, message: "OTHER TEXT", js8: {cq: false, complete: true} }
+];
+nodes.filter.value = "cq";
+feed.render(js8Records, js8State);
+assert.equal(js8.body.children.length, 1);
+assert(js8.body.children[0].classList.has("cq"));
+nodes.filter.value = "all";
+nodes.filter.onchange();
+assert.equal(js8.body.children.length, 2);
+assert(js8.body.children[1].classList.has("cq"));
+
 assert.equal(waterfallStep(1), 1);
 assert.equal(waterfallStep(1.5), 2);
 assert.equal(waterfallStep(2), 2);

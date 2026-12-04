@@ -8,7 +8,7 @@
 
 int main(int argc, char **argv) {
     if (argc == 2 && QString(argv[1]) == "--version") {
-        std::cout << "tdigi-js8-text 2.2.0 protocol 1\n";
+        std::cout << "tdigi-js8-text 2.2.0 protocol 2\n";
         return 0;
     }
     if (argc == 4 && QString(argv[1]) == "--verify") {
@@ -47,6 +47,7 @@ int main(int argc, char **argv) {
         {"command", cmd},
         {"extra", parts.mid(3).join(" ")},
         {"checksum", Varicode::isCommandChecksumed(cmd)},
+        {"cq", decoded.isHeartbeat() && decoded.isAlt()},
     };
     std::cout << QJsonDocument(result).toJson(QJsonDocument::Compact).toStdString();
 }

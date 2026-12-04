@@ -1,9 +1,9 @@
-"""Generate 8/500 and 16/500 known-text IQ from the independent fldigi fixture tool."""
-import array
-import math
+"""Generate independent Olivia USB-only and LSB-only test captures."""
 import pathlib
 import subprocess
 import sys
+import numpy as np
+from scipy.signal import hilbert, resample_poly
 
 out = pathlib.Path(sys.argv[1])
 generator = sys.argv[2]
@@ -11,27 +11,20 @@ rate = 24000
 offset = 7000
 for tones in (8, 16):
     raw = subprocess.check_output([generator, str(tones), "CQ TEST 73"])
-    pcm = array.array("f")
-    pcm.frombytes(raw)
-    if sys.byteorder != "little":
-        pcm.byteswap()
-    scale = 0.9 / max(abs(x) for x in pcm)
-    iq = array.array("f")
-    for i, a in enumerate(pcm):
-        b = pcm[i + 1] if i + 1 < len(pcm) else 0
-        for j in range(3):
-            amp = (a + (b - a) * j / 3) * scale
-            phase = math.tau * offset * (3 * i + j) / rate
-            iq.extend((amp * math.cos(phase), amp * math.sin(phase)))
-    if sys.byteorder != "little":
-        iq.byteswap()
-    with (out / f"olivia{tones}.cf32").open("wb") as file:
-        iq.tofile(file)
+    pcm = np.frombuffer(raw, dtype="<f4")
+    bb = resample_poly(hilbert(pcm), 3, 1)
+    bb *= 0.9 / max(abs(bb))
+    carrier = np.exp(2j * np.pi * offset * np.arange(len(bb)) / rate)
     mode = "OLIVIA" if tones == 8 else "OLIVIA16"
-    (out / "examples" / f"olivia{tones}.yaml").write_text(f"""swl: true
+    for name, signal in [(f"olivia{tones}", bb), (f"olivia{tones}-lsb", bb.conj())]:
+        samples = (signal * carrier).astype("<c8")
+        samples.tofile(out / f"{name}.cf32")
+        if "--iq8" in sys.argv[3:]:
+            np.rint(samples.view(np.float32) * 127).clip(-127, 127).astype("i1").tofile(out / f"{name}.iq8")
+        (out / "examples" / f"{name}.yaml").write_text(f"""swl: true
 source:
   type: file
-  path: ../olivia{tones}.cf32
+  path: ../{name}.cf32
   format: cf32le
   rate: {rate}
   freq_hz: 14100000

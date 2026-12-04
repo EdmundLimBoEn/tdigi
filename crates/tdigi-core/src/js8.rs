@@ -8,12 +8,15 @@ use crate::{
 use std::{
     path::{Path, PathBuf},
     process::Command,
+    sync::OnceLock,
     time::Duration,
 };
 use tempfile::TempDir;
 use time::{OffsetDateTime, UtcOffset};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+const NORMAL_FIRST: &str =
+    "4256130662756604151552666571120633554256130674270267562477226415127107544256130";
 
 fn executable(env: &str, default: &str) -> Result<PathBuf> {
     resolve_executable(Path::new(
@@ -21,8 +24,98 @@ fn executable(env: &str, default: &str) -> Result<PathBuf> {
     ))
 }
 
+// js8 2.2 does not implement --version. Qualify its WAV command interface
+// as well as the versioned text protocol; a path alone is not sufficient.
+fn qualify(decoder: PathBuf, text: PathBuf) -> Result<(PathBuf, PathBuf)> {
+    let probe = tempfile::tempdir()?;
+    let mut command = Command::new(&text);
+    command.current_dir(probe.path()).arg("--version");
+    if run_decoder(command, &text, Duration::from_secs(5), &Cancel::new())?.trim()
+        != "tdigi-js8-text 2.2.0 protocol 2"
+    {
+        return Err("JS8 frame helper must be version 2.2.0 protocol 2".into());
+    }
+    let mut command = Command::new(&decoder);
+    command.current_dir(probe.path()).arg("-h");
+    let help = run_decoder(command, &decoder, Duration::from_secs(5), &Cancel::new())?;
+    if ![
+        "Reads data from *.wav files.",
+        "--js8",
+        "--sub-mode",
+        "--syncStats",
+    ]
+    .iter()
+    .all(|flag| help.contains(flag))
+    {
+        return Err("incompatible JS8 WAV decoder (requires JS8Call 2.2)".into());
+    }
+    // The upstream binary has no version command. Require the v2.2 receive
+    // protocol and known normal-speed frame rather than guessing from a path.
+    let name = "261204_120000.wav";
+    let mut wav = hound::WavWriter::create(
+        probe.path().join(name),
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: AUDIO_RATE_HZ,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )?;
+    let mut phase = 0.0f64;
+    for i in 0..Mode::Js8.frames_per_slot() {
+        let sample = if (6000..6000 + 1920 * NORMAL_FIRST.len()).contains(&i) {
+            let tone = NORMAL_FIRST.as_bytes()[(i - 6000) / 1920] - b'0';
+            phase += std::f64::consts::TAU * (1500.0 + 6.25 * f64::from(tone))
+                / f64::from(AUDIO_RATE_HZ);
+            (phase.cos() * 16000.0) as i16
+        } else {
+            0
+        };
+        wav.write_sample(sample)?;
+    }
+    wav.finalize()?;
+    let mut command = Command::new(&decoder);
+    command
+        .current_dir(probe.path())
+        .env("OMP_NUM_THREADS", "1")
+        .args([
+            "-8", "-b", "A", "-L", "300", "-H", "3000", "-d", "2", "-m", "1", "-w", "0", "-a", ".",
+            name,
+        ]);
+    let output = run_decoder(command, &decoder, TIMEOUT, &Cancel::new())?;
+    let frames = parse(
+        &output,
+        time::macros::datetime!(2026-12-04 12:00 UTC),
+        "probe",
+        0,
+        Mode::Js8,
+    )?;
+    if !frames.iter().any(|frame| {
+        frame.token == "tYuMzodwMXfN" && frame.flags == 1 && !frame.decode.low_confidence
+    }) {
+        return Err("JS8 WAV decoder failed v2.2 reference-frame qualification".into());
+    }
+    Ok((decoder, text))
+}
+
+fn helpers() -> Result<(PathBuf, PathBuf)> {
+    static HELPERS: OnceLock<std::result::Result<(PathBuf, PathBuf), String>> = OnceLock::new();
+    HELPERS
+        .get_or_init(|| {
+            (|| {
+                qualify(
+                    executable("TDIGI_JS8", "js8")?,
+                    executable("TDIGI_JS8_TEXT", "tdigi-js8-text")?,
+                )
+            })()
+            .map_err(|e| e.to_string())
+        })
+        .clone()
+        .map_err(Into::into)
+}
+
 pub fn available() -> bool {
-    executable("TDIGI_JS8", "js8").is_ok() && executable("TDIGI_JS8_TEXT", "tdigi-js8-text").is_ok()
+    helpers().is_ok()
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -43,6 +136,9 @@ pub struct Js8Frame {
 pub struct Js8Metadata {
     pub sender: Option<String>,
     pub complete: bool,
+    pub cq: bool,
+    #[serde(skip)]
+    pub checksum_rejected: bool,
     pub frames: Vec<Js8Frame>,
     #[serde(skip)]
     checksum: Option<(usize, u32)>,
@@ -58,6 +154,7 @@ struct FrameText {
     command: String,
     extra: String,
     checksum: u32,
+    cq: bool,
 }
 
 impl FrameText {
@@ -187,6 +284,7 @@ fn complete(record: &mut Decode, parts: &Parts) {
 
 fn merge_metadata(target: &mut Decode, mut next: Decode) {
     target.low_confidence |= next.low_confidence;
+    target.js8.as_mut().unwrap().cq |= next.js8.as_ref().unwrap().cq;
     target
         .js8
         .as_mut()
@@ -206,6 +304,53 @@ impl Assembly {
         });
     }
 
+    fn push_slot(&mut self, frames: Vec<(Decode, u8, FrameText)>, out: &mut Vec<Decode>) {
+        // Compare both sides of the entire slot before any candidate is consumed.
+        let matches: Vec<Vec<usize>> = frames
+            .iter()
+            .map(|(record, _, _)| {
+                self.pending
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| {
+                        p.record.df_hz.abs_diff(record.df_hz) <= 10
+                            && record.slot_utc.unix_timestamp_nanos()
+                                - p.last.unix_timestamp_nanos()
+                                == record.mode.period_nanos()
+                    })
+                    .map(|(i, _)| i)
+                    .collect()
+            })
+            .collect();
+        let mut counts = vec![0; self.pending.len()];
+        for candidates in &matches {
+            for &i in candidates {
+                counts[i] += 1;
+            }
+        }
+        let ambiguous: Vec<bool> = matches
+            .iter()
+            .map(|candidates| candidates.len() > 1 || candidates.iter().any(|&i| counts[i] > 1))
+            .collect();
+        let mut reject = vec![false; self.pending.len()];
+        for (candidates, ambiguous) in matches.iter().zip(&ambiguous) {
+            if *ambiguous {
+                for &i in candidates {
+                    reject[i] = true;
+                }
+            }
+        }
+        for (i, reject) in reject.into_iter().enumerate().rev() {
+            if reject {
+                out.push(partial(self.pending.remove(i).record));
+            }
+        }
+        for ((mut record, flags, text), ambiguous) in frames.into_iter().zip(ambiguous) {
+            record.low_confidence |= ambiguous;
+            self.push(record, flags, text, out);
+        }
+    }
+
     fn push(&mut self, mut record: Decode, flags: u8, text: FrameText, out: &mut Vec<Decode>) {
         let first = flags & 1 != 0;
         let last = flags & 2 != 0;
@@ -214,6 +359,7 @@ impl Assembly {
         let kind = text.kind;
         record.message = text.message.clone();
         record.js8.as_mut().unwrap().sender = text.sender();
+        record.js8.as_mut().unwrap().cq = text.cq;
         if record.low_confidence {
             out.push(partial(record));
             return;
@@ -327,14 +473,7 @@ impl Js8Backend {
         if mode.js8_speed().is_none() {
             return Err("not a JS8 mode".into());
         }
-        let text = executable("TDIGI_JS8_TEXT", "tdigi-js8-text")?;
-        let mut command = Command::new(&text);
-        command.arg("--version");
-        if run_decoder(command, &text, Duration::from_secs(5), &Cancel::new())?.trim()
-            != "tdigi-js8-text 2.2.0 protocol 1"
-        {
-            return Err("JS8 frame helper must be version 2.2.0".into());
-        }
+        let (decoder, text) = helpers()?;
         let mut builder = tempfile::Builder::new();
         builder.prefix("tdigi-js8-");
         #[cfg(unix)]
@@ -343,7 +482,7 @@ impl Js8Backend {
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
         Ok(Self {
-            decoder: executable("TDIGI_JS8", "js8")?,
+            decoder,
             text,
             dir: builder.tempdir()?,
             mode,
@@ -433,6 +572,7 @@ impl Js8Backend {
         let mut out = Vec::new();
         self.assembly
             .flush_expired(utc, mode.period_nanos(), &mut out);
+        let mut interpreted = Vec::new();
         for Frame {
             mut decode,
             token,
@@ -464,6 +604,8 @@ impl Js8Backend {
             decode.js8 = Some(Js8Metadata {
                 sender: None,
                 complete: false,
+                cq: false,
+                checksum_rejected: false,
                 frames: vec![Js8Frame {
                     slot_utc: decode
                         .slot_utc
@@ -478,8 +620,9 @@ impl Js8Backend {
                 }],
                 checksum: None,
             });
-            self.assembly.push(decode, flags, text, &mut out);
+            interpreted.push((decode, flags, text));
         }
+        self.assembly.push_slot(interpreted, &mut out);
         for record in &mut out {
             let meta = record.js8.as_mut().unwrap();
             if let Some((header_len, bits)) = meta.checksum.take() {
@@ -493,6 +636,7 @@ impl Js8Backend {
                 if verified.is_empty() {
                     record.low_confidence = true;
                     meta.complete = false;
+                    meta.checksum_rejected = true;
                 } else {
                     record.message.truncate(header_len);
                     record.message.push_str(&verified);
@@ -507,6 +651,33 @@ impl Js8Backend {
 mod tests {
     use super::*;
     use time::macros::datetime;
+    #[cfg(unix)]
+    #[test]
+    fn both_helper_interfaces_must_qualify() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let decoder = script(
+            "js8",
+            r#"if test "$1" = "-h"; then
+echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats'
+else
+echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   '
+echo '<DecodeFinished>   1'
+fi"#,
+        );
+        let text = script("text", "echo 'tdigi-js8-text 2.2.0 protocol 2'");
+        let wrong = script("wrong", "echo incompatible");
+        assert!(qualify(decoder.clone(), text.clone()).is_ok());
+        assert!(qualify(wrong.clone(), text).is_err());
+        assert!(qualify(decoder, wrong).is_err());
+    }
+
     #[test]
     fn parses_case_sensitive_frame_and_merges_only_contiguous_data() {
         let utc = datetime!(2026-12-04 12:00 UTC);
@@ -524,6 +695,8 @@ mod tests {
         record.js8 = Some(Js8Metadata {
             sender: None,
             complete: false,
+            cq: false,
+            checksum_rejected: false,
             frames: vec![],
             checksum: None,
         });
@@ -572,6 +745,8 @@ mod tests {
             js8: Some(Js8Metadata {
                 sender: None,
                 complete: false,
+                cq: false,
+                checksum_rejected: false,
                 frames: vec![],
                 checksum: None,
             }),
@@ -650,6 +825,29 @@ mod tests {
     }
 
     #[test]
+    fn one_pending_with_two_distinct_endings_is_ambiguous() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let mut a = Assembly::default();
+        let mut out = Vec::new();
+        let text = || FrameText {
+            kind: 4,
+            message: "DATA".into(),
+            ..Default::default()
+        };
+        a.push_slot(vec![(record(utc, 1500), 1, text())], &mut out);
+        a.push_slot(
+            [1491, 1509]
+                .into_iter()
+                .map(|df| (record(utc + time::Duration::seconds(15), df), 2, text()))
+                .collect(),
+            &mut out,
+        );
+        assert_eq!(out.len(), 3);
+        assert!(out.iter().all(|r| !r.js8.as_ref().unwrap().complete));
+        assert!(a.pending.is_empty());
+    }
+
+    #[test]
     fn ambiguous_channels_and_missing_slots_never_claim_a_complete_message() {
         let utc = datetime!(2026-12-04 12:00 UTC);
         let mut a = Assembly::default();
@@ -717,7 +915,7 @@ mod iq_tests {
     // 79 tones per frame generated with JS8Call v2.2.0-ga genjs8/encode174,
     // using upstream-packed frames for HELLO WORLD THIS IS A RECEIVE ONLY RADIO TEST.
     const NORMAL: [&str; 2] = [
-        "4256130662756604151552666571120633554256130674270267562477226415127107544256130",
+        NORMAL_FIRST,
         "4256130470205266655173746110560711364256130707266753136645472217777216124256130",
     ];
     const FAST: [&str; 2] = [
@@ -813,7 +1011,11 @@ mod iq_tests {
         let mut records = Vec::new();
         let start = std::time::Instant::now();
         let stats = session
-            .run(&Cancel::new(), |record| records.push(record))
+            .run_with_diagnostics(
+                &Cancel::new(),
+                |record| records.push(record),
+                |diagnostic| eprintln!("{diagnostic}"),
+            )
             .unwrap();
         eprintln!(
             "{mode:?}: {:.2?}, {} slots, {} records",
@@ -844,6 +1046,18 @@ mod iq_tests {
         assert!(replay(Mode::Js8, true, OFFSET).is_empty());
         assert!(replay(Mode::Js8, false, 1000).is_empty());
     }
+    #[test]
+    #[ignore = "requires the built tdigi-js8-text helper"]
+    fn upstream_cq_classification_survives_assembly() {
+        let (_, helper) = helpers().unwrap();
+        let mut command = Command::new(&helper);
+        command.args(["3", "0", "2URtg4DOPiD1"]);
+        let output = run_decoder(command, &helper, Duration::from_secs(5), &Cancel::new()).unwrap();
+        let text: FrameText = serde_json::from_str(&output).unwrap();
+        assert!(text.cq);
+        assert_eq!(text.message.trim(), "K1ABC: @ALLCALL CQ DX FN42");
+    }
+
     // Tokens from helpers/js8/fixture.cpp and v2.2 genjs8. The last
     // mutation is an otherwise valid physical frame with a wrong message checksum.
     #[test]
@@ -870,8 +1084,6 @@ mod iq_tests {
         assert_eq!(records[0].message, "K1ABC/P: K2ABC/P ACK ");
         assert!(records[0].js8.as_ref().unwrap().complete);
         let records = replay_patterns(Mode::Js8, false, OFFSET, Some([directed, invalid_crc]));
-        assert_eq!(records.len(), 1, "{records:?}");
-        assert!(!records[0].js8.as_ref().unwrap().complete);
-        assert!(records[0].low_confidence);
+        assert!(records.is_empty(), "{records:?}");
     }
 }

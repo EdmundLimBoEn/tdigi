@@ -35,6 +35,7 @@ pub struct SessionStats {
     pub clipped_samples: u64,
     /// Live CW records discarded when the consumer cannot keep up, by slice name.
     pub cw_events_dropped: BTreeMap<String, u64>,
+    pub audio_blocks_dropped_by_slice: BTreeMap<String, u64>,
     pub text_events_dropped: BTreeMap<String, u64>,
     /// Live digital records discarded when the consumer cannot keep up, by slice name.
     pub digital_events_dropped: BTreeMap<String, u64>,
@@ -51,6 +52,7 @@ pub struct SessionProgress {
     slots_failed_by_slice: BTreeMap<String, AtomicU64>,
     clipped_samples: AtomicU64,
     cw_events_dropped: BTreeMap<String, AtomicU64>,
+    audio_blocks_dropped_by_slice: BTreeMap<String, AtomicU64>,
     text_events_dropped: BTreeMap<String, AtomicU64>,
     digital_events_dropped: BTreeMap<String, AtomicU64>,
 }
@@ -69,6 +71,11 @@ impl SessionProgress {
             cw_events_dropped: slices
                 .iter()
                 .filter(|slice| slice.mode == Mode::Cw)
+                .map(|slice| (slice.name.clone(), AtomicU64::new(0)))
+                .collect(),
+            audio_blocks_dropped_by_slice: slices
+                .iter()
+                .filter(|slice| slice.mode.period_nanos() == 0)
                 .map(|slice| (slice.name.clone(), AtomicU64::new(0)))
                 .collect(),
             text_events_dropped: slices
@@ -104,6 +111,7 @@ impl SessionProgress {
             slots_failed_by_slice: snapshot(&self.slots_failed_by_slice),
             clipped_samples: self.clipped_samples.load(Relaxed),
             cw_events_dropped: snapshot(&self.cw_events_dropped),
+            audio_blocks_dropped_by_slice: snapshot(&self.audio_blocks_dropped_by_slice),
             text_events_dropped: snapshot(&self.text_events_dropped),
             digital_events_dropped: snapshot(&self.digital_events_dropped),
         }
@@ -116,6 +124,16 @@ pub enum Diagnostic {
         slice: String,
         mode: Mode,
         utc: time::OffsetDateTime,
+    },
+    ChecksumRejected {
+        slice: String,
+        utc: time::OffsetDateTime,
+        df_hz: u32,
+    },
+    ContinuousFailed {
+        slice: String,
+        mode: Mode,
+        error: String,
     },
     DecoderFailed {
         slice: String,
@@ -134,6 +152,14 @@ impl fmt::Display for Diagnostic {
                     "slice {slice} ({mode}): dropped overloaded live slot {utc}"
                 )
             }
+            Self::ChecksumRejected { slice, utc, df_hz } => write!(
+                f,
+                "slice {slice}: rejected JS8 checksum at {utc}, {df_hz} Hz"
+            ),
+            Self::ContinuousFailed { slice, mode, error } => write!(
+                f,
+                "slice {slice} ({mode}): continuous receiver failed: {error}; resetting"
+            ),
             Self::DecoderFailed {
                 slice,
                 mode,
@@ -151,6 +177,7 @@ impl fmt::Display for Diagnostic {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CwRecord {
+    pub segment: u64,
     pub slice: String,
     pub dial_hz: i64,
     pub provenance: Provenance,
@@ -320,6 +347,23 @@ impl EventSender<'_> {
     }
 
     fn digital(&self, slice: String, mut records: Vec<Decode>) -> Result<()> {
+        let mut accepted = Vec::new();
+        for record in records.drain(..) {
+            if record
+                .js8
+                .as_ref()
+                .is_some_and(|meta| meta.checksum_rejected)
+            {
+                self.send(SessionEvent::Diagnostic(Diagnostic::ChecksumRejected {
+                    slice: record.slice,
+                    utc: record.slot_utc,
+                    df_hz: record.df_hz,
+                }))?;
+            } else {
+                accepted.push(record);
+            }
+        }
+        let mut records = accepted;
         if self.live.is_some() {
             for record in &mut records {
                 record.provenance = Provenance::Live;
@@ -349,6 +393,7 @@ fn dispatch(item: DeliveryItem, consume: &mut impl FnMut(SessionEvent)) {
 #[derive(Default)]
 struct Pending {
     slots: VecDeque<(u64, Slot)>,
+    audio: VecDeque<AudioWork>,
     closed: bool,
 }
 
@@ -385,20 +430,131 @@ impl SlotBackend {
 
 enum CaptureDecoder {
     Slotted(SlotFramer),
-    Cw(Box<CwDecoder>),
-    Text(Box<TextDecoder>),
+    Continuous,
 }
 
 impl CaptureDecoder {
     fn new(mode: Mode, start: time::OffsetDateTime) -> Result<Self> {
-        Ok(if mode == Mode::Cw {
-            Self::Cw(Box::new(CwDecoder::new(start)))
-        } else if mode.period_nanos() == 0 {
-            Self::Text(Box::new(TextDecoder::new(mode, start)?))
+        Ok(if mode.period_nanos() == 0 {
+            Self::Continuous
         } else {
             Self::Slotted(SlotFramer::with_mode(start, mode)?)
         })
     }
+}
+
+struct AudioWork {
+    block: AudioBlock,
+    anchor: time::OffsetDateTime,
+    segment: u64,
+}
+
+const AUDIO_QUEUE_CAPACITY: usize = 8;
+
+enum ContinuousReceiver {
+    Cw(Box<CwDecoder>),
+    Text(Box<TextDecoder>),
+}
+
+impl ContinuousReceiver {
+    fn new(mode: Mode, anchor: time::OffsetDateTime) -> Result<Self> {
+        if mode == Mode::Cw {
+            Ok(Self::Cw(Box::new(CwDecoder::new(anchor))))
+        } else {
+            Ok(Self::Text(Box::new(TextDecoder::new(mode, anchor)?)))
+        }
+    }
+}
+
+fn continuous_worker(
+    queue: &Queue,
+    cancel: &Cancel,
+    tx: &EventSender<'_>,
+    identity: (String, Mode, i64),
+    live: bool,
+) -> Result<()> {
+    let (slice, mode, dial_hz) = identity;
+    let provenance = if live {
+        Provenance::Live
+    } else {
+        Provenance::Replay
+    };
+    let mut receiver = None;
+    let mut previous = None;
+    let mut origin = 0;
+    let mut segment = 0;
+    loop {
+        let AudioWork {
+            mut block,
+            anchor,
+            segment: source_segment,
+        } = {
+            let mut state = queue.0.lock().unwrap();
+            while state.audio.is_empty() && !state.closed && !cancel.is_cancelled() {
+                state = queue
+                    .1
+                    .wait_timeout(state, std::time::Duration::from_millis(100))
+                    .unwrap()
+                    .0;
+            }
+            if cancel.is_cancelled() {
+                break;
+            }
+            let Some(work) = state.audio.pop_front() else {
+                break;
+            };
+            queue.1.notify_all();
+            work
+        };
+        let result = (|| -> Result<()> {
+            if receiver.is_none() || previous != Some((source_segment, block.first_index)) {
+                origin = block.first_index;
+                segment += 1;
+                let utc = anchor
+                    + time::Duration::nanoseconds(
+                        (i128::from(origin) * 1_000_000_000 / i128::from(block.rate_hz)) as i64,
+                    );
+                receiver = Some(ContinuousReceiver::new(mode, utc)?);
+            }
+            previous = Some((source_segment, block.first_index + block.mono.len() as u64));
+            block.first_index -= origin;
+            match receiver.as_mut().unwrap() {
+                ContinuousReceiver::Cw(decoder) => {
+                    for event in decoder.push(block)? {
+                        tx.send(SessionEvent::Decode(ReceiveRecord::Cw(CwRecord {
+                            segment,
+                            slice: slice.clone(),
+                            dial_hz,
+                            provenance,
+                            event,
+                        })))?;
+                    }
+                }
+                ContinuousReceiver::Text(decoder) => {
+                    for event in decoder.push(block)? {
+                        tx.send(SessionEvent::Decode(ReceiveRecord::Text(TextRecord {
+                            mode,
+                            slice: slice.clone(),
+                            dial_hz,
+                            provenance,
+                            segment,
+                            event,
+                        })))?;
+                    }
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            receiver = None;
+            tx.send(SessionEvent::Diagnostic(Diagnostic::ContinuousFailed {
+                slice: slice.clone(),
+                mode,
+                error: error.to_string(),
+            }))?;
+        }
+    }
+    Ok(())
 }
 
 struct SliceCapture {
@@ -408,6 +564,7 @@ struct SliceCapture {
     mode: Mode,
     slice: UsbSlice,
     capture_decoder: CaptureDecoder,
+    anchor: time::OffsetDateTime,
     last_slot: Option<time::OffsetDateTime>,
     segment: u64,
 }
@@ -423,46 +580,44 @@ impl SliceCapture {
 
     fn reanchor(&mut self, info: SourceInfo) -> Result<()> {
         self.segment += 1;
+        self.anchor = info.start_utc;
         self.slice = UsbSlice::new(info.rate_hz, self.offset_hz)?;
         self.capture_decoder = CaptureDecoder::new(self.mode, info.start_utc)?;
         Ok(())
     }
 
-    fn audio(&mut self, audio: AudioBlock, live: bool, tx: &EventSender<'_>) -> Result<Vec<Slot>> {
+    fn audio(
+        &mut self,
+        audio: AudioBlock,
+        queue: &Queue,
+        live: bool,
+        cancel: &Cancel,
+        progress: &SessionProgress,
+    ) -> Result<Vec<Slot>> {
         match &mut self.capture_decoder {
             CaptureDecoder::Slotted(framer) => framer.push(audio),
-            CaptureDecoder::Text(decoder) => {
-                for event in decoder.push(audio)? {
-                    let record = TextRecord {
-                        mode: self.mode,
-                        slice: self.name.clone(),
-                        dial_hz: self.dial_hz,
-                        provenance: if live {
-                            Provenance::Live
-                        } else {
-                            Provenance::Replay
-                        },
-                        segment: self.segment,
-                        event,
-                    };
-                    tx.send(SessionEvent::Decode(ReceiveRecord::Text(record)))?;
+            CaptureDecoder::Continuous => {
+                let mut state = queue.0.lock().unwrap();
+                while state.audio.len() == AUDIO_QUEUE_CAPACITY && !live && !cancel.is_cancelled() {
+                    state = queue
+                        .1
+                        .wait_timeout(state, std::time::Duration::from_millis(100))
+                        .unwrap()
+                        .0;
                 }
-                Ok(Vec::new())
-            }
-            CaptureDecoder::Cw(decoder) => {
-                for event in decoder.push(audio)? {
-                    let record = CwRecord {
-                        slice: self.name.clone(),
-                        dial_hz: self.dial_hz,
-                        provenance: if live {
-                            Provenance::Live
-                        } else {
-                            Provenance::Replay
-                        },
-                        event,
-                    };
-                    tx.send(SessionEvent::Decode(ReceiveRecord::Cw(record)))?;
+                if cancel.is_cancelled() {
+                    return Ok(Vec::new());
                 }
+                if state.audio.len() == AUDIO_QUEUE_CAPACITY {
+                    state.audio.pop_front();
+                    progress.audio_blocks_dropped_by_slice[&self.name].fetch_add(1, Relaxed);
+                }
+                state.audio.push_back(AudioWork {
+                    block: audio,
+                    anchor: self.anchor,
+                    segment: self.segment,
+                });
+                queue.1.notify_all();
                 Ok(Vec::new())
             }
         }
@@ -525,6 +680,8 @@ pub struct Session {
     progress: Arc<SessionProgress>,
     source: Box<dyn IqSource>,
     slices: Vec<(SliceCapture, Option<SlotBackend>)>,
+    #[cfg(test)]
+    continuous_gate: Option<mpsc::Receiver<()>>,
 }
 
 impl Session {
@@ -565,6 +722,7 @@ impl Session {
                         mode: config.mode,
                         slice: UsbSlice::new(info.rate_hz, config.offset_hz)?,
                         capture_decoder: CaptureDecoder::new(config.mode, info.start_utc)?,
+                        anchor: info.start_utc,
                         last_slot: None,
                         segment: 0,
                     },
@@ -591,6 +749,8 @@ impl Session {
             progress,
             slices,
             source,
+            #[cfg(test)]
+            continuous_gate: None,
         })
     }
 
@@ -670,11 +830,13 @@ impl Session {
             progress,
             mut source,
             slices,
+            #[cfg(test)]
+            mut continuous_gate,
         } = self;
         let (mut slices, decoders): (Vec<_>, Vec<_>) = slices.into_iter().unzip();
         let identities: Vec<_> = slices
             .iter()
-            .map(|slice| (slice.name.clone(), slice.mode))
+            .map(|slice| (slice.name.clone(), slice.mode, slice.dial_hz))
             .collect();
         let queues: Vec<_> = (0..slices.len())
             .map(|_| (Mutex::new(Pending::default()), Condvar::new()))
@@ -733,7 +895,8 @@ impl Session {
                                     let Some(audio) = slice.slice.push(&block)? else {
                                         continue;
                                     };
-                                    let slots = slice.audio(audio, live, &capture_tx)?;
+                                    let slots =
+                                        slice.audio(audio, queue, live, cancel, progress)?;
                                     slice.enqueue(
                                         slots,
                                         queue,
@@ -780,7 +943,7 @@ impl Session {
                     if !cancel.is_cancelled() && !reanchor {
                         for (slice, queue) in slices.iter_mut().zip(queues) {
                             if let Some(audio) = slice.slice.finish()? {
-                                let slots = slice.audio(audio, live, &capture_tx)?;
+                                let slots = slice.audio(audio, queue, live, cancel, progress)?;
                                 slice.enqueue(slots, queue, live, cancel, progress, &capture_tx);
                             }
                         }
@@ -806,10 +969,16 @@ impl Session {
                 .into_iter()
                 .zip(queues)
                 .zip(identities)
-                .filter_map(|((decoder, queue), identity)| decoder.map(|decoder| (decoder, queue, identity)))
-                .map(|(mut decoder, queue, (slice, mode))| {
+                .map(|((decoder, queue), (slice, mode, dial_hz))| {
                     let tx = tx.clone();
+                    #[cfg(test)]
+                    let gate = decoder.is_none().then(|| continuous_gate.take()).flatten();
                     scope.spawn(move || -> Result<()> {
+                        let Some(mut decoder) = decoder else {
+                            #[cfg(test)]
+                            if let Some(gate) = gate { gate.recv_timeout(std::time::Duration::from_secs(30))?; }
+                            return continuous_worker(queue, cancel, &tx, (slice, mode, dial_hz), live);
+                        };
                         let result = (|| {
                             let mut last_segment = None;
                             loop {
@@ -1041,6 +1210,7 @@ mod delivery_tests {
             progress: &progress,
         };
         let record = |name: &str| CwRecord {
+            segment: 0,
             slice: name.into(),
             dial_hz: 14_059_300,
             provenance: Provenance::Live,
@@ -1533,6 +1703,79 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
         assert_eq!(stats.slots_dropped, 2);
         assert_eq!(stats.slots_dropped_by_slice["ft4"], 2);
         assert_eq!(stats.slots_dropped_by_slice["ft8"], 0);
+    }
+
+    #[test]
+    fn stalled_continuous_worker_drops_its_audio_without_stalling_ft8() {
+        struct LiveBlocks(u64);
+        impl IqSource for LiveBlocks {
+            fn info(&self) -> SourceInfo {
+                SourceInfo {
+                    rate_hz: 12_000,
+                    rf_center_hz: 14_080_000,
+                    start_utc: datetime!(2026-12-04 12:00 UTC),
+                }
+            }
+            fn is_live(&self) -> bool {
+                true
+            }
+            fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+                if self.0 == 16 {
+                    return Ok(None);
+                }
+                let first_index = self.0 * 12_000;
+                self.0 += 1;
+                Ok(Some(IqBlock {
+                    first_index,
+                    samples: vec![Complex32::default(); 12_000],
+                }))
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = dir.path().join("jt9");
+        fs::write(
+            &decoder,
+            r#"#!/bin/sh
+for wav do :; done
+utc=$(printf '%s' "$wav" | cut -c8-13)
+printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut slices = test_slices();
+        slices[1] = Slice {
+            name: "psk".into(),
+            mode: Mode::Psk31,
+            offset_hz: -5000,
+            decoder: "psk31".into(),
+        };
+        let mut session = Session::new_multi(Box::new(LiveBlocks(0)), &slices, &decoder).unwrap();
+        let progress = session.progress();
+        let (release, gate) = mpsc::channel();
+        session.continuous_gate = Some(gate);
+        let mut received = false;
+        let error = session
+            .run_received(
+                &Cancel::new(),
+                |record| {
+                    if let ReceiveRecord::Digital(record) = record {
+                        assert_eq!(record.message, "CQ K1ABC FN42");
+                        assert!(progress.snapshot().audio_blocks_dropped_by_slice["psk"] > 0);
+                        release.send(()).unwrap();
+                        received = true;
+                    }
+                },
+                |_| {},
+                None,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("disconnected"), "{error}");
+        assert!(received);
+        let stats = progress.snapshot();
+        assert_eq!(stats.captured_samples, 16 * 12_000);
+        assert_eq!(stats.slots_decoded, 1);
+        assert_eq!(stats.slots_dropped, 0);
     }
 
     #[test]

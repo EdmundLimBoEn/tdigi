@@ -166,7 +166,7 @@ impl Record {
             wpm: Some(record.event.wpm),
             confidence: Some(record.event.confidence),
             tone_hz: Some(record.event.tone_hz),
-            segment: None,
+            segment: Some(record.segment),
             fragment_index: None,
             js8: None,
             message: record.event.text,
@@ -193,6 +193,7 @@ pub struct Counters {
     slots_failed_by_slice: std::collections::BTreeMap<String, u64>,
     clipped_samples: u64,
     cw_events_dropped: BTreeMap<String, u64>,
+    audio_blocks_dropped_by_slice: BTreeMap<String, u64>,
     text_events_dropped: BTreeMap<String, u64>,
     digital_events_dropped: BTreeMap<String, u64>,
 }
@@ -209,6 +210,7 @@ impl From<SessionStats> for Counters {
             slots_failed_by_slice: stats.slots_failed_by_slice,
             clipped_samples: stats.clipped_samples,
             cw_events_dropped: stats.cw_events_dropped,
+            audio_blocks_dropped_by_slice: stats.audio_blocks_dropped_by_slice,
             text_events_dropped: stats.text_events_dropped,
             digital_events_dropped: stats.digital_events_dropped,
         }
@@ -906,6 +908,7 @@ mod tests {
     fn cw_record_exposes_measured_metadata_without_slot_metrics() {
         let mut state = Snapshot::default();
         state.record_received(ReceiveRecord::Cw(CwRecord {
+            segment: 0,
             slice: "cw".into(),
             dial_hz: 14_039_300,
             provenance: tdigi_core::decoder::Provenance::Replay,

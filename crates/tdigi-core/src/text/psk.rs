@@ -7,7 +7,9 @@ const HOP: usize = SYMBOL / PHASES;
 const VARICODE: &str = include_str!("varicode.txt");
 
 pub struct Psk31 {
-    oscillator: [Complex64; 8],
+    oscillator: Complex64,
+    oscillator_step: Complex64,
+    carrier_correction: f64,
     history: [Complex64; SYMBOL],
     sum: Complex64,
     energy: f64,
@@ -27,9 +29,9 @@ pub struct Psk31 {
 impl Default for Psk31 {
     fn default() -> Self {
         Self {
-            oscillator: std::array::from_fn(|i| {
-                Complex64::from_polar(1.0, std::f64::consts::TAU * i as f64 / 8.0)
-            }),
+            oscillator: Complex64::new(1.0, 0.0),
+            oscillator_step: Complex64::from_polar(1.0, std::f64::consts::TAU / 8.0),
+            carrier_correction: 0.0,
             history: [Complex64::default(); SYMBOL],
             sum: Complex64::default(),
             energy: 0.0,
@@ -54,6 +56,8 @@ impl Default for Psk31 {
 impl Psk31 {
     fn reset_lock(&mut self) {
         self.next_symbol = None;
+        self.carrier_correction = 0.0;
+        self.oscillator_step = Complex64::from_polar(1.0, std::f64::consts::TAU / 8.0);
         self.good_windows = 0;
         self.previous = None;
         self.scores.fill(0.0);
@@ -99,7 +103,8 @@ impl Psk31 {
     }
 
     pub fn push(&mut self, sample: f32) -> Option<char> {
-        let z = self.oscillator[self.index as usize % 8] * f64::from(sample);
+        let z = self.oscillator * f64::from(sample);
+        self.oscillator *= self.oscillator_step;
         let cell = &mut self.history[self.index as usize % SYMBOL];
         self.sum += z - *cell;
         self.energy += z.norm_sqr() - cell.norm_sqr();
@@ -160,7 +165,16 @@ impl Psk31 {
         }
         self.missed = 0;
         let prev = self.previous.replace(self.sum)?;
-        self.bit((prev.conj() * self.sum).re > 0.0)
+        let change = prev.conj() * self.sum;
+        let same = change.re > 0.0;
+        // Differential BPSK removes the data-dependent pi rotation. The
+        // residual phase advances the mixer towards the carrier each symbol.
+        let residual = if same { change } else { -change }.arg();
+        self.carrier_correction =
+            (self.carrier_correction - 0.18 * residual / SYMBOL as f64).clamp(-0.012, 0.012);
+        self.oscillator_step =
+            Complex64::from_polar(1.0, std::f64::consts::TAU / 8.0 + self.carrier_correction);
+        self.bit(same)
     }
 }
 
@@ -209,6 +223,7 @@ mod tests {
         tone: f64,
         ppm: f64,
         noise_only: bool,
+        drift_hz: f64,
     ) -> Vec<Complex32> {
         let table: Vec<_> = VARICODE.lines().collect();
         let bits = "0".repeat(preamble)
@@ -231,9 +246,12 @@ mod tests {
                     - (std::f32::consts::PI * (j - begin) as f32 / (end - begin) as f32).cos())
                     * 0.5;
                 let amp = 0.6 * (level + (next - level) * ramp);
-                let phase = (std::f64::consts::TAU * (OFFSET as f64 + tone) * (j + start) as f64
-                    / f64::from(RATE))
-                .rem_euclid(std::f64::consts::TAU);
+                let elapsed = (j + start) as f64 / f64::from(RATE);
+                let duration = bits.len() as f64 * nsps / f64::from(RATE);
+                let phase = (std::f64::consts::TAU
+                    * ((OFFSET as f64 + tone) * elapsed
+                        + drift_hz * elapsed * elapsed / (2.0 * duration)))
+                    .rem_euclid(std::f64::consts::TAU);
                 let mut noise = || {
                     seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
                     (seed as f32 / u32::MAX as f32 - 0.5) * 0.18
@@ -284,21 +302,40 @@ mod tests {
     #[test]
     fn exact_psk31_and_negative_controls() {
         assert_eq!(
-            replay(signal("CQ TEST 73", 80, 1502.5, 0.0, false), OFFSET),
+            replay(signal("CQ TEST 73", 80, 1502.5, 0.0, false, 0.0), OFFSET),
             "CQ TEST 73"
         );
         assert_eq!(
-            replay(signal("Cq 73, radio!", 80, 1497.5, 500.0, false), OFFSET),
+            replay(
+                signal("Cq 73, radio!", 80, 1497.5, 500.0, false, 0.0),
+                OFFSET
+            ),
             "Cq 73, radio!"
         );
-        assert!(replay(signal("CQ TEST 73", 80, 1502.5, 0.0, true), OFFSET).is_empty());
-        assert!(replay(signal("CQ TEST 73", 80, 1502.5, 0.0, false), OFFSET - 400).is_empty());
+        assert!(replay(signal("CQ TEST 73", 80, 1502.5, 0.0, true, 0.0), OFFSET).is_empty());
+        assert!(
+            replay(
+                signal("CQ TEST 73", 80, 1502.5, 0.0, false, 0.0),
+                OFFSET - 400
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn tracks_gradual_carrier_drift() {
+        for drift in [-12.0, 12.0] {
+            assert_eq!(
+                replay(signal("CQ TEST 73", 80, 1500.0, 0.0, false, drift), OFFSET),
+                "CQ TEST 73"
+            );
+        }
     }
 
     #[test]
     fn midstream_acquisition_and_clock_drift() {
         let payload = "Cq test 73. ".repeat(6) + "Exact tail!";
-        let iq = signal(&payload, 0, 1501.0, 750.0, false);
+        let iq = signal(&payload, 0, 1501.0, 750.0, false, 0.0);
         let text = replay(iq, OFFSET);
         assert!(text.ends_with("Cq test 73. Exact tail!"), "{text:?}");
     }

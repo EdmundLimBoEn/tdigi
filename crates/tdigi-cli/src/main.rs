@@ -313,6 +313,7 @@ fn run(cli: Cli) -> Result<()> {
             let delivery_stats = progress.snapshot();
             for (kind, drops) in [
                 ("CW", delivery_stats.cw_events_dropped),
+                ("audio block", delivery_stats.audio_blocks_dropped_by_slice),
                 ("text", delivery_stats.text_events_dropped),
                 ("digital", delivery_stats.digital_events_dropped),
             ] {
