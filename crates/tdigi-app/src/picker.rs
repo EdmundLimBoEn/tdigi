@@ -14,7 +14,8 @@ pub use tdigi_core::source::soapy::Capabilities;
 #[cfg(feature = "soapy")]
 use tdigi_core::source::soapy::{self, DeviceDescriptor, SoapySource};
 #[cfg(not(feature = "soapy"))]
-pub type Capabilities = ();
+#[derive(Clone, Serialize)]
+pub enum Capabilities {}
 
 #[cfg(feature = "soapy")]
 pub const ENABLED: &[&str] = &["file", "rtlTcp", "soapy"];
