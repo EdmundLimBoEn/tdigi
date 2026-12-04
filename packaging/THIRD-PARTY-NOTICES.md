@@ -29,3 +29,10 @@ GPL-3.0-or-later components (legacy decoder lib: GPL-3); see
 `helpers/js8/README.md` for the exact source pin, build instructions and
 distribution obligations. No JS8 decoder or adapter binaries are included in
 the TDIGI packages.
+
+The PSK31 Varicode table (crates/tdigi-core/src/text/varicode.txt) is from
+fldigi's src/psk/pskvaricode.cxx, copyright (C) 2006 Dave Freese W1HKJ,
+adapted from gmfsk; GPL-3.0-or-later. Source pin:
+https://github.com/w1hkj/fldigi/tree/61b97f4133c488063f3de1795c894d22d5032e8a
+The exact table and TDIGI receiver implementation are included in the
+matching TDIGI source archive; the project LICENSE contains GPLv3.

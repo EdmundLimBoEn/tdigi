@@ -17,3 +17,4 @@ slices:
   - {name: js8, mode: JS8Call, offset_hz: 28000, decoder: js8call}
   - {name: cw, mode: CW, offset_hz: 9300, decoder: cw}
   - {name: rtty, mode: RTTY, offset_hz: 33000, decoder: rtty}
+  - {name: psk, mode: PSK31, offset_hz: 20000, decoder: psk31}

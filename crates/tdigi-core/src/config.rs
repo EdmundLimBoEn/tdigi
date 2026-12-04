@@ -389,6 +389,8 @@ pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Resul
             "cw"
         } else if slice.mode == Mode::Rtty {
             "rtty"
+        } else if slice.mode == Mode::Psk31 {
+            "psk31"
         } else if slice.mode.js8_speed().is_some() {
             "js8call"
         } else {

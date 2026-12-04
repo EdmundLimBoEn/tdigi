@@ -35,6 +35,7 @@ sed 's/offset_hz: 24000/offset_hz: 60000/' "$tmp/examples/m1-file.yaml" > "$tmp/
 printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
 python3 scripts/cw-smoke-fixture.py "$tmp"
 python3 scripts/rtty-smoke-fixture.py "$tmp"
+python3 scripts/psk-smoke-fixture.py "$tmp"
 if [[ -n "${TDIGI_JS8_TEXT:-}" ]]; then
   python3 scripts/js8-smoke-fixture.py "$tmp"
 fi
@@ -249,6 +250,13 @@ rtty = run("rtty.yaml", "rtty-replay.json", capture="tdigi-rtty-replay.png")
 assert rtty["phase"] == "finished" and rtty["error"] is None, rtty
 assert "".join(r["message"] for r in rtty["records"]) == "CQ TEST 73", rtty
 panel, = [p for p in rtty["layout"]["panels"] if p["mode"] == "RTTY"]
+assert panel["active"] == "true" and panel["headers"] == ["UTC", "Freq", "Text"], panel
+assert panel["rows"][0]["message"] == "CQ TEST 73", panel
+
+psk = run("psk.yaml", "psk-replay.json", capture="tdigi-psk31-replay.png")
+assert psk["phase"] == "finished" and psk["error"] is None, psk
+assert "".join(r["message"] for r in psk["records"]) == "CQ TEST 73", psk
+panel, = [p for p in psk["layout"]["panels"] if p["mode"] == "PSK31"]
 assert panel["active"] == "true" and panel["headers"] == ["UTC", "Freq", "Text"], panel
 assert panel["rows"][0]["message"] == "CQ TEST 73", panel
 

@@ -3,7 +3,7 @@
   --bg:#0b0d12; --bg0:#0e1016; --panel:#151821; --top:#1b1f2a; --bg3:#232836;
   --line:#2c3342; --line2:#3a4254; --text:#e7e9ef; --dim:#8d93a3; --mute:#697080;
   --mint:#6ee7b7; --mono:ui-monospace,"Cascadia Mono",Menlo,Consolas,monospace;
-  --ft8:#4ade80; --ft4:#22d3ee; --js8:#c4b5fd; --oli:#a7f3d0; --rtty:#818cf8; --cw:#7dd3fc;
+  --ft8:#4ade80; --ft4:#22d3ee; --js8:#c4b5fd; --oli:#a7f3d0; --rtty:#818cf8; --cw:#7dd3fc; --psk:#a5b4fc;
   --cqbg:#123326; --cqfg:#86efac; --ownbg:#163451; --ownfg:#bfdbfe;
   font:12.5px/1.35 system-ui,-apple-system,"Segoe UI","Liberation Sans",sans-serif; letter-spacing:.01em;
 }
@@ -140,3 +140,10 @@ dialog p:empty { display: none; }
 .h-js8 .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }
 .h-oli .decode-table th:nth-child(2),.h-rtty .decode-table th:nth-child(2) { width:78px; }
 .h-oli .decode-table th:nth-child(3),.h-rtty .decode-table th:nth-child(3) { width:auto; }
+
+.psk,.h-psk { --mode:var(--psk); }
+.h-psk .decode-table th:nth-child(2) { width:78px; }
+.h-psk .decode-table th:nth-child(3) { width:auto; }
+.h-psk .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }
+.grid:has(.h-psk[data-active="true"]) { grid-template-rows:repeat(3,minmax(0,1fr)); }
+.h-psk[data-active="false"],.h-psk:not([data-active]) { display:none; }

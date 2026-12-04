@@ -1,5 +1,7 @@
 //! Persistent tuned text receivers sharing the capture sample clock.
+mod psk;
 mod rtty;
+use psk::Psk31;
 pub use rtty::Rtty;
 
 use crate::{
@@ -19,6 +21,7 @@ pub struct TextEvent {
 
 enum Receiver {
     Rtty(Box<Rtty>),
+    Psk31(Box<Psk31>),
 }
 
 pub struct TextDecoder {
@@ -32,6 +35,7 @@ impl TextDecoder {
     pub fn new(mode: Mode, anchor: OffsetDateTime) -> Result<Self> {
         let receiver = match mode {
             Mode::Rtty => Receiver::Rtty(Box::default()),
+            Mode::Psk31 => Receiver::Psk31(Box::default()),
             _ => return Err("not a streaming text mode".into()),
         };
         Ok(Self {
@@ -50,6 +54,7 @@ impl TextDecoder {
         for sample in block.mono {
             let ch = match &mut self.receiver {
                 Receiver::Rtty(rx) => rx.push(sample),
+                Receiver::Psk31(rx) => rx.push(sample),
             };
             if let Some(ch) = ch {
                 events.push(TextEvent {

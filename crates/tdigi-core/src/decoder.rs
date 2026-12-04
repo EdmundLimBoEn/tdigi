@@ -21,6 +21,7 @@ pub enum Mode {
     Ft4,
     Cw,
     Rtty,
+    Psk31,
     #[serde(rename = "JS8Call", alias = "JS8")]
     Js8,
     #[serde(rename = "JS8Fast")]
@@ -37,7 +38,7 @@ impl Mode {
         match self {
             Self::Ft8 => 15_000_000_000,
             Self::Ft4 => 7_500_000_000,
-            Self::Cw | Self::Rtty => 0,
+            Self::Cw | Self::Rtty | Self::Psk31 => 0,
             Self::Js8 => 15_000_000_000,
             Self::Js8Fast => 10_000_000_000,
             Self::Js8Turbo => 6_000_000_000,
@@ -96,6 +97,7 @@ impl fmt::Display for Mode {
             Self::Ft4 => "FT4",
             Self::Cw => "CW",
             Self::Rtty => "RTTY",
+            Self::Psk31 => "PSK31",
             _ => "JS8Call",
         })
     }

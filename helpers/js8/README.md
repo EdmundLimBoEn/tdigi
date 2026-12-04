@@ -45,3 +45,10 @@ check. No reverse polarity or automatic channel search is claimed.
 A gap resets the receiver. The displayed RF frequency is the nominal
 channel midpoint, not a measured carrier. Load the YAML in the source
 picker or use the CLI's configuration workflow.
+
+PSK31 is an in-tree tuned differential BPSK31 receiver (31.25 symbols/s,
+nominal 1500 Hz carrier, no QPSK or automatic frequency discovery). Its
+Varicode table is preserved from the pinned fldigi source; see the third-party
+notices. The tuned receiver reacquires after carrier loss and tracks small
+clock-rate changes. A short initial fragment may be lost while acquiring a
+midstream signal; the remaining full Varicode characters are emitted.
