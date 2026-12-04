@@ -1070,6 +1070,7 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
                             assert!(record.slot_utc > start);
                             recovered_ft4.set(true);
                         }
+                        Mode::Cw => panic!("unexpected CW slot"),
                     }
                     if decoded_ft8.get() && recovered_ft4.get() {
                         cancel.cancel();
