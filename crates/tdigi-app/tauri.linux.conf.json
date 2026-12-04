@@ -7,6 +7,7 @@
       "deb": {
         "depends": [
           "wsjtx",
+          "libasound2t64 | libasound2",
           "libsoapysdr0.8",
           "soapysdr-module-rtlsdr"
         ]

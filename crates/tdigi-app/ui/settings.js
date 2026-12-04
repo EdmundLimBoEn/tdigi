@@ -1,3 +1,5 @@
+import { StationPreferences } from "./preferences.js";
+
 const el = id => document.getElementById(id);
 const number = id => el(id).valueAsNumber;
 const setValue = (id, value) => { el(id).value = value ?? ""; };
@@ -8,14 +10,15 @@ function formatRange({ minimum, maximum, step }) {
 }
 
 export class ReceiverSettings {
-  constructor(invoke, getState, render, refresh) {
+  constructor(invoke, getState, render, refresh, onPreferences) {
     this.invoke = invoke;
     this.getState = getState;
     this.render = render;
     this.refresh = refresh;
     this.busy = false;
-    this.fallback = null;
     this.revision = 0;
+    this.preferences = new StationPreferences(invoke, action => this.perform(action), onPreferences);
+    this.pollTimer = null;
 
     el("settings").onclick = () => this.open();
     el("dismiss").onclick = () => el("drawer").close();
@@ -31,7 +34,11 @@ export class ReceiverSettings {
         first.focus();
       }
     });
-    el("drawer").addEventListener("close", () => el("settings").focus());
+    el("drawer").addEventListener("close", () => {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+      el("settings").focus();
+    });
     el("kind").onchange = () => this.refresh();
     el("profile").onchange = () => this.refresh();
     el("gain-mode").onchange = () => this.refresh();
@@ -45,14 +52,6 @@ export class ReceiverSettings {
       this.applyReceiver();
     };
     el("center-input").oninput = el("offset-input").oninput = () => this.updateDial();
-    for (const [id, centerHz] of [["preset-20", 14050000], ["preset-40", 7050000]]) {
-      el(id).onclick = () => {
-        setValue("center-input", centerHz);
-        setValue("offset-input", 24000);
-        setValue("rate-input", 2048000);
-        this.updateDial();
-      };
-    }
   }
 
   focusable() {
@@ -60,20 +59,28 @@ export class ReceiverSettings {
       .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
   }
 
-  open() {
+  async open() {
     const state = this.getState();
     if (!state) return;
     this.showError(null);
     this.loadReceiver(state);
     el("source-picker").open = !state.requested;
-    setValue("fallback", this.fallback);
+    setValue("fallback", state.requested?.decoderFallback);
     this.refresh();
+    this.preferences.draft = null;
+    this.preferences.tab("general");
     el("drawer").showModal();
+    await this.perform(() => this.preferences.open());
+    if (el("drawer").open) this.pollTimer = setInterval(() => {
+      this.preferences.showStatus();
+      if (!this.busy) this.preferences.refresh().catch(error => this.showError(error));
+    }, 4000);
   }
 
   loadReceiver(state) {
     this.revision = state.configRevision;
     const plan = state.requested;
+    setValue("fallback", plan?.decoderFallback);
     el("settings-form").hidden = !plan;
     if (!plan) return;
     el("selected-label").textContent = plan.label;
@@ -84,7 +91,6 @@ export class ReceiverSettings {
     const isFile = plan.source === "file";
     el("center-input").readOnly = isFile;
     el("rate-input").readOnly = isFile;
-    el("presets").hidden = isFile;
     el("gain-fields").hidden = isFile;
     const caps = state.capabilities;
     const hints = [];
@@ -148,6 +154,7 @@ export class ReceiverSettings {
     el("receiver-fields").disabled = this.busy;
     el("fallback").disabled = this.busy;
     el("apply").disabled = blocked;
+    this.preferences.updateControls(receiving, this.busy || commandPending);
     el("edit-status").textContent = receiving ? "Stop receiving to apply changes or scan for devices." : "";
   }
 
@@ -202,6 +209,7 @@ export class ReceiverSettings {
       this.render(state);
       this.loadReceiver(this.getState());
       el("source-picker").open = false;
+      await this.preferences.refresh(true);
     });
     if (selected && el("drawer").open) el("offset-input").focus();
   }
@@ -213,10 +221,11 @@ export class ReceiverSettings {
         : mode === "manual" ? { manualDb: number("gain-input") } : mode;
       const receiver = { rateHz: number("rate-input"), centerHz: number("center-input"),
         offsetHz: number("offset-input"), gain };
-      const state = await this.invoke("set_receiver", { receiver, expectedRevision: this.revision });
-      this.fallback = el("fallback").value.trim() || null;
+      const fallback = el("fallback").value.trim() || null;
+      const state = await this.invoke("set_receiver", { receiver, fallback, expectedRevision: this.revision });
       this.render(state);
       this.loadReceiver(this.getState());
+      await this.preferences.refresh(true);
     });
     if (applied) el("drawer").close();
   }

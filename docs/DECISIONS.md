@@ -20,7 +20,7 @@ The design's 4 December 2026 package inspection found that Arch Extra's [rtl-sdr
 
 ### Later decoder GUIs and virtual audio (M3)
 
-M1 and M0 use the existing session-owned jt9 subprocess and pass local 12 kHz PCM WAV slots through a private working directory. This deliberately replaces SPEC-v1's GUI/null-sink/UDP pipeline for now. It removes display, audio-device and wall-clock playback dependencies from deterministic FT8 tests. The receive-only UDP Decode parser and timed audio blocks are seams for later decoder work, not an active network collector.
+M1 and M0 use the existing session-owned jt9 subprocess and pass local 12 kHz PCM WAV slots through a private working directory. M3’s FT8/FT4 increment gives each configured slice its own channelizer, UTC framer, private jt9 directory and decoder worker. FT8 uses 15 s slots (jt9 -8 -p 15); FT4 uses 7.5 s slots (jt9 -5 -p 7, integer CLI period, 90,000 PCM samples). Fractional UTC is retained in records; jt9’s filename timestamp truncates to whole seconds. Replay waits for bounded lossless queues and fails the session on a decoder error rather than claiming a complete replay. Live capture drops the oldest queued slot only on the overloaded slice; drop warnings are best effort when the event channel is full, with exact per-slice counters. A live decoder error or timeout counts as a failed slot for that slice and is reported with its name and mode. The worker retries with a fresh jt9 subprocess on the next queued slot, without cancelling healthy slices. All slices reset DSP and discard partial slots at IQ gaps. This deliberately replaces SPEC-v1's GUI/null-sink/UDP pipeline for now. It removes display, audio-device and wall-clock playback dependencies from deterministic FT8 tests. The receive-only UDP Decode parser and timed audio blocks are seams for later decoder work, not an active network collector. The 20 m and 40 m picker presets use FT8 and FT4 working dials from the [WSJT-X default frequency table](https://github.com/WSJTX/wsjtx/blob/master/models/FrequencyList.cpp): 14.074/14.080 MHz and 7.074/7.0475 MHz respectively.
 
 For the later WS, JS8Call and fldigi GUI path, Linux uses a PipeWire or Pulse-compatible named null sink and its monitor. Edmund chose Faderust Cable (MIT) for Windows. Signed-driver installation, Secure Boot and decoder input routing still need qualification in M3. WASAPI loopback alone does not create a recording endpoint for an unmodified decoder GUI. Closed-source VB-CABLE is not the chosen path.
 
@@ -59,3 +59,251 @@ Each package includes `RUST-NOTICES.html`, generated from the locked desktop dep
 [docs/SPEC.md](SPEC.md) is the current product spec. Where its original recommendations conflict with the settled decisions above, this document records the later decision. [docs/SPEC-v1.md](SPEC-v1.md) is historical.
 
 The Unix SIGCHLD residual documented in PR #1 is accepted for later work. M1 does not add pidfd signalling or a reaping supervisor.
+
+### Product scope and extension points
+
+TDIGI is receive-only in v1, not an exclusively receive-only project.
+The planned later contesting station is outlined in [ROADMAP.md](ROADMAP.md).
+No transmit paths, TX stubs or CAT writes are implemented in v1.
+
+### CW (streaming Morse reception)
+
+CW uses the existing receive-only USB channelizer and a linked Rust decoder,
+not a jt9 process or a virtual audio device. A YAML slice uses `mode: CW`,
+`decoder: cw`, and an offset measured from the source's RF centre. The CW
+search window is 350–1100 Hz above that slice's USB dial; place the intended
+RF activity frequency 700 Hz above the dial. The band-preset table and dedicated panel are included from PR #6.
+
+Each contiguous 12 kHz audio stream is analysed using a Hann-windowed,
+20 ms short-time FFT with 5 ms hops and a 512-point zero-padded transform
+([RustFFT 6.4.1](https://docs.rs/rustfft/6.4.1/rustfft/), MIT OR Apache-2.0,
+already in the lockfile). Peak interpolation estimates the tone; a local
+search tracks within ±85 Hz of the running estimate, and reopens the full
+search window after two seconds of idle and reacquires timing independently
+for the next station while retaining the word boundary. A broadband noise-power estimate,
+decaying peak envelope and two-frame deglitcher separate marks and spaces.
+No third-party decoder source or runtime dependency is added.
+
+The timing lattice follows [ITU-R M.1677-1](https://www.itu.int/rec/R-REC-M.1677-1-200910-I/en):
+one/three-unit marks, one/three/seven-unit spaces. Fit the most recent
+32 durations to the lattice by bounded least-squares search over 24–240 ms
+per dit (50–5 WPM). Buffer the initial symbols until enough observations or
+a long idle gap; do not assume the initial mark is a dit. The alphabet
+includes digits, punctuation and common amateur procedural symbols
+([ARRL operating aids](https://www.arrl.org/quick-reference-operating-aids)).
+Identical on-air patterns are inherently ambiguous: display AR rather than
+'+' and BT rather than '='. A single initial mark cannot uniquely identify
+speed, and clipped characters or unrecognised patterns are not fabricated
+into text. Farnsworth spacing, multiple simultaneous carriers in one CW
+window, QRM, fading, real receiver noise and human-keyed CW are not yet
+qualified. Confidence is a heuristic from spectral prominence and timing
+fit, not a calibrated probability or an extra on-air character.
+
+Each CW slice owns its decoder; it runs immediately on contiguous audio
+blocks while FT8/FT4 slots use their existing workers. At a source gap the
+CW state (including pending letters) is discarded and the new UTC anchor
+used. No fake slots are counted. At EOF only captured, sufficiently
+delimited characters are emitted; no synthetic gap or extra capture time is
+appended. CW-only reception does not resolve or launch jt9.
+
+The controller publishes each decoded character/prosign or word separator
+using the existing bounded record feed. CW records have mode `CW`,
+`slotUtc` (character end time, not a UTC slot), `markStartUtc` (first mark),
+slice name, dial Hz, rounded
+`dfHz`, fractional `toneHz`, `wpm`, `confidence`, `message`, and
+provenance; `snrDb` and `dtS` are null, and `lowConfidence` is omitted.
+The CW panel assembles those records into UTC, frequency and text lines per
+slice, splitting at long silences between the previous end and next first
+mark, or frequency changes. Confidence remains in
+the raw records; the CQ filter only affects message-based modes. The default
+slice uses the preset activity frequency minus 700 Hz. Core API: `Session::run_received`
+delivers distinct `ReceiveRecord::Digital` and `ReceiveRecord::Cw` variants;
+the legacy digital-only callbacks explicitly reject CW configurations.
+
+
+The session-owned channel is the internal typed event bus. Slot and streaming
+decoders publish `SessionEvent::Decode`; the capture pipeline publishes
+`SessionEvent::SliceState` on capture, gap and capture end. The controller
+subscribes through `Session::run_events`, retaining the latest state per
+configured slice name and decoding records in the existing bounded feed.
+Capture end is not a guarantee that queued slotted decoding has completed.
+Live CW may occupy at most 32 queued events; digital results have separate
+allowances of two complete slot batches per slice. Surplus records increment
+the per-slice `cwEventsDropped` or `digitalEventsDropped` counter. Pending slice
+state is coalesced to the latest phase per slice, while the exact gap and
+overflow counters are maintained independently. Neither capture nor decoding
+waits on live event capacity; replay is lossless. The CLI reports drop totals
+even if capture ends with an error. Availability is taken from the session
+slice states, not the external decoder path.
+Slice names are unique within a session; the controller's session ID scopes
+that identity. There is no global source or radio singleton.
+
+The separate A2 research prototype used fixed-tone Goertzel detection and
+adaptive timing and passed at 20 WPM/700 Hz and 17 WPM/704 Hz through the
+USB channelizer. This implementation uses the already-linked FFT to search
+and track the tone without a fixed receiver pitch. No prototype or external
+decoder code was copied.
+
+The decoder gates character emission on a sustained spectral tone-to-noise
+ratio. Three consecutive mark frames must reach 40× the mean out-of-lobe
+noise-bin power to open the squelch; once open, 24× refreshes a two-second
+hold. This is a tone SNR proxy, not a calibrated RF SNR measurement. The hold
+only selects the threshold; at least one independently confirmed mark in the
+current character and character confidence of 0.05 are required. The gate
+prefers omissions to weak-signal false copy. Timing observations still
+contribute to reacquisition, and pending word boundaries are emitted only
+immediately before an accepted character. The fixed 384-clip benchmark (manifest SHA-256
+`a02a7768359690a551a0f97f371106beddd245d80a159f39639c8479a6342a07`)
+retained +10 dB selected-carrier CER of 1.33%, and reduced −5 dB insertions
+from 932 (selected) / 929 (auto) to zero, at the cost of 1,195 deletions and
+five substitutions per tuning mode. This is a receiver squelch trade-off,
+not improved weak-signal recovery. Eight minutes of noise still yielded no
+false characters. The PR body contains full paired measurements.
+
+Reproduce the deterministic receiver evidence with
+`cargo test --release -p tdigi-core cw::tests -- --nocapture`. The fixture
+generator is test-only; it supplies independent Morse patterns, ideal keyed
+tones, ±4% uniform timing jitter and seeded Gaussian noise. SNR is mark
+power divided by noise power in 500 Hz bandwidth (not whole-IQ bandwidth).
+
+Local release results (i7-10510U, Rust 1.100.1):
+
+- Real 24 kS/s CF32 IQ file → shared multi-slice session → USB → CW:
+  exact `CQ TEST 0123456789? <AR> <SK> <BT> <KN>` at all eight speeds
+  (8, 12, 15, 20, 25, 30, 35, 40 WPM), clean and +12 dB SNR/500 Hz; offsets
+  493–1060 Hz, ±4% jitter. Tests check each event within 35 Hz.
+- Clean direct audio: exact at 5–50 WPM across the tested speed grid.
+  Shorter direct-audio SNR sweep (`CQ TEST 123`, same seven speeds):
+  7/7 exact at +12 and +9 dB, 0/7 at +6, +3, 0 and −3 dB. Lowest
+  tested all-speed audio point was +9 dB, not a receiver sensitivity
+  guarantee; the IQ test qualifies +12 dB.
+- Wrong IQ slice dial (+1500 Hz) and a forced wrong dit length failed
+  exact decode; another slice seeing the tone outside the CW window
+  emitted no records in the IQ sweep. An initial far-out-of-passband
+  noiseless fixture did produce a spurious record in a second slice;
+  finite USB rejection in an ideal infinite-SNR fixture is not qualified
+  as station isolation. Pure seeded white noise (60 s) emitted zero
+  characters in the audio test; no general noise-only false-positive
+  bound is claimed.
+- Decoder-only CPU per CW slice: standalone 60 s white-noise test measured
+  0.07 user + 0.00 system CPU seconds (`/usr/bin/time`, includes fixture
+  generation; ~0.12% of one logical core). This excludes USB channelizer
+  cost and desktop rendering; busy-host wall time is not a CPU estimate.
+- Additional tests cover the complete Latin alphabet, digits, punctuation,
+  prosigns, drifting tone, invalid/discontinuous audio and gap-induced
+  reset with a fresh UTC anchor and typed slice-state events.
+
+### Region 3 receive presets
+
+The 40 m Region 3 chip ends at 7.200 MHz; 7.250 MHz must not activate it.
+The ten HF presets in `tdigi-core/src/bands.rs` are listening defaults, not a
+licence or transmission plan. Selecting a band with a live receiver sets a
+2.048 MS/s requested rate, RF centre and supported decoder slices; hardware
+capability and receiver-profile validation still apply. The complete planned
+slice list is available to later decoder integrations; unsupported modes
+are not inserted into the active session. File capture metadata cannot be
+retuned. The selected-band indicator follows the observed session; changes
+after a completed capture apply to the next session.
+
+- FT8/FT4 dials checked against [WS 3.2.0 source wrapper](https://sourceforge.net/projects/wsjt-x-improved/files/WS_v3.2.0/Source%20code/),
+  embedded `src/ws.tgz`, `ws/models/FrequencyList.cpp` (lines 68–304).
+  Region 3's alternate 80 m FT4 dial is 3.568 MHz; the all-region default is
+  3.575 MHz. WS lists provisional FT2 at 3.578 MHz in Region 3, overlapping
+  the JS8 dial. There is no WS 160 m FT4 preset. On 60 m the two JT modes
+  share 5.357 MHz; on 17 m FT4 and JS8 share 18.104 MHz.
+- JS8 dials use the operator-requested [JS8Call User Guide v4.0 frequency table](https://js8call.com/JS8Call-improved/d6/d14/md_docs_2user__guide_2JS8Call__User__Guide.html)
+  (Frequency Selection). [FrequencyList.cpp at a455f08](https://github.com/JS8Call-improved/JS8Call-improved/blob/a455f086c3b80aadeb7c66a8e68fb2ae31d52a18/JS8_Main/FrequencyList.cpp#L30-L42)
+  agrees except for the more recent 160 m 1.8435 MHz and 60 m 5.353 MHz
+  entries. Per the brief we retain 1.842 MHz and omit 60 m JS8.
+- CW segments and centres of activity are from [IARU R3 document R3-004,
+  rev. 2, November 2024](https://www.iaru-r3.org/wp-content/uploads/2025/01/R3-004-Band-Plans-IARU-Region-3.pdf)
+  pp. 5–11 (QRP centres, or QRS centre for 10 m). At 160, 80 and 40 m
+  the CW segment extends into the adjacent shared portion containing the QRP centre.
+  R3 does not name a 60 m CW centre; [NZART HF Band Usage, July 2021, p. 2](https://www.nzart.org.nz/assets/info/band-plans/HF-Band-Usage-2021-a.pdf)
+  documents SOTA CW at 5.353 MHz, within R3's 5.3515–5.354 MHz CW/narrowband segment.
+  The CW preset slice's USB dial is 700 Hz below the published activity
+  frequency, so that the CW signal falls at 700 Hz in the audio passband.
+  On 40 m the 7.030 MHz carrier corresponds to a 7.0293 MHz USB dial
+  (+19,300 Hz at the 7.010 MHz receive centre).
+  The integrated CW decoder is activated in the default receive plan when the
+  actual capture bandwidth covers that offset. JS8Call remains a planned slice.
+- 5 MHz is not a Singapore amateur transmit allocation under the brief's
+  IMDA restriction (see [IMDA Amateur Radio Handbook, 5th ed., Appendix 1](https://www.imda.gov.sg/-/media/imda/files/regulations-and-licensing/licensing/telecommunication/amateur-station/amateur-handbook.pdf), transcribed in [SPEC.md](SPEC.md)).
+  The 60 m preset is strictly receive-only, as is the entire app.
+- Centre values are TDIGI receiver choices, not upstream calling frequencies.
+  All planned slice offsets must be 5–900 kHz from the centre; unit tests
+  also reject changes moving a centre onto a dial or outside the usable span.
+
+### Listening VFO (receive-only in v1)
+
+The desktop session has a separate software VFO and viewport; neither is
+a decoder slice. Capture owns source reads and centre tuning. Each monitor
+has its own bounded queue of shared IQ blocks (eight approximately 8 ms
+blocks at ordinary source rates); monitor loss resets that branch, never
+counts as RF loss, and never waits on live capture. Offline null/WAV tests
+can explicitly drain the same tap deterministically. File playback paces
+at the RF sample clock only while listening is enabled. No TX code is
+introduced.
+
+Live capture coalesces pending VFO state by receiver and VFO and wakes the subscriber without waiting. Decoder records retain their own queue allowances. Band changes prepare all required decoder backends before capture ends or the receiver tunes.
+Completed slotted jobs retain the capture epoch, session and slice identity,
+even if processed after a hardware tune. Absolute decoder dials remain
+unchanged; retuning recomputes offsets and reacquires full UTC slots. Source
+gaps and intentional tuning discards are distinct. For Soapy RTL, teardown,
+new stream, readback and sample-count discard qualify the software fence
+(physical receiver qualification remains outstanding). Generic Soapy and
+stock rtl_tcp retunes have requested-only centre provenance: they can feed
+the listener but labelled decoding is paused. File sources cannot change
+hardware centre. The pure centre planner retains the most feasible
+configured slice passbands.
+
+AM, NFM, mono WFM (240 kS/s minimum source IQ), USB, LSB and CW share a
+phase-continuous frequency mixer, complex channel filter, anti-aliased
+rational rate conversion, demodulator and audio conditioner. WFM supports
+50/75 µs de-emphasis. CW adds a positive BFO, independent from the CW text
+decoder. CPAL 0.18.2 on the desktop plays receive PCM only, with ALSA
+(or a PipeWire ALSA bridge) on Linux and WASAPI on Windows. The bounded
+callback FIFO holds at least 60 ms or two requested periods, whichever is larger. Playback prefills at least 25 ms or one period. Setup checks the negotiated period before starting the stream. Null/WAV sinks exercise the same DSP without
+hardware. On device error decoding continues.
+
+Full scope uses the established 2,048-bin FFT; zoom mixes and anti-aliases
+before the FFT, preserving true RF bin coordinates and reset on
+viewport/epoch changes. The UI sends independently revisioned VFO and view
+commands, renders only current epoch/view frames and retains absolute
+slice markers. Physical audio output, actual SDR settling/clock drift,
+and sustained real-time CPU/latency are separate hardware qualification
+checks, not inferred from simulated test success.
+### Spectrum history and intensity
+
+The accelerated file receiver generates one actual 2048-bin FFT per 125 ms
+of captured IQ, but the wall-clock IPC gate used to publish only its newest
+frame. A 15-second recording decoded in less than a second could therefore
+leave only three painted waterfall rows. The fixed -110 to 0 dBFS display
+span also left signals and receiver noise relatively close in colour.
+
+File replay now retains up to 256 contiguous sample-time FFT frames and
+publishes the unseen rows in bounded batches using the existing 125 ms IPC
+gate. A gap clears the history; the real frame order is preserved. The live
+source continues publishing at the original gate rate. The UI paints every
+received FFT row, estimates the median quantized bin noise floor per row,
+and maps a ~40 dB span starting ~2 dB below the median to a mockup 1 classic blue–cyan–yellow palette. The latest row's displayed dBFS limits follow the actual range.
+A captured row occupies a CSS-pixel-height line using rounded device pixel
+ratio (two pixels on a DPR 2 display), and the actual trace has a mockup 1 mint
+gradient area fill. There is no synthetic fill or repeated time history.
+At 2.048 MS/s, 2048 bins provide 1 kHz/bin, so narrow mode tones cannot
+be resolved individually in the full-band view. The default zoomed
+~96 kHz digital-slice FFT is deferred to the listen/zoom PR (#10).
+
+The wide spectrum smoke generates 15 seconds (30,720,000 complex samples)
+at 2.048 MS/s and 14.050 MHz RF centre. Independent ft8sim and checked-in
+ft4sim audio bursts are translated to the 20 m FT8/FT4 dials and additional
+test offsets, with different amplitudes, independent Gaussian IQ noise,
+two synthetic CW carriers and a wider amplitude-modulated carrier. It is
+offline test data; nothing is transmitted. The actual 1440×900 app screenshot
+and comparison use this capture. The canvas oracle requires at least 80
+non-background lines, multiple real palette colours, and frequency-selective
+brightness at known offsets over neighbouring noise. A flat-spectrum
+mutation sends zeroed FFT bins through the production painter to a separate
+WebKit canvas and must be rejected; the observed replay screenshot remains
+untouched. The separate golden replay still proves the exact
+two FT8 and two FT4 messages.

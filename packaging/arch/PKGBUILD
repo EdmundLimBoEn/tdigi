@@ -7,7 +7,7 @@ arch=('x86_64')
 url='https://github.com/EdmundLimBoEn/tdigi'
 license=('GPL-3.0-or-later')
 # The AUR rtl-sdr-blog driver is an alternative when it provides a compatible rtl-sdr version.
-depends=('gtk3' 'webkit2gtk-4.1' 'xdotool' 'librsvg' 'wsjtx' 'soapysdr' 'soapyrtlsdr' 'rtl-sdr>=1:2.0.3')
+depends=('gtk3' 'alsa-lib' 'webkit2gtk-4.1' 'xdotool' 'librsvg' 'wsjtx' 'soapysdr' 'soapyrtlsdr' 'rtl-sdr>=1:2.0.3')
 makedepends=('rust' 'pkgconf')
 source=("tdigi-${pkgver}.tar.gz")
 # The CI source artifact replaces the placeholder with the exact archive's digest.
