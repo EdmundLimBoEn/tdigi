@@ -22,7 +22,7 @@ function render(snapshot) {
   text("dial", e ? (e.dialHz / 1e6).toFixed(6) + " MHz" : "—");
   text("center", e ? (e.centerHz / 1e6).toFixed(6) + " MHz" : "—");
   text("rate", e ? e.rateHz.toLocaleString() + " S/s" : "—");
-  text("source", e ? (e.source === "file" ? "File replay" : "rtl_tcp") : "Not selected");
+  text("source", e ? (e.source === "file" ? "File replay" : "rtl_tcp (requested)") : "Not selected");
   text("config-label", settings?.configPath ?? e?.configPath ?? "Select a receive YAML in Settings.");
   text("decoder-label", e ? "Decoder: " + e.decoderPath : "");
   text("records", state.records.length);
@@ -44,7 +44,8 @@ function observe() {
       const node = el("heartbeat");
       if (!node.getClientRects().length || !el("swl").getClientRects().length) throw new Error("Smoke elements not visible");
       await invoke("smoke_observed", { observation: {
-        heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent
+        heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
+        error: el("error").hidden ? null : el("error").textContent
       }});
     } catch (error) { showError(error); smokeSent = false; }
   }));

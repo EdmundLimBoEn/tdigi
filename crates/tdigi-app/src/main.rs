@@ -43,6 +43,7 @@ struct Observation {
     heartbeats: Vec<u64>,
     phase: String,
     banner: String,
+    error: Option<String>,
 }
 
 #[tauri::command]
@@ -100,6 +101,10 @@ fn smoke_observed(
         || observation.heartbeats[0] >= observation.heartbeats[1]
         || observation.banner.len() > 100
         || observation.phase.len() > 20
+        || observation
+            .error
+            .as_ref()
+            .is_some_and(|message| message.len() > 8192)
         || (smoke.replay && (snapshot.phase.active() || snapshot.session_id == 0))
     {
         return Err(CommandError::new(
@@ -112,6 +117,7 @@ fn smoke_observed(
         "heartbeats": observation.heartbeats,
         "phase": observation.phase,
         "banner": observation.banner,
+        "error": observation.error,
         "records": snapshot.records,
         "state": snapshot,
     });
@@ -143,7 +149,19 @@ fn publish(app: AppHandle, controller: Controller) {
                     }
                 }
                 if let Some(error) = &snapshot.last_error {
-                    let _ = app.emit_to("main", "tdigi-error", error);
+                    let _ = app.emit_to(
+                        "main",
+                        "tdigi-error",
+                        serde_json::json!({
+                            "sessionId": snapshot.session_id,
+                            "sequence": snapshot.sequence,
+                            "stage": error.stage(),
+                            "code": error.code,
+                            "message": error.message,
+                            "field": error.field,
+                            "recoverable": true,
+                        }),
+                    );
                 }
                 let _ = app.emit_to("main", "tdigi-status", &snapshot);
                 last_state = Some(snapshot.sequence);

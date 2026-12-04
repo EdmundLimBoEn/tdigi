@@ -58,5 +58,5 @@ for row in pathlib.Path(expected_path).read_text().splitlines():
         record, = [r for r in data["records"] if r["message"] == message]
         assert record["slotUtc"] == utc and record["mode"] == mode and abs(record["dfHz"] - int(df)) <= 4, record
 failed = run("invalid.yaml", "invalid.json")
-assert failed["phase"] == "failed" and failed["state"]["lastError"], failed
+assert failed["phase"] == "failed" and "SWL must be true" in failed["error"], failed
 PY

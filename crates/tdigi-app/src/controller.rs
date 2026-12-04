@@ -31,11 +31,20 @@ impl Phase {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandError {
-    code: &'static str,
-    message: String,
-    field: Option<&'static str>,
+    pub code: &'static str,
+    pub message: String,
+    pub field: Option<&'static str>,
 }
 impl CommandError {
+    pub fn stage(&self) -> &'static str {
+        match self.code {
+            "Config" => "config",
+            "Open" => "open",
+            "Decoder" => "decode",
+            _ => "session",
+        }
+    }
+
     pub fn new(code: &'static str, message: impl ToString, field: Option<&'static str>) -> Self {
         Self {
             code,
