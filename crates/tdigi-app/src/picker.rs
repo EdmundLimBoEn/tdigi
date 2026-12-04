@@ -103,6 +103,7 @@ pub struct Requested {
     pub dial_hz: i64,
     pub gain: Option<GainSetting>,
     pub slices: Vec<RequestedSlice>,
+    pub planned_slices: Vec<RequestedSlice>,
     pub station_call: Option<String>,
 }
 
@@ -114,6 +115,7 @@ pub struct RequestedSlice {
     pub offset_hz: i64,
     pub dial_hz: i64,
     pub decoder: String,
+    pub decoder_available: bool,
 }
 
 #[derive(Serialize)]
@@ -499,6 +501,48 @@ impl Applied {
             ),
         };
         let offset_hz = self.config.slices[0].offset_hz;
+        let dial_hz = center_hz + offset_hz;
+        let slices: Vec<_> = self
+            .config
+            .slices
+            .iter()
+            .map(|slice| RequestedSlice {
+                name: slice.name.clone(),
+                mode: slice.mode.to_string(),
+                offset_hz: slice.offset_hz,
+                dial_hz: center_hz + slice.offset_hz,
+                decoder: slice.decoder.clone(),
+                decoder_available: true,
+            })
+            .collect();
+        let planned_slices = if self.config.source.is_live() {
+            tdigi_core::bands::PRESETS
+                .iter()
+                .find(|band| band.ft8_hz == dial_hz)
+                .map(|band| {
+                    band.slices()
+                        .filter(|slice| {
+                            !slices
+                                .iter()
+                                .any(|configured| configured.mode == slice.mode)
+                        })
+                        .map(|slice| {
+                            let dial_hz = band.center_hz + slice.offset_hz;
+                            RequestedSlice {
+                                name: slice.name.into(),
+                                mode: slice.mode.into(),
+                                offset_hz: dial_hz - center_hz,
+                                dial_hz,
+                                decoder: slice.decoder.into(),
+                                decoder_available: false,
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         Requested {
             direct_sampling: matches!(
                 self.config.source,
@@ -512,20 +556,10 @@ impl Applied {
             rate_hz,
             center_hz,
             offset_hz,
-            dial_hz: center_hz + offset_hz,
+            dial_hz,
             gain,
-            slices: self
-                .config
-                .slices
-                .iter()
-                .map(|slice| RequestedSlice {
-                    name: slice.name.clone(),
-                    mode: slice.mode.to_string(),
-                    offset_hz: slice.offset_hz,
-                    dial_hz: center_hz + slice.offset_hz,
-                    decoder: slice.decoder.clone(),
-                })
-                .collect(),
+            slices,
+            planned_slices,
             station_call: self.config.station_call().map(str::to_owned),
         }
     }

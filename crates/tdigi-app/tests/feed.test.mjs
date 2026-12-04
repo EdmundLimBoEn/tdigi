@@ -22,8 +22,8 @@ globalThis.document = {
 const state = {
   sessionId: 1,
   sessionRequested: { centerHz: 14050000, stationCall: "K0EDL", slices: [
-    { name: "ft8", mode: "FT8", offsetHz: 24000, dialHz: 14074000, decoder: "jt9" },
-    { name: "ft4", mode: "FT4", offsetHz: 30000, dialHz: 14080000, decoder: "jt9" }
+    { name: "ft8", mode: "FT8", offsetHz: 24000, dialHz: 14074000, decoder: "jt9", decoderAvailable: true },
+    { name: "ft4", mode: "FT4", offsetHz: 30000, dialHz: 14080000, decoder: "jt9", decoderAvailable: true }
   ] },
   effective: { centerHz: 14050000, decoderPath: "/usr/bin/jt9" }
 };
@@ -52,3 +52,21 @@ assert.equal(bandFor([{ meters: 20, lowHz: 14000000, highHz: 14350000 }], 140740
 feed.render([], { ...state, sessionRequested: { ...state.sessionRequested, slices: state.sessionRequested.slices.slice(0, 1) } });
 assert.equal(ft4.pane.dataset.slices, "");
 assert.equal(ft4.pane.dataset.active, "false");
+
+const cwState = {
+  sessionId: 2, sessionRequested: { centerHz: 14050000, slices: [
+    { name: "cw", mode: "CW", offsetHz: 9300, dialHz: 14059300, decoder: "cw", decoderAvailable: true }
+  ] }, effective: { centerHz: 14050000, decoderPath: "" }
+};
+feed.render([{ ...record, sessionId: 2, mode: "CW", dialHz: 14059300, dfHz: 700,
+  snrDb: null, dtS: null, message: "CQ K0EDL", sequence: 4 }], cwState);
+const cw = feed.panels.get("cw");
+assert.equal(cw.pane.dataset.active, "true");
+assert.equal(cw.rows.children[0].children[2].textContent, "—");
+assert.equal(cw.rows.children[0].children[3].textContent, "—");
+assert.equal(cw.rows.children[0].children[5].textContent, "CQ K0EDL");
+feed.render([], { ...cwState, sessionRequested: { ...cwState.sessionRequested,
+  plannedSlices: [{ ...cwState.sessionRequested.slices[0], decoderAvailable: false }], slices: []
+} });
+assert.equal(cw.pane.dataset.active, "false");
+assert.equal(cw.meta.textContent, "14.059300 · Inactive");

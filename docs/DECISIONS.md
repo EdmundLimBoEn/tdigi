@@ -87,6 +87,11 @@ after a completed capture apply to the next session.
   the CW segment extends into the adjacent shared portion containing the QRP centre.
   R3 does not name a 60 m CW centre; [NZART HF Band Usage, July 2021, p. 2](https://www.nzart.org.nz/assets/info/band-plans/HF-Band-Usage-2021-a.pdf)
   documents SOTA CW at 5.353 MHz, within R3's 5.3515–5.354 MHz CW/narrowband segment.
+  The CW preset slice's USB dial is 700 Hz below the published activity
+  frequency, so that the CW signal falls at 700 Hz in the audio passband.
+  The planned unavailable slice is present in the receive DTO until the
+  in-tree CW decoder is integrated; it is not activated or drawn as a
+  configured decoder marker.
 - 5 MHz is not a Singapore amateur transmit allocation under the brief's
   IMDA restriction (see [IMDA Amateur Radio Handbook, 5th ed., Appendix 1](https://www.imda.gov.sg/-/media/imda/files/regulations-and-licensing/licensing/telecommunication/amateur-station/amateur-handbook.pdf), transcribed in [SPEC.md](SPEC.md)).
   The 60 m preset is strictly receive-only, as is the entire app.

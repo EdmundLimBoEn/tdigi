@@ -121,7 +121,8 @@ function applySnapshot(snapshot) {
   records = snapshot.records;
   recordWatermark = snapshot.sequence;
   feed.render(records, state, true);
-  if (snapshot.spectrum) scope.receive(snapshot.spectrum);
+  if (snapshot.spectrumHistory?.length) scope.receive(snapshot.spectrumHistory);
+  else if (snapshot.spectrum) scope.receive(snapshot.spectrum);
   observe();
 }
 
@@ -152,7 +153,6 @@ async function recoverHistory() {
 }
 
 function receiveSpectrum(frame) {
-  if (frame.sessionId !== state.sessionId) return;
   scope.receive(frame);
   observe();
 }

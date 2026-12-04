@@ -1,4 +1,4 @@
-import { modes, configuredSlices, sessionPlan, modeKey, freq } from "./modes.js";
+import { modes, configuredSlices, plannedSlices, sessionPlan, modeKey, freq } from "./modes.js";
 
 const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
   timeZone, year: "numeric", month: "2-digit", day: "2-digit",
@@ -43,8 +43,9 @@ export class Feed {
   render(records, state, force = false) {
     if (!state) return;
     const slices = configuredSlices(state);
+    const planned = plannedSlices(state);
     const call = sessionPlan(state)?.stationCall;
-    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, call, state.effective?.decoderPath, state.sessionId]);
+    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.effective?.decoderPath, state.sessionId]);
     if (!force && key === this.key) return;
     this.key = key;
     this.records = records;
@@ -55,10 +56,11 @@ export class Feed {
       const retained = records.filter(record => modeKey(record.mode) === mode);
       const visible = this.filter.value === "cq" ? retained.filter(cq) : retained;
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
-      const available = configured.length > 0 && Boolean(state.effective?.decoderPath);
+      const available = configured.some(slice => slice.decoderAvailable);
+      const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);
-      panel.meta.textContent = configured.length ? configured.map(slice => freq(slice.dialHz)).join(" / ") + " · " + (available ? retained.length + " decodes" : "Inactive") : "Inactive";
+      panel.meta.textContent = displayed.length ? displayed.map(slice => freq(slice.dialHz)).join(" / ") + " · " + (available ? retained.length + " decodes" : "Inactive") : "Inactive";
       panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
       panel.engine.title = configured.length ? state.effective?.decoderPath ?? "" : "";
       const fragment = document.createDocumentFragment();
@@ -79,7 +81,7 @@ export class Feed {
         df.title = freq(record.dialHz + record.dfHz);
         const message = element("span", "message", record.message);
         message.title = record.message;
-        row.append(element("span", "db", String(record.snrDb)), element("span", "dt", record.dtS.toFixed(2)), df, message);
+        row.append(element("span", "db", record.snrDb == null ? "—" : String(record.snrDb)), element("span", "dt", record.dtS == null ? "—" : record.dtS.toFixed(2)), df, message);
         fragment.append(row);
       }
       if (!visible.length && configured.length) {

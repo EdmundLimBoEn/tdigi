@@ -29,6 +29,8 @@ cp examples/m1-file.yaml "$tmp/examples/"
 TDIGI_FIXTURE_DIR="$tmp/demo-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay replay_expected_messages -- --exact
 TDIGI_COMBINED_FIXTURE_DIR="$tmp/combined-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay combined_replay_exact_messages -- --exact
 sed 's@../demo-iq/combined.cf32@../combined-iq/combined.cf32@' examples/m3-ft8-ft4-file.yaml > "$tmp/examples/m3-ft8-ft4-file.yaml"
+TDIGI_WIDE_FIXTURE_DIR="$tmp/wide-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay generate_wide_spectrum_fixture -- --ignored --exact
+sed 's@../demo-iq/combined.cf32@../wide-iq/wide.cf32@;s/rate: 240000/rate: 2048000/' examples/m3-ft8-ft4-file.yaml > "$tmp/examples/wide-spectrum.yaml"
 sed 's/offset_hz: 24000/offset_hz: 60000/' "$tmp/examples/m1-file.yaml" > "$tmp/examples/wrong-offset.yaml"
 printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
 export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/runtime"
@@ -51,7 +53,7 @@ def run(config, filename, capture=False):
         png.unlink(missing_ok=True)
         with subprocess.Popen(args, cwd=tmp) as process:
             try:
-                deadline = time.monotonic() + 90
+                deadline = time.monotonic() + 120
                 while not report.is_file() and process.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.05)
                 # Capture while the actual observed window is still alive, even for a failed assertion.
@@ -71,7 +73,7 @@ def run(config, filename, capture=False):
                     process.kill()
                     process.wait()
     else:
-        subprocess.run(args, cwd=tmp, check=True, timeout=90)
+        subprocess.run(args, cwd=tmp, check=True, timeout=120)
     data = json.loads(report.read_text())
     assert len(data["heartbeats"]) == 2 and data["heartbeats"][0] < data["heartbeats"][1], data
     assert data["banner"] == "SWL MODE — RX ONLY, TX DISABLED", data
@@ -131,7 +133,7 @@ assert spectrum["rows"] > 0 and spectrum["nonempty"] and spectrum["sequence"] > 
 assert spectrum["width"] > 100 and spectrum["height"] > 40, spectrum
 assert spectrum["sequence"] == data["state"]["spectrum"]["sequence"] and len(data["state"]["spectrum"]["bins"]) == 2048, spectrum
 assert "14.074000 MHz" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14.170" in spectrum["axis"], spectrum
-# Independent pixel oracle: compare every max-pooled column to the fixed palette.
+# Independent pixel oracle: compare every max-pooled column to the median-ranged cool palette.
 # The fixture peaks are on the positive-frequency side of the FFT.
 def palette(level):
     stops = [(5, 12, 27), (17, 42, 94), (24, 104, 160), (48, 194, 211), (206, 255, 232)]
@@ -144,10 +146,13 @@ def check_pixels(spectrum, bins):
     pixels = spectrum["pixels"]
     assert len(pixels) == 4*width
     expected = []
+    floor = max(0, sorted(bins)[len(bins)//2] - 5)
+    ceiling = min(255, floor + 76)
     for x in range(width):
         lo = x*len(bins)//width
         hi = max(lo+1, (x+1)*len(bins)//width)
-        expected.extend(palette(max(bins[lo:hi])))
+        scaled = min(255, max(0, math.floor(255*(max(bins[lo:hi])-floor)/(ceiling-floor)+0.5)))
+        expected.extend(palette(scaled))
     assert len(set(tuple(expected[i:i+4]) for i in range(0, len(expected), 4))) > 5
     assert all(abs(a-b) <= 1 for a, b in zip(pixels, expected)), "Waterfall RGB differs from max-pooled final FFT"
 
@@ -176,29 +181,71 @@ for old_row, new_row in zip(before["rowSamples"], resized["rowSamples"]):
                    for k in {max(0, math.floor(source)), min(before["pixelWidth"]-1, math.ceil(source))}), (x, actual)
 assert data["state"]["spectrumProduced"] >= spectrum["delivered"] >= spectrum["drawn"] > 0
 
-combined = run("m3-ft8-ft4-file.yaml", "combined-replay.json", capture=True)
+combined = run("m3-ft8-ft4-file.yaml", "combined-replay.json")
 assert combined["phase"] == "finished" and combined["error"] is None, combined
 assert_layout(combined, ["ft8", "ft4"], "20 m")
 assert combined["state"]["counters"]["slotsDecoded"] == 3, combined
-expected_combined = [line.split("\t") for line in pathlib.Path(combined_path).read_text().splitlines()[1:]]
-assert Counter((record["slice"], record["dialHz"], record["slotUtc"], record["mode"], record["message"])
-               for record in combined["records"]) == Counter(
-    (slice_name, int(dial), utc, mode, message)
-    for slice_name, dial, utc, mode, _, message in expected_combined), combined
-oracle = {message: (slice_name, dial, utc, mode, df)
-          for slice_name, dial, utc, mode, df, message in expected_combined}
-for record in combined["records"]:
-    slice_name, dial, utc, mode, df = oracle[record["message"]]
-    assert (record["slice"], record["dialHz"], record["slotUtc"], record["mode"]) == (slice_name, int(dial), utc, mode), record
-    assert abs(record["dfHz"] - int(df)) <= 4, record
-# Both mode panels have room for their two golden rows at 1440×900.
-assert Counter((row["cells"][2], row["cells"][-1]) for row in combined["rows"]) == Counter(
-    (mode, message) for _, _, _, mode, _, message in expected_combined), combined
-for row in combined["rows"]:
-    cells = row["cells"]
-    _, dial, _, mode, df = oracle[cells[-1]]
-    assert cells[2] == mode and abs(int(cells[4]) - int(df)) <= 4, row
-    assert abs(float(cells[3]) * 1e6 - (int(dial) + int(cells[4]))) < 0.01, row
+def assert_mixed(combined):
+    expected_combined = [line.split("\t") for line in pathlib.Path(combined_path).read_text().splitlines()[1:]]
+    assert Counter((record["slice"], record["dialHz"], record["slotUtc"], record["mode"], record["message"])
+                   for record in combined["records"]) == Counter(
+        (slice_name, int(dial), utc, mode, message)
+        for slice_name, dial, utc, mode, _, message in expected_combined), combined
+    oracle = {message: (slice_name, dial, utc, mode, df)
+              for slice_name, dial, utc, mode, df, message in expected_combined}
+    for record in combined["records"]:
+        slice_name, dial, utc, mode, df = oracle[record["message"]]
+        assert (record["slice"], record["dialHz"], record["slotUtc"], record["mode"]) == (slice_name, int(dial), utc, mode), record
+        assert abs(record["dfHz"] - int(df)) <= 4, record
+    # Both mode panels have room for their two golden rows at 1440×900.
+    assert Counter((row["cells"][2], row["cells"][-1]) for row in combined["rows"]) == Counter(
+        (mode, message) for _, _, _, mode, _, message in expected_combined), combined
+    for row in combined["rows"]:
+        cells = row["cells"]
+        _, dial, _, mode, df = oracle[cells[-1]]
+        assert cells[2] == mode and abs(int(cells[4]) - int(df)) <= 4, row
+        assert abs(float(cells[3]) * 1e6 - (int(dial) + int(cells[4]))) < 0.01, row
+
+
+assert_mixed(combined)
+
+wide = run("wide-spectrum.yaml", "wide-replay.json", capture=True)
+assert wide["phase"] == "finished" and wide["error"] is None, wide
+assert_layout(wide, ["ft8", "ft4"], "20 m")
+assert_mixed(wide)
+assert wide["state"]["counters"]["capturedSamples"] == 15 * 2048000
+assert wide["state"]["spectrumProduced"] >= 119
+check_pixels(wide["spectrum"], wide["state"]["spectrum"]["bins"])
+
+def assert_signal_contrast(spectrum):
+    assert spectrum["paintedRows"] == spectrum["rows"] >= 80, spectrum["rows"]
+    width = spectrum["pixelWidth"]
+    rows = spectrum["historySamples"]
+    assert len(rows) >= 6
+    def peak(row, hz):
+        x = round((.5 + hz / 2048000) * width)
+        return max(sum(row[4*i:4*i+3])/3 for i in range(max(0, x-2), min(width, x+3)))
+    # Known synthetic CW / AM carriers persist; the FT8/FT4 copies appear
+    # during their real bursts. Compare against adjacent unoccupied bins.
+    for signal, noise, threshold in [
+            (-30000, -50000, 45), (10000, -6000, 45), (150000, 125000, 45),
+            (158000, 175000, 20), (25200, -6000, 30), (31500, 45000, 30),
+            (105200, 80000, 30), (201500, 240000, 30)]:
+        contrast = max(peak(row, signal) - peak(row, noise) for row in rows)
+        assert contrast > threshold, (signal, noise, contrast, threshold)
+    assert len({tuple(row[i:i+3]) for row in rows for i in range(0, len(row), 4)}) > 12
+
+assert_signal_contrast(wide["spectrum"])
+# Zeroed FFTs mapped through the same palette produce identical background
+# pixels, not the frequency-selective intensity of the received signal.
+flat = dict(wide["spectrum"], historySamples=[
+    palette(0) * wide["spectrum"]["pixelWidth"] for _ in wide["spectrum"]["historySamples"]])
+try:
+    assert_signal_contrast(flat)
+except AssertionError:
+    print("Mutation rejected: flattened FFT history fails signal/noise canvas oracle")
+else:
+    raise AssertionError("Flat-spectrum mutation survived")
 
 # Exactly one 2048-sample FFT before EOF leaves every older row transparent.
 with (tmp / "demo-iq/sample.cf32").open("rb") as iq:

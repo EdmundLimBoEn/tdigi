@@ -177,6 +177,7 @@ pub struct Snapshot {
     pub status: Status,
     pub records: VecDeque<Arc<Record>>,
     pub spectrum: Option<Arc<SpectrumFrame>>,
+    pub spectrum_history: VecDeque<Arc<SpectrumFrame>>,
 }
 
 impl std::ops::Deref for Snapshot {
@@ -293,6 +294,7 @@ pub struct Updates {
     pub status: Status,
     pub records: Vec<Arc<Record>>,
     pub spectrum: Option<Arc<SpectrumFrame>>,
+    pub spectrum_frames: Vec<Arc<SpectrumFrame>>,
 }
 
 fn no_selection() -> CommandError {
@@ -355,10 +357,21 @@ impl Controller {
             .as_ref()
             .filter(|f| frame != Some((f.session_id, f.sequence)))
             .cloned();
+        let spectrum_frames = state
+            .spectrum_history
+            .iter()
+            .filter(|row| {
+                frame.is_none_or(|(session, sequence)| {
+                    session != row.session_id || sequence < row.sequence
+                })
+            })
+            .cloned()
+            .collect();
         Updates {
             status: state.status.clone(),
             records,
             spectrum,
+            spectrum_frames,
         }
     }
 
@@ -472,6 +485,7 @@ impl Controller {
             state.phase = Phase::Starting;
             state.records.clear();
             state.spectrum = None;
+            state.spectrum_history.clear();
             state.last_error = None;
             state.counters = None;
             state.decoded_records = 0;
@@ -610,6 +624,7 @@ impl Controller {
             state.sequence += 1;
             inner.progress = Some(session.progress());
         }
+        let retain_history = requested.source == "file";
         let mut epoch = 0;
         let mut observe = |info: SourceInfo, bins: Option<[u8; BINS]>| {
             let mut inner = self.0.lock().unwrap();
@@ -623,7 +638,7 @@ impl Controller {
             state.sequence += 1;
             state.spectrum_sequence += 1;
             state.spectrum_produced += u64::from(bins.is_some());
-            state.spectrum = Some(Arc::new(SpectrumFrame {
+            let frame = Arc::new(SpectrumFrame {
                 session_id: generation,
                 sequence: state.spectrum_sequence,
                 dial_hz: effective.dial_hz,
@@ -631,7 +646,20 @@ impl Controller {
                 center_hz: info.rf_center_hz,
                 rate_hz: info.rate_hz,
                 bins: bins.map(Vec::from).unwrap_or_default(),
-            }));
+            });
+            state.spectrum = Some(frame.clone());
+            // Replay produces FFTs in captured time, not wall time. Keep only
+            // bounded contiguous history so the wall-clock IPC gate does not
+            // reduce a 15-second recording to a few painted rows.
+            if retain_history {
+                if frame.bins.is_empty() {
+                    state.spectrum_history.clear();
+                }
+                if state.spectrum_history.len() == 256 {
+                    state.spectrum_history.pop_front();
+                }
+                state.spectrum_history.push_back(frame);
+            }
         };
         session
             .run_observed(
