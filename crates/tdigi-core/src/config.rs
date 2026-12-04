@@ -389,6 +389,16 @@ pub(crate) fn read_file(path: &Path) -> Result<String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK);
     }
+    // A reader that omits FILE_SHARE_DELETE makes MoveFileEx(REPLACE_EXISTING)
+    // fail with ERROR_ACCESS_DENIED. Share delete so a load cannot block a save.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        const FILE_SHARE_DELETE: u32 = 4;
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    }
     let file = options.open(path)?;
     if !file.metadata()?.is_file() {
         return Err(not_regular().into());

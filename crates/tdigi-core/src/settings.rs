@@ -756,7 +756,13 @@ impl SettingsFile {
         before(PersistStep::FileSync)?;
         temp.as_file().sync_all()?;
         before(PersistStep::Replace)?;
-        temp.persist(&self.path)?;
+        // tempfile::persist is MoveFileExW(MOVEFILE_REPLACE_EXISTING) and returns
+        // ERROR_ACCESS_DENIED while any handle has the destination open, including
+        // a reader that shared delete. std::fs::rename falls back to
+        // FileRenameInfoEx with POSIX semantics: the open reader keeps the old
+        // bytes, and the next open sees this document. A holder that did not
+        // share delete still denies the replace.
+        publish_tempfile(temp, &self.path)?;
         self.loaded = Some(serialized);
         self.settings = candidate;
         #[cfg(unix)]
@@ -775,6 +781,51 @@ impl SettingsFile {
         }
         Ok(())
     }
+}
+
+fn publish_tempfile(temp: tempfile::NamedTempFile, dest: &Path) -> std::io::Result<()> {
+    // keep() clears FILE_ATTRIBUTE_TEMPORARY on Windows. persist() would rename
+    // that away and then refuse an open destination.
+    let staging = temp.into_temp_path().keep()?;
+    let published = publish_rename(&staging, dest);
+    if published.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    published
+}
+
+fn publish_rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    return fs::rename(from, to);
+
+    // Antivirus and indexers briefly open the new document without sharing
+    // delete. A holder that stays open still fails after this bound, which
+    // is what windows_sharing_violation_preserves_existing_file requires.
+    #[cfg(windows)]
+    {
+        const ATTEMPTS: u32 = 8;
+        let mut denied = std::io::Error::other("settings replace was not attempted");
+        for attempt in 0..ATTEMPTS {
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    let retry = attempt + 1 < ATTEMPTS && windows_replace_denied(&error);
+                    if !retry {
+                        return Err(error);
+                    }
+                    denied = error;
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+        Err(denied)
+    }
+}
+
+#[cfg(windows)]
+fn windows_replace_denied(error: &std::io::Error) -> bool {
+    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION.
+    matches!(error.raw_os_error(), Some(5 | 32))
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>> {
