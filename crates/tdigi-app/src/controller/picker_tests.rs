@@ -203,11 +203,25 @@ mod native {
         fs::write(&decoder, "#!/bin/sh\nexit 91\n").unwrap();
         fs::set_permissions(&decoder, fs::Permissions::from_mode(0o755)).unwrap();
         let controller = Controller::default();
-        let expired = stream_id(&controller.list_sources().unwrap());
+        let scan = controller.list_sources().unwrap();
+        let json = serde_json::to_value(&scan).unwrap();
+        let lite = json["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["serial"] == "v4l")
+            .unwrap();
+        let label = "RTL-SDR Blog V4 Lite — tuner mode, bias tee off";
+        assert_eq!(lite["label"], label);
+        let selected = controller
+            .select_source(0, soapy(lite["id"].as_str().unwrap()))
+            .unwrap();
+        assert!(selected.requested.unwrap().label.contains(label));
+        let expired = stream_id(&scan);
         let device = stream_id(&controller.list_sources().unwrap());
         assert_eq!(
             controller
-                .select_source(0, soapy(&expired))
+                .select_source(selected.config_revision, soapy(&expired))
                 .err()
                 .unwrap()
                 .code,

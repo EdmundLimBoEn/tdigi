@@ -434,7 +434,7 @@ impl Controller {
         let plan = match input {
             Input::Selected(plan) => *plan,
             Input::Path { path, replay_only } => {
-                let plan = Applied::from_path(path, replay_only)?;
+                let plan = Applied::from_path(path, replay_only, cancel)?;
                 let mut inner = self.0.lock().unwrap();
                 if cancel.is_cancelled() || inner.state.session_id != generation {
                     return Ok(SessionStats::default());

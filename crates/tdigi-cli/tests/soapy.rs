@@ -221,7 +221,14 @@ fn exercise_v4l(dir: &Path) {
         }
     }
     let log = recorded(dir, "v4l");
-    for expected in ["direct_samp=0", "biastee=false"] {
+    let profile = soapy::resolve("rtlsdr", "v4l", &Cancel::new())
+        .unwrap()
+        .profile();
+    assert_eq!(profile.model, soapy::ReceiverModel::BlogV4Lite);
+    for expected in [
+        format!("direct_samp={}", u8::from(profile.direct_sampling)),
+        format!("biastee={}", profile.bias_tee),
+    ] {
         assert_eq!(
             log.lines().filter(|line| *line == expected).count(),
             2,

@@ -141,7 +141,7 @@ impl Catalog {
                     id: format!("{}/{i}", self.generation),
                     driver: d.driver.clone(),
                     serial: d.serial.clone(),
-                    label: d.label.clone(),
+                    label: d.receiver_label(),
                 })
                 .collect();
             Ok(Scan {
@@ -226,7 +226,11 @@ impl Applied {
         }
     }
 
-    pub fn from_path(path: PathBuf, replay_only: bool) -> Result<Self, CommandError> {
+    pub fn from_path(
+        path: PathBuf,
+        replay_only: bool,
+        cancel: &Cancel,
+    ) -> Result<Self, CommandError> {
         let config =
             load_config(&path).map_err(|e| CommandError::new("Config", e, Some("configPath")))?;
         if replay_only && config.source.is_live() {
@@ -236,7 +240,32 @@ impl Applied {
                 Some("configPath"),
             ));
         }
-        let applied = Self::new(config, Some(path));
+        let applied = if let Source::Soapy {
+            driver,
+            serial,
+            channel,
+            ..
+        } = &config.source
+        {
+            #[cfg(feature = "soapy")]
+            {
+                let device = soapy::resolve(driver, serial, cancel).map_err(probe_error)?;
+                let caps = soapy::probe(&device, *channel, cancel).map_err(probe_error)?;
+                Self {
+                    config,
+                    path: Some(path),
+                    capabilities: Some(caps),
+                    device: Some(device),
+                }
+            }
+            #[cfg(not(feature = "soapy"))]
+            {
+                let _ = (driver, serial, channel, cancel);
+                return Err(unavailable());
+            }
+        } else {
+            Self::new(config, Some(path))
+        };
         applied.validate()?;
         Ok(applied)
     }
@@ -249,34 +278,7 @@ impl Applied {
         #[cfg(not(feature = "soapy"))]
         let _ = (catalog, cancel);
         let applied = match selection {
-            Selection::File { config_path } => {
-                let config = load_config(&config_path)
-                    .map_err(|e| CommandError::new("Config", e, Some("configPath")))?;
-                let capabilities = if let Source::Soapy {
-                    driver,
-                    serial,
-                    channel,
-                    ..
-                } = &config.source
-                {
-                    #[cfg(feature = "soapy")]
-                    {
-                        let device = soapy::resolve(driver, serial, cancel).map_err(probe_error)?;
-                        Some(soapy::probe(&device, *channel, cancel).map_err(probe_error)?)
-                    }
-                    #[cfg(not(feature = "soapy"))]
-                    {
-                        let _ = (driver, serial, channel);
-                        return Err(unavailable());
-                    }
-                } else {
-                    None
-                };
-                Self {
-                    capabilities,
-                    ..Self::new(config, Some(config_path))
-                }
-            }
+            Selection::File { config_path } => return Self::from_path(config_path, false, cancel),
             Selection::RtlTcp {
                 endpoint,
                 profile,
@@ -415,7 +417,16 @@ impl Applied {
                 gain,
             } => (
                 "soapy",
-                format!("{driver} {serial} · RX {channel}"),
+                {
+                    #[cfg(feature = "soapy")]
+                    let driver = self
+                        .device
+                        .as_ref()
+                        .filter(|d| d.driver == "rtlsdr")
+                        .map(DeviceDescriptor::receiver_label)
+                        .unwrap_or_else(|| driver.clone());
+                    format!("{driver} {serial} · RX {channel}")
+                },
                 *rate,
                 *freq_hz,
                 Some((*gain).into()),

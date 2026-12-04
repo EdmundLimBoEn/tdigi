@@ -1,6 +1,6 @@
 # Install and test TDIGI on Arch Linux
 
-Use the native Arch package on the ThinkPad with the RTL-SDR Blog V4 and passive antenna. A file replay checks the decoder installation. The live test below checks USB access, tuning and reception through the same application.
+Use the native Arch package on the ThinkPad with the RTL-SDR Blog V4 or V4 Lite and a passive antenna. A file replay checks the decoder installation. The live test below checks USB access, tuning and reception through the same application.
 
 ## Install the native package
 
@@ -95,6 +95,23 @@ Only distribute the repacked .deb: the script removes the unused native GStreame
 
 For the RTL hardware test on Ubuntu or Debian, also install `soapysdr-tools soapysdr-module-rtlsdr rtl-sdr`.
 
+## RTL-SDR Blog V4 / V4 Lite
+
+Use Osmocom rtl-sdr 2.0.3 or newer (Arch dependency `rtl-sdr>=1:2.0.3`), or a compatible rtl-sdr-blog driver. The AUR recipe currently declares an unversioned `provides=(rtl-sdr)`. Use the Extra package to satisfy TDIGI’s versioned dependency with pacman. Both models use tuner mode with automatic 28.8 MHz HF upconversion and the bias tee off. Run `lsusb -d 0bda:2838` to find the shared Realtek USB ID. To distinguish the models, run `rtl_test -s 2048000` and compare the startup lines. Stop it with Ctrl-C before starting TDIGI.
+
+| USB manufacturer / product | Expected tuner line | Expected model line |
+| --- | --- | --- |
+| `RTLSDRBlog / Blog V4` | `Found Rafael Micro R828D tuner` | `RTL-SDR Blog V4 Detected` |
+| `RTLSDRBlog / Blog V4L` | `Found Rafael Micro R820T tuner` | `RTL-SDR Blog V4 Lite Detected` |
+
+If the dongle is busy, close other SDR applications, run `lsmod | grep dvb_usb_rtl28xxu`, and check `lsusb -t` for the bound driver. If DVB has claimed the dongle, release it with `sudo modprobe -r dvb_usb_rtl28xxu`. Arch normally ships the blacklist in `/usr/lib/modprobe.d/rtlsdr.conf`. If the entry is missing, add this line to `/etc/modprobe.d/blacklist-rtlsdr.conf` and reconnect the dongle. [Arch package files](https://archlinux.org/packages/extra/x86_64/rtl-sdr/files/)
+
+```conf
+blacklist dvb_usb_rtl28xxu
+```
+
+SoapyRTLSDR 0.3.4 can report a 24 MHz lower limit for the V4 Lite. TDIGI's `include_blog_hf` includes the down-to-300 kHz tuner range for the matching USB identity. In Settings, check the model label, then start reception and verify the center-frequency readback. [SoapyRTLSDR frequency ranges](https://github.com/pothosware/SoapyRTLSDR/blob/soapy-rtlsdr-0.3.4/Settings.cpp#L400-L499)
+
 ## Receive FT8 on the ThinkPad
 
 Run the USB checks and TDIGI as the signed-in desktop user.
@@ -113,7 +130,7 @@ Run the USB checks and TDIGI as the signed-in desktop user.
 	sudo usermod -aG rtlsdr "$USER"
 	```
 
-3. Close other SDR processes. Use `lsusb -t` to see whether the DVB kernel driver has claimed the dongle. Arch's rtl-sdr package ships `/usr/lib/modprobe.d/rtlsdr.conf` with the `dvb_usb_rtl28xxu` blacklist. Reboot or reconnect the dongle if the module was already bound. Only if the packaged blacklist entry is missing and DVB is claiming the device, add a local entry under `/etc/modprobe.d/` and reboot. See the [rtl-sdr package file list](https://archlinux.org/packages/extra/x86_64/rtl-sdr/files/).
+3. Confirm USB access and model identification using the checks above.
 
 4. Run the following as your signed-in user. Stop rtl_test with Ctrl-C before probing the same device.
 
@@ -124,7 +141,7 @@ Run the USB checks and TDIGI as the signed-in desktop user.
 	SoapySDRUtil --probe="driver=rtlsdr,serial=<actual>"
 	```
 
-	Replace `<actual>` with the discovered serial. Record the USB identity, driver, gain range, sample rates and RF ranges. Use normal tuner mode for the V4. SoapyRTLSDR 0.3.4 recognizes the exact V4 product string when advertising the HF range, while librtlsdr 2.0.3 supports both V4 and V4L. Check the center readback on Start, especially if the product string ends in V4L. See the [tagged SoapyRTLSDR frequency-range implementation](https://github.com/pothosware/SoapyRTLSDR/blob/soapy-rtlsdr-0.3.4/Settings.cpp#L400-L499).
+	Replace `<actual>` with the discovered serial. Record the USB identity, driver, gain range, sample rates and RF ranges.
 
 5. Check `timedatectl status` or your NTP client's sync status. The PC's UTC clock should be accurate to within one second for FT8.
 

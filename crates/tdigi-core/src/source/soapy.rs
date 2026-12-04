@@ -23,6 +23,35 @@ fn check_cancel(cancel: &Cancel) -> Result<()> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReceiverModel {
+    BlogV4,
+    BlogV4Lite,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReceiverProfile {
+    pub model: ReceiverModel,
+    pub direct_sampling: bool,
+    pub bias_tee: bool,
+    pub hf_upconverter: bool,
+}
+
+fn receiver_profile(driver: &str, manufacturer: &str, product: &str) -> ReceiverProfile {
+    let model = match (driver, manufacturer, product) {
+        ("rtlsdr", "RTLSDRBlog", "Blog V4") => ReceiverModel::BlogV4,
+        ("rtlsdr", "RTLSDRBlog", "Blog V4L") => ReceiverModel::BlogV4Lite,
+        _ => ReceiverModel::Other,
+    };
+    ReceiverProfile {
+        model,
+        direct_sampling: false,
+        bias_tee: false,
+        hf_upconverter: matches!(model, ReceiverModel::BlogV4 | ReceiverModel::BlogV4Lite),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct DeviceDescriptor {
     pub driver: String,
@@ -33,21 +62,36 @@ pub struct DeviceDescriptor {
 }
 
 impl DeviceDescriptor {
-    fn blog_v4(&self) -> bool {
-        self.driver == "rtlsdr"
-            && self
-                .args
-                .get("manufacturer")
-                .is_some_and(|s| s == "RTLSDRBlog")
-            && matches!(
-                self.args.get("product").map(String::as_str),
-                Some("Blog V4" | "Blog V4L")
-            )
+    pub fn profile(&self) -> ReceiverProfile {
+        receiver_profile(
+            &self.driver,
+            self.args.get("manufacturer").map_or("", String::as_str),
+            self.args.get("product").map_or("", String::as_str),
+        )
+    }
+
+    pub fn receiver_label(&self) -> String {
+        if self.driver != "rtlsdr" {
+            return self.label.clone();
+        }
+        let profile = self.profile();
+        let model = match profile.model {
+            ReceiverModel::BlogV4 => "RTL-SDR Blog V4",
+            ReceiverModel::BlogV4Lite => "RTL-SDR Blog V4 Lite",
+            ReceiverModel::Other => &self.label,
+        };
+        let mode = if profile.direct_sampling {
+            "direct sampling"
+        } else {
+            "tuner mode"
+        };
+        let power = if profile.bias_tee { "on" } else { "off" };
+        format!("{model} — {mode}, bias tee {power}")
     }
 
     fn include_blog_hf(&self, frequencies: &mut Vec<NumericRange>) {
         // SoapyRTLSDR 0.3.4 recognizes V4, but advertises a 24 MHz floor for V4L.
-        if self.blog_v4() && !frequencies.iter().any(|r| r.contains(300_000.0)) {
+        if self.profile().hf_upconverter && !frequencies.iter().any(|r| r.contains(300_000.0)) {
             frequencies.push(NumericRange {
                 minimum: 300_000.0,
                 maximum: 24_000_000.0,
@@ -62,7 +106,7 @@ impl DeviceDescriptor {
         // Recheck at both probe and stream open in case the attached devices changed.
         if self.driver == "rtlsdr" {
             let current = resolve(&self.driver, &self.serial, cancel)?;
-            if current.serial != self.serial {
+            if current.serial != self.serial || current.profile() != self.profile() {
                 return Err("selected RTL-SDR is no longer available; scan again".into());
             }
         }
@@ -280,15 +324,17 @@ fn cs16_scale(device: &Device, selector: &DeviceDescriptor, channel: usize) -> R
     Ok(scale as f32)
 }
 
-fn set_rtl_defaults(device: &Device) -> Result<()> {
-    device.write_setting("direct_samp", "0")?;
-    if device.read_setting("direct_samp")? != "0" {
+fn apply_rtl_profile(device: &Device, profile: ReceiverProfile) -> Result<()> {
+    let direct_sampling = u8::from(profile.direct_sampling).to_string();
+    device.write_setting("direct_samp", &direct_sampling)?;
+    if device.read_setting("direct_samp")? != direct_sampling {
         return Err("SoapyRTLSDR failed to select tuner mode (direct_samp=0)".into());
     }
     // SoapyRTLSDR builds without bias-tee support return an empty setting.
     if !device.read_setting("biastee")?.is_empty() {
-        device.write_setting("biastee", "false")?;
-        if device.read_setting("biastee")? != "false" {
+        let bias_tee = profile.bias_tee.to_string();
+        device.write_setting("biastee", &bias_tee)?;
+        if device.read_setting("biastee")? != bias_tee {
             return Err("SoapyRTLSDR failed to disable bias-tee power".into());
         }
     }
@@ -458,12 +504,13 @@ impl SoapySource {
         let caps = capabilities(&device, selector, channel)?;
         caps.validate(rate, freq_hz, gain)?;
         check_cancel(cancel)?;
+        let profile = selector.profile();
         if selector.driver == "rtlsdr" {
-            set_rtl_defaults(&device)?;
+            apply_rtl_profile(&device, profile)?;
         }
         device.set_sample_rate(Rx, channel, f64::from(rate))?;
         check_cancel(cancel)?;
-        if selector.blog_v4() && freq_hz < 24_000_000 {
+        if profile.hf_upconverter && freq_hz < 24_000_000 {
             device.set_component_frequency(Rx, channel, "RF", freq_hz as f64, ())?;
         } else {
             device.set_frequency(Rx, channel, freq_hz as f64, ())?;
@@ -596,12 +643,13 @@ mod tests {
 
     #[test]
     fn blog_upconverter_extends_stale_driver_range_only_for_matching_usb_identity() {
-        for (driver, manufacturer, product, can_tune_hf) in [
-            ("rtlsdr", "RTLSDRBlog", "Blog V4", true),
-            ("rtlsdr", "RTLSDRBlog", "Blog V4L", true),
-            ("rtlsdr", "RTLSDRBlog", "Blog V3", false),
-            ("rtlsdr", "Other", "Blog V4", false),
-            ("other", "RTLSDRBlog", "Blog V4", false),
+        use ReceiverModel::{BlogV4, BlogV4Lite, Other};
+        for (driver, manufacturer, product, model, can_tune_hf) in [
+            ("rtlsdr", "RTLSDRBlog", "Blog V4", BlogV4, true),
+            ("rtlsdr", "RTLSDRBlog", "Blog V4L", BlogV4Lite, true),
+            ("rtlsdr", "RTLSDRBlog", "Blog V3", Other, false),
+            ("rtlsdr", "Other", "Blog V4", Other, false),
+            ("other", "RTLSDRBlog", "Blog V4", Other, false),
         ] {
             let selector = DeviceDescriptor {
                 driver: driver.into(),
@@ -613,6 +661,15 @@ mod tests {
                 ]
                 .into(),
             };
+            assert_eq!(
+                selector.profile(),
+                ReceiverProfile {
+                    model,
+                    direct_sampling: false,
+                    bias_tee: false,
+                    hf_upconverter: can_tune_hf
+                }
+            );
             let mut caps = Capabilities {
                 channels: 1,
                 formats: vec!["CF32".into()],
