@@ -95,6 +95,9 @@ impl CwDecoder {
         if audio.mono.iter().any(|x| !x.is_finite()) {
             return Err("nonfinite CW audio".into());
         }
+        self.next_index
+            .checked_add(audio.mono.len() as u64)
+            .ok_or("CW audio timeline overflow")?;
         let mut events = Vec::new();
         for sample in audio.mono {
             self.input.push_back(sample);
@@ -116,7 +119,10 @@ impl CwDecoder {
         self.fft
             .process_with_scratch(&mut self.bins, &mut self.scratch);
         let power = |k: usize| self.bins[k].norm_sqr();
-        if index.saturating_sub(self.last_mark) > 2 * u64::from(AUDIO_RATE_HZ) && !self.stable {
+        if index.saturating_sub(self.last_mark) > 2 * u64::from(AUDIO_RATE_HZ)
+            && !self.stable
+            && !self.candidate
+        {
             self.tone = None;
             self.peak = 0.0;
         }
@@ -150,7 +156,12 @@ impl CwDecoder {
         if marked {
             self.peak = self.peak.max(p);
             self.tone = Some(self.tone.map_or(hz, |old| old * 0.90 + hz * 0.10));
-            self.last_mark = index;
+            if self.stable || self.candidate {
+                self.last_mark = index;
+            }
+        } else if self.last_mark == 0 && !self.stable {
+            self.tone = None;
+            self.peak = 0.0;
         }
         if marked != self.candidate {
             self.candidate = marked;
@@ -194,6 +205,8 @@ struct Pulse {
 
 #[derive(Default)]
 struct Timing {
+    #[cfg(test)]
+    forced_dit: Option<f32>,
     observations: VecDeque<Pulse>,
     pending: Vec<Pulse>,
     dit: Option<f32>,
@@ -234,6 +247,10 @@ impl Timing {
     }
 
     fn estimate(&self) -> f32 {
+        #[cfg(test)]
+        if let Some(dit) = self.forced_dit {
+            return dit;
+        }
         // Quantize against the standard 1/3/7-unit duration lattice, fitting
         // both marks and spaces rather than assuming the shortest mark is a dit.
         let score = |dit: f32| {

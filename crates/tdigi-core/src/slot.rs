@@ -33,6 +33,9 @@ impl SlotFramer {
     }
 
     pub fn with_mode(start_utc: OffsetDateTime, mode: Mode) -> Result<Self> {
+        if mode == Mode::Cw {
+            return Err("CW is not a slotted mode".into());
+        }
         let start_ns = start_utc.unix_timestamp_nanos();
         let delay_ns = (-start_ns).rem_euclid(mode.period_nanos());
         let utc = OffsetDateTime::from_unix_timestamp_nanos(start_ns + delay_ns)?;

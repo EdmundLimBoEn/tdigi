@@ -1,10 +1,16 @@
 use super::*;
 use crate::{
-    Cancel,
-    slice::UsbSlice,
-    source::{FileFormat, FileSource, IqSource, SourceInfo},
+    Cancel, Session,
+    config::Slice,
+    decoder::{Mode, Provenance},
+    session::{ReceiveRecord, SessionEvent, SlicePhase},
+    source::{FileFormat, FileSource, GapKind, IqBlock, IqSource, ReadOutcome, SourceInfo},
 };
-use std::{io::Write, time::Instant};
+use std::{
+    io::{BufWriter, Write},
+    path::Path,
+    time::Instant,
+};
 use time::macros::datetime;
 
 const START: OffsetDateTime = datetime!(2026-12-04 12:00 UTC);
@@ -26,6 +32,44 @@ impl Rng {
 // Independent fixture alphabet: test expectations do not come from decoder table.
 fn code(s: &str) -> &str {
     match s {
+        "A" => ".-",
+        "B" => "-...",
+        "D" => "-..",
+        "F" => "..-.",
+        "G" => "--.",
+        "H" => "....",
+        "I" => "..",
+        "J" => ".---",
+        "K" => "-.-",
+        "L" => ".-..",
+        "M" => "--",
+        "N" => "-.",
+        "O" => "---",
+        "P" => ".--.",
+        "R" => ".-.",
+        "U" => "..-",
+        "V" => "...-",
+        "W" => ".--",
+        "X" => "-..-",
+        "Y" => "-.--",
+        "Z" => "--..",
+        "." => ".-.-.-",
+        "," => "--..--",
+        "'" => ".----.",
+        "!" => "-.-.--",
+        "/" => "-..-.",
+        ")" => "-.--.-",
+        ":" => "---...",
+        ";" => "-.-.-.",
+        "-" => "-....-",
+        "_" => "..--.-",
+        "\"" => ".-..-.",
+        "$" => "...-..-",
+        "@" => ".--.-.",
+        "<KA>" => "-.-.-",
+        "<HH>" => "........",
+        "<SOS>" => "...---...",
+        "&" => ".-...",
         "C" => "-.-.",
         "Q" => "--.-",
         "T" => "-",
@@ -132,12 +176,15 @@ fn decode_audio(samples: &[f32], decoder: &mut CwDecoder) -> Vec<CwEvent> {
 
 fn decode_iq(samples: &[Complex32], offset: i64) -> Vec<CwEvent> {
     let mut file = tempfile::NamedTempFile::new().unwrap();
-    for z in samples {
-        file.write_all(&z.re.to_le_bytes()).unwrap();
-        file.write_all(&z.im.to_le_bytes()).unwrap();
+    {
+        let mut writer = BufWriter::new(&mut file);
+        for z in samples {
+            writer.write_all(&z.re.to_le_bytes()).unwrap();
+            writer.write_all(&z.im.to_le_bytes()).unwrap();
+        }
+        writer.flush().unwrap();
     }
-    file.flush().unwrap();
-    let mut source = FileSource::open(
+    let source = FileSource::open(
         file.path(),
         FileFormat::Cf32le,
         SourceInfo {
@@ -147,17 +194,54 @@ fn decode_iq(samples: &[Complex32], offset: i64) -> Vec<CwEvent> {
         },
     )
     .unwrap();
-    let mut slice = UsbSlice::new(RATE, offset).unwrap();
-    let mut decoder = CwDecoder::new(START);
+    let configs = [
+        Slice {
+            name: "cw".into(),
+            mode: Mode::Cw,
+            decoder: "cw".into(),
+            offset_hz: offset,
+        },
+        Slice {
+            name: "other".into(),
+            mode: Mode::Cw,
+            decoder: "cw".into(),
+            offset_hz: 5000,
+        },
+    ];
+    let session =
+        Session::new_multi(Box::new(source), &configs, Path::new("nonexistent-jt9")).unwrap();
     let mut out = Vec::new();
-    while let Some(block) = source.read_block(&Cancel::new()).unwrap() {
-        if let Some(audio) = slice.push(block).unwrap() {
-            out.extend(decoder.push(audio).unwrap());
-        }
-    }
-    if let Some(audio) = slice.finish().unwrap() {
-        out.extend(decoder.push(audio).unwrap());
-    }
+    let mut phases = Vec::new();
+    let stats = session
+        .run_events(
+            &Cancel::new(),
+            |event| match event {
+                SessionEvent::Decode(ReceiveRecord::Cw(record)) => {
+                    assert_eq!(
+                        record.slice, "cw",
+                        "unexpected off-frequency record {record:?}"
+                    );
+                    assert_eq!(record.dial_hz, 14_000_000 + offset);
+                    assert_eq!(record.provenance, Provenance::Replay);
+                    out.push(record.event);
+                }
+                SessionEvent::SliceState(state) => phases.push((state.slice, state.phase)),
+                _ => panic!("unexpected slotted event"),
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        phases,
+        [
+            ("cw".into(), SlicePhase::Capturing),
+            ("other".into(), SlicePhase::Capturing),
+            ("cw".into(), SlicePhase::CaptureEnded),
+            ("other".into(), SlicePhase::CaptureEnded),
+        ]
+    );
+    assert_eq!(stats.captured_samples, samples.len() as u64);
+    assert_eq!(stats.slots_decoded, 0);
     out
 }
 
@@ -216,29 +300,10 @@ fn mutations_fail() {
     assert_ne!(text(&decode_iq(&samples, OFFSET + 1500)), "CQ TEST");
     let samples = audio("CQ TEST", 20.0, 700.0, f32::INFINITY, 0.0);
     let mut decoder = CwDecoder::new(START);
-    // Force a wrong timing unit, bypassing acquisition and estimator.
-    let mut timing = Timing {
-        dit: Some(120.0),
-        ..Timing::default()
-    };
-    let mut output = Vec::new();
-    for (i, mark) in envelope("CQ TEST", AUDIO_RATE_HZ, 20.0, 0.0)
-        .chunk_by(|a, b| a == b)
-        .enumerate()
-    {
-        timing.consume(
-            Pulse {
-                mark: mark[0],
-                ms: mark.len() as f32 / 12.0,
-                end: i as u64,
-                quality: 1.0,
-                tone: 700.0,
-            },
-            START,
-            &mut output,
-        );
-    }
-    assert_ne!(text(&output), "CQ TEST");
+    // Force the wrong timing unit in the actual receiver, including tone extraction.
+    let mut wrong = CwDecoder::new(START);
+    wrong.clock.forced_dit = Some(120.0);
+    assert_ne!(text(&decode_audio(&samples, &mut wrong)), "CQ TEST");
     assert_eq!(text(&decode_audio(&samples, &mut decoder)), "CQ TEST");
 }
 
@@ -254,4 +319,185 @@ fn pure_noise_and_cpu() {
         start.elapsed()
     );
     assert!(text(&output).len() <= 2);
+}
+
+#[test]
+fn rejects_discontinuities() {
+    let mut decoder = CwDecoder::new(START);
+    assert!(
+        decoder
+            .push(AudioBlock {
+                first_index: 1,
+                rate_hz: AUDIO_RATE_HZ,
+                mono: vec![0.0]
+            })
+            .is_err()
+    );
+    assert!(
+        decoder
+            .push(AudioBlock {
+                first_index: 0,
+                rate_hz: 8000,
+                mono: vec![0.0]
+            })
+            .is_err()
+    );
+    assert!(
+        decoder
+            .push(AudioBlock {
+                first_index: 0,
+                rate_hz: AUDIO_RATE_HZ,
+                mono: vec![f32::NAN]
+            })
+            .is_err()
+    );
+    assert!(CwDecoder::with_window(START, 1100.0, 350.0).is_err());
+}
+
+#[test]
+fn measure_audio_snr() {
+    // Sweep below the all-speed IQ guarantee. Fixed seed, not a sensitivity specification.
+    for snr in [12., 9., 6., 3., 0., -3.] {
+        let mut exact = 0;
+        for wpm in [8., 12., 15., 20., 25., 30., 40.] {
+            let samples = audio("CQ TEST 123", wpm, 713.0, snr, 0.04);
+            let events = decode_audio(&samples, &mut CwDecoder::new(START));
+            exact += usize::from(text(&events) == "CQ TEST 123");
+        }
+        eprintln!("audio SNR {snr:>3} dB / 500 Hz: {exact}/7 exact");
+        if snr == 12.0 {
+            assert_eq!(exact, 7);
+        }
+    }
+}
+
+#[test]
+fn alphabet_punctuation_and_prosigns() {
+    let expected = "ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 .,?'!/) :;-_\"$@& <AR> <BT> <KN> <SK> <KA> <HH> <SOS>";
+    let samples = audio(expected, 25.0, 700.0, f32::INFINITY, 0.02);
+    verify(
+        &decode_audio(&samples, &mut CwDecoder::new(START)),
+        expected,
+        25.0,
+        700.0,
+    );
+}
+
+#[test]
+fn tracks_a_drifting_tone() {
+    let marks = envelope("CQ TEST 123", AUDIO_RATE_HZ, 20.0, 0.02);
+    let len = marks.len() as f64;
+    let samples: Vec<f32> = marks
+        .into_iter()
+        .enumerate()
+        .map(|(i, mark)| {
+            let n = i as f64;
+            let cycles = (500.0 * n + 100.0 * n * n / len) / f64::from(AUDIO_RATE_HZ);
+            if mark {
+                (std::f64::consts::TAU * cycles).cos() as f32
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let events = decode_audio(&samples, &mut CwDecoder::new(START));
+    assert_eq!(text(&events), "CQ TEST 123");
+    assert!(events.last().unwrap().tone_hz > events.first().unwrap().tone_hz + 100.0);
+}
+
+#[test]
+fn gaps_reset_pending_symbols_and_publish_slice_state() {
+    struct Gaps {
+        steps: VecDeque<ReadOutcome>,
+        info: SourceInfo,
+        after_gap: bool,
+    }
+    impl IqSource for Gaps {
+        fn info(&self) -> SourceInfo {
+            self.info
+        }
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            Err("test source must use read_next".into())
+        }
+        fn read_next(&mut self, _: &Cancel) -> Result<ReadOutcome> {
+            let step = self.steps.pop_front().unwrap_or(ReadOutcome::End);
+            if self.after_gap {
+                self.info.start_utc = START + Duration::seconds(60);
+            }
+            if matches!(step, ReadOutcome::Gap { .. }) {
+                self.after_gap = true;
+            }
+            Ok(step)
+        }
+    }
+    // Leave a partial character pending before the gap. It must not join the next one.
+    let prefix: Vec<_> = iq("C", 20.0, OFFSET as f32 + 700.0, f32::INFINITY, 0.0)
+        .into_iter()
+        .take((0.8 * RATE as f32) as usize)
+        .collect();
+    let later = START + Duration::seconds(60);
+    let source = Gaps {
+        steps: [
+            ReadOutcome::Block(IqBlock {
+                first_index: 0,
+                samples: prefix,
+            }),
+            ReadOutcome::Gap {
+                kind: GapKind::Discontinuity,
+                missing_samples: None,
+            },
+            ReadOutcome::Block(IqBlock {
+                first_index: 100_000,
+                samples: iq("CQ TEST", 20.0, OFFSET as f32 + 700.0, f32::INFINITY, 0.0),
+            }),
+        ]
+        .into(),
+        info: SourceInfo {
+            rate_hz: RATE,
+            rf_center_hz: 14_000_000,
+            start_utc: START,
+        },
+        after_gap: false,
+    };
+    let session = Session::new_multi(
+        Box::new(source),
+        &[Slice {
+            name: "cw".into(),
+            mode: Mode::Cw,
+            offset_hz: OFFSET,
+            decoder: "cw".into(),
+        }],
+        Path::new("nonexistent-jt9"),
+    )
+    .unwrap();
+    let mut phases = Vec::new();
+    let mut output = Vec::new();
+    let stats = session
+        .run_events(
+            &Cancel::new(),
+            |event| match event {
+                SessionEvent::SliceState(state) => {
+                    assert_eq!(state.slice, "cw");
+                    phases.push(state.phase);
+                }
+                SessionEvent::Decode(ReceiveRecord::Cw(record)) => {
+                    assert!(record.event.utc >= later);
+                    output.push(record.event);
+                }
+                _ => panic!("unexpected event"),
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(stats.unknown_gaps, 1);
+    assert_eq!(
+        phases,
+        [
+            SlicePhase::Capturing,
+            SlicePhase::Gap,
+            SlicePhase::Capturing,
+            SlicePhase::CaptureEnded
+        ]
+    );
+    assert_eq!(text(&output), "CQ TEST");
 }

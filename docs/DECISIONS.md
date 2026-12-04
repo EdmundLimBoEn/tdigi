@@ -59,3 +59,112 @@ Each package includes `RUST-NOTICES.html`, generated from the locked desktop dep
 [docs/SPEC.md](SPEC.md) is the current product spec. Where its original recommendations conflict with the settled decisions above, this document records the later decision. [docs/SPEC-v1.md](SPEC-v1.md) is historical.
 
 The Unix SIGCHLD residual documented in PR #1 is accepted for later work. M1 does not add pidfd signalling or a reaping supervisor.
+
+### Product scope and extension points
+
+TDIGI is receive-only in v1, not an exclusively receive-only project.
+The planned later contesting station is outlined in [ROADMAP.md](ROADMAP.md).
+No transmit paths, TX stubs or CAT writes are implemented in v1.
+
+### CW (streaming Morse reception)
+
+CW uses the existing receive-only USB channelizer and a linked Rust decoder,
+not a jt9 process or a virtual audio device. A YAML slice uses `mode: CW`,
+`decoder: cw`, and an offset measured from the source's RF centre. The CW
+search window is 350–1100 Hz above that slice's USB dial; place the intended
+RF activity frequency 700 Hz above the dial. The band-preset table and
+dedicated panel are owned by the mockup PR.
+
+Each contiguous 12 kHz audio stream is analysed using a Hann-windowed,
+20 ms short-time FFT with 5 ms hops and a 512-point zero-padded transform
+([RustFFT 6.4.1](https://docs.rs/rustfft/6.4.1/rustfft/), MIT OR Apache-2.0,
+already in the lockfile). Peak interpolation estimates the tone; a local
+search tracks within ±85 Hz of the running estimate, and reopens the full
+search window after two seconds of idle. A broadband noise-power estimate,
+decaying peak envelope and two-frame deglitcher separate marks and spaces.
+No third-party decoder source or runtime dependency is added.
+
+The timing lattice follows [ITU-R M.1677-1](https://www.itu.int/rec/R-REC-M.1677-1-200910-I/en):
+one/three-unit marks, one/three/seven-unit spaces. Fit the most recent
+32 durations to the lattice by bounded least-squares search over 24–240 ms
+per dit (50–5 WPM). Buffer the initial symbols until enough observations or
+a long idle gap; do not assume the initial mark is a dit. The alphabet
+includes digits, punctuation and common amateur procedural symbols
+([ARRL operating aids](https://www.arrl.org/quick-reference-operating-aids)).
+Identical on-air patterns are inherently ambiguous: display AR rather than
+'+' and BT rather than '='. A single initial mark cannot uniquely identify
+speed, and clipped characters or unrecognised patterns are not fabricated
+into text. Farnsworth spacing, multiple simultaneous carriers in one CW
+window, QRM, fading, real receiver noise and human-keyed CW are not yet
+qualified. Confidence is a heuristic from spectral prominence and timing
+fit, not a calibrated probability or an extra on-air character.
+
+Each CW slice owns its decoder; it runs immediately on contiguous audio
+blocks while FT8/FT4 slots use their existing workers. At a source gap the
+CW state (including pending letters) is discarded and the new UTC anchor
+used. No fake slots are counted. At EOF only captured, sufficiently
+delimited characters are emitted; no synthetic gap or extra capture time is
+appended. CW-only reception does not resolve or launch jt9.
+
+The controller publishes each decoded character/prosign or word separator
+using the existing bounded record feed. CW records have mode `CW`,
+`slotUtc` (character time, not a UTC slot), slice name, dial Hz, rounded
+`dfHz`, fractional `toneHz`, `wpm`, `confidence`, `message`, and
+provenance; `snrDb` and `dtS` are null, and `lowConfidence` is omitted.
+The dedicated panel must consume these CW fields instead of formatting FT8
+slot metrics. Use the confidence field for the mockup's low-confidence
+styling, with no additional marker. The CW panel binding and default slice
+are handled by the mockup/presets work. Core API: `Session::run_received`
+delivers distinct `ReceiveRecord::Digital` and `ReceiveRecord::Cw` variants;
+the legacy digital-only callbacks explicitly reject CW configurations.
+
+
+The session-owned channel is the internal typed event bus. Slot and streaming
+decoders publish `SessionEvent::Decode`; the capture pipeline publishes
+`SessionEvent::SliceState` on capture, gap and capture end. The controller
+subscribes through `Session::run_events`, retaining the latest state per
+configured slice name and decoding records in the existing bounded feed.
+Capture end is not a guarantee that queued slotted decoding has completed.
+Slice names are unique within a session; the controller's session ID scopes
+that identity. There is no global source or radio singleton.
+
+The separate A2 research prototype used fixed-tone Goertzel detection and
+adaptive timing and passed at 20 WPM/700 Hz and 17 WPM/704 Hz through the
+USB channelizer. This implementation uses the already-linked FFT to search
+and track the tone without a fixed receiver pitch. No prototype or external
+decoder code was copied.
+
+Reproduce the deterministic receiver evidence with
+`cargo test --release -p tdigi-core cw::tests -- --nocapture`. The fixture
+generator is test-only; it supplies independent Morse patterns, ideal keyed
+tones, ±4% uniform timing jitter and seeded Gaussian noise. SNR is mark
+power divided by noise power in 500 Hz bandwidth (not whole-IQ bandwidth).
+
+Local release results (i7-10510U, Rust 1.100.1):
+
+- Real 24 kS/s CF32 IQ file → shared multi-slice session → USB → CW:
+  exact `CQ TEST 0123456789? <AR> <SK> <BT> <KN>` at all seven speeds
+  (8, 12, 15, 20, 25, 30, 40 WPM), clean and +12 dB SNR/500 Hz; offsets
+  493–979 Hz, ±4% jitter. Final WPM estimates were 8.05, 12.12, 15.19,
+  20.00, 25.00, 30.00, 40.00 (worst relative error 1.27%). Final tone
+  estimates within 2 Hz; tests check every event within 35 Hz.
+- Clean direct audio: exact at 5–50 WPM across the tested speed grid.
+  Shorter direct-audio SNR sweep (`CQ TEST 123`, same seven speeds):
+  7/7 exact at +12 and +9 dB, 0/7 at +6, +3, 0 and −3 dB. Lowest
+  tested all-speed audio point was +9 dB, not a receiver sensitivity
+  guarantee; the IQ test qualifies +12 dB.
+- Wrong IQ slice dial (+1500 Hz) and a forced wrong dit length failed
+  exact decode; another slice seeing the tone outside the CW window
+  emitted no records in the IQ sweep. An initial far-out-of-passband
+  noiseless fixture did produce a spurious record in a second slice;
+  finite USB rejection in an ideal infinite-SNR fixture is not qualified
+  as station isolation. Pure seeded white noise (60 s) emitted zero
+  characters in the audio test; no general noise-only false-positive
+  bound is claimed.
+- Decoder-only CPU per CW slice: standalone 60 s white-noise test measured
+  0.07 user + 0.00 system CPU seconds (`/usr/bin/time`, includes fixture
+  generation; ~0.12% of one logical core). This excludes USB channelizer
+  cost and desktop rendering; busy-host wall time is not a CPU estimate.
+- Additional tests cover the complete Latin alphabet, digits, punctuation,
+  prosigns, drifting tone, invalid/discontinuous audio and gap-induced
+  reset with a fresh UTC anchor and typed slice-state events.

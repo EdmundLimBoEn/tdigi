@@ -14,3 +14,22 @@ FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existin
 | crates/tdigi-cli/src/main.rs:196 | warning: FT8/FT4 need the PC clock synchronized to UTC within ~1 s (enable NTP) | Live receive timing reminder. |
 | crates/tdigi-cli/src/main.rs:275 | slice: {name} {mode} offset={signed offset} Hz | Report each slice when more than one is configured. |
 | crates/tdigi-app/src/main.rs:20 | TDIGI — receive-only FT8/FT4 desktop | Desktop CLI description. |
+
+## CW receive decoder strings
+
+No UI copy is introduced by this decoder PR. The mockup/presets PR owns the
+dedicated CW panel.
+
+| Location | Text / format | Purpose |
+| --- | --- | --- |
+| CLI receive output | `{utc} CW {slice} {dial} {tone} Hz {wpm} WPM {confidence} {text}` | Streaming measured CW record. |
+| Configuration validation | receive slices require unique nonempty names and a matching decoder | Reject a mismatched mode/engine or duplicate slice name. |
+| Core API | CW requires contiguous 12 kHz audio | Reject invalid sample rate or a capture discontinuity. |
+| Core API | invalid CW tone window | Reject search limits outside the USB audio passband. |
+| Core API | nonfinite CW audio | Reject invalid samples. |
+| Core API | CW audio timeline overflow | Reject an overflowing sample index. |
+| Core API | CW is not a jt9 mode | Reject use of the slotted jt9 backend for CW. |
+| Core API | CW is not a slotted mode | Reject constructing a UTC slot framer for CW. |
+| Core API | CW reception requires the receive-record callback | Reject using the legacy digital-only callback with a CW slice. |
+| CLI description | TDIGI — receive-only FT8/FT4/CW monitoring | List the available modes. |
+| Desktop CLI description | TDIGI — receive-only FT8/FT4/CW desktop | List the available modes. |

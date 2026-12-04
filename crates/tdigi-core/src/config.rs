@@ -381,8 +381,11 @@ pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Resul
     }
     let mut names = HashSet::new();
     for slice in slices {
-        if slice.decoder != "jt9" || slice.name.trim().is_empty() || !names.insert(&slice.name) {
-            return Err("receive slices require unique nonempty names and jt9 decoder".into());
+        let expected = if slice.mode == Mode::Cw { "cw" } else { "jt9" };
+        if slice.decoder != expected || slice.name.trim().is_empty() || !names.insert(&slice.name) {
+            return Err(
+                "receive slices require unique nonempty names and a matching decoder".into(),
+            );
         }
         validate_channel(rate, slice.offset_hz)?;
         if center <= 0
@@ -639,6 +642,23 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn cw_configuration_requires_its_in_tree_decoder() {
+        let yaml = include_str!("../../../examples/m1-file.yaml")
+            .replace("mode: FT8", "mode: CW")
+            .replace("decoder: jt9", "decoder: cw");
+        let config = parse_config(&yaml).unwrap();
+        assert_eq!(config.slices[0].mode, Mode::Cw);
+        validate(&config, false).unwrap();
+        assert!(
+            validate(
+                &parse_config(&yaml.replace("decoder: cw", "decoder: jt9")).unwrap(),
+                false
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn live_config_radio_options() {
         let good = include_str!("../../../examples/m1-rtl-tcp.yaml");
