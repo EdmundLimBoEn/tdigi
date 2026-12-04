@@ -501,3 +501,18 @@ fn gaps_reset_pending_symbols_and_publish_slice_state() {
     );
     assert_eq!(text(&output), "CQ TEST");
 }
+
+#[test]
+fn reacquires_tone_and_timing_between_stations() {
+    for (first, second) in [(8., 40.), (40., 8.)] {
+        let mut samples = audio("CQ TEST", first, 650.0, f32::INFINITY, 0.0);
+        // Fixture tail (2 s) plus next leading silence (0.5 s).
+        samples.extend(audio("CQ TEST", second, 850.0, f32::INFINITY, 0.0));
+        let events = decode_audio(&samples, &mut CwDecoder::new(START));
+        assert_eq!(text(&events), "CQ TEST CQ TEST", "{first} -> {second}");
+        let first_events = &events[..7];
+        let second_events = &events[8..];
+        verify(first_events, "CQ TEST", first, 650.0);
+        verify(second_events, "CQ TEST", second, 850.0);
+    }
+}

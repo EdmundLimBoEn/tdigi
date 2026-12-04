@@ -75,7 +75,10 @@ function render(snapshot) {
     text("config-label", "");
   }
   text("timing", isLive ? "Live · host UTC sync unmeasured; check NTP." : "");
-  text("decoder-label", effective?.decoderPath ? "Decoder: " + effective.decoderPath : "");
+  const slices = Object.values(state.sliceStates ?? {});
+  text("decoder-label", slices.length ? "Decoders: " + slices.map(slice =>
+    `${slice.slice} · ${slice.mode === "CW" ? "CW (in-tree)" : slice.mode + " (jt9)"} · ${slice.phase}`
+  ).join("; ") : "");
   text("records", state.decodedRecords.toLocaleString());
   for (const [id, counter] of [
     ["slots", "slotsDecoded"], ["dropped", "slotsDropped"], ["clipped", "clippedSamples"],

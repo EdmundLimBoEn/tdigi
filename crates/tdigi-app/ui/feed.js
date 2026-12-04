@@ -9,7 +9,8 @@ export function cells(record) {
   return [
     utc.format(time), sgt.format(time), record.mode,
     ((record.dialHz + record.dfHz) / 1e6).toFixed(6),
-    String(record.dfHz), String(record.snrDb), record.dtS.toFixed(2), record.message
+    String(record.dfHz), record.snrDb == null ? "—" : String(record.snrDb),
+    record.dtS == null ? "—" : record.dtS.toFixed(2), record.message
   ];
 }
 const cq = record => /^CQ(?:\s|$)/.test(record.message);

@@ -29,3 +29,17 @@ assert.equal(nodes["feed-count"].textContent, "0 shown · 1 retained");
 nodes.filter.value = "all";
 nodes.filter.onchange();
 assert.equal(nodes["feed-empty"].hidden, true);
+
+const cw = {
+  ...record, sequence: 2, mode: "CW", dfHz: 700, toneHz: 700.1,
+  snrDb: null, dtS: null, wpm: 20, confidence: 0.9, message: "C"
+};
+assert.deepEqual(cells(cw), [
+  "04/12/2026, 16:00:15", "05/12/2026, 00:00:15", "CW",
+  "14.074700", "700", "—", "—", "C"
+]);
+assert.deepEqual(cells({ ...cw, dtS: undefined, snrDb: undefined }), cells(cw));
+feed.render([{ ...record, sequence: 1 }, cw]);
+assert.deepEqual(feed.body.children[0].children.map(row =>
+  row.children.map(cell => cell.textContent)), [cells(cw), cells(record)]);
+assert.equal(nodes["feed-count"].textContent, "2 shown · 2 retained");
