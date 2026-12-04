@@ -22,7 +22,6 @@ import pefile
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE.parent))
-from notices import PROFILES, WS_NAME, WS_VERSION, ws_copyright
 WS = HERE.parent / "ws"
 LOCK = json.loads((HERE / "msys2.lock.json").read_text())
 POLICY = json.loads((HERE / "decoder-policy.json").read_text())
@@ -229,6 +228,8 @@ def stage_closure(exe, target, root, owners):
 
 
 def deliver_sources(source, root, cache, generated, graph):
+    from notices import PROFILES, WS_NAME, WS_VERSION, ws_copyright
+
     sources = generated / "source"
     sources.mkdir()
     licenses = generated / "licenses"

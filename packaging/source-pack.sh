@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-profile="${3:-windows}"
+case "$(uname -s)" in
+  Linux) profile="${3:-linux}";;
+  *) profile="${3:-windows}";;
+esac
+case "$profile" in linux|windows) ;; *) exit 2;; esac
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
 dest="$(realpath -m "${1:?Output archive required}")"
 mkdir -p "$(dirname "$dest")"
@@ -31,5 +35,8 @@ fi
   fi
   test "$lock_hash" = "$(sha256sum Cargo.lock)"
 )
-python="$(command -v python3 || command -v python)"
-"$python" packaging/reproducible_tar.py "$dest" "$tmp/tdigi" tdigi
+if [[ "$profile" == linux ]]; then
+  python3 packaging/reproducible_tar.py "$dest" "$tmp/tdigi" tdigi
+else
+  tar -czf "$dest" -C "$tmp" tdigi
+fi
