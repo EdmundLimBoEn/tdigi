@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/tdigi-core", "crates/tdigi-cli"]
+members = ["crates/tdigi-core", "crates/tdigi-cli", "crates/tdigi-app"]
+default-members = ["crates/tdigi-core", "crates/tdigi-cli"]
 resolver = "3"
 
 [workspace.package]

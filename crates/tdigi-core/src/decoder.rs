@@ -157,6 +157,8 @@ impl Jt9Backend {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(target_os = "linux")]
+        isolate_host_decoder(&mut command, &self.executable);
         let (mut child, mut tree) = ProcessTree::spawn(&mut command)
             .map_err(|error| format!("could not start {}: {error}", self.executable.display()))?;
         // Drain both pipes concurrently: waiting on a full child pipe would deadlock.
@@ -224,6 +226,40 @@ impl Jt9Backend {
     }
 }
 
+// AppImage's library paths belong to the webview, not a host-installed decoder.
+#[cfg(target_os = "linux")]
+fn isolate_host_decoder(command: &mut Command, executable: &Path) {
+    let Some(root) = env::var_os("APPDIR").and_then(|path| fs::canonicalize(path).ok()) else {
+        return;
+    };
+    if executable.starts_with(&root) {
+        return;
+    }
+    for key in [
+        "PATH",
+        "LD_LIBRARY_PATH",
+        "QT_PLUGIN_PATH",
+        "QT_QPA_PLATFORM_PLUGIN_PATH",
+        "QML2_IMPORT_PATH",
+    ] {
+        if let Some(value) = env::var_os(key) {
+            let paths = host_paths(&root, &value);
+            if paths.is_empty() {
+                command.env_remove(key);
+            } else if let Ok(value) = env::join_paths(paths) {
+                command.env(key, value);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn host_paths(root: &Path, value: &std::ffi::OsStr) -> Vec<PathBuf> {
+    env::split_paths(value)
+        .filter(|path| !fs::canonicalize(path).is_ok_and(|path| path.starts_with(root)))
+        .collect()
+}
+
 fn read_bounded(mut reader: impl Read, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
     let mut bytes = Vec::new();
     let mut buf = [0u8; 4096];
@@ -239,7 +275,7 @@ fn read_bounded(mut reader: impl Read, limit: usize) -> std::io::Result<(Vec<u8>
     }
 }
 
-fn resolve_executable(path: &Path) -> Result<PathBuf> {
+pub fn resolve_executable(path: &Path) -> Result<PathBuf> {
     let is_basename = path.file_name() == Some(path.as_os_str());
     let roots = if is_basename {
         env::var_os("PATH")

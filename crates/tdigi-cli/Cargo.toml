@@ -11,8 +11,6 @@ path = "src/main.rs"
 [dependencies]
 tdigi-core = { path = "../tdigi-core" }
 clap = { version = "4.6", features = ["derive"] }
-serde = { version = "1", features = ["derive"] }
-serde-saphyr = { version = "=2.2.0", default-features = false, features = ["deserialize"] }
 time.workspace = true
 ctrlc = "3"
 

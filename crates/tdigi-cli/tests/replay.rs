@@ -1,6 +1,7 @@
 mod support;
 
 use std::{
+    fs,
     io::{Read, Write},
     net::TcpListener,
     path::Path,
@@ -204,12 +205,34 @@ fn replay_expected_messages() {
         .prefix("tdigi fixture ")
         .tempdir()
         .unwrap();
-    let iq = support::fixture(temp.path());
+    let fixture_dir = temp.path().join("demo-iq");
+    fs::create_dir(&fixture_dir).unwrap();
+    let iq = support::fixture(&fixture_dir);
     let jt9 = support::executable("TDIGI_JT9", "jt9");
     support::export_fixture(&iq);
 
     println!("USB replay:");
     assert_golden(&replay(&iq, &jt9, OFFSET), "usb");
+
+    println!("YAML replay from a different working directory:");
+    let config_dir = temp.path().join("examples");
+    fs::create_dir(&config_dir).unwrap();
+    let config = config_dir.join("m1-file.yaml");
+    fs::write(&config, include_str!("../../../examples/m1-file.yaml")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .current_dir(temp.path())
+        .args(["m1", "replay", "--config"])
+        .arg(&config)
+        .arg("--jt9")
+        .arg(&jt9)
+        .output()
+        .expect("run YAML replay through public CLI");
+    assert!(
+        output.status.success(),
+        "YAML replay failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_golden(&parse_terminal(&output.stdout), "usb");
 
     println!("Wrong dial replay:");
     assert_golden(&replay(&iq, &jt9, 40_000), "none");

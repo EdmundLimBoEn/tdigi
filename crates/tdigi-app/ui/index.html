@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TDIGI — Monitor</title>
+<link rel="stylesheet" href="monitor.css">
+<script type="module" src="ipc.js"></script>
+</head>
+<body>
+<header class="titlebar">
+  <span class="logo" aria-hidden="true">TDG</span>
+  <strong>TDIGI</strong><span class="dim">FT8 monitor</span>
+  <span class="spacer"></span><span id="heartbeat" role="status">Waiting for backend</span>
+  <button id="settings">Settings</button>
+</header>
+<div class="banner" id="swl">SWL MODE — RX ONLY, TX DISABLED</div>
+<main>
+  <section class="receiver" aria-labelledby="receiver-title">
+    <header><h2 id="receiver-title">Receiver</h2><span id="phase" class="pill">idle</span></header>
+    <dl>
+      <div><dt>USB dial</dt><dd id="dial">—</dd></div>
+      <div><dt>RF center</dt><dd id="center">—</dd></div>
+      <div><dt>Sample rate</dt><dd id="rate">—</dd></div>
+      <div><dt>Source</dt><dd id="source">Not selected</dd></div>
+    </dl>
+    <p id="config-label" class="dim">Select a receive YAML in Settings.</p>
+    <p id="decoder-label" class="dim"></p>
+    <div class="controls"><button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button></div>
+    <p id="error" role="alert" hidden></p>
+  </section>
+  <section class="session" aria-labelledby="session-title">
+    <header><h2 id="session-title">FT8 session</h2><span class="dim">jt9 · USB</span></header>
+    <dl>
+      <div><dt>Decoded records</dt><dd id="records">0</dd></div>
+      <div><dt>Decoded slots</dt><dd id="slots">0</dd></div>
+      <div><dt>Dropped slots</dt><dd id="dropped">0</dd></div>
+      <div><dt>Clipped PCM samples</dt><dd id="clipped">0</dd></div>
+    </dl>
+    <p class="dim">Detailed activity and spectrum will be available in the monitor increment.</p>
+  </section>
+</main>
+<footer><span id="utc">UTC —</span><span id="sgt">SGT —</span><span class="spacer"></span><span>Receive only</span></footer>
+<dialog id="drawer">
+  <form id="settings-form">
+    <header><h2>Receive settings</h2><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
+    <label for="config">Receive YAML path</label>
+    <input id="config" type="text" placeholder="/path/to/config.yaml" required>
+    <p>Use an M1 file or rtl_tcp receive configuration. Native USB support is planned.</p>
+    <label for="fallback">Custom jt9 fallback path (optional)</label>
+    <input id="fallback" type="text" placeholder="/absolute/path/to/jt9">
+    <p>Bundled decoder and PATH take precedence.</p>
+    <button id="apply" type="submit">Apply</button>
+  </form>
+</dialog>
+</body>
+</html>

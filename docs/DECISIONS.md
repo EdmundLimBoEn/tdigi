@@ -1,29 +1,59 @@
 # Desktop decisions
 
-- **Platforms:** Windows and Linux only; no macOS. Edserve is a build machine, not a deployed host.
-- **Product:** Tauri with a Rust IQ core when the desktop shell arrives. Existing HTML mockups inform that shell. M1 is a portable core library and thin terminal CLI; no Tauri, HTTP/WebSocket server or daemon.
-- **M1 decoder:** Session-owned jt9 subprocess reads local 12 kHz PCM WAV slots and returns records. This is an intentional staging change from SPEC-v1’s GUI/null-sink/UDP pipeline: it removes device, display, and wall-clock playback dependencies from deterministic CI. The tested, receive-only UDP Decode parser and timed audio blocks are M2 seams, not an active network collector. M2 restores the GUI/48 kHz virtual-audio/UDP path.
-- **M2 audio:** Linux PipeWire/Pulse-compatible named null sink and its monitor. Windows needs a virtual playback/recording endpoint pair. VB-CABLE is closed-source donationware, not approved under the FOSS rule; Faderust Cable (MIT) with usbip-win2 is an experimental FOSS candidate awaiting a signed-driver/Secure Boot and WS input test. Synchronous Audio Router (GPLv3) is another candidate with ASIO host/signing overhead. WASAPI loopback alone is not a recording endpoint for the unmodified GUI.
-- **CI:** ubuntu-latest and windows-latest, native Rust build, lint, unit tests and external decode replay. No physical RF or desktop audio routing in CI.
-- **Licence:** GPL-3.0-or-later (relicensed from CC BY-NC 4.0 on 4 Dec 2026, as SPEC.md §3 #5 recommends; Edmund wants TDIGI FOSS and shareable). TDIGI may now link GPL-compatible libraries in-process (for example SoapySDR modules that load librtlsdr) and bundle GPL decoders such as jt9, provided their licence texts and source offers ship with the installer. M1 itself still runs jt9, ft8sim and rtl_tcp as separate programs. Do not redistribute the official WSJT-X sample WAV until permission is established.
+## Settled for the desktop increment (4 December 2026)
 
+Linux and Windows are required. macOS is desirable, but this increment has no macOS CI requirement. TDIGI runs on the operator's own computer. Edserve is a build and test machine, not a deployed host.
 
-## Edmund's preferences (recorded, not started in M1)
+The desktop app uses Tauri 2.13.0 with a static HTML, CSS and JavaScript UI based on the mockups. The executable and native Arch package are named `tdigi-desktop`; the application name is TDIGI. The existing CLI remains `tdigi`. Both use `tdigi-core`, including its strict YAML receive configuration loader.
 
-- TDIGI should be FOSS: “build our own if we have to.”
-- Ship a GitHub Release installer someone else can download and run.
-- Eventually support built-in RTL-SDR and other SDR devices in the vein of SDR++.
+The app links the Rust core in-process. Passing typed samples, cancellation tokens and structured decodes directly avoids a second executable, an IPC transport for the samples, and sidecar supervision. The independent `jt9` decoder process remains. One worker owns a receive session and can be cancelled on Stop or window close. A faulty native driver could still affect the whole app. In particular, we cannot guarantee bounded shutdown for a native call that does not return.
 
-[docs/SPEC.md](SPEC.md) is the current product spec; [docs/SPEC-v1.md](SPEC-v1.md) is historical.
+M0 adds the shell, real backend heartbeat, minimal session controller and packaging. SWL is permanently locked on. Native SoapySDR and source selection are the next PR (M2); the complete activity feed and spectrum are the following PR (M4). There are no transmit paths, no audio routing for external decoder GUIs, and no remote service in this increment.
 
-## Conflicts with docs/SPEC.md (pending Edmund, not resolved)
+### Receivers and antenna
 
-1. **Platforms:** Edmund chose Windows + Linux only, no macOS; SPEC.md §3 #1 recommends macOS + Windows first-class, Linux best-effort. M1 stays Windows + Linux.
-2. **Licence:** Resolved: GPL-3.0-or-later, as SPEC.md §3 #5 recommends (was CC BY-NC 4.0).
-3. **Closed/paid pieces:** SPEC.md §3 #4 recommends allowing FTDI D3XX and VB-Cable. Edmund wants FOSS / build our own; M1 dependencies stay FOSS-only. Windows virtual audio (Faderust vs building our own vs other) is pending; VB-Cable has not been chosen.
-4. **M1 fixture:** SPEC.md M1 calls for the official WSJT-X sample WAV golden list with at least 90% recovery and SNR within 2 dB. M1 retains in-tree ft8sim-generated fixtures because WAV redistribution permission is unconfirmed.
-5. **Example frequencies/input:** SPEC.md sample config uses 28.074 MHz and Soapy; M1 live defaults stay 20 m / 14.074 MHz via rtl_tcp per kevin, with 40 m fallback.
-6. **Milestone scope:** M0, Tauri, signing and macOS CI are out of scope; M1 remains Rust core + CLI.
-7. **TX:** TX, on-air call and Singapore vs US rules remain later decisions (M11+); M1 has no TX paths.
+Edmund has an RTL-SDR Blog V4 and a passive antenna. Keep bias power off. Use normal tuner mode on the V4 with a V4-aware librtlsdr, rather than the V3's direct-sampling profile. The driver handles the V4's internal HF frequency translation.
 
-All SPEC.md section 3 decisions remain pending Edmund's confirmation where they conflict with these preferences. The Unix SIGCHLD residual documented in PR #1 is accepted for later work; M1 does not add pidfd signalling or a reaping supervisor.
+Use SoapySDR and installed hardware-specific modules as the future native-device layer, retaining file replay and rtl_tcp. This covers RTL-SDR, Airspy, HackRF, LimeSDR and other supported receivers without adding a separate IQ adapter for each. SDRplay's closed API is operator-optional and off by default. Do not bundle it.
+
+The design's 4 December 2026 package inspection found that Arch Extra's [rtl-sdr 1:2.0.3-1](https://archlinux.org/packages/extra/x86_64/rtl-sdr/), [soapysdr 0.9.0-1](https://archlinux.org/packages/extra/x86_64/soapysdr/) and [soapyrtlsdr 0.3.4-2](https://archlinux.org/packages/extra/x86_64/soapyrtlsdr/) form a compatible stack. The native RTL driver has support for [both the V4 and V4L](https://github.com/osmocom/rtl-sdr/blob/v2.0.3/src/tuner_r82xx.c#L1138-L1145), so the conflicting AUR rtl-sdr-blog package is unnecessary. SoapyRTLSDR 0.3.4 has a [V4-specific HF-range check](https://github.com/pothosware/SoapyRTLSDR/blob/soapy-rtlsdr-0.3.4/Settings.cpp#L400-L499); M2 must account for V4L identification and verify tuning readback. This evidence establishes driver support, not physical reception on Edmund's dongle. See [Arch test guide](ARCH-TEST.md).
+
+### Later decoder GUIs and virtual audio (M3)
+
+M1 and M0 use the existing session-owned jt9 subprocess and pass local 12 kHz PCM WAV slots through a private working directory. This deliberately replaces SPEC-v1's GUI/null-sink/UDP pipeline for now. It removes display, audio-device and wall-clock playback dependencies from deterministic FT8 tests. The receive-only UDP Decode parser and timed audio blocks are seams for later decoder work, not an active network collector.
+
+For the later WS, JS8Call and fldigi GUI path, Linux uses a PipeWire or Pulse-compatible named null sink and its monitor. Edmund chose Faderust Cable (MIT) for Windows. Signed-driver installation, Secure Boot and decoder input routing still need qualification in M3. WASAPI loopback alone does not create a recording endpoint for an unmodified decoder GUI. Closed-source VB-CABLE is not the chosen path.
+
+### Decoder lookup and package profiles
+
+The desktop resolves jt9 from its bundled decoder resources first, then searches PATH, then checks an optional absolute custom fallback path. The selected executable is reported. An existing decoder that fails to start is an error, not a reason to silently try another decoder. The CLI keeps its original explicit `--jt9` behavior.
+
+- Native Arch: system wsjtx supplies jt9. Build the pinned AUR qt5-websockets and wsjtx recipes before the native TDIGI package. The native SoapySDR adapter arrives in M2; the M0 package does not yet use it. The `tdigi-arch-x86_64` workflow artifact includes the package, PKGBUILD and exact source archive.
+- Linux AppImage: file replay and rtl_tcp profile, with host wsjtx. No native USB SDK or bundled decoder. The build uses Ubuntu 22.04 as the portable baseline, with extracted AppImage smoke on Ubuntu 24.04.
+- Windows x64 NSIS: file replay and rtl_tcp package profile. CI extracts jt9.exe and its DLL closure from the checksummed official WSJT-X 3.0.2 installer. The installed OS Evergreen WebView2 runtime is a prerequisite. Windows native USB and virtual audio drivers are separate future work. The `tdigi-windows-x86_64` workflow artifact includes the NSIS installer, decoder manifest and notices, TDIGI source archive, and checksummed WSJT-X 3.0.2 source archive.
+
+The M0 desktop controls start file replay only. Live rtl_tcp remains available in the M1 CLI; M2 adds its desktop source selection.
+
+### Build and CI
+
+M1's Ubuntu and Windows core and CLI checks remain headless. Desktop CI builds and tests the Tauri build and launch path separately, including Ubuntu native WebKit smoke, Linux AppImage, native Arch makepkg and Windows NSIS. Rust is pinned to 1.100.1, Tauri to 2.13.0, tauri-build to 2.8.0 and Tauri CLI to 2.13.0. Build commands use the shared Cargo.lock.
+
+CI produces unsigned artifacts, not GitHub Releases. Download the artifact for your platform and check SHA256SUMS before installation. See [Arch test guide](ARCH-TEST.md) for the install and replay steps.
+
+Apply to [SignPath Foundation](https://signpath.org/terms) for free open-source Windows signing before public releases. Establish a verified build and provenance workflow and independent approval. Sign TDIGI's own PE binaries before building the final installer, sign the installer, and verify Authenticode on the distributed files. There is no plan to buy a code-signing certificate. Linux can sign its package and checksum manifest with GPG at release.
+
+### Licence and redistribution
+
+PR #2 owns the change from CC BY-NC 4.0 to GPL-3.0-or-later. Desktop work inherits that change without editing the licence files. It permits linked GPL-compatible libraries and redistributed GPL decoders with their applicable notices and corresponding source. M1 still runs external jt9, ft8sim and rtl_tcp programs independently. Do not redistribute the official WSJT-X sample WAV until permission is established.
+
+CI-stage Windows decoder binaries are accompanied by their hashes, upstream notices and source information. Before publishing a Windows release, trace every redistributed MSYS2 runtime DLL to its exact corresponding source, patches and build scripts. Preserve the applicable LGPL and GCC runtime exception terms, and make the source available with the binary distribution. An upstream repository link alone does not identify the matching MSYS2 source. Audit the shipped AppImage native libraries for the same obligations.
+
+### Open questions for Edmund
+
+- The default Tauri Windows build uses [webview2-com-sys 0.39.1](https://docs.rs/crate/webview2-com-sys/0.39.1/source/src/lib.rs), which statically links Microsoft's WebView2LoaderStatic.lib. Skipping runtime download does not remove this linked SDK component. CI uses the default loader. Before public distribution, decide whether to accept it as a platform component or use a source-built shim based on the [MIT webview loader](https://github.com/webview/webview/blob/master/core/include/webview/detail/platform/windows/webview2/loader.hh). The shim would need an ABI audit and a clean Windows launch test.
+- Official WSJT-X sample WAV redistribution permission remains unresolved. M1 uses its own ft8sim-generated fixture instead.
+- Other radios, TX jurisdiction and on-air call, and logging preferences remain decisions for their original milestones. M0 has no TX paths.
+
+[docs/SPEC.md](SPEC.md) is the current product spec. Where its original recommendations conflict with the settled decisions above, this document records the later decision. [docs/SPEC-v1.md](SPEC-v1.md) is historical.
+
+The Unix SIGCHLD residual documented in PR #1 is accepted for later work. M1 does not add pidfd signalling or a reaping supervisor.
