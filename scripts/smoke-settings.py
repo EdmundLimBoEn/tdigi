@@ -15,7 +15,7 @@ wrapper_dir = settings_tmp / "bin"
 wrapper_dir.mkdir()
 wrapper = wrapper_dir / "jt9"
 wrapper.write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
-                   f"with open({str(argv_log)!r}, 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                   f"if sys.argv[1:] != ['--help']:\n with open({str(argv_log)!r}, 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
                    f"os.execv({str(real_jt9)!r}, [{str(real_jt9)!r}, *sys.argv[1:]])\n")
 wrapper.chmod(0o755)
 env = dict(os.environ, PATH=str(wrapper_dir) + os.pathsep + os.environ["PATH"])
@@ -148,7 +148,9 @@ try:
     assert general["call"]=="N1DQ" and general["grid"]=="FN42hn",general
     assert not general["preferences"]["reporter"]["enabled"] and general["preferences"]["reporter"]["sent"]==0
     assert general["preferences"]["clockSync"]=="unavailable" and general["clockUi"]=="Unavailable",general
-    rebased=settings_obs["rebased"]["observation"]["preferences"]["settings"]
+    rebase_obs=settings_obs["rebased"]["observation"]
+    assert rebase_obs["customForeground"] == "rgb(255, 255, 255)" and rebase_obs["confidenceUnderline"] == "underline",rebase_obs
+    rebased=rebase_obs["preferences"]["settings"]
     assert rebased["station"]["antenna"] == "External antenna" and rebased["highlights"]["cq"]["fg"] == "#ffffff",rebased
     mixed=settings_obs["mixed"]
     assert {s["mode"] for s in mixed["state"]["sessionRequested"]["slices"]}=={"FT8","FT4"},mixed
