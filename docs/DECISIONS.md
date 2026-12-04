@@ -142,6 +142,21 @@ USB channelizer. This implementation uses the already-linked FFT to search
 and track the tone without a fixed receiver pitch. No prototype or external
 decoder code was copied.
 
+The decoder gates character emission on a sustained spectral tone-to-noise
+ratio. Three consecutive mark frames must reach 40× the mean out-of-lobe
+noise-bin power to open the squelch; once open, 24× refreshes a two-second
+hold. This is a tone SNR proxy, not a calibrated RF SNR measurement. At least
+one confirmed mark and character confidence of 0.05 are required; the gate
+prefers omissions to weak-signal false copy. Timing observations still
+contribute to reacquisition, and word boundaries are emitted only on a
+confirmed mark. The fixed 384-clip benchmark (manifest SHA-256
+`a02a7768359690a551a0f97f371106beddd245d80a159f39639c8479a6342a07`)
+retained +10 dB selected-carrier CER of 1.33%, and reduced −5 dB insertions
+from 932 (selected) / 929 (auto) to zero, at the cost of 1,195 deletions and
+five substitutions per tuning mode. This is a receiver squelch trade-off,
+not improved weak-signal recovery. Eight minutes of noise still yielded no
+false characters. The PR body contains full paired measurements.
+
 Reproduce the deterministic receiver evidence with
 `cargo test --release -p tdigi-core cw::tests -- --nocapture`. The fixture
 generator is test-only; it supplies independent Morse patterns, ideal keyed
