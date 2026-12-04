@@ -42,7 +42,7 @@ export class Scope {
     new ResizeObserver(() => this.schedule()).observe(this.canvas);
   }
   update(state) {
-    if (this.sessionId !== state.sessionId) {
+    if (this.sessionId !== state.sessionId || this.receiverId !== state.listen?.receiverId) {
       this.sessionId = state.sessionId;
       this.frame = null;
       this.delivered = 0;

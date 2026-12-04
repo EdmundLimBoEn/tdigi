@@ -78,8 +78,8 @@ messages or invented station details are displayed.
 | `crates/tdigi-app/ui/index.html:45–47` | Freq (MHz); −; +; Decrease frequency; Increase frequency; Fine step | Decimal frequency entry, mode-dependent precision and accessible step controls. |
 | `crates/tdigi-app/ui/index.html:48–54` | Volume; AGC; Squelch (dBFS); Off; Filter low (Hz); Filter high (Hz); BFO (Hz); De-emphasis (µs); 50; 75 | Audio and signed passband parameters with explicit units; mode-specific settings. |
 | `crates/tdigi-app/ui/listen.js:158` | Enter MHz with up to six decimal places | Invalid frequency entry message. |
-| `crates/tdigi-app/ui/listen.js:250–256` | Tuning; Listening; Settling; Audio unavailable; Centre unverified; {backend error}; {mode} · {dial MHz} ▾ | Actual listener state and compact settings summary. |
-| `crates/tdigi-app/ui/listen.js:259` | {min MHz}–{max MHz} MHz | Fixed-source tuning bound tooltip. |
+| `crates/tdigi-app/ui/listen.js:252–258` | Tuning; Listening; Settling; Audio unavailable; Centre unverified; {backend error}; {mode} · {dial MHz} ▾ | Actual listener state and compact settings summary. |
+| `crates/tdigi-app/ui/listen.js:261` | {min MHz}–{max MHz} MHz | Fixed-source tuning bound tooltip. |
 | `crates/tdigi-app/ui/ipc.js:273,299` | Gesture timeout: {description}; Screenshot timeout: {stage} | Smoke-only Xvfb diagnostics. |
 | `crates/tdigi-app/src/audio.rs:385` | Audio output unavailable; disable and enable Listen to retry | Device error and retry action. |
 | `crates/tdigi-app/src/audio.rs:473–524` | No audio output device; No supported mono or stereo PCM audio output configuration; Unsupported PCM audio output format; {CPAL backend error} | Honest error states for missing, incompatible or failed audio output. |

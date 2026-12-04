@@ -37,6 +37,7 @@ pub struct VfoState {
     pub audio_stats: Option<AudioSinkStats>,
     pub zoom_drops: u64,
     pub monitor_drops: u64,
+    pub pcm_write_drops: u64,
     pub intentional_discard_samples: u64,
     pub scope_view: ScopeView,
 }
@@ -129,6 +130,7 @@ impl VfoState {
             audio_stats: None,
             zoom_drops: 0,
             monitor_drops: 0,
+            pcm_write_drops: 0,
             intentional_discard_samples: 0,
             scope_view: ScopeView::full(info.rf_center_hz, info.rate_hz),
         }
@@ -261,7 +263,8 @@ impl Runtime {
                         let mut applied = state.clone();
                         applied.phase = "listening";
                         applied.output_rate_hz = Some(sink.rate_hz());
-                        applied.monitor_drops = loss + sink_drops;
+                        applied.monitor_drops = loss;
+                        applied.pcm_write_drops = sink_drops;
                         applied.audio_stats = Some(sink.stats());
                         applied.zoom_drops = audio_zoom_loss.load(Relaxed);
                         let _ = tx.send(SessionEvent::VfoState(applied));
@@ -269,7 +272,8 @@ impl Runtime {
                     let frames = dsp.as_mut().unwrap().push(&block.block.samples)?;
                     // Drop old-revision PCM before it reaches a device.
                     let latest = audio_current.lock().unwrap().0.clone();
-                    if latest.enabled
+                    if audio_loss.load(Relaxed) == loss
+                        && latest.enabled
                         && latest.revision == state.revision
                         && latest.rf_epoch == state.rf_epoch
                     {
@@ -279,7 +283,8 @@ impl Runtime {
                             let mut applied = latest;
                             applied.phase = "listening";
                             applied.output_rate_hz = Some(sink.rate_hz());
-                            applied.monitor_drops = loss + sink_drops;
+                            applied.monitor_drops = loss;
+                            applied.pcm_write_drops = sink_drops;
                             applied.zoom_drops = audio_zoom_loss.load(Relaxed);
                             applied.audio_stats = Some(sink.stats());
                             let _ = tx.send(SessionEvent::VfoState(applied));
@@ -343,6 +348,14 @@ impl Runtime {
                 let spectrum = spectrum.as_mut().unwrap();
                 let mapping = spectrum.mapping();
                 spectrum.push(&block.block.samples, |bins| {
+                    if zoom_loss.load(Relaxed) != loss {
+                        return;
+                    }
+                    let current = zoom_current.lock().unwrap();
+                    if current.0.rf_epoch != state.rf_epoch || current.1.revision != view.revision {
+                        return;
+                    }
+                    drop(current);
                     observer(block.info, state.rf_epoch, view, mapping, bins)
                 });
             }

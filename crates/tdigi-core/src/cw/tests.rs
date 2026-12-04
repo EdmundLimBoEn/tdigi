@@ -501,3 +501,170 @@ fn gaps_reset_pending_symbols_and_publish_slice_state() {
     );
     assert_eq!(text(&output), "CQ TEST");
 }
+
+#[test]
+fn stopping_receiver_a_does_not_reset_receiver_b_with_same_local_ids() {
+    use crate::{
+        listen::{ListenMode, NullSink, VfoPlan},
+        session::{Monitor, MonitorControl, VfoState},
+        spectrum::ScopeView,
+    };
+    use std::sync::{Arc, Barrier};
+    struct Source {
+        info: SourceInfo,
+        samples: Arc<Vec<Complex32>>,
+        index: usize,
+        started: Arc<Barrier>,
+        wait_for_a: Option<Cancel>,
+    }
+    impl IqSource for Source {
+        fn info(&self) -> SourceInfo {
+            self.info
+        }
+        fn read_block(&mut self, cancel: &Cancel) -> crate::Result<Option<IqBlock>> {
+            if self.index == 0 {
+                self.started.wait();
+            }
+            if self.index >= RATE as usize / 4
+                && let Some(a) = self.wait_for_a.take()
+            {
+                let deadline = Instant::now() + std::time::Duration::from_secs(10);
+                while !a.is_cancelled() && !cancel.is_cancelled() {
+                    if Instant::now() >= deadline {
+                        return Err("receiver A never stopped".into());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+            if self.index == self.samples.len() {
+                return Ok(None);
+            }
+            let end = (self.index + 192).min(self.samples.len());
+            let block = IqBlock {
+                first_index: self.index as u64,
+                samples: self.samples[self.index..end].to_vec(),
+            };
+            self.index = end;
+            Ok(Some(block))
+        }
+    }
+    let a_cancel = Cancel::new();
+    let started = Arc::new(Barrier::new(2));
+    let samples = Arc::new(iq("CQ TEST", 20.0, OFFSET as f32 + 700.0, 40.0, 0.0));
+    std::thread::scope(|scope| {
+        let other_cancel = a_cancel.clone();
+        let source_a = Source {
+            info: SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: 14_000_000,
+                start_utc: START,
+            },
+            samples: Arc::clone(&samples),
+            index: 0,
+            started: Arc::clone(&started),
+            wait_for_a: None,
+        };
+        let source_b = Source {
+            info: SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: 7_000_000,
+                start_utc: START,
+            },
+            samples: Arc::clone(&samples),
+            index: 0,
+            started,
+            wait_for_a: Some(a_cancel.clone()),
+        };
+        let a = scope.spawn(move || {
+            let config = [Slice {
+                name: "cw".into(),
+                offset_hz: OFFSET,
+                mode: Mode::Cw,
+                decoder: "cw".into(),
+            }];
+            let mut state = VfoState::initial(&source_a, 1, 14_000_000 + OFFSET);
+            state.receiver_id = "a".into();
+            let control = MonitorControl::default();
+            control.listen(
+                1,
+                true,
+                VfoPlan::new(14_000_000 + OFFSET + 100, ListenMode::Cw),
+            );
+            let stopped = other_cancel.clone();
+            Session::new_multi(Box::new(source_a), &config, Path::new("not-used"))
+                .unwrap()
+                .run_monitored(
+                    &other_cancel,
+                    |event| {
+                        if let SessionEvent::VfoState(vfo) = event {
+                            assert_eq!(vfo.receiver_id, "a");
+                            if vfo.revision == 1 && vfo.phase == "listening" {
+                                stopped.cancel();
+                            }
+                        }
+                    },
+                    Monitor {
+                        control,
+                        state,
+                        view: ScopeView::full(14_000_000, RATE),
+                        offline_drain: false,
+                        sink: Box::new(|| Ok(Box::new(NullSink::new(48_000)))),
+                        observer: Box::new(|_, _, _, _, _| {}),
+                    },
+                )
+                .unwrap()
+        });
+        let b = scope.spawn(move || {
+            let config = [Slice {
+                name: "cw".into(),
+                offset_hz: OFFSET,
+                mode: Mode::Cw,
+                decoder: "cw".into(),
+            }];
+            let mut state = VfoState::initial(&source_b, 1, 7_000_000 + OFFSET);
+            state.receiver_id = "b".into();
+            let control = MonitorControl::default();
+            let mut text = String::new();
+            let stats = Session::new_multi(Box::new(source_b), &config, Path::new("not-used"))
+                .unwrap()
+                .run_monitored(
+                    &Cancel::new(),
+                    |event| match event {
+                        SessionEvent::SliceState(slice) => {
+                            assert_eq!(slice.receiver_id, "b");
+                            assert_eq!(slice.session_id, 1);
+                            assert_eq!(slice.rf_epoch, 0);
+                        }
+                        SessionEvent::DecodeInEpoch {
+                            context,
+                            record: ReceiveRecord::Cw(record),
+                        } => {
+                            assert_eq!(context.receiver_id, "b");
+                            assert_eq!(context.session_id, 1);
+                            assert_eq!(context.rf_epoch, 0);
+                            assert_eq!(record.dial_hz, 7_000_000 + OFFSET);
+                            text.push_str(&record.event.text);
+                        }
+                        _ => {}
+                    },
+                    Monitor {
+                        control,
+                        state,
+                        view: ScopeView::full(7_000_000, RATE),
+                        offline_drain: true,
+                        sink: Box::new(|| Ok(Box::new(NullSink::new(48_000)))),
+                        observer: Box::new(|_, _, _, _, _| {}),
+                    },
+                )
+                .unwrap();
+            assert_eq!(text.trim(), "CQ TEST");
+            stats
+        });
+        let a_stats = a.join().unwrap();
+        let b_stats = b.join().unwrap();
+        assert!(a_cancel.is_cancelled());
+        assert!(a_stats.captured_samples < b_stats.captured_samples);
+        assert_eq!(b_stats.captured_samples, samples.len() as u64);
+        assert_eq!(b_stats.unknown_gaps, 0);
+    });
+}

@@ -38,7 +38,7 @@ export function frequencyAt(view, fraction) {
 export function adjustEdge(plan, which, hz) {
   const {extent} = modeSpecs[plan.mode];
   if (extent) {
-    const width = clamp(Math.abs(Math.round(hz)), ...extent);
+    const width = clamp(Math.round(which === "low" ? -hz : hz), ...extent);
     return {...plan, lowHz: -width, highHz: width};
   }
   const [min, max] = plan.mode === "USB" ? [100, 3600] : [-3600, -100];
@@ -66,7 +66,7 @@ function adjustEdgeWithinSpan(plan, which, hz, radio) {
   const low = radio.centerHz - half + guard - plan.dialHz;
   const high = radio.centerHz + half - guard - plan.dialHz;
   let bound;
-  if (modeSpecs[plan.mode].extent) bound = Math.min(-low, high);
+  if (modeSpecs[plan.mode].extent) bound = Math.min(-low, high) * (which === "low" ? -1 : 1);
   else bound = which === "low" ? Math.max(low, hz) : Math.min(high, hz);
   const limited = adjustEdge(plan, which, bound);
   return withinSpan(limited, radio) ? limited : plan;
@@ -194,9 +194,11 @@ export class ListenControls {
 
   update(state) {
     if (!state) return;
-    if (this.sessionId !== state.sessionId) this.requestId = 0;
+    const receiverChanged = this.receiverId !== state.listen?.receiverId || this.sessionId !== state.sessionId;
+    if (receiverChanged) this.requestId = 0;
     this.requestId = Math.max(this.requestId ?? 0, state.listenRequestId ?? 0);
-    if (this.sessionId !== state.sessionId || this.radioEpoch !== state.listen?.rfEpoch) {
+    if (receiverChanged || this.radioEpoch !== state.listen?.rfEpoch) {
+      this.receiverId = state.listen?.receiverId;
       this.sessionId = state.sessionId;
       this.radioEpoch = state.listen?.rfEpoch;
       this.drag = null;
@@ -281,6 +283,18 @@ export class ListenControls {
     this.writeControls();
   }
 
+  async recoverCommand(error, queue) {
+    if (String(error?.code).startsWith("Stale")) {
+      queue.clear();
+      try {
+        this.render(await this.invoke("get_state"));
+      } catch {
+        // Keep the original command error visible if recovery also fails.
+      }
+    }
+    this.showError(error);
+  }
+
   change(patch, enabled, viewRevision = null) {
     if (!this.live || !this.target?.plan) return;
     const target = this.target;
@@ -294,12 +308,12 @@ export class ListenControls {
 
   async sendListen(change) {
     const radio = this.radio;
-    if (!this.live || radio.sessionId !== change.sessionId || radio.rfEpoch !== change.rfEpoch) return;
+    if (!this.live || radio.receiverId !== change.receiverId || radio.sessionId !== change.sessionId || radio.rfEpoch !== change.rfEpoch) return;
     try {
       this.render(await this.invoke("set_listen", {request: {receiverId: radio.receiverId, sessionId: radio.sessionId,
         vfoId: radio.vfoId, baseVfoRevision: radio.revision, rfEpoch: change.rfEpoch, baseViewRevision: change.viewRevision,
         requestId: ++this.requestId, enabled: change.enabled, plan: change.plan}}));
-    } catch (error) { this.showError(error); }
+    } catch (error) { await this.recoverCommand(error, this.listenCommands); }
   }
 
   setView(view) {
@@ -308,17 +322,17 @@ export class ListenControls {
     const rfEpoch = frame.rfEpoch ?? frame.epoch;
     if (rfEpoch !== this.radio.rfEpoch) return;
     this.viewTarget = view;
-    this.viewCommands.submit({...view, sessionId: this.radio.sessionId, rfEpoch});
+    this.viewCommands.submit({...view, receiverId: this.radio.receiverId, sessionId: this.radio.sessionId, rfEpoch});
   }
 
   async sendView(change) {
     const state = this.getState(), radio = state?.listen;
-    if (!this.live || radio.sessionId !== change.sessionId || radio.rfEpoch !== change.rfEpoch) return;
+    if (!this.live || radio.receiverId !== change.receiverId || radio.sessionId !== change.sessionId || radio.rfEpoch !== change.rfEpoch) return;
     try {
       this.render(await this.invoke("set_scope_view", {receiverId: radio.receiverId,
         sessionId: radio.sessionId, rfEpoch: change.rfEpoch, baseViewRevision: state.scopeView?.revision ?? 0,
         centerHz: change.centerHz, spanHz: change.spanHz}));
-    } catch (error) { this.showError(error); }
+    } catch (error) { await this.recoverCommand(error, this.viewCommands); }
   }
 
   overlay() {

@@ -20,6 +20,7 @@ assert.deepEqual(clampView(0, 30000, source), {centerHz:13945000,spanHz:30000});
 assert.equal(frequencyAt(view, 1), 14169999);
 assert.equal(frequencyAt(view, .6), 14074000);
 assert.deepEqual(adjustEdge({mode:"AM", lowHz:-5000, highHz:5000}, "low", -17000), {mode:"AM", lowHz:-8000, highHz:8000});
+assert.deepEqual(adjustEdge({mode:"AM", lowHz:-5000, highHz:5000}, "low", 6000), {mode:"AM", lowHz:-2000, highHz:2000});
 assert.deepEqual(adjustEdge({mode:"USB", lowHz:300, highHz:2700}, "low", 3000), {mode:"USB", lowHz:2400, highHz:2700});
 assert.deepEqual(adjustEdge({mode:"LSB", lowHz:-2700, highHz:-300}, "high", -2900), {mode:"LSB", lowHz:-2700, highHz:-2400});
 
