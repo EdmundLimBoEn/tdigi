@@ -82,8 +82,8 @@ def check_absent_external(env):
     except FileNotFoundError:
         pass
     for key in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
-        if env.get(key):
-            root = Path(env[key])
+        if env.get(key.upper()):
+            root = Path(env[key.upper()])
             roots.extend(root / suffix for suffix in ("wsjtx", "WSJT/wsjtx", "Programs/wsjtx"))
     for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         for view in (winreg.KEY_WOW64_32KEY, winreg.KEY_WOW64_64KEY):
@@ -106,8 +106,8 @@ def main():
     for arg in ("install", "fixture", "simulator", "reference", "report"):
         parser.add_argument(f"--{arg}", type=Path)
     args = parser.parse_args()
-    env = dict(os.environ)
-    env["PATH"] = os.pathsep.join([str(Path(env["SystemRoot"]) / "System32"), env["SystemRoot"]])
+    env = {key.upper(): value for key, value in os.environ.items()}
+    env["PATH"] = os.pathsep.join([str(Path(env["SYSTEMROOT"]) / "System32"), env["SYSTEMROOT"]])
     for key in ("TDIGI_JT9", "TDIGI_FT8SIM", "TDIGI_WS_REFERENCE", "TDIGI_FIXTURE_DIR"):
         env.pop(key, None)
     check_absent_external(env)

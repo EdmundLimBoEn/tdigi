@@ -47,6 +47,10 @@ test -d "$appdir"
 for name in WebKitNetworkProcess WebKitWebProcess libwebkit2gtkinjectedbundle.so libwebkit2gtk-4.1.so.0 libjavascriptcoregtk-4.1.so.0 libgtk-3.so.0; do
     test -n "$(find "$appdir" -name "$name" -print -quit)"
 done
+bash packaging/appimage/test-bwrap-wrapper.sh
+python3 packaging/appimage/relocate-webkit.py "$appdir" > /out/product/webkit-relocation.txt
+python3 packaging/appimage/stage-webkit-helpers.py "$appdir" > /out/product/webkit-helpers.txt
+python3 packaging/appimage/complete-gui-closure.py "$appdir" > /out/product/gui-closure.txt
 resource="$appdir/usr/lib/TDIGI"
 python3 packaging/appimage/stage-decoder.py /work/ws/build/jt9 "$resource/decoders/ws"
 mv "$resource/decoders/ws/origins.json" /work/ws/decoder-origins.json
@@ -77,7 +81,9 @@ python3 packaging/appimage/verify-appdir.py verify /work/final-image/squashfs-ro
     gfortran --version
     dpkg-query -W -f='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n'
     printf '\nSizes (bytes):\n'
-    du -sb "$appdir" "$resource/decoders/ws"
-    stat --printf='%s %n\n' "$OUTPUT"
+    du -sb "$appdir"
+    du -sb "$resource/decoders/ws"
+    du -sb /work/final-image/squashfs-root
+    stat --printf='%s %n\n' "$OUTPUT" /out/product/*source.tar*
 } > /out/product/build-manifest.txt
 (cd /out/product && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)

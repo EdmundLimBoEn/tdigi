@@ -67,16 +67,32 @@ def check_bundle_maps(pid, root):
         descendants.update(added)
     mapped = set()
     commands = set()
+    namespaces = []
+    nested = False
     for child in descendants:
         proc = pathlib.Path(f"/proc/{child}")
+        try:
+            for field in (proc/"status").read_text().splitlines():
+                if field.startswith("NSpid:"):
+                    namespaces.append(f"pid {child}: {field}")
+                    nested |= len(field.split()) > 2
+                    break
+        except OSError:
+            pass
         try:
             commands.add(str((proc/"exe").resolve(strict=True)))
         except OSError:
             # WebKit's sandbox can make its process exe link unreadable.
             try:
                 arg0 = os.fsdecode((proc/"cmdline").read_bytes().split(b"\0", 1)[0])
-                if pathlib.Path(arg0).is_absolute():
+                path = pathlib.Path(arg0)
+                if path.is_absolute():
                     commands.add(arg0)
+                elif path.name in {"WebKitWebProcess", "WebKitNetworkProcess", "bwrap", "xdg-dbus-proxy"}:
+                    # The relocated executable paths are relative to AppRun's usr cwd.
+                    candidate = (root/"usr"/path).resolve()
+                    if candidate.is_relative_to(root) and candidate.is_file():
+                        commands.add(str(candidate))
             except OSError:
                 pass
         try:
@@ -87,10 +103,13 @@ def check_bundle_maps(pid, root):
         except OSError:
             pass
     (out/"library-maps.txt").write_text("\n".join(sorted(commands | mapped)) + "\n")
+    (out/"process-namespaces.txt").write_text("\n".join(namespaces) + "\n")
     for component in ["libgtk-3.so", "libwebkit2gtk-4.1.so", "libjavascriptcoregtk-4.1.so"]:
         found = [pathlib.Path(path) for path in mapped if pathlib.Path(path).name.startswith(component)]
         assert found and all(path.is_relative_to(root) for path in found), (component, found)
     assert any(pathlib.Path(command).name == "WebKitWebProcess" and pathlib.Path(command).is_relative_to(root) for command in commands), commands
+    if os.environ.get("WEBKIT_FORCE_SANDBOX") == "1":
+        assert nested or any(pathlib.Path(command).name == "bwrap" and pathlib.Path(command).is_relative_to(root) for command in commands), (commands, namespaces)
 
 def run(config, filename, capture=False):
     report = out / filename

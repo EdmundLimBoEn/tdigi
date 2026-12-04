@@ -24,6 +24,8 @@ fi
 (cd /build/product && sha256sum -c SHA256SUMS)
 (cd /build/fixture && sha256sum -c SHA256SUMS)
 useradd -m -s /bin/bash tdigi
+su -s /bin/bash tdigi -c 'bwrap --ro-bind / / --proc /proc --dev /dev --unshare-all /bin/true'
+echo "Nonroot nested bubblewrap user namespace verified" > /out/sandbox.txt
 mkdir -p /out/positive /out/extracted /out/mutation /out/restored
 chown tdigi:tdigi /out/{positive,extracted,mutation,restored}
-su -s /bin/bash tdigi -c 'env -u TDIGI_JT9 -u TDIGI_FT8SIM -u TDIGI_FIXTURE_DIR -u LD_LIBRARY_PATH -u LD_PRELOAD bash /repo/packaging/appimage/smoke-user.sh'
+su -s /bin/bash tdigi -c 'env -u TDIGI_JT9 -u TDIGI_FT8SIM -u TDIGI_FIXTURE_DIR -u LD_LIBRARY_PATH -u LD_PRELOAD -u WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS WEBKIT_FORCE_SANDBOX=1 bash /repo/packaging/appimage/smoke-user.sh'

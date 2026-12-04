@@ -6,7 +6,7 @@
     "source": "https://github.com/AppImage/AppImageKit/tree/5735cc5bed206497cddfbd2a75e1982c2606c35d"
   },
   "linuxdeploy-07333c6-x86_64.AppImage": {
-    "url": "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-07333c6-x86_64.AppImage",
+    "url": "https://github.com/tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage",
     "sha256": "36a2d7e274d12e1050d0e9ecfe11d339ed54720b2bec464c286d53f8b07f5c62",
     "cache": "linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage",
     "source": "https://github.com/linuxdeploy/linuxdeploy/tree/07333c6e942c7d71782b66be924c5d867f9dfdfc"

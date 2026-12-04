@@ -11,8 +11,11 @@ bash packaging/appimage/smoke.sh archlinux:latest dist/appimage-build dist/smoke
 The portable build uses the digest-pinned Jammy base in `Dockerfile`.
 There is no system jt9 or GUI library inside either test image; only display,
 screenshot and sandbox helpers are installed. The Tauri AppImage AppDir is
-assembled first; then the private Ws decoder ELF closure is inserted and the
-output-only plugin creates the final image. A clean nonroot replay checks DOM
+assembled first; then the private WS decoder ELF closure is inserted and the
+output-only plugin creates the final image. WebKit helper relocation preserves
+host sandbox bind paths; bubblewrap and the DBus proxy are bundled. The host
+ABI remains glibc, GL/Mesa, X11/Wayland, fontconfig/freetype and the GUI compiler
+runtime (the decoder retains its separate runtime). A clean nonroot replay checks DOM
 rows, exact decoder path, library origins and a missing-decoder mutation.
 
 ## Jammy input lock
