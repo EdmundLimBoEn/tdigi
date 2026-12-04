@@ -250,6 +250,7 @@ pub struct Status {
     pub sequence: u64,
     pub phase: Phase,
     config_revision: u64,
+    plan_revision: u64,
     retuning: bool,
     decoding_paused: bool,
     swl_locked: bool,
@@ -343,6 +344,7 @@ impl Default for Status {
             sequence: 0,
             phase: Phase::Idle,
             config_revision: 0,
+            plan_revision: 0,
             retuning: false,
             decoding_paused: false,
             swl_locked: true,
@@ -493,6 +495,21 @@ impl Inner {
         Ok(())
     }
     fn apply(&mut self, plan: Applied) {
+        let plan_key = |plan: &Applied| {
+            serde_json::json!([
+                plan.config.source,
+                plan.config.slices,
+                plan.config.depth,
+                plan.decoder_fallback
+            ])
+        };
+        if self
+            .applied
+            .as_ref()
+            .is_none_or(|old| plan_key(old) != plan_key(&plan))
+        {
+            self.state.plan_revision += 1;
+        }
         self.state.requested = Some(plan.requested());
         self.state.capabilities = plan.capabilities.clone();
         self.applied = Some(plan);
@@ -726,10 +743,78 @@ impl Controller {
         }
     }
 
-    pub fn apply_settings(
+    pub fn revoke_reporting(&self) -> Result<(), CommandError> {
+        let mut inner = self.0.lock().unwrap();
+        inner.revoke_reporting()?;
+        inner.state.config_revision += 1;
+        inner.state.sequence += 1;
+        let candidate = inner.settings.clone();
+        // An in-flight Apply owns the file and will persist the revocation
+        // when it returns. The network gate has already closed.
+        if let Some(file) = &mut inner.settings_file {
+            file.save(candidate).map_err(settings_error)?;
+        }
+        Ok(())
+    }
+
+    pub fn reload_settings(&self) -> Result<(), CommandError> {
+        let probe = self.reserve_probe(None)?;
+        let path = self
+            .0
+            .lock()
+            .unwrap()
+            .settings_path
+            .clone()
+            .ok_or_else(|| settings_error("No settings file to reload"))?;
+        let mut file = SettingsFile::load(&path).map_err(settings_error)?;
+        let applied = if file.settings.source.is_some() {
+            Some(Applied::from_settings(&file.settings, &probe.cancel)?)
+        } else {
+            None
+        };
+        let mut inner = self.0.lock().unwrap();
+        if inner.closing {
+            return Err(settings_error("Window is closing"));
+        }
+        let mut candidate = file.settings.clone();
+        // Reloading another writer must not grant consent on this instance.
+        if candidate.reporting.psk_reporter.enabled
+            && !inner
+                .settings
+                .reporting
+                .psk_reporter
+                .eligible(&candidate.station)
+        {
+            candidate.reporting.psk_reporter.revoke();
+            file.save(candidate.clone()).map_err(settings_error)?;
+        }
+        inner.settings_file = Some(file);
+        inner.settings_error = None;
+        inner.settings = candidate;
+        inner.configure_reporter()?;
+        if let Some(plan) = applied {
+            inner.apply(plan);
+        } else {
+            if inner.applied.take().is_some() {
+                inner.state.plan_revision += 1;
+            }
+            inner.state.requested = None;
+            inner.state.capabilities = None;
+            inner.state.config_revision += 1;
+            inner.state.sequence += 1;
+        }
+        Ok(())
+    }
+
+    pub fn apply_settings(&self, revision: u64, candidate: Settings) -> Result<(), CommandError> {
+        self.apply_settings_with(revision, candidate, || {})
+    }
+
+    fn apply_settings_with(
         &self,
         revision: u64,
         mut candidate: Settings,
+        before_write: impl FnOnce(),
     ) -> Result<(), CommandError> {
         let mut inner = self.0.lock().unwrap();
         let disabling = !candidate.reporting.psk_reporter.enabled;
@@ -805,6 +890,7 @@ impl Controller {
         let revocation = inner.reporter_revocation;
         let mut file = inner.settings_file.take();
         drop(inner);
+        before_write();
         let mut result = file
             .as_mut()
             .map_or(Ok(()), |file| file.save(candidate.clone()));
@@ -813,15 +899,21 @@ impl Controller {
                 .as_ref()
                 .is_err_and(|error| error.is::<DurabilityUncertain>());
         let mut inner = self.0.lock().unwrap();
-        if committed
-            && candidate.reporting.psk_reporter.enabled
-            && revocation != inner.reporter_revocation
-        {
+        if committed && revocation != inner.reporter_revocation {
             // A revoke arriving during the write wins over that write.
             candidate.reporting.psk_reporter.revoke();
             result = file
                 .as_mut()
                 .map_or(Ok(()), |file| file.save(candidate.clone()));
+        }
+        if !committed
+            && revocation != inner.reporter_revocation
+            && let Some(file) = &mut file
+            && let Err(error) = file.save(inner.settings.clone())
+        {
+            inner.state.last_error = Some(settings_error(format!(
+                "PSK Reporter disabled locally; settings not saved: {error}"
+            )));
         }
         inner.probe = None;
         inner.settings_file = file;
@@ -830,10 +922,6 @@ impl Controller {
             let reporter_result = inner.configure_reporter();
             if let Some(plan) = applied {
                 inner.apply(plan);
-                if inner.state.phase == Phase::Running {
-                    // Presentation settings don't change the running slice availability.
-                    inner.state.session_revision = Some(inner.state.config_revision);
-                }
             } else {
                 inner.state.config_revision += 1;
                 inner.state.sequence += 1;
@@ -988,7 +1076,13 @@ impl Controller {
                 receiver.gain,
             )?;
             candidate.set_band(source, meters).map_err(settings_error)?;
-            old.with_settings(&candidate)?
+            let plan = old.with_settings(&candidate)?;
+            if plan.requested().dial_hz != dial {
+                return Err(settings_error(
+                    "Requested dial is not the primary frequency of this band plan",
+                ));
+            }
+            plan
         } else {
             let adjusted = old.updated(receiver)?;
             candidate.replace_runtime(adjusted.config.clone());
@@ -1118,6 +1212,14 @@ impl Controller {
     }
 
     pub fn auto_start(&self, resource: PathBuf) -> Result<Status, CommandError> {
+        self.auto_start_with(resource, Applied::auto_detect)
+    }
+
+    fn auto_start_with(
+        &self,
+        resource: PathBuf,
+        detect: impl FnOnce(&Cancel) -> Result<Option<Applied>, CommandError>,
+    ) -> Result<Status, CommandError> {
         let settings = {
             let mut inner = self.0.lock().unwrap();
             if inner.startup_done || inner.settings_path.is_none() {
@@ -1133,16 +1235,11 @@ impl Controller {
             inner.settings.clone()
         };
         let probe = self.reserve_probe(None)?;
-        let result = if settings.source.is_some() {
-            Applied::from_settings(&settings, &probe.cancel)
-                .map(|plan| Some((plan, settings, false)))
+        let detect_source = settings.source.is_none();
+        let result = if detect_source {
+            detect(&probe.cancel)
         } else {
-            Applied::auto_detect(&probe.cancel).and_then(|plan| {
-                plan.map(|plan| {
-                    select_runtime(&settings, plan).map(|(plan, candidate)| (plan, candidate, true))
-                })
-                .transpose()
-            })
+            Applied::from_settings(&settings, &probe.cancel).map(Some)
         };
         let revision = {
             let mut inner = self.0.lock().unwrap();
@@ -1150,8 +1247,9 @@ impl Controller {
                 return Ok(inner.state.status.clone());
             }
             match result.and_then(|plan| {
-                if let Some((plan, candidate, persist)) = plan {
-                    if persist {
+                if let Some(plan) = plan {
+                    if detect_source {
+                        let (plan, candidate) = select_runtime(&inner.settings, plan)?;
                         inner.save_apply(plan, candidate)?;
                     } else {
                         inner.apply(plan);
@@ -1239,7 +1337,7 @@ impl Controller {
             state.session_revision = state
                 .session_requested
                 .as_ref()
-                .map(|_| state.config_revision);
+                .map(|_| state.plan_revision);
             state.spectrum_sequence = 0;
             state.spectrum_produced = 0;
             (state.status.clone(), cancel, input)
@@ -1266,9 +1364,10 @@ impl Controller {
             let stopping = inner.state.phase == Phase::Stopping;
             if result.is_err()
                 && !stopping
-                && let Some((plan, _)) = inner.pending_band.take()
+                && let Some((plan, candidate, _)) = inner.pending_band.take()
             {
                 // Keep the attempted band editable without persisting unverified readback.
+                inner.settings = candidate;
                 inner.apply(plan);
             }
             let state = &mut inner.state;
@@ -1327,7 +1426,7 @@ impl Controller {
                 inner.settings = plan.imported_settings.clone().expect("path input settings");
                 inner.apply(plan.clone());
                 inner.state.session_requested = inner.state.requested.clone();
-                inner.state.session_revision = Some(inner.state.config_revision);
+                inner.state.session_revision = Some(inner.state.plan_revision);
                 plan
             }
         };
@@ -1401,6 +1500,7 @@ impl Controller {
             state.scope_view = Some(view);
             state.phase = Phase::Running;
             state.sequence += 1;
+            inner.reporter.set_session_live(requested.source != "file");
             inner.progress = Some(session.progress());
             inner.monitor = Some(control.clone());
             inner.decoder_resource = resource.to_owned();
@@ -1491,7 +1591,7 @@ impl Controller {
                         inner.apply(plan);
                         let state = &mut inner.state;
                         state.session_requested = state.requested.clone();
-                        state.session_revision = Some(state.config_revision);
+                        state.session_revision = Some(state.plan_revision);
                         let offset = state.session_requested.as_ref().unwrap().offset_hz;
                         let paused = outcome.provenance != CentreProvenance::Verified;
                         state.decoding_paused = paused;

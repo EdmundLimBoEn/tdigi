@@ -237,6 +237,32 @@ async fn apply_settings(
 }
 
 #[tauri::command]
+async fn revoke_reporting(
+    controller: State<'_, Controller>,
+) -> Result<controller::SettingsView, CommandError> {
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        controller.revoke_reporting()?;
+        Ok(controller.settings_view())
+    })
+    .await
+    .map_err(|e| CommandError::new("Worker", e, None))?
+}
+
+#[tauri::command]
+async fn reload_settings(
+    controller: State<'_, Controller>,
+) -> Result<controller::SettingsView, CommandError> {
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        controller.reload_settings()?;
+        Ok(controller.settings_view())
+    })
+    .await
+    .map_err(|e| CommandError::new("Worker", e, None))?
+}
+
+#[tauri::command]
 fn band_presets() -> &'static [tdigi_core::bands::BandPreset] {
     tdigi_core::bands::PRESETS
 }
@@ -699,6 +725,8 @@ fn main() {
             get_state,
             get_settings,
             apply_settings,
+            revoke_reporting,
+            reload_settings,
             view_ready,
             list_sources,
             select_source,

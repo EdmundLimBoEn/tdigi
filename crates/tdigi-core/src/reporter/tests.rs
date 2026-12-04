@@ -557,3 +557,78 @@ fn sequence_wrap_and_first_three_descriptor_packets() {
     assert!(!connection.templates_due(Duration::from_secs(3601)));
     assert!(connection.templates_due(Duration::from_secs(3602)));
 }
+
+#[test]
+fn antenna_change_preserves_dedupe_and_counters() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let (reporter, clock) = fake_reporter(Box::new(move || Ok(vec![address])), 4);
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE)));
+    advance(&reporter, &clock, 300);
+    receive(&listener);
+    wait(&reporter, |s| s.sent == 1);
+    reporter
+        .configure(Some(Receiver {
+            antenna: "vertical".into(),
+            ..receiver()
+        }))
+        .unwrap();
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE + 300)));
+    assert_eq!(reporter.status().sent, 1);
+    assert_eq!(reporter.status().deduplicated, 1);
+    assert_eq!(reporter.status().queued, 0);
+}
+
+#[test]
+fn eligibility_tracks_current_live_digital_slices() {
+    let reporter = Reporter::offline();
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.set_session_live(true);
+    reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+    reporter.on_event(&slice(0, Mode::Ft4, 14_080_000));
+    assert!(reporter.status().eligible);
+    for (mode, dial) in [(Mode::Ft8, 14_074_000), (Mode::Ft4, 14_080_000)] {
+        let SessionEvent::SliceState(mut s) = slice(1, mode, dial) else {
+            unreachable!()
+        };
+        s.phase = SlicePhase::OutsideUsableSpan;
+        s.offset_hz = None;
+        reporter.on_event(&SessionEvent::SliceState(s));
+    }
+    assert!(!reporter.status().eligible);
+    reporter.clear_session();
+    reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+    assert!(!reporter.status().eligible);
+}
+
+#[test]
+fn revoke_while_socket_setup_is_blocked() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let (called, started) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let gate = Mutex::new(gate);
+    let (mut reporter, clock) = fake_reporter(Box::new(move || Ok(vec![address])), 2);
+    Arc::get_mut(&mut Arc::get_mut(&mut reporter.0).unwrap().0)
+        .unwrap()
+        .open_connection = Box::new(move |addresses| {
+        called.send(()).unwrap();
+        gate.lock().unwrap().recv().unwrap();
+        Connection::open(addresses)
+    });
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE)));
+    advance(&reporter, &clock, 300);
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    reporter.configure(None).unwrap();
+    assert_eq!(reporter.status().queued, 0);
+    release.send(()).unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    assert!(listener.recv(&mut [0u8; 952]).is_err());
+    assert_eq!(reporter.status().sent, 0);
+}

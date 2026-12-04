@@ -118,7 +118,7 @@ function render(snapshot) {
   const preferences = drawer.preferences.snapshot;
   const bandPlan = preferences?.settings.receive_plan;
   const selectedBand = bandPlan?.kind === "band" && preferences.revision === state.configRevision &&
-      (!state.sessionId || state.sessionRevision === state.configRevision || state.phase === "idle")
+      (!state.sessionId || state.sessionRevision === (state.planRevision ?? state.configRevision) || state.phase === "idle")
     ? bands.find(band=>band.meters===bandPlan.meters) : bandFor(bands, plan?.dialHz);
   if (!state.retuning && !commandPending) inFlightBand = null;
   text("band", selectedBand ? selectedBand.meters + " m" : "");
@@ -135,7 +135,7 @@ function render(snapshot) {
   text("gain", effective?.gainDb == null ? gain : (selectedPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
   const sourceNames = { file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR" };
   const label = selectedPlan ? sourceNames[selectedPlan.source] + " · " + selectedPlan.label : "Choose a source in Settings.";
-  const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== state.configRevision
+  const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== (state.planRevision ?? state.configRevision)
     ? " · Next: " + sourceNames[requested.source] + " · " + mhz(requested.dialHz) : "";
   const shortDevice = selectedPlan?.label.split(" — ")[0].split(" · RX")[0];
   text("source", selectedPlan ? (selectedPlan.source === "soapy" ? shortDevice : sourceNames[selectedPlan.source]) : label);
@@ -591,7 +591,8 @@ async function settingsCheckpoint(stage, observation = {}) {
       ...observation, preferences, drawer:el("drawer").open, tab:drawer.preferences.activeTab,
       rows:[...el("panels").querySelectorAll(".row")].map(row => ({
         message:row.querySelector(".message")?.textContent, mode:row.dataset.mode, highlight:row.dataset.highlight,
-        background:getComputedStyle(row).backgroundColor, color:getComputedStyle(row).color
+        background:getComputedStyle(row).backgroundColor, color:getComputedStyle(row).color,
+        cells:Object.fromEntries([...row.cells].map(cell => [cell.className,getComputedStyle(cell).color]))
       }))
     }})) return;
     await new Promise(resolve => setTimeout(resolve,75));
@@ -671,6 +672,8 @@ async function settingsChecks() {
   if(cw?.checked) cw.click();
   el("tab-audio").click();
   change("audio-output","smoke-null");
+  el("tab-advanced").click();
+  change("decode-depth","deep");
   await settingsApply();
   el("tab-reporting").click();
   el("reporting-enabled").click();
@@ -696,12 +699,36 @@ async function settingsChecks() {
     await new Promise(resolve=>setTimeout(resolve,200));
   }
   await settingsCheckpoint("reporting",{status:el("reporting-state").textContent,sent:el("reporting-sent").textContent});
+  // Start Apply, then click Disable while the drawer is still busy.
+  change("station-antenna","Updated antenna");
+  el("preferences-apply").click();
+  if (!drawer.busy) throw new Error("Apply not in flight");
   el("reporting-disable").click();
   await waitFor(()=>!drawer.busy && !prefs.snapshot.reporter.enabled,"Immediate reporter disable");
+  await prefs.refresh();
+  await settingsCheckpoint("revoked");
+  el("dismiss").click();
+  await settingsCheckpoint("default-colors");
+  await drawer.open();
+  el("tab-colors").click();
+  for (const rule of ["new_grid","new_dxcc"]) if(!el("rule-"+rule).checked) el("rule-"+rule).click();
+  if(el("rule-cq").checked) el("rule-cq").click();
+  if(el("rule-own_call").checked) el("rule-own_call").click();
+  await settingsApply();
+  el("dismiss").click();
+  await settingsCheckpoint("dxcc");
+  await drawer.open();
+  el("tab-colors").click();
+  el("rule-new_dxcc").click();
+  await settingsApply();
+  el("dismiss").click();
+  await settingsCheckpoint("grid");
+  await drawer.open();
   el("tab-general").click();
   change("my-call","K1ABC");
   el("tab-colors").click();
   change("bg-own_call","#1b1f2a");
+  if(!el("rule-own_call").checked) el("rule-own_call").click();
   for (const rule of ["new_grid","new_dxcc"]) if(!el("rule-"+rule).checked) el("rule-"+rule).click();
   if(el("rule-cq").checked) el("rule-cq").click();
   await settingsApply();
@@ -709,6 +736,12 @@ async function settingsChecks() {
   await settingsCheckpoint("colors-feed",{sameSession:state.sessionId===firstSession});
   el("stop").click();
   await waitFor(()=>!active(state),"Stop receive");
+  await drawer.open();
+  el("tab-colors").click();
+  change("fg-own_call","#86efac");
+  await settingsApply();
+  el("dismiss").click();
+  await settingsCheckpoint("stopped-colors");
   await drawer.open();
   el("tab-frequencies").click();
   change("frequency-band","20");

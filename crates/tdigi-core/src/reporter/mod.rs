@@ -169,6 +169,7 @@ struct Sent {
 #[derive(Default)]
 struct State {
     generation: u64,
+    live_session: bool,
     receiver: Option<Receiver>,
     status: ReporterStatus,
     slices: HashMap<(String, u64, String), SliceState>,
@@ -184,6 +185,17 @@ struct State {
 }
 
 impl State {
+    fn update_eligibility(&mut self) {
+        self.status.eligible = self.receiver.is_some()
+            && self.live_session
+            && self.slices.values().any(|s| {
+                matches!(s.mode, Mode::Ft8 | Mode::Ft4)
+                    && s.offset_hz.is_some()
+                    && s.phase == SlicePhase::Capturing
+                    && self.epochs.get(&(s.receiver_id.clone(), s.session_id)) == Some(&s.rf_epoch)
+            });
+    }
+
     fn expire(&mut self, now: Duration) {
         self.sent
             .retain(|_, s| now.saturating_sub(s.at) < REPEAT_INTERVAL);
@@ -255,6 +267,7 @@ impl State {
 }
 
 type Clock = dyn Fn() -> (Duration, Option<u32>) + Send + Sync;
+type OpenConnection = dyn Fn(Vec<SocketAddr>) -> io::Result<Connection> + Send + Sync;
 type Resolve = dyn Fn() -> io::Result<Vec<SocketAddr>> + Send + Sync;
 type SendDatagram = dyn Fn(&UdpSocket, &[u8]) -> io::Result<usize> + Send + Sync;
 
@@ -263,6 +276,7 @@ struct Shared {
     changed: Condvar,
     clock: Box<Clock>,
     resolve: Box<Resolve>,
+    open_connection: Box<OpenConnection>,
     send_datagram: Box<SendDatagram>,
     interval: Duration,
     limit: usize,
@@ -346,6 +360,7 @@ impl Reporter {
             changed: Condvar::new(),
             clock,
             resolve,
+            open_connection: Box::new(Connection::open),
             send_datagram,
             interval,
             limit,
@@ -401,6 +416,15 @@ impl Reporter {
         if state.receiver == receiver {
             return Ok(());
         }
+        if let (Some(old), Some(new)) = (&state.receiver, &receiver)
+            && old.call == new.call
+            && old.grid == new.grid
+        {
+            state.receiver = receiver;
+            state.generation = state.generation.wrapping_add(1);
+            shared.changed.notify_one();
+            return Ok(());
+        }
         // Lock is also held during the final nonblocking send; when disable
         // returns, there can be no new send from the former consent.
         state.generation = state.generation.wrapping_add(1);
@@ -437,6 +461,7 @@ impl Reporter {
             state.status.eligible = false;
             state.status.queued = 0;
         }
+        state.update_eligibility();
         shared.changed.notify_one();
         Ok(())
     }
@@ -447,8 +472,15 @@ impl Reporter {
 
     /// The controller calls this at session boundaries, rejecting late events.
     /// Already-admitted spots retain their immutable observed RF and UTC.
+    pub fn set_session_live(&self, live: bool) {
+        let mut state = self.shared().state.lock().unwrap();
+        state.live_session = live;
+        state.update_eligibility();
+    }
+
     pub fn clear_session(&self) {
         let mut state = self.shared().state.lock().unwrap();
+        state.live_session = false;
         state.slices.clear();
         state.epochs.clear();
         state.status.eligible = false;
@@ -533,7 +565,6 @@ impl Reporter {
                 {
                     return;
                 }
-                state.status.eligible = decode.provenance == Provenance::Live;
                 let Some(spot) = parsed.and_then(|parsed| {
                     Spot::from_decode(decode, state.receiver.as_ref().unwrap(), parsed)
                 }) else {
@@ -553,6 +584,7 @@ impl Reporter {
             }
             _ => {}
         }
+        state.update_eligibility();
     }
 }
 
@@ -671,12 +703,13 @@ fn run(shared: Arc<Shared>) {
             // DNS and socket construction are off the ingestion/UI path. A
             // separate generation check after DNS closes the revocation race.
             drop(state);
-            let addresses = (shared.resolve)();
+            let opened =
+                (shared.resolve)().and_then(|addresses| (shared.open_connection)(addresses));
             state = shared.state.lock().unwrap();
             if state.shutdown || state.generation != generation {
                 continue;
             }
-            match addresses.and_then(Connection::open) {
+            match opened {
                 Ok(socket) => connection = Some(socket),
                 Err(error) => state.failed(&error.to_string(), (shared.clock)().0, Some(utc)),
             }

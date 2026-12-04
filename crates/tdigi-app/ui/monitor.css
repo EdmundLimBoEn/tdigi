@@ -209,7 +209,9 @@ dialog p:empty { display: none; }
 .color-rule { display: grid; grid-template-columns: minmax(0,1fr) 86px 86px; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
 .color-rule .check-label { margin-top: 28px; }
 .row[data-highlight] { background: var(--highlight-bg); color: var(--highlight-fg); }
-.row[data-highlight] td { color: inherit; }
+.row[data-highlight="new_grid"] .dt,.row[data-highlight="new_grid"] .fr,
+.row[data-highlight="new_dxcc"] .dt,.row[data-highlight="new_dxcc"] .fr { color: #fdba74; }
+.row[data-highlight][data-custom-highlight] td { color: var(--highlight-fg); }
 .row[data-highlight] .message { border-inline-start: 2px solid currentColor; }
 .row[data-highlight="new_grid"] .message { border-inline-start-style: dotted; }
 .row[data-highlight="new_dxcc"] .message { border-inline-start-style: dashed; }

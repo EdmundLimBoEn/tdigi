@@ -859,3 +859,178 @@ fn auto_start_restores_custom_decoder_fallback() {
         .unwrap();
     assert!(status.success());
 }
+
+#[test]
+fn dedicated_revoke_wins_during_apply() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_millis(600)))
+        .unwrap();
+    let controller = Controller::default().with_settings_smoke(true);
+    controller
+        .set_loopback_reporter(listener.local_addr().unwrap())
+        .unwrap();
+    controller.configure_startup(path.clone());
+    let mut candidate = controller.settings_view().settings;
+    candidate.station.call = "N1DQ".into();
+    candidate.station.grid = "FN42".into();
+    controller.apply_settings(0, candidate).unwrap();
+    let mut candidate = controller.settings_view().settings;
+    candidate.reporting.psk_reporter.enabled = true;
+    controller.apply_settings(1, candidate.clone()).unwrap();
+    let reporter = controller.0.lock().unwrap().reporter.clone();
+    use tdigi_core::{
+        decoder::{Mode, Provenance},
+        session::SlicePhase,
+    };
+    reporter.set_session_live(true);
+    reporter.on_event(&SessionEvent::SliceState(SliceState {
+        slice: "ft8".into(),
+        mode: Mode::Ft8,
+        phase: SlicePhase::Capturing,
+        receiver_id: "test".into(),
+        session_id: 1,
+        rf_epoch: 0,
+        dial_hz: 14_074_000,
+        offset_hz: Some(24_000),
+    }));
+    reporter.on_event(&SessionEvent::DecodeInEpoch {
+        context: RfContext {
+            receiver_id: "test".into(),
+            session_id: 1,
+            rf_epoch: 0,
+            slice_id: "ft8".into(),
+        },
+        record: ReceiveRecord::Digital(Decode {
+            slot_utc: time::OffsetDateTime::now_utc(),
+            snr_db: -10,
+            dt_s: 0.0,
+            df_hz: 1200,
+            mode: Mode::Ft8,
+            message: "CQ W1AW FN31".into(),
+            slice: "ft8".into(),
+            dial_hz: 14_074_000,
+            low_confidence: false,
+            off_air: None,
+            provenance: Provenance::Live,
+        }),
+    });
+    assert_eq!(reporter.status().queued, 1);
+    candidate.station.antenna = "New antenna".into();
+    controller
+        .apply_settings_with(2, candidate, || {
+            controller.revoke_reporting().unwrap();
+            assert!(!controller.settings_view().reporter.enabled);
+        })
+        .unwrap();
+    assert!(!controller.settings_view().reporter.enabled);
+    assert!(listener.recv(&mut [0; 952]).is_err());
+    assert_eq!(reporter.status().queued, 0);
+    assert!(
+        !SettingsFile::load(&path)
+            .unwrap()
+            .settings
+            .reporting
+            .psk_reporter
+            .enabled
+    );
+}
+
+#[test]
+fn startup_detection_uses_current_consent() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let controller = Controller::default()
+        .with_settings_smoke(true)
+        .with_offline_reporter(true);
+    controller.configure_startup(path.clone());
+    let mut candidate = controller.settings_view().settings;
+    candidate.station.call = "N1DQ".into();
+    candidate.station.grid = "FN42".into();
+    controller.apply_settings(0, candidate).unwrap();
+    let mut candidate = controller.settings_view().settings;
+    candidate.reporting.psk_reporter.enabled = true;
+    controller.apply_settings(1, candidate).unwrap();
+    controller
+        .auto_start_with(temp.path().into(), |cancel| {
+            controller.revoke_reporting().unwrap();
+            Applied::select(rtl("127.0.0.1:1234".into()), &Catalog::default(), cancel).map(Some)
+        })
+        .unwrap();
+    assert!(!controller.settings_view().reporter.enabled);
+    assert!(
+        !SettingsFile::load(&path)
+            .unwrap()
+            .settings
+            .reporting
+            .psk_reporter
+            .enabled
+    );
+    controller.stop(controller.snapshot().session_id);
+}
+
+#[test]
+fn receiver_apply_rejects_silent_primary_dial_change() {
+    let controller = Controller::default().with_settings_smoke(true);
+    let selected = controller
+        .select_source(0, rtl("127.0.0.1:1234".into()))
+        .unwrap();
+    let mut request = receiver(240_000, 14_050_000);
+    request.offset_hz = 30_000;
+    assert!(
+        controller
+            .set_receiver(selected.config_revision, request)
+            .is_err()
+    );
+    assert_eq!(
+        controller.snapshot().requested.as_ref().unwrap().dial_hz,
+        14_074_000
+    );
+    assert_eq!(
+        controller.snapshot().config_revision,
+        selected.config_revision
+    );
+}
+
+#[test]
+fn presentation_apply_keeps_receive_plan_revision() {
+    let controller = Controller::default().with_settings_smoke(true);
+    let selected = controller
+        .select_source(0, rtl("127.0.0.1:1234".into()))
+        .unwrap();
+    let mut candidate = controller.settings_view().settings;
+    candidate.highlights.cq.enabled = false;
+    controller
+        .apply_settings(selected.config_revision, candidate)
+        .unwrap();
+    assert_eq!(controller.snapshot().plan_revision, selected.plan_revision);
+}
+
+#[test]
+fn stale_writer_can_reload_and_reapply() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let controller = Controller::default().with_settings_smoke(true);
+    controller.configure_startup(path.clone());
+    let mut writer = SettingsFile::load(&path).unwrap();
+    let mut candidate = writer.settings.clone();
+    candidate.station.antenna = "Other writer".into();
+    writer.save(candidate).unwrap();
+    let mut draft = controller.settings_view().settings;
+    draft.station.antenna = "My draft".into();
+    assert!(controller.apply_settings(0, draft.clone()).is_err());
+    controller.reload_settings().unwrap();
+    assert_eq!(
+        controller.settings_view().settings.station.antenna,
+        "Other writer"
+    );
+    controller
+        .apply_settings(controller.settings_view().revision, draft)
+        .unwrap();
+    assert_eq!(
+        SettingsFile::load(&path).unwrap().settings.station.antenna,
+        "My draft"
+    );
+}

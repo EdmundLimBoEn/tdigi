@@ -9,6 +9,16 @@ tmp, out = pathlib.Path(tmp), pathlib.Path(out)
 from array import array
 settings_tmp = tmp / "settings-smoke"
 settings_tmp.mkdir()
+real_jt9 = pathlib.Path(shutil.which("jt9")).resolve()
+argv_log = settings_tmp / "jt9-argv.jsonl"
+wrapper_dir = settings_tmp / "bin"
+wrapper_dir.mkdir()
+wrapper = wrapper_dir / "jt9"
+wrapper.write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
+                   f"with open({str(argv_log)!r}, 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                   f"os.execv({str(real_jt9)!r}, [{str(real_jt9)!r}, *sys.argv[1:]])\n")
+wrapper.chmod(0o755)
+env = dict(os.environ, PATH=str(wrapper_dir) + os.pathsep + os.environ["PATH"])
 samples = array("f")
 samples.frombytes((tmp / "combined-iq/combined.cf32").read_bytes())
 if sys.byteorder != "little":
@@ -98,7 +108,7 @@ def settings_run(stages,first):
     observed={}
     failure = settings_tmp / "failure.json"
     failure.unlink(missing_ok=True)
-    with subprocess.Popen(args,cwd=tmp) as process:
+    with subprocess.Popen(args,cwd=tmp,env=env) as process:
         try:
             for stage in stages:
                 checkpoint=settings_tmp/(stage+".json")
@@ -127,7 +137,7 @@ def settings_run(stages,first):
     return observed
 
 try:
-    settings_obs=settings_run(["general","mixed","reporting","colors-feed","frequencies","feed-ft4-only","done"],True)
+    settings_obs=settings_run(["general","mixed","reporting","revoked","default-colors","dxcc","grid","colors-feed","stopped-colors","frequencies","feed-ft4-only","done"],True)
     general=settings_obs["general"]["observation"]
     assert all(general[key] for key in ["keyboardTab","invalidFocus","invalidUntouched","cancelDiscarded"]),general
     assert general["call"]=="N1DQ" and general["grid"]=="FN42hn",general
@@ -144,10 +154,25 @@ try:
     assert mixed["state"]["listen"]["audioStats"]["observedFrames"]>=4800
     reporting=settings_obs["reporting"]["observation"]["preferences"]["reporter"]
     assert reporting["enabled"] and reporting["sent"]>0 and datagrams,reporting
+    revoked=settings_obs["revoked"]["observation"]["preferences"]["reporter"]
+    assert not revoked["enabled"] and revoked["queued"]==0
+    assert revoked["datagrams"]==len(datagrams), (revoked, len(datagrams))
+    fixture_messages={"CQ K1ABC FN42","CQ K2ABC FN31","K1ABC W9XYZ -12","K2ABC W1XYZ -09"}
+    default_rows=[r for r in settings_obs["default-colors"]["observation"]["rows"] if r.get("highlight")=="cq"]
+    assert default_rows and all(r["cells"]["db"]=="rgb(203, 213, 225)" and r["cells"]["dt"]=="rgb(110, 231, 183)" and r["cells"]["fr"]=="rgb(110, 231, 183)" for r in default_rows),default_rows
+    for stage,rule in [("dxcc","new_dxcc"),("grid","new_grid")]:
+        rows=[r for r in settings_obs[stage]["observation"]["rows"] if r.get("highlight")==rule and r["message"] in fixture_messages]
+        assert rows and all(r["cells"]["db"]=="rgb(203, 213, 225)" and r["cells"]["dt"]=="rgb(253, 186, 116)" for r in rows),rows
     colors=settings_obs["colors-feed"]["observation"]
     assert colors["sameSession"] and not colors["preferences"]["reporter"]["enabled"]
     own=[r for r in colors["rows"] if r["message"] in ["CQ K1ABC FN42","K1ABC W9XYZ -12"]]
-    assert own and all(r.get("highlight")=="own_call" and r["background"]=="rgb(27, 31, 42)" for r in own),own
+    assert own and all(r.get("highlight")=="own_call" and r["background"]=="rgb(27, 31, 42)" and set(r["cells"].values())=={"rgb(253, 164, 175)"} for r in own),own
+    stopped=settings_obs["stopped-colors"]["observation"]["rows"]
+    assert {r["message"] for r in stopped} >= fixture_messages
+    assert all(set(r["cells"].values())=={"rgb(134, 239, 172)"} for r in stopped if r.get("highlight")=="own_call")
+    argv=[json.loads(line) for line in argv_log.read_text().splitlines()]
+    assert argv and all("-d" in args and args[args.index("-d")+1]=="3" for args in argv),argv
+    shutil.copyfile(argv_log,out/"settings-jt9-argv.jsonl")
     assert any(r.get("highlight") in ("new_grid","new_dxcc") for r in colors["rows"]),colors["rows"]
     freqs=settings_obs["frequencies"]["observation"]["preferences"]
     assert any(r["mode"]=="FT8" and r["meters"]==20 and r["region"]==3 and not r["enabled"] for r in freqs["workingFrequencies"])

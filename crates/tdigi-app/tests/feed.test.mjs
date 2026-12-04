@@ -247,3 +247,9 @@ assert.equal(scope.needsRecovery(idleState), false);
 scope.receive({ ...frame(1104, 2), centerHz: 14050000 });
 assert.equal(scope.needsRecovery(idleState), false);
 assert.equal(scope.frame, null);
+
+
+// A presentation-only edit after Stop leaves the same plan and retained rows.
+const stopped = {...idleState, requested: livePlan, planRevision: 1, configRevision: 3};
+feed.render([record], stopped);
+assert.equal(ft8.body.children.length, 1);

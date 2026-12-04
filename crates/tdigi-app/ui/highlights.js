@@ -24,7 +24,14 @@ export function entityForCall(value) {
     parts.pop();
   }
   let prefix = parts[0];
-  if (parts.length === 2 && parts[0].length > parts[1].length && !suffix.test(parts[1])) prefix = parts[1];
+  if (parts.length === 2 && !suffix.test(parts[1])) {
+    const fullCall = part => /^[A-Z0-9]*[0-9][A-Z]+$/.test(part);
+    const [first, second] = parts;
+    // An operating prefix (VE3, EA8, F) is not a complete callsign.
+    if (fullCall(first) && !fullCall(second)) prefix = second;
+    else if (!fullCall(first) && fullCall(second)) prefix = first;
+    else return null;
+  }
   while (prefix) {
     if (prefixes.has(prefix)) return eligible(prefixes.get(prefix));
     prefix = prefix.slice(0,-1);

@@ -71,6 +71,13 @@ export class StationPreferences {
       if (!el("reporting-enabled").checked && this.snapshot?.reporter?.enabled) this.disable();
     };
     el("reporting-disable").onclick = () => this.disable();
+    el("settings-reload").onclick = () => this.operation(async () => {
+      this.accept(await this.invoke("reload_settings"), false);
+      if (!this.draft) this.load(this.snapshot);
+      this.revision = this.snapshot.revision;
+      this.draft.reporting.psk_reporter = clone(this.snapshot.settings.reporting.psk_reporter);
+      el("reporting-enabled").checked = this.draft.reporting.psk_reporter.enabled;
+    });
     for (const [rule, label] of Object.entries(highlightLabels)) {
       const node = document.createElement("div");
       node.className = "color-rule";
@@ -250,6 +257,7 @@ export class StationPreferences {
     for (const node of el("frequency-rows").querySelectorAll("input,button")) node.disabled = receiving || busy;
     el("frequency-add").disabled = receiving || busy || this.rowsIfReady().length >= 3;
     el("preferences-apply").disabled = busy || !this.draft;
+    el("settings-reload").disabled = busy || receiving;
     if (!busy && this.errorFocus) {
       this.errorFocus.focus();
       this.errorFocus = null;
@@ -318,22 +326,21 @@ export class StationPreferences {
   }
 
   async disable() {
-    await this.operation(async () => {
-      // Revoke from the last committed snapshot immediately; even a stale
-      // revision closes the backend reporting gate before rejecting persistence.
-      const snapshot = this.snapshot;
-      if (!snapshot) return;
-      const settings = clone(snapshot.settings);
-      settings.reporting.psk_reporter = { enabled:false };
-      try { this.accept(await this.invoke("apply_settings",{expectedRevision:snapshot.revision,settings}),false); }
-      finally {
+    // Do not go through the busy Apply guard: consent can always be withdrawn.
+    el("reporting-enabled").checked = false;
+    try {
+      this.accept(await this.invoke("revoke_reporting"), false);
+    } catch (error) {
+      const node = el("settings-error");
+      node.hidden = false;
+      node.textContent = error.message ?? String(error);
+    } finally {
+      await this.refresh();
+      if (this.draft) {
+        this.draft.reporting.psk_reporter = clone(this.snapshot.settings.reporting.psk_reporter);
+        this.revision = this.snapshot.revision;
         el("reporting-enabled").checked = false;
-        await this.refresh();
-        if (this.draft) {
-          this.draft.reporting.psk_reporter = this.snapshot.settings.reporting.psk_reporter;
-          this.revision = this.snapshot.revision;
-        }
       }
-    });
+    }
   }
 }

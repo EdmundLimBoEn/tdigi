@@ -63,7 +63,7 @@ export class Scope {
     this.rfEpoch = state.listen?.rfEpoch;
     this.viewRevision = state.scopeView?.revision;
     const center = displayPlan(state)?.centerHz;
-    this.superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== state.configRevision;
+    this.superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== (state.planRevision ?? state.configRevision);
     if (this.frame && (this.superseded || (center != null && center !== this.frame.centerHz)
         || (this.rfEpoch ?? 0) > (this.frame.rfEpoch ?? this.frame.epoch ?? 0)
         || (this.viewRevision ?? 0) > (this.frame.viewRevision ?? 0))) {

@@ -581,7 +581,26 @@ impl Applied {
                 decoder_available: false,
             })
             .collect();
-        let planned_slices = Vec::new();
+        let planned_slices = if self.config.source.is_live()
+            && !slices.iter().any(|slice| slice.mode == "JS8Call")
+        {
+            tdigi_core::bands::PRESETS
+                .iter()
+                .find(|band| (band.low_hz..=band.high_hz).contains(&dial_hz))
+                .and_then(|band| band.js8_hz)
+                .map(|dial_hz| RequestedSlice {
+                    name: "js8".into(),
+                    mode: "JS8Call".into(),
+                    offset_hz: dial_hz - center_hz,
+                    dial_hz,
+                    decoder: "js8call".into(),
+                    decoder_available: false,
+                })
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
         Requested {
             direct_sampling: matches!(
                 self.config.source,
