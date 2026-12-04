@@ -6,6 +6,7 @@ const palette = Array.from({length: 256}, (_, i) => {
   return stops[j].map((v, k) => Math.round(v + (stops[j + 1][k] - v) * (p - j)));
 });
 const el = id => document.getElementById(id);
+export const waterfallStep = dpr => Math.max(1, Math.round(Math.min(2, dpr || 1)));
 export class Scope {
   constructor() {
     this.canvas = el("waterfall");
@@ -13,6 +14,7 @@ export class Scope {
     this.context = this.canvas.getContext("2d", { willReadFrequently: true });
     this.traceContext = this.trace.getContext("2d");
     this.rows = 0;
+    this.lineHeight = 1;
     this.pendingFrames = [];
     new ResizeObserver(() => this.schedule()).observe(this.canvas);
   }
@@ -127,12 +129,12 @@ export class Scope {
     }
   }
   // The median of the quantized dBFS FFT bins is a robust noise-floor
-  // estimator: a few signals cannot pull it up. Render a 33 dB span, starting
+  // estimator: a few signals cannot pull it up. Render a 40 dB span, starting
   // about 2 dB below the median, rather than mapping the whole -110..0 range.
   range(bins) {
     const sorted = Uint8Array.from(bins).sort();
     const low = Math.max(0, sorted[sorted.length >> 1] - 5);
-    return { low, high: Math.min(255, low + 76) };
+    return { low, high: Math.min(255, low + 93) };
   }
   levels(bins, width) {
     const levels = new Uint8Array(width);
@@ -153,7 +155,8 @@ export class Scope {
     }
     if (!frame.bins.length) return;
     const {width, height} = this.canvas;
-    if (!this.row) this.row = this.context.createImageData(width, 1);
+    const step = Math.min(height, this.lineHeight);
+    if (!this.row || this.row.height !== step) this.row = this.context.createImageData(width, step);
     const range = this.range(frame.bins);
     const levels = this.levels(frame.bins, width);
     for (let x = 0; x < width; x++) {
@@ -162,13 +165,17 @@ export class Scope {
       this.row.data[i] = r; this.row.data[i + 1] = g;
       this.row.data[i + 2] = b; this.row.data[i + 3] = 255;
     }
-    if (height > 1) this.context.drawImage(this.canvas, 0, 0, width, height - 1, 0, 1, width, height - 1);
+    for (let y = 1; y < step; y++) {
+      this.row.data.copyWithin(y * width * 4, 0, width * 4);
+    }
+    if (height > step) this.context.drawImage(this.canvas, 0, 0, width, height - step, 0, step, width, height - step);
     this.context.putImageData(this.row, 0, 0);
     this.drawn = frame.sequence;
-    this.rows = Math.min(this.rows + 1, height);
+    this.rows = Math.min(this.rows + step, height);
     this.totalDrawn++;
   }
   draw() {
+    this.lineHeight = waterfallStep(devicePixelRatio);
     const resized = this.resize(this.canvas);
     this.resize(this.trace);
     if (resized) this.row = null;
@@ -203,6 +210,14 @@ export class Scope {
       if (x === 0) ctx.moveTo(0, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
+    ctx.lineTo(levels.length - 1, this.trace.height);
+    ctx.lineTo(0, this.trace.height);
+    ctx.closePath();
+    const fill = ctx.createLinearGradient(0, 0, 0, this.trace.height);
+    fill.addColorStop(0, "rgba(110, 231, 183, .44)");
+    fill.addColorStop(1, "rgba(110, 231, 183, .025)");
+    ctx.fillStyle = fill;
+    ctx.fill();
     el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;
   }
   flatMutation() {
@@ -217,7 +232,7 @@ export class Scope {
       row: null, rows: 0, drawn: null, totalDrawn: 0, renderEpoch: this.frame.epoch });
     try {
       const bins = new Array(this.frame.bins.length).fill(0);
-      for (let i = 0; i < saved.rows; i++) this.paintFrame({ ...this.frame, bins });
+      for (let i = 0; i < Math.ceil(saved.rows / this.lineHeight); i++) this.paintFrame({ ...this.frame, bins });
       return this.observe();
     } finally {
       Object.assign(this, saved);

@@ -149,7 +149,7 @@ def check_pixels(spectrum, bins):
     assert len(pixels) == 4*width
     expected = []
     floor = max(0, sorted(bins)[len(bins)//2] - 5)
-    ceiling = min(255, floor + 76)
+    ceiling = min(255, floor + 93)
     for x in range(width):
         lo = x*len(bins)//width
         hi = max(lo+1, (x+1)*len(bins)//width)
