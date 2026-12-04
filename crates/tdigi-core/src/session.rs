@@ -185,7 +185,7 @@ impl LiveCwDelivery {
         record: CwRecord,
         progress: &SessionProgress,
     ) -> Result<()> {
-        let slice = record.slice.clone();
+        let dropped = &progress.cw_events_dropped[&record.slice];
         if self.pending.load(Relaxed) < EVENT_CAPACITY {
             self.pending.fetch_add(1, Relaxed);
             match tx.try_send(SessionEvent::Decode(ReceiveRecord::Cw(record))) {
@@ -199,7 +199,7 @@ impl LiveCwDelivery {
                 }
             }
         }
-        progress.cw_events_dropped[&slice].fetch_add(1, Relaxed);
+        dropped.fetch_add(1, Relaxed);
         Ok(())
     }
 
@@ -697,6 +697,59 @@ impl Session {
             capture.join().map_err(|_| "capture worker panicked")??;
             Ok(progress.snapshot())
         })
+    }
+}
+
+#[cfg(test)]
+mod delivery_tests {
+    use super::*;
+    use time::OffsetDateTime;
+
+    #[test]
+    fn live_cw_allowance_is_bounded_and_losses_are_attributed() {
+        let slices = ["cw-a", "cw-b"].map(|name| Slice {
+            name: name.into(),
+            mode: Mode::Cw,
+            decoder: "cw".into(),
+            offset_hz: 0,
+        });
+        let progress = SessionProgress::new(&slices);
+        let delivery = LiveCwDelivery::default();
+        let (tx, rx) = mpsc::sync_channel(EVENT_CAPACITY * 2);
+        let record = |name: &str| CwRecord {
+            slice: name.into(),
+            dial_hz: 14_059_300,
+            provenance: Provenance::Live,
+            event: CwEvent {
+                utc: OffsetDateTime::UNIX_EPOCH,
+                tone_hz: 700.,
+                wpm: 20.,
+                confidence: 1.,
+                text: "E".into(),
+            },
+        };
+        for _ in 0..EVENT_CAPACITY {
+            delivery.send(&tx, record("cw-a"), &progress).unwrap();
+        }
+        delivery.send(&tx, record("cw-a"), &progress).unwrap();
+        for _ in 0..2 {
+            delivery.send(&tx, record("cw-b"), &progress).unwrap();
+        }
+        assert_eq!(
+            progress.snapshot().cw_events_dropped,
+            BTreeMap::from([("cw-a".into(), 1), ("cw-b".into(), 2)])
+        );
+        for _ in 0..EVENT_CAPACITY {
+            tx.try_send(SessionEvent::SliceState(SliceState {
+                slice: "ft8".into(),
+                mode: Mode::Ft8,
+                phase: SlicePhase::Capturing,
+            }))
+            .unwrap();
+        }
+        delivery.received(&rx.recv().unwrap());
+        delivery.send(&tx, record("cw-b"), &progress).unwrap();
+        assert_eq!(progress.snapshot().cw_events_dropped["cw-b"], 2);
     }
 }
 
