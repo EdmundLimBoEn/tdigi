@@ -585,7 +585,7 @@ mod tests {
     fn wrapper_descendant_does_not_block_cancel() {
         let dir = tempfile::tempdir().unwrap();
         #[cfg(unix)]
-        let mut decoder = fake_decoder(dir.path(), "sleep 30 & echo ready > ready; wait");
+        let mut decoder = fake_decoder(dir.path(), "(echo ready > ready; exec sleep 30) & wait");
         #[cfg(windows)]
         let mut decoder = {
             let exe = dir.path().join("wrapper.cmd");
@@ -599,17 +599,23 @@ mod tests {
         let cancel = Cancel::new();
         let signal = cancel.clone();
         let trigger = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !ready.exists() && Instant::now() < deadline {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let observed = loop {
+                if ready.is_file() {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
                 thread::sleep(Duration::from_millis(5));
-            }
+            };
             let cancelled_at = Instant::now();
             signal.cancel();
-            assert!(ready.exists());
-            cancelled_at
+            (observed, cancelled_at)
         });
         let result = decoder.decode_slot(silent_slot(), &cancel);
-        let cancelled_at = trigger.join().unwrap();
+        let (observed, cancelled_at) = trigger.join().unwrap();
+        assert!(observed, "descendant did not become ready: {result:?}");
         assert!(result.unwrap_err().to_string().contains("cancelled"));
         assert!(cancelled_at.elapsed() < Duration::from_secs(1));
     }
