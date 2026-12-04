@@ -77,16 +77,17 @@ export class Scope {
     }
     return true;
   }
-  draw() {
-    const resized = this.resize(this.canvas);
-    this.resize(this.trace);
-    if (resized) this.row = null;
+  renderScale() {
     const plan = this.plan;
+    const width = el("bandmap").clientWidth;
+    const key = JSON.stringify([plan?.centerHz, plan?.rateHz, this.sliceKey, width]);
+    if (this.axisKey === key) return;
+    this.axisKey = key;
     el("axis").replaceChildren();
     if (plan) {
-      for (let i = 0; i <= 4; i++) {
+      for (let i = 0; i <= 10; i++) {
         const tick = document.createElement("span");
-        tick.textContent = ((plan.centerHz + (i / 4 - .5) * plan.rateHz) / 1e6).toFixed(3);
+        tick.textContent = ((plan.centerHz + (i / 10 - .5) * plan.rateHz) / 1e6).toFixed(3);
         el("axis").append(tick);
       }
       el("scope-info").textContent = `Relative dBFS / ${(plan.rateHz / 2048).toFixed(1)} Hz bin · MHz`;
@@ -111,6 +112,7 @@ export class Scope {
         markers.append(marker);
         const label = document.createElement("span");
         label.className = "bm " + slice.key;
+        label.dataset.slice = slice.name;
         label.textContent = slice.mode + " " + freq(dialHz).slice(0, -3);
         bandmap.append(label);
         const left = Math.max(previousLabelEnd, Math.min(bandmap.clientWidth - label.offsetWidth, fraction * bandmap.clientWidth - label.offsetWidth / 2));
@@ -118,6 +120,13 @@ export class Scope {
         previousLabelEnd = left + label.offsetWidth + 4;
       }
     }
+  }
+  draw() {
+    const resized = this.resize(this.canvas);
+    this.resize(this.trace);
+    if (resized) this.row = null;
+    const plan = this.plan;
+    this.renderScale();
     const bins = this.frame?.bins;
     if (!bins?.length) {
       el("scope-status").textContent = "Waiting for contiguous IQ";
@@ -136,7 +145,7 @@ export class Scope {
       ctx.beginPath(); ctx.moveTo(0, i * this.trace.height / 4);
       ctx.lineTo(this.trace.width, i * this.trace.height / 4); ctx.stroke();
     }
-    ctx.strokeStyle = "#60dce4"; ctx.beginPath();
+    ctx.strokeStyle = "#9de8c3"; ctx.beginPath();
     for (let x = 0; x < width; x++) {
       let level = 0;
       const start = Math.floor(x * bins.length / width);

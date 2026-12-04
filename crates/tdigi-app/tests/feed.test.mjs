@@ -8,7 +8,7 @@ const record = {
   sessionId: 1, sequence: 1
 };
 const makeNode = () => ({
-  children: [], dataset: {}, classList: { add() {}, toggle() {} },
+  children: [], dataset: {}, classList: Object.assign(new Set(), { toggle() {} }),
   append(...nodes) { this.children.push(...nodes); },
   replaceChildren(node) { this.children = node.children; },
   setAttribute() {}
@@ -44,6 +44,9 @@ assert.equal(ft8.rows.children[0].children[4].title, "14.075200");
 feed.render([record, { ...record, mode: "FT4", dialHz: 14080000, sequence: 2 }], state);
 assert.equal(ft4.rows.children[0].dataset.mode, "FT4");
 assert.equal(ft8.rows.children[0].dataset.mode, "FT8");
+assert(ft8.rows.children[0].classList.has("cq"));
+feed.render([{ ...record, sequence: 3, message: "W9XYZ K0EDL R-06" }], state);
+assert(ft8.rows.children[0].classList.has("own"));
 assert.deepEqual(configuredSlices(state).map(slice => slice.dialHz), [14074000, 14080000]);
 assert.equal(bandFor([{ meters: 20, lowHz: 14000000, highHz: 14350000 }], 14074000).meters, 20);
 feed.render([], { ...state, sessionRequested: { ...state.sessionRequested, slices: state.sessionRequested.slices.slice(0, 1) } });

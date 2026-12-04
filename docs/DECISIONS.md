@@ -88,8 +88,7 @@ after a completed capture apply to the next session.
   R3 does not name a 60 m CW centre; [NZART HF Band Usage, July 2021, p. 2](https://www.nzart.org.nz/assets/info/band-plans/HF-Band-Usage-2021-a.pdf)
   documents SOTA CW at 5.353 MHz, within R3's 5.3515–5.354 MHz CW/narrowband segment.
 - 5 MHz is not a Singapore amateur transmit allocation under the brief's
-  IMDA restriction (see [IMDA amateur radio equipment specification,
-  clause 2.1](https://www.imda.gov.sg/-/media/imda/files/regulation-licensing-and-consultations/ict-standards/telecommunication-standards/radio-comms/ida_ts_ar.pdf)).
+  IMDA restriction (see [IMDA Amateur Radio Handbook, 5th ed., Appendix 1](https://www.imda.gov.sg/-/media/imda/files/regulations-and-licensing/licensing/telecommunication/amateur-station/amateur-handbook.pdf), transcribed in [SPEC.md](SPEC.md)).
   The 60 m preset is strictly receive-only, as is the entire app.
 - Centre values are TDIGI receiver choices, not upstream calling frequencies.
   All planned slice offsets must be 5–900 kHz from the centre; unit tests

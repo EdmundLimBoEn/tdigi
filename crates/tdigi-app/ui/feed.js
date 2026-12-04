@@ -67,7 +67,7 @@ export class Feed {
         row.dataset.session = record.sessionId;
         row.dataset.mode = record.mode;
         if (cq(record)) row.classList.add("cq");
-        else if (call && record.message.split(/\s+/)[0] === call.toUpperCase()) row.classList.add("own");
+        else if (call && record.message.split(/\s+/).includes(call.toUpperCase())) row.classList.add("own");
         const stamp = new Date(record.slotUtc);
         for (const formatter of [utc, sgt]) {
           const full = formatter.format(stamp);

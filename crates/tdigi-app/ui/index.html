@@ -20,6 +20,7 @@
   <div class="spacer"></div>
   <span id="phase" class="pill">idle</span>
   <button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button>
+  <div class="mults" hidden></div>
   <span class="stat"><b id="records">0</b> decodes</span>
   <label for="filter" class="dim">Show</label><select id="filter"><option value="all">All</option><option value="cq">CQ</option></select>
 </div>
@@ -35,7 +36,8 @@
   <div class="scale"><span>−110 dBFS</span><div class="gradient"></div><span>0 dBFS</span><span id="scope-info" class="dim">Relative dBFS / FFT bin</span><span class="spacer"></span><span id="scope-status">Waiting for IQ</span></div>
 </section>
 <main class="grid" id="panels" aria-label="Activity"></main>
-<div class="details-bar">
+<div class="qso-bar">
+  <div class="log-bar" hidden></div>
   <span>RF center <b id="center">—</b></span><span>Sample rate <b id="rate">—</b></span><span>Gain <b id="gain">—</b></span>
   <span id="config-label"></span><span class="spacer"></span>
   <span class="legend"><b class="cq">CQ</b> calling <span id="own-legend" hidden><b id="own-call"></b> own call</span></span>

@@ -27,13 +27,14 @@ messages or invented station details are displayed.
 | `crates/tdigi-app/ui/feed.js:61` | Inactive | No configured slice (or session decoder not available). |
 | `crates/tdigi-app/ui/feed.js:35` | {mode} Activity | Accessible name of each scrollable mode panel. |
 | `crates/tdigi-app/ui/index.html:19` | Band | Accessible name of the band selector. |
-| `crates/tdigi-app/ui/index.html:23` | {count} decodes | Receive-only replacement for the mock contest counters. The mockup uses “decodes” in the FT8 and FT4 headers. |
+| `crates/tdigi-app/ui/index.html:24` | {count} decodes | Receive-only replacement for the mock contest counters. The mockup uses “decodes” in the FT8 and FT4 headers. |
 | `crates/tdigi-app/ui/feed.js:62` | engine: {decoder} | Actual configured decoder, rather than the mockup's simulated engine labels. |
 
 ## Differences from the mockup
 
 - The SWL banner stays visible; no SWL toggle, TX, Tune, QSO entry,
-  logging, duplicate/multiplier/rate counters, or placeholder badge.
+  logging, duplicate/multiplier/rate counters, or placeholder badge. Empty
+  hidden log and counter containers retain the mockup layout tokens for later.
 - Source, actual dial/rate/gain, receiver controls, and receiver diagnostics
   replace radio-model presets and fabricated CPU/clock-sync measurements.
 - Only configured slices have markers, based on the actual IQ bandwidth.

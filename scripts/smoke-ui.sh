@@ -90,9 +90,15 @@ def assert_layout(data, expected_slices, expected_band):
         configured = next(s for s in plan["slices"] if s["name"] == marker["name"])
         assert marker["mode"] == configured["mode"], marker
         assert marker["dialHz"] == plan["centerHz"] + configured["offsetHz"], marker
-        assert abs(marker["fraction"] - (.5 + configured["offsetHz"] / plan["rateHz"])) < 1e-6, marker
+        assert abs(marker["fraction"] - (.5 + configured["offsetHz"] / plan["rateHz"])) < 1 / data["spectrum"]["width"], marker
+        assert marker["label"].startswith(marker["mode"] + " "), marker
     for panel in layout["panels"]:
-        assert all(mode == panel["mode"] for mode in panel["rows"]), panel
+        assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
+        for row in panel["rows"]:
+            observed, = [r for r in data["rows"] if r["cells"][-1] == row["message"]]
+            assert row["utc"] == observed["cells"][0][-8:].replace(":", ""), row
+            assert row["sgt"] == observed["cells"][1][-8:].replace(":", ""), row
+            assert row["cq"] == row["message"].startswith("CQ "), row
         assert (panel["active"] == "true") == bool(panel["slices"]), panel
         if not panel["slices"]:
             assert panel["meta"] == "Inactive" and not panel["rows"], panel

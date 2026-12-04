@@ -200,11 +200,15 @@ function observeLayout() {
     panels: [...el("panels").children].filter(visible).map(pane => ({
       mode: pane.dataset.mode, slices: pane.dataset.slices, active: pane.dataset.active,
       meta: pane.querySelector(".meta").textContent,
-      rows: [...pane.querySelectorAll(".row")].map(row => row.dataset.mode)
+      rows: [...pane.querySelectorAll(".row")].map(row => ({
+        mode: row.dataset.mode, utc: row.children[0].textContent, sgt: row.children[1].textContent,
+        message: row.children[5].textContent, cq: row.classList.contains("cq")
+      }))
     })),
     markers: [...el("markers").children].filter(visible).map(marker => ({
       name: marker.dataset.slice, mode: marker.dataset.mode, dialHz: Number(marker.dataset.dial),
-      fraction: parseFloat(marker.style.left) / 100
+      fraction: (marker.getBoundingClientRect().left - el("markers").getBoundingClientRect().left) / el("markers").clientWidth,
+      label: [...el("bandmap").children].find(label => label.dataset.slice === marker.dataset.slice && visible(label))?.textContent
     })),
     bands: [...el("bands").children].filter(visible).map(button => ({ name: button.textContent, selected: button.getAttribute("aria-pressed") === "true" })),
     status: document.querySelector(".statusbar").innerText,
