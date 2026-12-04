@@ -1,10 +1,14 @@
 import { configuredSlices, freq } from "./modes.js";
-// One fixed scale: deep navy → blue → cyan → pale mint.
-const stops = [[5, 12, 27], [17, 42, 94], [24, 104, 160], [48, 194, 211], [206, 255, 232]];
-const palette = Array.from({length: 256}, (_, i) => {
-  const p = i / 255 * (stops.length - 1), j = Math.min(stops.length - 2, Math.floor(p));
-  return stops[j].map((v, k) => Math.round(v + (stops[j + 1][k] - v) * (p - j)));
-});
+// Mockup 1's classic (blue–cyan–yellow) palette applied to actual FFT power.
+function classic(v) {
+  if (v < 0.22) { const t = v / 0.22; return [4 + t*8, 6 + t*18, 14 + t*50]; }
+  if (v < 0.45) { const t = (v - 0.22) / 0.23; return [8 + t*10, 24 + t*70, 64 + t*110]; }
+  if (v < 0.65) { const t = (v - 0.45) / 0.20; return [18 + t*20, 94 + t*90, 174 - t*40]; }
+  if (v < 0.82) { const t = (v - 0.65) / 0.17; return [38 + t*180, 184 + t*40, 134 - t*90]; }
+  const t = (v - 0.82) / 0.18;
+  return [218 + t*37, 224 + t*31, 44 + t*200];
+}
+const palette = Array.from({length: 256}, (_, i) => Uint8ClampedArray.from(classic(i / 255)));
 const el = id => document.getElementById(id);
 export const waterfallStep = dpr => Math.max(1, Math.round(Math.min(2, dpr || 1)));
 export class Scope {
@@ -252,7 +256,7 @@ export class Scope {
     for (let y = 0; y < this.canvas.height; y++) {
       const row = all.subarray(y * this.canvas.width * 4, (y + 1) * this.canvas.width * 4);
       if (row.some((alpha, i) => i % 4 === 3 && alpha &&
-          (row[i - 3] !== 5 || row[i - 2] !== 12 || row[i - 1] !== 27))) paintedRows++;
+          (row[i - 3] !== palette[0][0] || row[i - 2] !== palette[0][1] || row[i - 1] !== palette[0][2]))) paintedRows++;
     }
     return { rowSamples, historySamples, paintedRows, sequence: this.drawn ?? null, rows: this.rows, width: Math.round(bounds.width),
       height: Math.round(bounds.height), pixelWidth: this.canvas.width, pixelHeight: this.canvas.height,

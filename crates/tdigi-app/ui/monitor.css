@@ -3,8 +3,8 @@
   --bg:#0b0d12; --bg0:#0e1016; --panel:#151821; --top:#1b1f2a; --bg3:#232836;
   --line:#2c3342; --line2:#3a4254; --text:#e7e9ef; --dim:#8d93a3; --mute:#697080;
   --mint:#6ee7b7; --mono:ui-monospace,"Cascadia Mono",Menlo,Consolas,monospace;
-  --ft8:#4ade80; --ft4:#22d3ee; --js8:#c4b5fd; --oli:#a7f3d0; --rtty:#818cf8; --cw:#7dd3fc;
-  --cqbg:#123326; --cqfg:#86efac; --ownbg:#163451; --ownfg:#bfdbfe;
+  --ft8:#4ade80; --ft4:#22d3ee; --js8:#c4b5fd; --oli:#fbbf24; --rtty:#fb7185; --cw:#7dd3fc;
+  --cqbg:#123326; --cqfg:#86efac; --ownbg:#3f1320; --ownfg:#fda4af;
   font:12.5px/1.35 system-ui,-apple-system,"Segoe UI","Liberation Sans",sans-serif; letter-spacing:.01em;
 }
 * { box-sizing:border-box; }
@@ -42,7 +42,7 @@ button:not(:disabled):hover { border-color:var(--mint); }
 .error { color:#a5e7fa;border-left:3px solid #68c9e8;padding:4px 10px;margin:0; }
 .scope { flex:0 0 auto;background:#07080c;border-bottom:1px solid var(--line); }
 .bandmap { position:relative;height:24px;background:var(--bg0);border-bottom:1px solid var(--line);overflow:hidden; }
-.scope-plot { position:relative;background:#050c1b; }
+.scope-plot { position:relative;background:#04060e; }
 #trace,#waterfall { display:block;width:100%; }
 #trace { height:38px; }
 #waterfall { height:96px; }
@@ -54,7 +54,7 @@ button:not(:disabled):hover { border-color:var(--mint); }
 .bm { position:absolute;top:3px;font-size:10px;font-weight:700;letter-spacing:.03em;padding:1px 6px;border-radius:3px;color:#0b0d12;background:var(--mode,var(--dim));white-space:nowrap; }
 .axis,.scale { display:flex;justify-content:space-between;gap:8px;color:var(--mute);font:10.5px/22px var(--mono);background:var(--bg0);border-top:1px solid var(--line); }
 .scale { align-items:center;padding:0 10px;line-height:18px; }
-.gradient { width:100px;height:6px;background:linear-gradient(to right,#050c1b,#112a5e,#1868a0,#30c2d3,#ceffe8); }
+.gradient { width:100px;height:6px;background:linear-gradient(to right,#04060e,#0c1840 22%,#081840 22%,#125eae 45%,#26b886 65%,#dae02c 82%,#fffff4); }
 .grid { flex:1;min-height:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:6px;padding:6px 8px; }
 .pane { display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--panel);border:1px solid var(--line);border-radius:6px;border-left:3px solid var(--mode); }
 .ph { display:flex;align-items:center;gap:8px;padding:4px 8px;background:var(--top);border-bottom:1px solid var(--line);flex:0 0 auto; }
