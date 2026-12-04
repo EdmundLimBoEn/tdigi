@@ -157,7 +157,7 @@ impl Jt9Backend {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let (mut child, tree) = ProcessTree::spawn(&mut command)
+        let (mut child, mut tree) = ProcessTree::spawn(&mut command)
             .map_err(|error| format!("could not start {}: {error}", self.executable.display()))?;
         // Drain both pipes concurrently: waiting on a full child pipe would deadlock.
         let stdout = child.stdout.take().expect("piped stdout");

@@ -5,40 +5,63 @@ use std::{
 };
 
 #[cfg(unix)]
-pub struct ProcessTree(u32);
+pub struct ProcessTree {
+    pid: u32,
+    reaped: bool,
+}
 
 #[cfg(unix)]
 impl ProcessTree {
     pub fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
         use std::os::unix::process::CommandExt;
+        // With SIGCHLD ignored the kernel reaps children itself, so the group ID would
+        // not stay reserved until `terminate`.
+        // SAFETY: an all-zero sigaction is valid; a null new action only queries.
+        let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if current.sa_sigaction == libc::SIG_IGN || current.sa_flags & libc::SA_NOCLDWAIT != 0 {
+            return Err(io::Error::other(
+                "SIGCHLD is ignored by the launching process; restore its default disposition",
+            ));
+        }
         let child = command.process_group(0).spawn()?;
-        let tree = Self(child.id());
+        let tree = Self {
+            pid: child.id(),
+            reaped: false,
+        };
         Ok((child, tree))
     }
 
     /// Report exit without reaping, so the group ID stays reserved until `terminate`.
-    pub fn has_exited(&self, _child: &mut Child) -> io::Result<bool> {
+    pub fn has_exited(&mut self, _child: &mut Child) -> io::Result<bool> {
         // SAFETY: an all-zero siginfo_t is valid; waitid only writes into it.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        // SAFETY: self.0 is our unreaped child; WNOWAIT leaves it waitable.
+        // SAFETY: self.pid is our unreaped child; WNOWAIT leaves it waitable.
         let result = unsafe {
             libc::waitid(
                 libc::P_PID,
-                self.0 as libc::id_t,
+                self.pid as libc::id_t,
                 &mut info,
                 libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
             )
         };
         if result != 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            self.reaped = error.raw_os_error() == Some(libc::ECHILD);
+            return Err(error);
         }
         // SAFETY: waitid filled info; si_pid stays zero when no child has exited.
         Ok(unsafe { info.si_pid() } != 0)
     }
 
     pub fn terminate(self) -> io::Result<()> {
+        if self.reaped {
+            return Ok(());
+        }
         // SAFETY: the negative PID identifies the dedicated group created at spawn.
-        if unsafe { libc::kill(-(self.0 as libc::pid_t), libc::SIGKILL) } == 0 {
+        if unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL) } == 0 {
             return Ok(());
         }
         let error = io::Error::last_os_error();
@@ -125,7 +148,7 @@ mod windows {
             Ok((child, Self(job)))
         }
 
-        pub fn has_exited(&self, child: &mut Child) -> io::Result<bool> {
+        pub fn has_exited(&mut self, child: &mut Child) -> io::Result<bool> {
             Ok(child.try_wait()?.is_some())
         }
 
@@ -137,5 +160,38 @@ mod windows {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    const IGNORED_CHILD: &str = "decoder_process::tests::rejects_spawn_when_sigchld_ignored";
+
+    #[test]
+    #[ignore = "run by inherited_sigchld_ignore_is_rejected with SIGCHLD ignored"]
+    fn rejects_spawn_when_sigchld_ignored() {
+        let Err(error) = ProcessTree::spawn(&mut Command::new("true")) else {
+            panic!("spawn succeeded with SIGCHLD ignored");
+        };
+        assert!(error.to_string().contains("SIGCHLD"), "{error}");
+    }
+
+    #[test]
+    fn inherited_sigchld_ignore_is_rejected() {
+        use std::os::unix::process::CommandExt;
+        // Ignored dispositions survive exec; isolate them from the shared test process.
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args([IGNORED_CHILD, "--exact", "--ignored", "--test-threads=1"]);
+        // SAFETY: signal() is async-signal-safe and runs in the forked child only.
+        unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGCHLD, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+        let status = command.status().unwrap();
+        assert!(status.success());
     }
 }
