@@ -575,7 +575,7 @@ impl Applied {
                 offset_hz: slice.offset_hz,
                 dial_hz: center_hz + slice.offset_hz,
                 decoder: slice.decoder.clone(),
-                decoder_available: true,
+                decoder_available: false,
             })
             .collect();
         let planned_slices = if self.config.source.is_live() {

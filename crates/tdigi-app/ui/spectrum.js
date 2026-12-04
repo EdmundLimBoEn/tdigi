@@ -56,12 +56,21 @@ export class Scope {
   receive(frames) {
     for (const frame of Array.isArray(frames) ? frames : [frames]) {
       if (frame.sessionId !== this.sessionId || (this.center != null && frame.centerHz !== this.center) || (this.frame && this.frame.sequence >= frame.sequence)) continue;
+      if (this.frame && frame.epoch < this.frame.epoch) continue;
+      if (this.frame?.epoch !== frame.epoch) this.pendingFrames = [];
       this.frame = frame;
       this.plan = frame;
       this.pendingFrames.push(frame);
+      this.trimPending();
       if (frame.bins.length) this.delivered++;
     }
     this.schedule();
+  }
+  trimPending() {
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    const height = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
+    const capacity = Math.ceil(height / waterfallStep(dpr));
+    if (this.pendingFrames.length > capacity) this.pendingFrames.splice(0, this.pendingFrames.length - capacity);
   }
   clear() {
     this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
@@ -192,6 +201,7 @@ export class Scope {
     this.resize(this.trace);
     if (resized) this.row = null;
     this.renderScale();
+    this.trimPending();
     const frames = this.pendingFrames;
     this.pendingFrames = [];
     for (const frame of frames) this.paintFrame(frame);
@@ -215,7 +225,7 @@ export class Scope {
       ctx.stroke();
     }
     const levels = this.levels(bins, this.trace.width);
-    ctx.strokeStyle = "#9de8c3";
+    ctx.strokeStyle = "rgba(167,243,208,0.85)";
     ctx.beginPath();
     for (let x = 0; x < levels.length; x++) {
       const y = (1 - this.scaled(levels[x], range) / 255) * (this.trace.height - 1);
@@ -226,8 +236,8 @@ export class Scope {
     ctx.lineTo(0, this.trace.height);
     ctx.closePath();
     const fill = ctx.createLinearGradient(0, 0, 0, this.trace.height);
-    fill.addColorStop(0, "rgba(110, 231, 183, .44)");
-    fill.addColorStop(1, "rgba(110, 231, 183, .025)");
+    fill.addColorStop(0, "rgba(110, 231, 183, 0.45)");
+    fill.addColorStop(1, "rgba(110, 231, 183, 0.02)");
     ctx.fillStyle = fill;
     ctx.fill();
     el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;

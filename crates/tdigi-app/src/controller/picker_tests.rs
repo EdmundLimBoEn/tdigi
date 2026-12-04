@@ -577,7 +577,7 @@ fn band_presets_apply_supported_slices_and_preserve_swl() {
             .map(|s| s.dial_hz);
         assert_eq!(ft4, band.ft4_hz);
         assert_eq!(plan.slices.len(), 1 + usize::from(band.ft4_hz.is_some()));
-        assert!(plan.slices.iter().all(|slice| slice.decoder_available));
+        assert!(plan.slices.iter().all(|slice| !slice.decoder_available));
         let cw = plan
             .planned_slices
             .iter()
