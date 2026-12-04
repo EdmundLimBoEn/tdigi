@@ -61,6 +61,7 @@ impl CommandError {
 pub struct Record {
     pub session_id: u64,
     pub sequence: u64,
+    pub ordinal: u64,
     slot_utc: String,
     slice: String,
     mode: String,
@@ -74,10 +75,11 @@ pub struct Record {
     provenance: &'static str,
 }
 impl Record {
-    fn new(session_id: u64, sequence: u64, decode: Decode) -> Self {
+    fn new(session_id: u64, sequence: u64, ordinal: u64, decode: Decode) -> Self {
         Self {
             session_id,
             sequence,
+            ordinal,
             slot_utc: decode.slot_utc.format(&Rfc3339).unwrap_or_default(),
             slice: decode.slice,
             mode: decode.mode.to_string(),
@@ -139,7 +141,9 @@ pub struct Effective {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpectrumFrame {
-    sequence: u64,
+    pub session_id: u64,
+    pub sequence: u64,
+    dial_hz: i64,
     epoch: u64,
     center_hz: i64,
     rate_hz: u32,
@@ -148,7 +152,7 @@ pub struct SpectrumFrame {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Snapshot {
+pub struct Status {
     pub session_id: u64,
     pub sequence: u64,
     pub phase: Phase,
@@ -156,14 +160,37 @@ pub struct Snapshot {
     swl_locked: bool,
     enabled_source_types: &'static [&'static str],
     requested: Option<Requested>,
+    session_requested: Option<Requested>,
+    session_revision: Option<u64>,
     capabilities: Option<Capabilities>,
     effective: Option<Effective>,
     counters: Option<Counters>,
     decoded_records: u64,
-    pub records: VecDeque<Record>,
-    pub spectrum: Option<SpectrumFrame>,
+    spectrum_produced: u64,
+    pub spectrum_sequence: u64,
     pub last_error: Option<CommandError>,
 }
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    #[serde(flatten)]
+    pub status: Status,
+    pub records: VecDeque<Arc<Record>>,
+    pub spectrum: Option<Arc<SpectrumFrame>>,
+}
+
+impl std::ops::Deref for Snapshot {
+    type Target = Status;
+    fn deref(&self) -> &Status {
+        &self.status
+    }
+}
+impl std::ops::DerefMut for Snapshot {
+    fn deref_mut(&mut self) -> &mut Status {
+        &mut self.status
+    }
+}
+
 impl Snapshot {
     fn record_decode(&mut self, decode: Decode) {
         self.sequence += 1;
@@ -171,11 +198,15 @@ impl Snapshot {
         if self.records.len() == 500 {
             self.records.pop_front();
         }
-        self.records
-            .push_back(Record::new(self.session_id, self.sequence, decode));
+        self.records.push_back(Arc::new(Record::new(
+            self.session_id,
+            self.sequence,
+            self.decoded_records,
+            decode,
+        )));
     }
 }
-impl Default for Snapshot {
+impl Default for Status {
     fn default() -> Self {
         Self {
             session_id: 0,
@@ -185,12 +216,14 @@ impl Default for Snapshot {
             swl_locked: true,
             enabled_source_types: picker::ENABLED,
             requested: None,
+            session_requested: None,
+            session_revision: None,
             capabilities: None,
             effective: None,
             counters: None,
             decoded_records: 0,
-            records: VecDeque::new(),
-            spectrum: None,
+            spectrum_produced: 0,
+            spectrum_sequence: 0,
             last_error: None,
         }
     }
@@ -229,8 +262,6 @@ impl Inner {
     }
 
     fn apply(&mut self, plan: Applied) {
-        self.state.effective = None;
-        self.state.spectrum = None;
         self.state.requested = Some(plan.requested());
         self.state.capabilities = plan.capabilities.clone();
         self.applied = Some(plan);
@@ -258,6 +289,12 @@ enum Input {
 #[derive(Clone, Default)]
 pub struct Controller(Arc<Mutex<Inner>>);
 
+pub struct Updates {
+    pub status: Status,
+    pub records: Vec<Arc<Record>>,
+    pub spectrum: Option<Arc<SpectrumFrame>>,
+}
+
 fn no_selection() -> CommandError {
     CommandError::new(
         "Config",
@@ -274,8 +311,7 @@ impl Controller {
         })))
     }
 
-    pub fn snapshot(&self) -> Snapshot {
-        let mut inner = self.0.lock().unwrap();
+    fn refresh_progress(inner: &mut Inner) {
         let now = Instant::now();
         if inner.next_progress.is_none_or(|next| now >= next)
             && let Some(progress) = &inner.progress
@@ -287,7 +323,43 @@ impl Controller {
             }
             inner.next_progress = Some(now + Duration::from_millis(500));
         }
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        let mut inner = self.0.lock().unwrap();
+        Self::refresh_progress(&mut inner);
         inner.state.clone()
+    }
+
+    pub fn status(&self) -> Status {
+        let mut inner = self.0.lock().unwrap();
+        Self::refresh_progress(&mut inner);
+        inner.state.status.clone()
+    }
+
+    pub fn updates(&self, previous: u64, frame: Option<(u64, u64)>) -> Updates {
+        let mut inner = self.0.lock().unwrap();
+        Self::refresh_progress(&mut inner);
+        let state = &inner.state;
+        // Only share references to new records; serialization happens after releasing the capture lock.
+        let mut records: Vec<_> = state
+            .records
+            .iter()
+            .rev()
+            .take_while(|r| r.sequence > previous)
+            .cloned()
+            .collect();
+        records.reverse();
+        let spectrum = state
+            .spectrum
+            .as_ref()
+            .filter(|f| frame != Some((f.session_id, f.sequence)))
+            .cloned();
+        Updates {
+            status: state.status.clone(),
+            records,
+            spectrum,
+        }
     }
 
     pub fn working(&self) -> bool {
@@ -318,7 +390,7 @@ impl Controller {
         &self,
         revision: u64,
         selection: Selection,
-    ) -> Result<Snapshot, CommandError> {
+    ) -> Result<Status, CommandError> {
         let probe = self.reserve_probe(Some(revision))?;
         let applied = Applied::select(selection, &probe.catalog, &probe.cancel)?;
         let mut inner = self.0.lock().unwrap();
@@ -326,14 +398,10 @@ impl Controller {
             return Err(CommandError::new("Closing", "Window is closing", None));
         }
         inner.apply(applied);
-        Ok(inner.state.clone())
+        Ok(inner.state.status.clone())
     }
 
-    pub fn set_receiver(
-        &self,
-        revision: u64,
-        receiver: Receiver,
-    ) -> Result<Snapshot, CommandError> {
+    pub fn set_receiver(&self, revision: u64, receiver: Receiver) -> Result<Status, CommandError> {
         let mut inner = self.0.lock().unwrap();
         inner.idle(Some(revision))?;
         let applied = inner
@@ -342,7 +410,7 @@ impl Controller {
             .ok_or_else(no_selection)?
             .updated(receiver)?;
         inner.apply(applied);
-        Ok(inner.state.clone())
+        Ok(inner.state.status.clone())
     }
 
     pub fn take_replay(&self) -> Option<PathBuf> {
@@ -355,7 +423,7 @@ impl Controller {
         fallback: Option<PathBuf>,
         resource: PathBuf,
         replay_only: bool,
-    ) -> Result<Snapshot, CommandError> {
+    ) -> Result<Status, CommandError> {
         self.begin(Some((config_path, replay_only)), None, fallback, resource)
     }
 
@@ -364,7 +432,7 @@ impl Controller {
         revision: u64,
         fallback: Option<PathBuf>,
         resource: PathBuf,
-    ) -> Result<Snapshot, CommandError> {
+    ) -> Result<Status, CommandError> {
         self.begin(None, Some(revision), fallback, resource)
     }
 
@@ -374,7 +442,7 @@ impl Controller {
         revision: Option<u64>,
         fallback: Option<PathBuf>,
         resource: PathBuf,
-    ) -> Result<Snapshot, CommandError> {
+    ) -> Result<Status, CommandError> {
         let (accepted, cancel, input) = {
             let mut inner = self.0.lock().unwrap();
             inner.idle(revision)?;
@@ -394,7 +462,17 @@ impl Controller {
             state.counters = None;
             state.decoded_records = 0;
             state.effective = None;
-            (state.clone(), cancel, input)
+            state.session_requested = match &input {
+                Input::Selected(plan) => Some(plan.requested()),
+                Input::Path { .. } => None,
+            };
+            state.session_revision = state
+                .session_requested
+                .as_ref()
+                .map(|_| state.config_revision);
+            state.spectrum_sequence = 0;
+            state.spectrum_produced = 0;
+            (state.status.clone(), cancel, input)
         };
         let generation = accepted.session_id;
         let controller = self.clone();
@@ -455,6 +533,8 @@ impl Controller {
                     return Ok(SessionStats::default());
                 }
                 inner.apply(plan.clone());
+                inner.state.session_requested = inner.state.requested.clone();
+                inner.state.session_revision = Some(inner.state.config_revision);
                 plan
             }
         };
@@ -532,13 +612,17 @@ impl Controller {
                 epoch += 1;
             }
             state.sequence += 1;
-            state.spectrum = Some(SpectrumFrame {
-                sequence: state.sequence,
+            state.spectrum_sequence += 1;
+            state.spectrum_produced += u64::from(bins.is_some());
+            state.spectrum = Some(Arc::new(SpectrumFrame {
+                session_id: generation,
+                sequence: state.spectrum_sequence,
+                dial_hz: effective.dial_hz,
                 epoch,
                 center_hz: info.rf_center_hz,
                 rate_hz: info.rate_hz,
                 bins: bins.map(Vec::from).unwrap_or_default(),
-            });
+            }));
         };
         session
             .run_observed(
@@ -562,7 +646,7 @@ impl Controller {
             })
     }
 
-    pub fn stop(&self, session_id: u64) -> Snapshot {
+    pub fn stop(&self, session_id: u64) -> Status {
         let mut inner = self.0.lock().unwrap();
         if inner.state.session_id == session_id && inner.state.phase.active() {
             if let Some(cancel) = &inner.cancel {
@@ -573,7 +657,7 @@ impl Controller {
                 inner.state.sequence += 1;
             }
         }
-        inner.state.clone()
+        inner.state.status.clone()
     }
 
     pub fn close(&self) {
@@ -632,6 +716,68 @@ mod tests {
         assert_eq!(state.records.front().unwrap().message, "1");
     }
 
+    #[test]
+    fn publication_shares_only_new_records_and_separates_spectrum() {
+        let controller = Controller::default();
+        {
+            let mut inner = controller.0.lock().unwrap();
+            for i in 0..500 {
+                inner.state.record_decode(Decode {
+                    slot_utc: time::OffsetDateTime::UNIX_EPOCH,
+                    slice: "ft8".into(),
+                    mode: tdigi_core::decoder::Mode::Ft8,
+                    dial_hz: 14_074_000,
+                    df_hz: 1200,
+                    snr_db: 0,
+                    dt_s: 0.0,
+                    message: format!("CQ K1ABC FN42 {i}"),
+                    low_confidence: false,
+                    off_air: None,
+                    provenance: tdigi_core::decoder::Provenance::Replay,
+                });
+            }
+            inner.state.spectrum_sequence = 1;
+            inner.state.spectrum_produced = 1;
+            inner.state.spectrum = Some(Arc::new(SpectrumFrame {
+                session_id: 0,
+                sequence: 1,
+                epoch: 0,
+                center_hz: 14_050_000,
+                rate_hz: 240_000,
+                dial_hz: 14_074_000,
+                bins: vec![255; BINS],
+            }));
+        }
+        let snapshot = controller.snapshot();
+        let full = serde_json::to_vec(&snapshot).unwrap().len();
+        let update = controller.updates(499, None);
+        assert_eq!(update.records.len(), 1);
+        assert!(Arc::ptr_eq(
+            &update.records[0],
+            snapshot.records.back().unwrap()
+        ));
+        let status = serde_json::to_value(&update.status).unwrap();
+        assert!(status.get("records").is_none() && status.get("spectrum").is_none());
+        let status_bytes = serde_json::to_vec(&status).unwrap().len();
+        let delta_bytes = serde_json::to_vec(&update.records).unwrap().len();
+        let frame_bytes = serde_json::to_vec(&update.spectrum).unwrap().len();
+        assert!(full > 100_000 && status_bytes < 1000 && delta_bytes < 1000 && frame_bytes < 9000);
+        println!(
+            "500 records snapshot: {full} B; status: {status_bytes} B; delta: {delta_bytes} B; frame: {frame_bytes} B"
+        );
+        let unchanged = controller.updates(500, Some((0, 1)));
+        assert!(unchanged.records.is_empty() && unchanged.spectrum.is_none());
+        let catchup = controller.updates(490, Some((0, 1)));
+        assert_eq!(
+            catchup
+                .records
+                .iter()
+                .map(|r| r.sequence)
+                .collect::<Vec<_>>(),
+            (491..=500).collect::<Vec<_>>()
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn non_regular_config_does_not_block_close() {
@@ -653,6 +799,7 @@ mod tests {
             controller
                 .snapshot()
                 .last_error
+                .as_ref()
                 .unwrap()
                 .message
                 .contains("not a regular config file")
@@ -668,6 +815,7 @@ mod tests {
                 controller
                     .snapshot()
                     .last_error
+                    .as_ref()
                     .unwrap()
                     .message
                     .contains("not a regular config file")

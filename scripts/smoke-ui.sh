@@ -31,7 +31,7 @@ sed 's/offset_hz: 24000/offset_hz: 60000/' "$tmp/examples/m1-file.yaml" > "$tmp/
 printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
 export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/runtime"
 xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" <<'PY'
-import json, os, pathlib, shutil, signal, subprocess, sys, time
+import json, math, os, pathlib, shutil, signal, socket, subprocess, sys, threading, time
 app, tmp, out, expected_path = sys.argv[1:]
 tmp, out = pathlib.Path(tmp), pathlib.Path(out)
 
@@ -96,11 +96,130 @@ assert spectrum["rows"] > 0 and spectrum["nonempty"] and spectrum["sequence"] > 
 assert spectrum["width"] > 100 and spectrum["height"] > 40, spectrum
 assert spectrum["sequence"] == data["state"]["spectrum"]["sequence"] and len(data["state"]["spectrum"]["bins"]) == 2048, spectrum
 assert "14.074000 MHz" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14.170" in spectrum["axis"], spectrum
+# Independent pixel oracle: compare every max-pooled column to the fixed palette.
+# The fixture peaks are on the positive-frequency side of the FFT.
+def palette(level):
+    stops = [(5, 12, 27), (17, 42, 94), (24, 104, 160), (48, 194, 211), (206, 255, 232)]
+    p = level / 255 * 4
+    j = min(3, int(p))
+    return [math.floor(a + (b-a)*(p-j) + 0.5) for a, b in zip(stops[j], stops[j+1])] + [255]
+
+def check_pixels(spectrum, bins):
+    width = spectrum["pixelWidth"]
+    pixels = spectrum["pixels"]
+    assert len(pixels) == 4*width
+    expected = []
+    for x in range(width):
+        lo = x*len(bins)//width
+        hi = max(lo+1, (x+1)*len(bins)//width)
+        expected.extend(palette(max(bins[lo:hi])))
+    assert len(set(tuple(expected[i:i+4]) for i in range(0, len(expected), 4))) > 5
+    assert all(abs(a-b) <= 1 for a, b in zip(pixels, expected)), "Waterfall RGB differs from max-pooled final FFT"
+
+bins = data["state"]["spectrum"]["bins"]
+check_pixels(spectrum, bins)
+reg = data["regression"]
+assert reg["tabForward"] and reg["tabBackward"], reg
+assert "finished · File replay" in reg["status"] and "Dial 14.074000 MHz · 2 decodes" in reg["status"], reg["status"]
+assert "Next: rtl_tcp · 7.074000 MHz" in reg["source"], reg["source"]
+assert data["state"]["requested"]["dialHz"] == 7074000
+assert data["state"]["sessionRequested"]["dialHz"] == 14074000
+before, resized, after = (reg[key] for key in ("before", "resized", "after"))
+assert before["rows"] == resized["rows"] == after["rows"] > 0
+assert before["sequence"] == resized["sequence"] == after["sequence"]
+assert resized["pixelWidth"] < before["pixelWidth"] == after["pixelWidth"]
+assert len(before["rowSamples"]) == len(resized["rowSamples"]) > 0
+for old_row, new_row in zip(before["rowSamples"], resized["rowSamples"]):
+    for x in range(resized["pixelWidth"]):
+        # Nearest neighbour scaling can choose either adjacent source column at a tie.
+        source = (x + .5) * before["pixelWidth"] / resized["pixelWidth"] - .5
+        actual = new_row[4*x:4*x+4]
+        assert any(actual == old_row[4*k:4*k+4]
+                   for k in {max(0, math.floor(source)), min(before["pixelWidth"]-1, math.ceil(source))}), (x, actual)
+assert data["state"]["spectrumProduced"] >= spectrum["delivered"] >= spectrum["drawn"] > 0
+
 negative = run("wrong-offset.yaml", "wrong-offset.json")
 assert negative["phase"] == "finished" and negative["error"] is None, negative
 assert not set(expected).intersection(row["cells"][-1] for row in negative["rows"]), negative
 failed = run("invalid.yaml", "invalid.json")
 assert failed["phase"] == "failed" and "SWL must be true" in failed["error"], failed
+# Pace a local synthetic receiver at the real sample rate; no hardware or RF transmission.
+# CPU covers the desktop process and its descendant WebKit/decoder processes.
+listener = socket.socket()
+listener.bind(("127.0.0.1", 0))
+listener.listen(1)
+endpoint = "%s:%d" % listener.getsockname()
+stop_stream = threading.Event()
+def paced_iq():
+    with listener:
+        listener.settimeout(20)
+        conn, _ = listener.accept()
+        with conn:
+            conn.sendall(b"RTL0" + bytes(8))
+            commands = bytearray()
+            while len(commands) < 30:
+                chunk = conn.recv(30-len(commands))
+                if not chunk:
+                    return
+                commands.extend(chunk)
+            block = bytes([132, 128, 128, 132, 124, 128, 128, 124]) * 3000
+            deadline = time.monotonic()
+            try:
+                while not stop_stream.is_set():
+                    conn.sendall(block)
+                    deadline += len(block) / 480000
+                    stop_stream.wait(max(0, deadline-time.monotonic()))
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+def cpu_ticks(pid):
+    stats = {}
+    for path in pathlib.Path("/proc").glob("[0-9]*/stat"):
+        try:
+            parts = path.read_text().rsplit(")", 1)[1].split()
+            stats[int(path.parent.name)] = (int(parts[1]), int(parts[11])+int(parts[12]))
+        except (OSError, ValueError, IndexError):
+            pass
+    pids = {pid}
+    while True:
+        added = {p for p, (parent, _) in stats.items() if parent in pids} - pids
+        if not added:
+            break
+        pids.update(added)
+    return sum(stats[p][1] for p in pids if p in stats)
+
+worker = threading.Thread(target=paced_iq, daemon=True)
+worker.start()
+perf_path = out / "performance.json"
+perf_path.unlink(missing_ok=True)
+with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endpoint", endpoint], cwd=tmp) as process:
+    try:
+        start = time.monotonic()
+        samples = []
+        while process.poll() is None and time.monotonic()-start < 40 and not perf_path.exists():
+            samples.append((time.monotonic(), cpu_ticks(process.pid)))
+            time.sleep(.1)
+        assert perf_path.exists(), "Timed spectrum observation missing"
+        perf = json.loads(perf_path.read_text())
+        metrics = perf["performance"]
+        end, end_ticks = samples[-1]
+        begin, begin_ticks = min(samples, key=lambda sample: abs(sample[0] - (end-metrics["seconds"])))
+        cpu = 100*(end_ticks-begin_ticks)/os.sysconf("SC_CLK_TCK")/(end-begin)
+        fps = metrics["delivered"]/metrics["seconds"]
+        skipped = metrics["produced"]-metrics["delivered"]
+        draw_skipped = metrics["delivered"]-metrics["drawn"]
+        assert 5 <= metrics["seconds"] <= 10 and 0 < fps <= 8.2 and skipped >= 0 and draw_skipped >= 0, metrics
+        assert cpu >= 0, cpu
+        metrics.update(deliveredFps=fps, skippedFrames=skipped, skippedDraws=draw_skipped, cpuPercent=cpu)
+        perf_path.write_text(json.dumps(perf))
+        print(f"Steady spectrum: {fps:.2f} delivered FPS · {skipped} skipped frames · {draw_skipped} skipped draws · {cpu:.1f}% CPU over {metrics['seconds']:.2f}s")
+        assert process.wait(timeout=10) == 0
+    finally:
+        stop_stream.set()
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
 # Keep the actual jt9 executable alive with a test-only preload constructor.
 # Normal golden replay above uses unmodified jt9; this removes the race between
 # a fast decoder completing and a real window-close request reaching the worker.

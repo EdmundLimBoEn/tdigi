@@ -40,7 +40,9 @@ export class Feed {
     }
     this.body.replaceChildren(fragment);
     document.getElementById("feed-count").textContent = `${visible.length} shown · ${records.length} retained`;
-    document.getElementById("feed-empty").hidden = visible.length > 0;
+    const empty = document.getElementById("feed-empty");
+    empty.hidden = visible.length > 0;
+    empty.textContent = records.length ? "No CQ messages in retained activity" : "No decoded messages yet.";
   }
   observe() {
     const viewport = this.body.closest(".feed-scroll").getBoundingClientRect();

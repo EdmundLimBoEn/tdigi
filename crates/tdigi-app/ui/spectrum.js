@@ -15,19 +15,28 @@ export class Scope {
     new ResizeObserver(() => this.schedule()).observe(this.canvas);
   }
   update(state) {
-    const frame = state.spectrum;
-    const key = [state.sessionId, state.configRevision, frame?.epoch].join(":");
-    if (key !== this.key) {
-      this.key = key;
+    if (this.sessionId !== state.sessionId) {
+      this.sessionId = state.sessionId;
+      this.frame = null;
+      this.delivered = 0;
+      this.totalDrawn = 0;
       this.clear();
+      this.schedule();
     }
-    const plan = frame ? { ...frame, dialHz: state.effective?.dialHz } : state.effective ?? state.requested;
-    const changed = this.frame?.sequence !== frame?.sequence ||
-      this.plan?.centerHz !== plan?.centerHz || this.plan?.rateHz !== plan?.rateHz ||
-      this.plan?.dialHz !== plan?.dialHz;
+    const plan = this.frame ?? state.effective ?? (state.sessionId ? state.sessionRequested : state.requested);
+    if (this.plan?.centerHz !== plan?.centerHz || this.plan?.rateHz !== plan?.rateHz ||
+        this.plan?.dialHz !== plan?.dialHz) {
+      this.plan = plan;
+      this.schedule();
+    }
+  }
+  receive(frame) {
+    if (frame.sessionId !== this.sessionId || (this.frame && this.frame.sequence >= frame.sequence)) return;
+    if (this.frame?.epoch !== frame.epoch) this.clear();
     this.frame = frame;
-    this.plan = plan;
-    if (changed) this.schedule();
+    this.plan = frame;
+    if (frame.bins.length) this.delivered++;
+    this.schedule();
   }
   clear() {
     this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
@@ -47,13 +56,23 @@ export class Scope {
     const width = Math.max(1, Math.round(canvas.clientWidth * dpr));
     const height = Math.max(1, Math.round(canvas.clientHeight * dpr));
     if (canvas.width === width && canvas.height === height) return false;
+    let old;
+    if (canvas === this.canvas && this.rows) {
+      old = document.createElement("canvas");
+      old.width = canvas.width; old.height = canvas.height;
+      old.getContext("2d").drawImage(canvas, 0, 0);
+    }
     canvas.width = width; canvas.height = height;
+    if (old) {
+      this.context.imageSmoothingEnabled = false;
+      this.context.drawImage(old, 0, 0, width, height);
+    }
     return true;
   }
   draw() {
     const resized = this.resize(this.canvas);
     this.resize(this.trace);
-    if (resized) { this.row = null; this.clear(); }
+    if (resized) this.row = null;
     const plan = this.plan;
     el("axis").replaceChildren();
     if (plan) {
@@ -107,14 +126,18 @@ export class Scope {
       this.context.putImageData(this.row, 0, 0);
       this.drawn = this.frame.sequence;
       this.rows++;
+      this.totalDrawn++;
     }
     el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;
   }
   observe() {
     const bounds = this.canvas.getBoundingClientRect();
     const pixels = this.context.getImageData(0, 0, this.canvas.width, 1).data;
-    return { sequence: this.drawn ?? null, rows: this.rows, width: Math.round(bounds.width),
-      height: Math.round(bounds.height), nonempty: pixels.some((v, i) => i % 4 === 3 && v !== 0),
+    const rowSamples = Array.from({length: Math.min(3, this.rows, this.canvas.height)}, (_, y) =>
+      Array.from(this.context.getImageData(0, y, this.canvas.width, 1).data));
+    return { rowSamples, sequence: this.drawn ?? null, rows: this.rows, width: Math.round(bounds.width),
+      height: Math.round(bounds.height), pixelWidth: this.canvas.width, pixelHeight: this.canvas.height,
+      delivered: this.delivered, drawn: this.totalDrawn, pixels: Array.from(pixels), nonempty: pixels.some((v, i) => i % 4 === 3 && v !== 0),
       axis: el("axis").textContent, dial: el("dial").textContent };
   }
 }

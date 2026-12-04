@@ -49,7 +49,7 @@ fn picker_applies_receive_plans_atomically_and_locks_swl() {
     );
     let after = controller.snapshot();
     assert_eq!(after.config_revision, changed.config_revision);
-    assert_eq!(after.requested.unwrap().center_hz, 7_050_000);
+    assert_eq!(after.requested.as_ref().unwrap().center_hz, 7_050_000);
 
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("powered.yaml");
@@ -244,12 +244,15 @@ mod native {
                 .unwrap();
             assert!(
                 start.session_id > previous
-                    && start.records.is_empty()
+                    && controller.snapshot().records.is_empty()
                     && start.last_error.is_none()
             );
             let finished = wait_for(&controller, Phase::Finished);
-            assert_eq!(finished.counters.unwrap().captured_samples, 3001);
-            assert_eq!(finished.effective.unwrap().readback, "fileMetadata");
+            assert_eq!(finished.counters.as_ref().unwrap().captured_samples, 3001);
+            assert_eq!(
+                finished.effective.as_ref().unwrap().readback,
+                "fileMetadata"
+            );
 
             let network = controller
                 .select_source(file.config_revision, rtl(endpoint.clone()))
@@ -277,7 +280,7 @@ mod native {
                 let running = wait_for(&controller, Phase::Running);
                 assert!(running.swl_locked);
                 assert!(running.records.is_empty() && running.last_error.is_none());
-                assert_eq!(running.effective.unwrap().readback, "requested");
+                assert_eq!(running.effective.as_ref().unwrap().readback, "requested");
                 controller.stop(start.session_id);
                 wait_for(&controller, Phase::Idle);
                 peer.join().unwrap();
@@ -301,7 +304,7 @@ mod native {
                 .unwrap();
             let running = wait_for(&controller, Phase::Running);
             assert!(running.swl_locked);
-            let effective = running.effective.unwrap();
+            let effective = running.effective.as_ref().unwrap();
             assert_eq!(effective.readback, "driver");
             assert_eq!(effective.rate_hz, 240_000);
             assert_eq!(effective.gain_db, Some(19.7));

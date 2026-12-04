@@ -5,7 +5,7 @@ mod discovery;
 mod picker;
 
 use clap::Parser;
-use controller::{CommandError, Controller, Snapshot};
+use controller::{CommandError, Controller, Snapshot, Status};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
@@ -27,6 +27,13 @@ struct Args {
     smoke_close_ready: Option<PathBuf>,
     #[arg(long, hide = true, requires_all = ["smoke_report", "replay"], conflicts_with = "smoke_close_ready")]
     smoke_capture_ready: Option<PathBuf>,
+    #[arg(
+        long,
+        hide = true,
+        requires = "smoke_report",
+        conflicts_with = "replay"
+    )]
+    smoke_perf_endpoint: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -42,6 +49,7 @@ struct Smoke {
     replay: bool,
     close_ready: Option<PathBuf>,
     capture_ready: Option<PathBuf>,
+    perf_endpoint: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -53,6 +61,8 @@ struct Observation {
     error: Option<String>,
     rows: Vec<ObservedRow>,
     spectrum: ObservedSpectrum,
+    regression: Option<ReplayRegression>,
+    performance: Option<Performance>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -70,8 +80,35 @@ struct ObservedSpectrum {
     width: u32,
     height: u32,
     nonempty: bool,
+    pixel_width: u32,
+    pixel_height: u32,
+    pixels: Vec<u8>,
+    row_samples: Vec<Vec<u8>>,
+    delivered: u64,
+    drawn: u64,
     axis: String,
     dial: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReplayRegression {
+    before: ObservedSpectrum,
+    resized: ObservedSpectrum,
+    after: ObservedSpectrum,
+    tab_forward: bool,
+    tab_backward: bool,
+    status: String,
+    source: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Performance {
+    seconds: f64,
+    produced: u64,
+    delivered: u64,
+    drawn: u64,
 }
 
 #[tauri::command]
@@ -86,11 +123,11 @@ fn resource_dir(app: &AppHandle) -> Result<PathBuf, CommandError> {
 }
 
 #[tauri::command]
-fn view_ready(app: AppHandle, controller: State<'_, Controller>) -> Result<Snapshot, CommandError> {
+fn view_ready(app: AppHandle, controller: State<'_, Controller>) -> Result<Status, CommandError> {
     if let Some(path) = controller.take_replay() {
         return controller.start(path, None, resource_dir(&app)?, true);
     }
-    Ok(controller.snapshot())
+    Ok(controller.status())
 }
 
 #[tauri::command]
@@ -99,7 +136,7 @@ fn start(
     controller: State<'_, Controller>,
     expected_revision: u64,
     fallback: Option<PathBuf>,
-) -> Result<Snapshot, CommandError> {
+) -> Result<Status, CommandError> {
     controller.start_selected(expected_revision, fallback, resource_dir(&app)?)
 }
 
@@ -116,7 +153,7 @@ async fn select_source(
     controller: State<'_, Controller>,
     expected_revision: u64,
     selection: picker::Selection,
-) -> Result<Snapshot, CommandError> {
+) -> Result<Status, CommandError> {
     let controller = controller.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         controller.select_source(expected_revision, selection)
@@ -130,21 +167,22 @@ fn set_receiver(
     controller: State<'_, Controller>,
     expected_revision: u64,
     receiver: picker::Receiver,
-) -> Result<Snapshot, CommandError> {
+) -> Result<Status, CommandError> {
     controller.set_receiver(expected_revision, receiver)
 }
 
 #[tauri::command]
-fn stop(controller: State<'_, Controller>, session_id: u64) -> Snapshot {
+fn stop(controller: State<'_, Controller>, session_id: u64) -> Status {
     controller.stop(session_id)
 }
 
 #[tauri::command]
-fn smoke_enabled(smoke: State<'_, Smoke>) -> (bool, bool, bool) {
+fn smoke_enabled(smoke: State<'_, Smoke>) -> (bool, bool, bool, Option<String>) {
     (
         smoke.report.lock().unwrap().is_some(),
         smoke.replay,
         smoke.close_ready.is_some(),
+        smoke.perf_endpoint.clone(),
     )
 }
 
@@ -196,6 +234,8 @@ fn smoke_observed(
         "error": observation.error,
         "rows": observation.rows,
         "spectrum": observation.spectrum,
+        "regression": observation.regression,
+        "performance": observation.performance,
         "records": snapshot.records,
         "state": snapshot,
     });
@@ -208,7 +248,7 @@ fn smoke_observed(
     .map_err(|e| CommandError::new("Report", e, None))?;
     *path = None;
     drop(path);
-    if close_active {
+    if close_active || smoke.perf_endpoint.is_some() {
         app.get_webview_window("main")
             .ok_or_else(|| CommandError::new("Window", "Main window missing", None))?
             .close()
@@ -254,18 +294,20 @@ impl FrameGate {
 fn publish(app: AppHandle, controller: Controller) {
     thread::spawn(move || {
         let mut last_state = None;
+        let mut last_record = 0;
         let mut gate = FrameGate::default();
+        let mut last_frame = None;
         let mut heartbeat_sequence = 0;
         let mut next_heartbeat = Instant::now();
         loop {
-            let snapshot = controller.snapshot();
-            if last_state != Some(snapshot.sequence) && gate.accept(Instant::now()) {
-                let previous = last_state.unwrap_or(0);
-                for record in &snapshot.records {
-                    if record.sequence > previous {
-                        let _ = app.emit_to("main", "tdigi-decode", record);
-                    }
-                }
+            let controller::Updates {
+                status: snapshot,
+                records,
+                spectrum,
+            } = controller.updates(last_record, last_frame);
+            if last_state != Some(snapshot.sequence)
+                && app.emit_to("main", "tdigi-status", &snapshot).is_ok()
+            {
                 if let Some(error) = &snapshot.last_error {
                     let _ = app.emit_to(
                         "main",
@@ -281,8 +323,18 @@ fn publish(app: AppHandle, controller: Controller) {
                         }),
                     );
                 }
-                let _ = app.emit_to("main", "tdigi-status", &snapshot);
                 last_state = Some(snapshot.sequence);
+            }
+            if let Some(last) = records.last()
+                && app.emit_to("main", "tdigi-decode", &records).is_ok()
+            {
+                last_record = last.sequence;
+            }
+            if let Some(frame) = spectrum
+                && gate.accept(Instant::now())
+                && app.emit_to("main", "tdigi-spectrum", &frame).is_ok()
+            {
+                last_frame = Some((frame.session_id, frame.sequence));
             }
             if Instant::now() >= next_heartbeat {
                 heartbeat_sequence += 1;
@@ -308,6 +360,7 @@ fn main() {
         report: Mutex::new(args.smoke_report),
         close_ready: args.smoke_close_ready,
         capture_ready: args.smoke_capture_ready,
+        perf_endpoint: args.smoke_perf_endpoint,
     };
     tauri::Builder::default()
         .manage(Controller::new(args.replay))

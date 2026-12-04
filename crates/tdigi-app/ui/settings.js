@@ -19,6 +19,18 @@ export class ReceiverSettings {
 
     el("settings").onclick = () => this.open();
     el("dismiss").onclick = () => el("drawer").close();
+    el("drawer").addEventListener("keydown", event => {
+      if (event.key !== "Tab") return;
+      const controls = this.focusable();
+      const first = controls[0], last = controls.at(-1);
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
     el("drawer").addEventListener("close", () => el("settings").focus());
     el("kind").onchange = () => this.refresh();
     el("profile").onchange = () => this.refresh();
@@ -41,6 +53,11 @@ export class ReceiverSettings {
         this.updateDial();
       };
     }
+  }
+
+  focusable() {
+    return [...el("drawer").querySelectorAll("button, input, select, summary, [tabindex]")]
+      .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
   }
 
   open() {
