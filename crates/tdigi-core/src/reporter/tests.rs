@@ -580,7 +580,7 @@ fn antenna_change_preserves_dedupe_and_counters() {
     assert_eq!(reporter.status().deduplicated, 1);
     assert_eq!(reporter.status().queued, 0);
     reporter.on_event(&event(0, decode("CQ K1ABC FN42", BASE + 300)));
-    advance(&reporter, &clock, 300);
+    advance(&reporter, &clock, 600);
     let (next, next_addr) = receive(&listener);
     assert_eq!(next_addr, first_addr);
     assert_eq!(domain(&next), domain(&first));
