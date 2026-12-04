@@ -29,6 +29,7 @@ jobs:
             fonts-dejavu-core libgl1-mesa-dri libsoapysdr-dev soapysdr-tools soapysdr-module-rtlsdr rtl-sdr
           echo "TDIGI_JT9=$(command -v jt9)" >> "$GITHUB_ENV"
           echo "TDIGI_FT8SIM=$(command -v ft8sim)" >> "$GITHUB_ENV"
+      - run: node --experimental-default-type=module crates/tdigi-app/tests/feed.test.mjs
       - run: cargo fmt --all --check
       - run: cargo clippy --locked -p tdigi-app --all-targets -- -D warnings
       - run: cargo clippy --locked -p tdigi-app --all-targets --features custom-protocol -- -D warnings
@@ -71,10 +72,10 @@ jobs:
             dpkg-query -W
           } > dist/deb/build-manifest.txt
           (cd dist/deb && sha256sum *.deb tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md RUST-NOTICES.html build-manifest.txt > SHA256SUMS && sha256sum -c SHA256SUMS)
-      - name: Verify real native webview heartbeat and replay
+      - name: Verify native monitor DOM and capture replay screenshot
         run: |
           bash scripts/smoke-ui.sh --app "$(command -v tdigi-desktop)" --out "$PWD/dist/native-smoke"
-          (cd dist/native-smoke && sha256sum *.json > SHA256SUMS)
+          (cd dist/native-smoke && sha256sum *.json tdigi-replay.png > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: tdigi-deb-x86_64
@@ -109,7 +110,7 @@ jobs:
             archlinux:latest bash /repo/packaging/arch/build-in-container.sh
           (
             cd dist/arch
-            sha256sum *.pkg.tar.zst PKGBUILD tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md RUST-NOTICES.html container-image.txt ldd.txt build-manifest.txt smoke/*.json > SHA256SUMS
+            sha256sum *.pkg.tar.zst PKGBUILD tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md RUST-NOTICES.html container-image.txt ldd.txt build-manifest.txt smoke/*.json smoke/tdigi-replay.png > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
       - uses: actions/upload-artifact@v4

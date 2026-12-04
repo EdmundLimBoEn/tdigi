@@ -25,6 +25,8 @@ struct Args {
     smoke_report: Option<PathBuf>,
     #[arg(long, hide = true, requires_all = ["smoke_report", "replay"])]
     smoke_close_ready: Option<PathBuf>,
+    #[arg(long, hide = true, requires_all = ["smoke_report", "replay"], conflicts_with = "smoke_close_ready")]
+    smoke_capture_ready: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -39,6 +41,7 @@ struct Smoke {
     report: Mutex<Option<PathBuf>>,
     replay: bool,
     close_ready: Option<PathBuf>,
+    capture_ready: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -48,6 +51,27 @@ struct Observation {
     phase: String,
     banner: String,
     error: Option<String>,
+    rows: Vec<ObservedRow>,
+    spectrum: ObservedSpectrum,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ObservedRow {
+    session_id: u64,
+    cells: [String; 8],
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ObservedSpectrum {
+    sequence: Option<u64>,
+    rows: u64,
+    width: u32,
+    height: u32,
+    nonempty: bool,
+    axis: String,
+    dial: String,
 }
 
 #[tauri::command]
@@ -144,6 +168,13 @@ fn smoke_observed(
     }
     if observation.heartbeats.len() != 2
         || observation.heartbeats[0] >= observation.heartbeats[1]
+        || observation.rows.len() > 500
+        || observation
+            .rows
+            .iter()
+            .any(|row| row.cells.iter().any(|cell| cell.len() > 8192))
+        || observation.spectrum.axis.len() > 256
+        || observation.spectrum.dial.len() > 100
         || observation.banner.len() > 100
         || observation.phase.len() > 20
         || observation
@@ -163,6 +194,8 @@ fn smoke_observed(
         "phase": observation.phase,
         "banner": observation.banner,
         "error": observation.error,
+        "rows": observation.rows,
+        "spectrum": observation.spectrum,
         "records": snapshot.records,
         "state": snapshot,
     });
@@ -180,6 +213,20 @@ fn smoke_observed(
             .ok_or_else(|| CommandError::new("Window", "Main window missing", None))?
             .close()
             .map_err(|e| CommandError::new("Window", e, None))?;
+    } else if let Some(ready) = smoke.capture_ready.clone() {
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(90);
+            while !ready.is_file() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(50));
+            }
+            if ready.is_file() {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.close();
+                }
+            } else {
+                app.exit(1);
+            }
+        });
     } else {
         controller.close();
         app.exit(0);
@@ -187,14 +234,32 @@ fn smoke_observed(
     Ok(true)
 }
 
+const FRAME_INTERVAL: Duration = Duration::from_millis(125);
+
+#[derive(Default)]
+struct FrameGate(Option<Instant>);
+impl FrameGate {
+    fn accept(&mut self, now: Instant) -> bool {
+        if self
+            .0
+            .is_some_and(|last| now.duration_since(last) < FRAME_INTERVAL)
+        {
+            return false;
+        }
+        self.0 = Some(now);
+        true
+    }
+}
+
 fn publish(app: AppHandle, controller: Controller) {
     thread::spawn(move || {
         let mut last_state = None;
+        let mut gate = FrameGate::default();
         let mut heartbeat_sequence = 0;
         let mut next_heartbeat = Instant::now();
         loop {
             let snapshot = controller.snapshot();
-            if last_state != Some(snapshot.sequence) {
+            if last_state != Some(snapshot.sequence) && gate.accept(Instant::now()) {
                 let previous = last_state.unwrap_or(0);
                 for record in &snapshot.records {
                     if record.sequence > previous {
@@ -231,7 +296,7 @@ fn publish(app: AppHandle, controller: Controller) {
                 let _ = app.emit_to("main", "tdigi-heartbeat", &heartbeat);
                 next_heartbeat += Duration::from_secs(1);
             }
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(FRAME_INTERVAL);
         }
     });
 }
@@ -242,6 +307,7 @@ fn main() {
         replay: args.replay.is_some(),
         report: Mutex::new(args.smoke_report),
         close_ready: args.smoke_close_ready,
+        capture_ready: args.smoke_capture_ready,
     };
     tauri::Builder::default()
         .manage(Controller::new(args.replay))
@@ -280,4 +346,21 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("TDIGI desktop runtime");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accelerated_replay_cannot_publish_over_eight_frames_per_second() {
+        let start = Instant::now();
+        let mut gate = FrameGate::default();
+        let accepted: Vec<_> = (0..1000)
+            .filter(|ms| gate.accept(start + Duration::from_millis(*ms)))
+            .collect();
+        assert_eq!(accepted, vec![0, 125, 250, 375, 500, 625, 750, 875]);
+        assert!(gate.accept(start + Duration::from_secs(2)));
+        assert!(!gate.accept(start + Duration::from_secs(2) + Duration::from_millis(1)));
+    }
 }

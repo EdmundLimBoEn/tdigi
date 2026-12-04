@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tdigi_core::{Cancel, Decode, Session, SessionStats, session::SessionProgress};
+use tdigi_core::{source::SourceInfo, spectrum::BINS};
 use time::format_description::well_known::Rfc3339;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -137,6 +138,16 @@ pub struct Effective {
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SpectrumFrame {
+    sequence: u64,
+    epoch: u64,
+    center_hz: i64,
+    rate_hz: u32,
+    bins: Vec<u8>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub session_id: u64,
     pub sequence: u64,
@@ -150,6 +161,7 @@ pub struct Snapshot {
     counters: Option<Counters>,
     decoded_records: u64,
     pub records: VecDeque<Record>,
+    pub spectrum: Option<SpectrumFrame>,
     pub last_error: Option<CommandError>,
 }
 impl Snapshot {
@@ -178,6 +190,7 @@ impl Default for Snapshot {
             counters: None,
             decoded_records: 0,
             records: VecDeque::new(),
+            spectrum: None,
             last_error: None,
         }
     }
@@ -217,6 +230,7 @@ impl Inner {
 
     fn apply(&mut self, plan: Applied) {
         self.state.effective = None;
+        self.state.spectrum = None;
         self.state.requested = Some(plan.requested());
         self.state.capabilities = plan.capabilities.clone();
         self.applied = Some(plan);
@@ -375,6 +389,7 @@ impl Controller {
             state.sequence += 1;
             state.phase = Phase::Starting;
             state.records.clear();
+            state.spectrum = None;
             state.last_error = None;
             state.counters = None;
             state.decoded_records = 0;
@@ -506,14 +521,38 @@ impl Controller {
             state.sequence += 1;
             inner.progress = Some(session.progress());
         }
+        let mut epoch = 0;
+        let mut observe = |info: SourceInfo, bins: Option<[u8; BINS]>| {
+            let mut inner = self.0.lock().unwrap();
+            let state = &mut inner.state;
+            if state.session_id != generation || state.phase != Phase::Running {
+                return;
+            }
+            if bins.is_none() {
+                epoch += 1;
+            }
+            state.sequence += 1;
+            state.spectrum = Some(SpectrumFrame {
+                sequence: state.sequence,
+                epoch,
+                center_hz: info.rf_center_hz,
+                rate_hz: info.rate_hz,
+                bins: bins.map(Vec::from).unwrap_or_default(),
+            });
+        };
         session
-            .run(cancel, |decode| {
-                let mut inner = self.0.lock().unwrap();
-                let state = &mut inner.state;
-                if state.session_id == generation && state.phase == Phase::Running {
-                    state.record_decode(decode);
-                }
-            })
+            .run_observed(
+                cancel,
+                |decode| {
+                    let mut inner = self.0.lock().unwrap();
+                    let state = &mut inner.state;
+                    if state.session_id == generation && state.phase == Phase::Running {
+                        state.record_decode(decode);
+                    }
+                },
+                |_| {},
+                Some(&mut observe),
+            )
             .map_err(|e| {
                 CommandError::new(
                     "Session",

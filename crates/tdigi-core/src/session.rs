@@ -3,7 +3,8 @@ use crate::{
     decoder::Jt9Backend,
     slice::UsbSlice,
     slot::{Slot, SlotFramer},
-    source::{GapKind, IqSource, ReadOutcome},
+    source::{GapKind, IqSource, ReadOutcome, SourceInfo},
+    spectrum::{BINS, Spectrum},
 };
 use std::{
     collections::VecDeque,
@@ -69,6 +70,9 @@ struct Pending {
     closed: bool,
 }
 
+/// Receives an FFT row, or None on an IQ discontinuity.
+pub type SpectrumObserver<'a> = dyn FnMut(SourceInfo, Option<[u8; BINS]>) + Send + 'a;
+
 /// A single-use decoding session. Running it consumes the source and DSP state.
 pub struct Session {
     progress: Arc<SessionProgress>,
@@ -113,8 +117,18 @@ impl Session {
     pub fn run_with_diagnostics(
         self,
         cancel: &Cancel,
+        consume: impl FnMut(Decode),
+        diagnostic: impl FnMut(Diagnostic),
+    ) -> Result<SessionStats> {
+        self.run_observed(cancel, consume, diagnostic, None)
+    }
+
+    pub fn run_observed(
+        self,
+        cancel: &Cancel,
         mut consume: impl FnMut(Decode),
         mut diagnostic: impl FnMut(Diagnostic),
+        mut observer: Option<&mut SpectrumObserver<'_>>,
     ) -> Result<SessionStats> {
         let queue = (Mutex::new(Pending::default()), Condvar::new());
         let (tx, rx) = mpsc::sync_channel(32);
@@ -165,6 +179,9 @@ impl Session {
                         }
                         Ok(())
                     };
+                    let mut spectrum = observer
+                        .as_ref()
+                        .map(|_| Spectrum::new(source.info().rate_hz));
                     let mut reanchor = false;
                     let mut segment_first = 0;
                     while !cancel.is_cancelled() {
@@ -174,6 +191,9 @@ impl Session {
                                     let info = source.info();
                                     slice = UsbSlice::new(info.rate_hz, offset_hz)?;
                                     framer = SlotFramer::new(info.start_utc)?;
+                                    if let Some(spectrum) = &mut spectrum {
+                                        spectrum.reset(info.rate_hz);
+                                    }
                                     segment_first = block.first_index;
                                     reanchor = false;
                                 }
@@ -184,6 +204,12 @@ impl Session {
                                 progress
                                     .captured_samples
                                     .fetch_add(block.samples.len() as u64, Relaxed);
+                                if let (Some(spectrum), Some(observer)) =
+                                    (&mut spectrum, &mut observer)
+                                {
+                                    let info = source.info();
+                                    spectrum.push(&block.samples, |row| observer(info, Some(row)));
+                                }
                                 if let Some(audio) = slice.push(block)? {
                                     enqueue(framer.push(audio)?)?;
                                 }
@@ -193,6 +219,13 @@ impl Session {
                                 missing_samples,
                             } => {
                                 reanchor = true;
+                                if let (Some(spectrum), Some(observer)) =
+                                    (&mut spectrum, &mut observer)
+                                {
+                                    let info = source.info();
+                                    spectrum.reset(info.rate_hz);
+                                    observer(info, None);
+                                }
                                 if kind == GapKind::Overflow {
                                     progress.overflows.fetch_add(1, Relaxed);
                                 }

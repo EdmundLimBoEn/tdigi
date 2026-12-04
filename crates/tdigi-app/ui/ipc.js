@@ -1,3 +1,5 @@
+import { Feed } from "./feed.js";
+import { Scope } from "./spectrum.js";
 import { ReceiverSettings } from "./settings.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -7,6 +9,7 @@ const text = (id, value) => { el(id).textContent = value; };
 const active = state => ["starting", "running", "stopping"].includes(state.phase);
 let state = null, commandPending = false, pending = [], smoke = false, smokeReplay = false, smokeCloseActive = false, smokeSent = false;
 let heartbeats = [];
+const feed = new Feed(), scope = new Scope();
 
 function showError(error) {
   const node = el("error");
@@ -34,6 +37,8 @@ function updateControls() {
 function render(snapshot) {
   if (state && snapshot.sequence < state.sequence) return;
   state = snapshot;
+  feed.render(state.records);
+  scope.update(state);
   text("phase", state.phase);
   const requested = state.requested;
   const effective = state.effective;
@@ -45,6 +50,9 @@ function render(snapshot) {
   text("gain", effective?.gainDb == null ? gain : (requested?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
   const sourceNames = { file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR" };
   text("source", requested ? sourceNames[requested.source] + " · " + requested.label : "Choose a source in Settings.");
+  text("receiver-status", [state.phase, plan ? sourceNames[plan.source] : "No source",
+    plan ? formatRate(plan.rateHz) : "— S/s", plan ? "Center " + mhz(plan.centerHz) : "Center —",
+    plan ? "Dial " + mhz(plan.dialHz) : "Dial —", state.decodedRecords + " decodes"].join(" · "));
   const isLive = plan && plan.source !== "file";
   if (effective?.readback === "driver" && requested) {
     text("config-label", "Device readback shown above. Requested " + mhz(requested.centerHz) +
@@ -56,7 +64,7 @@ function render(snapshot) {
   } else {
     text("config-label", "");
   }
-  text("timing", isLive ? "Live timing uses host UTC. Check NTP synchronization." : "");
+  text("timing", isLive ? "Live · host UTC sync unmeasured; check NTP." : "");
   text("decoder-label", effective?.decoderPath ? "Decoder: " + effective.decoderPath : "");
   text("records", state.decodedRecords.toLocaleString());
   for (const [id, counter] of [
@@ -77,7 +85,8 @@ function observe() {
       if (!node.getClientRects().length || !el("swl").getClientRects().length) throw new Error("Smoke elements not visible");
       smokeSent = await invoke("smoke_observed", { observation: {
         heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
-        error: el("error").hidden ? null : el("error").textContent
+        error: el("error").hidden ? null : el("error").textContent,
+        rows: feed.observe(), spectrum: scope.observe()
       }});
     } catch (error) { showError(error); smokeSent = false; }
   }));

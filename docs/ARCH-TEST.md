@@ -32,7 +32,7 @@ Use the native Arch package on the ThinkPad with the RTL-SDR Blog V4 or V4 Lite 
 	```sh
 	sha256sum -c SHA256SUMS
 	pacman -Qlp ./tdigi-desktop-*.pkg.tar.zst
-	sudo pacman -U ./tdigi-desktop-*.pkg.tar.zst
+	sudo pacman -U ./tdigi-desktop-0.1.0-1-x86_64.pkg.tar.zst
 	pacman -Qk tdigi-desktop
 	ldd "$(command -v tdigi-desktop)"
 	```
@@ -55,7 +55,7 @@ TDIGI_FIXTURE_DIR="$PWD/demo-iq" cargo +1.100.1 test --locked -p tdigi-cli \
 tdigi-desktop --replay "$PWD/examples/m1-file.yaml"
 ```
 
-The YAML resolves its IQ path relative to the YAML itself. The receiver should reach the finished phase without an error. Closing or stopping a running replay cancels the decoder. See [M1](M1.md) for the two expected test messages and the equivalent CLI invocation. The complete feed and waterfall are M4 work.
+The YAML resolves its IQ path relative to the YAML itself. The receiver should reach the finished phase without an error. Closing or stopping a running replay cancels the decoder. See [M1](M1.md) for the two expected test messages and the equivalent CLI invocation. The Activity table should show both golden messages with UTC and SGT slot times, and the shared spectrum should retain its final scanline. The All/CQ selector filters the decoded rows without changing the total counter.
 
 On Ubuntu 24.04, download the `tdigi-deb-x86_64` artifact, verify its SHA256SUMS, and install with `sudo apt install ./TDIGI_*.deb` (use the actual artifact filename). The package enables native SoapySDR. System packages supply the RTL module, GTK/WebKitGTK and wsjtx. AppImage distribution is deferred pending a bundled-library source and notice audit.
 
@@ -67,7 +67,7 @@ Install these development and display dependencies on Debian 12 or 13 or Ubuntu 
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
 	build-essential pkg-config ca-certificates curl wget file \
-	libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev \
+	libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev \
 	librsvg2-dev libsoapysdr-dev wsjtx python3 xvfb xauth dbus-daemon \
 	imagemagick fonts-dejavu-core libgl1-mesa-dri
 rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
@@ -81,7 +81,7 @@ cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol,
 scripts/smoke-ui.sh --app "$PWD/target/release/tdigi-desktop"
 ```
 
-The M0 test launches the real app in Xvfb and checks increasing DOM heartbeat values, replay completion, and ordinary window close while a real jt9 child is active; it verifies child and temporary-directory cleanup. To build the Debian package, run the following from the repository root:
+The smoke launches the real webview under Xvfb, waits for a terminal DOM observation, verifies the actual visible activity cells and waterfall scanline against the M1 fixture oracle, and captures the still-mapped window as `tdigi-replay.png` in the printed output directory. It also tests a wrong-offset replay, invalid config, idle heartbeat and ordinary window close while a real jt9 child is active. CI includes the screenshot and JSON reports in `tdigi-native-linux-smoke` and in the Arch artifact under `smoke/`. To build the Debian package, run the following from the repository root:
 
 ```sh
 cargo +1.100.1 install cargo-about --version 0.9.3 --locked --features cli
@@ -124,7 +124,7 @@ Run the USB checks and TDIGI as the signed-in desktop user.
 
 	The design inspected Arch Extra's rtl-sdr 1:2.0.3-1, soapysdr 0.9.0-1 and soapyrtlsdr 0.3.4-2 on 4 December 2026. The Soapy RTL module is under `/usr/lib/SoapySDR/modules0.9/` and links the matching system libSoapySDR and librtlsdr. The [tagged Osmocom driver](https://github.com/osmocom/rtl-sdr/blob/v2.0.3/src/tuner_r82xx.c#L1138-L1145) recognizes Blog V4 and V4L. The AUR rtl-sdr-blog package provides and conflicts with rtl-sdr; do not install both.
 
-2. Connect the passive antenna and dongle. Bias tee stays off. Inspect the USB node permissions and ACL. The packaged `10-rtl-sdr.rules` grants access to common Realtek USB IDs through the `rtlsdr` group and `uaccess` tag. The package creates the group through sysusers. If access fails, add yourself to the group, log out and back in, then reconnect the dongle:
+2. Connect the passive antenna and dongle. Bias tee stays off. Inspect the USB node permissions and ACL. The packaged `10-rtl-sdr.rules` grants access to common Realtek USB IDs through the `rtlsdr` group and `uaccess` tag. The package creates the group through sysusers. If access fails, add yourself to the group, log out and back in, then reconnect the dongle. Arch uses `rtlsdr`, not the `plugdev` group used by some distributions; on those systems follow the installed udev rule instead of changing global USB permissions:
 
 	```sh
 	sudo usermod -aG rtlsdr "$USER"
@@ -145,7 +145,7 @@ Run the USB checks and TDIGI as the signed-in desktop user.
 
 5. Check `timedatectl status` or your NTP client's sync status. The PC's UTC clock should be accurate to within one second for FT8.
 
-6. Launch `tdigi-desktop`. Open Settings, choose SoapySDR, scan, and select the device matching your serial and RX channel 0. Use the 20 m preset, 2,048,000 samples/s and automatic gain. Apply the selection and start receiving. Check the 14,050,000 Hz center and +24,000 Hz slice offset, which place the USB dial at **14.074 MHz**. The RTL driver handles V4 frequency translation. Leave the passive antenna unpowered.
+6. Launch `tdigi-desktop 2>&1 | tee tdigi-desktop.log`. Open Settings, choose SoapySDR, scan, and select the device matching your serial and RX channel 0. Use the 20 m preset, 2,048,000 samples/s and automatic gain. Apply the selection and start receiving. Check the 14,050,000 Hz center and +24,000 Hz slice offset, which place the USB dial at **14.074 MHz**. The RTL driver handles V4 frequency translation. Leave the passive antenna unpowered.
 
 7. Observe at least four complete 15-second UTC slots after the first partial slot. If reception is quiet, stop, try the 40 m preset (7,050,000 Hz center, **7.074 MHz** dial), apply and restart. Then try a manual gain in dB within the probed range. Record the requested and applied settings and whether decoded slots and messages increase. Overflow incidents, known dropped IQ samples, unknown-length gaps and dropped decoder slots measure different conditions.
 
@@ -158,4 +158,6 @@ If a system-installed module crashes during an all-device scan, try the RTL-only
 - Arch version, kernel, TDIGI build SHA, package checksum and output of `pacman -Q rtl-sdr soapysdr soapyrtlsdr wsjtx`.
 - Dongle identity, antenna, USB access or driver errors, and output from `SoapySDRUtil --info`, `--find`, `--probe` and `rtl_test`.
 - UTC interval, clock synchronization, driver/serial, gain mode and dB, sample rate, center, offset and resulting dial. Include requested settings and receiver readbacks.
-- Screenshot of receiver status, sample-loss and decoder counters, available FT8 messages, and the remote comparison. Include DF, SNR and DT when available. If reception fails, include the exact error and the outcome of the file-replay test above.
+- Screenshot of the monitor, receiver status line (source, sample rate, center/dial, phase), all loss counters, decoded FT8 rows and the remote comparison. Attach the captured `tdigi-desktop.log`. The waterfall is relative dBFS, not calibrated RF power. Include DF, SNR and DT when available. If reception fails, include the exact error and the outcome of the file-replay test above.
+
+The current monitor keeps up to 500 newest decoded rows, while the decode counter covers the entire session. The shared waterfall is an opt-in 2,048-bin FFT of raw IQ, with up to eight display updates per second. It freezes at stop/EOF and clears on a gap or receiver reconfiguration. Docks, theme/layout switching, zoom, logging, remote access, additional decoders and per-mode waterfalls are deferred.

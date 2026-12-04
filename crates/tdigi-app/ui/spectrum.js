@@ -1,0 +1,120 @@
+// One fixed scale: deep navy → blue → cyan → pale mint.
+const stops = [[5, 12, 27], [17, 42, 94], [24, 104, 160], [48, 194, 211], [206, 255, 232]];
+const palette = Array.from({length: 256}, (_, i) => {
+  const p = i / 255 * (stops.length - 1), j = Math.min(stops.length - 2, Math.floor(p));
+  return stops[j].map((v, k) => Math.round(v + (stops[j + 1][k] - v) * (p - j)));
+});
+const el = id => document.getElementById(id);
+export class Scope {
+  constructor() {
+    this.canvas = el("waterfall");
+    this.trace = el("trace");
+    this.context = this.canvas.getContext("2d", { willReadFrequently: true });
+    this.traceContext = this.trace.getContext("2d");
+    this.rows = 0;
+    new ResizeObserver(() => this.schedule()).observe(this.canvas);
+  }
+  update(state) {
+    const frame = state.spectrum;
+    const key = [state.sessionId, state.configRevision, frame?.epoch].join(":");
+    if (key !== this.key) {
+      this.key = key;
+      this.clear();
+    }
+    const plan = frame ? { ...frame, dialHz: state.effective?.dialHz } : state.effective ?? state.requested;
+    const changed = this.frame?.sequence !== frame?.sequence ||
+      this.plan?.centerHz !== plan?.centerHz || this.plan?.rateHz !== plan?.rateHz ||
+      this.plan?.dialHz !== plan?.dialHz;
+    this.frame = frame;
+    this.plan = plan;
+    if (changed) this.schedule();
+  }
+  clear() {
+    this.context.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.traceContext.clearRect(0, 0, this.trace.width, this.trace.height);
+    this.rows = 0;
+    this.drawn = null;
+  }
+  schedule() {
+    if (this.pending) return;
+    this.pending = requestAnimationFrame(() => {
+      this.pending = null;
+      this.draw();
+    });
+  }
+  resize(canvas) {
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    const width = Math.max(1, Math.round(canvas.clientWidth * dpr));
+    const height = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width === width && canvas.height === height) return false;
+    canvas.width = width; canvas.height = height;
+    return true;
+  }
+  draw() {
+    const resized = this.resize(this.canvas);
+    this.resize(this.trace);
+    if (resized) { this.row = null; this.clear(); }
+    const plan = this.plan;
+    el("axis").replaceChildren();
+    if (plan) {
+      for (let i = 0; i <= 4; i++) {
+        const tick = document.createElement("span");
+        tick.textContent = ((plan.centerHz + (i / 4 - .5) * plan.rateHz) / 1e6).toFixed(3);
+        el("axis").append(tick);
+      }
+      el("scope-info").textContent = `Relative dBFS / ${(plan.rateHz / 2048).toFixed(1)} Hz bin · MHz`;
+    } else {
+      el("scope-info").textContent = "Relative dBFS / FFT bin";
+    }
+    const fraction = plan && (plan.dialHz - plan.centerHz) / plan.rateHz + .5;
+    el("dial-marker").hidden = !(fraction >= 0 && fraction <= 1 && plan?.dialHz != null);
+    el("dial-marker").style.left = `${fraction * 100}%`;
+    const bins = this.frame?.bins;
+    if (!bins?.length) {
+      el("scope-status").textContent = "Waiting for contiguous IQ";
+      return;
+    }
+    const {width, height} = this.canvas;
+    if (!this.row) this.row = this.context.createImageData(width, 1);
+    const newFrame = this.drawn !== this.frame.sequence;
+    if (newFrame) {
+      if (height > 1) this.context.drawImage(this.canvas, 0, 0, width, height - 1, 0, 1, width, height - 1);
+    }
+    const ctx = this.traceContext;
+    ctx.clearRect(0, 0, this.trace.width, this.trace.height);
+    ctx.strokeStyle = "#23445a";
+    for (let i = 1; i < 4; i++) {
+      ctx.beginPath(); ctx.moveTo(0, i * this.trace.height / 4);
+      ctx.lineTo(this.trace.width, i * this.trace.height / 4); ctx.stroke();
+    }
+    ctx.strokeStyle = "#60dce4"; ctx.beginPath();
+    for (let x = 0; x < width; x++) {
+      let level = 0;
+      const start = Math.floor(x * bins.length / width);
+      const end = Math.max(start + 1, Math.floor((x + 1) * bins.length / width));
+      for (let i = start; i < end; i++) level = Math.max(level, bins[i]);
+      if (newFrame) {
+        const [r, g, b] = palette[level];
+        const i = x * 4;
+        this.row.data[i] = r; this.row.data[i + 1] = g;
+        this.row.data[i + 2] = b; this.row.data[i + 3] = 255;
+      }
+      const y = (1 - level / 255) * (this.trace.height - 1);
+      if (x === 0) ctx.moveTo(0, y); else ctx.lineTo(x * this.trace.width / width, y);
+    }
+    ctx.stroke();
+    if (newFrame) {
+      this.context.putImageData(this.row, 0, 0);
+      this.drawn = this.frame.sequence;
+      this.rows++;
+    }
+    el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;
+  }
+  observe() {
+    const bounds = this.canvas.getBoundingClientRect();
+    const pixels = this.context.getImageData(0, 0, this.canvas.width, 1).data;
+    return { sequence: this.drawn ?? null, rows: this.rows, width: Math.round(bounds.width),
+      height: Math.round(bounds.height), nonempty: pixels.some((v, i) => i % 4 === 3 && v !== 0),
+      axis: el("axis").textContent, dial: el("dial").textContent };
+  }
+}

@@ -17,7 +17,7 @@
 <div class="banner" id="swl">SWL MODE — RX ONLY, TX DISABLED</div>
 <main>
   <section class="receiver" aria-labelledby="receiver-title">
-    <header><h2 id="receiver-title">Receiver</h2><span id="phase" class="pill">idle</span></header>
+    <header><h2 id="receiver-title">Receiver</h2><span id="phase" class="pill">idle</span><span class="spacer"></span><div class="controls"><button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button></div></header>
     <dl>
       <div><dt>USB dial</dt><dd id="dial">—</dd></div>
       <div><dt>RF center</dt><dd id="center">—</dd></div>
@@ -26,28 +26,34 @@
     </dl>
     <p id="source">Choose a source in Settings.</p>
     <p id="config-label" class="dim"></p>
-    <p id="timing" class="dim"></p>
     <p id="decoder-label" class="dim"></p>
-    <div class="controls"><button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button></div>
     <p id="error" class="error" role="alert" hidden></p>
   </section>
-  <section class="session" aria-labelledby="session-title">
-    <header><h2 id="session-title">FT8 session</h2><span class="dim">jt9 · USB</span></header>
-    <dl>
-      <div><dt>Captured IQ samples</dt><dd id="captured">0</dd></div>
-      <div><dt>Known lost samples</dt><dd id="lost">0</dd></div>
-      <div><dt>Overflow incidents</dt><dd id="overflows">0</dd></div>
-      <div><dt>Unknown-length gaps</dt><dd id="unknown">0</dd></div>
-      <div><dt>Decoded records</dt><dd id="records">0</dd></div>
-      <div><dt>Decoded slots</dt><dd id="slots">—</dd></div>
-      <div><dt>Dropped decoder slots</dt><dd id="dropped">—</dd></div>
-      <div><dt>Clipped PCM samples</dt><dd id="clipped">—</dd></div>
-    </dl>
+  <section class="scope" aria-labelledby="scope-title">
+    <header><h2 id="scope-title">Shared spectrum</h2><span class="dim" id="scope-info">Relative dBFS / FFT bin</span></header>
+    <div class="scope-plot">
+      <canvas id="trace" aria-label="RF spectrum trace"></canvas>
+      <canvas id="waterfall" aria-label="RF waterfall"></canvas>
+      <div id="dial-marker" hidden></div>
+    </div>
+    <div class="axis" id="axis"></div>
+    <div class="scale"><span>−110 dBFS</span><div class="gradient"></div><span>0 dBFS</span><span class="spacer"></span><span id="scope-status">Waiting for IQ</span></div>
+  </section>
+  <section class="activity" aria-labelledby="activity-title">
+    <header><h2 id="activity-title">Activity <span id="records">0</span></h2><span class="dim" id="feed-count"></span><span class="spacer"></span><label for="filter">Show</label><select id="filter"><option value="all">All</option><option value="cq">CQ</option></select></header>
+    <div class="feed-scroll" tabindex="0" aria-label="Decoded activity">
+      <table id="feed"><thead><tr><th scope="col">Slot UTC</th><th scope="col">Slot SGT</th><th scope="col">Mode</th><th scope="col">RF (MHz)</th><th scope="col">DF (Hz)</th><th scope="col">SNR (dB)</th><th scope="col">DT (s)</th><th scope="col">Message</th></tr></thead><tbody></tbody></table>
+      <p id="feed-empty" class="dim">No decoded messages yet.</p>
+    </div>
   </section>
 </main>
-<footer><span id="utc">UTC —</span><span id="sgt">SGT —</span><span class="spacer"></span><span>Receive only</span></footer>
+<footer class="statusbar">
+  <div class="status-line" id="receiver-status"></div>
+  <div class="status-line"><span id="utc">UTC —</span><span id="sgt">SGT —</span><span class="spacer"></span><span id="timing"></span></div>
+  <div class="status-line counters"><span>IQ <b id="captured">—</b></span><span>Lost samples <b id="lost">—</b></span><span>Overflows <b id="overflows">—</b></span><span>Unknown gaps <b id="unknown">—</b></span><span>Slots <b id="slots">—</b></span><span>Dropped slots <b id="dropped">—</b></span><span>Clipped PCM <b id="clipped">—</b></span></div>
+</footer>
 <dialog id="drawer" aria-labelledby="settings-title">
-  <header><h2 id="settings-title">Receive settings</h2><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
+  <div class="banner">SWL MODE — RX ONLY, TX DISABLED</div><header><h2 id="settings-title">Receive settings</h2><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
   <p id="edit-status" role="status"></p>
   <details id="source-picker" open>
     <summary>Source</summary>
