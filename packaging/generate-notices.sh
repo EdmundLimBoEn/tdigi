@@ -14,4 +14,6 @@ test -s packaging/generated/RUST-NOTICES.html
 python=$(command -v python3 || command -v python)
 "$python" packaging/append-crate-notices.py crates/tdigi-app/Cargo.toml "$target" "$features" \
   packaging/generated/RUST-NOTICES.html packaging/notice-exceptions.txt
-grep -q 'Bourumir Wyngs' packaging/generated/RUST-NOTICES.html
+for holder in 'Chen Yuheng' 'Ethiraric' 'Bourumir Wyngs'; do
+  grep -q "$holder" packaging/generated/RUST-NOTICES.html
+done

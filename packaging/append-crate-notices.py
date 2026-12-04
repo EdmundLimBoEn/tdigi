@@ -2,8 +2,10 @@
 """Append each shipped crate's own licence/notice files to the generated notices.
 
 cargo-about renders canonical licence texts, which replace project-specific
-copyright lines with template placeholders. A crate without such files falls back
-to its Cargo.toml authors, then to a reviewed line in packaging/notice-exceptions.txt;
+copyright lines with template placeholders. For every crate in the feature-resolved
+normal dependency tree this appends the files packaged with the crate plus any
+reviewed, commit-pinned upstream files under packaging/crate-notices/<name>-<version>/.
+A crate with neither must be listed in packaging/notice-exceptions.txt with a reason;
 anything else fails the build.
 """
 import html
@@ -14,24 +16,29 @@ import subprocess
 import sys
 
 NOTICE_FILE = re.compile(r"^(licen[cs]e|copying|notice|copyright|authors)([-._].*)?$", re.IGNORECASE)
+VENDORED = pathlib.Path(__file__).resolve().parent / "crate-notices"
 
 
 def shipped_packages(manifest, target, features):
+    tree = subprocess.check_output([
+        "cargo", "tree", "--locked", "--manifest-path", manifest, "--target", target,
+        "--features", features, "-e", "normal", "--prefix", "none", "--format", "{p}",
+    ], text=True, encoding="utf-8")
+    shipped = set()
+    for line in tree.splitlines():
+        name, version = line.split()[:2]
+        shipped.add((name, version.lstrip("v")))
     meta = json.loads(subprocess.check_output([
-        "cargo", "metadata", "--locked", "--format-version", "1",
-        "--manifest-path", manifest, "--filter-platform", target, "--features", features,
-    ]))
-    packages = {p["id"]: p for p in meta["packages"]}
-    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-    root = meta["resolve"]["root"]
-    seen, stack = set(), [root]
-    while stack:
-        node = nodes[stack.pop()]
-        for dep in node["deps"]:
-            if any(kind["kind"] is None for kind in dep["dep_kinds"]) and dep["pkg"] not in seen:
-                seen.add(dep["pkg"])
-                stack.append(dep["pkg"])
-    return [packages[i] for i in sorted(seen, key=lambda i: (packages[i]["name"], packages[i]["version"]))]
+        "cargo", "metadata", "--locked", "--format-version", "1", "--manifest-path", manifest,
+        "--filter-platform", target, "--features", features,
+    ], encoding="utf-8"))
+    packages = [p for p in meta["packages"] if (p["name"], p["version"]) in shipped]
+    return sorted(packages, key=lambda p: (p["name"], p["version"]))
+
+
+def section(path, label):
+    text = path.read_text(encoding="utf-8", errors="replace")
+    return f"<h4>{html.escape(label)}</h4>\n<pre>{html.escape(text)}</pre>\n"
 
 
 def main():
@@ -39,34 +46,29 @@ def main():
     exceptions = {}
     for line in pathlib.Path(exceptions_path).read_text(encoding="utf-8").splitlines():
         if line.strip() and not line.startswith("#"):
-            label, attribution, source = (part.strip() for part in line.split("|"))
-            exceptions[label] = (attribution, source)
+            label, reason = (part.strip() for part in line.split("|", 1))
+            exceptions[label] = reason
     sections, missing = [], []
     for package in shipped_packages(manifest, target, features):
         if package["source"] is None:
             continue
         label = f'{package["name"]} {package["version"]}'
         root = pathlib.Path(package["manifest_path"]).parent
-        files = sorted(p for p in root.iterdir() if p.is_file() and NOTICE_FILE.match(p.name))
-        if files:
-            body = "".join(
-                f"<h4>{html.escape(f.name)}</h4>\n<pre>{html.escape(f.read_text(encoding='utf-8', errors='replace'))}</pre>\n"
-                for f in files
-            )
-        elif package["authors"]:
-            body = (f"<p>Licence {html.escape(package['license'] or 'unspecified')}; "
-                    f"authors per Cargo.toml: {html.escape(', '.join(package['authors']))}</p>\n")
-        elif label in exceptions:
-            attribution, source = exceptions[label]
-            body = (f"<p>Licence {html.escape(package['license'] or 'unspecified')}; "
-                    f"{html.escape(attribution)} (from {html.escape(source)})</p>\n")
-        else:
-            missing.append(label)
-            continue
+        packaged = sorted(p for p in root.iterdir() if p.is_file() and NOTICE_FILE.match(p.name))
+        vendored_dir = VENDORED / f'{package["name"]}-{package["version"]}'
+        vendored = sorted(vendored_dir.iterdir()) if vendored_dir.is_dir() else []
+        body = "".join(section(p, p.name) for p in packaged)
+        body += "".join(section(p, f"upstream {p.name}") for p in vendored)
+        if not body:
+            if label not in exceptions:
+                missing.append(label)
+                continue
+            body = (f"<p>Licence {html.escape(package['license'] or 'unspecified')}: "
+                    f"{html.escape(exceptions[label])}</p>\n")
         sections.append(f"<h3>{html.escape(label)}</h3>\n{body}")
     if missing:
-        sys.exit("shipped crates without licence/notice files (review and add to "
-                 f"{exceptions_path} with the attribution source): " + ", ".join(missing))
+        sys.exit("shipped crates without licence/notice files; vendor pinned upstream files under "
+                 f"{VENDORED} or add a reasoned line to {exceptions_path}: " + ", ".join(missing))
     out = pathlib.Path(output)
     text = out.read_text(encoding="utf-8")
     appendix = "<h1>Crate-provided licence and notice files</h1>\n" + "".join(sections)
