@@ -1,0 +1,3 @@
+# Shipped crates with no licence/notice file in the published package or upstream repository.
+# Format: <name> <version> | <reason and where the licence/source is stated>
+selectors 0.41.0 | MPL-2.0 text is reproduced above; source files carry MPL-2.0 headers; Source Code Form at https://github.com/servo/stylo/tree/34d25f741765a0bdb894f8271852e633299352d8/selectors

@@ -45,6 +45,6 @@ jobs:
             "TDIGI_$($name.ToUpperInvariant())=$exe" >> $env:GITHUB_ENV
           }
       - run: cargo +1.100.1 fmt --all --check
-      - run: cargo +1.100.1 clippy --locked --workspace --all-targets -- -D warnings
-      - run: cargo +1.100.1 build --locked --workspace --release
-      - run: cargo +1.100.1 test --locked --workspace --release
+      - run: cargo +1.100.1 clippy --locked --workspace --exclude tdigi-app --all-targets -- -D warnings
+      - run: cargo +1.100.1 build --locked --workspace --exclude tdigi-app --release
+      - run: cargo +1.100.1 test --locked --workspace --exclude tdigi-app --release

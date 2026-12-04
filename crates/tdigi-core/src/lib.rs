@@ -1,3 +1,4 @@
+pub mod config;
 pub mod decoder;
 mod decoder_process;
 pub mod session;

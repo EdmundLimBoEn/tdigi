@@ -1,0 +1,403 @@
+//! Receive configuration shared by the terminal and desktop applications.
+
+use crate::{
+    Cancel, Result,
+    slice::validate_channel,
+    source::{
+        FileFormat, FileSource, Gain, IqSource, ReceiverProfile, RtlConfig, RtlSource, SourceInfo,
+    },
+};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    Cf32le,
+    S16le,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profile {
+    Tuner,
+    DirectQ,
+    Converter,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(rename = "station")]
+    _station: Option<Station>,
+    #[serde(deserialize_with = "deserialize_swl")]
+    swl: bool,
+    pub source: Source,
+    pub slices: Vec<Slice>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Station {
+    #[serde(rename = "call")]
+    _call: String,
+    #[serde(rename = "tz")]
+    _tz: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Slice {
+    pub name: String,
+    pub mode: String,
+    pub offset_hz: i64,
+    pub decoder: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Source {
+    File {
+        path: PathBuf,
+        format: Format,
+        rate: u32,
+        freq_hz: i64,
+        start_utc: String,
+    },
+    RtlTcp {
+        endpoint: String,
+        rate: u32,
+        freq_hz: i64,
+        receiver_profile: Profile,
+        #[serde(default)]
+        converter_offset_hz: Option<i64>,
+        converter_offset_mhz: Option<f64>,
+        #[serde(default)]
+        invert: bool,
+        #[serde(default)]
+        bias_tee: bool,
+        #[serde(default)]
+        ppm: i32,
+        #[serde(default = "auto_gain")]
+        gain: String,
+    },
+}
+
+impl Source {
+    pub fn rtl_config(&self) -> Result<RtlConfig> {
+        let Self::RtlTcp {
+            endpoint,
+            rate,
+            freq_hz,
+            receiver_profile,
+            converter_offset_hz,
+            converter_offset_mhz,
+            gain,
+            invert,
+            bias_tee,
+            ppm,
+        } = self
+        else {
+            return Err("expected rtl_tcp source".into());
+        };
+        let converter_offset_hz = match (converter_offset_hz, converter_offset_mhz) {
+            (Some(_), Some(_)) => return Err("specify only one converter offset unit".into()),
+            (Some(hz), None) => *hz,
+            (None, Some(mhz)) => {
+                let hz = mhz * 1_000_000.0;
+                if !(0.0..=f64::from(u32::MAX)).contains(&hz) || (hz - hz.round()).abs() > 1e-6 {
+                    return Err("converter offset MHz must represent a whole Hz in range".into());
+                }
+                hz.round() as i64
+            }
+            (None, None) => 0,
+        };
+        let config = RtlConfig {
+            endpoint: endpoint.clone(),
+            rate_hz: *rate,
+            rf_center_hz: *freq_hz,
+            profile: match receiver_profile {
+                Profile::Tuner => ReceiverProfile::Tuner,
+                Profile::DirectQ => ReceiverProfile::DirectQ,
+                Profile::Converter => ReceiverProfile::Converter,
+            },
+            converter_offset_hz,
+            gain: if gain == "auto" {
+                Gain::Auto
+            } else {
+                Gain::Manual(gain.parse()?)
+            },
+            invert: *invert,
+            bias_tee: *bias_tee,
+            ppm: *ppm,
+            origin_override: None,
+        };
+        config.validate()?;
+        Ok(config)
+    }
+}
+
+impl Config {
+    /// Construct a receive-only configuration from already parsed command-line fields.
+    pub fn new(source: Source, slices: Vec<Slice>) -> Self {
+        Self {
+            _station: None,
+            swl: true,
+            source,
+            slices,
+        }
+    }
+}
+
+fn auto_gain() -> String {
+    "auto".into()
+}
+
+fn deserialize_swl<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<bool, D::Error> {
+    struct SwlVisitor;
+    impl serde::de::Visitor<'_> for SwlVisitor {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("the YAML boolean true")
+        }
+        fn visit_bool<E: serde::de::Error>(self, value: bool) -> std::result::Result<bool, E> {
+            if value {
+                Ok(true)
+            } else {
+                Err(E::custom("SWL must be true"))
+            }
+        }
+    }
+    deserializer.deserialize_any(SwlVisitor)
+}
+
+pub fn parse_config(input: &str) -> Result<Config> {
+    let mut options = serde_saphyr::Options::default();
+    options.strict_booleans = true;
+    let config: Config = serde_saphyr::from_str_with_options(input, options)?;
+    if matches!(config.source, Source::RtlTcp { .. }) {
+        config.source.rtl_config()?;
+    }
+    Ok(config)
+}
+
+pub fn load_config(path: &Path) -> Result<Config> {
+    use std::io::Read;
+    let not_regular = || format!("not a regular config file: {}", path.display());
+    if !path.metadata()?.is_file() {
+        return Err(not_regular().into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_regular().into());
+    }
+    let mut input = String::new();
+    file.read_to_string(&mut input)?;
+    let mut config = parse_config(&input)?;
+    if let Source::File { path: iq, .. } = &mut config.source {
+        *iq = path.parent().unwrap_or(Path::new(".")).join(&*iq);
+    }
+    Ok(config)
+}
+
+pub fn validate(config: &Config, live: bool) -> Result<()> {
+    if !config.swl {
+        return Err("SWL must be true".into());
+    }
+    let [slice] = config.slices.as_slice() else {
+        return Err("M1 requires exactly one slice".into());
+    };
+    if slice.mode != "FT8" || slice.decoder != "jt9" || slice.name.trim().is_empty() {
+        return Err("M1 requires a named FT8 USB slice using jt9".into());
+    }
+    let (rate, center) = match &config.source {
+        Source::File { rate, freq_hz, .. } if !live => (*rate, *freq_hz),
+        Source::RtlTcp { rate, freq_hz, .. } if live => (*rate, *freq_hz),
+        _ => return Err("source type does not match replay/live command".into()),
+    };
+    validate_channel(rate, slice.offset_hz)?;
+    if center <= 0
+        || center
+            .checked_add(slice.offset_hz)
+            .is_none_or(|dial| dial <= 0)
+    {
+        return Err("invalid RF center or dial frequency".into());
+    }
+    Ok(())
+}
+
+pub fn open_source(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+    Ok(match source {
+        Source::File {
+            path,
+            format,
+            rate,
+            freq_hz,
+            start_utc,
+        } => Box::new(FileSource::open(
+            &path,
+            match format {
+                Format::Cf32le => FileFormat::Cf32le,
+                Format::S16le => FileFormat::S16le,
+            },
+            SourceInfo {
+                rate_hz: rate,
+                rf_center_hz: freq_hz,
+                start_utc: OffsetDateTime::parse(&start_utc, &Rfc3339)?,
+            },
+        )?),
+        Source::RtlTcp { .. } => Box::new(RtlSource::connect(source.rtl_config()?, cancel)?),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_non_regular_config_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(
+            load_config(temp.path())
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("not a regular config file")
+        );
+        #[cfg(unix)]
+        assert!(
+            load_config(Path::new("/dev/null"))
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("not a regular config file")
+        );
+    }
+
+    #[test]
+    fn locked_receive_config() {
+        let good = include_str!("../../../examples/m1-file.yaml");
+        let config = parse_config(good).unwrap();
+        validate(&config, false).unwrap();
+        assert!(validate(&config, true).is_err());
+        for bad in [
+            good.replace("swl: true", "swl: false"),
+            good.replace("swl: true", r#"swl: "true""#),
+            good.replace("swl: true", "swl: yes"),
+            good.replace("swl: true", "swl: on"),
+            good.replace("swl: true", ""),
+            good.replace("swl: true", "swl: true\nptt: true"),
+            good.replace("mode: FT8", "mode: FT4"),
+        ] {
+            assert!(parse_config(&bad).map_or(true, |c| validate(&c, false).is_err()));
+        }
+    }
+    #[test]
+    fn live_config_radio_options() {
+        let good = include_str!("../../../examples/m1-rtl-tcp.yaml");
+        let config = parse_config(good).unwrap().source.rtl_config().unwrap();
+        assert_eq!(config.gain, Gain::Auto);
+        assert_eq!(config.ppm, 0);
+        assert!(!config.bias_tee);
+        assert!(!config.invert);
+        let converter = good
+            .replace("receiver_profile: tuner", "receiver_profile: converter")
+            .replace("converter_offset_hz: 0", "converter_offset_mhz: 125")
+            .replace("gain: auto", "gain: '197'")
+            .replace("invert: false", "invert: true")
+            .replace("bias_tee: false", "bias_tee: true")
+            .replace("ppm: 0", "ppm: 13");
+        let config = parse_config(&converter)
+            .unwrap()
+            .source
+            .rtl_config()
+            .unwrap();
+        assert_eq!(config.converter_offset_hz, 125_000_000);
+        assert_eq!(config.tuner_hz().unwrap(), 139_050_000);
+        assert_eq!(config.ppm, 13);
+        assert!(config.invert && config.bias_tee);
+        let legacy = converter.replace(
+            "converter_offset_mhz: 125",
+            "converter_offset_hz: 125000000",
+        );
+        assert_eq!(
+            parse_config(&legacy)
+                .unwrap()
+                .source
+                .rtl_config()
+                .unwrap()
+                .converter_offset_hz,
+            125_000_000
+        );
+        let decimal =
+            converter.replace("converter_offset_mhz: 125", "converter_offset_mhz: 125.25");
+        assert_eq!(
+            parse_config(&decimal)
+                .unwrap()
+                .source
+                .rtl_config()
+                .unwrap()
+                .converter_offset_hz,
+            125_250_000
+        );
+        for bad in [
+            good.replace("invert: false", "invert: true"),
+            good.replace("gain: auto", "gain: auto\n  unknown: 1"),
+            converter.replace(
+                "converter_offset_mhz: 125",
+                "converter_offset_mhz: 125\n  converter_offset_hz: 125000000",
+            ),
+            converter.replace(
+                "converter_offset_mhz: 125",
+                "converter_offset_mhz: 125.0000001",
+            ),
+        ] {
+            assert!(parse_config(&bad).is_err(), "{bad}");
+        }
+        let omitted = good
+            .replace("  ppm: 0\n", "")
+            .replace("  invert: false\n", "")
+            .replace("  bias_tee: false\n", "")
+            .replace("  gain: auto\n", "");
+        let config = parse_config(&omitted).unwrap().source.rtl_config().unwrap();
+        assert_eq!(config.gain, Gain::Auto);
+        assert_eq!(config.ppm, 0);
+        assert!(!config.bias_tee && !config.invert);
+    }
+
+    #[test]
+    fn relative_iq_path_is_resolved_from_config_directory() {
+        let temp = tempfile::Builder::new()
+            .prefix("tdigi config ")
+            .tempdir()
+            .unwrap();
+        let examples = temp.path().join("examples");
+        let iq = temp.path().join("demo-iq");
+        std::fs::create_dir(&examples).unwrap();
+        std::fs::create_dir(&iq).unwrap();
+        std::fs::write(iq.join("sample.cf32"), [0_u8; 8]).unwrap();
+        let yaml = examples.join("m1-file.yaml");
+        std::fs::write(&yaml, include_str!("../../../examples/m1-file.yaml")).unwrap();
+
+        let config = load_config(&yaml).unwrap();
+        validate(&config, false).unwrap();
+        let cancel = Cancel::new();
+        let mut source = open_source(config.source, &cancel).unwrap();
+        assert_eq!(source.info().rate_hz, 240_000);
+        assert_eq!(source.info().rf_center_hz, 14_050_000);
+        assert_eq!(
+            source.read_block(&cancel).unwrap().unwrap().samples.len(),
+            1
+        );
+        assert!(source.read_block(&cancel).unwrap().is_none());
+    }
+}

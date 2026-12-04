@@ -14,3 +14,7 @@ dist/
 
 /target/
 /demo-iq/
+
+/crates/tdigi-app/gen/
+/crates/tdigi-app/decoders/
+/packaging/generated/

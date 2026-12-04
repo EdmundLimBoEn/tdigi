@@ -1,0 +1,15 @@
+{
+  "bundle": {
+    "windows": {
+      "webviewInstallMode": {
+        "type": "skip"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "targets": [
+      "nsis"
+    ]
+  }
+}
