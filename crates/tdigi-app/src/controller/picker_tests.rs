@@ -55,7 +55,8 @@ fn saved_preset_layouts_upgrade_but_explicit_layouts_are_preserved() {
             "type": "rtl_tcp", "endpoint": "127.0.0.1:1234", "rate": 240000,
             "freq_hz": 7010000, "receiver_profile": "tuner", "gain": "197"
         },
-        "slices": [{"name": "ft8", "mode": "FT8", "offset_hz": 64000, "decoder": "jt9"}]
+        "slices": [{"name": "ft8", "mode": "FT8", "offset_hz": 64000, "decoder": "jt9"},
+            {"name": "ft4", "mode": "FT4", "offset_hz": 37500, "decoder": "jt9"}]
     });
     let save =
         |value: &serde_json::Value| fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
@@ -85,7 +86,25 @@ fn saved_preset_layouts_upgrade_but_explicit_layouts_are_preserved() {
         );
     }
 
+    // A hand-edited version 1 preset is not regenerated on restart.
+    let mut edited = config.clone();
+    edited["slices"][0]["offset_hz"] = serde_json::json!(64100);
+    save(
+        &serde_json::json!({"version": 1, "slice_layout": {"kind": "band_preset", "meters": 40}, "config": edited}),
+    );
+    restore().persist(&path).unwrap();
+    assert_eq!(restore().requested().slices[0].offset_hz, 64100);
+    assert_eq!(restore().requested().slices[1].offset_hz, 37500);
+    let mut renamed = config.clone();
+    renamed["slices"][0]["name"] = serde_json::json!("custom-ft8");
+    save(&serde_json::json!({"config": renamed}));
+    restore().persist(&path).unwrap();
+    assert_eq!(restore().requested().slices[0].name, "custom-ft8");
+    assert_eq!(restore().requested().slices.len(), 2);
+
     // An explicitly chosen layout must remain unchanged, even if it is a preset subset.
+    let mut config = config;
+    config["slices"].as_array_mut().unwrap().truncate(1);
     for kind in ["yaml_import", "user_edit"] {
         save(&serde_json::json!({"version": 1, "slice_layout": {"kind": kind}, "config": config}));
         assert_eq!(restore().requested().slices.len(), 1);
@@ -134,7 +153,7 @@ fn band_presets_decode_both_modes_on_the_same_receiver() {
         dials(),
         vec![
             (Mode::Ft8, 24_000, 7_074_000),
-            (Mode::Ft4, -2_500, 7_047_500)
+            (Mode::Ft4, 30_000, 7_080_000)
         ]
     );
     controller
@@ -879,4 +898,55 @@ fn auto_start_restores_custom_decoder_fallback() {
         .status()
         .unwrap();
     assert!(status.success());
+}
+
+#[test]
+fn saved_user_edit_preserves_secondary_slices_when_primary_offset_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("saved.json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1, "slice_layout": {"kind": "user_edit"},
+            "config": {"swl": true,
+                "source": {"type": "rtl_tcp", "endpoint": "127.0.0.1:1234", "rate": 240000,
+                    "freq_hz": 7010000, "receiver_profile": "tuner", "gain": "auto"},
+                "slices": [
+                    {"name": "custom-ft8", "mode": "FT8", "offset_hz": 64000, "decoder": "jt9"},
+                    {"name": "custom-ft4", "mode": "FT4", "offset_hz": 37500, "decoder": "jt9"}
+                ]}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let restored = Applied::restore(&path, &Cancel::new()).unwrap().unwrap();
+    let updated = restored
+        .updated(Receiver {
+            rate_hz: 240000,
+            center_hz: 7010000,
+            offset_hz: 64100,
+            gain: None,
+        })
+        .unwrap();
+    updated.persist(&path).unwrap();
+    let result = Applied::restore(&path, &Cancel::new()).unwrap().unwrap();
+    assert_eq!(
+        result
+            .config
+            .slices
+            .iter()
+            .map(|s| (s.name.as_str(), s.offset_hz))
+            .collect::<Vec<_>>(),
+        vec![("custom-ft8", 64100), ("custom-ft4", 37500)]
+    );
+    assert!(
+        result
+            .updated(Receiver {
+                rate_hz: 50000,
+                center_hz: 7010000,
+                offset_hz: 0,
+                gain: None
+            })
+            .is_err()
+    );
 }

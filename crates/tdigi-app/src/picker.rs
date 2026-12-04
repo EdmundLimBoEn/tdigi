@@ -262,39 +262,30 @@ impl SliceLayout {
         if !config.source.is_live() || config.slices.is_empty() {
             return Self::UserEdit;
         }
-        let (_, center) = config.source.rate_and_center();
+        let (rate, center) = config.source.rate_and_center();
         for band in tdigi_core::bands::PRESETS {
-            if config.slices.iter().enumerate().all(|(i, slice)| {
-                let mode = slice.mode.to_string();
-                !config.slices[..i]
+            let Some(offset) = band.ft8_hz.checked_sub(center) else {
+                continue;
+            };
+            let expected = receive_slices(rate, center, offset);
+            if config.slices.len() == expected.len()
+                && config
+                    .slices
                     .iter()
-                    .any(|prior| prior.mode == slice.mode && prior.offset_hz == slice.offset_hz)
-                    && band.slices().any(|preset| {
-                        preset.mode == mode
-                            && center.checked_add(slice.offset_hz)
-                                == Some(band.center_hz + preset.offset_hz)
+                    .zip(&expected)
+                    .all(|(actual, expected)| {
+                        actual.name == expected.name
+                            && actual.mode == expected.mode
+                            && actual.decoder == expected.decoder
+                            && actual.offset_hz == expected.offset_hz
                     })
-            }) {
+            {
                 return Self::BandPreset {
                     meters: band.meters,
                 };
             }
         }
         Self::UserEdit
-    }
-
-    fn refresh(self, config: &mut Config) -> Result<(), CommandError> {
-        if let Self::BandPreset { meters } = self {
-            let band = tdigi_core::bands::preset(meters)
-                .ok_or_else(|| config_error("Unknown saved band preset"))?;
-            let (rate, center) = config.source.rate_and_center();
-            let offset = band
-                .ft8_hz
-                .checked_sub(center)
-                .ok_or_else(|| config_error("Invalid saved band center"))?;
-            config.slices = receive_slices(rate, center, offset);
-        }
-        Ok(())
     }
 }
 
@@ -403,7 +394,7 @@ impl Applied {
             Err(error) => return Err(config_error(error)),
         };
         let saved: PersistedReceiver = serde_json::from_reader(file).map_err(config_error)?;
-        let (mut config, path, decoder_fallback, slice_layout) = match saved {
+        let (config, path, decoder_fallback, slice_layout) = match saved {
             PersistedReceiver::Current(saved) => {
                 let layout = match saved.version {
                     0 => SliceLayout::infer(&saved.config, saved.path.as_deref()),
@@ -419,7 +410,6 @@ impl Applied {
                 (config, None, None, layout)
             }
         };
-        slice_layout.refresh(&mut config)?;
         let mut applied = Self::from_config(config, path, slice_layout, cancel)?;
         applied.decoder_fallback = decoder_fallback;
         Ok(Some(applied))
@@ -586,10 +576,6 @@ impl Applied {
             || receiver.offset_hz != requested.offset_hz;
         if layout_changed {
             updated.slice_layout = SliceLayout::UserEdit;
-            if updated.path.is_none() && updated.config.source.is_live() {
-                updated.config.slices =
-                    receive_slices(receiver.rate_hz, receiver.center_hz, receiver.offset_hz);
-            }
         }
         updated
             .config
