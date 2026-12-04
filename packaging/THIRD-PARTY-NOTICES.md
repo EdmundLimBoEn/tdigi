@@ -23,3 +23,9 @@ Edmund before public release. These are unsigned CI packages, not releases.
 
 When distributing GPL components, offer corresponding source for the
 entire period the binaries are offered.
+
+JS8Call 2.2 and the TDIGI JS8 text adapter are optional, separately installed
+GPL-3.0-or-later components (legacy decoder lib: GPL-3); see
+`helpers/js8/README.md` for the exact source pin, build instructions and
+distribution obligations. No JS8 decoder or adapter binaries are included in
+the TDIGI packages.

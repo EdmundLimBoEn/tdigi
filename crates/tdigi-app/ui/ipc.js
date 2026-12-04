@@ -225,7 +225,7 @@ function observeLayout() {
         const dt = row.querySelector(".dt");
         return {
           mode: row.dataset.mode, utc: row.children[0].textContent,
-          sgt: row.children.length === 3 ? "" : row.children[1].textContent,
+          sgt: row.children.length === 6 ? row.children[1].textContent : "",
           message: row.querySelector(".message").textContent, cq: row.classList.contains("cq"),
           dtFits: !dt || dt.scrollWidth <= dt.clientWidth
         };

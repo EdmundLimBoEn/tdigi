@@ -229,6 +229,7 @@ fn receive_slices(rate_hz: u32, center_hz: i64, offset_hz: i64) -> Vec<Slice> {
         let mode = match preset.mode {
             "FT4" => Mode::Ft4,
             "CW" => Mode::Cw,
+            "JS8Call" if tdigi_core::js8::available() => Mode::Js8,
             _ => continue,
         };
         if let Some(offset_hz) = (band.center_hz + preset.offset_hz).checked_sub(center_hz)

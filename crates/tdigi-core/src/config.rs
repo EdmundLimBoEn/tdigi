@@ -385,7 +385,13 @@ pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Resul
     }
     let mut names = HashSet::new();
     for slice in slices {
-        let expected = if slice.mode == Mode::Cw { "cw" } else { "jt9" };
+        let expected = if slice.mode == Mode::Cw {
+            "cw"
+        } else if slice.mode.js8_speed().is_some() {
+            "js8call"
+        } else {
+            "jt9"
+        };
         if slice.decoder != expected || slice.name.trim().is_empty() || !names.insert(&slice.name) {
             return Err(
                 "receive slices require unique nonempty names and a matching decoder".into(),

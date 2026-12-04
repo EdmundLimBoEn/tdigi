@@ -20,6 +20,14 @@ pub enum Mode {
     Ft8,
     Ft4,
     Cw,
+    #[serde(rename = "JS8Call", alias = "JS8")]
+    Js8,
+    #[serde(rename = "JS8Fast")]
+    Js8Fast,
+    #[serde(rename = "JS8Turbo")]
+    Js8Turbo,
+    #[serde(rename = "JS8Slow")]
+    Js8Slow,
 }
 
 impl Mode {
@@ -29,6 +37,10 @@ impl Mode {
             Self::Ft8 => 15_000_000_000,
             Self::Ft4 => 7_500_000_000,
             Self::Cw => 0,
+            Self::Js8 => 15_000_000_000,
+            Self::Js8Fast => 10_000_000_000,
+            Self::Js8Turbo => 6_000_000_000,
+            Self::Js8Slow => 30_000_000_000,
         }
     }
 
@@ -36,11 +48,25 @@ impl Mode {
         (self.period_nanos() * AUDIO_RATE_HZ as i128 / 1_000_000_000) as usize
     }
 
+    pub const fn js8_speed(self) -> Option<(char, u8)> {
+        match self {
+            Self::Js8 => Some(('A', 0)),
+            Self::Js8Fast => Some(('B', 1)),
+            Self::Js8Turbo => Some(('C', 2)),
+            Self::Js8Slow => Some(('E', 4)),
+            _ => None,
+        }
+    }
+
+    pub const fn is_jt9(self) -> bool {
+        matches!(self, Self::Ft8 | Self::Ft4)
+    }
+
     const fn jt9_flag(self) -> &'static str {
         match self {
             Self::Ft8 => "-8",
             Self::Ft4 => "-5",
-            Self::Cw => unreachable!(),
+            _ => unreachable!(),
         }
     }
 
@@ -49,7 +75,7 @@ impl Mode {
         match self {
             Self::Ft8 => "15",
             Self::Ft4 => "7",
-            Self::Cw => unreachable!(),
+            _ => unreachable!(),
         }
     }
 
@@ -57,7 +83,7 @@ impl Mode {
         match self {
             Self::Ft8 => " ~  ",
             Self::Ft4 => " +  ",
-            Self::Cw => unreachable!(),
+            _ => unreachable!(),
         }
     }
 }
@@ -68,6 +94,7 @@ impl fmt::Display for Mode {
             Self::Ft8 => "FT8",
             Self::Ft4 => "FT4",
             Self::Cw => "CW",
+            _ => "JS8Call",
         })
     }
 }
@@ -123,8 +150,8 @@ impl Jt9Backend {
     }
 
     pub fn with_mode(path: &Path, slice: String, dial_hz: i64, mode: Mode) -> Result<Self> {
-        if mode == Mode::Cw {
-            return Err("CW is not a jt9 mode".into());
+        if !mode.is_jt9() {
+            return Err("not a jt9 mode".into());
         }
         let mut builder = tempfile::Builder::new();
         builder.prefix("tdigi-jt9-");
@@ -232,73 +259,86 @@ impl Jt9Backend {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(target_os = "linux")]
-        isolate_host_decoder(&mut command, &self.executable);
-        let (mut child, mut tree) = ProcessTree::spawn(&mut command)
-            .map_err(|error| format!("could not start {}: {error}", self.executable.display()))?;
-        // Drain both pipes concurrently: waiting on a full child pipe would deadlock.
-        let stdout = child.stdout.take().expect("piped stdout");
-        let stderr = child.stderr.take().expect("piped stderr");
-        let stdout_reader = thread::spawn(move || read_bounded(stdout, STDOUT_LIMIT));
-        let stderr_reader = thread::spawn(move || read_bounded(stderr, STDERR_LIMIT));
-        let start = Instant::now();
-        let completion: Result<()> = loop {
-            match tree.has_exited(&mut child) {
-                Ok(true) => break Ok(()),
-                Err(error) => break Err(error.into()),
-                Ok(false) => {}
-            }
-            if cancel.is_cancelled() {
-                break Err("decoder cancelled".into());
-            }
-            if start.elapsed() >= self.timeout {
-                break Err(format!("jt9 timed out after {:?}", self.timeout).into());
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
-        if tree.reaped() {
-            // Any PID-based kill or wait could now hit an unrelated process.
-            return Err(
-                "jt9 was reaped outside TDIGI (SIGCHLD ignored after spawn); exit status lost"
-                    .into(),
-            );
-        }
-        // Even a normally exited wrapper can leave children holding the pipes.
-        let terminated = tree.terminate();
-        if completion.is_err() {
-            let _ = child.kill();
-        }
-        let status = child.wait()?;
-        let deadline = Instant::now() + PIPE_DRAIN_GRACE;
-        while !(stdout_reader.is_finished() && stderr_reader.is_finished())
-            && Instant::now() < deadline
-        {
-            thread::sleep(Duration::from_millis(5));
-        }
-        completion?;
-        terminated?;
-        if !(stdout_reader.is_finished() && stderr_reader.is_finished()) {
-            return Err("jt9 output pipes did not close after process tree termination".into());
-        }
-        let stdout = stdout_reader
-            .join()
-            .map_err(|_| "jt9 stdout reader panicked")??;
-        let stderr = stderr_reader
-            .join()
-            .map_err(|_| "jt9 stderr reader panicked")??;
-        if !status.success() {
-            return Err(format!(
-                "jt9 exited with {status}: {}{}",
-                String::from_utf8_lossy(&stderr.0),
-                if stderr.1 { " [truncated]" } else { "" }
-            )
-            .into());
-        }
-        if stdout.1 {
-            return Err("jt9 stdout exceeded its limit".into());
-        }
-        Ok(String::from_utf8(stdout.0)?)
+        run_decoder(command, &self.executable, self.timeout, cancel)
     }
+}
+
+pub(crate) fn run_decoder(
+    mut command: Command,
+    executable: &Path,
+    timeout: Duration,
+    cancel: &Cancel,
+) -> Result<String> {
+    command
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "linux")]
+    isolate_host_decoder(&mut command, executable);
+    let (mut child, mut tree) = ProcessTree::spawn(&mut command)
+        .map_err(|error| format!("could not start {}: {error}", executable.display()))?;
+    // Drain both pipes concurrently: waiting on a full child pipe would deadlock.
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let stdout_reader = thread::spawn(move || read_bounded(stdout, STDOUT_LIMIT));
+    let stderr_reader = thread::spawn(move || read_bounded(stderr, STDERR_LIMIT));
+    let start = Instant::now();
+    let completion: Result<()> = loop {
+        match tree.has_exited(&mut child) {
+            Ok(true) => break Ok(()),
+            Err(error) => break Err(error.into()),
+            Ok(false) => {}
+        }
+        if cancel.is_cancelled() {
+            break Err("decoder cancelled".into());
+        }
+        if start.elapsed() >= timeout {
+            break Err(format!("decoder timed out after {:?}", timeout).into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    if tree.reaped() {
+        // Any PID-based kill or wait could now hit an unrelated process.
+        return Err(
+            "decoder was reaped outside TDIGI (SIGCHLD ignored after spawn); exit status lost"
+                .into(),
+        );
+    }
+    // Even a normally exited wrapper can leave children holding the pipes.
+    let terminated = tree.terminate();
+    if completion.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let deadline = Instant::now() + PIPE_DRAIN_GRACE;
+    while !(stdout_reader.is_finished() && stderr_reader.is_finished()) && Instant::now() < deadline
+    {
+        thread::sleep(Duration::from_millis(5));
+    }
+    completion?;
+    terminated?;
+    if !(stdout_reader.is_finished() && stderr_reader.is_finished()) {
+        return Err("decoder output pipes did not close after process tree termination".into());
+    }
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| "decoder stdout reader panicked")??;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| "decoder stderr reader panicked")??;
+    if !status.success() {
+        return Err(format!(
+            "decoder exited with {status}: {}{}",
+            String::from_utf8_lossy(&stderr.0),
+            if stderr.1 { " [truncated]" } else { "" }
+        )
+        .into());
+    }
+    if stdout.1 {
+        return Err("decoder stdout exceeded its limit".into());
+    }
+    Ok(String::from_utf8(stdout.0)?)
 }
 
 // AppImage's library paths belong to the webview, not a host-installed decoder.
@@ -372,7 +412,7 @@ pub fn resolve_executable(path: &Path) -> Result<PathBuf> {
             }
         }
     }
-    Err(format!("jt9 executable '{}' was not found", path.display()).into())
+    Err(format!("decoder executable '{}' was not found", path.display()).into())
 }
 
 /// Parse the observed jt9 FT8 console format without reading decoder scratch files.
@@ -392,8 +432,8 @@ pub fn parse_jt9_mode(
     dial_hz: i64,
     mode: Mode,
 ) -> Result<Vec<Decode>> {
-    if mode == Mode::Cw {
-        return Err("CW is not a jt9 mode".into());
+    if !mode.is_jt9() {
+        return Err("not a jt9 mode".into());
     }
     let utc = slot_utc.to_offset(UtcOffset::UTC);
     let hhmmss = utc.format(time::macros::format_description!("[hour][minute][second]"))?;

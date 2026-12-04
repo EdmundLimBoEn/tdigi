@@ -320,11 +320,40 @@ fn dispatch(item: DeliveryItem, consume: &mut impl FnMut(SessionEvent)) {
 
 #[derive(Default)]
 struct Pending {
-    slots: VecDeque<Slot>,
+    slots: VecDeque<(u64, Slot)>,
     closed: bool,
 }
 
 type Queue = (Mutex<Pending>, Condvar);
+
+enum SlotBackend {
+    Jt9(Jt9Backend),
+    Js8(crate::js8::Js8Backend),
+}
+
+impl SlotBackend {
+    #[cfg(all(test, unix))]
+    fn set_timeout(&mut self, timeout: std::time::Duration) {
+        match self {
+            Self::Jt9(decoder) => decoder.set_timeout(timeout),
+            Self::Js8(_) => unreachable!(),
+        }
+    }
+
+    fn finish_segment(&mut self) -> Vec<Decode> {
+        match self {
+            Self::Jt9(_) => Vec::new(),
+            Self::Js8(decoder) => decoder.finish_segment(),
+        }
+    }
+
+    fn decode_slot(&mut self, slot: Slot, cancel: &Cancel) -> Result<Vec<Decode>> {
+        match self {
+            Self::Jt9(decoder) => decoder.decode_slot(slot, cancel),
+            Self::Js8(decoder) => decoder.decode_slot(slot, cancel),
+        }
+    }
+}
 
 enum CaptureDecoder {
     Slotted(SlotFramer),
@@ -349,6 +378,7 @@ struct SliceCapture {
     slice: UsbSlice,
     capture_decoder: CaptureDecoder,
     last_slot: Option<time::OffsetDateTime>,
+    segment: u64,
 }
 
 impl SliceCapture {
@@ -361,6 +391,7 @@ impl SliceCapture {
     }
 
     fn reanchor(&mut self, info: SourceInfo) -> Result<()> {
+        self.segment += 1;
         self.slice = UsbSlice::new(info.rate_hz, self.offset_hz)?;
         self.capture_decoder = CaptureDecoder::new(self.mode, info.start_utc)?;
         Ok(())
@@ -422,7 +453,7 @@ impl SliceCapture {
                 None
             };
             progress.clipped_samples.fetch_add(slot.clipped, Relaxed);
-            state.slots.push_back(slot);
+            state.slots.push_back((self.segment, slot));
             queue.1.notify_all();
             drop(state);
             if let Some(dropped) = dropped {
@@ -430,7 +461,7 @@ impl SliceCapture {
                 let _ = tx.send(SessionEvent::Diagnostic(Diagnostic::DroppedSlot {
                     slice: self.name.clone(),
                     mode: self.mode,
-                    utc: dropped.utc,
+                    utc: dropped.1.utc,
                 }));
             }
         }
@@ -444,7 +475,7 @@ pub type SpectrumObserver<'a> = dyn FnMut(SourceInfo, Option<[u8; BINS]>) + Send
 pub struct Session {
     progress: Arc<SessionProgress>,
     source: Box<dyn IqSource>,
-    slices: Vec<(SliceCapture, Option<Jt9Backend>)>,
+    slices: Vec<(SliceCapture, Option<SlotBackend>)>,
 }
 
 impl Session {
@@ -486,16 +517,23 @@ impl Session {
                         slice: UsbSlice::new(info.rate_hz, config.offset_hz)?,
                         capture_decoder: CaptureDecoder::new(config.mode, info.start_utc)?,
                         last_slot: None,
+                        segment: 0,
                     },
                     if config.mode == Mode::Cw {
                         None
+                    } else if config.mode.js8_speed().is_some() {
+                        Some(SlotBackend::Js8(crate::js8::Js8Backend::new(
+                            config.mode,
+                            config.name.clone(),
+                            dial,
+                        )?))
                     } else {
-                        Some(Jt9Backend::with_mode(
+                        Some(SlotBackend::Jt9(Jt9Backend::with_mode(
                             jt9,
                             config.name.clone(),
                             dial,
                             config.mode,
-                        )?)
+                        )?))
                     },
                 ))
             })
@@ -720,8 +758,9 @@ impl Session {
                     let tx = tx.clone();
                     scope.spawn(move || -> Result<()> {
                         let result = (|| {
+                            let mut last_segment = None;
                             loop {
-                                let slot = {
+                                let (segment, slot) = {
                                     let mut state = queue.0.lock().unwrap();
                                     while state.slots.is_empty()
                                         && !state.closed
@@ -745,6 +784,10 @@ impl Session {
                                     queue.1.notify_all();
                                     slot
                                 };
+                                if last_segment.is_some_and(|previous| previous != segment) {
+                                    tx.digital(slice.clone(), decoder.finish_segment())?;
+                                }
+                                last_segment = Some(segment);
                                 let utc = slot.utc;
                                 let records = match decoder.decode_slot(slot, cancel) {
                                     Ok(records) => records,
@@ -768,6 +811,9 @@ impl Session {
                                 }
                                 tx.digital(slice.clone(), records)?;
                                 progress.slots_decoded.fetch_add(1, Relaxed);
+                            }
+                            if !cancel.is_cancelled() {
+                                tx.digital(slice.clone(), decoder.finish_segment())?;
                             }
                             Ok(())
                         })();
@@ -1253,7 +1299,7 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
                             assert!(record.slot_utc > start);
                             recovered_ft4.set(true);
                         }
-                        Mode::Cw => panic!("unexpected CW slot"),
+                        _ => panic!("unexpected mode"),
                     }
                     if decoded_ft8.get() && recovered_ft4.get() {
                         cancel.cancel();
@@ -1370,7 +1416,7 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
             );
             let state = queue.0.lock().unwrap();
             assert_eq!(state.slots.len(), 2);
-            assert_eq!(state.slots[0].utc, start + time::Duration::seconds(15));
+            assert_eq!(state.slots[0].1.utc, start + time::Duration::seconds(15));
             done.send(()).unwrap();
         });
         let result = completed.recv_timeout(std::time::Duration::from_secs(5));

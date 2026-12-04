@@ -5,6 +5,7 @@ const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
 });
 const utc = formatter("UTC"), sgt = formatter("Asia/Singapore");
+const continuous = mode => ["cw", "rtty", "oli", "psk"].includes(mode);
 const cq = record => /^CQ(?:\s|$)/.test(record.message);
 
 // CW events are characters/prosigns; keep them as raw records but present
@@ -49,7 +50,7 @@ export class Feed {
       const engine = element("span", "engine");
       header.append(element("span", "m " + mode.key, mode.name), meta, engine);
       const cols = element("tr", "cols");
-      for (const name of mode.key === "cw" ? ["UTC", "Freq", "Text"] : ["UTC", "SGT", "dB", "DT", "Freq", "Message"]) {
+      for (const name of continuous(mode.key) ? ["UTC", "Freq", "Text"] : mode.key === "js8" ? ["UTC", "SNR", "Freq", "Call", "Message"] : ["UTC", "SGT", "dB", "DT", "Freq", "Message"]) {
         const th = element("th", "", name);
         th.scope = "col";
         cols.append(th);
@@ -94,7 +95,7 @@ export class Feed {
       const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);
-      panel.meta.textContent = displayed.length ? displayed.map(slice => freq(slice.dialHz)).join(" / ") + " · " + (available ? (mode === "cw" ? lines.length + (lines.length === 1 ? " line" : " lines") : retained.length + " decodes") : "Inactive") : "Inactive";
+      panel.meta.textContent = displayed.length ? displayed.map(slice => freq(slice.dialHz)).join(" / ") + " · " + (available ? (continuous(mode) ? lines.length + (lines.length === 1 ? " line" : " lines") : retained.length + (mode === "js8" ? " frames" : " decodes")) : "Inactive") : "Inactive";
       panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
       panel.engine.title = configured.length && mode !== "cw" ? state.effective?.decoderPath ?? "" : "";
       const fragment = document.createDocumentFragment();
@@ -105,18 +106,20 @@ export class Feed {
         if (cq(record)) row.classList.add("cq");
         else if (call && record.message.split(/\s+/).some(token => token.replace(/^<([^<>]+)>$/, "$1").toUpperCase() === call.toUpperCase())) row.classList.add("own");
         const stamp = new Date(record.slotUtc);
-        for (const formatter of mode === "cw" ? [utc] : [utc, sgt]) {
+        for (const formatter of continuous(mode) || mode === "js8" ? [utc] : [utc, sgt]) {
           const full = formatter.format(stamp);
           const time = element("td", "time", full.match(/\d{2}:\d{2}:\d{2}/)[0].replaceAll(":", ""));
           time.title = full;
           row.append(time);
         }
-        const df = element("td", "fr", mode === "cw" ? freq(record.dialHz + record.dfHz) : String(record.dfHz));
+        const df = element("td", "fr", continuous(mode) || mode === "js8" ? freq(record.dialHz + record.dfHz) : String(record.dfHz));
         df.title = freq(record.dialHz + record.dfHz);
         const message = element("td", "message", record.message);
         message.title = record.message;
-        if (mode === "cw") {
+        if (continuous(mode)) {
           row.append(df, message);
+        } else if (mode === "js8") {
+          row.append(element("td", "db", String(record.snrDb)), df, element("td", "call", ""), message);
         } else row.append(element("td", "db", record.snrDb == null ? "—" : String(record.snrDb)), element("td", "dt", record.dtS == null ? "—" : record.dtS.toFixed(2)), df, message);
         fragment.append(row);
       }
@@ -132,10 +135,16 @@ export class Feed {
       const bounds = row.getBoundingClientRect();
       return bounds.width > 0 && bounds.height > 0 && bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
     }).map(row => {
-      if (modeKey(row.dataset.mode) === "cw") {
+      if (continuous(modeKey(row.dataset.mode))) {
         const [utc, df, message] = row.children;
         return { sessionId: Number(row.dataset.session), cells: [
           utc.title, "", row.dataset.mode, df.title, df.textContent, "—", "—", message.textContent
+        ] };
+      }
+      if (modeKey(row.dataset.mode) === "js8") {
+        const [utc, db, df, , message] = row.children;
+        return { sessionId: Number(row.dataset.session), cells: [
+          utc.title, "", row.dataset.mode, df.title, df.textContent, db.textContent, "—", message.textContent
         ] };
       }
       const [utc, sgt, db, dt, df, message] = row.children;

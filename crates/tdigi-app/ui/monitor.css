@@ -132,3 +132,11 @@ dialog p:empty { display: none; }
 .h-cw .decode-table th:nth-child(2) { width:78px; }
 .h-cw .decode-table th:nth-child(3) { width:auto; }
 .h-cw .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }
+
+.h-js8 .decode-table th:nth-child(2) { width:36px; }
+.h-js8 .decode-table th:nth-child(3) { width:80px; }
+.h-js8 .decode-table th:nth-child(4) { width:64px; }
+.h-js8 .decode-table th:nth-child(5) { width:auto; }
+.h-js8 .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }
+.h-oli .decode-table th:nth-child(2),.h-rtty .decode-table th:nth-child(2) { width:78px; }
+.h-oli .decode-table th:nth-child(3),.h-rtty .decode-table th:nth-child(3) { width:auto; }

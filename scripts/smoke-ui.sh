@@ -34,6 +34,9 @@ sed 's@../demo-iq/combined.cf32@../wide-iq/wide.cf32@;s/rate: 240000/rate: 20480
 sed 's/offset_hz: 24000/offset_hz: 60000/' "$tmp/examples/m1-file.yaml" > "$tmp/examples/wrong-offset.yaml"
 printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
 python3 scripts/cw-smoke-fixture.py "$tmp"
+if [[ -n "${TDIGI_JS8_TEXT:-}" ]]; then
+  python3 scripts/js8-smoke-fixture.py "$tmp"
+fi
 export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/runtime"
 xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" "$root/docs/mockups/preview-1.png" <<'PY'
 import json, math, os, pathlib, shutil, signal, socket, subprocess, sys, threading, time
@@ -99,7 +102,7 @@ def assert_layout(data, expected_slices, expected_band):
         assert abs(marker["fraction"] - (.5 + configured["offsetHz"] / plan["rateHz"])) < 1 / data["spectrum"]["width"], marker
         assert marker["label"] == marker["mode"] + " " + f'{marker["dialHz"] / 1e6:.6f}'.rstrip("0").rstrip("."), marker
     for panel in layout["panels"]:
-        assert panel["headers"] == (["UTC", "Freq", "Text"] if panel["mode"] == "CW" else ["UTC", "SGT", "dB", "DT", "Freq", "Message"]), panel
+        assert panel["headers"] == (["UTC", "Freq", "Text"] if panel["mode"] in ("CW", "RTTY", "Olivia") else ["UTC", "SNR", "Freq", "Call", "Message"] if panel["mode"] == "JS8Call" else ["UTC", "SGT", "dB", "DT", "Freq", "Message"]), panel
         assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
         for row in panel["rows"]:
             observed, = [r for r in data["rows"] if r["cells"][-1] == row["message"]]
@@ -240,6 +243,17 @@ assert panel["headers"] == ["UTC", "Freq", "Text"], panel
 assert len(panel["rows"]) == 1 and panel["rows"][0]["message"] == "CQ TEST", panel
 assert [marker["label"] for marker in cw["layout"]["markers"]] == ["CW 14.0593"], cw
 assert len(cw["rows"]) == 1 and cw["rows"][0]["cells"][2] == "CW" and cw["rows"][0]["cells"][-1] == "CQ TEST", cw
+
+if (tmp / "examples" / "js8.yaml").exists():
+    js8 = run("js8.yaml", "js8-replay.json", capture="tdigi-js8-replay.png")
+    assert js8["phase"] == "finished" and js8["error"] is None, js8
+    expected = "HELLO WORLD THIS IS A RECEIVE ONLY RADIO TEST"
+    record, = js8["records"]
+    assert record["message"] == expected and record["mode"] == "JS8Call", record
+    assert record["dialHz"] == 14078000 and abs(record["dfHz"] - 1500) <= 5, record
+    panel, = [p for p in js8["layout"]["panels"] if p["mode"] == "JS8Call"]
+    assert panel["active"] == "true" and panel["headers"] == ["UTC", "SNR", "Freq", "Call", "Message"], panel
+    assert panel["rows"][0]["message"] == expected, panel
 
 wide = run("wide-spectrum.yaml", "wide-replay.json", capture=True)
 assert wide["phase"] == "finished" and wide["error"] is None, wide

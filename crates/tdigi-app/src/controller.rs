@@ -623,12 +623,7 @@ impl Controller {
             }
         };
         let requested = plan.requested();
-        let decoder_path = if plan
-            .config
-            .slices
-            .iter()
-            .all(|slice| slice.mode == tdigi_core::decoder::Mode::Cw)
-        {
+        let decoder_path = if plan.config.slices.iter().all(|slice| !slice.mode.is_jt9()) {
             PathBuf::new()
         } else {
             discovery::discover(

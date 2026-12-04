@@ -1,0 +1,39 @@
+# JS8 receive backend (optional system dependency)
+
+TDIGI's JS8 backend accepts the headless WAV decoder from JS8Call
+**2.2.0-ga**, commit `99018054a3b273f7086f4e086f5b848c645c23c8`,
+with the matching codec. Ubuntu 24.04 package `js8call=2.2.0+ds-5build2`
+provides `/usr/bin/js8`. Newer JS8Call releases are not assumed compatible.
+
+Install the matching system package and build the receive-only text adapter:
+
+```sh
+sudo apt install js8call=2.2.0+ds-5build2 qtbase5-dev pkg-config g++
+git clone --depth 1 --branch v2.2.0-ga https://github.com/js8call/js8call
+helpers/js8/build.sh js8call /absolute/path/tdigi-js8-text
+export TDIGI_JS8=/usr/bin/js8
+export TDIGI_JS8_TEXT=/absolute/path/tdigi-js8-text
+```
+
+Alternatively put both executables on PATH. JS8 is activated on supported
+band presets when both executables are available; explicit file slices require
+both. Set `mode: JS8Call` (Normal), `JS8Fast`, `JS8Turbo`, or `JS8Slow` and
+`decoder: js8call` in the slice YAML. Each slice has one configured speed and
+independent UTC framing; no arbitrary mixed-speed detector is claimed.
+
+Arch operators must supply the equivalent pinned 2.2 decoder and Qt5 adapter;
+Windows operators must supply compatible EXEs/DLLs (the helper build script is
+currently Linux-only). Neither binary is bundled in TDIGI packages. The CI
+Linux job builds the adapter for fixture testing, not redistribution.
+
+JS8Call is GPL-3.0-or-later with WSJT-X and JS8Call upstream copyright notices;
+the legacy decoder lib subset is GPL-3. Preserve upstream COPYING, file
+notices and Qt/FFTW/runtime notices. Source:
+https://github.com/js8call/js8call/tree/99018054a3b273f7086f4e086f5b848c645c23c8
+and the matching Ubuntu source package for its patched executable. The
+adapter's source and build script are in this repo; any future bundle must
+publish the actual matching dependency source, patches and manifests next
+to the binaries. This is a system-installed receive backend, not a bundled
+copy of JS8Call. No JS8Call GUI, rig, shared-memory or transmit API is used.
+
+Written by gpt-6.2-sol in Codex on behalf of Edmund.
