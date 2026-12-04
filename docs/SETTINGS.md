@@ -22,6 +22,14 @@ reported data includes the receiver call, grid, optional antenna and decoded
 sender information. A UDP send counter records datagrams accepted by the local
 socket, not confirmation by the collector.
 
+UDP payloads are capped at 952 bytes. The sender and receiver templates are
+included in the first three successful datagrams and refreshed hourly.
+Partial batches wait at least 300 seconds plus positive jitter; a full packet
+may flush earlier. A full sender call cannot be spotted again within five
+minutes, even on a different mode/band, and unchanged observations are
+suppressed for an hour. The pending limit is 2,048 spots; failed submissions
+retry with backoff and expire after 15 minutes.
+
 Protocol references: [PSK Reporter developer guide](https://pskreporter.info/pskdev.html),
 [RFC 7011](https://www.rfc-editor.org/rfc/rfc7011), pinned WS 3.2.0
 `Network/PSKReporterIPFIX.cpp:9–32,52–70,73–153,167–218,234–289` and

@@ -72,6 +72,7 @@ export class ReceiverSettings {
     el("drawer").showModal();
     await this.perform(() => this.preferences.open());
     if (el("drawer").open) this.pollTimer = setInterval(() => {
+      this.preferences.showStatus();
       if (!this.busy) this.preferences.refresh().catch(error => this.showError(error));
     }, 4000);
   }

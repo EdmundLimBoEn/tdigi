@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HighlightReducer, entityForCall } from "../ui/highlights.js";
-import { mhzToHz } from "../ui/preferences.js";
+import { clockStatus, mhzToHz } from "../ui/preferences.js";
 
 const rules = Object.fromEntries(["own_call","cq","new_grid","new_dxcc"].map(name => [name,{enabled:true,fg:"#ffffff",bg:"#234567"}]));
 const decode = (ordinal, message, sender, grid, sessionId = 1) => ({ordinal,message,sessionId,mode: ordinal % 2 ? "FT8" : "FT4",parsedMessage:{sender,grid}});
@@ -40,4 +40,15 @@ test("frequency entry converts decimal MHz exactly and rejects fractional Hz", (
   assert.equal(mhzToHz("7.047500"),7047500);
   assert.equal(mhzToHz("14.080001"),14080001);
   for (const value of ["NaN","1e6","14.0800001","-14","0","Infinity",""]) assert.throws(() => mhzToHz(value));
+});
+
+test("clock sync observation expires instead of presenting stale synchronization", () => {
+  const stamp = "2026-12-04T12:00:00.125Z";
+  const now = Date.parse(stamp);
+  const observed = {clockObservedUtc:stamp, clockSync:"synchronized"};
+  assert.equal(clockStatus(observed,now+4000),"synchronized");
+  assert.equal(clockStatus(observed,now+11000),"unavailable");
+  assert.equal(clockStatus(observed,now-2000),"unavailable");
+  assert.equal(clockStatus({...observed,clockSync:"unsynchronized"},now),"unsynchronized");
+  assert.equal(clockStatus({clockSync:"synchronized"},now),"unavailable");
 });

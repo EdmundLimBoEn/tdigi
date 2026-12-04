@@ -31,6 +31,11 @@ function validGrid(grid) {
   return /^[A-R]{2}\d{2}(?:[A-X]{2})?$/i.test(grid);
 }
 
+export function clockStatus(snapshot, now = Date.now()) {
+  const age = now - Date.parse(snapshot?.clockObservedUtc);
+  return Number.isFinite(age) && age >= -1000 && age <= 10000 ? snapshot.clockSync : "unavailable";
+}
+
 export class StationPreferences {
   constructor(invoke, operation, onSnapshot) {
     this.invoke = invoke;
@@ -226,7 +231,7 @@ export class StationPreferences {
   showStatus() {
     const snapshot = this.snapshot, reporter = snapshot?.reporter;
     if (!snapshot) return;
-    const clock = snapshot.clockSync;
+    const clock = clockStatus(snapshot);
     el("clock-sync").textContent = ({synchronized:"Synchronized",unsynchronized:"Unsynchronized",unavailable:"Unavailable"})[clock] ?? "Unavailable";
     el("clock-observed").textContent = snapshot.clockObservedUtc ?? "—";
     el("reporting-state").textContent = reporter?.enabled ? "Yes" : "No";

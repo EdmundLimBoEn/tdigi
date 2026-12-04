@@ -709,6 +709,34 @@ fn read_optional(path: &Path) -> Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn highlight_defaults_match_mockup_dark_palette() {
+        let mockup = include_str!("../../../docs/mockups/tdigi-1-contest.html");
+        let root = mockup
+            .split(":root{")
+            .nth(1)
+            .unwrap()
+            .split('}')
+            .next()
+            .unwrap();
+        let value = |token: &str| {
+            root.split(';')
+                .find_map(|item| item.trim().strip_prefix(token))
+                .unwrap()
+        };
+        let defaults = HighlightSettings::default();
+        for (rule, bg, fg) in [
+            (&defaults.cq, "--cqbg:", "--cqfg:"),
+            (&defaults.own_call, "--ownbg:", "--ownfg:"),
+            (&defaults.new_grid, "--dxbg:", "--dxfg:"),
+            (&defaults.new_dxcc, "--dxbg:", "--dxfg:"),
+        ] {
+            assert_eq!(rule.bg, value(bg));
+            assert_eq!(rule.fg, value(fg));
+            rule.validate().unwrap();
+        }
+    }
+
     use super::*;
     const RTL_YAML: &str = include_str!("../../../examples/m1-rtl-tcp.yaml");
     const SOAPY_YAML: &str = include_str!("../../../examples/m2-soapy.yaml");

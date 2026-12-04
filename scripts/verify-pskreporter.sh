@@ -18,6 +18,8 @@ TDIGI_PSK_CAPTURE_DIR="$out" cargo test --locked --release -p tdigi-core --featu
 parser_args=("$out")
 if [[ $# -gt 1 ]]; then parser_args+=(--desktop "$2"); fi
 PYTHONPATH="$tmp" python3 scripts/pskreporter/verify.py "${parser_args[@]}" | tee "$out/independent-parser.txt"
-cp "$tmp"/ipfix-0.9.7.dist-info/licenses/LICENSE.txt "$out/python-ipfix-LICENSE.txt"
+license="$(find "$tmp/ipfix-0.9.7.dist-info" -type f -name LICENSE.txt -print -quit)"
+test -n "$license"
+cp "$license" "$out/python-ipfix-LICENSE.txt"
 cp scripts/pskreporter/README.md "$out/README.md"
 (cd "$out" && sha256sum worker-*.bin independent-parser.txt python-ipfix-LICENSE.txt README.md > SHA256SUMS)
