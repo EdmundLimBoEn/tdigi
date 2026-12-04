@@ -144,10 +144,19 @@ combined = run("m3-ft8-ft4-file.yaml", "combined-replay.json")
 assert combined["phase"] == "finished" and combined["error"] is None, combined
 assert combined["state"]["counters"]["slotsDecoded"] == 3, combined
 expected_combined = [line.split("\t") for line in pathlib.Path(combined_path).read_text().splitlines()[1:]]
-assert len(combined["rows"]) == len(expected_combined), combined
-for _, dial, _, mode, df, message in expected_combined:
-    row, = [r for r in combined["rows"] if r["cells"][-1] == message]
+assert len(combined["records"]) == len(expected_combined), combined
+oracle = {message: (slice_name, dial, utc, mode, df)
+          for slice_name, dial, utc, mode, df, message in expected_combined}
+for record in combined["records"]:
+    slice_name, dial, utc, mode, df = oracle[record["message"]]
+    assert (record["slice"], record["dialHz"], record["slotUtc"], record["mode"]) == (slice_name, int(dial), utc, mode), record
+    assert abs(record["dfHz"] - int(df)) <= 4, record
+# observe() reports only fully visible rows in the scrolling feed. With two
+# messages per mode the three visible rows must include both FT8 and FT4.
+assert {row["cells"][2] for row in combined["rows"]} == {"FT8", "FT4"}, combined
+for row in combined["rows"]:
     cells = row["cells"]
+    _, dial, _, mode, df = oracle[cells[-1]]
     assert cells[2] == mode and abs(int(cells[4]) - int(df)) <= 4, row
     assert abs(float(cells[3]) * 1e6 - (int(dial) + int(cells[4]))) < 0.01, row
 
