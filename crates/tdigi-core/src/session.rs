@@ -797,10 +797,9 @@ impl Session {
                     progress.register_slices(&request.slices);
                     slices = prepared.slices;
                     for (slice, _) in &mut slices {
-                        slice.reanchor(outcome.info)?;
-                    }
-                    if outcome.provenance != crate::radio::CentreProvenance::Verified {
-                        for (slice, _) in &mut slices {
+                        slice.capture_decoder =
+                            CaptureDecoder::new(slice.mode, outcome.info.start_utc)?;
+                        if outcome.provenance != crate::radio::CentreProvenance::Verified {
                             slice.paused = Some(SlicePhase::CentreUnverified);
                         }
                     }

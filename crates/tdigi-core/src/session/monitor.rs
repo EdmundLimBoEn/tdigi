@@ -197,6 +197,7 @@ pub(super) struct Runtime {
     pub state: VfoState,
     view: ScopeView,
     audio: Tap,
+    audio_discards: Arc<AtomicU64>,
     scope: Tap,
     // A revision invalidates queued data, even when no more IQ arrives.
     current: Arc<Mutex<(VfoState, ScopeView)>>,
@@ -217,6 +218,8 @@ impl Runtime {
         let audio_current = Arc::clone(&current);
         let audio_zoom_loss = Arc::clone(&zoom_loss);
         let zoom_current = Arc::clone(&current);
+        let audio_discards = Arc::new(AtomicU64::new(0));
+        let discarded = Arc::clone(&audio_discards);
         let mut factory = config.sink;
         scope.spawn(move || {
             let mut sink: Option<Box<dyn AudioSink>> = None;
@@ -226,7 +229,6 @@ impl Runtime {
             let mut failed_revision = None;
             let mut sink_drops = 0;
             let mut report_at = Instant::now();
-            let mut discarded = 0;
             while !cancel.is_cancelled() {
                 let received = match audio_rx.recv_timeout(Duration::from_millis(10)) {
                     Ok(msg) => Some(msg),
@@ -259,7 +261,7 @@ impl Runtime {
                     || block.state.revision != state.revision
                     || failed_revision == Some(state.revision)
                 {
-                    discarded += 1;
+                    discarded.fetch_add(1, Relaxed);
                     continue;
                 }
                 let result = (|| -> Result<()> {
@@ -279,7 +281,7 @@ impl Runtime {
                         let mut applied = state.clone();
                         applied.phase = "listening";
                         applied.output_rate_hz = Some(sink.rate_hz());
-                        applied.monitor_drops = loss + discarded;
+                        applied.monitor_drops = loss + discarded.load(Relaxed);
                         applied.pcm_write_drops = sink_drops;
                         applied.audio_stats = Some(sink.stats());
                         applied.zoom_drops = audio_zoom_loss.load(Relaxed);
@@ -299,7 +301,7 @@ impl Runtime {
                             let mut applied = latest;
                             applied.phase = "listening";
                             applied.output_rate_hz = Some(sink.rate_hz());
-                            applied.monitor_drops = loss + discarded;
+                            applied.monitor_drops = loss + discarded.load(Relaxed);
                             applied.pcm_write_drops = sink_drops;
                             applied.zoom_drops = audio_zoom_loss.load(Relaxed);
                             applied.audio_stats = Some(sink.stats());
@@ -307,13 +309,15 @@ impl Runtime {
                             report_at = Instant::now() + Duration::from_millis(250);
                         }
                     } else {
-                        discarded += 1;
+                        discarded.fetch_add(1, Relaxed);
                     }
                     Ok(())
                 })();
                 if let Err(error) = result {
                     failed_revision = Some(state.revision);
                     let mut failed = state;
+                    failed.monitor_drops =
+                        audio_loss.load(Relaxed) + discarded.fetch_add(1, Relaxed) + 1;
                     failed.phase = "audioUnavailable";
                     failed.error = Some(error.to_string());
                     let _ = tx.send(SessionEvent::VfoState(failed));
@@ -383,6 +387,7 @@ impl Runtime {
             state: config.state,
             view: config.view,
             audio,
+            audio_discards,
             scope: zoom,
             current,
             pace: None,
@@ -392,6 +397,9 @@ impl Runtime {
 
     fn publish(&mut self, tx: &EventSender<'_>) -> Result<()> {
         self.state.scope_view = self.view;
+        self.state.monitor_drops =
+            self.audio.loss.load(Relaxed) + self.audio_discards.load(Relaxed);
+        self.state.zoom_drops = self.scope.loss.load(Relaxed);
         *self.current.lock().unwrap() = (self.state.clone(), self.view);
         tx.send(SessionEvent::VfoState(self.state.clone()))?;
         Ok(())
@@ -411,16 +419,7 @@ impl Runtime {
     }
 
     pub(super) fn take_band(&mut self) -> Option<(CentreRetune, Option<std::path::PathBuf>)> {
-        let mut requests = self.control.0.lock().unwrap();
-        let band = requests.band.take()?;
-        if let Some(listen) = requests.listen.take() {
-            self.state.revision = self.state.revision.max(listen.revision);
-        }
-        if let Some((view, _)) = requests.view.take() {
-            self.view.revision = self.view.revision.max(view.revision);
-        }
-        self.state.revision += 1;
-        Some(band)
+        self.control.0.lock().unwrap().band.take()
     }
 
     pub(super) fn reject_band(&mut self, error: String, tx: &EventSender<'_>) -> Result<()> {
@@ -429,6 +428,15 @@ impl Runtime {
     }
 
     pub(super) fn begin_band(&mut self, center: i64, tx: &EventSender<'_>) -> Result<()> {
+        let mut requests = self.control.0.lock().unwrap();
+        if let Some(listen) = requests.listen.take() {
+            self.state.revision = self.state.revision.max(listen.revision);
+        }
+        if let Some((view, _)) = requests.view.take() {
+            self.view.revision = self.view.revision.max(view.revision);
+        }
+        self.state.revision += 1;
+        drop(requests);
         self.state.error = None;
         self.state.requested_center_hz = Some(center);
         self.gap(tx)?;
