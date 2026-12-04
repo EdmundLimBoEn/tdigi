@@ -1,0 +1,6 @@
+# Shipped crates whose published package has no licence/notice file and no Cargo.toml authors.
+# Format: <name> <version> | <attribution line> | <upstream source the line was copied from>
+libappindicator-sys 0.10.0 | Copyright (c) 2017-2021 qDot; Copyright (c) 2021 Tauri Apps Contributors | https://github.com/tauri-apps/libappindicator-rs/blob/d9cfa26a20f9f1f91869d0253acd7d5adeda9999/LICENSE-MIT
+webview2-com 0.39.1 | Copyright (c) 2021 Bill Avery | https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE
+webview2-com-macros 0.8.1 | Copyright (c) 2021 Bill Avery | https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE
+webview2-com-sys 0.39.1 | Copyright (c) 2021 Bill Avery | https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE

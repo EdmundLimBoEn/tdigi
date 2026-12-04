@@ -452,7 +452,18 @@ mod tests {
             .start(fifo, None, temp.path().into(), true)
             .unwrap();
         controller.close();
-        wait_until(|| controller.snapshot().phase == Phase::Idle);
+        // The worker may reject the FIFO before close() arrives; close keeps that Failed state.
+        wait_until(|| matches!(controller.snapshot().phase, Phase::Idle | Phase::Failed));
+        if controller.snapshot().phase == Phase::Failed {
+            assert!(
+                controller
+                    .snapshot()
+                    .last_error
+                    .unwrap()
+                    .message
+                    .contains("not a regular config file")
+            );
+        }
     }
 
     #[test]

@@ -11,3 +11,7 @@ cargo about generate --locked --fail --manifest-path crates/tdigi-app/Cargo.toml
   --features custom-protocol --config packaging/about.toml --target "$target" \
   --output-file packaging/generated/RUST-NOTICES.html packaging/about.hbs
 test -s packaging/generated/RUST-NOTICES.html
+python=$(command -v python3 || command -v python)
+"$python" packaging/append-crate-notices.py crates/tdigi-app/Cargo.toml "$target" custom-protocol \
+  packaging/generated/RUST-NOTICES.html packaging/notice-exceptions.txt
+grep -q 'Bourumir Wyngs' packaging/generated/RUST-NOTICES.html
