@@ -6,7 +6,11 @@ mkdir -p "$(dirname "$dest")"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/tdigi"
-git archive HEAD | tar -x -C "$tmp/tdigi"
+if [[ $# -ge 2 ]]; then
+  tar -xf "$2" -C "$tmp/tdigi"
+else
+  git archive HEAD | tar -x -C "$tmp/tdigi"
+fi
 (
   cd "$tmp/tdigi"
   mkdir -p .cargo

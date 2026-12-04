@@ -1,0 +1,145 @@
+{
+  "version": "WS 3.2.0 build 260924",
+  "installerSha256": "0d70358d4f30b66f93e55597e92ca1ae88448831df41237677f5076bbcdf52bf",
+  "files": [
+    {
+      "name": "jt9.exe",
+      "sha256": "1cc644967a574da24e79b9e966e9e5a716f0b86580e175e9b5cdced3e23679b2",
+      "bytes": 3368509,
+      "imports": [
+        "kernel32.dll",
+        "libfftw3f-3.dll",
+        "libgcc_s_seh-1.dll",
+        "libgfortran-4.dll",
+        "libgomp-1.dll",
+        "libstdc++-6.dll",
+        "msvcrt.dll",
+        "qt5core.dll"
+      ]
+    },
+    {
+      "name": "ft8sim.exe",
+      "sha256": "ed97376a147caf704da6aaddc129aad69cae7e062ddf70600cf5284378375868",
+      "bytes": 606180,
+      "imports": [
+        "kernel32.dll",
+        "libfftw3f-3.dll",
+        "libgfortran-4.dll",
+        "libstdc++-6.dll",
+        "msvcrt.dll"
+      ]
+    },
+    {
+      "name": "libfftw3f-3.dll",
+      "sha256": "529a410bbbb0c4148bd1c0e2e8323ab59cda4df255a4124f80514a72e6465baa",
+      "bytes": 2708323,
+      "imports": [
+        "kernel32.dll",
+        "msvcrt.dll"
+      ]
+    },
+    {
+      "name": "libgcc_s_seh-1.dll",
+      "sha256": "479907904acf2836a3e103a192393e98c98cfddc1b4c0b8ff20a442521900c6a",
+      "bytes": 74240,
+      "imports": [
+        "kernel32.dll",
+        "libwinpthread-1.dll",
+        "msvcrt.dll"
+      ]
+    },
+    {
+      "name": "libgfortran-4.dll",
+      "sha256": "93776a2b0e8bb16948f01ed9540f2f60ed56275affedc5114e82d8c240feb294",
+      "bytes": 1801728,
+      "imports": [
+        "advapi32.dll",
+        "kernel32.dll",
+        "libgcc_s_seh-1.dll",
+        "libquadmath-0.dll",
+        "libwinpthread-1.dll",
+        "msvcrt.dll",
+        "user32.dll"
+      ]
+    },
+    {
+      "name": "libgomp-1.dll",
+      "sha256": "498866e05a4f47939e457be7a843a2700de65053c892083fc68f990c7da448e3",
+      "bytes": 156160,
+      "imports": [
+        "kernel32.dll",
+        "libgcc_s_seh-1.dll",
+        "libwinpthread-1.dll",
+        "msvcrt.dll",
+        "user32.dll"
+      ]
+    },
+    {
+      "name": "libquadmath-0.dll",
+      "sha256": "2121aa85e4db1ca3eac8943c494a6eee56c8619ced7cca41847099c8b6e2b7a8",
+      "bytes": 326656,
+      "imports": [
+        "kernel32.dll",
+        "libgcc_s_seh-1.dll",
+        "msvcrt.dll"
+      ]
+    },
+    {
+      "name": "libstdc++-6.dll",
+      "sha256": "cdd31659dedfc2aac51b2cabb77c061603fd3f91fe98958b9c179cc3f4ac6104",
+      "bytes": 1425920,
+      "imports": [
+        "kernel32.dll",
+        "libgcc_s_seh-1.dll",
+        "libwinpthread-1.dll",
+        "msvcrt.dll",
+        "user32.dll"
+      ]
+    },
+    {
+      "name": "libwinpthread-1.dll",
+      "sha256": "fc3cd567190f3f24e8201c2e1602f7d1f1e583a572efb7dbd8746d7928538e94",
+      "bytes": 325114,
+      "imports": [
+        "kernel32.dll",
+        "msvcrt.dll"
+      ]
+    },
+    {
+      "name": "Qt5Core.dll",
+      "sha256": "bd5c64e7bb4f48ad47249677ca36ec7c3e79f2943b49b7f93b88f2f4b6e61eee",
+      "bytes": 6401200,
+      "imports": [
+        "advapi32.dll",
+        "kernel32.dll",
+        "libgcc_s_seh-1.dll",
+        "libstdc++-6.dll",
+        "libwinpthread-1.dll",
+        "mpr.dll",
+        "msvcrt.dll",
+        "netapi32.dll",
+        "ole32.dll",
+        "shell32.dll",
+        "user32.dll",
+        "userenv.dll",
+        "version.dll",
+        "winmm.dll",
+        "ws2_32.dll"
+      ]
+    }
+  ],
+  "systemImports": [
+    "advapi32.dll",
+    "kernel32.dll",
+    "mpr.dll",
+    "msvcrt.dll",
+    "netapi32.dll",
+    "ole32.dll",
+    "shell32.dll",
+    "user32.dll",
+    "userenv.dll",
+    "version.dll",
+    "winmm.dll",
+    "ws2_32.dll"
+  ]
+}

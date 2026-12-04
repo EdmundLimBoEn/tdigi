@@ -195,6 +195,8 @@ jobs:
           path: ~/.cache/tdigi-appimage
           key: tdigi-appimage-${{ hashFiles('packaging/appimage/Dockerfile', 'packaging/appimage/*.lock*', 'packaging/ws/inputs.lock.json', 'Cargo.lock') }}
       - name: Build pinned Jammy AppImage and source pack
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: bash packaging/appimage/build.sh dist/appimage-build
       - uses: actions/upload-artifact@v4
         with:
