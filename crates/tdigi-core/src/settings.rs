@@ -139,16 +139,18 @@ pub struct HighlightSettings {
 
 impl Default for HighlightSettings {
     fn default() -> Self {
-        let rule = |enabled, bg: &str| HighlightRule {
+        // Mockup 1's dark :root tokens (Edmund t612u); novelty uses
+        // the same DX palette for grid and entity, distinguished by text.
+        let rule = |enabled, bg: &str, fg: &str| HighlightRule {
             enabled,
-            fg: "#ffffff".into(),
+            fg: fg.into(),
             bg: bg.into(),
         };
         Self {
-            cq: rule(true, "#165631"),
-            own_call: rule(true, "#593474"),
-            new_grid: rule(false, "#244670"),
-            new_dxcc: rule(false, "#345360"),
+            cq: rule(true, "#123326", "#86efac"),
+            own_call: rule(true, "#3f1320", "#fda4af"),
+            new_grid: rule(false, "#3a2710", "#fdba74"),
+            new_dxcc: rule(false, "#3a2710", "#fdba74"),
         }
     }
 }

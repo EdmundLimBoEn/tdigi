@@ -122,16 +122,22 @@ try:
     assert all(general[key] for key in ["keyboardTab","invalidFocus","invalidUntouched","cancelDiscarded"]),general
     assert general["call"]=="N1DQ" and general["grid"]=="FN42hn",general
     assert not general["preferences"]["reporter"]["enabled"] and general["preferences"]["reporter"]["sent"]==0
+    assert general["preferences"]["clockSync"]=="unavailable" and general["clockUi"]=="Unavailable",general
     mixed=settings_obs["mixed"]
     assert {s["mode"] for s in mixed["state"]["sessionRequested"]["slices"]}=={"FT8","FT4"},mixed
     assert {"CQ K1ABC FN42","K1ABC W9XYZ -12","CQ K2ABC FN31","K2ABC W1XYZ -09"}.issubset(r["message"] for r in mixed["state"]["records"])
     assert all(r["provenance"]=="live" for r in mixed["state"]["records"])
+    assert mixed["observation"]["preferences"]["settings"]["audio"]["listen_output"]=="smoke-null"
+    assert mixed["observation"]["selectedOutput"]=="smoke-null" and mixed["observation"]["audioStatus"]=="Listening"
+    assert mixed["observation"]["observedFrames"]>=4800
+    assert mixed["state"]["listen"]["phase"]=="listening" and mixed["state"]["listen"]["enabled"]
+    assert mixed["state"]["listen"]["audioStats"]["observedFrames"]>=4800
     reporting=settings_obs["reporting"]["observation"]["preferences"]["reporter"]
     assert reporting["enabled"] and reporting["sent"]>0 and datagrams,reporting
     colors=settings_obs["colors-feed"]["observation"]
     assert colors["sameSession"] and not colors["preferences"]["reporter"]["enabled"]
     own=[r for r in colors["rows"] if r["message"] in ["CQ K1ABC FN42","K1ABC W9XYZ -12"]]
-    assert own and all(r.get("highlight")=="own_call" and r["background"]=="rgb(40, 67, 96)" for r in own),own
+    assert own and all(r.get("highlight")=="own_call" and r["background"]=="rgb(27, 31, 42)" for r in own),own
     assert any(r.get("highlight") in ("new_grid","new_dxcc") for r in colors["rows"]),colors["rows"]
     freqs=settings_obs["frequencies"]["observation"]["preferences"]
     assert any(r["mode"]=="FT8" and r["meters"]==20 and r["region"]==3 and not r["enabled"] for r in freqs["workingFrequencies"])
@@ -143,9 +149,14 @@ try:
     assert all(r["dialHz"]==14080100 for r in ft4_only["state"]["records"])
     assert {"CQ K2ABC FN31","K2ABC W1XYZ -09"}.issubset(r["message"] for r in ft4_only["state"]["records"])
     assert ft4_only["state"]["sessionId"]!=mixed["state"]["sessionId"]
+    assert ft4_only["observation"]["preferences"]["settings"]["audio"]["listen_output"]=="smoke-disconnected"
+    assert ft4_only["state"]["phase"]=="running" and ft4_only["state"]["listen"]["phase"]=="audioUnavailable"
+    assert ft4_only["state"]["listen"]["error"] and ft4_only["observation"]["audioErrorStatus"],ft4_only["state"]["listen"]
     restart=settings_run(["restart","done"],False)["restart"]["observation"]
     assert restart["call"]=="K1ABC" and restart["grid"]=="FN42hn"
     assert not restart["preferences"]["reporter"]["enabled"]
+    assert restart["preferences"]["clockSync"]=="unavailable"
+    assert restart["preferences"]["settings"]["audio"]["listen_output"]=="smoke-disconnected"
     assert len(rtl_requests)>=2
     for index,packet in enumerate(datagrams):
         assert packet[:2]==b"\x00\x0a" and int.from_bytes(packet[2:4],"big")==len(packet)<=952

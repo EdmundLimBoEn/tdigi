@@ -630,7 +630,8 @@ fn main() {
     let null_audio = args.smoke_listen_dir.is_some();
     let smoke_mode = args.smoke_report.is_some() || args.smoke_settings_dir.is_some();
     let controller = Controller::new(args.replay.clone())
-        .with_null_audio(null_audio || args.smoke_settings_dir.is_some())
+        .with_null_audio(null_audio)
+        .with_settings_smoke(args.smoke_settings_dir.is_some())
         .with_replay_verification(verify_replay)
         .with_offline_reporter(smoke_mode);
     if let Some(endpoint) = args.smoke_settings_endpoint {

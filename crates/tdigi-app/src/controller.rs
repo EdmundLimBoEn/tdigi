@@ -400,6 +400,7 @@ struct Inner {
     cancel: Option<Cancel>,
     closing: bool,
     null_audio: bool,
+    settings_smoke: bool,
 
     pending_replay: Option<PathBuf>,
     settings_path: Option<PathBuf>,
@@ -653,6 +654,11 @@ impl Controller {
         self
     }
 
+    pub fn with_settings_smoke(self, enabled: bool) -> Self {
+        self.0.lock().unwrap().settings_smoke = enabled;
+        self
+    }
+
     pub fn with_offline_reporter(self, offline: bool) -> Self {
         if offline {
             self.0.lock().unwrap().reporter = Reporter::offline();
@@ -666,18 +672,35 @@ impl Controller {
     }
 
     pub fn settings_view(&self) -> SettingsView {
-        #[allow(unused_mut)]
+        let test_devices = self.0.lock().unwrap().settings_smoke;
         let mut audio_devices = vec![AudioDevice {
             id: "default".into(),
             label: "Default".into(),
         }];
-        #[cfg(feature = "audio-output")]
-        audio_devices.extend(
-            crate::audio::output_devices()
-                .into_iter()
-                .map(|(id, label)| AudioDevice { id, label }),
-        );
-        let clock_sync = clock_sync();
+        if test_devices {
+            audio_devices.extend([
+                AudioDevice {
+                    id: "smoke-null".into(),
+                    label: "Test null output".into(),
+                },
+                AudioDevice {
+                    id: "smoke-disconnected".into(),
+                    label: "Test disconnected output".into(),
+                },
+            ]);
+        } else {
+            #[cfg(feature = "audio-output")]
+            audio_devices.extend(
+                crate::audio::output_devices()
+                    .into_iter()
+                    .map(|(id, label)| AudioDevice { id, label }),
+            );
+        }
+        let clock_sync = if test_devices {
+            "unavailable"
+        } else {
+            clock_sync()
+        };
         let inner = self.0.lock().unwrap();
         let all_rows = |settings: &Settings| {
             (1..=3)
@@ -1340,11 +1363,10 @@ impl Controller {
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
-        let (null_audio, verify_replay) = {
+        let (null_audio, verify_replay, test_devices) = {
             let inner = self.0.lock().unwrap();
-            (inner.null_audio, inner.verify_replay)
+            (inner.null_audio, inner.verify_replay, inner.settings_smoke)
         };
-        #[cfg(feature = "audio-output")]
         let audio_controller = self.clone();
         let vfo = VfoState::initial(&*source, generation, effective.dial_hz);
         let view = ScopeView::full(info.rf_center_hz, info.rate_hz);
@@ -1556,19 +1578,22 @@ impl Controller {
                     state: vfo,
                     view,
                     sink: Box::new(move || {
-                        if null_audio {
+                        let output = audio_controller
+                            .0
+                            .lock()
+                            .unwrap()
+                            .settings
+                            .audio
+                            .listen_output
+                            .clone();
+                        if test_devices && output == "smoke-disconnected" {
+                            return Err("Audio output unavailable".into());
+                        }
+                        if null_audio || test_devices {
                             return Ok(Box::new(tdigi_core::listen::NullSink::new(48_000)));
                         }
                         #[cfg(feature = "audio-output")]
                         {
-                            let output = audio_controller
-                                .0
-                                .lock()
-                                .unwrap()
-                                .settings
-                                .audio
-                                .listen_output
-                                .clone();
                             Ok(Box::new(crate::audio::CpalSink::open(
                                 requested.source != "file",
                                 output,

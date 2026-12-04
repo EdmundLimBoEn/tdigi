@@ -59,9 +59,11 @@ messages or invented station details are displayed.
   replace radio-model presets and fabricated CPU/clock-sync measurements.
 - Only configured slices have markers, based on the actual IQ bandwidth.
   No unsupplied wide/zoom, mini waterfalls, band shading, or fake traffic.
-- Six panels retain the mockup's 3×2 grid; RTTY and Olivia rails and own-call highlights are cool colours per Edmund's preference; other colours follow mockup 1. the real records
-  use semantic tables with UTC and SGT and display full dates and absolute RF in cell tooltips.
-  Unconfigured panels stay empty; no DXCC novelty inference without a log.
+- Six panels retain the mockup's 3×2 grid and exact color palette (Edmund,
+  t612u), including rose RTTY and own-call accents and amber Olivia.
+  Real records use semantic tables with UTC and SGT, full dates and absolute
+  RF in cell tooltips. Unconfigured panels stay empty; DXCC/Grid novelty is
+  heard this session, not inferred worked-before status.
 - A CQ filter remains from the earlier monitor; the settings dialog retains
   its receive-only source picker and keyboard handling.
 
@@ -147,10 +149,6 @@ No new static UI wording. Existing “Requested settings” / “rtl_tcp has no 
 | Core retune | receiver settings differ from retune request |
 | Desktop retune | missing pending receive plan |
 | Desktop config | Invalid config path |
-## Questions for Edmund
-
-Mockup 1 uses rose and amber for the RTTY and Olivia rails; we swapped them to cool colours per your no-red/orange preference. OK?
-
 ## Listening VFO and scope
 
 | File and line | Text / format | Purpose |
@@ -213,3 +211,8 @@ prefixes identify entity novelty; WAE-only and unknown entities do not claim
 DXCC novelty.
 
 Backend settings errors (pending Edmund): "PSK Reporter disabled locally; settings not saved because the profile changed or is busy", "My Call: invalid amateur callsign", and the strict validation/persistence diagnostics in `tdigi-core/src/settings.rs`; all are surfaced verbatim.
+
+Test-only settings device labels (not shipped as selectable production devices):
+“Test null output”, “Test disconnected output”; the deliberately disconnected
+sink reports “Audio output unavailable”. The settings smoke selects these
+outputs and uses the real listening PCM path; neither changes RX decode inputs.

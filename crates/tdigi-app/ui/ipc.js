@@ -644,7 +644,7 @@ async function settingsChecks() {
   change("my-grid","FN42hn");
   await settingsApply();
   await settingsCheckpoint("general",{keyboardTab,invalidFocus,invalidUntouched,cancelDiscarded,
-    call:el("my-call").value,grid:el("my-grid").value});
+    call:el("my-call").value,grid:el("my-grid").value,clockUi:el("clock-sync").textContent});
   el("tab-receiver").click();
   change("kind","rtlTcp");
   change("endpoint",settingsSource);
@@ -658,6 +658,8 @@ async function settingsChecks() {
   change("frequency-band","20");
   const cw = el("frequency-rows").querySelector('[data-mode=CW] input[type=checkbox]');
   if(cw?.checked) cw.click();
+  el("tab-audio").click();
+  change("audio-output","smoke-null");
   await settingsApply();
   el("tab-reporting").click();
   el("reporting-enabled").click();
@@ -667,7 +669,14 @@ async function settingsChecks() {
   el("start").click();
   const ft8 = ["CQ K1ABC FN42","K1ABC W9XYZ -12"], ft4 = ["CQ K2ABC FN31","K2ABC W1XYZ -09"];
   await liveMessages(firstSession,[...ft8,...ft4]);
-  await settingsCheckpoint("mixed");
+  await waitFor(()=>!el("listen-toggle").disabled,"Listen control available");
+  el("listen-toggle").click();
+  await waitFor(()=>state.listen?.phase==="listening" && state.listen.enabled &&
+    state.listen.audioStats?.observedFrames>=4800 && !listener.listenCommands.busy,"Selected null sink playing received PCM");
+  await settingsCheckpoint("mixed",{audioStatus:el("listen-status").textContent,selectedOutput:prefs.snapshot.settings.audio.listen_output,
+    observedFrames:state.listen.audioStats.observedFrames});
+  el("listen-toggle").click();
+  await waitFor(()=>!state.listen?.enabled && !listener.listenCommands.busy,"Disable selected null sink");
   await drawer.open();
   el("tab-reporting").click();
   const sendDeadline=performance.now()+20000;
@@ -681,7 +690,7 @@ async function settingsChecks() {
   el("tab-general").click();
   change("my-call","K1ABC");
   el("tab-colors").click();
-  change("bg-own_call","#284360");
+  change("bg-own_call","#1b1f2a");
   for (const rule of ["new_grid","new_dxcc"]) if(!el("rule-"+rule).checked) el("rule-"+rule).click();
   if(el("rule-cq").checked) el("rule-cq").click();
   await settingsApply();
@@ -708,10 +717,20 @@ async function settingsChecks() {
   await waitFor(()=>!drawer.busy && !el("settings-error").hidden,"Invalid dial rejected");
   const invalidDialUntouched=(await invoke("get_settings")).revision===revision;
   el("dismiss").click();
+  await drawer.open();
+  el("tab-audio").click();
+  change("audio-output","smoke-disconnected");
+  await settingsApply();
+  el("dismiss").click();
   const secondSession=state.sessionId+1;
   el("start").click();
+  await waitFor(()=>state.sessionId===secondSession && !el("listen-toggle").disabled,"Second live session Listen control available");
+  el("listen-toggle").click();
+  await waitFor(()=>state.listen?.phase==="audioUnavailable" && state.listen.error &&
+    !listener.listenCommands.busy && !!el("listen-status").textContent,"Disconnected sink error");
+  const audioErrorStatus=el("listen-status").textContent;
   await liveMessages(secondSession,ft4);
-  await settingsCheckpoint("feed-ft4-only",{invalidDialUntouched});
+  await settingsCheckpoint("feed-ft4-only",{invalidDialUntouched,audioErrorStatus});
   await settingsCheckpoint("done");
 }
 
