@@ -83,7 +83,7 @@ jobs:
           helpers/js8/build.sh "$RUNNER_TEMP/js8call" "$RUNNER_TEMP/tdigi-js8-text"
           echo "TDIGI_JS8=$(command -v js8)" >> "$GITHUB_ENV"
           echo "TDIGI_JS8_TEXT=$RUNNER_TEMP/tdigi-js8-text" >> "$GITHUB_ENV"
-          TDIGI_JS8_TEXT="$RUNNER_TEMP/tdigi-js8-text" TDIGI_JS8="$(command -v js8)" cargo test --release --locked -p tdigi-core js8::iq_tests::known_text_all_speeds_through_iq -- --ignored --exact --nocapture
+          TDIGI_JS8_TEXT="$RUNNER_TEMP/tdigi-js8-text" TDIGI_JS8="$(command -v js8)" cargo test --release --locked -p tdigi-core js8::iq_tests -- --ignored --nocapture --test-threads=1
       - name: Verify native monitor DOM and capture replay screenshot
         run: |
           bash scripts/smoke-ui.sh --app "$(command -v tdigi-desktop)" --out "$PWD/dist/native-smoke"

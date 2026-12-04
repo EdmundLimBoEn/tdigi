@@ -96,14 +96,15 @@ export class Feed {
       const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);
-      panel.meta.textContent = displayed.length ? displayed.map(slice => freq(slice.dialHz)).join(" / ") + " · " + (available ? (continuous(mode) ? lines.length + (lines.length === 1 ? " line" : " lines") : retained.length + (mode === "js8" ? " frames" : " decodes")) : "Inactive") : "Inactive";
+      panel.meta.textContent = displayed.length ? displayed.map(slice => freq(slice.dialHz) + (slice.profile ? " · " + slice.profile : "")).join(" / ") + " · " + (available ? (continuous(mode) ? lines.length + (lines.length === 1 ? " line" : " lines") : mode === "js8" ? retained.reduce((n, record) => n + (record.js8?.frames?.length ?? 1), 0) + " frames" : retained.length + " decodes") : "Inactive") : "Inactive";
       panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
-      panel.engine.title = configured.length && mode !== "cw" ? state.effective?.decoderPath ?? "" : "";
+      panel.engine.title = configured.length && ["ft8", "ft4"].includes(mode) ? state.effective?.decoderPath ?? "" : "";
       const fragment = document.createDocumentFragment();
       for (const record of [...visible].reverse()) {
         const row = element("tr", "row");
         row.dataset.session = record.sessionId;
         row.dataset.mode = record.mode;
+        if (record.js8?.complete === false) row.dataset.partial = "true";
         if (cq(record)) row.classList.add("cq");
         else if (call && record.message.split(/\s+/).some(token => token.replace(/^<([^<>]+)>$/, "$1").toUpperCase() === call.toUpperCase())) row.classList.add("own");
         const stamp = new Date(record.slotUtc);
@@ -117,10 +118,11 @@ export class Feed {
         df.title = freq(record.dialHz + record.dfHz);
         const message = element("td", "message", record.message);
         message.title = record.message;
+        if (record.js8?.complete === false) message.title += " (Incomplete frame sequence)";
         if (continuous(mode)) {
           row.append(df, message);
         } else if (mode === "js8") {
-          row.append(element("td", "db", String(record.snrDb)), df, element("td", "call", ""), message);
+          row.append(element("td", "db", String(record.snrDb)), df, element("td", "call", record.js8?.sender ?? ""), message);
         } else row.append(element("td", "db", record.snrDb == null ? "—" : String(record.snrDb)), element("td", "dt", record.dtS == null ? "—" : record.dtS.toFixed(2)), df, message);
         fragment.append(row);
       }

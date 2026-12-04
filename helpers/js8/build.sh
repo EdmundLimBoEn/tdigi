@@ -9,3 +9,10 @@ c++ -O0 -std=c++14 -Dfortran_charlen_t=size_t -fPIC -ffunction-sections -fdata-s
     $(pkg-config --cflags Qt5Core) -I"$src" "$here/main.cpp" \
     "$src"/{decodedtext,varicode,jsc,jsc_map,jsc_list}.cpp \
     $(pkg-config --libs Qt5Core) -o "$out"
+# An optional third path builds the independent offline frame fixture, never shipped.
+if [[ $# -ge 3 ]]; then
+    c++ -O0 -std=c++14 -Dfortran_charlen_t=size_t -fPIC -ffunction-sections -fdata-sections -Wl,--gc-sections \
+        $(pkg-config --cflags Qt5Core) -I"$src" "$here/fixture.cpp" \
+        "$src"/{varicode,jsc,jsc_map,jsc_list}.cpp \
+        $(pkg-config --libs Qt5Core) -o "$3"
+fi

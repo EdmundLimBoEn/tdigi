@@ -147,3 +147,7 @@ dialog p:empty { display: none; }
 .h-psk .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }
 .grid:has(.h-psk[data-active="true"]) { grid-template-rows:repeat(3,minmax(0,1fr)); }
 .h-psk[data-active="false"],.h-psk:not([data-active]) { display:none; }
+
+.h-js8 .row[data-partial="true"] .message { text-decoration:underline dotted var(--dim); font-style:italic; }
+
+.h-oli .decode-table td.message,.h-rtty .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }

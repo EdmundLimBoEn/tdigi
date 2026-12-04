@@ -63,6 +63,20 @@ impl Mode {
         }
     }
 
+    pub const fn profile(self) -> Option<&'static str> {
+        match self {
+            Self::Js8 => Some("Normal"),
+            Self::Js8Fast => Some("Fast"),
+            Self::Js8Turbo => Some("Turbo"),
+            Self::Js8Slow => Some("Slow"),
+            Self::Rtty => Some("45.45 baud"),
+            Self::Psk31 => Some("31.25 baud"),
+            Self::Olivia => Some("8/500"),
+            Self::Olivia16 => Some("16/500"),
+            _ => None,
+        }
+    }
+
     pub const fn is_jt9(self) -> bool {
         matches!(self, Self::Ft8 | Self::Ft4)
     }
@@ -126,6 +140,7 @@ pub struct Decode {
     pub low_confidence: bool,
     pub off_air: Option<bool>,
     pub provenance: Provenance,
+    pub js8: Option<crate::js8::Js8Metadata>,
 }
 
 impl fmt::Display for Decode {
@@ -500,6 +515,7 @@ pub fn parse_jt9_mode(
             low_confidence,
             off_air: None,
             provenance: Provenance::Replay,
+            js8: None,
         });
     }
     if finished != Some(records.len()) {

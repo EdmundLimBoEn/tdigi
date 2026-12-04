@@ -146,3 +146,8 @@ has no sender field; its Call cell remains empty.
 
 PSK31 reuses the mockup's engine label and uses the streaming Text table.
 Palette follows mockup 1 exactly (Edmund t612u).
+
+| Location | Text / format | Purpose |
+| --- | --- | --- |
+| JS8 tooltip | Incomplete frame sequence | A partial or checksum-rejected message is visually distinguished. |
+| Mode panel metadata | Normal / Fast / Turbo / Slow; 45.45 baud; 31.25 baud; 8/500; 16/500 | Actual configured profiles, never simulated activity. |

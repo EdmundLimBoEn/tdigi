@@ -3677,6 +3677,7 @@ dependencies = [
  "rustfft",
  "serde",
  "serde-saphyr",
+ "serde_json",
  "soapysdr",
  "tempfile",
  "time",

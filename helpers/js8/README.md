@@ -4,6 +4,7 @@ TDIGI's JS8 backend accepts the headless WAV decoder from JS8Call
 **2.2.0-ga**, commit `99018054a3b273f7086f4e086f5b848c645c23c8`,
 with the matching codec. Ubuntu 24.04 package `js8call=2.2.0+ds-5build2`
 provides `/usr/bin/js8`. Newer JS8Call releases are not assumed compatible.
+The receive adapter reports `tdigi-js8-text 2.2.0 protocol 1`; rebuild old adapters.
 
 Install the matching system package and build the receive-only text adapter:
 
@@ -41,7 +42,7 @@ Written by gpt-6.2-sol in Codex on behalf of Edmund.
 The example `examples/m4-a2-rtl-tcp.yaml` explicitly tunes the continuous
 RTTY channel at a 1500 Hz audio midpoint (USB mark 1585, space 1415);
 45.45 baud, 5-bit US Baudot letters/figures, 1 start and stop polarity
-check. No reverse polarity or automatic channel search is claimed.
+check. USOS is disabled: figures remain active over spaces until a letters shift or carrier loss. No reverse polarity or automatic channel search is claimed.
 A gap resets the receiver. The displayed RF frequency is the nominal
 channel midpoint, not a measured carrier. Load the YAML in the source
 picker or use the CLI's configuration workflow.
@@ -59,3 +60,14 @@ Both profiles have a band-energy guard against noise-induced decoded
 characters; this may reject weak signals or a delayed FEC tail. No
 unqualified profile autodetection is claimed. See the vendor README
 for source and license provenance.
+
+For JS8 assembly, decoded frame diagnostics retain the raw case-sensitive
+token, flags, measured SNR/DT/audio offset, UTC slot and speed. The receiver
+joins only unique adjacent-offset candidates from consecutive slots on the
+same capture segment. The tested directed MSG sequence verifies the upstream
+16-bit checksum; the tested compound sender/recipient sequence reconstructs
+both calls. Unresolved placeholders, checksum failures and interrupted or
+ambiguous sequences remain visibly partial; not all compound variants are
+qualified. `helpers/js8/fixture.cpp` is an offline-only generator for the
+directed and compound frame vectors used by the tests, and is not part of
+the receive executable.

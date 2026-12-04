@@ -1,7 +1,7 @@
 """Combine all qualified mode waveforms with the independent FT8/FT4 fixture.
 
 The individual synthetic captures have their own 24 kHz IQ source. Shift
-each to baseband, resample to the existing 240 kHz shared recording rate,
+each to baseband, resample to the existing 96 kHz shared recording rate,
 and move to a distinct, nonoverlapping USB dial.
 """
 import pathlib
@@ -10,7 +10,7 @@ import numpy as np
 from scipy.signal import resample_poly
 
 out = pathlib.Path(sys.argv[1])
-rate = 240000
+rate = 96000
 center = 14050000
 channels = [
     ("cw", "CW", "cw", -30_000),
@@ -18,10 +18,10 @@ channels = [
     ("psk", "PSK31", "psk31", -10_000),
     ("js8", "JS8Call", "js8call", 40_000),
     ("olivia8", "OLIVIA", "olivia", -40_000),
-    ("olivia16", "OLIVIA16", "olivia", 50_000),
+    ("olivia16", "OLIVIA16", "olivia", 10_000),
 ]
-base = np.fromfile(out / "combined-iq/combined.cf32", dtype="<c8")
-length = max(len(base), *[(out / f"{name}.cf32").stat().st_size // 8 * 10 for name, *_ in channels])
+base = resample_poly(np.fromfile(out / "combined-iq/combined.cf32", dtype="<c8"), 2, 5)
+length = max(len(base), *[(out / f"{name}.cf32").stat().st_size // 8 * 4 for name, *_ in channels])
 # Complete UTC slots, including the second JS8 frame; leave extra carrier-free tail.
 length = max(30 * rate, length)
 iq = np.zeros(length, dtype=np.complex64)
@@ -31,7 +31,7 @@ for name, _, _, offset in channels:
     samples = np.fromfile(out / f"{name}.cf32", dtype="<c8")
     n = np.arange(len(samples))
     bb = samples * np.exp(-2j * np.pi * 7000 * n / 24000)
-    up = resample_poly(bb, 10, 1)
+    up = resample_poly(bb, 4, 1)
     n = np.arange(len(up))
     shifted = up * np.exp(2j * np.pi * offset * n / rate)
     iq[:len(up)] += shifted * 0.36 / max(abs(shifted))

@@ -932,6 +932,7 @@ mod delivery_tests {
                     low_confidence: false,
                     off_air: None,
                     provenance: Provenance::Replay,
+                    js8: None,
                 };
                 65
             ]

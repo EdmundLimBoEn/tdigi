@@ -81,6 +81,8 @@ pub struct Record {
     #[serde(skip_serializing_if = "Option::is_none")]
     segment: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    js8: Option<tdigi_core::js8::Js8Metadata>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     fragment_index: Option<u64>,
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,6 +108,7 @@ impl Record {
             tone_hz: None,
             segment: None,
             fragment_index: None,
+            js8: decode.js8,
             message: decode.message,
             low_confidence: Some(decode.low_confidence),
             off_air: decode.off_air,
@@ -131,6 +134,7 @@ impl Record {
             confidence: None,
             tone_hz: None,
             segment: Some(record.segment),
+            js8: None,
             fragment_index: Some(record.event.fragment_index),
             message: record.event.text,
             low_confidence: None,
@@ -159,6 +163,7 @@ impl Record {
             tone_hz: Some(record.event.tone_hz),
             segment: None,
             fragment_index: None,
+            js8: None,
             message: record.event.text,
             low_confidence: None,
             off_air: None,
@@ -856,6 +861,7 @@ mod tests {
                 low_confidence: false,
                 off_air: None,
                 provenance: tdigi_core::decoder::Provenance::Replay,
+                js8: None,
             });
         }
         assert_eq!(state.decoded_records, 501);
@@ -878,6 +884,7 @@ mod tests {
             low_confidence: false,
             off_air: None,
             provenance: tdigi_core::decoder::Provenance::Replay,
+            js8: None,
         });
         let json = serde_json::to_value(&state.records[0]).unwrap();
         assert_eq!(json["mode"], "FT4");
@@ -931,6 +938,7 @@ mod tests {
                     low_confidence: false,
                     off_air: None,
                     provenance: tdigi_core::decoder::Provenance::Replay,
+                    js8: None,
                 });
             }
             inner.state.spectrum_sequence = 1;
