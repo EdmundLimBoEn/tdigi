@@ -65,17 +65,20 @@ section > header { padding-bottom: 5px; }
 .receiver dd { font-size: 17px; }
 .receiver p { margin: 2px 0; font-size: 12px; }
 .receiver p:empty { display: none; }
+.receiver-detail { display: flex; flex-wrap: wrap; gap: 0 14px; }
+.receiver .controls button { padding: 4px 10px; }
+.error::before { content: "ⓘ "; }
 .controls { margin: 0; }
 .scope { flex: 0 0 auto; }
 .scope-plot { position: relative; background: #050c1b; }
 #trace, #waterfall { display: block; width: 100%; }
-#trace { height: 54px; }
-#waterfall { height: clamp(70px, 19vh, 200px); }
+#trace { height: 40px; }
+#waterfall { height: clamp(70px, 14vh, 180px); }
 #dial-marker { position: absolute; top: 0; bottom: 0; border-left: 1px dashed #b3f3df; pointer-events: none; }
 .axis, .scale { display: flex; justify-content: space-between; gap: 8px; color: var(--dim); font: 11px/22px ui-monospace, monospace; }
 .scale { align-items: center; }
 .gradient { width: 100px; height: 6px; background: linear-gradient(to right, #050c1b, #112a5e, #1868a0, #30c2d3, #ceffe8); }
-.activity { flex: 1; min-height: 100px; display: flex; flex-direction: column; overflow: hidden; }
+.activity { flex: 1; min-height: 140px; display: flex; flex-direction: column; overflow: hidden; }
 .activity header { justify-content: flex-start; }
 #records { color: var(--mint); font-family: ui-monospace, monospace; margin-left: 6px; }
 #filter { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 3px; padding: 2px 8px; }

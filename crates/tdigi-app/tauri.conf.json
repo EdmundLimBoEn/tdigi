@@ -6,7 +6,7 @@
   "build": { "frontendDist": "./ui" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "label": "main", "title": "TDIGI", "width": 1100, "height": 720, "minWidth": 800, "minHeight": 560 }],
+    "windows": [{ "label": "main", "title": "TDIGI", "width": 1100, "height": 720, "minWidth": 1024, "minHeight": 680 }],
     "security": { "csp": "default-src 'self'; style-src 'self'; script-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:" }
   },
   "bundle": {
