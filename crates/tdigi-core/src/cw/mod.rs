@@ -20,6 +20,11 @@ const BIN_HZ: f32 = AUDIO_RATE_HZ as f32 / FFT as f32;
 const MIN_DIT: f32 = 24.0;
 const MAX_DIT: f32 = 240.0;
 const MIN_RATIO: f32 = 13.0;
+// Peak-bin power / mean out-of-lobe noise-bin power (a tone SNR proxy).
+const SQUELCH_OPEN_RATIO: f32 = 40.0;
+const SQUELCH_HOLD_RATIO: f32 = 24.0;
+const SQUELCH_HOLD_SAMPLES: u64 = 2 * AUDIO_RATE_HZ as u64;
+const MIN_CHAR_CONFIDENCE: f32 = 0.05;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CwEvent {
@@ -50,6 +55,8 @@ pub struct CwDecoder {
     candidate_frames: u32,
     run_start: u64,
     run_quality: f32,
+    run_confirmed: bool,
+    squelch: Squelch,
     last_mark: u64,
 }
 
@@ -84,6 +91,8 @@ impl CwDecoder {
             candidate_frames: 0,
             run_start: 0,
             run_quality: 1.0,
+            run_confirmed: false,
+            squelch: Squelch::default(),
             last_mark: 0,
         })
     }
@@ -127,6 +136,7 @@ impl CwDecoder {
             self.tone = None;
             self.peak = 0.0;
             self.clock.reset_acquisition();
+            self.squelch = Squelch::default();
         }
         let (lo, hi) = match self.tone {
             Some(hz) => ((hz - 85.0).max(self.min_hz), (hz + 85.0).min(self.max_hz)),
@@ -155,6 +165,7 @@ impl CwDecoder {
         self.peak *= 0.993;
         let marked =
             hz >= self.min_hz && hz <= self.max_hz && ratio >= MIN_RATIO && p >= self.peak * 0.20;
+        let confirmed = self.squelch.update(index, ratio, marked);
         if marked {
             self.peak = self.peak.max(p);
             self.tone = Some(self.tone.map_or(hz, |old| old * 0.90 + hz * 0.10));
@@ -179,20 +190,53 @@ impl CwDecoder {
                 ms: (edge - self.run_start) as f32 * HOP_MS / HOP as f32,
                 end: edge,
                 quality: self.run_quality,
+                confirmed: self.run_confirmed,
                 tone: self.tone.unwrap_or(hz),
             };
             self.clock.advance(pulse, self.anchor, events);
             self.stable = self.candidate;
             self.run_start = edge;
             self.run_quality = quality;
+            self.run_confirmed = confirmed;
         }
         if self.stable && marked {
             self.run_quality = self.run_quality.max(quality);
+            self.run_confirmed |= confirmed;
         }
         if !self.stable && !self.candidate {
             let silence = (index - self.run_start) as f32 * HOP_MS / HOP as f32;
             self.clock.silence(silence, self.anchor, events);
         }
+    }
+}
+
+#[derive(Default)]
+struct Squelch {
+    qualifying_frames: u8,
+    last_confirmed: Option<u64>,
+}
+
+impl Squelch {
+    fn open(&self, index: u64) -> bool {
+        self.last_confirmed
+            .is_some_and(|last| index - last <= SQUELCH_HOLD_SAMPLES)
+    }
+
+    fn update(&mut self, index: u64, ratio: f32, marked: bool) -> bool {
+        let threshold = if self.open(index) {
+            SQUELCH_HOLD_RATIO
+        } else {
+            SQUELCH_OPEN_RATIO
+        };
+        if marked && ratio >= threshold {
+            self.qualifying_frames = self.qualifying_frames.saturating_add(1);
+            if self.qualifying_frames >= 3 {
+                self.last_confirmed = Some(index);
+            }
+        } else {
+            self.qualifying_frames = 0;
+        }
+        self.open(index)
     }
 }
 
@@ -202,6 +246,7 @@ struct Pulse {
     ms: f32,
     end: u64,
     quality: f32,
+    confirmed: bool,
     tone: f32,
 }
 
@@ -209,6 +254,8 @@ struct Pulse {
 struct Timing {
     #[cfg(test)]
     forced_dit: Option<f32>,
+    #[cfg(test)]
+    bypass_gate: bool,
     observations: VecDeque<Pulse>,
     pending: Vec<Pulse>,
     dit: Option<f32>,
@@ -217,6 +264,7 @@ struct Timing {
     has_text: bool,
     last: Option<Pulse>,
     confidence: f32,
+    confirmed: bool,
 }
 
 impl Timing {
@@ -227,6 +275,7 @@ impl Timing {
         self.pattern.clear();
         self.last = None;
         self.confidence = 0.0;
+        self.confirmed = false;
         // Silence already committed the last symbol and marked the word boundary.
     }
 
@@ -316,14 +365,19 @@ impl Timing {
     fn consume(&mut self, p: Pulse, anchor: OffsetDateTime, out: &mut Vec<CwEvent>) {
         let n = p.ms / self.dit.unwrap();
         if p.mark {
-            if self.word_pending && self.has_text {
+            let confirmed = p.confirmed;
+            #[cfg(test)]
+            let confirmed = confirmed || self.bypass_gate;
+            if self.word_pending && self.has_text && confirmed {
                 self.event(p, " ", 1.0, anchor, out);
                 self.word_pending = false;
             }
             let target = if n < 2.0 { 1.0 } else { 3.0 };
             if self.pattern.is_empty() {
                 self.confidence = 1.0;
+                self.confirmed = false;
             }
+            self.confirmed |= p.confirmed;
             self.confidence = self.confidence.min(
                 p.quality
                     .min((1.0 - (n - target).abs() / target).clamp(0.0, 1.0)),
@@ -342,7 +396,12 @@ impl Timing {
         if self.pattern.is_empty() {
             return;
         }
-        if let Some((_, text)) = table::TABLE.iter().find(|(code, _)| *code == self.pattern) {
+        let accepted = self.confirmed && self.confidence >= MIN_CHAR_CONFIDENCE;
+        #[cfg(test)]
+        let accepted = accepted || self.bypass_gate;
+        if accepted
+            && let Some((_, text)) = table::TABLE.iter().find(|(code, _)| *code == self.pattern)
+        {
             self.event(self.last.unwrap(), text, self.confidence, anchor, out);
             self.has_text = true;
         }

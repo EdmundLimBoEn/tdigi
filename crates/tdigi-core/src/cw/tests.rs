@@ -375,6 +375,63 @@ fn measure_audio_snr() {
 }
 
 #[test]
+fn squelch_requires_sustained_tone_and_expires_after_fade() {
+    let mut squelch = Squelch::default();
+    let frame = HOP as u64;
+    assert!(!squelch.update(frame, SQUELCH_OPEN_RATIO, true));
+    assert!(!squelch.update(2 * frame, SQUELCH_OPEN_RATIO, true));
+    assert!(squelch.update(3 * frame, SQUELCH_OPEN_RATIO, true));
+
+    assert!(squelch.update(4 * frame, 0.0, false));
+    let refresh = SQUELCH_HOLD_SAMPLES;
+    assert!(squelch.update(refresh, SQUELCH_HOLD_RATIO, true));
+    assert!(squelch.update(refresh + frame, SQUELCH_HOLD_RATIO, true));
+    assert!(squelch.update(refresh + 2 * frame, SQUELCH_HOLD_RATIO, true));
+    let expired = refresh + 2 * frame + SQUELCH_HOLD_SAMPLES + frame;
+    assert!(!squelch.update(expired, 0.0, false));
+    assert!(!squelch.update(expired + frame, SQUELCH_HOLD_RATIO, true));
+}
+
+#[test]
+fn weak_signal_squelch_rejects_insertions() {
+    // +2 dB in 500 Hz is approximately -5 dB in a 2.5 kHz band.
+    let reference = "CQ TEST 123 CQ TEST 123 CQ TEST 123";
+    let samples = audio(reference, 20.0, 713.0, 2.0, 0.04);
+    let received = text(&decode_audio(&samples, &mut CwDecoder::new(START)));
+    let mut mutant = CwDecoder::new(START);
+    mutant.clock.bypass_gate = true;
+    let ungated = text(&decode_audio(&samples, &mut mutant));
+    eprintln!("weak signal: gated {received:?}, ungated {ungated:?}");
+    assert!(received.is_empty(), "invented characters: {received:?}");
+
+    // Levenshtein alignment, minimizing insertions among minimum-cost edits.
+    // Even when deletions mask the flood in the total output length, it inserts
+    // characters which were not keyed.
+    let mut prior: Vec<_> = (0..=ungated.len()).map(|j| (j, j)).collect();
+    for (i, expected) in reference.bytes().enumerate() {
+        let mut row = vec![(i + 1, 0)];
+        for (j, actual) in ungated.bytes().enumerate() {
+            let (cost, inserted) = prior[j + 1];
+            let (left_cost, left_inserted) = row[j];
+            let (diagonal_cost, diagonal_inserted) = prior[j];
+            row.push(
+                (cost + 1, inserted)
+                    .min((left_cost + 1, left_inserted + 1))
+                    .min((
+                        diagonal_cost + usize::from(expected != actual),
+                        diagonal_inserted,
+                    )),
+            );
+        }
+        prior = row;
+    }
+    assert!(
+        prior.last().unwrap().1 > 0,
+        "fixture must reject an ungated decoder: {ungated:?}"
+    );
+}
+
+#[test]
 fn alphabet_punctuation_and_prosigns() {
     let expected = "ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 .,?'!/) :;-_\"$@& <AR> <BT> <KN> <SK> <KA> <HH> <SOS>";
     let samples = audio(expected, 25.0, 700.0, f32::INFINITY, 0.02);
