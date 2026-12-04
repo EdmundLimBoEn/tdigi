@@ -178,6 +178,8 @@ function observe() {
       const node = el("heartbeat");
       if (!node.getClientRects().length || !el("swl").getClientRects().length) throw new Error("Smoke elements not visible");
       const spectrum = scope.observe();
+      const flatSpectrum = smokeReplay && state.phase === "finished" &&
+        state.effective?.rateHz === 2048000 && spectrum.rows >= 80 ? scope.flatMutation() : null;
       let regression = null, heightResize = null;
       if (smokeReplay && !smokeCloseActive && state.phase === "finished" && records.length === 2) {
         regression = await completedReplayChecks();
@@ -187,7 +189,7 @@ function observe() {
       smokeSent = await invoke("smoke_observed", { observation: {
         heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
         error: el("error").hidden ? null : el("error").textContent,
-        rows: feed.observe(), spectrum, regression, heightResize, performance: perfResult ?? null, layout: observeLayout()
+        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: observeLayout()
       }});
     } catch (error) { showError(error); smokeSent = false; }
     finally { observationRunning = false; }

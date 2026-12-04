@@ -244,10 +244,10 @@ def assert_signal_contrast(spectrum):
     assert len({tuple(row[i:i+3]) for row in rows for i in range(0, len(row), 4)}) > 12
 
 assert_signal_contrast(wide["spectrum"])
-# Zeroed FFTs mapped through the same palette produce identical background
-# pixels, not the frequency-selective intensity of the received signal.
-flat = dict(wide["spectrum"], historySamples=[
-    palette(0) * wide["spectrum"]["pixelWidth"] for _ in wide["spectrum"]["historySamples"]])
+# The smoke-only mutation runs the actual production painter on a second
+# WebKit canvas with the FFT input zeroed. The real screenshot is untouched.
+flat = wide["flatSpectrum"]
+assert flat["rows"] == wide["spectrum"]["rows"] and flat["paintedRows"] == 0, flat
 try:
     assert_signal_contrast(flat)
 except AssertionError:

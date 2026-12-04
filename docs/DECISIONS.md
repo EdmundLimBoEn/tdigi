@@ -126,5 +126,7 @@ offline test data; nothing is transmitted. The actual 1440×900 app screenshot
 and comparison use this capture. The canvas oracle requires at least 80
 non-background lines, multiple real palette colours, and frequency-selective
 brightness at known offsets over neighbouring noise. A flat-spectrum
-mutation must be rejected. The separate golden replay still proves the exact
+mutation sends zeroed FFT bins through the production painter to a separate
+WebKit canvas and must be rejected; the observed replay screenshot remains
+untouched. The separate golden replay still proves the exact
 two FT8 and two FT4 messages.

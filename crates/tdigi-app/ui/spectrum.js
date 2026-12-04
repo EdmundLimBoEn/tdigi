@@ -205,6 +205,24 @@ export class Scope {
     ctx.stroke();
     el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;
   }
+  flatMutation() {
+    // Smoke-only: use a detached real canvas and the production painter,
+    // without changing the live canvas, frame, or displayed history.
+    const saved = { canvas: this.canvas, context: this.context, row: this.row,
+      rows: this.rows, drawn: this.drawn, totalDrawn: this.totalDrawn, renderEpoch: this.renderEpoch };
+    const canvas = document.createElement("canvas");
+    canvas.width = saved.canvas.width;
+    canvas.height = saved.canvas.height;
+    Object.assign(this, { canvas, context: canvas.getContext("2d", { willReadFrequently: true }),
+      row: null, rows: 0, drawn: null, totalDrawn: 0, renderEpoch: this.frame.epoch });
+    try {
+      const bins = new Array(this.frame.bins.length).fill(0);
+      for (let i = 0; i < saved.rows; i++) this.paintFrame({ ...this.frame, bins });
+      return this.observe();
+    } finally {
+      Object.assign(this, saved);
+    }
+  }
   observe() {
     const bounds = this.canvas.getBoundingClientRect();
     const pixels = this.context.getImageData(0, 0, this.canvas.width, 1).data;
