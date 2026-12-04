@@ -6,7 +6,8 @@
 use std::{
     collections::VecDeque,
     io::{self, ErrorKind},
-    net::TcpStream,
+    net::{Shutdown, TcpStream},
+    thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -28,8 +29,23 @@ const SQUELCH: &str = "SET squelch=0 param=0";
 const COMPRESSION: &str = "SET compression=0";
 const LITTLE_ENDIAN: &str = "SET little-endian";
 const KEEPALIVE: &str = "SET keepalive";
-const READ_SLICE: Duration = Duration::from_millis(200);
+const POLL_WAIT: Duration = Duration::from_millis(5);
+const WRITE_BUDGET: Duration = Duration::from_secs(5);
+const CLOSE_BUDGET: Duration = Duration::from_millis(200);
 const HF_MAX_HZ: i64 = 2_000_000_000;
+
+/// The peer reset or closed the TCP connection. Windows reports that as
+/// `WSAECONNRESET` when the other side drops a socket that still has unread bytes.
+#[derive(Debug)]
+struct PeerDown;
+
+impl std::fmt::Display for PeerDown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("pending:websdr.closed")
+    }
+}
+
+impl std::error::Error for PeerDown {}
 
 type Socket = tungstenite::WebSocket<MaybeTlsStream<TcpStream>>;
 
@@ -197,11 +213,10 @@ impl KiwiIqSource {
         }
         let url = prepare_url(&config.url)?;
         let mut socket = dial(&url)?;
-        set_timeouts(&socket)?;
-        let auth = auth_line(config.password.as_deref())?;
-        let ident = ident_line(&config.callsign)?;
-        send_text(&mut socket, &auth)?;
-        send_text(&mut socket, &ident)?;
+        if let Err(error) = announce(&mut socket, &config) {
+            end_socket(&mut socket);
+            return Err(closed_error(error));
+        }
         let mut source = Self {
             socket,
             info: SourceInfo {
@@ -224,10 +239,15 @@ impl KiwiIqSource {
             config,
         };
         while !source.tuned {
-            match source.poll(cancel)? {
-                Incoming::Cancel => return Err(Cancelled.into()),
-                Incoming::Closed => return Err("pending:websdr.closed".into()),
-                Incoming::Message(message) => source.ingest(message)?,
+            match source.poll(cancel) {
+                Ok(Incoming::Cancel) => return Err(Cancelled.into()),
+                Ok(Incoming::Closed) => return Err("pending:websdr.closed".into()),
+                Ok(Incoming::Message(message)) => {
+                    if let Err(error) = source.ingest(message) {
+                        return Err(closed_error(error));
+                    }
+                }
+                Err(error) => return Err(closed_error(error)),
             }
         }
         Ok(source)
@@ -238,24 +258,25 @@ impl KiwiIqSource {
             if cancel.is_cancelled() {
                 return Ok(Incoming::Cancel);
             }
-            if self.tuned {
-                self.keepalive()?;
+            if self.tuned
+                && let Err(error) = self.keepalive()
+            {
+                return peer_or(error);
             }
             match self.socket.read() {
                 Ok(Message::Ping(payload)) => {
-                    self.socket.send(Message::Pong(payload))?;
+                    if let Err(error) = write_message(&mut self.socket, Message::Pong(payload)) {
+                        return peer_or(error);
+                    }
                 }
                 Ok(Message::Pong(_) | Message::Frame(_)) => {}
                 Ok(Message::Close(_)) => {
-                    let _ = self.socket.close(None);
+                    end_socket(&mut self.socket);
                     return Ok(Incoming::Closed);
                 }
                 Ok(message) => return Ok(Incoming::Message(message)),
-                Err(tungstenite::Error::Io(error))
-                    if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {}
-                Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
-                    return Ok(Incoming::Closed);
-                }
+                Err(error) if waiting(&error) => thread::sleep(POLL_WAIT),
+                Err(error) if peer_closed(&error) => return Ok(Incoming::Closed),
                 Err(error) => return Err(error.into()),
             }
         }
@@ -355,8 +376,7 @@ impl KiwiIqSource {
 
     fn stop(&mut self, kick: KiwiKick) -> Result<()> {
         self.kick = Some(kick.clone());
-        let _ = self.socket.close(None);
-        let _ = self.socket.flush();
+        end_socket(&mut self.socket);
         Err(kick.into())
     }
 
@@ -414,7 +434,7 @@ impl IqSource for KiwiIqSource {
         }
         let discarded = (self.ready.len() + self.after_gap.len() + self.clock.buffered()) as u64;
         let line = tune_line(hz, self.config.low_cut_hz, self.config.high_cut_hz)?;
-        send_text(&mut self.socket, &line)?;
+        send_text(&mut self.socket, &line).map_err(closed_error)?;
         self.config.dial_hz = hz;
         self.ready.clear();
         self.after_gap.clear();
@@ -458,10 +478,18 @@ impl IqSource for KiwiIqSource {
             if cancel.is_cancelled() {
                 return Ok(ReadOutcome::End);
             }
-            match self.poll(cancel)? {
-                Incoming::Cancel => return Ok(ReadOutcome::End),
-                Incoming::Closed => return Ok(ReadOutcome::End),
-                Incoming::Message(message) => self.ingest(message)?,
+            match self.poll(cancel) {
+                Ok(Incoming::Cancel | Incoming::Closed) => return Ok(ReadOutcome::End),
+                Ok(Incoming::Message(message)) => {
+                    if let Err(error) = self.ingest(message) {
+                        if peer_down(&error) {
+                            return Ok(ReadOutcome::End);
+                        }
+                        return Err(error);
+                    }
+                }
+                Err(error) if peer_down(&error) => return Ok(ReadOutcome::End),
+                Err(error) => return Err(error),
             }
         }
     }
@@ -472,11 +500,21 @@ fn dial(url: &str) -> Result<Socket> {
     Ok(socket)
 }
 
-fn set_timeouts(socket: &Socket) -> Result<()> {
+fn announce(socket: &mut Socket, config: &KiwiIqConfig) -> Result<()> {
+    prepare_socket(socket)?;
+    let auth = auth_line(config.password.as_deref())?;
+    let ident = ident_line(&config.callsign)?;
+    send_text(socket, &auth)?;
+    send_text(socket, &ident)?;
+    Ok(())
+}
+
+fn prepare_socket(socket: &Socket) -> Result<()> {
     let apply = |stream: &TcpStream| {
         stream.set_nodelay(true)?;
-        stream.set_read_timeout(Some(READ_SLICE))?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+        // SO_RCVTIMEO / SO_SNDTIMEO leave a Windows socket indeterminate after the
+        // deadline and the next read or write is WSAECONNRESET. Poll instead.
+        stream.set_nonblocking(true)?;
         Ok::<(), io::Error>(())
     };
     match socket.get_ref() {
@@ -488,9 +526,119 @@ fn set_timeouts(socket: &Socket) -> Result<()> {
 }
 
 fn send_text(socket: &mut Socket, text: &str) -> Result<()> {
-    socket.send(Message::text(text))?;
-    socket.flush()?;
-    Ok(())
+    write_message(socket, Message::text(text))
+}
+
+fn write_message(socket: &mut Socket, message: Message) -> Result<()> {
+    let deadline = Instant::now() + WRITE_BUDGET;
+    if let Err(error) = socket.write(message)
+        && !waiting(&error)
+    {
+        return socket_error(error);
+    }
+    loop {
+        match socket.flush() {
+            Ok(()) => return Ok(()),
+            Err(error) if waiting(&error) => {
+                if Instant::now() >= deadline {
+                    return Err(
+                        io::Error::new(ErrorKind::TimedOut, "websdr write timed out").into(),
+                    );
+                }
+                thread::sleep(POLL_WAIT);
+            }
+            Err(error) => return socket_error(error),
+        }
+    }
+}
+
+fn socket_error(error: tungstenite::Error) -> Result<()> {
+    if peer_closed(&error) {
+        Err(PeerDown.into())
+    } else {
+        Err(error.into())
+    }
+}
+
+fn peer_or(error: crate::Error) -> Result<Incoming> {
+    if peer_down(&error) {
+        Ok(Incoming::Closed)
+    } else {
+        Err(error)
+    }
+}
+
+fn peer_down(error: &crate::Error) -> bool {
+    error.downcast_ref::<PeerDown>().is_some()
+}
+
+fn closed_error(error: crate::Error) -> crate::Error {
+    if peer_down(&error) {
+        "pending:websdr.closed".into()
+    } else {
+        error
+    }
+}
+
+fn waiting(error: &tungstenite::Error) -> bool {
+    matches!(
+        error,
+        tungstenite::Error::Io(io)
+            if matches!(
+                io.kind(),
+                ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+            )
+    )
+}
+
+fn peer_closed(error: &tungstenite::Error) -> bool {
+    match error {
+        tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed => true,
+        tungstenite::Error::Protocol(protocol) => {
+            *protocol == tungstenite::error::ProtocolError::ResetWithoutClosingHandshake
+        }
+        tungstenite::Error::Io(io) => matches!(
+            io.kind(),
+            ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+                | ErrorKind::UnexpectedEof
+        ),
+        _ => false,
+    }
+}
+
+fn end_socket(socket: &mut Socket) {
+    let deadline = Instant::now() + CLOSE_BUDGET;
+    let _ = socket.close(None);
+    loop {
+        match socket.flush() {
+            Ok(()) => break,
+            Err(error) if waiting(&error) && Instant::now() < deadline => thread::sleep(POLL_WAIT),
+            Err(_) => break,
+        }
+    }
+    while Instant::now() < deadline {
+        match socket.read() {
+            Ok(_) => {}
+            Err(error) if waiting(&error) => break,
+            Err(_) => break,
+        }
+    }
+    let shutdown = |stream: &TcpStream| {
+        let _ = stream.shutdown(Shutdown::Write);
+    };
+    match socket.get_mut() {
+        MaybeTlsStream::Plain(stream) => shutdown(stream),
+        MaybeTlsStream::Rustls(stream) => shutdown(stream.get_mut()),
+        _ => {}
+    }
+}
+
+impl Drop for KiwiIqSource {
+    fn drop(&mut self) {
+        end_socket(&mut self.socket);
+    }
 }
 
 pub fn prepare_url(raw: &str) -> Result<String> {
@@ -698,7 +846,7 @@ mod tests {
     use super::*;
     use std::{
         io::ErrorKind,
-        net::TcpListener,
+        net::{Shutdown, TcpListener},
         sync::{
             Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
@@ -730,21 +878,103 @@ mod tests {
         bytes
     }
 
-    fn send_msg(socket: &mut tungstenite::WebSocket<TcpStream>, body: &str) {
+    fn send_msg(
+        socket: &mut tungstenite::WebSocket<TcpStream>,
+        body: &str,
+    ) -> std::result::Result<(), String> {
         let mut bytes = b"MSG ".to_vec();
         bytes.extend(body.as_bytes());
-        socket.send(Message::binary(bytes)).unwrap();
-        socket.flush().unwrap();
+        push(socket, Message::binary(bytes))
+    }
+
+    fn push(
+        socket: &mut tungstenite::WebSocket<TcpStream>,
+        message: Message,
+    ) -> std::result::Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        if let Err(error) = socket.write(message)
+            && !mock_waiting(&error)
+        {
+            return Err(error.to_string());
+        }
+        loop {
+            match socket.flush() {
+                Ok(()) => return Ok(()),
+                Err(error) if mock_waiting(&error) && Instant::now() < deadline => {
+                    thread::sleep(POLL_WAIT);
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
     }
 
     fn read_text(
         socket: &mut tungstenite::WebSocket<TcpStream>,
     ) -> std::result::Result<String, String> {
-        match socket.read() {
-            Ok(Message::Text(text)) => Ok(text.as_str().to_owned()),
-            Ok(other) => Err(format!("expected text, got {other:?}")),
-            Err(error) => Err(error.to_string()),
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match socket.read() {
+                Ok(Message::Text(text)) => return Ok(text.as_str().to_owned()),
+                Ok(other) => return Err(format!("expected text, got {other:?}")),
+                Err(error) if mock_waiting(&error) && Instant::now() < deadline => {
+                    thread::sleep(POLL_WAIT);
+                }
+                Err(error) => return Err(error.to_string()),
+            }
         }
+    }
+
+    fn mock_waiting(error: &tungstenite::Error) -> bool {
+        matches!(
+            error,
+            tungstenite::Error::Io(io)
+                if matches!(
+                    io.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+                )
+        )
+    }
+
+    fn peer_reset(error: &tungstenite::Error) -> bool {
+        match error {
+            tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed => true,
+            tungstenite::Error::Io(io) => matches!(
+                io.kind(),
+                ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+                    | ErrorKind::UnexpectedEof
+            ),
+            _ => false,
+        }
+    }
+
+    /// After the script's byte checks have passed, a Windows RST is the peer
+    /// finishing. It is not a failed assertion.
+    fn retire(socket: &mut tungstenite::WebSocket<TcpStream>) {
+        let deadline = Instant::now() + CLOSE_BUDGET;
+        let _ = socket.close(None);
+        loop {
+            match socket.flush() {
+                Ok(()) => break,
+                Err(error) if mock_waiting(&error) && Instant::now() < deadline => {
+                    thread::sleep(POLL_WAIT);
+                }
+                Err(_) => break,
+            }
+        }
+        while Instant::now() < deadline {
+            match socket.read() {
+                Ok(_) => {}
+                Err(error) if mock_waiting(&error) => break,
+                Err(error) if peer_reset(&error) => {
+                    let _ = socket.get_mut().shutdown(Shutdown::Write);
+                    return;
+                }
+                Err(_) => break,
+            }
+        }
+        let _ = socket.get_mut().shutdown(Shutdown::Write);
     }
 
     fn expect_handshake(
@@ -761,7 +991,7 @@ mod tests {
         if got_ident != ident {
             return Err(format!("ident bytes {got_ident:?}"));
         }
-        send_msg(socket, "audio_rate=12000 sample_rate=12001.188000");
+        send_msg(socket, "audio_rate=12000 sample_rate=12001.188000")?;
         let got = [
             read_text(socket)?,
             read_text(socket)?,
@@ -821,11 +1051,15 @@ mod tests {
                 }
             };
             seen.fetch_add(1, Ordering::SeqCst);
-            tcp.set_read_timeout(Some(Duration::from_secs(2))).ok();
-            tcp.set_nodelay(true).ok();
+            tcp.set_nodelay(true).map_err(|error| error.to_string())?;
             let mut socket = accept(tcp).map_err(|error| error.to_string())?;
+            socket
+                .get_ref()
+                .set_nonblocking(true)
+                .map_err(|error| error.to_string())?;
             let result = script(&mut socket);
             let _ = gate.recv_timeout(Duration::from_secs(2));
+            retire(&mut socket);
             drop(socket);
             listener.set_nonblocking(true).ok();
             thread::sleep(Duration::from_millis(50));
@@ -899,14 +1133,8 @@ mod tests {
                 "SET ident_user=N0CALL",
                 "14074.000",
             )?;
-            socket
-                .send(Message::binary(snd(0x88, 1, &[(100, -100)])))
-                .unwrap();
-            socket.flush().unwrap();
-            socket
-                .send(Message::binary(snd(0x8C, 3, &[(100, -100)])))
-                .unwrap();
-            socket.flush().unwrap();
+            push(socket, Message::binary(snd(0x88, 1, &[(100, -100)])))?;
+            push(socket, Message::binary(snd(0x8C, 3, &[(100, -100)])))?;
             Ok(())
         });
         let cancel = Cancel::default();
@@ -948,16 +1176,10 @@ mod tests {
                 "SET ident_user=N0CALL",
                 "14074.000",
             )?;
-            socket
-                .send(Message::binary(snd(0x88, 1, &[(100, -100)])))
-                .unwrap();
-            socket.flush().unwrap();
+            push(socket, Message::binary(snd(0x88, 1, &[(100, -100)])))?;
             let line = read_text(socket)?;
             *record.lock().unwrap() = line;
-            socket
-                .send(Message::binary(snd(0x88, 1, &[(50, -50)])))
-                .unwrap();
-            socket.flush().unwrap();
+            push(socket, Message::binary(snd(0x88, 1, &[(50, -50)])))?;
             Ok(())
         });
         let cancel = Cancel::default();
@@ -995,10 +1217,7 @@ mod tests {
             if line != KEEPALIVE {
                 return Err(format!("keepalive bytes {line:?}"));
             }
-            socket
-                .send(Message::binary(snd(0x88, 1, &[(1, -1)])))
-                .unwrap();
-            socket.flush().unwrap();
+            push(socket, Message::binary(snd(0x88, 1, &[(1, -1)])))?;
             Ok(())
         });
         let cancel = Cancel::default();
@@ -1040,7 +1259,7 @@ mod tests {
                         "SET ident_user=N0CALL",
                         "14074.000",
                     )?;
-                    send_msg(socket, &body);
+                    send_msg(socket, &body)?;
                     Ok(())
                 }
             });
