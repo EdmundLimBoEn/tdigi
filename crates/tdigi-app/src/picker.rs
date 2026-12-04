@@ -530,7 +530,19 @@ impl Applied {
     }
 
     pub fn updated_band(&self, band: tdigi_core::bands::BandPreset) -> Result<Self, CommandError> {
-        self.updated_band_at_rate(band, tdigi_core::bands::PRESET_RATE)
+        let rate = tdigi_core::bands::PRESET_RATE;
+        #[cfg(feature = "soapy")]
+        let rate = if self.capabilities.as_ref().is_some_and(|caps| {
+            !caps
+                .rates
+                .iter()
+                .any(|range| range.contains(f64::from(rate)))
+        }) {
+            self.config.source.rate_and_center().0
+        } else {
+            rate
+        };
+        self.updated_band_at_rate(band, rate)
     }
 
     pub fn updated_band_at_rate(
