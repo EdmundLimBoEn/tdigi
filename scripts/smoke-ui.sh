@@ -41,19 +41,21 @@ from collections import Counter
 app, tmp, out, expected_path, combined_path, mockup = sys.argv[1:]
 tmp, out = pathlib.Path(tmp), pathlib.Path(out)
 
-def run(config, filename, capture=False):
+def run(config, filename, capture=False, compact=False, env=None):
     report = out / filename
     report.unlink(missing_ok=True)
     args = [app, "--smoke-report", str(report)]
+    if compact:
+        args.append("--smoke-compact")
     if config:
         args.extend(["--replay", str(tmp/"examples"/config)])
     if capture:
-        ready = tmp / "capture-ready"
+        ready = tmp / (filename + ".capture-ready")
         ready.unlink(missing_ok=True)
         args.extend(["--smoke-capture-ready", str(ready)])
-        png = out / (capture if isinstance(capture, str) else "tdigi-replay.png")
+        png = out / (capture if isinstance(capture, str) else "tdigi-compact.png" if compact else "tdigi-replay.png")
         png.unlink(missing_ok=True)
-        with subprocess.Popen(args, cwd=tmp) as process:
+        with subprocess.Popen(args, cwd=tmp, env=env) as process:
             try:
                 deadline = time.monotonic() + 120
                 while not report.is_file() and process.poll() is None and time.monotonic() < deadline:
@@ -66,7 +68,7 @@ def run(config, filename, capture=False):
                 assert dimensions == "1440x900" and int(colors) > 10, (dimensions, colors)
                 print("Replay screenshot:", png.resolve())
                 if capture is True:
-                    comparison = out / "tdigi-replay-comparison.png"
+                    comparison = out / ("tdigi-compact-comparison.png" if compact else "tdigi-replay-comparison.png")
                     subprocess.run(["convert", str(png), mockup, "+append", str(comparison)], check=True)
                     print("Replay comparison:", comparison.resolve())
                 ready.touch()
@@ -76,7 +78,7 @@ def run(config, filename, capture=False):
                     process.kill()
                     process.wait()
     else:
-        subprocess.run(args, cwd=tmp, check=True, timeout=120)
+        subprocess.run(args, cwd=tmp, env=env, check=True, timeout=120)
     data = json.loads(report.read_text())
     assert len(data["heartbeats"]) == 2 and data["heartbeats"][0] < data["heartbeats"][1], data
     assert data["banner"] == "SWL MODE — RX ONLY, TX DISABLED", data
@@ -227,6 +229,23 @@ def assert_mixed(combined):
 
 
 assert_mixed(combined)
+compact = run("m3-ft8-ft4-file.yaml", "compact-replay.json", capture=True, compact=True)
+assert compact["phase"] == "finished", compact
+numeric = compact["compactNumeric"]
+assert numeric["width"] == 1024 and len(numeric["panels"]) == 6, numeric
+for panel in numeric["panels"]:
+    assert all(cell["fits"] for cell in panel["cells"]), panel
+    texts = [cell["text"] for cell in panel["cells"]]
+    expected_cells = ["1600", "0000", "-24", "-0.2", "2200"] if panel["mode"] in ("FT8", "FT4") else (
+        ["1600", "0000", "-24", "14.076.200"] if panel["mode"] == "JS8Call" else ["1600", "0000", "14.076.200"])
+    assert texts == expected_cells, panel
+# Native startup without a discovered decoder must not advertise active panels.
+empty_path = tmp / "no-decoder-path"
+empty_path.mkdir()
+no_jt9 = run("m3-ft8-ft4-file.yaml", "missing-jt9.json", env=dict(os.environ, PATH=str(empty_path)))
+assert no_jt9["phase"] == "failed" and "jt9 not found" in no_jt9["error"], no_jt9
+assert all(p["active"] == "false" for p in no_jt9["layout"]["panels"]), no_jt9
+assert all(not s["decoderAvailable"] for s in no_jt9["state"]["sessionRequested"]["slices"]), no_jt9
 try:
     assert_mixed(dict(combined, records=combined["records"][:-1] + combined["records"][:1]))
 except AssertionError:
@@ -531,7 +550,7 @@ with subprocess.Popen([app, "--smoke-report", str(report), "--smoke-band-dir", s
             time.sleep(.05)
         assert path.exists(), f"Missing band stage: {stage}"
         data = json.loads(path.read_text())
-        assert data["state"]["phase"] == "running", data["state"]
+        assert data["state"]["phase"] == ("idle" if stage == "stopped" else "running"), data["state"]
         assert all(b["hits"] and not b["disabled"] for b in data["layout"]["bands"]), data["layout"]["bands"]
         shutil.copy(path, out / ("band-" + stage + ".json"))
         return data
@@ -562,8 +581,18 @@ with subprocess.Popen([app, "--smoke-report", str(report), "--smoke-band-dir", s
         assert next(b for b in switched["layout"]["bands"] if b["selected"])["name"] == "40 m"
         assert {m["mode"]:m["dialHz"] for m in switched["layout"]["markers"] if m["mode"] in ("FT8", "FT4")} == {"FT8":7074000,"FT4":7047500}
         assert "RF 7010000" in (band_tmp / "retune-ok.log").read_text()
-        assert json.loads(settings.read_text())["source"]["freq_hz"] == 7010000
+        assert json.loads(settings.read_text())["config"]["source"]["freq_hz"] == 7010000
         screenshot("switched")
+        stop = switched["layout"]["stop"]
+        next_band, = [b for b in switched["layout"]["bands"] if b["name"] == "20 m"]
+        subprocess.run(["xdotool", "mousemove", "--window", window, str(round(stop["x"])), str(round(stop["y"])),
+                        "click", "1", "mousemove", "--window", window, str(round(next_band["x"])), str(round(next_band["y"])),
+                        "click", "1"], check=True)
+        stopped = band_report("stopped")
+        assert stopped["state"]["requested"]["dialHz"] == 14074000
+        assert next(b for b in stopped["layout"]["bands"] if b["selected"])["name"] == "20 m"
+        assert stopped["layout"]["historyFetches"] == 0, stopped["layout"]
+        screenshot("stopped")
         (band_tmp / "ready").touch()
         assert process.wait(timeout=15) == 0
         print("Verified actual hover and mid-session band switch:", out)

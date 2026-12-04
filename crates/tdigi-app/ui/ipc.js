@@ -13,6 +13,7 @@ let state = null, commandPending = false, pending = [], smoke = false, smokeRepl
 let heartbeats = [], records = [], recordWatermark = 0;
 let smokeBand = false;
 let bandStages = new Set();
+let historyFetches = 0;
 let observationRunning = false, recovering = false, perfEndpoint, perfStart, perfResult;
 let smokeListen = false, smokeListenStarted = false, smokeListenDone = false;
 const feed = new Feed(), scope = new Scope();
@@ -62,7 +63,7 @@ function updateControls() {
   el("stop").disabled = !receiving || state.phase === "stopping" || commandPending;
   drawer.updateControls(Boolean(receiving), commandPending);
   for (const button of el("bands").children) {
-    button.disabled = !state?.requested || state.requested.source === "file" || state.phase === "stopping" || drawer.busy;
+    button.disabled = !state?.requested || state.requested.source === "file" || drawer.busy;
     const pending = Number(button.dataset.meters) === (queuedBand ?? inFlightBand);
     button.classList.toggle("pending", pending);
     button.setAttribute("aria-busy", String(pending));
@@ -82,7 +83,7 @@ function render(snapshot) {
   feed.render(records, state);
   text("phase", state.phase);
   const requested = state.requested;
-  const effective = state.effective;
+  const effective = ["idle", "failed"].includes(state.phase) ? null : state.effective;
   const selectedPlan = sessionPlan(state);
   const plan = displayPlan(state);
   text("dial", plan ? mhz(plan.dialHz) : "—");
@@ -170,6 +171,7 @@ function decodeDelta(delta) {
 async function recoverHistory() {
   if (recovering) return;
   recovering = true;
+  historyFetches++;
   try { applySnapshot(await invoke("get_state")); }
   catch (error) { showError(error); }
   finally {
@@ -206,9 +208,9 @@ function observe() {
     }
     return;
   }
-  if (!smoke || smokeSent || heartbeats.length < 2 || !state || ((smokeCloseActive || perfEndpoint) ? state.phase !== "running" : active(state)) || (smokeReplay && state.sessionId === 0)) return;
+  if (!smoke || smokeSent || heartbeats.length < 2 || !state || (smokeBand ? state.phase !== "idle" || !bandStages.has("stopped") : (smokeCloseActive || perfEndpoint) ? state.phase !== "running" : active(state)) || (smokeReplay && state.sessionId === 0)) return;
   if (observationRunning || records.length !== Math.min(state.decodedRecords, 500)
-      || (state.spectrumSequence && scope.frame?.sequence !== state.spectrumSequence)) return;
+      || (state.spectrumSequence && scope.needsRecovery(state))) return;
   smokeSent = true;
   observationRunning = true;
   requestAnimationFrame(() => requestAnimationFrame(async () => {
@@ -236,7 +238,8 @@ function observe() {
       smokeSent = await invoke("smoke_observed", { observation: {
         heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
         error: el("error").hidden ? null : el("error").textContent,
-        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: { ...observeLayout(), replayClickIgnored }
+        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: { ...observeLayout(), replayClickIgnored },
+        compactNumeric: innerWidth === 1024 ? compactNumericCheck() : null
       }});
     } catch (error) { showError(error); smokeSent = false; }
     finally { observationRunning = false; }
@@ -253,6 +256,32 @@ function txControls() {
       node.textContent, node.value, node.id, node.title, node.getAttribute("aria-label"), ...associated
     ].join(" "));
   });
+}
+
+function compactNumericCheck() {
+  const modes = ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"];
+  const sample = modes.map((mode, sequence) => ({
+    sessionId: state.sessionId, sequence, mode, slotUtc: "2026-12-04T16:00:15Z",
+    dialHz: 14074000, dfHz: 2200, snrDb: -24, dtS: -0.2, message: "CQ"
+  }));
+  const plan = { ...state.sessionRequested, source: "file", slices: modes.map(mode => ({
+    name: mode, mode, offsetHz: 14074000 - state.effective.centerHz, decoder: "test", decoderAvailable: true
+  })) };
+  feed.render(sample, { ...state, sessionRequested: plan }, true);
+  try {
+    return { width: innerWidth, panels: [...feed.panels.values()].map(({ pane, body }) => ({
+      mode: pane.dataset.mode,
+      cells: [...body.querySelectorAll("td:not(.message):not(.call)")].map(cell => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const style = getComputedStyle(cell);
+        const available = cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        return { text: cell.textContent, fits: range.getBoundingClientRect().width <= available + 0.5 };
+      })
+    })) };
+  } finally {
+    feed.render(records, state, true);
+  }
 }
 
 function observeLayout() {
@@ -280,6 +309,10 @@ function observeLayout() {
         hovered: button.matches(":hover"), x, y, background: css.backgroundColor, shadow: css.boxShadow,
         hits: points.every(([px, py]) => document.elementFromPoint(px,py)?.closest("button") === button) };
     }),
+    stop: (() => {
+      const button = el("stop"), r = button.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2, disabled: button.disabled };
+    })(),
     status: document.querySelector(".statusbar").innerText,
     gridColumns: getComputedStyle(el("panels")).gridTemplateColumns,
     txControls: txControls().map(node => node.outerHTML)
@@ -287,6 +320,15 @@ function observeLayout() {
 }
 
 async function observeBandSwitch() {
+  if (smokeBand && bandStages.has("switched") && state?.phase === "idle" &&
+      bandFor(bands, state.requested?.dialHz)?.meters === 20 && !bandStages.has("stopped")) {
+    bandStages.add("stopped");
+    const fetches = historyFetches;
+    const firstHeartbeat = heartbeats.at(-1);
+    while (heartbeats.at(-1) < firstHeartbeat + 3) await paint();
+    await invoke("smoke_band_state", { stage: "stopped", layout: { ...observeLayout(), historyFetches: historyFetches - fetches } });
+    return;
+  }
   if (!smokeBand || state?.phase !== "running" || state.retuning || !scope.frame ||
       scope.frame.centerHz !== state.effective?.centerHz) return;
   const layout = observeLayout();
@@ -313,7 +355,7 @@ function heartbeat(payload) {
     if (Number.isInteger(observed) && observed > (heartbeats.at(-1) ?? 0)) {
       heartbeats = [...heartbeats.slice(-1), observed];
       if (state && ((records.at(-1)?.ordinal ?? 0) < state.decodedRecords ||
-          (!active(state) && state.spectrumSequence > (scope.frame?.sequence ?? 0)))) recoverHistory();
+          (!active(state) && scope.needsRecovery(state)))) recoverHistory();
       observe();
       observeBandSwitch().catch(showError);
     }
@@ -330,7 +372,7 @@ async function runCommand(command, args) {
 }
 
 el("start").onclick = () => runCommand("start", {
-  expectedRevision: state.configRevision, fallback: drawer.fallback
+  expectedRevision: state.configRevision, fallback: state.requested?.decoderFallback ?? null
 });
 el("stop").onclick = () => runCommand("stop", { sessionId: state.sessionId });
 

@@ -13,8 +13,9 @@ export const modes = [
 export const modeKey = mode => modes.find(item => item.name.toLowerCase() === mode.toLowerCase())?.key ?? "other";
 export const freq = hz => (hz / 1e6).toFixed(6);
 export const groupedFreq = hz => Math.round(hz).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-export const sessionPlan = state => state.phase === "idle" || !state.sessionId ? state.requested : state.sessionRequested;
-export const displayPlan = state => state.phase === "idle" ? state.requested : state.effective ?? sessionPlan(state);
+const editable = state => state.phase === "idle" || state.phase === "failed";
+export const sessionPlan = state => editable(state) || !state.sessionId ? state.requested : state.sessionRequested;
+export const displayPlan = state => editable(state) ? state.requested : state.effective ?? sessionPlan(state);
 
 function slicesOf(state, field) {
   const plan = sessionPlan(state);

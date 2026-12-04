@@ -25,6 +25,8 @@ struct Args {
     replay: Option<PathBuf>,
     #[arg(long, hide = true)]
     smoke_report: Option<PathBuf>,
+    #[arg(long, hide = true, requires = "smoke_report")]
+    smoke_compact: bool,
     #[arg(long, hide = true, requires_all = ["smoke_report", "replay"])]
     smoke_close_ready: Option<PathBuf>,
     #[arg(long, hide = true, requires_all = ["smoke_report", "replay"], conflicts_with = "smoke_close_ready")]
@@ -74,6 +76,7 @@ struct Observation {
     height_resize: Option<HeightResize>,
     performance: Option<Performance>,
     layout: serde_json::Value,
+    compact_numeric: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -195,8 +198,9 @@ fn set_receiver(
     controller: State<'_, Controller>,
     expected_revision: u64,
     receiver: picker::Receiver,
+    fallback: Option<PathBuf>,
 ) -> Result<Status, CommandError> {
-    controller.set_receiver(expected_revision, receiver)
+    controller.set_receiver_with_fallback(expected_revision, receiver, fallback)
 }
 
 #[tauri::command]
@@ -316,7 +320,10 @@ fn smoke_band_state(
         .band_dir
         .as_ref()
         .ok_or_else(|| CommandError::new("Disabled", "Smoke mode not enabled", None))?;
-    if !matches!(stage.as_str(), "selected" | "hover" | "switched") {
+    if !matches!(
+        stage.as_str(),
+        "selected" | "hover" | "switched" | "stopped"
+    ) {
         return Err(CommandError::new(
             "Observation",
             "Incomplete webview observation",
@@ -348,7 +355,13 @@ fn smoke_observed(
     let snapshot = controller.snapshot();
     let close_active = smoke.close_ready.is_some();
     if let Some(ready) = &smoke.close_ready
-        && (snapshot.phase != controller::Phase::Running || !ready.is_file())
+        && (snapshot.phase
+            != if smoke.band_dir.is_some() {
+                controller::Phase::Idle
+            } else {
+                controller::Phase::Running
+            }
+            || !ready.is_file())
     {
         return Ok(false);
     }
@@ -387,6 +400,7 @@ fn smoke_observed(
         "heightResize": observation.height_resize,
         "performance": observation.performance,
         "layout": observation.layout,
+        "compactNumeric": observation.compact_numeric,
         "records": snapshot.records,
         "state": snapshot,
     });
@@ -533,7 +547,12 @@ fn main() {
                 .with_replay_verification(verify_replay),
         )
         .manage(smoke)
-        .setup(|app| {
+        .setup(move |app| {
+            if args.smoke_compact {
+                app.get_webview_window("main")
+                    .unwrap()
+                    .set_size(tauri::LogicalSize::new(1024, 680))?;
+            }
             let smoke = app.state::<Smoke>();
             if !smoke.replay && (smoke.report.lock().unwrap().is_none() || smoke.band_dir.is_some())
             {

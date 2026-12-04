@@ -105,6 +105,7 @@ pub struct Requested {
     pub slices: Vec<RequestedSlice>,
     pub planned_slices: Vec<RequestedSlice>,
     pub station_call: Option<String>,
+    pub decoder_fallback: Option<PathBuf>,
 }
 
 #[derive(Clone, Serialize)]
@@ -254,9 +255,24 @@ fn receive_plan(source: Source, offset_hz: i64) -> Config {
 pub struct Applied {
     pub config: Config,
     pub path: Option<PathBuf>,
+    pub decoder_fallback: Option<PathBuf>,
     pub capabilities: Option<Capabilities>,
     #[cfg(feature = "soapy")]
     device: Option<DeviceDescriptor>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedReceiver {
+    config: Config,
+    path: Option<PathBuf>,
+    decoder_fallback: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PersistedReceiver {
+    Current(SavedReceiver),
+    Legacy(Config),
 }
 
 impl Applied {
@@ -264,6 +280,7 @@ impl Applied {
         Self {
             config,
             path,
+            decoder_fallback: None,
             capabilities: None,
             #[cfg(feature = "soapy")]
             device: None,
@@ -307,6 +324,7 @@ impl Applied {
                 Self {
                     config,
                     path,
+                    decoder_fallback: None,
                     capabilities: Some(caps),
                     device: Some(device),
                 }
@@ -329,8 +347,14 @@ impl Applied {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(config_error(error)),
         };
-        let config: Config = serde_json::from_reader(file).map_err(config_error)?;
-        Self::from_config(config, None, cancel).map(Some)
+        let saved: PersistedReceiver = serde_json::from_reader(file).map_err(config_error)?;
+        let (config, path, decoder_fallback) = match saved {
+            PersistedReceiver::Current(saved) => (saved.config, saved.path, saved.decoder_fallback),
+            PersistedReceiver::Legacy(config) => (config, None, None),
+        };
+        let mut applied = Self::from_config(config, path, cancel)?;
+        applied.decoder_fallback = decoder_fallback;
+        Ok(Some(applied))
     }
 
     pub fn persist(&self, path: &std::path::Path) -> Result<(), CommandError> {
@@ -340,7 +364,15 @@ impl Applied {
             .ok_or_else(|| config_error("Invalid config path"))?;
         std::fs::create_dir_all(parent).map_err(config_error)?;
         let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(config_error)?;
-        serde_json::to_writer(tmp.as_file_mut(), &self.config).map_err(config_error)?;
+        serde_json::to_writer(
+            tmp.as_file_mut(),
+            &SavedReceiver {
+                config: self.config.clone(),
+                path: self.path.clone(),
+                decoder_fallback: self.decoder_fallback.clone(),
+            },
+        )
+        .map_err(config_error)?;
         tmp.flush().map_err(config_error)?;
         tmp.as_file().sync_all().map_err(config_error)?;
         tmp.persist(path).map_err(config_error)?;
@@ -430,6 +462,7 @@ impl Applied {
                     Self {
                         config,
                         path: None,
+                        decoder_fallback: None,
                         device: Some(device),
                         capabilities: Some(caps),
                     }
@@ -473,7 +506,13 @@ impl Applied {
 
     pub fn updated(&self, receiver: Receiver) -> Result<Self, CommandError> {
         let mut updated = self.clone();
-        if updated.path.is_none() && updated.config.source.is_live() {
+        let requested = self.requested();
+        if updated.path.is_none()
+            && updated.config.source.is_live()
+            && (receiver.rate_hz != requested.rate_hz
+                || receiver.center_hz != requested.center_hz
+                || receiver.offset_hz != requested.offset_hz)
+        {
             updated.config.slices =
                 receive_slices(receiver.rate_hz, receiver.center_hz, receiver.offset_hz);
         }
@@ -580,7 +619,7 @@ impl Applied {
                 offset_hz: slice.offset_hz,
                 dial_hz: center_hz + slice.offset_hz,
                 decoder: slice.decoder.clone(),
-                decoder_available: true,
+                decoder_available: false,
             })
             .collect();
         let planned_slices = if self.config.source.is_live() {
@@ -629,6 +668,7 @@ impl Applied {
             slices,
             planned_slices,
             station_call: self.config.station_call().map(str::to_owned),
+            decoder_fallback: self.decoder_fallback.clone(),
         }
     }
 

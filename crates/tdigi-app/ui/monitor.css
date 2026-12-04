@@ -72,12 +72,12 @@ button:not(.seg button):not(:disabled):hover { border-color:var(--mint); }
 .decode-table thead { position:sticky;top:0;z-index:1;background:var(--bg0); }
 .decode-table th,.decode-table td { padding:2px 4px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
 .decode-table th { color:var(--mute);font-size:10px;font-weight:400;letter-spacing:.04em;text-transform:uppercase;border-bottom:1px solid var(--line); }
-.decode-table th:first-child,.decode-table td:first-child { padding-left:8px;width:56px; }
-.decode-table th.sgt { width:46px; }
-.decode-table th.db { width:32px; }
+.decode-table th:first-child,.decode-table td:first-child { padding-left:8px;width:50px; }
+.decode-table th.sgt { width:48px; }
+.decode-table th.db { width:38px; }
 .decode-table th.dt { width:46px; }
-.decode-table th.fr { width:40px; }
-.h-cw .decode-table th.fr,.h-rtty .decode-table th.fr,.h-oli .decode-table th.fr,.h-js8 .decode-table th.fr { width:94px; }
+.decode-table th.fr { width:46px; }
+.h-cw .decode-table th.fr,.h-rtty .decode-table th.fr,.h-oli .decode-table th.fr,.h-js8 .decode-table th.fr { width:98px; }
 .decode-table th.call { width:58px; }
 .decode-table td { border-bottom:1px solid rgba(44,51,66,.45); }
 .row:hover { background:rgba(255,255,255,.03); }
@@ -106,11 +106,11 @@ button:not(.seg button):not(:disabled):hover { border-color:var(--mint); }
 h2 { font-size:15px;margin:0; }
 @media (max-width:1150px) {
   .decode-table { font-size:10.5px; }
-  .decode-table th:first-child,.decode-table td:first-child { width:48px;padding-left:5px; }
+  .decode-table th:first-child,.decode-table td:first-child { width:44px;padding-left:5px; }
   .decode-table th.sgt { width:42px; }
-  .decode-table th.db { width:32px; }
-  .decode-table th.dt { width:42px; }
-  .decode-table th.fr { width:36px; }
+  .decode-table th.db { width:36px; }
+  .decode-table th.dt { width:44px; }
+  .decode-table th.fr { width:44px; }
   #source { max-width:21%; }
   .ph { gap:4px;padding-inline:5px; }
   .ph .engine { max-width:60px;overflow:hidden;text-overflow:ellipsis; }

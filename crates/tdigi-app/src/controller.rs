@@ -562,24 +562,46 @@ impl Controller {
         selection: Selection,
     ) -> Result<Status, CommandError> {
         let probe = self.reserve_probe(Some(revision))?;
-        let applied = Applied::select(selection, &probe.catalog, &probe.cancel)?;
+        let mut applied = Applied::select(selection, &probe.catalog, &probe.cancel)?;
         let mut inner = self.0.lock().unwrap();
         if inner.closing {
             return Err(CommandError::new("Closing", "Window is closing", None));
         }
+        applied.decoder_fallback = inner
+            .applied
+            .as_ref()
+            .and_then(|plan| plan.decoder_fallback.clone());
         inner.save(&applied)?;
         inner.apply(applied);
         Ok(inner.state.status.clone())
     }
 
+    #[cfg(test)]
     pub fn set_receiver(&self, revision: u64, receiver: Receiver) -> Result<Status, CommandError> {
+        let fallback = self
+            .0
+            .lock()
+            .unwrap()
+            .applied
+            .as_ref()
+            .and_then(|plan| plan.decoder_fallback.clone());
+        self.set_receiver_with_fallback(revision, receiver, fallback)
+    }
+
+    pub fn set_receiver_with_fallback(
+        &self,
+        revision: u64,
+        receiver: Receiver,
+        fallback: Option<PathBuf>,
+    ) -> Result<Status, CommandError> {
         let mut inner = self.0.lock().unwrap();
         inner.idle(Some(revision))?;
-        let applied = inner
+        let mut applied = inner
             .applied
             .as_ref()
             .ok_or_else(no_selection)?
             .updated(receiver)?;
+        applied.decoder_fallback = fallback;
         inner.save(&applied)?;
         inner.apply(applied);
         Ok(inner.state.status.clone())
@@ -805,6 +827,12 @@ impl Controller {
                 Err(_) if stopping => state.phase = Phase::Idle,
                 Err(error) => {
                     state.phase = Phase::Failed;
+                    state.effective = None;
+                    if let Some(plan) = &mut state.session_requested {
+                        for slice in &mut plan.slices {
+                            slice.decoder_available = false;
+                        }
+                    }
                     state.last_error = Some(error);
                 }
             }
@@ -843,6 +871,7 @@ impl Controller {
             }
         };
         let requested = plan.requested();
+        let fallback = fallback.or(plan.decoder_fallback.as_deref());
         let decoder_path = decoder_for_slices(&plan.config.slices, resource, fallback)?;
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
@@ -894,6 +923,11 @@ impl Controller {
             let state = &mut inner.state;
             if state.session_id != generation || state.phase == Phase::Stopping {
                 return Ok(SessionStats::default());
+            }
+            if let Some(plan) = &mut state.session_requested {
+                for slice in &mut plan.slices {
+                    slice.decoder_available = true;
+                }
             }
             state.effective = Some(effective.clone());
             state.listen = Some(vfo.clone());
@@ -979,6 +1013,9 @@ impl Controller {
                         let offset = state.session_requested.as_ref().unwrap().offset_hz;
                         let paused = outcome.provenance != CentreProvenance::Verified;
                         state.decoding_paused = paused;
+                        for slice in &mut state.session_requested.as_mut().unwrap().slices {
+                            slice.decoder_available = !paused;
+                        }
                         let active = state.effective.as_mut().unwrap();
                         active.decoder_path = decoder;
                         active.center_hz = outcome.info.rf_center_hz;

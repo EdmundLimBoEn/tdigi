@@ -520,6 +520,38 @@ mod native {
                 .contains("RF 14050000")
         );
 
+        // A mismatched hardware readback invalidates the old live state, so
+        // a new idle selection can drive the next start without stale readback.
+        let bad = Controller::default();
+        let scan = serde_json::to_value(bad.list_sources().unwrap()).unwrap();
+        let id = scan["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["serial"] == "retune-bad")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap();
+        let selected = bad.select_source(0, soapy(id)).unwrap();
+        bad.start_selected(selected.config_revision, None, dir.into())
+            .unwrap();
+        let running = wait_for(&bad, Phase::Running);
+        bad.select_band(running.config_revision, 40).unwrap();
+        let failed = wait_for(&bad, Phase::Failed);
+        assert!(failed.effective.is_none());
+        assert!(
+            failed
+                .session_requested
+                .as_ref()
+                .unwrap()
+                .slices
+                .iter()
+                .all(|s| !s.decoder_available)
+        );
+        let next = bad.select_band(failed.config_revision, 40).unwrap();
+        assert_eq!(next.requested.unwrap().dial_hz, 7_074_000);
+        assert!(next.effective.is_none());
+
         // Missing saved device: retain the selection on disk, fail once, no fallback or retry.
         fs::write(dir.join("autostart-none"), []).unwrap();
         let missing = Controller::default();
@@ -580,9 +612,9 @@ fn band_presets_apply_supported_slices_and_preserve_swl() {
             .map(|s| s.dial_hz);
         assert_eq!(ft4, band.ft4_hz);
         assert_eq!(plan.slices.len(), 2 + usize::from(band.ft4_hz.is_some()));
-        assert!(plan.slices.iter().all(|slice| slice.decoder_available));
+        assert!(plan.slices.iter().all(|slice| !slice.decoder_available));
         let cw = plan.slices.iter().find(|slice| slice.mode == "CW").unwrap();
-        assert!(cw.decoder_available);
+        assert!(!cw.decoder_available);
         assert_eq!(cw.decoder, "cw");
         assert_eq!(cw.dial_hz + tdigi_core::bands::CW_AUDIO_HZ, band.cw_hz);
         assert_eq!(plan.center_hz + cw.offset_hz, cw.dial_hz);
@@ -596,4 +628,134 @@ fn band_presets_apply_supported_slices_and_preserve_swl() {
         controller.status().config_revision,
         selected.config_revision
     );
+}
+
+#[test]
+fn restored_import_keeps_named_slices_when_gain_changes() {
+    let temp = tempfile::tempdir().unwrap();
+    let saved = temp.path().join("last-receiver.json");
+    let yaml = temp.path().join("custom.yaml");
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = socket.local_addr().unwrap().to_string();
+    drop(socket);
+    fs::write(
+        &yaml,
+        include_str!("../../../../examples/m1-rtl-tcp.yaml")
+            .replace("127.0.0.1:1234", &endpoint)
+            .replace("name: ft8", "name: imported-ft8")
+            .replace(
+                "decoder: jt9}]",
+                "decoder: jt9}, {name: imported-ft4, mode: FT4, offset_hz: 31000, decoder: jt9}]",
+            ),
+    )
+    .unwrap();
+    let controller = Controller::default();
+    controller.configure_startup(saved.clone());
+    let state = controller
+        .select_source(
+            0,
+            Selection::File {
+                config_path: yaml.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(state.requested.unwrap().slices[1].name, "imported-ft4");
+    drop(controller);
+    let restarted = Controller::default();
+    restarted.configure_startup(saved.clone());
+    restarted.auto_start(temp.path().into()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while restarted.snapshot().phase != Phase::Failed {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(10));
+    }
+    let revision = restarted.snapshot().config_revision;
+    let edited = restarted
+        .set_receiver(revision, receiver(2_048_000, 14_050_000))
+        .unwrap()
+        .requested
+        .unwrap();
+    assert_eq!(
+        edited
+            .slices
+            .iter()
+            .map(|s| (s.name.as_str(), s.offset_hz))
+            .collect::<Vec<_>>(),
+        vec![("imported-ft8", 24000), ("imported-ft4", 31000)]
+    );
+    assert_eq!(
+        Applied::restore(&saved, &Cancel::new())
+            .unwrap()
+            .unwrap()
+            .path,
+        Some(yaml)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn auto_start_restores_custom_decoder_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+    const CHILD: &str = "TDIGI_TEST_FALLBACK_DIR";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let dir = PathBuf::from(dir);
+        let saved = dir.join("last-receiver.json");
+        let restarted = Controller::default();
+        restarted.configure_startup(saved);
+        restarted.auto_start(dir.clone()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while restarted.snapshot().phase.active() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        let state = restarted.snapshot();
+        assert_eq!(state.phase, Phase::Finished, "{:?}", state.last_error);
+        assert_eq!(
+            state.effective.as_ref().unwrap().decoder_path,
+            dir.join("custom-decoder")
+        );
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let decoder = dir.join("custom-decoder");
+    fs::write(&decoder, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&decoder, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(dir.join("sample.cf32"), vec![0u8; 2048 * 8]).unwrap();
+    let yaml = dir.join("custom.yaml");
+    fs::write(
+        &yaml,
+        include_str!("../../../../examples/m1-file.yaml")
+            .replace("../demo-iq/sample.cf32", "sample.cf32"),
+    )
+    .unwrap();
+    let controller = Controller::default();
+    controller.configure_startup(dir.join("last-receiver.json"));
+    let selected = controller
+        .select_source(0, Selection::File { config_path: yaml })
+        .unwrap();
+    let selected = controller
+        .set_receiver_with_fallback(
+            selected.config_revision,
+            Receiver {
+                rate_hz: 240_000,
+                center_hz: 14_050_000,
+                offset_hz: 24_000,
+                gain: None,
+            },
+            Some(decoder.clone()),
+        )
+        .unwrap();
+    assert_eq!(selected.requested.unwrap().decoder_fallback, Some(decoder));
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "controller::picker_tests::auto_start_restores_custom_decoder_fallback",
+            "--nocapture",
+        ])
+        .env(CHILD, dir)
+        .env("PATH", dir)
+        .status()
+        .unwrap();
+    assert!(status.success());
 }
