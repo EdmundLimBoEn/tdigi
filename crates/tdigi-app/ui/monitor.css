@@ -29,6 +29,11 @@ header { display:flex; align-items:center; gap:8px; }
 .seg button { border:0;background:transparent;color:var(--dim);padding:3px 7px;border-radius:0;font-size:11.5px; }
 .seg button+button { border-left:1px solid var(--line); }
 .seg button.on { background:var(--bg3);color:var(--text);font-weight:600; }
+#bands { position:relative;z-index:1; }
+#bands button { min-height:27px; padding:4px 9px; }
+#bands button:not(:disabled):hover { background:#343e50;color:var(--text);border-left-color:var(--line); }
+#bands button.on { background:#17372a;color:var(--mint);box-shadow:inset 0 -3px var(--mint); }
+#bands button.on:not(:disabled):hover { background:#21533e; }
 .mults { display:flex;gap:6px;align-items:center; }
 .log-bar { display:flex;gap:10px;align-items:center; }
 .stat,.pill { color:var(--dim);font-size:11.5px;padding:2px 8px;border:1px solid var(--line);border-radius:5px;background:var(--bg0);white-space:nowrap; }

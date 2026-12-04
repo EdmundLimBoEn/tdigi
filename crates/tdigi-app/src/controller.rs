@@ -240,6 +240,8 @@ struct Inner {
     cancel: Option<Cancel>,
     closing: bool,
     pending_replay: Option<PathBuf>,
+    settings_path: Option<PathBuf>,
+    startup_done: bool,
 }
 
 impl Inner {
@@ -257,6 +259,13 @@ impl Inner {
                 "Settings changed. Refresh the source selection.",
                 Some("expectedRevision"),
             ));
+        }
+        Ok(())
+    }
+
+    fn save(&self, plan: &Applied) -> Result<(), CommandError> {
+        if let Some(path) = &self.settings_path {
+            plan.persist(path)?;
         }
         Ok(())
     }
@@ -397,6 +406,7 @@ impl Controller {
         if inner.closing {
             return Err(CommandError::new("Closing", "Window is closing", None));
         }
+        inner.save(&applied)?;
         inner.apply(applied);
         Ok(inner.state.status.clone())
     }
@@ -409,6 +419,7 @@ impl Controller {
             .as_ref()
             .ok_or_else(no_selection)?
             .updated(receiver)?;
+        inner.save(&applied)?;
         inner.apply(applied);
         Ok(inner.state.status.clone())
     }
@@ -423,8 +434,55 @@ impl Controller {
             .as_ref()
             .ok_or_else(no_selection)?
             .updated_band(band)?;
+        inner.save(&applied)?;
         inner.apply(applied);
         Ok(inner.state.status.clone())
+    }
+
+    pub fn configure_startup(&self, settings_path: PathBuf) {
+        self.0.lock().unwrap().settings_path = Some(settings_path);
+    }
+
+    pub fn auto_start(&self, resource: PathBuf) -> Result<Status, CommandError> {
+        let path = {
+            let mut inner = self.0.lock().unwrap();
+            if inner.startup_done || inner.settings_path.is_none() {
+                return Ok(inner.state.status.clone());
+            }
+            inner.startup_done = true;
+            inner.settings_path.clone().unwrap()
+        };
+        let probe = self.reserve_probe(None)?;
+        let result = Applied::restore(&path, &probe.cancel).and_then(|plan| match plan {
+            Some(plan) => Ok(Some(plan)),
+            None => Applied::auto_detect(&probe.cancel),
+        });
+        let revision = {
+            let mut inner = self.0.lock().unwrap();
+            if inner.closing {
+                return Ok(inner.state.status.clone());
+            }
+            match result.and_then(|plan| {
+                if let Some(plan) = plan {
+                    inner.save(&plan)?;
+                    inner.apply(plan);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }) {
+                Ok(true) => inner.state.config_revision,
+                Ok(false) => return Ok(inner.state.status.clone()),
+                Err(error) => {
+                    inner.state.phase = Phase::Failed;
+                    inner.state.last_error = Some(error);
+                    inner.state.sequence += 1;
+                    return Ok(inner.state.status.clone());
+                }
+            }
+        };
+        drop(probe);
+        self.start_selected(revision, None, resource)
     }
 
     pub fn take_replay(&self) -> Option<PathBuf> {

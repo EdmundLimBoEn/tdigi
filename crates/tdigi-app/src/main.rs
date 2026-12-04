@@ -132,11 +132,18 @@ fn resource_dir(app: &AppHandle) -> Result<PathBuf, CommandError> {
 }
 
 #[tauri::command]
-fn view_ready(app: AppHandle, controller: State<'_, Controller>) -> Result<Status, CommandError> {
+async fn view_ready(
+    app: AppHandle,
+    controller: State<'_, Controller>,
+) -> Result<Status, CommandError> {
     if let Some(path) = controller.take_replay() {
         return controller.start(path, None, resource_dir(&app)?, true);
     }
-    Ok(controller.status())
+    let controller = controller.inner().clone();
+    let resource = resource_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || controller.auto_start(resource))
+        .await
+        .map_err(|e| CommandError::new("Worker", e, None))?
 }
 
 #[tauri::command]
@@ -391,6 +398,11 @@ fn main() {
         .manage(Controller::new(args.replay))
         .manage(smoke)
         .setup(|app| {
+            let smoke = app.state::<Smoke>();
+            if !smoke.replay && smoke.report.lock().unwrap().is_none() {
+                let path = app.path().app_config_dir()?.join("last-receiver.json");
+                app.state::<Controller>().configure_startup(path);
+            }
             publish(
                 app.handle().clone(),
                 app.state::<Controller>().inner().clone(),
