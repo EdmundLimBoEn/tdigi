@@ -13,6 +13,10 @@ import tempfile
 
 from ubuntu_inputs import fetch_all, load
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from notices import PROFILES, WS_NAME, WS_VERSION, ws_copyright
+from reproducible_tar import archive_tree
+
 
 def sha(path):
     h = hashlib.sha256()
@@ -117,9 +121,7 @@ def native_source_pack(out, packages):
             for file in fetched:
                 shutil.copyfile(file, path / file.name)
             sources[spec] = {file.relative_to(root).as_posix(): sha(file) for file in sorted(path.iterdir())}
-        with tarfile.open(out / "ubuntu-native-source.tar", "w") as archive:
-            for path in sorted(root.iterdir()):
-                archive.add(path, arcname=path.name)
+        archive_tree(out / "ubuntu-native-source.tar", root)
     return sources
 
 
@@ -141,20 +143,36 @@ def copy_release_sources(out, licenses):
                     notice = licenses / file.stem / Path(suffix).name
                     notice.parent.mkdir(parents=True, exist_ok=True)
                     notice.write_bytes(release.extractfile(matches[0]).read())
-        with tarfile.open(out / "appimage-tools-source.tar", "w") as archive:
-            for file in sorted(path.iterdir()):
-                archive.add(file, arcname=file.name)
+        archive_tree(out / "appimage-tools-source.tar", path)
     return entries
 
 
-def main(appdir, origins_path, out):
+def compiled_decoder_inputs(build, licenses, packages):
+    # The dynamic ELF walk cannot find header-only Boost or members of static
+    # system archives. Correlate CRC compilation dependencies with the link map.
+    link_map = (build / "jt9.map").read_text()
+    assert "crc14.cpp.o" in link_map, "CRC object missing from jt9 link map"
+    dependencies = run("ninja", "-C", str(build), "-t", "deps")
+    headers = sorted(set(re.findall(r"^\s+(/usr/include/boost/[^\s]+)$", dependencies, re.M)))
+    assert "/usr/include/boost/crc.hpp" in headers, "Missing Boost CRC compile dependency"
+    static_archives = sorted(set(re.findall(r"^(/[^\s(]+\.a)\(", link_map, re.M)))
+    inputs = {}
+    for filename in headers + static_archives:
+        path = Path(filename)
+        assert path.is_file(), filename
+        inputs[filename] = package_record(find_owner(path), licenses, packages) | {"sha256": sha(path)}
+    return inputs
+
+
+def main(appdir, origins_path, out, build):
     private_origins = json.loads(origins_path.read_text())
     licenses = out / "licenses"
     licenses.mkdir(exist_ok=True)
     shutil.copytree(out.parent / "runtime-licenses", licenses / "appimage-runtime", dirs_exist_ok=True)
     with tarfile.open(out / "ws-decoder-source.tar.gz") as archive:
+        attribution = archive.extractfile("source/doc/common/license.adoc").read()
         for member in archive.getmembers():
-            if member.isfile() and Path(member.name).name in {"COPYING", "AUTHORS", "README"}:
+            if member.isfile() and (member.name == "source/doc/common/license.adoc" or Path(member.name).name in {"COPYING", "COPYING.outer", "AUTHORS", "README"}):
                 dst = licenses / "WS" / Path(member.name).name
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 dst.write_bytes(archive.extractfile(member).read())
@@ -202,6 +220,7 @@ def main(appdir, origins_path, out):
                     if file.name == "libwebkit2gtk-4.1.so.0"
                     else "Tauri linuxdeploy/GTK relocation or private decoder RUNPATH"
                 )
+    compiled_inputs = compiled_decoder_inputs(build, licenses, packages)
     native_sources = native_source_pack(out, packages)
     tools_sources = copy_release_sources(out, licenses)
     ws = json.loads((Path(__file__).resolve().parents[1] / "ws/inputs.lock.json").read_text())["source"]
@@ -209,13 +228,17 @@ def main(appdir, origins_path, out):
     native_notices = [
         "# TDIGI AppImage third-party notices",
         "",
-        "The receive-only decoder is derived from WS (formerly WSJT-X Improved)",
-        "3.2.0 build 260924, GPL-3.0-or-later. SuperFox and unresolved Numerical Recipes",
+        f"The receive-only decoder is derived from {WS_NAME}",
+        f"{WS_VERSION}, GPL-3.0-or-later. SuperFox and unresolved Numerical Recipes",
         "code are excluded; see the exact source and patches in ws-decoder-source.tar.gz.",
         "Upstream: https://wsjt-x-improved.sourceforge.io/",
         f"Pinned original source: {ws_url}",
         f"Original source SHA-256: {ws['sha256']}. TDIGI supplies the audited file-only source archive, not the mixed upstream distribution.",
         "",
+        ws_copyright(attribution),
+        "",
+        f"The matching {PROFILES['appimage']} artifact for revision {os.environ['TDIGI_SOURCE_SHA']}",
+        "is available at https://github.com/EdmundLimBoEn/tdigi/actions.",
         "The same downloadable CI artifact contains the corresponding sources for",
         "the binary, including native Ubuntu source packages and the locked Rust sources.",
         "Keep these files alongside the binary for as long as the binary is distributed.",
@@ -231,7 +254,7 @@ def main(appdir, origins_path, out):
         native_notices.append(f"| {package['package']} | {package['version']} | {package['source']} {package['source_version']} |")
     if all(os.environ.get(key) for key in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID")):
         run_url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
-        native_notices += ["", f"Matching CI source and AppImage artifact: {run_url}"]
+        (out / "ci-run.txt").write_text(f"Matching CI source and AppImage artifact: {run_url}\n")
     else:
         run_url = None
     native_notices += ["", "AppRun, the embedded AppImage runtime, and Tauri-generated hooks:",
@@ -243,7 +266,8 @@ def main(appdir, origins_path, out):
                  runtime_source={"archive": "appimage-runtime-source.tar.gz", "sha256": sha(out / "appimage-runtime-source.tar.gz"),
                                  "binary_sha256": sha(out.parent / "runtime-x86_64"),
                                  "transformation": "Output plugin embeds the rebuilt runtime and fills type-2 digest metadata"},
-                 ci_run=run_url,
+                 source_revision=os.environ["TDIGI_SOURCE_SHA"],
+                 artifact=PROFILES["appimage"], compiled_decoder_inputs=compiled_inputs,
                  source_assets={file.name: sha(file) for file in sorted(out.glob("*source.tar*"))},
                  generated=["THIRD-PARTY-NOTICES.md", "source-index.json", "licenses/"])
     (out / "source-index.json").write_text(json.dumps(index, indent=2, sort_keys=True) + "\n")

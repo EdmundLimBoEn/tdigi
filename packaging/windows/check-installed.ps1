@@ -23,6 +23,12 @@ $manifestHash = (Get-FileHash "$generated/source-index.json" -Algorithm SHA256).
 if ((Get-FileHash "$install/source-index.json" -Algorithm SHA256).Hash -ne $manifestHash) {
     throw 'Installed decoder source index differs from staging'
 }
+if ((Get-FileHash "$install/THIRD-PARTY-NOTICES.md" -Algorithm SHA256).Hash -ne (Get-FileHash "$generated/THIRD-PARTY-NOTICES.md" -Algorithm SHA256).Hash) {
+    throw 'Installed third-party notice differs from staging'
+}
+if (-not (Select-String -Path "$install/THIRD-PARTY-NOTICES.md" -SimpleMatch 'Copyright (C) 2001-2026')) {
+    throw 'Missing pinned upstream WS attribution'
+}
 Get-ChildItem "$generated/licenses" -Recurse -File | ForEach-Object {
     $relative = [IO.Path]::GetRelativePath($generated, $_.FullName)
     $installed = Join-Path $install $relative

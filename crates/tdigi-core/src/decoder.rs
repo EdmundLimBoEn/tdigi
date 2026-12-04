@@ -243,6 +243,12 @@ fn isolate_host_decoder(command: &mut Command, executable: &Path) {
         "QT_QPA_PLATFORM_PLUGIN_PATH",
         "QML2_IMPORT_PATH",
         "QML_IMPORT_PATH",
+        "GIO_EXTRA_MODULES",
+        "GTK_PATH",
+        "GTK_MODULES",
+        "GI_TYPELIB_PATH",
+        "XDG_DATA_DIRS",
+        "XDG_CONFIG_DIRS",
     ] {
         if private && key != "PATH" {
             command.env_remove(key);
@@ -253,6 +259,21 @@ fn isolate_host_decoder(command: &mut Command, executable: &Path) {
             } else if let Ok(value) = env::join_paths(paths) {
                 command.env(key, value);
             }
+        }
+    }
+    // Single-path values (including generated GTK/GIO caches) are not lists.
+    for key in [
+        "GIO_MODULE_DIR",
+        "GDK_PIXBUF_MODULEDIR",
+        "GDK_PIXBUF_MODULE_FILE",
+        "GTK_IM_MODULE_FILE",
+        "GTK_EXE_PREFIX",
+        "GTK_DATA_PREFIX",
+        "GSETTINGS_SCHEMA_DIR",
+        "XDG_DATA_HOME",
+    ] {
+        if private || env::var_os(key).is_some_and(|path| inside_appdir(&root, Path::new(&path))) {
+            command.env_remove(key);
         }
     }
     if private {
@@ -325,6 +346,78 @@ fn appimage_paths_exclude_gui_and_empty_entries() {
     assert_eq!(
         host_paths(&root, &env::join_paths(inputs).unwrap()),
         vec![external]
+    );
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn appimage_fallback_child_uses_host_modules() {
+    use std::os::unix::fs::PermissionsExt;
+    // A separate test process prevents environment changes from affecting
+    // other concurrently running tests.
+    if env::var_os("TDIGI_TEST_FALLBACK_CHILD").is_some() {
+        let backend = Jt9Backend::new(
+            Path::new(&env::var_os("TDIGI_TEST_FALLBACK_CHILD").unwrap()),
+            "test".into(),
+            0,
+        )
+        .unwrap();
+        assert_eq!(
+            backend
+                .invoke("unused.wav", &Cancel::default())
+                .unwrap()
+                .trim(),
+            "host-only"
+        );
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("AppDir");
+    fs::create_dir(&root).unwrap();
+    let gui = root.join("usr/lib");
+    let host = dir.path().join("host");
+    let fallback = dir.path().join("jt9");
+    fs::write(
+        &fallback,
+        format!(
+            r#"#!/bin/sh
+set -eu
+test "$GTK_PATH" = "{host}"
+test "$XDG_DATA_DIRS" = "{host}"
+test "$GI_TYPELIB_PATH" = "{host}"
+test "$QT_PLUGIN_PATH" = "{host}"
+test -z "${{GIO_MODULE_DIR+x}}"
+test -z "${{GDK_PIXBUF_MODULE_FILE+x}}"
+test -z "${{GSETTINGS_SCHEMA_DIR+x}}"
+echo host-only
+"#,
+            host = host.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fallback, fs::Permissions::from_mode(0o755)).unwrap();
+    let mixed = env::join_paths([&gui, &host]).unwrap();
+    let result = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "decoder::appimage_fallback_child_uses_host_modules",
+            "--nocapture",
+        ])
+        .env("TDIGI_TEST_FALLBACK_CHILD", &fallback)
+        .env("APPDIR", &root)
+        .env("GTK_PATH", &mixed)
+        .env("XDG_DATA_DIRS", &mixed)
+        .env("GI_TYPELIB_PATH", &mixed)
+        .env("QT_PLUGIN_PATH", &mixed)
+        .env("GIO_MODULE_DIR", &gui)
+        .env("GDK_PIXBUF_MODULE_FILE", gui.join("loaders.cache"))
+        .env("GSETTINGS_SCHEMA_DIR", &gui)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+        "{result:?}"
     );
 }
 

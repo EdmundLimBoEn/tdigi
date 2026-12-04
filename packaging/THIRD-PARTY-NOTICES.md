@@ -6,14 +6,14 @@ RUST-NOTICES.html lists the target-specific locked Rust dependencies,
 selected license terms and available crate license/copyright texts.
 The source archive contains the pinned cargo-about recipe and allowlist.
 
-Linux packages use system GTK/WebKitGTK, WSJT-X (jt9), SoapySDR (Boost Software License 1.0),
-SoapyRTLSDR (MIT), and librtlsdr (GPL-2.0-or-later). The distribution supplies these components. The Debian recipe removes the
-unused prebuilt GStreamer media plugin Tauri adds by default. The portable AppImage uses its own generated native-library notices.
+Linux packages use system GTK/WebKitGTK, WSJT-X (jt9), SoapySDR (Boost Software License 1.0), SoapyRTLSDR (MIT), and librtlsdr (GPL-2.0-or-later). The distribution supplies these components. The Debian recipe removes the unused prebuilt GStreamer media plugin Tauri adds by default.
 
-The AppImage and NSIS preserve the WS decoder as a separate process. Their
-profile-specific generated notices and corresponding-source packs identify the
-modified WS 3.2.0 build 260924 and the actual native libraries shipped.
-System Evergreen WebView2 remains a Windows prerequisite.
+The portable AppImage and NSIS (tdigi-appimage-x86_64 and
+tdigi-windows-x86_64) preserve the modified WS (formerly WSJT-X Improved)
+3.2.0 build 260924 decoder as a separate process. Their profile-specific generated
+notices include the pinned upstream WS copyright statement and identify
+the actual native libraries and corresponding-source packs. System Evergreen
+WebView2 remains a Windows prerequisite.
 
 The Rust webview2-com-sys crate statically links Microsoft's
 WebView2LoaderStatic.lib. Whether to accept that SDK loader as a platform

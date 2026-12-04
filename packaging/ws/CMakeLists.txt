@@ -7,6 +7,16 @@ add_compile_options(
     "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=ws-source"
     "-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=ws-build")
 if(WIN32)
+    # gfortran embeds the input filename into bounds-check diagnostics even
+    # with -ffile-prefix-map. Pass source filenames relative to the build cwd.
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set_property(GLOBAL PROPERTY RULE_LAUNCH_COMPILE
+        "\"${Python3_EXECUTABLE}\" \"${CMAKE_CURRENT_SOURCE_DIR}/relative-compile.py\"")
+    add_compile_options(
+        "-fdebug-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=ws-source"
+        "-fdebug-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=ws-build"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-fmacro-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=ws-source>"
+        "$<$<COMPILE_LANGUAGE:C,CXX>:-fmacro-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=ws-build>")
     add_link_options(-Wl,--no-insert-timestamp -Wl,--stack,16777216)
 endif()
 find_path(BOOST_INCLUDE_DIR boost/crc.hpp REQUIRED)

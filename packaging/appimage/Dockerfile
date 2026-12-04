@@ -13,5 +13,6 @@ RUN --network=none (cd /locked-debs && sha256sum -c /locked-debs.sha256) \
  && rm -rf /locked-debs
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 RUN curl -fL --retry 3 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1 \
- && cargo install cargo-about --version 0.9.3 --locked --features cli
+ && cargo install cargo-about --version 0.9.3 --locked --features cli \
+ && cargo install cargo-vendor-filterer --version 0.5.18 --locked
 WORKDIR /repo

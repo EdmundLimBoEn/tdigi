@@ -57,9 +57,9 @@ mv "$resource/decoders/ws/origins.json" /work/ws/decoder-origins.json
 test ! -e "$appdir/usr/bin/jt9"
 # Keep corresponding source and notices outside the executable. The binary and
 # the source packs are distributed together in the same downloadable artifact.
-tar -C /work/ws -czf /out/product/ws-decoder-source.tar.gz source
-bash packaging/source-pack.sh /out/product/tdigi-source.tar.gz /out/tdigi-source-snapshot.tar
-python3 packaging/appimage/inventory.py "$appdir" /work/ws/decoder-origins.json /out/product
+python3 packaging/reproducible_tar.py /out/product/ws-decoder-source.tar.gz /work/ws/source source
+bash packaging/source-pack.sh /out/product/tdigi-source.tar.gz /out/tdigi-source-snapshot.tar linux
+python3 packaging/appimage/inventory.py "$appdir" /work/ws/decoder-origins.json /out/product /work/ws/build
 cp /out/product/THIRD-PARTY-NOTICES.md "$resource/"
 cp /out/product/source-index.json "$resource/"
 cp -a /out/product/licenses "$resource/"
@@ -68,8 +68,11 @@ python3 packaging/appimage/verify-appdir.py seal "$appdir" /out/product/source-i
 # Pack the completed AppDir without another linuxdeploy scan of private libraries.
 export ARCH=x86_64
 export OUTPUT=/out/product/TDIGI-x86_64.AppImage
+# SquashFS stores per-entry mtimes as well as its creation time.
+find "$appdir" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 "$XDG_CACHE_HOME/tauri/linuxdeploy-plugin-appimage-x86_64/linuxdeploy-plugin-appimage.AppImage" --appimage-extract-and-run --appdir "$appdir"
 chmod +x "$OUTPUT"
+# Verify the ordinary launcher and notices in the final packed image.
 mkdir -p /work/final-image
 (cd /work/final-image && "$OUTPUT" --appimage-extract >/dev/null)
 python3 packaging/appimage/verify-appdir.py verify /work/final-image/squashfs-root /out/product/source-index.json

@@ -8,6 +8,7 @@ mkdir -p "$out" "$cache"
 image=tdigi-appimage-jammy:build
 source_sha="$(git rev-parse HEAD)"
 source_epoch="$(git log -1 --format=%ct "$source_sha")"
+export SOURCE_DATE_EPOCH="$source_epoch"
 git archive --format=tar "$source_sha" > "$out/tdigi-source-snapshot.tar"
 bash packaging/appimage/runtime.sh "$out"
 context="$(mktemp -d)"
@@ -34,5 +35,14 @@ docker run --rm --network none -e SOURCE_DATE_EPOCH="$source_epoch" -e LC_ALL=C.
       expected=$(awk "/^jt9 SHA-256 /{print \$3}" /source/decoder-audit.txt)
       actual=$(sha256sum /work/ws/build/jt9 | cut -d" " -f1)
       test "$expected" = "$actual"
-      echo "Network-disabled WS rebuild matched original decoder SHA-256 $actual"' | tee "$out/product/offline-rebuild.txt"
+      echo "Network-disabled WS rebuild matched original decoder SHA-256 $actual"
+      mkdir -p /work/app /work/cargo-home
+      tar xf /source/tdigi-source.tar.gz -C /work/app
+      cd /work/app/tdigi
+      mkdir -p packaging/generated
+      cp /source/RUST-NOTICES.html packaging/generated/
+      export CARGO_HOME=/work/cargo-home CARGO_TARGET_DIR=/work/app-target RUSTUP_TOOLCHAIN=1.100.1
+      cargo build --locked --offline --release -p tdigi-app --features custom-protocol
+      test -x /work/app-target/release/tdigi-desktop
+      echo "Network-disabled TDIGI build succeeded from Linux target-filtered source pack"' | tee "$out/product/offline-rebuild.txt"
 (cd "$out/product" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)

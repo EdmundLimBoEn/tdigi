@@ -56,7 +56,7 @@ cp /work/fuse-3.15.0/LGPL2.txt /out/runtime-licenses/libfuse-LGPL2.txt
 cp /work/squashfuse-0.5.2/LICENSE /out/runtime-licenses/squashfuse-LICENSE
 cp /work/runtime/LICENSE /out/runtime-licenses/type2-runtime-LICENSE
 cd /work
-apk info -vv > source/alpine-packages.txt
+apk info -vv | LC_ALL=C sort > source/alpine-packages.txt
 python3 "$scripts/runtime-package-sources.py" source/alpine-source
 # Source licence files from the matched static library tarballs.
 for spec in 'musl COPYRIGHT' 'zlib LICENSE' 'zstd LICENSE' 'gcc COPYING.RUNTIME'; do
@@ -72,5 +72,5 @@ for spec in 'musl COPYRIGHT' 'zlib LICENSE' 'zstd LICENSE' 'gcc COPYING.RUNTIME'
     done
     test -s "/out/runtime-licenses/$1-$2"
 done
-tar -czf /out/product/appimage-runtime-source.tar.gz source
+python3 "$scripts/../reproducible_tar.py" /out/product/appimage-runtime-source.tar.gz source source
 /out/runtime-x86_64 --appimage-version

@@ -21,6 +21,8 @@ import pefile
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
+sys.path.insert(0, str(HERE.parent))
+from notices import PROFILES, WS_NAME, WS_VERSION, ws_copyright
 WS = HERE.parent / "ws"
 LOCK = json.loads((HERE / "msys2.lock.json").read_text())
 POLICY = json.loads((HERE / "decoder-policy.json").read_text())
@@ -153,6 +155,7 @@ def build(source, build_dir, root, env):
     run([bin_dir / "cmake.exe", "-S", source, "-B", build_dir, "-G", "Ninja",
          "-DCMAKE_BUILD_TYPE=Release", "-DTDIGI_BUILD_SIMULATORS=ON",
          "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+         f"-DPython3_EXECUTABLE={Path(sys.executable).as_posix()}",
          f"-DCMAKE_C_COMPILER={bin_dir / 'gcc.exe'}",
          f"-DCMAKE_CXX_COMPILER={bin_dir / 'g++.exe'}",
          f"-DCMAKE_Fortran_COMPILER={bin_dir / 'gfortran.exe'}",
@@ -170,11 +173,11 @@ def build_environment(root):
 def rebuild_from_pack(archive, dest, root, env):
     dest.mkdir()
     source = dest / "source"
-    source.mkdir()
     with tarfile.open(archive) as tar:
-        tar.extractall(source, filter="data")
+        tar.extractall(dest, filter="data")
+    (dest / "ws-file-decoder").rename(source)
     build_dir = dest / "build"
-    build(source / "ws-file-decoder", build_dir, root, env)
+    build(source, build_dir, root, env)
     return build_dir
 
 
@@ -237,6 +240,8 @@ def deliver_sources(source, root, cache, generated, graph):
         if not file.is_file():
             raise RuntimeError(f"Sanitized source is missing {name}")
         shutil.copy2(file, ws_licenses / name)
+    attribution = (source / "doc/common/license.adoc").read_bytes()
+    (ws_licenses / "license.adoc").write_bytes(attribution)
     if (source / "README").is_file():
         shutil.copy2(source / "README", ws_licenses)
     with tarfile.open(sources / "ws-file-decoder-source.tar.gz", "w:gz") as archive:
@@ -345,7 +350,7 @@ digests were matched against each binary package's .BUILDINFO.
     }
     graph["distribution"] = {
         "scheme": "GPL-3.0 section 6(d): exact matching source archives alongside the unsigned CI installer",
-        "artifact": "tdigi-windows-x86_64",
+        "artifact": PROFILES["windows"],
         "run": os.environ.get("GITHUB_RUN_ID"),
         "revision": os.environ.get("GITHUB_SHA"),
     }
@@ -359,11 +364,11 @@ digests were matched against each binary package's .BUILDINFO.
 
 TDIGI is GPL-3.0-or-later. See LICENSE and RUST-NOTICES.html for the
 application and selected Rust dependency terms. The corresponding sources
-are distributed in the same GitHub Actions artifact, tdigi-windows-x86_64,
+are distributed in the same GitHub Actions artifact, {PROFILES["windows"]},
 as the unsigned installer. See source-index.json for exact archive names,
 source origins, digests, build identity and runtime file ownership.
 
-WS (formerly WSJT-X Improved), version 3.2.0 build 260924
+{WS_NAME}, version {WS_VERSION}
 (https://wsjt-x-improved.sourceforge.io/), is modified by TDIGI and built
 from the pinned source. It is licensed GPL-3.0-or-later. The private file
 decoder excludes SuperFox and replaces the two sorting implementations
@@ -371,6 +376,8 @@ whose provenance could not be established. See licenses/ws and the
 sanitized/modified source archive, not the unmodified upstream installer.
 The original WS installer is a private compatibility reference only.
 The WS decoder is separate from TDIGI and may be replaced independently.
+
+{ws_copyright(attribution)}
 
 | MSYS2 component | Locked version | Licence | Exact matching source recipe/archive |
 | --- | --- | --- | --- |
@@ -442,12 +449,16 @@ def main():
     rebuild_dir = rebuild_from_pack(generated / "source" / "ws-file-decoder-source.tar.gz",
                                     scratch / "offline-rebuild", root, env)
     stage_closure(rebuild_dir / "jt9.exe", scratch / "offline-stage", root, owners)
+    first_hash = digest(decoder / "jt9.exe")
+    rebuild_hash = digest(scratch / "offline-stage" / "jt9.exe")
+    if first_hash != rebuild_hash:
+        raise RuntimeError(f"Clean decoder builds differ: {first_hash} != {rebuild_hash}")
     compare_args[compare_args.index("--candidate") + 1] = scratch / "offline-stage" / "jt9.exe"
     record_test(compare_args, generated / "source" / "offline-comparison.txt", test_env)
     (generated / "source" / "offline-rebuild.txt").write_text(
         f"First build: {digest(decoder / 'jt9.exe')}\n"
         f"Source-pack rebuild: {digest(scratch / 'offline-stage' / 'jt9.exe')}\n"
-        "Both builds passed the same independent WS comparison corpus.\n",
+        "Byte-identical clean builds; both passed the independent WS comparison corpus.\n",
         encoding="utf-8",
     )
     for file in build_dir.glob("*.map"):

@@ -41,4 +41,5 @@ wrapper.chmod(0o755)
 # is visible at AppRun's cwd after /tmp becomes a private tmpfs.
 hook = appdir / "apprun-hooks/linuxdeploy-plugin-gtk.sh"
 with hook.open("a") as script:
+    script.write('\nunset WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS\nexport WEBKIT_FORCE_SANDBOX=1\n')
     script.write('\nexport LD_LIBRARY_PATH="$APPDIR/usr/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n')

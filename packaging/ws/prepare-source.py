@@ -61,7 +61,7 @@ def prepare(archive, dest):
     if seen != set(expected):
         raise ValueError(f"Missing archive members: {set(expected)-seen}")
     (dest / "COPYING.outer").write_bytes(outer_copying)
-    for name in ("CMakeLists.txt", "sources.cmake", "source-inventory.json", "inputs.lock.json", "README.md", "fetch.py", "prepare-source.py", "compare.py", "audit-binary.py"):
+    for name in ("CMakeLists.txt", "sources.cmake", "source-inventory.json", "inputs.lock.json", "README.md", "fetch.py", "prepare-source.py", "compare.py", "audit-binary.py", "relative-compile.py"):
         shutil.copyfile(ROOT / name, dest / name)
     shutil.copytree(ROOT / "patches", dest / "patches")
     shutil.copyfile(ROOT / "patches" / "jt9.f90", dest / "lib/jt9.f90")

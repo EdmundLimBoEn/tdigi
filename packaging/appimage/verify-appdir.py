@@ -37,6 +37,11 @@ if mode == "seal":
     (root / self_path).write_bytes(index_file.read_bytes())
 elif mode == "verify":
     assert (root / self_path).read_bytes() == index_file.read_bytes()
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from notices import ws_copyright
+    attribution = ws_copyright((root / resource / "licenses/WS/license.adoc").read_bytes())
+    assert attribution in (root / resource / "THIRD-PARTY-NOTICES.md").read_text()
+    assert "libboost1.74-dev" in {item["package"].split(":")[0] for item in index["compiled_decoder_inputs"].values()}
     observed = {}
     for file in sorted(root.rglob("*")):
         if not file.is_file() and not file.is_symlink():
