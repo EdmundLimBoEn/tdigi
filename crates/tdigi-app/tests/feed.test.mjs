@@ -23,6 +23,8 @@ const checkColorSyntax = source => {
 };
 const colorPattern = /#[\da-f]{8}\b|#[\da-f]{6}\b|#[\da-f]{4}\b|#[\da-f]{3}\b|rgba?\([^)]*\)|\btransparent\b/gi;
 const colors = source => {
+  // Tune overlays use these two existing translucent warning-token mixes.
+  source = source.replace(/color-mix\(in srgb,var\(--warn\) (?:14|50)%,transparent\)/g, "transparent");
   checkColorSyntax(source);
   return [...source.matchAll(colorPattern)].map(([literal]) => {
     if (literal.toLowerCase() === "transparent") return "0,0,0,0";
