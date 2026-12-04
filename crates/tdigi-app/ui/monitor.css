@@ -94,3 +94,8 @@ tr.cq td:last-child { color: var(--mint); }
 .status-line b { color: var(--text); font-weight: 500; }
 .status-line + .status-line { margin-top: 3px; }
 #drawer .banner { padding: 6px; margin-bottom: 10px; }
+@media (max-height: 700px) {
+  .titlebar { padding-block: 4px; }
+  .receiver { padding-block: 6px; }
+  #waterfall { height: 80px; }
+}
