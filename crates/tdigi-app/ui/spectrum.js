@@ -26,6 +26,7 @@ export class Scope {
     if (this.sessionId !== state.sessionId) {
       this.sessionId = state.sessionId;
       this.frame = null;
+      this.processedSequence = 0;
       this.pendingFrames = [];
       this.renderEpoch = null;
       this.delivered = 0;
@@ -34,11 +35,15 @@ export class Scope {
       this.schedule();
     }
     const center = displayPlan(state)?.centerHz;
-    if (this.frame && center != null && center !== this.frame.centerHz) {
+    this.superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== state.configRevision;
+    if (this.frame && (this.superseded || (center != null && center !== this.frame.centerHz))) {
       this.frame = null;
       this.pendingFrames = [];
       this.renderEpoch = null;
       this.clear();
+    }
+    if (this.superseded) {
+      this.processedSequence = Math.max(this.processedSequence ?? 0, state.spectrumSequence);
     }
     this.center = center;
     this.slices = configuredSlices(state);
@@ -55,7 +60,9 @@ export class Scope {
   }
   receive(frames) {
     for (const frame of Array.isArray(frames) ? frames : [frames]) {
-      if (frame.sessionId !== this.sessionId || (this.center != null && frame.centerHz !== this.center) || (this.frame && this.frame.sequence >= frame.sequence)) continue;
+      if (frame.sessionId !== this.sessionId) continue;
+      this.processedSequence = Math.max(this.processedSequence ?? 0, frame.sequence);
+      if (this.superseded || (this.center != null && frame.centerHz !== this.center) || (this.frame && this.frame.sequence >= frame.sequence)) continue;
       if (this.frame && frame.epoch < this.frame.epoch) continue;
       if (this.frame?.epoch !== frame.epoch) this.pendingFrames = [];
       this.frame = frame;
@@ -65,6 +72,9 @@ export class Scope {
       if (frame.bins.length) this.delivered++;
     }
     this.schedule();
+  }
+  needsRecovery(state) {
+    return state.spectrumSequence > (this.processedSequence ?? 0);
   }
   trimPending() {
     const dpr = Math.min(2, devicePixelRatio || 1);

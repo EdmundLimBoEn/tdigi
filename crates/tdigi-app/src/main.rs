@@ -193,8 +193,9 @@ fn set_receiver(
     controller: State<'_, Controller>,
     expected_revision: u64,
     receiver: picker::Receiver,
+    fallback: Option<PathBuf>,
 ) -> Result<Status, CommandError> {
-    controller.set_receiver(expected_revision, receiver)
+    controller.set_receiver_with_fallback(expected_revision, receiver, fallback)
 }
 
 #[tauri::command]
@@ -238,7 +239,10 @@ fn smoke_band_state(
         .band_dir
         .as_ref()
         .ok_or_else(|| CommandError::new("Disabled", "Smoke mode not enabled", None))?;
-    if !matches!(stage.as_str(), "selected" | "hover" | "switched") {
+    if !matches!(
+        stage.as_str(),
+        "selected" | "hover" | "switched" | "stopped"
+    ) {
         return Err(CommandError::new(
             "Observation",
             "Incomplete webview observation",
@@ -270,7 +274,13 @@ fn smoke_observed(
     let snapshot = controller.snapshot();
     let close_active = smoke.close_ready.is_some();
     if let Some(ready) = &smoke.close_ready
-        && (snapshot.phase != controller::Phase::Running || !ready.is_file())
+        && (snapshot.phase
+            != if smoke.band_dir.is_some() {
+                controller::Phase::Idle
+            } else {
+                controller::Phase::Running
+            }
+            || !ready.is_file())
     {
         return Ok(false);
     }

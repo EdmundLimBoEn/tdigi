@@ -14,7 +14,6 @@ export class ReceiverSettings {
     this.render = render;
     this.refresh = refresh;
     this.busy = false;
-    this.fallback = null;
     this.revision = 0;
 
     el("settings").onclick = () => this.open();
@@ -58,7 +57,7 @@ export class ReceiverSettings {
     this.showError(null);
     this.loadReceiver(state);
     el("source-picker").open = !state.requested;
-    setValue("fallback", this.fallback);
+    setValue("fallback", state.requested?.decoderFallback);
     this.refresh();
     el("drawer").showModal();
   }
@@ -204,8 +203,8 @@ export class ReceiverSettings {
         : mode === "manual" ? { manualDb: number("gain-input") } : mode;
       const receiver = { rateHz: number("rate-input"), centerHz: number("center-input"),
         offsetHz: number("offset-input"), gain };
-      const state = await this.invoke("set_receiver", { receiver, expectedRevision: this.revision });
-      this.fallback = el("fallback").value.trim() || null;
+      const fallback = el("fallback").value.trim() || null;
+      const state = await this.invoke("set_receiver", { receiver, fallback, expectedRevision: this.revision });
       this.render(state);
       this.loadReceiver(this.getState());
     });

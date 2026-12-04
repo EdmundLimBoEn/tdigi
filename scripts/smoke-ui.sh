@@ -232,10 +232,11 @@ assert compact["phase"] == "finished", compact
 numeric = compact["compactNumeric"]
 assert numeric["width"] == 1024 and len(numeric["panels"]) == 6, numeric
 for panel in numeric["panels"]:
-    assert len(panel["cells"]) == 5 and all(cell["fits"] for cell in panel["cells"]), panel
-    assert any(cell["text"] == "-24" for cell in panel["cells"]), panel
-    assert any(cell["text"] == "-0.20" for cell in panel["cells"]), panel
-    assert any(cell["text"] == "2200" for cell in panel["cells"]), panel
+    assert all(cell["fits"] for cell in panel["cells"]), panel
+    texts = [cell["text"] for cell in panel["cells"]]
+    expected_cells = ["1600", "0000", "-24", "-0.2", "2200"] if panel["mode"] in ("FT8", "FT4") else (
+        ["1600", "0000", "-24", "14.076.200"] if panel["mode"] == "JS8Call" else ["1600", "0000", "14.076.200"])
+    assert texts == expected_cells, panel
 # Native startup without a discovered decoder must not advertise active panels.
 empty_path = tmp / "no-decoder-path"
 empty_path.mkdir()
@@ -444,7 +445,7 @@ with subprocess.Popen([app, "--smoke-report", str(report), "--smoke-band-dir", s
             time.sleep(.05)
         assert path.exists(), f"Missing band stage: {stage}"
         data = json.loads(path.read_text())
-        assert data["state"]["phase"] == "running", data["state"]
+        assert data["state"]["phase"] == ("idle" if stage == "stopped" else "running"), data["state"]
         assert all(b["hits"] and not b["disabled"] for b in data["layout"]["bands"]), data["layout"]["bands"]
         shutil.copy(path, out / ("band-" + stage + ".json"))
         return data
@@ -475,8 +476,18 @@ with subprocess.Popen([app, "--smoke-report", str(report), "--smoke-band-dir", s
         assert next(b for b in switched["layout"]["bands"] if b["selected"])["name"] == "40 m"
         assert {m["mode"]:m["dialHz"] for m in switched["layout"]["markers"] if m["mode"] in ("FT8", "FT4")} == {"FT8":7074000,"FT4":7047500}
         assert "RF 7010000" in (band_tmp / "retune-ok.log").read_text()
-        assert json.loads(settings.read_text())["source"]["freq_hz"] == 7010000
+        assert json.loads(settings.read_text())["config"]["source"]["freq_hz"] == 7010000
         screenshot("switched")
+        stop = switched["layout"]["stop"]
+        next_band, = [b for b in switched["layout"]["bands"] if b["name"] == "20 m"]
+        subprocess.run(["xdotool", "mousemove", "--window", window, str(round(stop["x"])), str(round(stop["y"])),
+                        "click", "1", "mousemove", "--window", window, str(round(next_band["x"])), str(round(next_band["y"])),
+                        "click", "1"], check=True)
+        stopped = band_report("stopped")
+        assert stopped["state"]["requested"]["dialHz"] == 14074000
+        assert next(b for b in stopped["layout"]["bands"] if b["selected"])["name"] == "20 m"
+        assert stopped["layout"]["historyFetches"] == 0, stopped["layout"]
+        screenshot("stopped")
         (band_tmp / "ready").touch()
         assert process.wait(timeout=15) == 0
         print("Verified actual hover and mid-session band switch:", out)

@@ -66,7 +66,8 @@ These are **not final wording**. Reuse is not copy approval.
 ## Complete receive-screen and Settings copy audit (pending Edmund)
 
 In addition to new strings above, this is the current inventory of visible
-non-verbatim copy from the prior monitor and the contest rebuild. Existing
+non-verbatim copy from the prior monitor and the contest rebuild, including the earlier
+layouts; the live-fixes rows below identify replacements. Existing
 operational labels are kept provisionally; none is considered final. Braces
 denote live values, not placeholder text displayed in the app.
 
@@ -92,7 +93,6 @@ denote live values, not placeholder text displayed in the app.
 | ui/settings.js:5–7, :84–89 | {minimum}–{maximum} (step {step}); Direct-Q bypasses the tuner, so manual gain is unavailable.; {count} RX channel; {count} RX channels; Rates (S/s) {ranges}; RF (Hz) {ranges}; Manual gain (dB) {range} | Driver-reported capabilities and hints. |
 | ui/settings.js:142; :166; :174–176 | Stop receiving to apply changes or scan for devices.; Scanning…; {count} device found.; {count} devices found.; No local devices found. Check the connection and device permissions, then scan again. | Scan progress, result and edit lock. |
 | src/controller.rs:307, :435; src/picker.rs:427 | Choose a receive source in Settings; Unknown band preset; Band presets require a live source | Backend validation text shown in error region. |
-
 | ui/index.html:7, :18 | TDIGI — Contest; Source | Window/document title and source tooltip before selection. |
 | ui/spectrum.js | {mode} {dial MHz} | Bandmap label (trim trailing zeros, keep at least three fractional digits). |
 | ui/settings.js | {label} · {driver} · {serial}; {label} · {driver}; {label} · {serial}; {label} | Device selector options, omitting missing driver/serial details. |
@@ -103,6 +103,13 @@ denote live values, not placeholder text displayed in the app.
 | src/discovery.rs | jt9 not found: install WSJT-X (https://wsjt.sourceforge.io/wsjtx.html), then add its bin directory to PATH or supply the absolute jt9 path in Settings | Missing decoder startup error. |
 | src/controller.rs | {decoder path}: {error} | Runtime session error, prefixed with the actual decoder executable. |
 | tdigi-core/src/config.rs | SWL must be true; only the slice offset is adjustable for an IQ file; rtl_tcp requires auto or manual gain; rtl_tcp manual gain must be in whole tenths of a dB; manual gain must be finite; specify only one converter offset unit; converter offset MHz must represent a whole Hz in range; not a regular config file: {path}; source type does not match replay/live command; invalid RF center or dial frequency; invalid Soapy driver/serial selector; invalid or excluded local Soapy driver; desktop receive requires bias_tee: false | Authored config and imported YAML validation diagnostics (in addition to the multi-slice text above). |
+| ui/modes.js | SNR; Call; Text | Live-fixes per-mode headings for JS8Call, Olivia, RTTY and CW. |
+| ui/ipc.js | {device} · {rate} S/s · Center {grouped Hz} · {gain}; {device} · {rate} S/s · Center {grouped Hz} · {gain} · Requested settings | Compact receiver status and its tooltip; latter indicates unverified retune readback. |
+| ui/ipc.js | {source} · {label} · Next: {source} · {grouped Hz} | Source tooltip when requested selection differs from capture; short source/model appears in toolbar. |
+| ui/index.html; ui/ipc.js | IQ; UTC {HH:mm:ss}; SGT {HH:mm:ss}; Waiting for backend; Backend · #{sequence} | Collapsible receiver detail, 24-hour clocks, heartbeat accessible label and tooltip. |
+| ui/feed.js | {grouped Hz} · {count} decodes; {grouped Hz} · Inactive; No decoded messages yet.; No CQ messages in retained activity | Per-mode activity headers and empty-state copy. |
+| src/picker.rs; src/controller.rs | Invalid config path; missing pending receive plan | Saved receiver and retune diagnostics. |
+| tdigi-core/src/session.rs | receiver settings differ from retune request | Failed hardware readback diagnostic. |
 
 Raw received messages, station calls, filenames, model/serial/driver identifiers,
 actual measured values, numeric frequency ticks, and system or decoder errors

@@ -56,7 +56,7 @@ export class Feed {
     const slices = configuredSlices(state);
     const planned = plannedSlices(state);
     const call = sessionPlan(state)?.stationCall;
-    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.effective?.decoderPath, state.decodingPaused, state.sessionId]);
+    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.effective?.decoderPath, state.decodingPaused, state.sessionId, state.phase, state.configRevision, state.sessionRevision]);
     if (!force && key === this.key) return;
     this.key = key;
     this.records = records;
@@ -64,8 +64,9 @@ export class Feed {
 
     for (const [mode, panel] of this.panels) {
       const configured = slices.filter(slice => slice.key === mode);
-      const retained = records.filter(record => modeKey(record.mode) === mode &&
-        (sessionPlan(state)?.source === "file" || !sessionPlan(state)?.source || configured.some(slice => slice.dialHz === record.dialHz)));
+      const superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== state.configRevision;
+      const retained = superseded ? [] : records.filter(record => modeKey(record.mode) === mode &&
+        (!sessionPlan(state)?.source || configured.some(slice => slice.dialHz === record.dialHz)));
       const visible = this.filter.value === "cq" ? retained.filter(cq) : retained;
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
       const available = !state.decodingPaused && configured.some(slice => slice.decoderAvailable);
