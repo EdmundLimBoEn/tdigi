@@ -1,0 +1,32 @@
+# Build with makepkg as a regular user.
+pkgname=tdigi-desktop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Receive-only amateur radio digital-mode desktop monitor'
+arch=('x86_64')
+url='https://github.com/EdmundLimBoEn/tdigi'
+license=('GPL-3.0-or-later')
+depends=('gtk3' 'webkit2gtk-4.1' 'xdotool' 'librsvg' 'wsjtx')
+makedepends=('rust' 'pkgconf')
+source=("tdigi-${pkgver}.tar.gz")
+# The CI source artifact replaces the placeholder with the exact archive's digest.
+sha256sums=('@SOURCE_SHA256@')
+
+prepare() {
+    cd "tdigi-$pkgver"
+    cargo fetch --locked
+}
+
+build() {
+    cd "tdigi-$pkgver"
+    cargo build --frozen --release -p tdigi-app --features custom-protocol
+}
+
+package() {
+    cd "tdigi-$pkgver"
+    install -Dm755 target/release/tdigi-desktop "$pkgdir/usr/bin/tdigi-desktop"
+    install -Dm644 packaging/arch/tdigi-desktop.desktop "$pkgdir/usr/share/applications/tdigi-desktop.desktop"
+    install -Dm644 crates/tdigi-app/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/tdigi-desktop.png"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 packaging/THIRD-PARTY-NOTICES.md "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES.md"
+}

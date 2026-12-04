@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=TDIGI
+Comment=Receive-only digital radio monitor
+Exec=tdigi-desktop
+Icon=tdigi-desktop
+Categories=HamRadio;Network;
+Terminal=false

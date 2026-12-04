@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Repository and artifact directory are separate bind mounts. Only this disposable
+# container runs pacman as root; all package recipes run as an ordinary user.
+out=/out
+work=/home/builder/work
+pacman -Syu --needed --noconfirm \
+    base-devel git rustup pkgconf gtk3 webkit2gtk-4.1 librsvg xdotool \
+    qt5-base qt5-declarative fftw hamlib boost-libs libgcc libgfortran libgomp \
+    libstdc++ libusb portaudio qt5-multimedia qt5-serialport readline \
+    asciidoc asciidoctor boost cmake gcc-fortran ninja qt5-tools \
+    python xorg-server-xvfb xorg-xauth dbus imagemagick ttf-dejavu mesa
+
+useradd -m -s /bin/bash builder
+install -d -o builder -g builder "$work"
+as_builder() {
+    runuser -u builder -- env -u CARGO_TARGET_DIR HOME=/home/builder RUSTUP_TOOLCHAIN=1.100.1 "$@"
+}
+as_builder rustup toolchain install 1.100.1 --profile minimal
+as_builder rustup default 1.100.1
+rustup_version=$(as_builder rustc --version)
+
+# Resolve the package names from the verified recipes, not an AUR helper or
+# a cached binary built against a different rolling-release ABI.
+build_aur() {
+    local name=$1 revision=$2
+    as_builder git clone "https://aur.archlinux.org/$name.git" "$work/$name"
+    as_builder git -C "$work/$name" checkout --detach "$revision"
+    [[ $(as_builder git -C "$work/$name" rev-parse HEAD) == "$revision" ]]
+    (
+        cd "$work/$name"
+        as_builder env MAKEFLAGS=-j2 makepkg --cleanbuild --noconfirm
+        mapfile -t packages < <(as_builder makepkg --packagelist)
+        # Exclude debug subpackages; install the exact runtime package.
+        local package
+        for package in "${packages[@]}"; do
+            [[ $package == *-debug-* ]] && continue
+            pacman -U --noconfirm "$package"
+        done
+    )
+}
+build_aur qt5-websockets 5d1816fa8a45120e25d4f5b1e9a0b3b169c84c63
+build_aur wsjtx 7626071f8d0749a9e129777aaa63e27d29f1b1a1
+
+# Build from the exact source and recipe distributed together in the artifact.
+install -d -o builder -g builder "$work/tdigi"
+cp "$out/PKGBUILD" "$out/tdigi-0.1.0.tar.gz" "$work/tdigi/"
+chown builder:builder "$work/tdigi/"*
+(
+    cd "$work/tdigi"
+    as_builder env CARGO_BUILD_JOBS=2 makepkg --cleanbuild --noconfirm
+    mapfile -t packages < <(as_builder makepkg --packagelist)
+    for package in "${packages[@]}"; do
+        [[ $package == *-debug-* ]] && continue
+        pacman -Qlp "$package"
+        pacman -U --noconfirm "$package"
+        cp "$package" "$out/"
+    done
+)
+pacman -Qk tdigi-desktop
+command -v jt9
+command -v ft8sim
+ldd /usr/bin/tdigi-desktop | tee "$out/ldd.txt"
+if grep -q 'not found' "$out/ldd.txt"; then
+    echo 'Missing shared library' >&2
+    exit 1
+fi
+printf '%s\n' "${TDIGI_SOURCE_SHA:?missing source revision}" "$rustup_version" > "$out/build-manifest.txt"
+printf '%s\n' 'qt5-websockets AUR pin: 5d1816fa8a45120e25d4f5b1e9a0b3b169c84c63' \
+    'wsjtx AUR pin: 7626071f8d0749a9e129777aaa63e27d29f1b1a1' >> "$out/build-manifest.txt"
+pacman -Q >> "$out/build-manifest.txt"
+(
+    cd "$work/tdigi/src/tdigi-0.1.0"
+    as_builder bash scripts/smoke-ui.sh --app /usr/bin/tdigi-desktop --out "$work/smoke"
+)
+cp -r "$work/smoke" "$out/"
