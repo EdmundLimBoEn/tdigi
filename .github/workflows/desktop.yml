@@ -75,7 +75,7 @@ jobs:
       - name: Verify native monitor DOM and capture replay screenshot
         run: |
           bash scripts/smoke-ui.sh --app "$(command -v tdigi-desktop)" --out "$PWD/dist/native-smoke"
-          (cd dist/native-smoke && sha256sum *.json tdigi-replay.png > SHA256SUMS)
+          (cd dist/native-smoke && sha256sum *.json *.png > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         with:
           name: tdigi-deb-x86_64
@@ -111,7 +111,7 @@ jobs:
             archlinux:latest bash /repo/packaging/arch/build-in-container.sh
           (
             cd dist/arch
-            sha256sum *.pkg.tar.zst PKGBUILD tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md RUST-NOTICES.html container-image.txt ldd.txt build-manifest.txt smoke/*.json smoke/tdigi-replay.png > SHA256SUMS
+            sha256sum *.pkg.tar.zst PKGBUILD tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md RUST-NOTICES.html container-image.txt ldd.txt build-manifest.txt smoke/*.json smoke/*.png > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
       - uses: actions/upload-artifact@v4

@@ -107,6 +107,8 @@ pub struct Counters {
     unknown_gaps: u64,
     slots_decoded: u64,
     slots_dropped: u64,
+    slots_dropped_by_slice: std::collections::BTreeMap<String, u64>,
+    slots_failed_by_slice: std::collections::BTreeMap<String, u64>,
     clipped_samples: u64,
 }
 impl From<SessionStats> for Counters {
@@ -118,6 +120,8 @@ impl From<SessionStats> for Counters {
             unknown_gaps: stats.unknown_gaps,
             slots_decoded: stats.slots_decoded,
             slots_dropped: stats.slots_dropped,
+            slots_dropped_by_slice: stats.slots_dropped_by_slice,
+            slots_failed_by_slice: stats.slots_failed_by_slice,
             clipped_samples: stats.clipped_samples,
         }
     }
@@ -177,6 +181,7 @@ pub struct Snapshot {
     pub status: Status,
     pub records: VecDeque<Arc<Record>>,
     pub spectrum: Option<Arc<SpectrumFrame>>,
+    pub spectrum_history: VecDeque<Arc<SpectrumFrame>>,
 }
 
 impl std::ops::Deref for Snapshot {
@@ -293,6 +298,7 @@ pub struct Updates {
     pub status: Status,
     pub records: Vec<Arc<Record>>,
     pub spectrum: Option<Arc<SpectrumFrame>>,
+    pub spectrum_frames: Vec<Arc<SpectrumFrame>>,
 }
 
 fn no_selection() -> CommandError {
@@ -355,10 +361,21 @@ impl Controller {
             .as_ref()
             .filter(|f| frame != Some((f.session_id, f.sequence)))
             .cloned();
+        let spectrum_frames = state
+            .spectrum_history
+            .iter()
+            .filter(|row| {
+                frame.is_none_or(|(session, sequence)| {
+                    session != row.session_id || sequence < row.sequence
+                })
+            })
+            .cloned()
+            .collect();
         Updates {
             status: state.status.clone(),
             records,
             spectrum,
+            spectrum_frames,
         }
     }
 
@@ -413,6 +430,20 @@ impl Controller {
         Ok(inner.state.status.clone())
     }
 
+    pub fn select_band(&self, revision: u64, meters: u16) -> Result<Status, CommandError> {
+        let band = tdigi_core::bands::preset(meters)
+            .ok_or_else(|| CommandError::new("Config", "Unknown band preset", Some("band")))?;
+        let mut inner = self.0.lock().unwrap();
+        inner.idle(Some(revision))?;
+        let applied = inner
+            .applied
+            .as_ref()
+            .ok_or_else(no_selection)?
+            .updated_band(band)?;
+        inner.apply(applied);
+        Ok(inner.state.status.clone())
+    }
+
     pub fn take_replay(&self) -> Option<PathBuf> {
         self.0.lock().unwrap().pending_replay.take()
     }
@@ -458,6 +489,7 @@ impl Controller {
             state.phase = Phase::Starting;
             state.records.clear();
             state.spectrum = None;
+            state.spectrum_history.clear();
             state.last_error = None;
             state.counters = None;
             state.decoded_records = 0;
@@ -583,24 +615,25 @@ impl Controller {
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
-        let session = Session::new(
-            source,
-            slice.name.clone(),
-            slice.offset_hz,
-            &effective.decoder_path,
-        )
-        .map_err(|e| CommandError::new("Decoder", e, None))?;
+        let session = Session::new_multi(source, &plan.config.slices, &effective.decoder_path)
+            .map_err(|e| CommandError::new("Decoder", e, None))?;
         {
             let mut inner = self.0.lock().unwrap();
             let state = &mut inner.state;
             if state.session_id != generation || state.phase == Phase::Stopping {
                 return Ok(SessionStats::default());
             }
+            if let Some(plan) = &mut state.session_requested {
+                for slice in &mut plan.slices {
+                    slice.decoder_available = true;
+                }
+            }
             state.effective = Some(effective.clone());
             state.phase = Phase::Running;
             state.sequence += 1;
             inner.progress = Some(session.progress());
         }
+        let retain_history = requested.source == "file";
         let mut epoch = 0;
         let mut observe = |info: SourceInfo, bins: Option<[u8; BINS]>| {
             let mut inner = self.0.lock().unwrap();
@@ -614,7 +647,7 @@ impl Controller {
             state.sequence += 1;
             state.spectrum_sequence += 1;
             state.spectrum_produced += u64::from(bins.is_some());
-            state.spectrum = Some(Arc::new(SpectrumFrame {
+            let frame = Arc::new(SpectrumFrame {
                 session_id: generation,
                 sequence: state.spectrum_sequence,
                 dial_hz: effective.dial_hz,
@@ -622,7 +655,20 @@ impl Controller {
                 center_hz: info.rf_center_hz,
                 rate_hz: info.rate_hz,
                 bins: bins.map(Vec::from).unwrap_or_default(),
-            }));
+            });
+            state.spectrum = Some(frame.clone());
+            // Replay produces FFTs in captured time, not wall time. Keep only
+            // bounded contiguous history so the wall-clock IPC gate does not
+            // reduce a 15-second recording to a few painted rows.
+            if retain_history {
+                if frame.bins.is_empty() {
+                    state.spectrum_history.clear();
+                }
+                if state.spectrum_history.len() == 256 {
+                    state.spectrum_history.pop_front();
+                }
+                state.spectrum_history.push_back(frame);
+            }
         };
         session
             .run_observed(
@@ -634,7 +680,7 @@ impl Controller {
                         state.record_decode(decode);
                     }
                 },
-                |_| {},
+                |diagnostic| eprintln!("warning: {diagnostic}"),
                 Some(&mut observe),
             )
             .map_err(|e| {
@@ -714,6 +760,28 @@ mod tests {
         assert_eq!(state.decoded_records, 501);
         assert_eq!(state.records.len(), 500);
         assert_eq!(state.records.front().unwrap().message, "1");
+    }
+
+    #[test]
+    fn decode_event_preserves_ft4_mode_and_slice() {
+        let mut state = Snapshot::default();
+        state.record_decode(Decode {
+            slot_utc: time::OffsetDateTime::UNIX_EPOCH,
+            slice: "ft4-custom".into(),
+            mode: tdigi_core::decoder::Mode::Ft4,
+            dial_hz: 14_080_000,
+            df_hz: 1200,
+            snr_db: 0,
+            dt_s: 0.0,
+            message: "CQ K1ABC FN42".into(),
+            low_confidence: false,
+            off_air: None,
+            provenance: tdigi_core::decoder::Provenance::Replay,
+        });
+        let json = serde_json::to_value(&state.records[0]).unwrap();
+        assert_eq!(json["mode"], "FT4");
+        assert_eq!(json["slice"], "ft4-custom");
+        assert_eq!(json["dialHz"], 14_080_000);
     }
 
     #[test]

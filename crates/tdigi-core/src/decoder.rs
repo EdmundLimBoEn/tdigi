@@ -1,9 +1,4 @@
-use crate::{
-    Cancel, Result,
-    decoder_process::ProcessTree,
-    slice::AUDIO_RATE_HZ,
-    slot::{FRAMES_PER_SLOT, Slot},
-};
+use crate::{Cancel, Result, decoder_process::ProcessTree, slice::AUDIO_RATE_HZ, slot::Slot};
 use std::{
     env, fmt, fs,
     io::Read,
@@ -19,14 +14,54 @@ const STDOUT_LIMIT: usize = 128 * 1024;
 const STDERR_LIMIT: usize = 8 * 1024;
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum Mode {
     Ft8,
+    Ft4,
+}
+
+impl Mode {
+    pub const fn period_nanos(self) -> i128 {
+        match self {
+            Self::Ft8 => 15_000_000_000,
+            Self::Ft4 => 7_500_000_000,
+        }
+    }
+
+    pub const fn frames_per_slot(self) -> usize {
+        (self.period_nanos() * AUDIO_RATE_HZ as i128 / 1_000_000_000) as usize
+    }
+
+    const fn jt9_flag(self) -> &'static str {
+        match self {
+            Self::Ft8 => "-8",
+            Self::Ft4 => "-5",
+        }
+    }
+
+    // jt9's CLI accepts integer seconds; FT4 itself uses a 7.5 s frame.
+    const fn jt9_period(self) -> &'static str {
+        match self {
+            Self::Ft8 => "15",
+            Self::Ft4 => "7",
+        }
+    }
+
+    const fn jt9_marker(self) -> &'static str {
+        match self {
+            Self::Ft8 => " ~  ",
+            Self::Ft4 => " +  ",
+        }
+    }
 }
 
 impl fmt::Display for Mode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("FT8")
+        f.write_str(match self {
+            Self::Ft8 => "FT8",
+            Self::Ft4 => "FT4",
+        })
     }
 }
 
@@ -72,10 +107,15 @@ pub struct Jt9Backend {
     slice: String,
     dial_hz: i64,
     timeout: Duration,
+    mode: Mode,
 }
 
 impl Jt9Backend {
     pub fn new(path: &Path, slice: String, dial_hz: i64) -> Result<Self> {
+        Self::with_mode(path, slice, dial_hz, Mode::Ft8)
+    }
+
+    pub fn with_mode(path: &Path, slice: String, dial_hz: i64, mode: Mode) -> Result<Self> {
         let mut builder = tempfile::Builder::new();
         builder.prefix("tdigi-jt9-");
         #[cfg(unix)]
@@ -89,18 +129,30 @@ impl Jt9Backend {
             slice,
             dial_hz,
             timeout: Duration::from_secs(30),
+            mode,
         })
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
     }
 
     pub fn decode_slot(&mut self, slot: Slot, cancel: &Cancel) -> Result<Vec<Decode>> {
         if cancel.is_cancelled() {
             return Err("decoder cancelled".into());
         }
-        if slot.pcm.len() != FRAMES_PER_SLOT {
-            return Err("jt9 requires exactly one complete 15-second audio slot".into());
+        if slot.pcm.len() != self.mode.frames_per_slot() {
+            return Err(
+                format!("jt9 requires exactly one complete {} audio slot", self.mode).into(),
+            );
         }
         let utc = slot.utc.to_offset(UtcOffset::UTC);
-        if !utc.second().is_multiple_of(15) || utc.nanosecond() != 0 {
+        if utc
+            .unix_timestamp_nanos()
+            .rem_euclid(self.mode.period_nanos())
+            != 0
+        {
             return Err("jt9 requires a UTC slot boundary".into());
         }
         let basename = utc.format(time::macros::format_description!(
@@ -109,7 +161,7 @@ impl Jt9Backend {
         let wav = self.workdir.path().join(&basename);
         let result = self
             .write_and_decode(&wav, &basename, slot, cancel)
-            .and_then(|stdout| parse_jt9(&stdout, utc, &self.slice, self.dial_hz));
+            .and_then(|stdout| parse_jt9_mode(&stdout, utc, &self.slice, self.dial_hz, self.mode));
         let cleanup = fs::remove_file(&wav);
         match result {
             Err(error) => Err(error),
@@ -151,7 +203,20 @@ impl Jt9Backend {
         command
             .current_dir(self.workdir.path())
             .args([
-                "-8", "-p", "15", "-m", "1", "-d", "2", "-w", "0", "-a", ".", "-t", ".", basename,
+                self.mode.jt9_flag(),
+                "-p",
+                self.mode.jt9_period(),
+                "-m",
+                "1",
+                "-d",
+                "2",
+                "-w",
+                "0",
+                "-a",
+                ".",
+                "-t",
+                ".",
+                basename,
             ])
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
@@ -307,6 +372,16 @@ pub fn parse_jt9(
     slice: &str,
     dial_hz: i64,
 ) -> Result<Vec<Decode>> {
+    parse_jt9_mode(stdout, slot_utc, slice, dial_hz, Mode::Ft8)
+}
+
+pub fn parse_jt9_mode(
+    stdout: &str,
+    slot_utc: OffsetDateTime,
+    slice: &str,
+    dial_hz: i64,
+    mode: Mode,
+) -> Result<Vec<Decode>> {
     let utc = slot_utc.to_offset(UtcOffset::UTC);
     let hhmmss = utc.format(time::macros::format_description!("[hour][minute][second]"))?;
     let mut records = Vec::new();
@@ -330,9 +405,9 @@ pub fn parse_jt9(
             || !line.is_ascii()
             || line.len() <= 24
             || line[..6] != hhmmss
-            || &line[20..24] != " ~  "
+            || &line[20..24] != mode.jt9_marker()
         {
-            return Err(format!("unexpected jt9 FT8 candidate: {line:?}").into());
+            return Err(format!("unexpected jt9 {mode} candidate: {line:?}").into());
         }
         let snr_db: i32 = line[6..10].trim().parse()?;
         let dt_s: f64 = line[10..15].trim().parse()?;
@@ -357,7 +432,7 @@ pub fn parse_jt9(
             snr_db,
             dt_s,
             df_hz,
-            mode: Mode::Ft8,
+            mode,
             message,
             slice: slice.into(),
             dial_hz,
@@ -379,6 +454,7 @@ pub fn parse_jt9(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::slot::FRAMES_PER_SLOT;
     use time::macros::datetime;
 
     const UTC: OffsetDateTime = datetime!(2026-12-04 12:00 UTC);
@@ -402,6 +478,27 @@ mod tests {
             "2026-12-04T12:00:00Z -12 -0.2 2200 FT8 K1ABC <W9XYZ> RR73; CQ TEST"
         );
         assert!(!records[1].low_confidence);
+    }
+
+    #[test]
+    fn ft4_candidate_retains_fractional_utc_and_requires_its_marker() {
+        let utc = datetime!(2026-12-04 12:00:07.5 UTC);
+        let stdout = "120007  24 -0.2 1500 +  K2ABC W1XYZ -09\n<DecodeFinished> 0 1 0";
+        let records = parse_jt9_mode(stdout, utc, "ft4", 14_080_000, Mode::Ft4).unwrap();
+        assert_eq!(records[0].slot_utc, utc);
+        assert_eq!(records[0].mode, Mode::Ft4);
+        assert_eq!(records[0].message, "K2ABC W1XYZ -09");
+        assert!(parse_jt9_mode(stdout, utc, "ft8", 14_074_000, Mode::Ft8).is_err());
+        assert!(
+            parse_jt9_mode(
+                &stdout.replace(" +  ", " ~  "),
+                utc,
+                "ft4",
+                14_080_000,
+                Mode::Ft4
+            )
+            .is_err()
+        );
     }
 
     #[test]
