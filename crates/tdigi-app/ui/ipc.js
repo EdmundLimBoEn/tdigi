@@ -10,6 +10,8 @@ const text = (id, value) => { el(id).textContent = value; };
 const active = state => ["starting", "running", "stopping"].includes(state.phase);
 let state = null, commandPending = false, pending = [], smoke = false, smokeReplay = false, smokeCloseActive = false, smokeSent = false;
 let heartbeats = [], records = [], recordWatermark = 0;
+let smokeBand = false;
+let bandStages = new Set();
 let observationRunning = false, recovering = false, perfEndpoint, perfStart, perfResult;
 const feed = new Feed(), scope = new Scope();
 
@@ -46,7 +48,7 @@ function updateControls() {
   el("stop").disabled = !receiving || state.phase === "stopping" || commandPending;
   drawer.updateControls(Boolean(receiving), commandPending);
   for (const button of el("bands").children) {
-    button.disabled = !state?.requested || state.requested.source === "file" || receiving || commandPending || drawer.busy;
+    button.disabled = !state?.requested || state.requested.source === "file" || (receiving && state.phase !== "running") || state.retuning || commandPending || drawer.busy;
   }
 }
 
@@ -186,10 +188,19 @@ function observe() {
       } else if (smokeReplay && state.phase === "finished" && state.spectrumProduced === 1) {
         heightResize = await resizeWaterfallHeight();
       }
+      let replayClickIgnored = null;
+      if (smokeReplay && smokeCloseActive && state.phase === "running") {
+        const revision = state.configRevision, session = state.sessionId;
+        el("bands").querySelector('[data-meters="40"]').click();
+        await paint();
+        const snapshot = await invoke("get_state");
+        replayClickIgnored = snapshot.configRevision === revision && snapshot.sessionId === session &&
+          snapshot.effective?.dialHz === state.effective?.dialHz;
+      }
       smokeSent = await invoke("smoke_observed", { observation: {
         heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
         error: el("error").hidden ? null : el("error").textContent,
-        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: observeLayout()
+        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: { ...observeLayout(), replayClickIgnored }
       }});
     } catch (error) { showError(error); smokeSent = false; }
     finally { observationRunning = false; }
@@ -225,11 +236,31 @@ function observeLayout() {
       fraction: (marker.getBoundingClientRect().left - el("markers").getBoundingClientRect().left) / el("markers").clientWidth,
       label: [...el("bandmap").children].find(label => label.dataset.slice === marker.dataset.slice && visible(label))?.textContent
     })),
-    bands: [...el("bands").children].filter(visible).map(button => ({ name: button.textContent, selected: button.getAttribute("aria-pressed") === "true" })),
+    bands: [...el("bands").children].filter(visible).map(button => {
+      const r = button.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+      const points = [[x,y], [r.left + 1,y], [r.right - 1,y], [x,r.top + 1], [x,r.bottom - 1]];
+      const css = getComputedStyle(button);
+      return { name: button.textContent, selected: button.getAttribute("aria-pressed") === "true", disabled: button.disabled,
+        hovered: button.matches(":hover"), x, y, background: css.backgroundColor, shadow: css.boxShadow,
+        hits: points.every(([px, py]) => document.elementFromPoint(px,py)?.closest("button") === button) };
+    }),
     status: document.querySelector(".statusbar").innerText,
     gridColumns: getComputedStyle(el("panels")).gridTemplateColumns,
     txControls: txControls().map(node => node.outerHTML)
   };
+}
+
+async function observeBandSwitch() {
+  if (!smokeBand || state?.phase !== "running" || state.retuning || !scope.frame ||
+      scope.frame.centerHz !== state.effective?.centerHz) return;
+  const layout = observeLayout();
+  const selected = layout.bands.find(b => b.selected);
+  const hovered = layout.bands.find(b => b.hovered);
+  const stage = selected?.name === "40 m" ? "switched" :
+    hovered?.name === "40 m" ? "hover" : "selected";
+  if (bandStages.has(stage)) return;
+  bandStages.add(stage);
+  await invoke("smoke_band_state", { stage, layout });
 }
 
 function heartbeat(payload) {
@@ -245,6 +276,7 @@ function heartbeat(payload) {
       if (state && ((records.at(-1)?.ordinal ?? 0) < state.decodedRecords ||
           (!active(state) && state.spectrumSequence > (scope.frame?.sequence ?? 0)))) recoverHistory();
       observe();
+      observeBandSwitch().catch(showError);
     }
   });
 }
@@ -319,7 +351,7 @@ try {
   await subscribe("tdigi-decode", decodeDelta);
   await subscribe("tdigi-spectrum", receiveSpectrum);
   await listen("tdigi-heartbeat", event => heartbeat(event.payload));
-  [smoke, smokeReplay, smokeCloseActive, perfEndpoint] = await invoke("smoke_enabled");
+  [smoke, smokeReplay, smokeCloseActive, perfEndpoint, smokeBand] = await invoke("smoke_enabled");
   installBands(await invoke("band_presets"));
   applySnapshot(await invoke("get_state"));
   const initialEvents = pending;

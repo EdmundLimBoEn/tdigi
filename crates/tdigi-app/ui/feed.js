@@ -56,7 +56,7 @@ export class Feed {
     const slices = configuredSlices(state);
     const planned = plannedSlices(state);
     const call = sessionPlan(state)?.stationCall;
-    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.effective?.decoderPath, state.sessionId]);
+    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.effective?.decoderPath, state.decodingPaused, state.sessionId]);
     if (!force && key === this.key) return;
     this.key = key;
     this.records = records;
@@ -64,10 +64,11 @@ export class Feed {
 
     for (const [mode, panel] of this.panels) {
       const configured = slices.filter(slice => slice.key === mode);
-      const retained = records.filter(record => modeKey(record.mode) === mode);
+      const retained = records.filter(record => modeKey(record.mode) === mode &&
+        (sessionPlan(state)?.source === "file" || !sessionPlan(state)?.source || configured.some(slice => slice.dialHz === record.dialHz)));
       const visible = this.filter.value === "cq" ? retained.filter(cq) : retained;
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
-      const available = configured.some(slice => slice.decoderAvailable);
+      const available = !state.decodingPaused && configured.some(slice => slice.decoderAvailable);
       const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);

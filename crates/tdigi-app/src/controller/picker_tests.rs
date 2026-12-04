@@ -403,6 +403,119 @@ mod native {
     }
 
     #[test]
+    fn startup_detects_blog_restores_plan_and_fails_once_for_busy_or_missing() {
+        let Some(dir) = env::var_os("TDIGI_TEST_SOAPY_DIR") else {
+            let temp = tempfile::tempdir().unwrap();
+            fs::write(temp.path().join("sample.cf32"), vec![0u8; 3001 * 8]).unwrap();
+            fixture::run_isolated(
+                temp.path(),
+                "controller::picker_tests::native::startup_detects_blog_restores_plan_and_fails_once_for_busy_or_missing",
+            );
+            return;
+        };
+        let dir = Path::new(&dir);
+        let resource = dir.join("decoders/wsjtx");
+        fs::create_dir_all(&resource).unwrap();
+        let decoder = resource.join(discovery::BASENAME);
+        fs::write(&decoder, "#!/bin/sh\necho '<DecodeFinished> 0 0 0'\n").unwrap();
+        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = dir.join("startup/last-receiver.json");
+        let controller = Controller::default();
+        controller.configure_startup(config.clone());
+        controller.auto_start(dir.into()).unwrap();
+        let running = wait_for(&controller, Phase::Running);
+        assert!(
+            running
+                .requested
+                .as_ref()
+                .unwrap()
+                .label
+                .contains("RTL-SDR Blog V4 Lite")
+        );
+        assert_eq!(running.effective.as_ref().unwrap().center_hz, 14_050_000);
+        assert!(config.is_file());
+        controller.stop(running.session_id);
+        wait_for(&controller, Phase::Idle);
+
+        // Store a different source and centre, then start a fresh controller from disk.
+        let scan = controller.list_sources().unwrap();
+        let json = serde_json::to_value(scan).unwrap();
+        let id = json["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["serial"] == "retune-ok")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap();
+        let selected = controller
+            .select_source(controller.status().config_revision, soapy(id))
+            .unwrap();
+        controller
+            .set_receiver(selected.config_revision, receiver(240_000, 7_050_000))
+            .unwrap();
+        let restored = Controller::default();
+        restored.configure_startup(config.clone());
+        restored.auto_start(dir.into()).unwrap();
+        let running = wait_for(&restored, Phase::Running);
+        assert!(
+            running
+                .requested
+                .as_ref()
+                .unwrap()
+                .label
+                .contains("retune-ok")
+        );
+        assert_eq!(running.effective.as_ref().unwrap().dial_hz, 7_074_000);
+        let id = running.session_id;
+        restored.select_band(running.config_revision, 20).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = restored.snapshot();
+            assert_eq!(state.phase, Phase::Running, "{:?}", state.last_error);
+            assert_eq!(state.session_id, id);
+            if !state.retuning && state.effective.unwrap().dial_hz == 14_074_000 {
+                assert!(!state.decoding_paused);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(10));
+        }
+        let restored_config = Applied::restore(&config, &Cancel::new()).unwrap().unwrap();
+        // Stop first on real exclusive hardware; this fixture permits a second probe.
+        assert_eq!(restored_config.requested().dial_hz, 14_074_000);
+        restored.stop(id);
+        wait_for(&restored, Phase::Idle);
+        assert!(
+            fs::read_to_string(dir.join("retune-ok.log"))
+                .unwrap()
+                .contains("RF 14050000")
+        );
+
+        // Missing saved device: retain the selection on disk, fail once, no fallback or retry.
+        fs::write(dir.join("autostart-none"), []).unwrap();
+        let missing = Controller::default();
+        missing.configure_startup(config.clone());
+        let failed = missing.auto_start(dir.into()).unwrap();
+        assert_eq!(failed.phase, Phase::Failed);
+        let sequence = failed.sequence;
+        assert_eq!(missing.auto_start(dir.into()).unwrap().sequence, sequence);
+        let idle = Controller::default();
+        idle.configure_startup(dir.join("absent.json"));
+        assert_eq!(idle.auto_start(dir.into()).unwrap().phase, Phase::Idle);
+        fs::remove_file(dir.join("autostart-none")).unwrap();
+        fs::write(dir.join("autostart-busy"), []).unwrap();
+        let busy = Controller::default();
+        busy.configure_startup(dir.join("busy.json"));
+        let failed = busy.auto_start(dir.into()).unwrap();
+        assert_eq!(failed.phase, Phase::Failed);
+        assert_eq!(
+            busy.auto_start(dir.into()).unwrap().sequence,
+            failed.sequence
+        );
+    }
+
+    #[test]
     fn ordered_source_switches() {
         if let Some(dir) = env::var_os("TDIGI_TEST_SOAPY_DIR") {
             exercise(Path::new(&dir));

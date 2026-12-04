@@ -34,6 +34,8 @@ struct Args {
         conflicts_with = "replay"
     )]
     smoke_perf_endpoint: Option<String>,
+    #[arg(long, hide = true, requires = "smoke_report", conflicts_with_all = ["replay", "smoke_perf_endpoint"])]
+    smoke_band_dir: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -50,6 +52,7 @@ struct Smoke {
     close_ready: Option<PathBuf>,
     capture_ready: Option<PathBuf>,
     perf_endpoint: Option<String>,
+    band_dir: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -211,13 +214,43 @@ fn stop(controller: State<'_, Controller>, session_id: u64) -> Status {
 }
 
 #[tauri::command]
-fn smoke_enabled(smoke: State<'_, Smoke>) -> (bool, bool, bool, Option<String>) {
+fn smoke_enabled(smoke: State<'_, Smoke>) -> (bool, bool, bool, Option<String>, bool) {
     (
         smoke.report.lock().unwrap().is_some(),
         smoke.replay,
         smoke.close_ready.is_some(),
         smoke.perf_endpoint.clone(),
+        smoke.band_dir.is_some(),
     )
+}
+
+#[tauri::command]
+fn smoke_band_state(
+    controller: State<'_, Controller>,
+    smoke: State<'_, Smoke>,
+    stage: String,
+    layout: serde_json::Value,
+) -> Result<(), CommandError> {
+    let dir = smoke
+        .band_dir
+        .as_ref()
+        .ok_or_else(|| CommandError::new("Disabled", "Smoke mode not enabled", None))?;
+    if !matches!(stage.as_str(), "selected" | "hover" | "switched") {
+        return Err(CommandError::new(
+            "Observation",
+            "Incomplete webview observation",
+            None,
+        ));
+    }
+    let report = dir.join(format!("{stage}.json"));
+    let tmp = report.with_extension("partial");
+    let data = serde_json::json!({"layout": layout, "state": controller.snapshot()});
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec(&data).expect("serializable report"),
+    )
+    .and_then(|_| std::fs::rename(tmp, report))
+    .map_err(|e| CommandError::new("Report", e, None))
 }
 
 #[tauri::command]
@@ -402,16 +435,20 @@ fn main() {
     let smoke = Smoke {
         replay: args.replay.is_some(),
         report: Mutex::new(args.smoke_report),
-        close_ready: args.smoke_close_ready,
+        close_ready: args
+            .smoke_close_ready
+            .or_else(|| args.smoke_band_dir.as_ref().map(|dir| dir.join("ready"))),
         capture_ready: args.smoke_capture_ready,
         perf_endpoint: args.smoke_perf_endpoint,
+        band_dir: args.smoke_band_dir,
     };
     tauri::Builder::default()
         .manage(Controller::new(args.replay))
         .manage(smoke)
         .setup(|app| {
             let smoke = app.state::<Smoke>();
-            if !smoke.replay && smoke.report.lock().unwrap().is_none() {
+            if !smoke.replay && (smoke.report.lock().unwrap().is_none() || smoke.band_dir.is_some())
+            {
                 let path = app.path().app_config_dir()?.join("last-receiver.json");
                 app.state::<Controller>().configure_startup(path);
             }
@@ -446,7 +483,8 @@ fn main() {
             start,
             stop,
             smoke_enabled,
-            smoke_observed
+            smoke_observed,
+            smoke_band_state
         ])
         .run(tauri::generate_context!())
         .expect("TDIGI desktop runtime");

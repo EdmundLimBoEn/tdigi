@@ -99,3 +99,13 @@ are data, not authored copy. The existing error region forwards the runtime
 diagnostic verbatim (ui/ipc.js:17, ui/settings.js:145–149); its diagnostic
 wording and all retained backend messages are likewise provisional. There is
 no authored placeholder traffic in the actual app or CI screenshots.
+
+## Live receive changes (pending Edmund)
+
+No new static UI wording. Existing “Requested settings” / “rtl_tcp has no readback” and “Inactive” communicate an unverified centre and paused slices.
+
+| Origin | New runtime diagnostic (pending Edmund) |
+| --- | --- |
+| Core retune | receiver settings differ from retune request |
+| Desktop retune | missing pending receive plan |
+| Desktop config | Invalid config path |

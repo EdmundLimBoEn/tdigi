@@ -14,11 +14,11 @@ while (( $# )); do
   esac
 done
 if [[ -z "$app" ]]; then
-  cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol
+  cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol,soapy
   app="$root/target/release/tdigi-desktop"
 fi
 [[ -x "$app" ]]
-command -v jt9 ft8sim xvfb-run xauth dbus-run-session python3 cc import identify convert
+command -v jt9 ft8sim xvfb-run xauth xdotool dbus-run-session python3 cc c++ import identify convert
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 out="${out:-$root/target/desktop-smoke}"
@@ -382,6 +382,76 @@ with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endp
             process.kill()
             process.wait()
 
+# Independently drive the native webview by X11 mouse input. The persisted
+# source is an isolated V4L fixture, with verified readback and tagged IQ.
+band_tmp = tmp / "band-switch"
+band_tmp.mkdir()
+config_home = band_tmp / "config"
+config_dir = config_home / "org.tdigi.desktop"
+config_dir.mkdir(parents=True)
+settings = config_dir / "last-receiver.json"
+settings.write_text(json.dumps({"swl": True, "source": {"type": "soapy", "driver": "rtlsdr",
+    "serial": "retune-ok", "channel": 0, "rate": 240000, "freq_hz": 14050000, "gain": "auto"},
+    "slices": [{"name": "ft8", "mode": "FT8", "offset_hz": 24000, "decoder": "jt9"},
+               {"name": "ft4", "mode": "FT4", "offset_hz": 30000, "decoder": "jt9"}]}))
+(band_tmp / "sample.cf32").write_bytes(bytes(3001 * 8))
+fixture = pathlib.Path.cwd() / "crates/tdigi-cli/tests/soapy/fixture.cpp"
+subprocess.run(["sh", "-ec", 'c++ -std=c++17 -O2 -Wall -Werror -fPIC -shared "$1" -o "$2" $(pkg-config --cflags --libs SoapySDR)',
+                "build-fixture", str(fixture), str(band_tmp / "fixtureSupport.so")], check=True)
+env = dict(os.environ, XDG_CONFIG_HOME=str(config_home), SOAPY_SDR_ROOT=str(band_tmp),
+           SOAPY_SDR_PLUGIN_PATH=str(band_tmp), TDIGI_TEST_SOAPY_DIR=str(band_tmp),
+           TDIGI_TEST_SOAPY_PACED="1")
+report = out / "live-band-switch.json"
+subprocess.run(["xdotool", "mousemove", "1400", "850"], check=True)
+with subprocess.Popen([app, "--smoke-report", str(report), "--smoke-band-dir", str(band_tmp)], cwd=tmp, env=env) as process:
+    def band_report(stage):
+        path = band_tmp / (stage + ".json")
+        deadline = time.monotonic() + 30
+        while not path.exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(.05)
+        assert path.exists(), f"Missing band stage: {stage}"
+        data = json.loads(path.read_text())
+        assert data["state"]["phase"] == "running", data["state"]
+        assert all(b["hits"] and not b["disabled"] for b in data["layout"]["bands"]), data["layout"]["bands"]
+        shutil.copy(path, out / ("band-" + stage + ".json"))
+        return data
+    def screenshot(stage):
+        path = out / ("band-" + stage + ".png")
+        subprocess.run(["import", "-window", "root", str(path)], check=True, timeout=15)
+        assert int(subprocess.check_output(["identify", "-format", "%k", str(path)])) > 10
+    try:
+        selected = band_report("selected")
+        bands = selected["layout"]["bands"]
+        active, = [b for b in bands if b["selected"]]
+        assert active["name"] == "20 m" and active["shadow"] != "none", bands
+        screenshot("selected")
+        target, = [b for b in bands if b["name"] == "40 m"]
+        window = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "^TDIGI$"], text=True).splitlines()[-1]
+        subprocess.run(["xdotool", "mousemove", "--window", window, str(round(target["x"])), str(round(target["y"]))], check=True)
+        hovered = band_report("hover")
+        hover, = [b for b in hovered["layout"]["bands"] if b["hovered"]]
+        assert hover["name"] == "40 m" and hover["background"] != target["background"] and not hover["selected"], hover
+        assert next(b for b in hovered["layout"]["bands"] if b["selected"])["name"] == "20 m"
+        screenshot("hover")
+        subprocess.run(["xdotool", "click", "1"], check=True)
+        switched = band_report("switched")
+        assert switched["state"]["sessionId"] == selected["state"]["sessionId"]
+        assert switched["state"]["effective"]["centerHz"] == 7010000
+        assert switched["state"]["effective"]["dialHz"] == 7074000
+        assert not switched["state"]["decodingPaused"]
+        assert next(b for b in switched["layout"]["bands"] if b["selected"])["name"] == "40 m"
+        assert {m["mode"]:m["dialHz"] for m in switched["layout"]["markers"] if m["mode"] in ("FT8", "FT4")} == {"FT8":7074000,"FT4":7047500}
+        assert "RF 7010000" in (band_tmp / "retune-ok.log").read_text()
+        assert json.loads(settings.read_text())["source"]["freq_hz"] == 7010000
+        screenshot("switched")
+        (band_tmp / "ready").touch()
+        assert process.wait(timeout=15) == 0
+        print("Verified actual hover and mid-session band switch:", out)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+
 # Keep the actual jt9 executable alive with a test-only preload constructor.
 # Normal golden replay above uses unmodified jt9; this removes the race between
 # a fast decoder completing and a real window-close request reaching the worker.
@@ -438,6 +508,8 @@ with subprocess.Popen(args, cwd=tmp, env=env) as process:
         assert process.wait(timeout=10) == 0, "Window close failed"
         observed = json.loads(report.read_text())
         assert observed["phase"] == "running" and observed["state"]["phase"] == "running", observed
+        assert all(b["disabled"] and b["hits"] for b in observed["layout"]["bands"]), observed["layout"]["bands"]
+        assert observed["layout"]["replayClickIgnored"]
         assert observed["state"]["counters"]["capturedSamples"] > 0, observed
         assert observed["state"]["counters"]["slotsDecoded"] == 0, observed
         assert not pathlib.Path(f"/proc/{decoder_pid}").exists(), "jt9 leaked after close"

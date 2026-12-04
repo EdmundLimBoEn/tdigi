@@ -27,6 +27,14 @@ export class Scope {
       this.clear();
       this.schedule();
     }
+    const center = state.effective?.centerHz;
+    if (this.frame && center != null && center !== this.frame.centerHz) {
+      this.frame = null;
+      this.pendingFrames = [];
+      this.renderEpoch = null;
+      this.clear();
+    }
+    this.center = center;
     this.slices = configuredSlices(state);
     const plan = this.frame ?? state.effective ?? (state.sessionId ? state.sessionRequested : state.requested);
     if (this.plan?.centerHz !== plan?.centerHz || this.plan?.rateHz !== plan?.rateHz ||
@@ -41,7 +49,7 @@ export class Scope {
   }
   receive(frames) {
     for (const frame of Array.isArray(frames) ? frames : [frames]) {
-      if (frame.sessionId !== this.sessionId || (this.frame && this.frame.sequence >= frame.sequence)) continue;
+      if (frame.sessionId !== this.sessionId || (this.center != null && frame.centerHz !== this.center) || (this.frame && this.frame.sequence >= frame.sequence)) continue;
       this.frame = frame;
       this.plan = frame;
       this.pendingFrames.push(frame);

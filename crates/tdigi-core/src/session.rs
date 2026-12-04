@@ -2,6 +2,7 @@ use crate::{
     Cancel, Decode, Result,
     config::{Slice, validate_slices},
     decoder::{Jt9Backend, Mode},
+    radio::{CentreProvenance, RadioControl, RetuneOutcome},
     slice::UsbSlice,
     slot::{Slot, SlotFramer},
     source::{GapKind, IqBlock, IqSource, ReadOutcome, SourceInfo},
@@ -40,34 +41,29 @@ pub struct SessionProgress {
     overflows: AtomicU64,
     unknown_gaps: AtomicU64,
     slots_decoded: AtomicU64,
-    slots_dropped_by_slice: BTreeMap<String, AtomicU64>,
-    slots_failed_by_slice: BTreeMap<String, AtomicU64>,
+    slots_dropped_by_slice: Mutex<BTreeMap<String, u64>>,
+    slots_failed_by_slice: Mutex<BTreeMap<String, u64>>,
     clipped_samples: AtomicU64,
 }
 
 impl SessionProgress {
     fn new(slices: &[Slice]) -> Self {
-        let counters = || {
-            slices
-                .iter()
-                .map(|slice| (slice.name.clone(), AtomicU64::new(0)))
-                .collect()
-        };
-        Self {
-            slots_dropped_by_slice: counters(),
-            slots_failed_by_slice: counters(),
-            ..Self::default()
+        let progress = Self::default();
+        progress.register_slices(slices);
+        progress
+    }
+
+    fn register_slices(&self, slices: &[Slice]) {
+        for counters in [&self.slots_dropped_by_slice, &self.slots_failed_by_slice] {
+            let mut counters = counters.lock().unwrap();
+            for slice in slices {
+                counters.entry(slice.name.clone()).or_default();
+            }
         }
     }
 
     pub fn snapshot(&self) -> SessionStats {
-        let snapshot = |counters: &BTreeMap<String, AtomicU64>| {
-            counters
-                .iter()
-                .map(|(id, count)| (id.clone(), count.load(Relaxed)))
-                .collect::<BTreeMap<_, _>>()
-        };
-        let slots_dropped_by_slice = snapshot(&self.slots_dropped_by_slice);
+        let slots_dropped_by_slice = self.slots_dropped_by_slice.lock().unwrap().clone();
         SessionStats {
             captured_samples: self.captured_samples.load(Relaxed),
             dropped_samples: self.dropped_samples.load(Relaxed),
@@ -76,7 +72,7 @@ impl SessionProgress {
             slots_decoded: self.slots_decoded.load(Relaxed),
             slots_dropped: slots_dropped_by_slice.values().sum(),
             slots_dropped_by_slice,
-            slots_failed_by_slice: snapshot(&self.slots_failed_by_slice),
+            slots_failed_by_slice: self.slots_failed_by_slice.lock().unwrap().clone(),
             clipped_samples: self.clipped_samples.load(Relaxed),
         }
     }
@@ -185,7 +181,12 @@ impl SliceCapture {
             }
             // Live capture cannot wait for any decoder. Only this slice loses its oldest slot.
             let dropped = if state.slots.len() == 2 {
-                progress.slots_dropped_by_slice[&self.id].fetch_add(1, Relaxed);
+                *progress
+                    .slots_dropped_by_slice
+                    .lock()
+                    .unwrap()
+                    .get_mut(&self.id)
+                    .unwrap() += 1;
                 state.slots.pop_front()
             } else {
                 None
@@ -209,10 +210,17 @@ impl SliceCapture {
 /// Receives an FFT row, or None on an IQ discontinuity.
 pub type SpectrumObserver<'a> = dyn FnMut(SourceInfo, Option<[u8; BINS]>) + Send + 'a;
 
+/// Request a new RF centre and the replacement slice layout at that centre.
+pub struct CentreRetune {
+    pub center_hz: i64,
+    pub slices: Vec<Slice>,
+}
+
 /// A single-use decoding session. Running it consumes the source and DSP state.
 pub struct Session {
     progress: Arc<SessionProgress>,
     source: Box<dyn IqSource>,
+    jt9: std::path::PathBuf,
     slices: Vec<(SliceCapture, Jt9Backend)>,
 }
 
@@ -236,10 +244,23 @@ impl Session {
     }
 
     pub fn new_multi(source: Box<dyn IqSource>, slices: &[Slice], jt9: &Path) -> Result<Self> {
-        let info = source.info();
-        validate_slices(slices, info.rate_hz, info.rf_center_hz)?;
         let progress = Arc::new(SessionProgress::new(slices));
-        let slices = slices
+        let slices = Self::build_slices(source.info(), slices, jt9)?;
+        Ok(Self {
+            progress,
+            source,
+            jt9: jt9.into(),
+            slices,
+        })
+    }
+
+    fn build_slices(
+        info: SourceInfo,
+        slices: &[Slice],
+        jt9: &Path,
+    ) -> Result<Vec<(SliceCapture, Jt9Backend)>> {
+        validate_slices(slices, info.rate_hz, info.rf_center_hz)?;
+        slices
             .iter()
             .map(|config| {
                 let dial = info
@@ -258,12 +279,7 @@ impl Session {
                     Jt9Backend::with_mode(jt9, config.name.clone(), dial, config.mode)?,
                 ))
             })
-            .collect::<Result<Vec<_>>>()?;
-        Ok(Self {
-            progress,
-            slices,
-            source,
-        })
+            .collect()
     }
 
     /// May be polled while capture or decoding is in flight, and after failure.
@@ -291,13 +307,82 @@ impl Session {
         mut diagnostic: impl FnMut(Diagnostic),
         mut observer: Option<&mut SpectrumObserver<'_>>,
     ) -> Result<SessionStats> {
+        self.run_controlled(
+            cancel,
+            &mut consume,
+            &mut diagnostic,
+            &mut observer,
+            None,
+            |_| Ok(()),
+        )
+    }
+
+    pub fn run_controlled(
+        mut self,
+        cancel: &Cancel,
+        consume: &mut impl FnMut(Decode),
+        diagnostic: &mut impl FnMut(Diagnostic),
+        observer: &mut Option<&mut SpectrumObserver<'_>>,
+        mut control: Option<&mut mpsc::Receiver<CentreRetune>>,
+        mut retuned: impl FnMut(RetuneOutcome) -> Result<()>,
+    ) -> Result<SessionStats> {
+        if control.is_some() {
+            self.source.set_interactive(true);
+        }
+        loop {
+            let Some(request) = Self::run_epoch(
+                &mut *self.source,
+                self.slices,
+                &self.progress,
+                cancel,
+                consume,
+                diagnostic,
+                observer,
+                control.as_deref_mut(),
+            )?
+            else {
+                return Ok(self.progress.snapshot());
+            };
+            if cancel.is_cancelled() {
+                return Ok(self.progress.snapshot());
+            }
+            let info = self.source.info();
+            validate_slices(&request.slices, info.rate_hz, request.center_hz)?;
+            let outcome =
+                RadioControl::set_rx_center(&mut *self.source, request.center_hz, cancel)?;
+            if outcome.info.rf_center_hz != request.center_hz
+                || outcome.info.rate_hz != info.rate_hz
+            {
+                return Err("receiver settings differ from retune request".into());
+            }
+            self.progress.register_slices(&request.slices);
+            // A reconnect to an unacknowledged rtl_tcp centre provides spectrum
+            // but not trustworthy absolute-frequency decode labels.
+            self.slices = if outcome.provenance == CentreProvenance::Verified {
+                Self::build_slices(outcome.info, &request.slices, &self.jt9)?
+            } else {
+                Vec::new()
+            };
+            retuned(outcome)?;
+            if let Some(observer) = observer.as_mut() {
+                observer(outcome.info, None);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_epoch(
+        source: &mut dyn IqSource,
+        slices: Vec<(SliceCapture, Jt9Backend)>,
+        progress: &SessionProgress,
+        cancel: &Cancel,
+        consume: &mut impl FnMut(Decode),
+        diagnostic: &mut impl FnMut(Diagnostic),
+        observer: &mut Option<&mut SpectrumObserver<'_>>,
+        control: Option<&mut mpsc::Receiver<CentreRetune>>,
+    ) -> Result<Option<CentreRetune>> {
         let (tx, rx) = mpsc::sync_channel(32);
-        let live = self.source.is_live();
-        let Self {
-            progress,
-            mut source,
-            slices,
-        } = self;
+        let live = source.is_live();
         let (mut slices, decoders): (Vec<_>, Vec<_>) = slices.into_iter().unzip();
         let identities: Vec<_> = slices
             .iter()
@@ -308,16 +393,30 @@ impl Session {
             .collect();
         thread::scope(|scope| {
             let queues = &queues;
-            let progress = &*progress;
             let capture_tx = tx.clone();
-            let capture = scope.spawn(move || -> Result<()> {
-                let result = (|| -> Result<()> {
+            let capture = scope.spawn(move || -> Result<Option<CentreRetune>> {
+                let result = (|| -> Result<Option<CentreRetune>> {
                     let mut spectrum = observer
                         .as_ref()
                         .map(|_| Spectrum::new(source.info().rate_hz));
                     let mut reanchor = false;
                     let mut segment_first = 0;
                     while !cancel.is_cancelled() {
+                        if let Some(request) = control.as_ref().and_then(|rx| rx.try_recv().ok()) {
+                            // Discard queued and partial slots; already-running workers
+                            // finish under their old labels before the new centre is published.
+                            for (slice, queue) in slices.iter().zip(queues) {
+                                let mut state = queue.0.lock().unwrap();
+                                *progress
+                                    .slots_dropped_by_slice
+                                    .lock()
+                                    .unwrap()
+                                    .get_mut(&slice.id)
+                                    .unwrap() += state.slots.len() as u64;
+                                state.slots.clear();
+                            }
+                            return Ok(Some(request));
+                        }
                         match source.read_next(cancel)? {
                             ReadOutcome::Block(mut block) => {
                                 if reanchor {
@@ -339,7 +438,7 @@ impl Session {
                                     .captured_samples
                                     .fetch_add(block.samples.len() as u64, Relaxed);
                                 if let (Some(spectrum), Some(observer)) =
-                                    (&mut spectrum, &mut observer)
+                                    (&mut spectrum, &mut *observer)
                                 {
                                     let info = source.info();
                                     spectrum.push(&block.samples, |row| observer(info, Some(row)));
@@ -362,7 +461,7 @@ impl Session {
                             } => {
                                 reanchor = true;
                                 if let (Some(spectrum), Some(observer)) =
-                                    (&mut spectrum, &mut observer)
+                                    (&mut spectrum, &mut *observer)
                                 {
                                     let info = source.info();
                                     spectrum.reset(info.rate_hz);
@@ -396,7 +495,7 @@ impl Session {
                     if live && !cancel.is_cancelled() {
                         return Err("live IQ source disconnected".into());
                     }
-                    Ok(())
+                    Ok(None)
                 })();
                 for queue in queues {
                     let mut state = queue.0.lock().unwrap();
@@ -443,7 +542,7 @@ impl Session {
                                     Ok(records) => records,
                                     Err(_) if cancel.is_cancelled() => break,
                                     Err(error) => {
-                                        progress.slots_failed_by_slice[&slice].fetch_add(1, Relaxed);
+                                        *progress.slots_failed_by_slice.lock().unwrap().get_mut(&slice).unwrap() += 1;
                                         if !live {
                                             return Err(format!("slice {slice} ({mode}): decoder failed for replay slot {utc}: {error}").into());
                                         }
@@ -487,8 +586,7 @@ impl Session {
             for worker in workers {
                 worker.join().map_err(|_| "decoder worker panicked")??;
             }
-            capture.join().map_err(|_| "capture worker panicked")??;
-            Ok(progress.snapshot())
+            capture.join().map_err(|_| "capture worker panicked")?
         })
     }
 }
@@ -504,6 +602,186 @@ mod tests {
     struct ScriptedSource {
         info: SourceInfo,
         steps: VecDeque<(Option<OffsetDateTime>, ReadOutcome)>,
+    }
+
+    #[test]
+    fn band_retune_drains_old_work_and_replaces_slice_and_sample_epoch() {
+        use crate::radio::{CentreProvenance, RetuneOutcome};
+        use std::{
+            cell::Cell,
+            time::{Duration, Instant},
+        };
+        const RATE: u32 = 12_000;
+        const OLD: i64 = 14_050_000;
+        const NEW: i64 = 7_010_000;
+        struct TaggedSource {
+            info: SourceInfo,
+            step: usize,
+            tx: mpsc::Sender<CentreRetune>,
+            calls: Arc<Mutex<Vec<i64>>>,
+            dir: std::path::PathBuf,
+        }
+        impl IqSource for TaggedSource {
+            fn info(&self) -> SourceInfo {
+                self.info
+            }
+            fn is_live(&self) -> bool {
+                true
+            }
+            fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>> {
+                let (first, seconds, freq, amplitude) = match (self.info.rf_center_hz, self.step) {
+                    (OLD, 0) => (0, 16, 700, 0.2),
+                    (OLD, 1) => {
+                        let end = Instant::now() + Duration::from_secs(10);
+                        while !self.dir.join("started").exists() {
+                            assert!(Instant::now() < end);
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        (16, 15, 700, 0.2)
+                    }
+                    (OLD, 2) => {
+                        self.tx.send(CentreRetune {
+                            center_hz: NEW,
+                            slices: vec![Slice {
+                                name: "new".into(),
+                                mode: Mode::Ft8,
+                                offset_hz: 2_000,
+                                decoder: "jt9".into(),
+                            }],
+                        })?;
+                        (31, 15, 700, 0.2)
+                    }
+                    (NEW, 0) => (0, 16, 3_200, 0.5),
+                    (NEW, _) => {
+                        let end = Instant::now() + Duration::from_secs(10);
+                        while !cancel.is_cancelled() && Instant::now() < end {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        return Ok(None);
+                    }
+                    _ => return Err("source did not retune".into()),
+                };
+                self.step += 1;
+                Ok(Some(IqBlock {
+                    first_index: first * u64::from(RATE),
+                    samples: (0..seconds * RATE)
+                        .map(|i| {
+                            Complex32::from_polar(
+                                amplitude,
+                                std::f32::consts::TAU * freq as f32 * i as f32 / RATE as f32,
+                            )
+                        })
+                        .collect(),
+                }))
+            }
+            fn set_rx_center(&mut self, hz: i64, _: &Cancel) -> Result<RetuneOutcome> {
+                self.calls.lock().unwrap().push(hz);
+                // A correctly fenced source returns only the new tagged tone at index zero.
+                self.info.rf_center_hz = hz;
+                self.info.start_utc += time::Duration::minutes(1);
+                self.step = 0;
+                Ok(RetuneOutcome {
+                    info: self.info,
+                    provenance: CentreProvenance::Verified,
+                    discarded_samples: RATE.into(),
+                })
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = dir.path().join("jt9");
+        fs::write(
+            &decoder,
+            r#"#!/bin/sh
+for wav do :; done
+dest="$(dirname "$0")/$wav"
+cp "$wav" "$dest"
+if test "$wav" = 261204_120000.wav; then
+  touch "$(dirname "$0")/started"
+  while test ! -e "$(dirname "$0")/release"; do sleep .05; done
+fi
+utc=$(printf '%s' "$wav" | cut -c8-13)
+printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        let (tx, mut rx) = mpsc::channel();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let source = TaggedSource {
+            info: SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: OLD,
+                start_utc: datetime!(2026-12-04 12:00 UTC),
+            },
+            step: 0,
+            tx,
+            calls: calls.clone(),
+            dir: dir.path().into(),
+        };
+        let session = Session::new(Box::new(source), "old".into(), 0, &decoder).unwrap();
+        let cancel = Cancel::new();
+        let selected = Cell::new(OLD);
+        let progress = session.progress();
+        let release = dir.path().join("release");
+        let gate = thread::spawn(move || {
+            let end = Instant::now() + Duration::from_secs(15);
+            while progress.snapshot().slots_dropped < 2 && Instant::now() < end {
+                thread::sleep(Duration::from_millis(5));
+            }
+            fs::write(release, []).unwrap();
+        });
+        let mut records = Vec::new();
+        let stats = session
+            .run_controlled(
+                &cancel,
+                &mut |record| {
+                    assert_eq!(
+                        record.dial_hz,
+                        if selected.get() == OLD {
+                            OLD
+                        } else {
+                            NEW + 2_000
+                        }
+                    );
+                    if selected.get() == NEW {
+                        cancel.cancel();
+                    }
+                    records.push(record);
+                },
+                &mut |_| {},
+                &mut None,
+                Some(&mut rx),
+                |outcome| {
+                    assert_eq!(outcome.info.rf_center_hz, NEW);
+                    selected.set(NEW);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        gate.join().unwrap();
+        assert_eq!(*calls.lock().unwrap(), vec![NEW]);
+        assert_eq!(
+            records.iter().map(|r| r.slice.as_str()).collect::<Vec<_>>(),
+            ["old", "new"]
+        );
+        assert_eq!(stats.slots_dropped_by_slice["old"], 2);
+        assert!(!dir.path().join("261204_120015.wav").exists());
+        assert!(!dir.path().join("261204_120030.wav").exists());
+        let mut wav = hound::WavReader::open(dir.path().join("261204_120100.wav")).unwrap();
+        let samples: Vec<_> = wav.samples::<i16>().map(|v| v.unwrap() as f64).collect();
+        // Correlate the retained audio against the correct re-offset 1200 Hz tone,
+        // not the old 700 Hz tag or the unshifted 3200 Hz RF tone.
+        let power = |hz: f64| {
+            let (re, im) = samples
+                .iter()
+                .enumerate()
+                .fold((0., 0.), |(re, im), (i, &v)| {
+                    let phase = std::f64::consts::TAU * hz * i as f64 / f64::from(RATE);
+                    (re + v * phase.cos(), im + v * phase.sin())
+                });
+            re.hypot(im)
+        };
+        assert!(power(1200.) > 20. * power(700.).max(power(3200.)));
     }
 
     #[test]
