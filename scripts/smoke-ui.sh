@@ -103,9 +103,10 @@ with subprocess.Popen(args, cwd=tmp, env=env) as process:
                 try:
                     decoder_pid = int(pidfile.read_text())
                     cmdline = pathlib.Path(f"/proc/{decoder_pid}/cmdline").read_bytes().split(b"\0")
-                    if os.fsencode(real_jt9) in cmdline:
-                        workdir = pathlib.Path(f"/proc/{decoder_pid}/cwd").resolve(strict=True)
-                        assert workdir.parent == close_tmp and workdir.name.startswith("tdigi-jt9-"), workdir
+                    decoder_env = pathlib.Path(f"/proc/{decoder_pid}/environ").read_bytes().split(b"\0")
+                    if os.fsencode(real_jt9) in cmdline and os.fsencode(f"TDIGI_CLOSE_PRELOAD={preload}") in decoder_env:
+                        workdirs = list(close_tmp.glob("tdigi-jt9-*"))
+                        assert len(workdirs) == 1 and list(workdirs[0].glob("*.wav")), workdirs
                         break
                 except (FileNotFoundError, ProcessLookupError, ValueError):
                     pass
@@ -127,7 +128,8 @@ with subprocess.Popen(args, cwd=tmp, env=env) as process:
         if decoder_pid is not None:
             # Only clean up our exact scratch decoder, never a system receiver.
             try:
-                if pathlib.Path(f"/proc/{decoder_pid}/cwd").resolve(strict=True).parent == close_tmp:
+                decoder_env = pathlib.Path(f"/proc/{decoder_pid}/environ").read_bytes().split(b"\0")
+                if os.fsencode(f"TDIGI_CLOSE_PRELOAD={preload}") in decoder_env:
                     os.kill(decoder_pid, signal.SIGKILL)
             except (FileNotFoundError, ProcessLookupError):
                 pass
