@@ -3,7 +3,9 @@
 The desktop owns `config.yaml` in its Tauri app-config directory. A legacy
 versionless YAML or the former `last-receiver.json` is migrated in memory;
 explicit Apply saves the version-1 document. Imported file paths are resolved
-relative to their original configuration. CLI reads do not write the profile.
+relative to their original configuration. A trusted legacy desktop decoder
+fallback path is preserved; arbitrary imported settings cannot grant fallback
+execution. CLI reads do not write the profile.
 
 The document contains station identity, region, source, one receive plan
 (explicit slices or a band), working-frequency overrides, decode depth, listening
@@ -36,7 +38,8 @@ from WS 3.2.0, not from the TDIGI encoder.
   later source increment. Physical devices still require field qualification.
 - Linux clock status observes systemd-timedated NTP synchronization; Windows
   reports unavailable. Neither derives a clock error from decoded DT.
-- Highlight novelty means heard in this session and is not a logged contact,
+- Palette follows mockup 1 exactly (Edmund t612u); grid and DXCC use its
+  existing novelty color pair. Highlight novelty means heard in this session and is not a logged contact,
   worked-before, or award determination.
 - No TX audio, rig/CAT/PTT/Hamlib, macros or automatic QSO sequences; no log
   uploads, registry lookups, public TCP reporting, ADIF or QSO output.

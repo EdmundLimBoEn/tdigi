@@ -408,6 +408,7 @@ fn smoke_settings_checkpoint(
             | "restart"
             | "feed-ft4-only"
             | "mixed"
+            | "failure"
             | "done"
     ) {
         return Err(CommandError::new(

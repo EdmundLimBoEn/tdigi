@@ -758,4 +758,10 @@ try {
     render(await invoke("set_receiver", { receiver: {rateHz: 240000, centerHz: 14050000, offsetHz: 24000, gain: "auto"}, expectedRevision: state.configRevision }));
     await runCommand("start", { expectedRevision: state.configRevision, fallback: null });
   }
-} catch (error) { showError(error); }
+} catch (error) {
+  showError(error);
+  if (smokeSettings) {
+    try { await invoke("smoke_settings_checkpoint", {stage:"failure",observation:{error:error.message ?? String(error)}}); }
+    catch (_) { /* The external smoke watchdog still captures the failure. */ }
+  }
+}

@@ -61,21 +61,25 @@ def live_settings_stream():
                     center = int.from_bytes(commands[11:15],"big")
                     rtl_requests.append((rate,center))
                     assert rate==240000 and center==14050000,rtl_requests
-                    # Every 50 ms block corresponds to measured UTC time;
-                    # the receiver discards one second of startup samples.
+                    # The live receiver discards exactly one second of settling
+                    # samples. Deliver those first, then anchor the retained IQ
+                    # clock to actual wall time at the first paced block.
+                    conn.sendall(bytes([128]) * (240000 * 2))
                     interval = .05
                     block_size = 24000
-                    index = int((time.time()%15)*240000)*2
+                    index = None
                     target = time.monotonic()+interval
                     while not settings_stop.is_set():
+                        settings_stop.wait(max(0,target-time.monotonic()))
+                        if settings_stop.is_set():
+                            return
+                        if index is None:
+                            index = int(((time.time()-interval)%15)*240000)*2
                         end=index+block_size
                         block=wire[index:end]
                         if end>len(wire):
                             block+=wire[:end-len(wire)]
                         index=end%len(wire)
-                        settings_stop.wait(max(0,target-time.monotonic()))
-                        if settings_stop.is_set():
-                            return
                         conn.sendall(block)
                         target+=interval
                 except (BrokenPipeError,ConnectionResetError,socket.timeout):
@@ -92,13 +96,19 @@ def settings_run(stages,first):
     if first:
         args.extend(["--smoke-settings-source",settings_endpoint])
     observed={}
+    failure = settings_tmp / "failure.json"
+    failure.unlink(missing_ok=True)
     with subprocess.Popen(args,cwd=tmp) as process:
         try:
             for stage in stages:
                 checkpoint=settings_tmp/(stage+".json")
                 deadline=time.monotonic()+100
-                while process.poll() is None and not checkpoint.exists() and time.monotonic()<deadline:
+                while process.poll() is None and not checkpoint.exists() and not failure.exists() and time.monotonic()<deadline:
                     time.sleep(.05)
+                if failure.exists():
+                    shutil.copyfile(failure, out / "settings-failure.json")
+                    diagnostic = json.loads(failure.read_text())
+                    raise AssertionError(f"Settings stage {stage}: {diagnostic['observation']}; counters {diagnostic['state'].get('counters')}")
                 assert checkpoint.exists(),f"Missing settings stage {stage}"
                 data=json.loads(checkpoint.read_text())
                 observed[stage]=data
