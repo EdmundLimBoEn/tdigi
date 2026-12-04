@@ -474,7 +474,21 @@ impl Controller {
                 .ok_or_else(no_selection)?
                 .updated_band_at_rate(band, rate)?;
             let requested = applied.requested();
-            if inner.state.effective.as_ref().unwrap().center_hz == requested.center_hz {
+            if inner.state.effective.as_ref().unwrap().center_hz == requested.center_hz
+                && inner
+                    .applied
+                    .as_ref()
+                    .unwrap()
+                    .config
+                    .slices
+                    .iter()
+                    .map(|s| (&s.name, s.mode, s.offset_hz))
+                    .eq(applied
+                        .config
+                        .slices
+                        .iter()
+                        .map(|s| (&s.name, s.mode, s.offset_hz)))
+            {
                 return Ok(inner.state.status.clone());
             }
             inner
