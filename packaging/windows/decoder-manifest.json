@@ -1,0 +1,108 @@
+{
+  "installerUrl": "https://github.com/WSJTX/wsjtx/releases/download/v3.0.2/wsjtx-3.0.2-win64.exe",
+  "installerSha256": "4d3a5ee72652abe4dc4d74b1e15ea4d96cb4af5b519d8d93139cf9a5e0ebe414",
+  "sourceUrl": "https://github.com/WSJTX/wsjtx/releases/download/v3.0.2/wsjtx-3.0.2-src.tar.gz",
+  "sourceSha256": "574aee4a36c58c4dfeda4f2d659e74542212d4d9c25bfc040feba47c9f2b15d7",
+  "files": [
+    {
+      "name": "Qt5Core.dll",
+      "sha256": "a0508917a060a8282ed2b05c556fa04a5e7619f877e18f7b3352be1d37f1ddde",
+      "component": "MSYS2 Qt 5"
+    },
+    {
+      "name": "jt9.exe",
+      "sha256": "5ef6c1ff280be06ba4e873f9e07cc1f1f933d3dda9df86d22ac868da0baee043",
+      "component": "WSJT-X 3.0.2"
+    },
+    {
+      "name": "libdouble-conversion.dll",
+      "sha256": "925e994660fc9848e1a2c258952d0188043eaa82869ddbc98a54b3ea2a5fec9f",
+      "component": "MSYS2 double-conversion"
+    },
+    {
+      "name": "libfftw3f-3.dll",
+      "sha256": "0081b2b07af774467e9a8ab3b611834b616b75af8c76a6a6271c9d8fd5dc938a",
+      "component": "MSYS2 FFTW"
+    },
+    {
+      "name": "libfftw3f_threads-3.dll",
+      "sha256": "f55ca5ab252ff35e54125f6069504331e53023fbb9110d007011b004366f9871",
+      "component": "MSYS2 FFTW"
+    },
+    {
+      "name": "libgcc_s_seh-1.dll",
+      "sha256": "278f1101f2371c58b6b412a3206718e22343940a5164aceb4fb75f2bf3b38ed4",
+      "component": "MSYS2 GCC runtime"
+    },
+    {
+      "name": "libgfortran-5.dll",
+      "sha256": "c03937b7e6be0d37c3f52edf742b20bcbf52d03e5419dc26498e7b55d75f1b28",
+      "component": "MSYS2 GCC runtime"
+    },
+    {
+      "name": "libgomp-1.dll",
+      "sha256": "d40d5850b92e3dddc488781b7e04ea1ca531c728ce003657329cfd319eb6efd1",
+      "component": "MSYS2 GCC runtime"
+    },
+    {
+      "name": "libicudt78.dll",
+      "sha256": "926ef3df3b335fd4b6060f9d224f3a6be275da2ee77f8a6dd593f38565640e32",
+      "component": "MSYS2 ICU 78"
+    },
+    {
+      "name": "libicuin78.dll",
+      "sha256": "27ada82ce993ad7dcaad223d4e25649ece0625ea89b2a5d0c6b257a4d6c789d3",
+      "component": "MSYS2 ICU 78"
+    },
+    {
+      "name": "libicuuc78.dll",
+      "sha256": "922ddd1211e5312bd6749b5ea65a62540fe175d746b144b48f1c707e335854fa",
+      "component": "MSYS2 ICU 78"
+    },
+    {
+      "name": "libpcre2-16-0.dll",
+      "sha256": "3e8dbd40f92e96ae24f7386bd129fb055865da8f55f2fb03eb7744315976942f",
+      "component": "MSYS2 PCRE2"
+    },
+    {
+      "name": "libquadmath-0.dll",
+      "sha256": "3408cb0853bef06dcf106148f9bbaed3db904efe19490d4322aba74112059d5e",
+      "component": "MSYS2 GCC runtime"
+    },
+    {
+      "name": "libstdc++-6.dll",
+      "sha256": "3529d11c422b2aaf0bbad7221bf62ba7b5a39f854e89a015bb58b6b55a677da1",
+      "component": "MSYS2 GCC runtime"
+    },
+    {
+      "name": "libwinpthread-1.dll",
+      "sha256": "83908d14abfafb8b3bfa38cf51ecee569ee77aaedfe6a8dfe1f2ce0a968e6281",
+      "component": "MSYS2 MinGW-w64 winpthreads"
+    },
+    {
+      "name": "libzstd.dll",
+      "sha256": "b95c223a9548a9ecf51377c962e0bc8f0c51eb0c6f67a296dbc885996f0dd40d",
+      "component": "MSYS2 Zstandard"
+    },
+    {
+      "name": "zlib1.dll",
+      "sha256": "93e9243a44c29200eeacaf9658efe2558581770e4b11ca4b500e18e424a6e3b5",
+      "component": "MSYS2 zlib"
+    }
+  ],
+  "systemImports": [
+    "advapi32.dll",
+    "api-ms-win-core-synch-l1-2-0.dll",
+    "kernel32.dll",
+    "mpr.dll",
+    "msvcrt.dll",
+    "netapi32.dll",
+    "ole32.dll",
+    "shell32.dll",
+    "user32.dll",
+    "userenv.dll",
+    "version.dll",
+    "winmm.dll",
+    "ws2_32.dll"
+  ]
+}
