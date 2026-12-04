@@ -110,8 +110,10 @@ function render(snapshot) {
     ["captured", "capturedSamples"], ["lost", "droppedSamples"], ["overflows", "overflows"], ["unknown", "unknownGaps"]
   ]) text(id, state.counters?.[counter]?.toLocaleString() ?? "—");
   const cwDrops = Object.entries(state.counters?.cwEventsDropped ?? {}).filter(([, count]) => count > 0);
-  el("cw-drops").hidden = !cwDrops.length;
-  text("cw-drops", cwDrops.length ? "Dropped CW events: " + cwDrops.map(([slice, count]) =>
+  const digitalDrops = Object.entries(state.counters?.digitalEventsDropped ?? {}).filter(([, count]) => count > 0);
+  const drops = [...cwDrops, ...digitalDrops];
+  el("cw-drops").hidden = !drops.length;
+  text("cw-drops", drops.length ? "Dropped decode events: " + drops.map(([slice, count]) =>
     `${slice} ${count.toLocaleString()}`).join("; ") : "");
   updateControls();
   showError(state.lastError);
@@ -218,12 +220,16 @@ function observeLayout() {
     panels: [...el("panels").children].filter(visible).map(pane => ({
       mode: pane.dataset.mode, slices: pane.dataset.slices, active: pane.dataset.active,
       meta: pane.querySelector(".meta").textContent,
-      transcript: pane.querySelector(".cw-transcript:not([hidden])")?.textContent ?? null,
       headers: [...pane.querySelectorAll("table thead th[scope=col]")].map(th => th.textContent),
-      rows: [...pane.querySelectorAll(".row")].map(row => ({
-        mode: row.dataset.mode, utc: row.children[0].textContent, sgt: row.children[1].textContent,
-        message: row.children[5].textContent, cq: row.classList.contains("cq"), dtFits: row.children[3].scrollWidth <= row.children[3].clientWidth
-      }))
+      rows: [...pane.querySelectorAll(".row")].map(row => {
+        const dt = row.querySelector(".dt");
+        return {
+          mode: row.dataset.mode, utc: row.children[0].textContent,
+          sgt: row.children.length === 3 ? "" : row.children[1].textContent,
+          message: row.querySelector(".message").textContent, cq: row.classList.contains("cq"),
+          dtFits: !dt || dt.scrollWidth <= dt.clientWidth
+        };
+      })
     })),
     markers: [...el("markers").children].filter(visible).map(marker => ({
       name: marker.dataset.slice, mode: marker.dataset.mode, dialHz: Number(marker.dataset.dial),

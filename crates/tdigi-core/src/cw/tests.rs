@@ -284,7 +284,10 @@ fn audio_speeds() {
 
 #[test]
 fn iq_file_speeds() {
-    for (i, wpm) in [8., 12., 15., 20., 25., 30., 40.].into_iter().enumerate() {
+    for (i, wpm) in [8., 12., 15., 20., 25., 30., 35., 40.]
+        .into_iter()
+        .enumerate()
+    {
         let hz = 493.0 + i as f32 * 81.0;
         for snr in [f32::INFINITY, 12.0] {
             let samples = iq(TEXT, wpm, OFFSET as f32 + hz, snr, 0.04);
@@ -526,28 +529,59 @@ fn paused_live_cw_consumer_does_not_stall_ft8() {
         samples: Vec<Complex32>,
         index: usize,
         paused: mpsc::Receiver<()>,
+        gaps: usize,
+        after_gap: bool,
     }
     impl IqSource for LiveSource {
         fn info(&self) -> SourceInfo {
             SourceInfo {
                 rate_hz: RATE,
                 rf_center_hz: 14_000_000,
-                start_utc: START,
+                start_utc: START
+                    + if self.gaps > 0 {
+                        Duration::seconds(60 + self.gaps as i64)
+                    } else {
+                        Duration::ZERO
+                    },
             }
         }
         fn is_live(&self) -> bool {
             true
         }
         fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            unreachable!("uses read_next")
+        }
+        fn read_next(&mut self, _: &Cancel) -> Result<ReadOutcome> {
             if self.index == 2 * RATE as usize {
                 self.paused.recv_timeout(Wait::from_secs(180))?;
             }
-            if self.index == self.samples.len() {
-                return Ok(None);
+            if self.index >= self.samples.len() {
+                if self.after_gap {
+                    self.after_gap = false;
+                    let first = self.index;
+                    self.index += RATE as usize / 10;
+                    return Ok(ReadOutcome::Block(IqBlock {
+                        first_index: first as u64,
+                        samples: vec![Complex32::default(); RATE as usize / 10],
+                    }));
+                }
+                if self.gaps == 45 {
+                    return Ok(ReadOutcome::End);
+                }
+                self.gaps += 1;
+                self.after_gap = true;
+                return Ok(ReadOutcome::Gap {
+                    kind: GapKind::Overflow,
+                    missing_samples: if self.gaps.is_multiple_of(2) {
+                        Some(7)
+                    } else {
+                        None
+                    },
+                });
             }
             let first = self.index;
             self.index = (first + RATE as usize).min(self.samples.len());
-            Ok(Some(IqBlock {
+            Ok(ReadOutcome::Block(IqBlock {
                 first_index: first as u64,
                 samples: self.samples[first..self.index].to_vec(),
             }))
@@ -561,8 +595,12 @@ fn paused_live_cw_consumer_does_not_stall_ft8() {
         r#"#!/bin/sh
 for wav do :; done
 slot=${wav%.wav}
-echo "${slot#*_} -12 -0.2 1200 ~  CQ K1ABC FN42"
-echo '<DecodeFinished> 0 1 0'
+i=0
+while test "$i" -lt 65; do
+  echo "${slot#*_} -12 -0.2 1200 ~  CQ K1ABC FN42"
+  i=$((i + 1))
+done
+echo '<DecodeFinished> 0 65 0'
 "#,
     )
     .unwrap();
@@ -570,13 +608,15 @@ echo '<DecodeFinished> 0 1 0'
 
     let expected = "E".repeat(260);
     let samples = iq(&expected, 40., OFFSET as f32 + 700., f32::INFINITY, 0.);
-    let sample_count = samples.len() as u64;
+    let sample_count = samples.len() as u64 + 45 * u64::from(RATE / 10);
     let (pause, paused) = mpsc::sync_channel(1);
     let session = Session::new_multi(
         Box::new(LiveSource {
             samples,
             index: 0,
             paused,
+            gaps: 0,
+            after_gap: false,
         }),
         &[
             Slice {
@@ -599,11 +639,12 @@ echo '<DecodeFinished> 0 1 0'
     let mut cw = String::new();
     let mut digital = Vec::new();
     let mut paused_stats = None;
+    let mut phases = std::collections::BTreeMap::new();
     let error = session
-        .run_received(
+        .run_events(
             &Cancel::new(),
-            |record| match record {
-                ReceiveRecord::Cw(record) => {
+            |event| match event {
+                SessionEvent::Decode(ReceiveRecord::Cw(record)) => {
                     if cw.is_empty() {
                         pause.send(()).unwrap();
                         // Resume only after both FT8 slots have completed, or on
@@ -623,9 +664,12 @@ echo '<DecodeFinished> 0 1 0'
                     }
                     cw.push_str(&record.event.text);
                 }
-                ReceiveRecord::Digital(record) => digital.push(record),
+                SessionEvent::Decode(ReceiveRecord::Digital(record)) => digital.push(record),
+                SessionEvent::SliceState(state) => {
+                    phases.insert(state.slice, state.phase);
+                }
+                SessionEvent::Diagnostic(_) => {}
             },
-            |_| {},
             None,
         )
         .unwrap_err();
@@ -633,6 +677,9 @@ echo '<DecodeFinished> 0 1 0'
     let paused = paused_stats.unwrap();
     assert_eq!(paused.captured_samples, sample_count);
     assert_eq!(paused.slots_decoded, 2);
+    assert_eq!(paused.overflows, 45);
+    assert_eq!(paused.unknown_gaps, 23);
+    assert_eq!(paused.dropped_samples, 22 * 7);
     assert!(paused.cw_events_dropped["cw"] > 0);
     let final_stats = progress.snapshot();
     assert_eq!(final_stats.cw_events_dropped.len(), 1);
@@ -640,7 +687,10 @@ echo '<DecodeFinished> 0 1 0'
         cw.len() as u64 + final_stats.cw_events_dropped["cw"],
         expected.len() as u64
     );
-    assert_eq!(digital.len(), 2);
+    assert_eq!(digital.len(), 130);
+    assert_eq!(final_stats.digital_events_dropped["ft8"], 0);
+    assert_eq!(phases["cw"], SlicePhase::CaptureEnded);
+    assert_eq!(phases["ft8"], SlicePhase::CaptureEnded);
     assert!(
         digital
             .iter()

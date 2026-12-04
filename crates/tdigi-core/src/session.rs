@@ -14,7 +14,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicU64, Ordering::Relaxed},
         mpsc,
     },
     thread,
@@ -34,6 +34,8 @@ pub struct SessionStats {
     pub clipped_samples: u64,
     /// Live CW records discarded when the consumer cannot keep up, by slice name.
     pub cw_events_dropped: BTreeMap<String, u64>,
+    /// Live digital records discarded when the consumer cannot keep up, by slice name.
+    pub digital_events_dropped: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Default)]
@@ -47,6 +49,7 @@ pub struct SessionProgress {
     slots_failed_by_slice: BTreeMap<String, AtomicU64>,
     clipped_samples: AtomicU64,
     cw_events_dropped: BTreeMap<String, AtomicU64>,
+    digital_events_dropped: BTreeMap<String, AtomicU64>,
 }
 
 impl SessionProgress {
@@ -63,6 +66,11 @@ impl SessionProgress {
             cw_events_dropped: slices
                 .iter()
                 .filter(|slice| slice.mode == Mode::Cw)
+                .map(|slice| (slice.name.clone(), AtomicU64::new(0)))
+                .collect(),
+            digital_events_dropped: slices
+                .iter()
+                .filter(|slice| slice.mode != Mode::Cw)
                 .map(|slice| (slice.name.clone(), AtomicU64::new(0)))
                 .collect(),
             ..Self::default()
@@ -88,6 +96,7 @@ impl SessionProgress {
             slots_failed_by_slice: snapshot(&self.slots_failed_by_slice),
             clipped_samples: self.clipped_samples.load(Relaxed),
             cw_events_dropped: snapshot(&self.cw_events_dropped),
+            digital_events_dropped: snapshot(&self.digital_events_dropped),
         }
     }
 }
@@ -171,42 +180,141 @@ pub enum SessionEvent {
 
 const EVENT_CAPACITY: usize = 32;
 
-// CW shares FIFO ordering with ordinary events, but may occupy only its own
-// allowance. A stalled CW consumer cannot exhaust the slotted/control budget.
-#[derive(Default)]
-struct LiveCwDelivery {
-    pending: AtomicUsize,
+// A live queue has independent allowances for CW, diagnostics and each digital
+// slice. State is latest-wins; a slot's records occupy one entry regardless of
+// record count (jt9 output itself is bounded). No callback runs under the lock.
+const DIGITAL_BATCH_CAPACITY: usize = 2;
+
+enum DeliveryItem {
+    Event(SessionEvent),
+    Digital { slice: String, records: Vec<Decode> },
+    Wake,
 }
 
-impl LiveCwDelivery {
-    fn send(
-        &self,
-        tx: &mpsc::SyncSender<SessionEvent>,
-        record: CwRecord,
-        progress: &SessionProgress,
-    ) -> Result<()> {
-        let dropped = &progress.cw_events_dropped[&record.slice];
-        if self.pending.load(Relaxed) < EVENT_CAPACITY {
-            self.pending.fetch_add(1, Relaxed);
-            match tx.try_send(SessionEvent::Decode(ReceiveRecord::Cw(record))) {
-                Ok(()) => return Ok(()),
-                Err(mpsc::TrySendError::Disconnected(error)) => {
-                    self.pending.fetch_sub(1, Relaxed);
-                    return Err(mpsc::SendError(error).into());
-                }
-                Err(mpsc::TrySendError::Full(_)) => {
-                    self.pending.fetch_sub(1, Relaxed);
+#[derive(Default)]
+struct LiveDelivery {
+    pending: Mutex<VecDeque<DeliveryItem>>,
+}
+
+impl LiveDelivery {
+    fn push(&self, item: DeliveryItem, progress: &SessionProgress) {
+        let mut pending = self.pending.lock().unwrap();
+        match &item {
+            DeliveryItem::Event(SessionEvent::SliceState(state)) => {
+                pending.retain(|entry| {
+                    !matches!(entry,
+                    DeliveryItem::Event(SessionEvent::SliceState(old)) if old.slice == state.slice)
+                });
+            }
+            DeliveryItem::Event(SessionEvent::Decode(ReceiveRecord::Cw(record))) => {
+                if pending
+                    .iter()
+                    .filter(|entry| {
+                        matches!(
+                            entry,
+                            DeliveryItem::Event(SessionEvent::Decode(ReceiveRecord::Cw(_)))
+                        )
+                    })
+                    .count()
+                    >= EVENT_CAPACITY
+                {
+                    progress.cw_events_dropped[&record.slice].fetch_add(1, Relaxed);
+                    return;
                 }
             }
+            DeliveryItem::Digital { slice, records } => {
+                if records.is_empty() {
+                    return;
+                }
+                if pending
+                    .iter()
+                    .filter(|entry| {
+                        matches!(entry,
+                    DeliveryItem::Digital { slice: old, .. } if old == slice)
+                    })
+                    .count()
+                    >= DIGITAL_BATCH_CAPACITY
+                {
+                    progress.digital_events_dropped[slice].fetch_add(records.len() as u64, Relaxed);
+                    return;
+                }
+            }
+            DeliveryItem::Event(SessionEvent::Diagnostic(_)) => {
+                if pending
+                    .iter()
+                    .filter(|entry| {
+                        matches!(entry, DeliveryItem::Event(SessionEvent::Diagnostic(_)))
+                    })
+                    .count()
+                    >= EVENT_CAPACITY
+                {
+                    return;
+                }
+            }
+            _ => unreachable!("only live events and slot batches enter the live queue"),
         }
-        dropped.fetch_add(1, Relaxed);
-        Ok(())
+        pending.push_back(item);
     }
 
-    fn received(&self, event: &SessionEvent) {
-        if matches!(event, SessionEvent::Decode(ReceiveRecord::Cw(_))) {
-            self.pending.fetch_sub(1, Relaxed);
+    fn pop(&self) -> Option<DeliveryItem> {
+        self.pending.lock().unwrap().pop_front()
+    }
+}
+
+#[derive(Clone)]
+struct EventSender<'a> {
+    tx: mpsc::SyncSender<DeliveryItem>,
+    live: Option<&'a LiveDelivery>,
+    progress: &'a SessionProgress,
+}
+
+impl EventSender<'_> {
+    fn publish(&self, item: DeliveryItem) -> Result<()> {
+        if let Some(live) = self.live {
+            live.push(item, self.progress);
+            // A single outstanding wake is enough: the receiver drains the
+            // queue before waiting again, and a full wake channel never blocks.
+            match self.tx.try_send(DeliveryItem::Wake) {
+                Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    Err("event receiver disconnected".into())
+                }
+            }
+        } else {
+            self.tx
+                .send(item)
+                .map_err(|_| "event receiver disconnected".into())
         }
+    }
+
+    fn send(&self, event: SessionEvent) -> Result<()> {
+        self.publish(DeliveryItem::Event(event))
+    }
+
+    fn digital(&self, slice: String, mut records: Vec<Decode>) -> Result<()> {
+        if self.live.is_some() {
+            for record in &mut records {
+                record.provenance = Provenance::Live;
+            }
+            self.publish(DeliveryItem::Digital { slice, records })
+        } else {
+            for record in records {
+                self.send(SessionEvent::Decode(ReceiveRecord::Digital(record)))?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn dispatch(item: DeliveryItem, consume: &mut impl FnMut(SessionEvent)) {
+    match item {
+        DeliveryItem::Event(event) => consume(event),
+        DeliveryItem::Digital { records, .. } => {
+            for record in records {
+                consume(SessionEvent::Decode(ReceiveRecord::Digital(record)));
+            }
+        }
+        DeliveryItem::Wake => unreachable!("wake is not a session event"),
     }
 }
 
@@ -258,13 +366,7 @@ impl SliceCapture {
         Ok(())
     }
 
-    fn audio(
-        &mut self,
-        audio: AudioBlock,
-        live: bool,
-        tx: &mpsc::SyncSender<SessionEvent>,
-        delivery: Option<(&LiveCwDelivery, &SessionProgress)>,
-    ) -> Result<Vec<Slot>> {
+    fn audio(&mut self, audio: AudioBlock, live: bool, tx: &EventSender<'_>) -> Result<Vec<Slot>> {
         match &mut self.capture_decoder {
             CaptureDecoder::Slotted(framer) => framer.push(audio),
             CaptureDecoder::Cw(decoder) => {
@@ -279,11 +381,7 @@ impl SliceCapture {
                         },
                         event,
                     };
-                    if let Some((delivery, progress)) = delivery {
-                        delivery.send(tx, record, progress)?;
-                    } else {
-                        tx.send(SessionEvent::Decode(ReceiveRecord::Cw(record)))?;
-                    }
+                    tx.send(SessionEvent::Decode(ReceiveRecord::Cw(record)))?;
                 }
                 Ok(Vec::new())
             }
@@ -297,7 +395,7 @@ impl SliceCapture {
         live: bool,
         cancel: &Cancel,
         progress: &SessionProgress,
-        tx: &mpsc::SyncSender<SessionEvent>,
+        tx: &EventSender<'_>,
     ) {
         for slot in slots {
             // A fresh receipt-time anchor can overlap a completed UTC slot.
@@ -329,7 +427,7 @@ impl SliceCapture {
             drop(state);
             if let Some(dropped) = dropped {
                 // Warnings are best effort when the consumer is slow; counters are exact.
-                let _ = tx.try_send(SessionEvent::Diagnostic(Diagnostic::DroppedSlot {
+                let _ = tx.send(SessionEvent::Diagnostic(Diagnostic::DroppedSlot {
                     slice: self.name.clone(),
                     mode: self.mode,
                     utc: dropped.utc,
@@ -474,10 +572,8 @@ impl Session {
         mut observer: Option<&mut SpectrumObserver<'_>>,
     ) -> Result<SessionStats> {
         let live = self.source.is_live();
-        let cw_delivery = (live && self.slices.iter().any(|(slice, _)| slice.mode == Mode::Cw))
-            .then(LiveCwDelivery::default);
-        let (tx, rx) =
-            mpsc::sync_channel(EVENT_CAPACITY * (1 + usize::from(cw_delivery.is_some())));
+        let live_delivery = live.then(LiveDelivery::default);
+        let (tx, rx) = mpsc::sync_channel(if live { 1 } else { EVENT_CAPACITY });
 
         let Self {
             progress,
@@ -495,7 +591,11 @@ impl Session {
         thread::scope(|scope| {
             let queues = &queues;
             let progress = &*progress;
-            let delivery = cw_delivery.as_ref().map(|delivery| (delivery, progress));
+            let tx = EventSender {
+                tx,
+                live: live_delivery.as_ref(),
+                progress,
+            };
             let capture_tx = tx.clone();
             let capture = scope.spawn(move || -> Result<()> {
                 let result = (|| -> Result<()> {
@@ -542,7 +642,7 @@ impl Session {
                                     let Some(audio) = slice.slice.push(&block)? else {
                                         continue;
                                     };
-                                    let slots = slice.audio(audio, live, &capture_tx, delivery)?;
+                                    let slots = slice.audio(audio, live, &capture_tx)?;
                                     slice.enqueue(
                                         slots,
                                         queue,
@@ -589,7 +689,7 @@ impl Session {
                     if !cancel.is_cancelled() && !reanchor {
                         for (slice, queue) in slices.iter_mut().zip(queues) {
                             if let Some(audio) = slice.slice.finish()? {
-                                let slots = slice.audio(audio, live, &capture_tx, delivery)?;
+                                let slots = slice.audio(audio, live, &capture_tx)?;
                                 slice.enqueue(slots, queue, live, cancel, progress, &capture_tx);
                             }
                         }
@@ -666,13 +766,8 @@ impl Session {
                                 if cancel.is_cancelled() {
                                     break;
                                 }
+                                tx.digital(slice.clone(), records)?;
                                 progress.slots_decoded.fetch_add(1, Relaxed);
-                                for mut record in records {
-                                    if live {
-                                        record.provenance = crate::decoder::Provenance::Live;
-                                    }
-                                    tx.send(SessionEvent::Decode(ReceiveRecord::Digital(record)))?;
-                                }
                             }
                             Ok(())
                         })();
@@ -685,11 +780,14 @@ impl Session {
                 })
                 .collect();
             drop(tx);
-            for event in rx {
-                if let Some(delivery) = &cw_delivery {
-                    delivery.received(&event);
+            for item in rx {
+                if let Some(delivery) = &live_delivery {
+                    while let Some(item) = delivery.pop() {
+                        dispatch(item, &mut consume);
+                    }
+                } else {
+                    dispatch(item, &mut consume);
                 }
-                consume(event);
             }
             for worker in workers {
                 worker.join().map_err(|_| "decoder worker panicked")??;
@@ -706,6 +804,76 @@ mod delivery_tests {
     use time::OffsetDateTime;
 
     #[test]
+    fn slot_batches_and_latest_states_have_independent_allowances() {
+        let slices = ["ft8-a", "ft8-b"].map(|name| Slice {
+            name: name.into(),
+            mode: Mode::Ft8,
+            decoder: "jt9".into(),
+            offset_hz: 0,
+        });
+        let progress = SessionProgress::new(&slices);
+        let delivery = LiveDelivery::default();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let tx = EventSender {
+            tx,
+            live: Some(&delivery),
+            progress: &progress,
+        };
+        let records = |name: &str| {
+            vec![
+                Decode {
+                    slot_utc: OffsetDateTime::UNIX_EPOCH,
+                    snr_db: -12,
+                    dt_s: 0.2,
+                    df_hz: 1200,
+                    mode: Mode::Ft8,
+                    message: "CQ K1ABC FN42".into(),
+                    slice: name.into(),
+                    dial_hz: 14_074_000,
+                    low_confidence: false,
+                    off_air: None,
+                    provenance: Provenance::Replay,
+                };
+                65
+            ]
+        };
+        for _ in 0..(DIGITAL_BATCH_CAPACITY + 1) {
+            tx.digital("ft8-a".into(), records("ft8-a")).unwrap();
+        }
+        tx.digital("ft8-b".into(), records("ft8-b")).unwrap();
+        for phase in [
+            SlicePhase::Capturing,
+            SlicePhase::Gap,
+            SlicePhase::CaptureEnded,
+        ] {
+            for slice in &slices {
+                tx.send(SessionEvent::SliceState(SliceState {
+                    slice: slice.name.clone(),
+                    mode: slice.mode,
+                    phase,
+                }))
+                .unwrap();
+            }
+        }
+        assert_eq!(
+            progress.snapshot().digital_events_dropped,
+            BTreeMap::from([("ft8-a".into(), 65), ("ft8-b".into(), 0)])
+        );
+        assert_eq!(
+            delivery.pending.lock().unwrap().len(),
+            DIGITAL_BATCH_CAPACITY + 1 + slices.len()
+        );
+        let mut events = Vec::new();
+        while let Some(item) = delivery.pop() {
+            dispatch(item, &mut |event| events.push(event));
+        }
+        assert_eq!(events.iter().filter(|event| matches!(event,
+            SessionEvent::Decode(ReceiveRecord::Digital(record)) if record.provenance == Provenance::Live)).count(), 195);
+        assert!(events[195..].iter().all(|event| matches!(event,
+            SessionEvent::SliceState(state) if state.phase == SlicePhase::CaptureEnded)));
+    }
+
+    #[test]
     fn live_cw_allowance_is_bounded_and_losses_are_attributed() {
         let slices = ["cw-a", "cw-b"].map(|name| Slice {
             name: name.into(),
@@ -714,8 +882,13 @@ mod delivery_tests {
             offset_hz: 0,
         });
         let progress = SessionProgress::new(&slices);
-        let delivery = LiveCwDelivery::default();
-        let (tx, rx) = mpsc::sync_channel(EVENT_CAPACITY * 2);
+        let delivery = LiveDelivery::default();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let tx = EventSender {
+            tx,
+            live: Some(&delivery),
+            progress: &progress,
+        };
         let record = |name: &str| CwRecord {
             slice: name.into(),
             dial_hz: 14_059_300,
@@ -729,26 +902,36 @@ mod delivery_tests {
             },
         };
         for _ in 0..EVENT_CAPACITY {
-            delivery.send(&tx, record("cw-a"), &progress).unwrap();
+            tx.send(SessionEvent::Decode(ReceiveRecord::Cw(record("cw-a"))))
+                .unwrap();
         }
-        delivery.send(&tx, record("cw-a"), &progress).unwrap();
+        tx.send(SessionEvent::Decode(ReceiveRecord::Cw(record("cw-a"))))
+            .unwrap();
         for _ in 0..2 {
-            delivery.send(&tx, record("cw-b"), &progress).unwrap();
+            tx.send(SessionEvent::Decode(ReceiveRecord::Cw(record("cw-b"))))
+                .unwrap();
         }
         assert_eq!(
             progress.snapshot().cw_events_dropped,
             BTreeMap::from([("cw-a".into(), 1), ("cw-b".into(), 2)])
         );
         for _ in 0..EVENT_CAPACITY {
-            tx.try_send(SessionEvent::SliceState(SliceState {
+            tx.send(SessionEvent::SliceState(SliceState {
                 slice: "ft8".into(),
                 mode: Mode::Ft8,
                 phase: SlicePhase::Capturing,
             }))
             .unwrap();
         }
-        delivery.received(&rx.recv().unwrap());
-        delivery.send(&tx, record("cw-b"), &progress).unwrap();
+        assert_eq!(delivery.pending.lock().unwrap().len(), EVENT_CAPACITY + 1);
+        assert!(matches!(
+            delivery.pop(),
+            Some(DeliveryItem::Event(SessionEvent::Decode(
+                ReceiveRecord::Cw(_)
+            )))
+        ));
+        tx.send(SessionEvent::Decode(ReceiveRecord::Cw(record("cw-b"))))
+            .unwrap();
         assert_eq!(progress.snapshot().cw_events_dropped["cw-b"], 2);
     }
 }
@@ -1171,6 +1354,12 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
                     clipped: 0,
                 })
                 .collect();
+            let delivery = LiveDelivery::default();
+            let tx = EventSender {
+                tx,
+                live: Some(&delivery),
+                progress: &session.progress,
+            };
             session.slices[1].0.enqueue(
                 slots,
                 &queue,

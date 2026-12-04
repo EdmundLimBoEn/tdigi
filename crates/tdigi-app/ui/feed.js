@@ -7,6 +7,26 @@ const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
 const utc = formatter("UTC"), sgt = formatter("Asia/Singapore");
 const cq = record => /^CQ(?:\s|$)/.test(record.message);
 
+// CW events are characters/prosigns; keep them as raw records but present
+// contiguous text by slice. A long silent interval starts a new line.
+function cwLines(records) {
+  const lines = [], latest = new Map();
+  for (const record of records) {
+    const stamp = Date.parse(record.slotUtc);
+    let line = latest.get(record.slice);
+    const gap = Math.max(3000, 16800 / (record.wpm || 20));
+    if (!line || stamp - line.lastStamp > gap || record.dialHz !== line.dialHz
+        || Math.abs(record.dfHz - line.dfHz) > 100) {
+      line = { ...record, message: "", lastStamp: stamp };
+      lines.push(line);
+      latest.set(record.slice, line);
+    }
+    line.message += record.message;
+    line.lastStamp = stamp;
+  }
+  return lines;
+}
+
 function element(tag, className, content) {
   const node = document.createElement(tag);
   node.className = className;
@@ -29,7 +49,7 @@ export class Feed {
       const engine = element("span", "engine");
       header.append(element("span", "m " + mode.key, mode.name), meta, engine);
       const cols = element("tr", "cols");
-      for (const name of ["UTC", "SGT", "dB", "DT", "Freq", "Message"]) {
+      for (const name of mode.key === "cw" ? ["UTC", "Freq", "Text"] : ["UTC", "SGT", "dB", "DT", "Freq", "Message"]) {
         const th = element("th", "", name);
         th.scope = "col";
         cols.append(th);
@@ -46,15 +66,9 @@ export class Feed {
       const empty = element("p", "empty");
       rows.append(table, empty);
       pane.append(header);
-      const transcript = mode.key === "cw" ? element("p", "cw-transcript") : null;
-      if (transcript) {
-        transcript.setAttribute("aria-label", "CW text");
-        transcript.hidden = true;
-        pane.append(transcript);
-      }
       pane.append(rows);
       this.grid.append(pane);
-      this.panels.set(mode.key, { pane, meta, engine, rows, body, empty, transcript });
+      this.panels.set(mode.key, { pane, meta, engine, rows, body, empty });
     }
   }
 
@@ -72,23 +86,17 @@ export class Feed {
     for (const [mode, panel] of this.panels) {
       const configured = slices.filter(slice => slice.key === mode);
       const retained = records.filter(record => modeKey(record.mode) === mode);
-      const visible = this.filter.value === "cq" ? retained.filter(cq) : retained;
+      const lines = mode === "cw" ? cwLines(retained) : retained;
+      // CQ is a message-based filter, not a filter on continuous CW text.
+      const visible = this.filter.value === "cq" && mode !== "cw" ? lines.filter(cq) : lines;
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
       const available = configured.some(slice => slice.decoderAvailable && state.sliceStates?.[slice.name]);
       const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);
-      panel.meta.textContent = displayed.length ? displayed.map(slice => freq(slice.dialHz)).join(" / ") + " · " + (available ? retained.length + " decodes" : "Inactive") : "Inactive";
+      panel.meta.textContent = displayed.length ? displayed.map(slice => freq(slice.dialHz)).join(" / ") + " · " + (available ? (mode === "cw" ? lines.length + (lines.length === 1 ? " line" : " lines") : retained.length + " decodes") : "Inactive") : "Inactive";
       panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
       panel.engine.title = configured.length && mode !== "cw" ? state.effective?.decoderPath ?? "" : "";
-      if (panel.transcript) {
-        const lines = configured.map(slice => {
-          const message = retained.filter(record => record.slice === slice.name).map(record => record.message).join("");
-          return message && (configured.length > 1 ? slice.name + ": " + message : message);
-        }).filter(Boolean);
-        panel.transcript.textContent = lines.join("\n");
-        panel.transcript.hidden = !lines.length;
-      }
       const fragment = document.createDocumentFragment();
       for (const record of [...visible].reverse()) {
         const row = element("tr", "row");
@@ -97,17 +105,19 @@ export class Feed {
         if (cq(record)) row.classList.add("cq");
         else if (call && record.message.split(/\s+/).some(token => token.replace(/^<([^<>]+)>$/, "$1").toUpperCase() === call.toUpperCase())) row.classList.add("own");
         const stamp = new Date(record.slotUtc);
-        for (const formatter of [utc, sgt]) {
+        for (const formatter of mode === "cw" ? [utc] : [utc, sgt]) {
           const full = formatter.format(stamp);
           const time = element("td", "time", full.match(/\d{2}:\d{2}:\d{2}/)[0].replaceAll(":", ""));
           time.title = full;
           row.append(time);
         }
-        const df = element("td", "fr", String(record.dfHz));
+        const df = element("td", "fr", mode === "cw" ? freq(record.dialHz + record.dfHz) : String(record.dfHz));
         df.title = freq(record.dialHz + record.dfHz);
         const message = element("td", "message", record.message);
         message.title = record.message;
-        row.append(element("td", "db", record.snrDb == null ? "—" : String(record.snrDb)), element("td", "dt", record.dtS == null ? "—" : record.dtS.toFixed(2)), df, message);
+        if (mode === "cw") {
+          row.append(df, message);
+        } else row.append(element("td", "db", record.snrDb == null ? "—" : String(record.snrDb)), element("td", "dt", record.dtS == null ? "—" : record.dtS.toFixed(2)), df, message);
         fragment.append(row);
       }
       panel.empty.hidden = visible.length > 0 || !configured.length;
@@ -122,6 +132,12 @@ export class Feed {
       const bounds = row.getBoundingClientRect();
       return bounds.width > 0 && bounds.height > 0 && bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
     }).map(row => {
+      if (modeKey(row.dataset.mode) === "cw") {
+        const [utc, df, message] = row.children;
+        return { sessionId: Number(row.dataset.session), cells: [
+          utc.title, "", row.dataset.mode, df.title, df.textContent, "—", "—", message.textContent
+        ] };
+      }
       const [utc, sgt, db, dt, df, message] = row.children;
       return { sessionId: Number(row.dataset.session), cells: [
         utc.title, sgt.title, row.dataset.mode, df.title, df.textContent, db.textContent, dt.textContent, message.textContent

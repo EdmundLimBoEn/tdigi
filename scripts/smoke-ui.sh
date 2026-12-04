@@ -99,7 +99,7 @@ def assert_layout(data, expected_slices, expected_band):
         assert abs(marker["fraction"] - (.5 + configured["offsetHz"] / plan["rateHz"])) < 1 / data["spectrum"]["width"], marker
         assert marker["label"] == marker["mode"] + " " + f'{marker["dialHz"] / 1e6:.6f}'.rstrip("0").rstrip("."), marker
     for panel in layout["panels"]:
-        assert panel["headers"] == ["UTC", "SGT", "dB", "DT", "Freq", "Message"], panel
+        assert panel["headers"] == (["UTC", "Freq", "Text"] if panel["mode"] == "CW" else ["UTC", "SGT", "dB", "DT", "Freq", "Message"]), panel
         assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
         for row in panel["rows"]:
             observed, = [r for r in data["rows"] if r["cells"][-1] == row["message"]]
@@ -236,9 +236,10 @@ for record in cw["records"]:
     assert record["snrDb"] is None and record["dtS"] is None, record
 panel, = [panel for panel in cw["layout"]["panels"] if panel["mode"] == "CW"]
 assert panel["active"] == "true" and panel["slices"] == "cw", panel
-assert panel["transcript"] == "CQ TEST", panel
+assert panel["headers"] == ["UTC", "Freq", "Text"], panel
+assert len(panel["rows"]) == 1 and panel["rows"][0]["message"] == "CQ TEST", panel
 assert [marker["label"] for marker in cw["layout"]["markers"]] == ["CW 14.0593"], cw
-assert cw["rows"] and all(row["cells"][2] == "CW" and row["cells"][5:7] == ["—", "—"] for row in cw["rows"]), cw
+assert len(cw["rows"]) == 1 and cw["rows"][0]["cells"][2] == "CW" and cw["rows"][0]["cells"][-1] == "CQ TEST", cw
 
 wide = run("wide-spectrum.yaml", "wide-replay.json", capture=True)
 assert wide["phase"] == "finished" and wide["error"] is None, wide

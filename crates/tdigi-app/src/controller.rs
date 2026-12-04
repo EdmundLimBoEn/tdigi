@@ -148,6 +148,7 @@ pub struct Counters {
     slots_failed_by_slice: std::collections::BTreeMap<String, u64>,
     clipped_samples: u64,
     cw_events_dropped: BTreeMap<String, u64>,
+    digital_events_dropped: BTreeMap<String, u64>,
 }
 impl From<SessionStats> for Counters {
     fn from(stats: SessionStats) -> Self {
@@ -162,6 +163,7 @@ impl From<SessionStats> for Counters {
             slots_failed_by_slice: stats.slots_failed_by_slice,
             clipped_samples: stats.clipped_samples,
             cw_events_dropped: stats.cw_events_dropped,
+            digital_events_dropped: stats.digital_events_dropped,
         }
     }
 }

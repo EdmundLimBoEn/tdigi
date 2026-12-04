@@ -67,9 +67,9 @@ feed.render([{ ...record, sessionId: 2, mode: "CW", slice: "cw", dialHz: 1405930
   snrDb: null, dtS: null, message: "CQ K0EDL", sequence: 4 }], cwState);
 const cw = feed.panels.get("cw");
 assert.equal(cw.pane.dataset.active, "true");
-assert.equal(cw.body.children[0].children[2].textContent, "—");
-assert.equal(cw.body.children[0].children[3].textContent, "—");
-assert.equal(cw.body.children[0].children[5].textContent, "CQ K0EDL");
+assert.equal(cw.body.children[0].children.length, 3);
+assert.equal(cw.body.children[0].children[1].textContent, "14.060000");
+assert.equal(cw.body.children[0].children[2].textContent, "CQ K0EDL");
 feed.render([], { ...cwState, sessionRequested: { ...cwState.sessionRequested,
   plannedSlices: [{ ...cwState.sessionRequested.slices[0], decoderAvailable: false }], slices: []
 } });
@@ -86,10 +86,17 @@ const cwRecords = [..."CQ TEST"].map((message, i) => ({
   dfHz: 700, toneHz: 700.1, wpm: 20, confidence: 0.9, snrDb: null, dtS: null, message
 }));
 feed.render([{ ...record, sessionId: 2, sequence: 10 }, ...cwRecords], mixed);
-assert.equal(cw.transcript.textContent, "CQ TEST");
-assert.equal(cw.transcript.hidden, false);
-assert.equal(cw.body.children[0].children[2].textContent, "—");
-assert.equal(cw.body.children[0].children[3].textContent, "—");
+assert.equal(cw.body.children.length, 1);
+assert.equal(cw.body.children[0].children.length, 3);
+assert.equal(cw.body.children[0].children[2].textContent, "CQ TEST");
+nodes.filter.value = "cq";
+nodes.filter.onchange();
+assert.equal(cw.body.children.length, 1);
+assert.equal(cw.body.children[0].children[2].textContent, "CQ TEST");
+assert.equal(cw.empty.hidden, true);
 assert.equal(ft8.body.children[0].children[3].textContent, "-0.20");
+const later = { ...cwRecords[0], slotUtc: "2026-12-04T16:00:25Z", sequence: 18, message: "TEST" };
+feed.render([...cwRecords, later], mixed);
+assert.deepEqual(cw.body.children.map(row => row.children[2].textContent), ["TEST", "CQ TEST"]);
 feed.render(cwRecords, { ...mixed, sliceStates: {} });
 assert.equal(cw.pane.dataset.active, "false");
