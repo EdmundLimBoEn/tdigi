@@ -473,7 +473,7 @@ mod tests {
             SOAPY_YAML.replace("driver: rtlsdr", "driver: SDRplay3"),
             SOAPY_YAML.replace("driver: rtlsdr", "driver: remote"),
             SOAPY_YAML.replace("driver: rtlsdr", "driver: ''"),
-            SOAPY_YAML.replace("  serial: \"00000001\"\n", ""),
+            SOAPY_YAML.replace("  serial: \"00000001\"", ""),
             SOAPY_YAML.replace("channel: 0", "channel: -1"),
             SOAPY_YAML.replace("gain: auto", "gain: 197"),
             SOAPY_YAML.replace("gain: auto", "gain: {manual_db: .nan}"),
