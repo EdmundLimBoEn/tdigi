@@ -1,9 +1,4 @@
-use crate::{
-    Cancel, Result,
-    decoder_process::ProcessTree,
-    slice::AUDIO_RATE_HZ,
-    slot::{FRAMES_PER_SLOT, Slot},
-};
+use crate::{Cancel, Result, decoder_process::ProcessTree, slice::AUDIO_RATE_HZ, slot::Slot};
 use std::{
     env, fmt, fs,
     io::Read,
@@ -19,14 +14,61 @@ const STDOUT_LIMIT: usize = 128 * 1024;
 const STDERR_LIMIT: usize = 8 * 1024;
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "UPPERCASE")]
 pub enum Mode {
     Ft8,
+    Ft4,
+    Cw,
+}
+
+impl Mode {
+    /// Zero for a streaming mode without a UTC slot period.
+    pub const fn period_nanos(self) -> i128 {
+        match self {
+            Self::Ft8 => 15_000_000_000,
+            Self::Ft4 => 7_500_000_000,
+            Self::Cw => 0,
+        }
+    }
+
+    pub const fn frames_per_slot(self) -> usize {
+        (self.period_nanos() * AUDIO_RATE_HZ as i128 / 1_000_000_000) as usize
+    }
+
+    const fn jt9_flag(self) -> &'static str {
+        match self {
+            Self::Ft8 => "-8",
+            Self::Ft4 => "-5",
+            Self::Cw => unreachable!(),
+        }
+    }
+
+    // jt9's CLI accepts integer seconds; FT4 itself uses a 7.5 s frame.
+    const fn jt9_period(self) -> &'static str {
+        match self {
+            Self::Ft8 => "15",
+            Self::Ft4 => "7",
+            Self::Cw => unreachable!(),
+        }
+    }
+
+    const fn jt9_marker(self) -> &'static str {
+        match self {
+            Self::Ft8 => " ~  ",
+            Self::Ft4 => " +  ",
+            Self::Cw => unreachable!(),
+        }
+    }
 }
 
 impl fmt::Display for Mode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("FT8")
+        f.write_str(match self {
+            Self::Ft8 => "FT8",
+            Self::Ft4 => "FT4",
+            Self::Cw => "CW",
+        })
     }
 }
 
@@ -72,10 +114,18 @@ pub struct Jt9Backend {
     slice: String,
     dial_hz: i64,
     timeout: Duration,
+    mode: Mode,
 }
 
 impl Jt9Backend {
     pub fn new(path: &Path, slice: String, dial_hz: i64) -> Result<Self> {
+        Self::with_mode(path, slice, dial_hz, Mode::Ft8)
+    }
+
+    pub fn with_mode(path: &Path, slice: String, dial_hz: i64, mode: Mode) -> Result<Self> {
+        if mode == Mode::Cw {
+            return Err("CW is not a jt9 mode".into());
+        }
         let mut builder = tempfile::Builder::new();
         builder.prefix("tdigi-jt9-");
         #[cfg(unix)]
@@ -89,18 +139,30 @@ impl Jt9Backend {
             slice,
             dial_hz,
             timeout: Duration::from_secs(30),
+            mode,
         })
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
     }
 
     pub fn decode_slot(&mut self, slot: Slot, cancel: &Cancel) -> Result<Vec<Decode>> {
         if cancel.is_cancelled() {
             return Err("decoder cancelled".into());
         }
-        if slot.pcm.len() != FRAMES_PER_SLOT {
-            return Err("jt9 requires exactly one complete 15-second audio slot".into());
+        if slot.pcm.len() != self.mode.frames_per_slot() {
+            return Err(
+                format!("jt9 requires exactly one complete {} audio slot", self.mode).into(),
+            );
         }
         let utc = slot.utc.to_offset(UtcOffset::UTC);
-        if !utc.second().is_multiple_of(15) || utc.nanosecond() != 0 {
+        if utc
+            .unix_timestamp_nanos()
+            .rem_euclid(self.mode.period_nanos())
+            != 0
+        {
             return Err("jt9 requires a UTC slot boundary".into());
         }
         let basename = utc.format(time::macros::format_description!(
@@ -109,7 +171,7 @@ impl Jt9Backend {
         let wav = self.workdir.path().join(&basename);
         let result = self
             .write_and_decode(&wav, &basename, slot, cancel)
-            .and_then(|stdout| parse_jt9(&stdout, utc, &self.slice, self.dial_hz));
+            .and_then(|stdout| parse_jt9_mode(&stdout, utc, &self.slice, self.dial_hz, self.mode));
         let cleanup = fs::remove_file(&wav);
         match result {
             Err(error) => Err(error),
@@ -151,7 +213,20 @@ impl Jt9Backend {
         command
             .current_dir(self.workdir.path())
             .args([
-                "-8", "-p", "15", "-m", "1", "-d", "2", "-w", "0", "-a", ".", "-t", ".", basename,
+                self.mode.jt9_flag(),
+                "-p",
+                self.mode.jt9_period(),
+                "-m",
+                "1",
+                "-d",
+                "2",
+                "-w",
+                "0",
+                "-a",
+                ".",
+                "-t",
+                ".",
+                basename,
             ])
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
@@ -275,7 +350,89 @@ fn read_bounded(mut reader: impl Read, limit: usize) -> std::io::Result<(Vec<u8>
     }
 }
 
+#[cfg(unix)]
+fn check_execute_access(path: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: path is a live, NUL-terminated pathname. Use the same credentials as exec.
+    if unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), libc::X_OK, libc::AT_EACCESS) } == 0
+    {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn check_execute_access(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+    // Let the loader validate the image and access rights without running decoder code.
+    let mut child = Command::new(path)
+        .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+        .spawn()?;
+    child.kill()?;
+    child.wait()?;
+    Ok(())
+}
+
+/// Verify a discovery candidate can actually launch before changing receiver state.
+pub fn probe_executable(path: &Path) -> Result<PathBuf> {
+    resolve_with(path, |candidate| {
+        check_execute_access(candidate)?;
+        launch_probe(candidate)
+    })
+}
+
+fn launch_probe(executable: &Path) -> Result<()> {
+    let workdir = tempfile::tempdir()?;
+    let mut command = Command::new(executable);
+    command
+        .arg("--help")
+        .current_dir(workdir.path())
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(target_os = "linux")]
+    isolate_host_decoder(&mut command, executable);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let (mut child, mut tree) = ProcessTree::spawn(&mut command)?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let completion: Result<()> = loop {
+        match tree.has_exited(&mut child) {
+            Ok(true) => break Ok(()),
+            Ok(false) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Ok(false) => break Err("jt9 launch probe timed out".into()),
+            Err(error) => break Err(error.into()),
+        }
+    };
+    if tree.reaped() {
+        return Err("jt9 launch probe was reaped outside TDIGI".into());
+    }
+    let terminated = tree.terminate();
+    if completion.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    completion?;
+    terminated?;
+    if !status.success() {
+        return Err(format!("jt9 launch probe exited with {status}").into());
+    }
+    Ok(())
+}
+
 pub fn resolve_executable(path: &Path) -> Result<PathBuf> {
+    resolve_with(path, |candidate| Ok(check_execute_access(candidate)?))
+}
+
+fn resolve_with(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<PathBuf> {
     let is_basename = path.file_name() == Some(path.as_os_str());
     let roots = if is_basename {
         env::var_os("PATH")
@@ -284,20 +441,39 @@ pub fn resolve_executable(path: &Path) -> Result<PathBuf> {
     } else {
         vec![PathBuf::new()]
     };
+    let mut last_error = None;
     for root in roots {
         let candidate = root.join(path);
-        if candidate.is_file() {
-            return Ok(candidate.canonicalize()?);
-        }
         #[cfg(windows)]
-        if candidate.extension().is_none() {
-            let candidate = candidate.with_extension("exe");
-            if candidate.is_file() {
-                return Ok(candidate.canonicalize()?);
+        let candidates = [
+            Some(candidate.clone()),
+            candidate
+                .extension()
+                .is_none()
+                .then(|| candidate.with_extension("exe")),
+        ];
+        #[cfg(unix)]
+        let candidates = [Some(candidate)];
+        for candidate in candidates.into_iter().flatten().filter(|p| p.is_file()) {
+            let checked: Result<PathBuf> = (|| {
+                let resolved = candidate.canonicalize()?;
+                check(&resolved)?;
+                Ok(resolved)
+            })();
+            match checked {
+                Ok(resolved) => return Ok(resolved),
+                Err(error) => {
+                    last_error = Some(format!(
+                        "jt9 at '{}' is not executable: {error}",
+                        candidate.display()
+                    ))
+                }
             }
         }
     }
-    Err(format!("jt9 executable '{}' was not found", path.display()).into())
+    Err(last_error
+        .unwrap_or_else(|| format!("jt9 executable '{}' was not found", path.display()))
+        .into())
 }
 
 /// Parse the observed jt9 FT8 console format without reading decoder scratch files.
@@ -307,6 +483,19 @@ pub fn parse_jt9(
     slice: &str,
     dial_hz: i64,
 ) -> Result<Vec<Decode>> {
+    parse_jt9_mode(stdout, slot_utc, slice, dial_hz, Mode::Ft8)
+}
+
+pub fn parse_jt9_mode(
+    stdout: &str,
+    slot_utc: OffsetDateTime,
+    slice: &str,
+    dial_hz: i64,
+    mode: Mode,
+) -> Result<Vec<Decode>> {
+    if mode == Mode::Cw {
+        return Err("CW is not a jt9 mode".into());
+    }
     let utc = slot_utc.to_offset(UtcOffset::UTC);
     let hhmmss = utc.format(time::macros::format_description!("[hour][minute][second]"))?;
     let mut records = Vec::new();
@@ -330,9 +519,9 @@ pub fn parse_jt9(
             || !line.is_ascii()
             || line.len() <= 24
             || line[..6] != hhmmss
-            || &line[20..24] != " ~  "
+            || &line[20..24] != mode.jt9_marker()
         {
-            return Err(format!("unexpected jt9 FT8 candidate: {line:?}").into());
+            return Err(format!("unexpected jt9 {mode} candidate: {line:?}").into());
         }
         let snr_db: i32 = line[6..10].trim().parse()?;
         let dt_s: f64 = line[10..15].trim().parse()?;
@@ -357,7 +546,7 @@ pub fn parse_jt9(
             snr_db,
             dt_s,
             df_hz,
-            mode: Mode::Ft8,
+            mode,
             message,
             slice: slice.into(),
             dial_hz,
@@ -379,6 +568,7 @@ pub fn parse_jt9(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::slot::FRAMES_PER_SLOT;
     use time::macros::datetime;
 
     const UTC: OffsetDateTime = datetime!(2026-12-04 12:00 UTC);
@@ -402,6 +592,27 @@ mod tests {
             "2026-12-04T12:00:00Z -12 -0.2 2200 FT8 K1ABC <W9XYZ> RR73; CQ TEST"
         );
         assert!(!records[1].low_confidence);
+    }
+
+    #[test]
+    fn ft4_candidate_retains_fractional_utc_and_requires_its_marker() {
+        let utc = datetime!(2026-12-04 12:00:07.5 UTC);
+        let stdout = "120007  24 -0.2 1500 +  K2ABC W1XYZ -09\n<DecodeFinished> 0 1 0";
+        let records = parse_jt9_mode(stdout, utc, "ft4", 14_080_000, Mode::Ft4).unwrap();
+        assert_eq!(records[0].slot_utc, utc);
+        assert_eq!(records[0].mode, Mode::Ft4);
+        assert_eq!(records[0].message, "K2ABC W1XYZ -09");
+        assert!(parse_jt9_mode(stdout, utc, "ft8", 14_074_000, Mode::Ft8).is_err());
+        assert!(
+            parse_jt9_mode(
+                &stdout.replace(" +  ", " ~  "),
+                utc,
+                "ft4",
+                14_080_000,
+                Mode::Ft4
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -488,7 +699,7 @@ mod tests {
     fn wrapper_descendant_does_not_block_cancel() {
         let dir = tempfile::tempdir().unwrap();
         #[cfg(unix)]
-        let mut decoder = fake_decoder(dir.path(), "sleep 30 & echo ready > ready; wait");
+        let mut decoder = fake_decoder(dir.path(), "(echo ready > ready; exec sleep 30) & wait");
         #[cfg(windows)]
         let mut decoder = {
             let exe = dir.path().join("wrapper.cmd");
@@ -502,17 +713,23 @@ mod tests {
         let cancel = Cancel::new();
         let signal = cancel.clone();
         let trigger = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !ready.exists() && Instant::now() < deadline {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let observed = loop {
+                if ready.is_file() {
+                    break true;
+                }
+                if Instant::now() >= deadline {
+                    break false;
+                }
                 thread::sleep(Duration::from_millis(5));
-            }
+            };
             let cancelled_at = Instant::now();
             signal.cancel();
-            assert!(ready.exists());
-            cancelled_at
+            (observed, cancelled_at)
         });
         let result = decoder.decode_slot(silent_slot(), &cancel);
-        let cancelled_at = trigger.join().unwrap();
+        let (observed, cancelled_at) = trigger.join().unwrap();
+        assert!(observed, "descendant did not become ready: {result:?}");
         assert!(result.unwrap_err().to_string().contains("cancelled"));
         assert!(cancelled_at.elapsed() < Duration::from_secs(1));
     }

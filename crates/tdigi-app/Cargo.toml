@@ -14,15 +14,18 @@ tauri-build = "=2.8.0"
 
 [dependencies]
 tauri = "=2.13.0"
+cpal = { workspace = true, optional = true }
+rubato = { workspace = true, optional = true }
 tdigi-core = { path = "../tdigi-core" }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 time.workspace = true
 clap = { version = "4.6", features = ["derive"] }
 
-[dev-dependencies]
 tempfile.workspace = true
 
 [features]
+default = ["audio-output"]
+audio-output = ["dep:cpal", "dep:rubato"]
 soapy = ["tdigi-core/soapy"]
 custom-protocol = ["tauri/custom-protocol"]

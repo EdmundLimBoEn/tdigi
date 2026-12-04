@@ -1,9 +1,10 @@
 # TDIGI
 
-Receive-only (SWL) multi-decoder desktop app for amateur radio. Its bundled local IQ core takes wideband IQ from an SDR, `rtl_tcp`, or a recorded file, cuts it into narrow USB audio slices, feeds each slice to an existing decoder (WS / WSJT-X Improved, JS8Call, fldigi), and collects the decodes.
+TDIGI is a multi-decoder amateur radio desktop app intended to grow into a contesting station. It is receive-only (SWL) in v1. Its local IQ core takes wideband IQ from an SDR, `rtl_tcp`, or a recorded file, splits it into narrow USB audio slices, and collects FT8, FT4 and CW decodes.
 
 **v1 has no transmit code paths.** No PTT, no CAT-TX, no TX audio, no decoder TX APIs.
 
+- Extensibility and later milestones: [`docs/ROADMAP.md`](docs/ROADMAP.md)
 - Current product spec: [`docs/SPEC.md`](docs/SPEC.md)
 - Historical spec: [`docs/SPEC-v1.md`](docs/SPEC-v1.md)
 - Mockup notes: [`docs/NOTES.md`](docs/NOTES.md), drafts in [`docs/mockups/`](docs/mockups/)
@@ -11,6 +12,22 @@ Receive-only (SWL) multi-decoder desktop app for amateur radio. Its bundled loca
 M1 provides a Rust core and a terminal FT8 decoder for recorded IQ and RTL-SDR via rtl_tcp. The Linux desktop also supports native receivers through SoapySDR. Windows supports file replay and rtl_tcp. Hardware reception is pending operator testing.
 
 See [M1 quick start](docs/M1.md) for installation, fixture replay, live configuration and tests, and the [Arch desktop guide](docs/ARCH-TEST.md) for USB receiver setup and live FT8 testing.
+
+### Listen and tune
+
+Start a receive session, then enable **Listen** in the spectrum bar. Click
+the scope to tune the listener, drag the empty plot to pan, and use the
+wheel to zoom around the pointer. The audio controls select AM, NFM, mono
+WFM, USB, LSB or CW and adjust frequency, volume, AGC, squelch and filter
+width. WFM requires at least 240 kS/s of IQ. Background FT8/FT4/CW slices
+retain their independent RF dials during listening.
+
+File replay only permits in-span tuning; audible replay runs at the sample
+clock. A live SDR can request an off-edge centre change. If its transport
+cannot verify the new centre (such as stock rtl_tcp), the app pauses
+frequency-labelled decodes rather than attributing IQ to an unverified
+frequency. Speaker playback and physical tuner settling are not yet
+hardware-qualified.
 
 Dependencies must be free and open source. SDRplay (closed API) and the IC-7760 / Xiegu G90 IQ inputs are out of scope for v1.
 

@@ -130,3 +130,387 @@ mod tests {
         assert_eq!(rows[2][1034], 0);
     }
 }
+
+/// Absolute RF viewport. Its revision is independent of the listening VFO.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeView {
+    pub center_hz: f64,
+    pub span_hz: f64,
+    pub revision: u64,
+}
+
+impl ScopeView {
+    pub fn full(center: i64, rate: u32) -> Self {
+        Self {
+            center_hz: center as f64,
+            span_hz: f64::from(rate),
+            revision: 0,
+        }
+    }
+
+    pub fn clamped(self, source_center: i64, rate: u32) -> Self {
+        let rate = f64::from(rate);
+        let center = source_center as f64;
+        let span_hz = if self.span_hz.is_finite() {
+            self.span_hz.clamp(1_000.0_f64.min(rate), rate)
+        } else {
+            rate
+        };
+        let room = (rate - span_hz) / 2.0;
+        let center_hz = if self.center_hz.is_finite() {
+            self.center_hz.clamp(center - room, center + room)
+        } else {
+            center
+        };
+        Self {
+            center_hz,
+            span_hz,
+            revision: self.revision,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpectrumMapping {
+    pub first_bin_hz: f64,
+    pub bin_hz: f64,
+    pub view_low_hz: f64,
+    pub view_high_hz: f64,
+}
+
+/// Half-band Blackman FIR. Evaluate only nonzero coefficients, and only on
+/// retained samples. This leaves the central 80% of each output band usable.
+struct HalfBand {
+    history: [Complex32; 63],
+    taps: Vec<(usize, f32)>,
+    at: usize,
+    odd: bool,
+    filled: usize,
+}
+
+impl HalfBand {
+    fn new() -> Self {
+        let taps: Vec<_> = (0..63)
+            .filter_map(|n| {
+                let x = n as i32 - 31;
+                let impulse = if x == 0 {
+                    0.5
+                } else if x % 2 == 0 {
+                    return None;
+                } else {
+                    (std::f32::consts::FRAC_PI_2 * x as f32).sin()
+                        / (std::f32::consts::PI * x as f32)
+                };
+                let phase = TAU * n as f32 / 62.0;
+                Some((
+                    n,
+                    impulse * (0.42 - 0.5 * phase.cos() + 0.08 * (2.0 * phase).cos()),
+                ))
+            })
+            .collect();
+        let sum = taps.iter().map(|(_, tap)| tap).sum::<f32>();
+        Self {
+            history: [Complex32::default(); 63],
+            taps: taps.into_iter().map(|(n, h)| (n, h / sum)).collect(),
+            at: 0,
+            odd: false,
+            filled: 0,
+        }
+    }
+
+    fn push(&mut self, sample: Complex32) -> Option<Complex32> {
+        self.history[self.at] = sample;
+        self.filled = (self.filled + 1).min(63);
+        self.odd = !self.odd;
+        let output = if self.odd && self.filled == 63 {
+            let mut sum = Complex32::default();
+            for &(n, h) in &self.taps {
+                let index = if n <= self.at {
+                    self.at - n
+                } else {
+                    self.at + 63 - n
+                };
+                sum += self.history[index] * h;
+            }
+            Some(sum)
+        } else {
+            None
+        };
+        self.at = (self.at + 1) % 63;
+        output
+    }
+}
+
+struct NarrowSpectrum {
+    oscillator: Complex32,
+    step: Complex32,
+    since_normalized: u16,
+    stages: Vec<HalfBand>,
+    fft: Arc<dyn Fft<f32>>,
+    window: Vec<f32>,
+    normalization: f32,
+    buffer: Vec<Complex32>,
+    scratch: Vec<Complex32>,
+    power: Vec<f32>,
+    filled: usize,
+    skip: usize,
+    stride: usize,
+    initialized: bool,
+}
+
+impl NarrowSpectrum {
+    fn new(rate: u32, offset_hz: f64, stages: usize, channel_rate: f64, bins: usize) -> Self {
+        let fft = FftPlanner::new().plan_fft_forward(bins);
+        let window: Vec<_> = (0..bins)
+            .map(|i| 0.5 - 0.5 * (TAU * i as f32 / (bins - 1) as f32).cos())
+            .collect();
+        let normalization = window.iter().sum::<f32>().powi(2);
+        Self {
+            oscillator: Complex32::new(1.0, 0.0),
+            step: Complex32::from_polar(
+                1.0,
+                (-std::f64::consts::TAU * offset_hz / f64::from(rate)) as f32,
+            ),
+            since_normalized: 0,
+            stages: (0..stages).map(|_| HalfBand::new()).collect(),
+            scratch: vec![Complex32::default(); fft.get_inplace_scratch_len()],
+            fft,
+            window,
+            normalization,
+            buffer: vec![Complex32::default(); bins],
+            power: vec![0.0; bins],
+            filled: 0,
+            skip: 0,
+            stride: bins.max((channel_rate / 8.0).ceil() as usize),
+            initialized: false,
+        }
+    }
+
+    fn push(&mut self, samples: &[Complex32], mut emit: impl FnMut(Vec<u8>)) {
+        let bins = self.buffer.len();
+        'input: for &sample in samples {
+            let mut sample = sample * self.oscillator;
+            self.oscillator *= self.step;
+            self.since_normalized += 1;
+            if self.since_normalized == 512 {
+                self.oscillator /= self.oscillator.norm();
+                self.since_normalized = 0;
+            }
+            for stage in &mut self.stages {
+                let Some(next) = stage.push(sample) else {
+                    continue 'input;
+                };
+                sample = next;
+            }
+            if self.skip != 0 {
+                self.skip -= 1;
+                continue;
+            }
+            self.buffer[self.filled] = sample * self.window[self.filled];
+            self.filled += 1;
+            if self.filled != bins {
+                continue;
+            }
+            self.fft
+                .process_with_scratch(&mut self.buffer, &mut self.scratch);
+            let row = (0..bins)
+                .map(|k| {
+                    let power = self.buffer[(k + bins / 2) % bins].norm_sqr() / self.normalization;
+                    self.power[k] = if self.initialized {
+                        0.65 * self.power[k] + 0.35 * power
+                    } else {
+                        power
+                    };
+                    let db = (10.0 * self.power[k].max(1e-11).log10()).clamp(-110.0, 0.0);
+                    ((db + 110.0) * 255.0 / 110.0).round() as u8
+                })
+                .collect();
+            self.initialized = true;
+            self.filled = 0;
+            self.skip = self.stride - bins;
+            emit(row);
+        }
+    }
+}
+
+enum ZoomEngine {
+    Full(Box<Spectrum>),
+    Narrow(NarrowSpectrum),
+}
+
+/// A zoom computes new, physically narrower FFT bins rather than enlarging
+/// the full-span bitmap. Create a fresh instance on an RF or viewport change.
+pub struct ZoomSpectrum {
+    engine: ZoomEngine,
+    mapping: SpectrumMapping,
+    first: usize,
+    end: usize,
+}
+
+impl ZoomSpectrum {
+    pub fn new(source_center: i64, rate: u32, view: ScopeView) -> Self {
+        let view = view.clamped(source_center, rate);
+        let mut channel_rate = f64::from(rate);
+        let mut stages = 0;
+        while channel_rate / 2.0 >= 1.25 * view.span_hz {
+            channel_rate /= 2.0;
+            stages += 1;
+        }
+        let (engine, fft_center, bins) = if stages == 0 {
+            // Near full span, use the original FFT and select its visible bins.
+            (
+                ZoomEngine::Full(Box::new(Spectrum::new(rate))),
+                source_center as f64,
+                BINS,
+            )
+        } else {
+            let mut bins = 4096;
+            while bins as f64 / channel_rate > 0.256 && bins > 256 {
+                bins /= 2;
+            }
+            (
+                ZoomEngine::Narrow(NarrowSpectrum::new(
+                    rate,
+                    view.center_hz - source_center as f64,
+                    stages,
+                    channel_rate,
+                    bins,
+                )),
+                view.center_hz,
+                bins,
+            )
+        };
+        let bin_hz = channel_rate / bins as f64;
+        let fft_low = fft_center - channel_rate / 2.0;
+        let view_low_hz = view.center_hz - view.span_hz / 2.0;
+        let view_high_hz = view.center_hz + view.span_hz / 2.0;
+        let first = (((view_low_hz - fft_low) / bin_hz - 0.5).ceil() as usize).min(bins - 1);
+        let end =
+            (((view_high_hz - fft_low) / bin_hz + 0.5).ceil() as usize).clamp(first + 1, bins);
+        Self {
+            engine,
+            mapping: SpectrumMapping {
+                first_bin_hz: fft_low + first as f64 * bin_hz,
+                bin_hz,
+                view_low_hz,
+                view_high_hz,
+            },
+            first,
+            end,
+        }
+    }
+
+    pub fn mapping(&self) -> SpectrumMapping {
+        self.mapping
+    }
+
+    pub fn push(&mut self, samples: &[Complex32], mut emit: impl FnMut(Vec<u8>)) {
+        let (first, end) = (self.first, self.end);
+        match &mut self.engine {
+            ZoomEngine::Full(full) => full.push(samples, |row| emit(row[first..end].to_vec())),
+            ZoomEngine::Narrow(narrow) => {
+                narrow.push(samples, |row| emit(row[first..end].to_vec()))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::*;
+
+    #[test]
+    fn zoom_resolves_tones_and_rejects_alias_at_both_rf_offsets() {
+        let source_center = 14_050_000;
+        for offset in [-200_000., 200_000.] {
+            let rate = 2_048_000;
+            let view = ScopeView {
+                center_hz: source_center as f64 + offset,
+                span_hz: 32_000.,
+                revision: 1,
+            };
+            let mut zoom = ZoomSpectrum::new(source_center, rate, view);
+            let map = zoom.mapping();
+            assert_eq!(map.bin_hz, 15.625);
+            let mut row = Vec::new();
+            let mut full = Spectrum::new(rate);
+            let mut coarse = [0; BINS];
+            let iq: Vec<_> = (0..rate / 8)
+                .map(|n| {
+                    let tone = |amplitude, hz: f64| {
+                        Complex32::from_polar(
+                            amplitude,
+                            (std::f64::consts::TAU * hz * f64::from(n) / f64::from(rate))
+                                .rem_euclid(std::f64::consts::TAU)
+                                as f32,
+                        )
+                    };
+                    tone(0.3, offset + 156.25)
+                        + tone(0.25, offset + 281.25)
+                        + tone(0.4, offset + 65_000.)
+                })
+                .collect();
+            for chunk in iq.chunks(1739) {
+                full.push(chunk, |r| coarse = r);
+                zoom.push(chunk, |r| row = r);
+            }
+            let idx =
+                |hz: f64| ((view.center_hz + hz - map.first_bin_hz) / map.bin_hz).round() as usize;
+            let a = idx(156.25_f64);
+            let b = idx(281.25_f64);
+            assert!(row[a] > 220 && row[b] > 220);
+            assert!(row[a] > row[a - 1] && row[a] > row[a + 1]);
+            assert!(row[b] > row[b - 1] && row[b] > row[b + 1]);
+            assert_eq!(b - a, 8);
+            assert!(row[idx(218.75_f64)] + 50 < row[a]);
+            assert!(
+                row[idx(1000.0_f64)] < 100,
+                "aliased blocker: {}",
+                row[idx(1000.0_f64)]
+            );
+            let coarse_center = ((source_center as f64 + offset - bin_hz(source_center, rate, 0))
+                / 1000.)
+                .round() as usize;
+            assert!(coarse[coarse_center] > coarse[coarse_center - 1]);
+            assert!(coarse[coarse_center] > coarse[coarse_center + 1]);
+
+            // Deliberately remove the anti-alias taps. The same RF blocker
+            // must become a strong +1 kHz ghost under this mutation.
+            if offset > 0.0 {
+                let mut mutant = ZoomSpectrum::new(source_center, rate, view);
+                let ZoomEngine::Narrow(narrow) = &mut mutant.engine else {
+                    panic!("crop-only FFT")
+                };
+                for stage in &mut narrow.stages {
+                    stage.taps = vec![(0, 1.0)];
+                }
+                let mut aliased = Vec::new();
+                mutant.push(&iq, |r| aliased = r);
+                assert!(
+                    aliased[idx(1000.0)] > 220,
+                    "alias oracle failed to distinguish decimation without filtering"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn viewport_clamps_and_honors_nonintegral_bin_mapping() {
+        for side in [-1.0, 1.0] {
+            let view = ScopeView {
+                center_hz: 14_050_000.0 + side * 240_000.0,
+                span_hz: 31_003.0,
+                revision: 7,
+            };
+            let view = view.clamped(14_050_000, 250_050);
+            let spectrum = ZoomSpectrum::new(14_050_000, 250_050, view);
+            let m = spectrum.mapping();
+            assert_eq!(view.revision, 7);
+            assert_eq!(m.view_high_hz - m.view_low_hz, 31_003.0);
+            assert!(m.view_low_hz >= 14_050_000.0 - 125_025.0);
+            assert!(m.view_high_hz <= 14_050_000.0 + 125_025.0);
+            assert!((m.first_bin_hz - m.view_low_hz).abs() <= m.bin_hz / 2.0);
+        }
+    }
+}
