@@ -19,7 +19,7 @@ const BLOCK_SAMPLES: usize = 16_384;
 const SOCKET_POLL: Duration = Duration::from_millis(200);
 const SOCKET_IDLE: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceInfo {
     pub rate_hz: u32,
     pub rf_center_hz: i64,

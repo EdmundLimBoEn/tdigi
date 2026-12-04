@@ -503,6 +503,152 @@ fn gaps_reset_pending_symbols_and_publish_slice_state() {
 }
 
 #[test]
+fn reacquires_tone_and_timing_between_stations() {
+    for (first, second) in [(8., 40.), (40., 8.)] {
+        let mut samples = audio("CQ TEST", first, 650.0, f32::INFINITY, 0.0);
+        // Fixture tail (2 s) plus next leading silence (0.5 s).
+        samples.extend(audio("CQ TEST", second, 850.0, f32::INFINITY, 0.0));
+        let events = decode_audio(&samples, &mut CwDecoder::new(START));
+        assert_eq!(text(&events), "CQ TEST CQ TEST", "{first} -> {second}");
+        let first_events = &events[..7];
+        let second_events = &events[8..];
+        verify(first_events, "CQ TEST", first, 650.0);
+        verify(second_events, "CQ TEST", second, 850.0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn paused_live_cw_consumer_does_not_stall_ft8() {
+    use std::{fs, os::unix::fs::PermissionsExt, sync::mpsc, thread, time::Duration as Wait};
+
+    struct LiveSource {
+        samples: Vec<Complex32>,
+        index: usize,
+        paused: mpsc::Receiver<()>,
+    }
+    impl IqSource for LiveSource {
+        fn info(&self) -> SourceInfo {
+            SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: 14_000_000,
+                start_utc: START,
+            }
+        }
+        fn is_live(&self) -> bool {
+            true
+        }
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            if self.index == 2 * RATE as usize {
+                self.paused.recv_timeout(Wait::from_secs(180))?;
+            }
+            if self.index == self.samples.len() {
+                return Ok(None);
+            }
+            let first = self.index;
+            self.index = (first + RATE as usize).min(self.samples.len());
+            Ok(Some(IqBlock {
+                first_index: first as u64,
+                samples: self.samples[first..self.index].to_vec(),
+            }))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let jt9 = dir.path().join("jt9");
+    fs::write(
+        &jt9,
+        r#"#!/bin/sh
+for wav do :; done
+slot=${wav%.wav}
+echo "${slot#*_} -12 -0.2 1200 ~  CQ K1ABC FN42"
+echo '<DecodeFinished> 0 1 0'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&jt9, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let expected = "E".repeat(260);
+    let samples = iq(&expected, 40., OFFSET as f32 + 700., f32::INFINITY, 0.);
+    let sample_count = samples.len() as u64;
+    let (pause, paused) = mpsc::sync_channel(1);
+    let session = Session::new_multi(
+        Box::new(LiveSource {
+            samples,
+            index: 0,
+            paused,
+        }),
+        &[
+            Slice {
+                name: "cw".into(),
+                mode: Mode::Cw,
+                offset_hz: OFFSET,
+                decoder: "cw".into(),
+            },
+            Slice {
+                name: "ft8".into(),
+                mode: Mode::Ft8,
+                offset_hz: 0,
+                decoder: "jt9".into(),
+            },
+        ],
+        &jt9,
+    )
+    .unwrap();
+    let progress = session.progress();
+    let mut cw = String::new();
+    let mut digital = Vec::new();
+    let mut paused_stats = None;
+    let error = session
+        .run_received(
+            &Cancel::new(),
+            |record| match record {
+                ReceiveRecord::Cw(record) => {
+                    if cw.is_empty() {
+                        pause.send(()).unwrap();
+                        // Resume only after both FT8 slots have completed, or on
+                        // timeout so the old blocking implementation can fail cleanly.
+                        let deadline = Instant::now() + Wait::from_secs(180);
+                        loop {
+                            let snapshot = progress.snapshot();
+                            if (snapshot.captured_samples == sample_count
+                                && snapshot.slots_decoded == 2)
+                                || Instant::now() >= deadline
+                            {
+                                paused_stats = Some(snapshot);
+                                break;
+                            }
+                            thread::sleep(Wait::from_millis(10));
+                        }
+                    }
+                    cw.push_str(&record.event.text);
+                }
+                ReceiveRecord::Digital(record) => digital.push(record),
+            },
+            |_| {},
+            None,
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("disconnected"), "{error}");
+    let paused = paused_stats.unwrap();
+    assert_eq!(paused.captured_samples, sample_count);
+    assert_eq!(paused.slots_decoded, 2);
+    assert!(paused.cw_events_dropped["cw"] > 0);
+    let final_stats = progress.snapshot();
+    assert_eq!(final_stats.cw_events_dropped.len(), 1);
+    assert_eq!(
+        cw.len() as u64 + final_stats.cw_events_dropped["cw"],
+        expected.len() as u64
+    );
+    assert_eq!(digital.len(), 2);
+    assert!(
+        digital
+            .iter()
+            .all(|record| record.slice == "ft8" && record.message == "CQ K1ABC FN42")
+    );
+}
+
+#[test]
 fn stopping_receiver_a_does_not_reset_receiver_b_with_same_local_ids() {
     use crate::{
         listen::{ListenMode, NullSink, VfoPlan},

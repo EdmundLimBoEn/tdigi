@@ -1,8 +1,11 @@
-use super::SessionEvent;
+use super::{CentreRetune, SessionEvent};
 use crate::{
     Cancel, Result,
     listen::{AudioSink, AudioSinkStats, Demodulator, ListenMode, VfoPlan},
-    radio::{CentreProvenance, RfFootprint, TuningCapability, plan_center, usable_half_width},
+    radio::{
+        CentreProvenance, RetuneOutcome, RfFootprint, TuningCapability, plan_center, slice_usable,
+        usable_half_width,
+    },
     source::{IqBlock, IqSource, SourceInfo},
     spectrum::{ScopeView, SpectrumMapping, ZoomSpectrum},
 };
@@ -47,6 +50,7 @@ pub struct MonitorControl(Arc<Mutex<Requests>>);
 
 #[derive(Default)]
 struct Requests {
+    band: Option<CentreRetune>,
     listen: Option<ListenCommand>,
     view: Option<(ScopeView, Option<u64>)>,
 }
@@ -59,6 +63,9 @@ struct ListenCommand {
 }
 
 impl MonitorControl {
+    pub fn retune_band(&self, request: CentreRetune) {
+        self.0.lock().unwrap().band = Some(request);
+    }
     pub fn listen(&self, revision: u64, enabled: bool, plan: VfoPlan) {
         self.0.lock().unwrap().listen = Some(ListenCommand {
             revision,
@@ -392,6 +399,86 @@ impl Runtime {
         self.publish(tx)
     }
 
+    pub(super) fn take_band(&mut self) -> Option<CentreRetune> {
+        let mut requests = self.control.0.lock().unwrap();
+        let band = requests.band.take()?;
+        if let Some(listen) = requests.listen.take() {
+            self.state.revision = self.state.revision.max(listen.revision);
+        }
+        if let Some((view, _)) = requests.view.take() {
+            self.view.revision = self.view.revision.max(view.revision);
+        }
+        self.state.revision += 1;
+        Some(band)
+    }
+
+    pub(super) fn reject_band(
+        &mut self,
+        error: String,
+        tx: &mpsc::SyncSender<SessionEvent>,
+    ) -> Result<()> {
+        self.state.error = Some(error);
+        self.publish(tx)
+    }
+
+    pub(super) fn begin_band(
+        &mut self,
+        center: i64,
+        tx: &mpsc::SyncSender<SessionEvent>,
+    ) -> Result<()> {
+        self.state.error = None;
+        self.state.requested_center_hz = Some(center);
+        self.gap(tx)?;
+        self.state.phase = "settling";
+        self.publish(tx)
+    }
+
+    pub(super) fn finish_band(
+        &mut self,
+        outcome: RetuneOutcome,
+        preferred_dial: i64,
+        tx: &mpsc::SyncSender<SessionEvent>,
+    ) -> Result<()> {
+        let info = outcome.info;
+        let fits = |plan: &VfoPlan| {
+            plan.validate(info.rate_hz).is_ok()
+                && plan.footprint().is_ok_and(|(low_hz, high_hz)| {
+                    slice_usable(
+                        info.rf_center_hz,
+                        usable_half_width(info.rate_hz),
+                        RfFootprint { low_hz, high_hz },
+                    )
+                })
+        };
+        if !fits(&self.state.plan) {
+            self.state.plan.dial_hz = preferred_dial;
+            if !fits(&self.state.plan) {
+                self.state.plan.dial_hz = info.rf_center_hz;
+                if !fits(&self.state.plan) {
+                    self.state.enabled = false;
+                }
+            }
+        }
+        self.state.phase = if self.state.enabled {
+            "tuning"
+        } else {
+            "disabled"
+        };
+        self.state.intentional_discard_samples += outcome.discarded_samples;
+        self.state.center_hz = info.rf_center_hz;
+        self.state.rate_hz = info.rate_hz;
+        self.state.centre_verified = outcome.provenance == CentreProvenance::Verified;
+        self.state.requested_center_hz = if self.state.centre_verified {
+            None
+        } else {
+            Some(info.rf_center_hz)
+        };
+        let revision = self.view.revision + 1;
+        self.view = ScopeView::full(info.rf_center_hz, info.rate_hz);
+        self.view.revision = revision;
+        self.publish(tx)
+    }
+
     pub(super) fn commands(
         &mut self,
         source: &mut dyn IqSource,
@@ -400,8 +487,14 @@ impl Runtime {
         tx: &mpsc::SyncSender<SessionEvent>,
         mut before_retune: impl FnMut(u64) -> Result<()>,
     ) -> Result<Option<CentreProvenance>> {
-        let requests = std::mem::take(&mut *self.control.0.lock().unwrap());
-        if let Some((view, expected_epoch)) = requests.view {
+        let (view_request, listen_request) = {
+            let mut queue = self.control.0.lock().unwrap();
+            if queue.band.is_some() {
+                return Ok(None);
+            }
+            (queue.view.take(), queue.listen.take())
+        };
+        if let Some((view, expected_epoch)) = view_request {
             if expected_epoch.is_none_or(|epoch| epoch == self.state.rf_epoch) {
                 self.view = view.clamped(source.info().rf_center_hz, source.info().rate_hz);
             } else {
@@ -415,7 +508,7 @@ impl Runtime {
             enabled,
             plan,
             coordinates,
-        }) = requests.listen
+        }) = listen_request
         else {
             return Ok(None);
         };
@@ -523,6 +616,9 @@ impl Runtime {
             self.audio
                 .offer(stamped.clone(), !live && self.offline_drain);
         }
-        self.scope.offer(stamped, !live && self.offline_drain);
+        self.scope.offer(
+            stamped,
+            !live && (self.offline_drain || !self.state.enabled),
+        );
     }
 }

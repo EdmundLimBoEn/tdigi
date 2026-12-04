@@ -113,6 +113,10 @@ function render(snapshot) {
     ["slots", "slotsDecoded"], ["dropped", "slotsDropped"], ["clipped", "clippedSamples"],
     ["captured", "capturedSamples"], ["lost", "droppedSamples"], ["overflows", "overflows"], ["unknown", "unknownGaps"]
   ]) text(id, state.counters?.[counter]?.toLocaleString() ?? "—");
+  const cwDrops = Object.entries(state.counters?.cwEventsDropped ?? {}).filter(([, count]) => count > 0);
+  el("cw-drops").hidden = !cwDrops.length;
+  text("cw-drops", cwDrops.length ? "Dropped CW events: " + cwDrops.map(([slice, count]) =>
+    `${slice} ${count.toLocaleString()}`).join("; ") : "");
   updateControls();
   showError(state.lastError);
   observe();
@@ -125,7 +129,8 @@ function applySnapshot(snapshot) {
   records = snapshot.records;
   recordWatermark = snapshot.sequence;
   feed.render(records, state, true);
-  if (snapshot.spectrum) scope.receive(snapshot.spectrum);
+  if (snapshot.spectrumHistory?.length) scope.receive(snapshot.spectrumHistory);
+  else if (snapshot.spectrum) scope.receive(snapshot.spectrum);
   observe();
 }
 
@@ -156,7 +161,6 @@ async function recoverHistory() {
 }
 
 function receiveSpectrum(frame) {
-  if (frame.sessionId !== state.sessionId) return;
   scope.receive(frame);
   observe();
 }
@@ -192,6 +196,8 @@ function observe() {
       const node = el("heartbeat");
       if (!node.getClientRects().length || !el("swl").getClientRects().length) throw new Error("Smoke elements not visible");
       const spectrum = scope.observe();
+      const flatSpectrum = smokeReplay && state.phase === "finished" &&
+        state.effective?.rateHz === 2048000 && spectrum.rows >= 80 ? scope.flatMutation() : null;
       let regression = null, heightResize = null;
       if (smokeReplay && !smokeCloseActive && state.phase === "finished" && records.length === 2) {
         regression = await completedReplayChecks();
@@ -201,11 +207,23 @@ function observe() {
       smokeSent = await invoke("smoke_observed", { observation: {
         heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
         error: el("error").hidden ? null : el("error").textContent,
-        rows: feed.observe(), spectrum, regression, heightResize, performance: perfResult ?? null, layout: observeLayout()
+        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: observeLayout()
       }});
     } catch (error) { showError(error); smokeSent = false; }
     finally { observationRunning = false; }
   }));
+}
+
+function txControls() {
+  return [...document.querySelectorAll("button, input, select, [role=button]")].filter(node => {
+    const associated = [...(node.labels ?? [])].map(label => label.textContent);
+    for (const id of (node.getAttribute("aria-labelledby") ?? "").split(/\s+/)) {
+      if (id) associated.push(el(id)?.textContent);
+    }
+    return /\b(?:TX|Tune|PTT|Transmit)\b/i.test([
+      node.textContent, node.value, node.id, node.title, node.getAttribute("aria-label"), ...associated
+    ].join(" "));
+  });
 }
 
 function observeLayout() {
@@ -214,9 +232,11 @@ function observeLayout() {
     panels: [...el("panels").children].filter(visible).map(pane => ({
       mode: pane.dataset.mode, slices: pane.dataset.slices, active: pane.dataset.active,
       meta: pane.querySelector(".meta").textContent,
+      transcript: pane.querySelector(".cw-transcript:not([hidden])")?.textContent ?? null,
+      headers: [...pane.querySelectorAll("table thead th[scope=col]")].map(th => th.textContent),
       rows: [...pane.querySelectorAll(".row")].map(row => ({
         mode: row.dataset.mode, utc: row.children[0].textContent, sgt: row.children[1].textContent,
-        message: row.lastElementChild.textContent, cq: row.classList.contains("cq")
+        message: row.lastElementChild.textContent, cq: row.classList.contains("cq"), dtFits: row.children[3].scrollWidth <= row.children[3].clientWidth
       }))
     })),
     markers: [...el("markers").children].filter(visible).map(marker => ({
@@ -227,8 +247,7 @@ function observeLayout() {
     bands: [...el("bands").children].filter(visible).map(button => ({ name: button.textContent, selected: button.getAttribute("aria-pressed") === "true" })),
     status: document.querySelector(".statusbar").innerText,
     gridColumns: getComputedStyle(el("panels")).gridTemplateColumns,
-    txControls: [...document.querySelectorAll("button, input, select, [role=button]")].filter(node =>
-      /\b(?:TX|Tune|PTT|Transmit)\b/i.test(node.textContent + " " + node.id + " " + node.getAttribute("aria-label"))).map(node => node.outerHTML)
+    txControls: txControls().map(node => node.outerHTML)
   };
 }
 
@@ -358,6 +377,13 @@ async function resizeWaterfallHeight() {
 }
 
 async function completedReplayChecks() {
+  const hiddenTune = document.createElement("input");
+  hiddenTune.type = "button";
+  hiddenTune.value = "Tune";
+  hiddenTune.hidden = true;
+  document.body.append(hiddenTune);
+  const hiddenTuneRejected = txControls().includes(hiddenTune);
+  hiddenTune.remove();
   const before = scope.observe();
   const width = scope.canvas.style.width;
   scope.canvas.style.width = "75%";
@@ -381,7 +407,7 @@ async function completedReplayChecks() {
   el("bands").querySelector('[data-meters="40"]').click();
   while (commandPending) await paint();
   await paint();
-  return { before, resized, tabForward, tabBackward, status: el("receiver-status").textContent,
+  return { before, resized, tabForward, tabBackward, hiddenTuneRejected, status: el("receiver-status").textContent,
     source: el("source").textContent, after: scope.observe() };
 }
 

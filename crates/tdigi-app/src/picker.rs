@@ -103,6 +103,7 @@ pub struct Requested {
     pub dial_hz: i64,
     pub gain: Option<GainSetting>,
     pub slices: Vec<RequestedSlice>,
+    pub planned_slices: Vec<RequestedSlice>,
     pub station_call: Option<String>,
 }
 
@@ -114,6 +115,7 @@ pub struct RequestedSlice {
     pub offset_hz: i64,
     pub dial_hz: i64,
     pub decoder: String,
+    pub decoder_available: bool,
 }
 
 #[derive(Serialize)]
@@ -215,25 +217,30 @@ fn receive_slices(rate_hz: u32, center_hz: i64, offset_hz: i64) -> Vec<Slice> {
         decoder: "jt9".into(),
         offset_hz,
     }];
-    // The existing picker edits the primary FT8 dial. Add the matching FT4
-    // dial when the receive plan covers both working frequencies.
-    let Some(ft4_dial) = center_hz.checked_add(offset_hz).and_then(|dial| {
+    // Activate implemented band slices only when the actual IQ passband covers them.
+    let Some(band) = center_hz.checked_add(offset_hz).and_then(|dial| {
         tdigi_core::bands::PRESETS
             .iter()
-            .find(|band| band.ft8_hz == dial)?
-            .ft4_hz
+            .find(|band| band.ft8_hz == dial)
     }) else {
         return slices;
     };
-    if let Some(ft4_offset) = ft4_dial.checked_sub(center_hz)
-        && validate_channel(rate_hz, ft4_offset).is_ok()
-    {
-        slices.push(Slice {
-            name: "ft4".into(),
-            mode: Mode::Ft4,
-            decoder: "jt9".into(),
-            offset_hz: ft4_offset,
-        });
+    for preset in band.slices() {
+        let mode = match preset.mode {
+            "FT4" => Mode::Ft4,
+            "CW" => Mode::Cw,
+            _ => continue,
+        };
+        if let Some(offset_hz) = (band.center_hz + preset.offset_hz).checked_sub(center_hz)
+            && validate_channel(rate_hz, offset_hz).is_ok()
+        {
+            slices.push(Slice {
+                name: preset.name.into(),
+                mode,
+                decoder: preset.decoder.into(),
+                offset_hz,
+            });
+        }
     }
     slices
 }
@@ -499,6 +506,48 @@ impl Applied {
             ),
         };
         let offset_hz = self.config.slices[0].offset_hz;
+        let dial_hz = center_hz + offset_hz;
+        let slices: Vec<_> = self
+            .config
+            .slices
+            .iter()
+            .map(|slice| RequestedSlice {
+                name: slice.name.clone(),
+                mode: slice.mode.to_string(),
+                offset_hz: slice.offset_hz,
+                dial_hz: center_hz + slice.offset_hz,
+                decoder: slice.decoder.clone(),
+                decoder_available: true,
+            })
+            .collect();
+        let planned_slices = if self.config.source.is_live() {
+            tdigi_core::bands::PRESETS
+                .iter()
+                .find(|band| band.ft8_hz == dial_hz)
+                .map(|band| {
+                    band.slices()
+                        .filter(|slice| {
+                            !slices
+                                .iter()
+                                .any(|configured| configured.mode == slice.mode)
+                        })
+                        .map(|slice| {
+                            let dial_hz = band.center_hz + slice.offset_hz;
+                            RequestedSlice {
+                                name: slice.name.into(),
+                                mode: slice.mode.into(),
+                                offset_hz: dial_hz - center_hz,
+                                dial_hz,
+                                decoder: slice.decoder.into(),
+                                decoder_available: false,
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         Requested {
             direct_sampling: matches!(
                 self.config.source,
@@ -512,20 +561,10 @@ impl Applied {
             rate_hz,
             center_hz,
             offset_hz,
-            dial_hz: center_hz + offset_hz,
+            dial_hz,
             gain,
-            slices: self
-                .config
-                .slices
-                .iter()
-                .map(|slice| RequestedSlice {
-                    name: slice.name.clone(),
-                    mode: slice.mode.to_string(),
-                    offset_hz: slice.offset_hz,
-                    dial_hz: center_hz + slice.offset_hz,
-                    decoder: slice.decoder.clone(),
-                })
-                .collect(),
+            slices,
+            planned_slices,
             station_call: self.config.station_call().map(str::to_owned),
         }
     }

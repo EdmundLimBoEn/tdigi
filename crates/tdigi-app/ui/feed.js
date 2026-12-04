@@ -1,4 +1,4 @@
-import { modes, configuredSlices, sessionPlan, modeKey, freq } from "./modes.js";
+import { modes, configuredSlices, plannedSlices, sessionPlan, modeKey, freq } from "./modes.js";
 
 const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
   timeZone, year: "numeric", month: "2-digit", day: "2-digit",
@@ -28,23 +28,42 @@ export class Feed {
       const meta = element("span", "meta");
       const engine = element("span", "engine");
       header.append(element("span", "m " + mode.key, mode.name), meta, engine);
-      const cols = element("div", "cols");
-      for (const name of (mode.key === "cw" ? ["UTC", "SGT", "Freq", "Text"] : ["UTC", "SGT", "dB", "DT", "Freq", "Message"])) cols.append(element("span", "", name));
+      const cols = element("tr", "cols");
+      for (const name of ["UTC", "SGT", "dB", "DT", "Freq", "Message"]) {
+        const th = element("th", "", name);
+        th.scope = "col";
+        cols.append(th);
+      }
+      const table = element("table", "decode-table");
+      table.setAttribute("aria-label", mode.name);
+      const head = element("thead", "");
+      head.append(cols);
+      const body = element("tbody", "");
+      table.append(head, body);
       const rows = element("div", "rows");
       rows.tabIndex = 0;
       rows.setAttribute("aria-label", mode.name + " Activity");
       const empty = element("p", "empty");
-      pane.append(header, cols, rows);
+      rows.append(table, empty);
+      pane.append(header);
+      const transcript = mode.key === "cw" ? element("p", "cw-transcript") : null;
+      if (transcript) {
+        transcript.setAttribute("aria-label", "CW text");
+        transcript.hidden = true;
+        pane.append(transcript);
+      }
+      pane.append(rows);
       this.grid.append(pane);
-      this.panels.set(mode.key, { pane, meta, engine, rows, empty });
+      this.panels.set(mode.key, { pane, meta, engine, rows, body, empty, transcript });
     }
   }
 
   render(records, state, force = false) {
     if (!state) return;
     const slices = configuredSlices(state);
+    const planned = plannedSlices(state);
     const call = sessionPlan(state)?.stationCall;
-    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, call, state.effective?.decoderPath, state.sessionId]);
+    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.sliceStates, state.effective?.decoderPath, state.sessionId]);
     if (!force && key === this.key) return;
     this.key = key;
     this.records = records;
@@ -57,47 +76,51 @@ export class Feed {
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
       const pauseLabels = {outsideUsableSpan: "Outside usable span", centreUnverified: "Centre unverified"};
       const paused = configured.filter(slice => pauseLabels[slice.phase]);
-      const available = configured.length > paused.length && Boolean(state.effective && (mode === "cw" || state.effective.decoderPath));
+      const available = configured.some(slice => slice.decoderAvailable && state.sliceStates?.[slice.name] && !pauseLabels[slice.phase]);
+      const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);
       const latestCw = mode === "cw" ? retained.at(-1) : null;
       const count = available ? (latestCw?.wpm != null ? "~" + Math.round(latestCw.wpm) + " WPM" : retained.length + " decodes") : "Inactive";
       const reasons = [...new Set(paused.map(slice => pauseLabels[slice.phase]))];
-      panel.meta.textContent = configured.length ? configured.map(slice => freq(slice.dialHz)).join(" / ") + " · " +
-        (paused.length === configured.length ? reasons.join(" / ") : [count, ...reasons].join(" · ")) : "Inactive";
+      panel.meta.textContent = displayed.length ? displayed.map(slice => freq(slice.dialHz)).join(" / ") + " · " +
+        (configured.length && paused.length === configured.length ? reasons.join(" / ") : [count, ...reasons].join(" · ")) : "Inactive";
       panel.meta.title = panel.meta.textContent;
       panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
       panel.engine.title = configured.length && mode !== "cw" ? state.effective?.decoderPath ?? "" : "";
+      if (panel.transcript) {
+        const lines = configured.map(slice => {
+          const message = retained.filter(record => record.slice === slice.name).map(record => record.message).join("");
+          return message && (configured.length > 1 ? slice.name + ": " + message : message);
+        }).filter(Boolean);
+        panel.transcript.textContent = lines.join("\n");
+        panel.transcript.hidden = !lines.length;
+      }
       const fragment = document.createDocumentFragment();
       for (const record of [...visible].reverse()) {
-        const row = element("div", "row");
+        const row = element("tr", "row");
         row.dataset.session = record.sessionId;
         row.dataset.mode = record.mode;
         if (cq(record)) row.classList.add("cq");
-        else if (call && record.message.split(/\s+/).includes(call.toUpperCase())) row.classList.add("own");
+        else if (call && record.message.split(/\s+/).some(token => token.replace(/^<([^<>]+)>$/, "$1").toUpperCase() === call.toUpperCase())) row.classList.add("own");
         const stamp = new Date(record.slotUtc);
         for (const formatter of [utc, sgt]) {
           const full = formatter.format(stamp);
-          const time = element("span", "time", full.match(/\d{2}:\d{2}:\d{2}/)[0].replaceAll(":", ""));
+          const time = element("td", "time", full.match(/\d{2}:\d{2}:\d{2}/)[0].replaceAll(":", ""));
           time.title = full;
           row.append(time);
         }
-        const isCw = record.mode === "CW";
-        const rf = freq(record.dialHz + (isCw ? record.toneHz ?? record.dfHz : record.dfHz));
-        const df = element("span", "fr", isCw ? rf : String(record.dfHz));
-        df.title = rf;
-        if (isCw && record.confidence != null && record.confidence < .5) row.classList.add("low-confidence");
-        const message = element("span", "message", record.message);
+        const df = element("td", "fr", String(record.dfHz));
+        df.title = freq(record.dialHz + (record.mode === "CW" ? record.toneHz ?? record.dfHz : record.dfHz));
+        if (record.mode === "CW" && record.confidence != null && record.confidence < .5) row.classList.add("low-confidence");
+        const message = element("td", "message", record.message);
         message.title = record.message;
-        if (isCw) row.append(df, message);
-        else row.append(element("span", "db", String(record.snrDb ?? "")), element("span", "dt", record.dtS?.toFixed(2) ?? ""), df, message);
+        row.append(element("td", "db", record.snrDb == null ? "—" : String(record.snrDb)), element("td", "dt", record.dtS == null ? "—" : record.dtS.toFixed(2)), df, message);
         fragment.append(row);
       }
-      if (!visible.length && configured.length) {
-        panel.empty.textContent = retained.length ? "No CQ messages in retained activity" : "No decoded messages yet.";
-        fragment.append(panel.empty);
-      }
-      panel.rows.replaceChildren(fragment);
+      panel.empty.hidden = visible.length > 0 || !configured.length;
+      if (!panel.empty.hidden) panel.empty.textContent = retained.length ? "No CQ messages in retained activity" : "No decoded messages yet.";
+      panel.body.replaceChildren(fragment);
     }
   }
 
@@ -107,12 +130,9 @@ export class Feed {
       const bounds = row.getBoundingClientRect();
       return bounds.width > 0 && bounds.height > 0 && bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
     }).map(row => {
-      const cw = row.dataset.mode === "CW";
-      const [utc, sgt] = row.children;
-      const [df, message] = Array.from(row.children).slice(-2);
+      const [utc, sgt, db, dt, df, message] = row.children;
       return { sessionId: Number(row.dataset.session), cells: [
-        utc.title, sgt.title, row.dataset.mode, df.title, df.textContent,
-        cw ? "" : row.children[2].textContent, cw ? "" : row.children[3].textContent, message.textContent
+        utc.title, sgt.title, row.dataset.mode, df.title, df.textContent, db.textContent, dt.textContent, message.textContent
       ] };
     });
   }

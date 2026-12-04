@@ -157,7 +157,10 @@ pub struct Counters {
     unknown_gaps: u64,
     slots_decoded: u64,
     slots_dropped: u64,
+    slots_dropped_by_slice: std::collections::BTreeMap<String, u64>,
+    slots_failed_by_slice: std::collections::BTreeMap<String, u64>,
     clipped_samples: u64,
+    cw_events_dropped: BTreeMap<String, u64>,
 }
 impl From<SessionStats> for Counters {
     fn from(stats: SessionStats) -> Self {
@@ -168,7 +171,10 @@ impl From<SessionStats> for Counters {
             unknown_gaps: stats.unknown_gaps,
             slots_decoded: stats.slots_decoded,
             slots_dropped: stats.slots_dropped,
+            slots_dropped_by_slice: stats.slots_dropped_by_slice,
+            slots_failed_by_slice: stats.slots_failed_by_slice,
             clipped_samples: stats.clipped_samples,
+            cw_events_dropped: stats.cw_events_dropped,
         }
     }
 }
@@ -254,6 +260,7 @@ pub struct Snapshot {
     pub status: Status,
     pub records: VecDeque<Arc<Record>>,
     pub spectrum: Option<Arc<SpectrumFrame>>,
+    pub spectrum_history: VecDeque<Arc<SpectrumFrame>>,
 }
 
 impl std::ops::Deref for Snapshot {
@@ -390,6 +397,7 @@ pub struct Updates {
     pub status: Status,
     pub records: Vec<Arc<Record>>,
     pub spectrum: Option<Arc<SpectrumFrame>>,
+    pub spectrum_frames: Vec<Arc<SpectrumFrame>>,
 }
 
 fn no_selection() -> CommandError {
@@ -457,10 +465,21 @@ impl Controller {
             .as_ref()
             .filter(|f| frame != Some((f.session_id, f.sequence)))
             .cloned();
+        let spectrum_frames = state
+            .spectrum_history
+            .iter()
+            .filter(|row| {
+                frame.is_none_or(|(session, sequence)| {
+                    session != row.session_id || sequence < row.sequence
+                })
+            })
+            .cloned()
+            .collect();
         Updates {
             status: state.status.clone(),
             records,
             spectrum,
+            spectrum_frames,
         }
     }
 
@@ -578,6 +597,7 @@ impl Controller {
             state.spectrum = None;
             state.listen = None;
             state.scope_view = None;
+            state.spectrum_history.clear();
             state.last_error = None;
             state.counters = None;
             state.decoded_records = 0;
@@ -737,6 +757,7 @@ impl Controller {
             inner.progress = Some(session.progress());
             inner.monitor = Some(control.clone());
         }
+        let retain_history = requested.source == "file";
         let observe = |info: SourceInfo,
                        epoch: u64,
                        view: ScopeView,
@@ -755,7 +776,7 @@ impl Controller {
             state.sequence += 1;
             state.spectrum_sequence += 1;
             state.spectrum_produced += u64::from(!bins.is_empty());
-            state.spectrum = Some(Arc::new(SpectrumFrame {
+            let frame = Arc::new(SpectrumFrame {
                 session_id: generation,
                 sequence: state.spectrum_sequence,
                 dial_hz: effective.dial_hz,
@@ -769,7 +790,22 @@ impl Controller {
                 bin_hz: mapping.bin_hz,
                 view_low_hz: mapping.view_low_hz,
                 view_high_hz: mapping.view_high_hz,
-            }));
+            });
+            state.spectrum = Some(frame.clone());
+            // Replay produces FFTs in captured time, not wall time. Keep only
+            // bounded contiguous history so the wall-clock IPC gate does not
+            // reduce a 15-second recording to a few painted rows.
+            if retain_history {
+                if state.spectrum_history.back().is_some_and(|old| {
+                    old.epoch != frame.epoch || old.view_revision != frame.view_revision
+                }) {
+                    state.spectrum_history.clear();
+                }
+                if state.spectrum_history.len() == 256 {
+                    state.spectrum_history.pop_front();
+                }
+                state.spectrum_history.push_back(frame);
+            }
         };
         session
             .run_monitored(
@@ -805,6 +841,7 @@ impl Controller {
                                 .is_some_and(|old| old.rf_epoch != vfo.rf_epoch)
                             {
                                 state.spectrum = None;
+                                state.spectrum_history.clear();
                             }
                             if let Some(effective) = &mut state.effective {
                                 effective.center_hz = vfo.center_hz;
@@ -824,6 +861,7 @@ impl Controller {
                             state.listen = Some(vfo);
                             state.sequence += 1;
                         }
+                        SessionEvent::Diagnostic(diagnostic) => eprintln!("warning: {diagnostic}"),
                         _ => {}
                     }
                 },

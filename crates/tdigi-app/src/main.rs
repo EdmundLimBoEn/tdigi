@@ -66,6 +66,7 @@ struct Observation {
     error: Option<String>,
     rows: Vec<ObservedRow>,
     spectrum: ObservedSpectrum,
+    flat_spectrum: Option<ObservedSpectrum>,
     regression: Option<ReplayRegression>,
     height_resize: Option<HeightResize>,
     performance: Option<Performance>,
@@ -91,6 +92,8 @@ struct ObservedSpectrum {
     pixel_height: u32,
     pixels: Vec<u8>,
     row_samples: Vec<Vec<u8>>,
+    history_samples: Vec<Vec<u8>>,
+    painted_rows: u32,
     delivered: u64,
     drawn: u64,
     axis: String,
@@ -112,6 +115,7 @@ struct ReplayRegression {
     after: ObservedSpectrum,
     tab_forward: bool,
     tab_backward: bool,
+    hidden_tune_rejected: bool,
     status: String,
     source: String,
 }
@@ -323,6 +327,7 @@ fn smoke_observed(
         "error": observation.error,
         "rows": observation.rows,
         "spectrum": observation.spectrum,
+        "flatSpectrum": observation.flat_spectrum,
         "regression": observation.regression,
         "heightResize": observation.height_resize,
         "performance": observation.performance,
@@ -395,6 +400,7 @@ fn publish(app: AppHandle, controller: Controller) {
                 status: snapshot,
                 records,
                 spectrum,
+                spectrum_frames,
             } = controller.updates(last_record, last_frame);
             if last_state != Some(snapshot.sequence)
                 && app.emit_to("main", "tdigi-status", &snapshot).is_ok()
@@ -423,9 +429,15 @@ fn publish(app: AppHandle, controller: Controller) {
             }
             if let Some(frame) = spectrum
                 && gate.accept(Instant::now())
-                && app.emit_to("main", "tdigi-spectrum", &frame).is_ok()
             {
-                last_frame = Some((frame.session_id, frame.sequence));
+                let sent = if spectrum_frames.is_empty() {
+                    app.emit_to("main", "tdigi-spectrum", &frame)
+                } else {
+                    app.emit_to("main", "tdigi-spectrum", &spectrum_frames)
+                };
+                if sent.is_ok() {
+                    last_frame = Some((frame.session_id, frame.sequence));
+                }
             }
             if Instant::now() >= next_heartbeat {
                 heartbeat_sequence += 1;

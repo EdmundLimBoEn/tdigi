@@ -1,4 +1,4 @@
-#![allow(dead_code)] // Reuse the independent synthetic fixture helpers.
+#[allow(dead_code)]
 mod support;
 
 use num_complex::Complex32;

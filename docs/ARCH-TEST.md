@@ -61,9 +61,11 @@ To check both panels and shared-waterfall markers using the same generated
 RF capture, run the combined fixture from the matching source revision:
 
 ```sh
-TDIGI_COMBINED_FIXTURE_DIR="$PWD/demo-iq" cargo +1.100.1 test --locked -p tdigi-cli \
+fixture=$(mktemp -d)
+TDIGI_COMBINED_FIXTURE_DIR="$fixture" cargo +1.100.1 test --locked -p tdigi-cli \
     --release --test replay combined_replay_exact_messages -- --exact
-tdigi-desktop --replay "$PWD/examples/m3-ft8-ft4-file.yaml"
+sed 's@../demo-iq/combined.cf32@combined.cf32@' examples/m3-ft8-ft4-file.yaml > "$fixture/replay.yaml"
+tdigi-desktop --replay "$fixture/replay.yaml"
 ```
 
 Expect two rows in FT8 (`CQ K1ABC FN42`, `K1ABC W9XYZ -12`) and two
@@ -96,7 +98,7 @@ cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol,
 scripts/smoke-ui.sh --app "$PWD/target/release/tdigi-desktop"
 ```
 
-The smoke launches the real webview under Xvfb, waits for a terminal DOM observation, verifies the actual visible activity cells and max-pooled waterfall RGB against the M1 fixture oracle, and captures the still-mapped combined FT8/FT4 window at 1440×900 as `tdigi-replay.png`, plus `tdigi-replay-comparison.png` (actual replay | mockup 1) in the printed output directory. It verifies the configured slice markers and mode panels against the real replay, including a valid fixture with its FT4 slice removed. It checks frozen-waterfall resizing, Settings keyboard focus wrapping, and completed-session attribution after selecting a different receiver. A paced synthetic localhost receiver measures delivered FPS, produced-but-skipped frames, delivered-but-undrawn frames and desktop process-tree CPU over at least five seconds; see `performance.json`. No connected radio is needed. It also tests a wrong-offset replay, invalid config, idle heartbeat and ordinary window close while a real jt9 child is active. CI includes the screenshot and JSON reports in `tdigi-native-linux-smoke` and in the Arch artifact under `smoke/`. To build the Debian package, run the following from the repository root:
+The smoke launches the real webview under Xvfb, waits for a terminal DOM observation, verifies the actual visible activity cells and max-pooled waterfall RGB against the M1 fixture oracle, and captures the still-mapped wide, 2.048 MS/s synthetic FT8/FT4/CW-carrier/AM-carrier spectrum window at 1440×900 as `tdigi-replay.png`, plus `tdigi-replay-comparison.png` (actual replay | mockup 1) in the printed output directory. It verifies configured slice markers and semantic mode tables against the golden actual replay, including an FT4-removed fixture, exact 40 m marker, hidden-Tune mutation, and a separate wide-spectrum capture with real sample-time history and signal/noise pixel contrast. It checks frozen-waterfall resizing, Settings keyboard focus wrapping, and completed-session attribution after selecting a different receiver. A paced synthetic localhost receiver measures delivered FPS, produced-but-skipped frames, delivered-but-undrawn frames and desktop process-tree CPU over at least five seconds; see `performance.json`. No connected radio is needed. It also tests a wrong-offset replay, invalid config, idle heartbeat and ordinary window close while a real jt9 child is active. CI includes the screenshot and JSON reports in `tdigi-native-linux-smoke` and in the Arch artifact under `smoke/`. To build the Debian package, run the following from the repository root:
 
 ```sh
 cargo +1.100.1 install cargo-about --version 0.9.3 --locked --features cli

@@ -119,12 +119,14 @@ impl CwDecoder {
         self.fft
             .process_with_scratch(&mut self.bins, &mut self.scratch);
         let power = |k: usize| self.bins[k].norm_sqr();
-        if index.saturating_sub(self.last_mark) > 2 * u64::from(AUDIO_RATE_HZ)
+        if self.tone.is_some()
+            && index.saturating_sub(self.last_mark) > 2 * u64::from(AUDIO_RATE_HZ)
             && !self.stable
             && !self.candidate
         {
             self.tone = None;
             self.peak = 0.0;
+            self.clock.reset_acquisition();
         }
         let (lo, hi) = match self.tone {
             Some(hz) => ((hz - 85.0).max(self.min_hz), (hz + 85.0).min(self.max_hz)),
@@ -218,6 +220,16 @@ struct Timing {
 }
 
 impl Timing {
+    fn reset_acquisition(&mut self) {
+        self.observations.clear();
+        self.pending.clear();
+        self.dit = None;
+        self.pattern.clear();
+        self.last = None;
+        self.confidence = 0.0;
+        // Silence already committed the last symbol and marked the word boundary.
+    }
+
     fn advance(&mut self, pulse: Pulse, anchor: OffsetDateTime, out: &mut Vec<CwEvent>) {
         if pulse.mark && !(12.0..=850.0).contains(&pulse.ms) {
             self.pattern.clear();

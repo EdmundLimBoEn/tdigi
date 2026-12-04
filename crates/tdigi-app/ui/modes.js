@@ -11,13 +11,17 @@ export const modeKey = mode => modes.find(item => item.name.toLowerCase() === mo
 export const freq = hz => (hz / 1e6).toFixed(6);
 export const sessionPlan = state => state.sessionId ? state.sessionRequested : state.requested;
 
-export function configuredSlices(state) {
+function slicesOf(state, field) {
   const plan = sessionPlan(state);
   const center = plan?.centerHz ?? state.effective?.centerHz;
-  return (plan?.slices ?? []).map(slice => ({
-    ...slice, dialHz: state.sliceStates?.[slice.name]?.dialHz ?? slice.dialHz ?? center + slice.offsetHz,
-    phase: state.sliceStates?.[slice.name]?.phase, key: modeKey(slice.mode)
-  }));
+  return (plan?.[field] ?? []).map(slice => {
+    const dialHz = slice.dialHz ?? center + slice.offsetHz;
+    const live = state.sliceStates?.[slice.name];
+    return {...slice, dialHz, phase: live?.dialHz == null || live.dialHz === dialHz ? live?.phase : undefined, key: modeKey(slice.mode)};
+  });
 }
+
+export const configuredSlices = state => slicesOf(state, "slices");
+export const plannedSlices = state => slicesOf(state, "plannedSlices");
 
 export const bandFor = (bands, hz) => bands.find(band => hz >= band.lowHz && hz <= band.highHz);

@@ -280,33 +280,49 @@ fn run(cli: Cli) -> Result<()> {
     let stats = match open_source(config.source, &cancel) {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
-        Ok(source) => Session::new_multi(source, &config.slices, &jt9)?.run_received(
-            &cancel,
-            |record| match record {
-                tdigi_core::session::ReceiveRecord::Digital(decode) => println!("{decode}"),
-                tdigi_core::session::ReceiveRecord::Cw(record) => println!(
-                    "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
-                    record.event.utc,
-                    record.slice,
-                    record.dial_hz,
-                    record.event.tone_hz,
-                    record.event.wpm,
-                    record.event.confidence,
-                    record.event.text
-                ),
-            },
-            |diagnostic| match diagnostic {
-                tdigi_core::session::Diagnostic::DroppedSlot(utc) => {
-                    eprintln!("warning: dropped overloaded live slot {utc}")
+        Ok(source) => {
+            let session = Session::new_multi(source, &config.slices, &jt9)?;
+            let progress = session.progress();
+            let result = session.run_received(
+                &cancel,
+                |record| match record {
+                    tdigi_core::session::ReceiveRecord::Digital(decode) => println!("{decode}"),
+                    tdigi_core::session::ReceiveRecord::Cw(record) => println!(
+                        "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
+                        record.event.utc,
+                        record.slice,
+                        record.dial_hz,
+                        record.event.tone_hz,
+                        record.event.wpm,
+                        record.event.confidence,
+                        record.event.text
+                    ),
+                },
+                |diagnostic| eprintln!("warning: {diagnostic}"),
+                None,
+            );
+            for (slice, count) in progress.snapshot().cw_events_dropped {
+                if count > 0 {
+                    eprintln!(
+                        "warning: dropped {count} overloaded live CW events on slice {slice}"
+                    );
                 }
-            },
-            None,
-        )?,
+            }
+            result?
+        }
     };
     eprintln!(
         "SWL: decoded {} slots, dropped {}, clipped {} samples",
         stats.slots_decoded, stats.slots_dropped, stats.clipped_samples
     );
+    for (slice, dropped) in &stats.slots_dropped_by_slice {
+        let failed = stats.slots_failed_by_slice[slice];
+        if *dropped > 0 || failed > 0 {
+            eprintln!(
+                "SWL: slice {slice}: dropped {dropped} queued slots, {failed} decoder failures"
+            );
+        }
+    }
     Ok(())
 }
 

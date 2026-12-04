@@ -2,6 +2,7 @@
 use serde::Serialize;
 
 pub const PRESET_RATE: u32 = 2_048_000;
+pub const CW_AUDIO_HZ: i64 = 700;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,7 +33,7 @@ impl BandPreset {
             ("ft8", "FT8", Some(self.ft8_hz), "jt9"),
             ("ft4", "FT4", self.ft4_hz, "jt9"),
             ("js8", "JS8Call", self.js8_hz, "js8call"),
-            ("cw", "CW", Some(self.cw_hz), "cw"),
+            ("cw", "CW", Some(self.cw_hz - CW_AUDIO_HZ), "cw"),
         ]
         .into_iter()
         .filter_map(move |(name, mode, dial, decoder)| {
@@ -86,7 +87,7 @@ pub const PRESETS: &[BandPreset] = &[
     BandPreset {
         meters: 40,
         low_hz: 7_000_000,
-        high_hz: 7_300_000,
+        high_hz: 7_200_000,
         center_hz: 7_010_000,
         ft8_hz: 7_074_000,
         ft4_hz: Some(7_047_500),
@@ -192,6 +193,8 @@ mod tests {
         assert_eq!(PRESETS.len(), 10);
         for band in PRESETS {
             assert!(valid(*band), "{band:?}");
+            let cw = band.slices().find(|slice| slice.mode == "CW").unwrap();
+            assert_eq!(band.center_hz + cw.offset_hz + CW_AUDIO_HZ, band.cw_hz);
             assert!(!valid(BandPreset {
                 center_hz: band.ft8_hz,
                 ..*band
@@ -203,5 +206,10 @@ mod tests {
         }
         assert!(preset(160).unwrap().ft4_hz.is_none());
         assert!(preset(60).unwrap().js8_hz.is_none());
+        assert!(
+            !PRESETS
+                .iter()
+                .any(|band| (band.low_hz..=band.high_hz).contains(&7_250_000))
+        );
     }
 }

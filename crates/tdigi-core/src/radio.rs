@@ -62,7 +62,7 @@ impl TuningCapability {
 
 /// A successful retune begins a fresh segment at index zero. A requested
 /// centre does not authorize frequency-labelled decoding.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetuneOutcome {
     pub info: SourceInfo,
     pub provenance: CentreProvenance,
