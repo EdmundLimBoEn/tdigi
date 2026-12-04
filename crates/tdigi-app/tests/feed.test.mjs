@@ -13,29 +13,47 @@ const mockup = read("../../../docs/mockups/tdigi-1-contest.html");
 const monitor = read("../ui/monitor.css");
 assert.deepEqual(paletteTokens(monitor), paletteTokens(mockup));
 // Canonicalize equivalent spellings, including alpha and shorthand hex.
+// Reject colour forms that this palette checker cannot canonicalize.
+const namedColors = new Set(`aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen accentcolor accentcolortext activetext buttonborder buttonface buttontext canvas canvastext field fieldtext graytext highlight highlighttext linktext mark marktext selecteditem selecteditemtext visitedtext activeborder activecaption appworkspace background buttonhighlight buttonshadow captiontext inactiveborder inactivecaption inactivecaptiontext infobackground infotext menu menutext scrollbar threeddarkshadow threedface threedhighlight threedlightshadow threedshadow window windowframe windowtext`.split(" "));
+const unsupportedColorFunction = /(?<![\w-])(?:hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|device-cmyk|contrast-color)\s*\(/i;
+const checkColorSyntax = source => {
+  assert(!unsupportedColorFunction.test(source), `Unsupported CSS colour function: ${source}`);
+  for (const [word] of source.matchAll(/(?<![\w-#])[a-z][\w-]*/gi))
+    assert(!namedColors.has(word.toLowerCase()), `Unsupported named CSS colour: ${word}`);
+};
 const colorPattern = /#[\da-f]{8}\b|#[\da-f]{6}\b|#[\da-f]{4}\b|#[\da-f]{3}\b|rgba?\([^)]*\)|\btransparent\b/gi;
-const colors = source => [...source.matchAll(colorPattern)].map(([literal]) => {
-  if (literal.toLowerCase() === "transparent") return "0,0,0,0";
-  if (literal.startsWith("#")) {
-    let hex = literal.slice(1);
-    if (hex.length <= 4) hex = [...hex].map(c => c + c).join("");
-    const rgba = hex.match(/../g).map(c => parseInt(c, 16));
-    return [...rgba.slice(0, 3), rgba.length === 4 ? rgba[3] / 255 : 1].join(",");
-  }
-  const rgba = literal.slice(literal.indexOf("(") + 1, -1).split(/[,/\s]+/).filter(Boolean).map(Number);
-  assert(rgba.length === 3 || rgba.length === 4, `Unsupported colour: ${literal}`);
-  return [...rgba.slice(0, 3), rgba[3] ?? 1].join(",");
-});
+const colors = source => {
+  checkColorSyntax(source);
+  return [...source.matchAll(colorPattern)].map(([literal]) => {
+    if (literal.toLowerCase() === "transparent") return "0,0,0,0";
+    if (literal.startsWith("#")) {
+      let hex = literal.slice(1);
+      if (hex.length <= 4) hex = [...hex].map(c => c + c).join("");
+      const rgba = hex.match(/../g).map(c => parseInt(c, 16));
+      return [...rgba.slice(0, 3), rgba.length === 4 ? rgba[3] / 255 : 1].join(",");
+    }
+    const rgba = literal.slice(literal.indexOf("(") + 1, -1).split(/[,/\s]+/).filter(Boolean).map(Number);
+    assert(rgba.every(Number.isFinite) && (rgba.length === 3 || rgba.length === 4), `Unsupported colour: ${literal}`);
+    return [...rgba.slice(0, 3), rgba[3] ?? 1].join(",");
+  });
+};
 const styles = html => [
   ...[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map(m => m[1]),
   ...[...html.matchAll(/\bstyle=(["'])([\s\S]*?)\1/gi)].map(m => m[2])
 ].join("\n");
 const scripts = html => [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]).join("\n");
 const declarations = css => [...css.matchAll(/(?:^|[;{])\s*[-\w]+\s*:\s*([^;{}]+)/gm)].map(m => m[1]).join("\n");
-const jsColors = js => [...js.matchAll(/(["'`])((?:\\.|(?!\1)[^\\])*)\1/g)].flatMap(([, , value]) =>
-  colors(value.trim().match(/^(?:#[\da-f]{3,8}|rgba?\([^)]*\)|transparent)$/i) || /gradient\(/i.test(value) ?
-    value : declarations(value))
-);
+const jsColors = js => [...js.matchAll(/(["'`])((?:\\.|(?!\1)[^\\])*)\1/g)].flatMap(({ 2: value, index }) => {
+  // Canvas and style colour assignments are not arbitrary UI strings (e.g. "gray" mode).
+  const colorAssignment = /(?:fillStyle|strokeStyle|[Cc]olor|background|addColorStop)\s*(?:=|\([^,]*,)\s*$/.test(js.slice(0, index));
+  const literal = /^(?:#[\da-f]{3,8}|rgba?\([^)]*\)|transparent)$/i.test(value.trim());
+  return colors(colorAssignment || literal || unsupportedColorFunction.test(value) || /gradient\(/i.test(value) ?
+    value : declarations(value));
+});
+for (const replacement of ["rebeccapurple", "hsl(270 50% 40%)", "color-mix(in srgb, #fff, #000)"]) {
+  assert.throws(() => colors(declarations(`body { color: ${replacement}; }`)), /Unsupported/);
+  assert.throws(() => jsColors(`ctx.fillStyle = "${replacement}";`), /Unsupported/);
+}
 const allowed = new Set(colors(declarations(styles(mockup))).concat(jsColors(scripts(mockup))));
 const rgb = channels => [...Uint8ClampedArray.from(channels), 1].join(",");
 const mockupCmap = mockup.match(/function cmap\(v\)\{[\s\S]*?\n  \}/)[0];
