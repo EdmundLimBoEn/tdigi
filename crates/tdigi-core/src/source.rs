@@ -9,6 +9,9 @@ use std::{
 };
 use time::OffsetDateTime;
 
+#[cfg(feature = "soapy")]
+pub mod soapy;
+
 const BLOCK_SAMPLES: usize = 16_384;
 const SOCKET_POLL: Duration = Duration::from_millis(200);
 const SOCKET_IDLE: Duration = Duration::from_secs(5);
@@ -26,9 +29,37 @@ pub struct IqBlock {
     pub samples: Vec<Complex32>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GapKind {
+    Overflow,
+    Corruption,
+    Discontinuity,
+}
+
+#[derive(Debug)]
+pub enum ReadOutcome {
+    Block(IqBlock),
+    /// A break in contiguous IQ. The count is present only when measured.
+    Gap {
+        kind: GapKind,
+        missing_samples: Option<u64>,
+    },
+    End,
+}
+
 pub trait IqSource: Send {
+    /// After a gap, the first good read updates start_utc to that block's origin.
     fn info(&self) -> SourceInfo;
+    fn gain_db(&self) -> Option<f64> {
+        None
+    }
     fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>>;
+    fn read_next(&mut self, cancel: &Cancel) -> Result<ReadOutcome> {
+        Ok(match self.read_block(cancel)? {
+            Some(block) => ReadOutcome::Block(block),
+            None => ReadOutcome::End,
+        })
+    }
     fn is_live(&self) -> bool {
         false
     }

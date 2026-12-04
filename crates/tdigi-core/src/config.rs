@@ -82,9 +82,110 @@ pub enum Source {
         #[serde(default = "auto_gain")]
         gain: String,
     },
+    Soapy {
+        driver: String,
+        serial: String,
+        #[serde(default)]
+        channel: usize,
+        rate: u32,
+        freq_hz: i64,
+        gain: SoapyGain,
+    },
+}
+
+/// Manual native gain is expressed in dB. rtl_tcp's YAML/CLI uses tenths of a dB.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "GainYaml")]
+pub enum SoapyGain {
+    Auto,
+    DriverDefault,
+    ManualDb(f64),
+}
+
+impl SoapyGain {
+    fn rtl_tcp_setting(self) -> Result<String> {
+        match self {
+            Self::Auto => Ok(auto_gain()),
+            Self::DriverDefault => Err("rtl_tcp requires auto or manual gain".into()),
+            Self::ManualDb(db) => {
+                let tenths = db * 10.0;
+                if !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&tenths)
+                    || (tenths - tenths.round()).abs() > 1e-6
+                {
+                    return Err("rtl_tcp manual gain must be in whole tenths of a dB".into());
+                }
+                Ok((tenths.round() as i32).to_string())
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum GainYaml {
+    Mode(String),
+    Manual { manual_db: f64 },
+}
+
+impl TryFrom<GainYaml> for SoapyGain {
+    type Error = &'static str;
+
+    fn try_from(value: GainYaml) -> std::result::Result<Self, Self::Error> {
+        match value {
+            GainYaml::Mode(mode) if mode == "auto" => Ok(Self::Auto),
+            GainYaml::Mode(mode) if mode == "driver_default" => Ok(Self::DriverDefault),
+            GainYaml::Manual { manual_db } if manual_db.is_finite() => {
+                Ok(Self::ManualDb(manual_db))
+            }
+            _ => Err("gain must be auto, driver_default or {manual_db: <finite dB>}"),
+        }
+    }
+}
+
+pub(crate) fn local_soapy_driver(driver: &str) -> bool {
+    let key = driver.trim().to_ascii_lowercase();
+    !key.is_empty() && !key.contains('\0') && key != "remote" && !key.contains("sdrplay")
 }
 
 impl Source {
+    pub fn is_live(&self) -> bool {
+        !matches!(self, Self::File { .. })
+    }
+
+    pub fn rate_and_center(&self) -> (u32, i64) {
+        match self {
+            Self::File { rate, freq_hz, .. }
+            | Self::RtlTcp { rate, freq_hz, .. }
+            | Self::Soapy { rate, freq_hz, .. } => (*rate, *freq_hz),
+        }
+    }
+
+    fn validate_settings(&self) -> Result<()> {
+        match self {
+            Self::RtlTcp { .. } => {
+                self.rtl_config()?;
+            }
+            Self::Soapy {
+                driver,
+                serial,
+                gain,
+                ..
+            } => {
+                if serial.contains('\0') {
+                    return Err("invalid Soapy driver/serial selector".into());
+                }
+                if !local_soapy_driver(driver) {
+                    return Err("invalid or excluded local Soapy driver".into());
+                }
+                if matches!(gain, SoapyGain::ManualDb(db) if !db.is_finite()) {
+                    return Err("manual gain must be finite".into());
+                }
+            }
+            Self::File { .. } => {}
+        }
+        Ok(())
+    }
+
     pub fn rtl_config(&self) -> Result<RtlConfig> {
         let Self::RtlTcp {
             endpoint,
@@ -148,6 +249,59 @@ impl Config {
             slices,
         }
     }
+
+    /// Replace the desktop receiver settings only after the whole new plan validates.
+    pub fn apply_receiver(
+        &mut self,
+        rate: u32,
+        freq_hz: i64,
+        offset_hz: i64,
+        gain: Option<SoapyGain>,
+    ) -> Result<()> {
+        let mut next = self.clone();
+        let [slice] = next.slices.as_mut_slice() else {
+            return Err("expected one receive slice".into());
+        };
+        slice.offset_hz = offset_hz;
+        match &mut next.source {
+            Source::File {
+                rate: captured_rate,
+                freq_hz: captured_center,
+                ..
+            } => {
+                if rate != *captured_rate || freq_hz != *captured_center || gain.is_some() {
+                    return Err("only the slice offset is adjustable for an IQ file".into());
+                }
+            }
+            Source::RtlTcp {
+                rate: new_rate,
+                freq_hz: new_center,
+                gain: new_gain,
+                ..
+            } => {
+                *new_rate = rate;
+                *new_center = freq_hz;
+                if let Some(setting) = gain {
+                    *new_gain = setting.rtl_tcp_setting()?;
+                }
+            }
+            Source::Soapy {
+                rate: new_rate,
+                freq_hz: new_center,
+                gain: new_gain,
+                ..
+            } => {
+                *new_rate = rate;
+                *new_center = freq_hz;
+                if let Some(setting) = gain {
+                    *new_gain = setting;
+                }
+            }
+        }
+        validate_desktop(&next)?;
+        *self = next;
+        Ok(())
+    }
 }
 
 fn auto_gain() -> String {
@@ -178,9 +332,7 @@ pub fn parse_config(input: &str) -> Result<Config> {
     let mut options = serde_saphyr::Options::default();
     options.strict_booleans = true;
     let config: Config = serde_saphyr::from_str_with_options(input, options)?;
-    if matches!(config.source, Source::RtlTcp { .. }) {
-        config.source.rtl_config()?;
-    }
+    config.source.validate_settings()?;
     Ok(config)
 }
 
@@ -220,11 +372,11 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
     if slice.mode != "FT8" || slice.decoder != "jt9" || slice.name.trim().is_empty() {
         return Err("M1 requires a named FT8 USB slice using jt9".into());
     }
-    let (rate, center) = match &config.source {
-        Source::File { rate, freq_hz, .. } if !live => (*rate, *freq_hz),
-        Source::RtlTcp { rate, freq_hz, .. } if live => (*rate, *freq_hz),
-        _ => return Err("source type does not match replay/live command".into()),
-    };
+    if config.source.is_live() != live {
+        return Err("source type does not match replay/live command".into());
+    }
+    config.source.validate_settings()?;
+    let (rate, center) = config.source.rate_and_center();
     validate_channel(rate, slice.offset_hz)?;
     if center <= 0
         || center
@@ -234,6 +386,20 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
         return Err("invalid RF center or dial frequency".into());
     }
     Ok(())
+}
+
+#[cfg(not(feature = "soapy"))]
+const NO_SOAPY: &str = "SoapySDR is unavailable in this build. Select an IQ file or rtl_tcp.";
+
+pub fn validate_desktop(config: &Config) -> Result<()> {
+    if matches!(config.source, Source::RtlTcp { bias_tee: true, .. }) {
+        return Err("desktop receive requires bias_tee: false".into());
+    }
+    #[cfg(not(feature = "soapy"))]
+    if matches!(config.source, Source::Soapy { .. }) {
+        return Err(NO_SOAPY.into());
+    }
+    validate(config, config.source.is_live())
 }
 
 pub fn open_source(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
@@ -257,12 +423,128 @@ pub fn open_source(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>>
             },
         )?),
         Source::RtlTcp { .. } => Box::new(RtlSource::connect(source.rtl_config()?, cancel)?),
+        #[cfg(feature = "soapy")]
+        Source::Soapy {
+            driver,
+            serial,
+            channel,
+            rate,
+            freq_hz,
+            gain,
+        } => {
+            use crate::source::soapy::{SoapySource, resolve};
+            let device = resolve(&driver, &serial, cancel)?;
+            Box::new(SoapySource::open(
+                &device, channel, rate, freq_hz, gain, cancel,
+            )?)
+        }
+        #[cfg(not(feature = "soapy"))]
+        Source::Soapy { .. } => return Err(NO_SOAPY.into()),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    const SOAPY_YAML: &str = include_str!("../../../examples/m2-soapy.yaml");
+
+    #[test]
+    fn native_yaml_preserves_identity_and_uses_db() {
+        let config =
+            parse_config(&SOAPY_YAML.replace("gain: auto", "gain: {manual_db: 19.7}")).unwrap();
+        validate(&config, true).unwrap();
+        assert!(validate(&config, false).is_err());
+        let Source::Soapy {
+            driver,
+            serial,
+            channel,
+            gain,
+            ..
+        } = config.source
+        else {
+            panic!("expected Soapy receiver")
+        };
+        assert_eq!(driver, "rtlsdr");
+        assert_eq!(serial, "00000001");
+        assert_eq!(channel, 0);
+        assert_eq!(gain, SoapyGain::ManualDb(19.7));
+        for bad in [
+            SOAPY_YAML.replace("type: soapy", "type: soapy\n  biastee: true"),
+            SOAPY_YAML.replace("driver: rtlsdr", "driver: SDRplay3"),
+            SOAPY_YAML.replace("driver: rtlsdr", "driver: remote"),
+            SOAPY_YAML.replace("driver: rtlsdr", "driver: ''"),
+            SOAPY_YAML.replace("  serial: \"00000001\"\n", ""),
+            SOAPY_YAML.replace("channel: 0", "channel: -1"),
+            SOAPY_YAML.replace("gain: auto", "gain: 197"),
+            SOAPY_YAML.replace("gain: auto", "gain: {manual_db: .nan}"),
+            SOAPY_YAML.replace("gain: auto", "gain: {manual_db: 20, lna: 15}"),
+            SOAPY_YAML.replace("gain: auto", "gain: {manual_db: .inf}"),
+        ] {
+            assert!(
+                parse_config(&bad).is_err(),
+                "accepted invalid config: {bad}"
+            );
+        }
+        for bad in [
+            SOAPY_YAML.replace("rate: 2048000", "rate: 2048001"),
+            SOAPY_YAML.replace("offset_hz: 24000", "offset_hz: 2048000"),
+        ] {
+            assert!(validate(&parse_config(&bad).unwrap(), true).is_err());
+        }
+    }
+
+    #[cfg(not(feature = "soapy"))]
+    #[test]
+    fn native_yaml_in_portable_build_explains_alternatives() {
+        let config = parse_config(SOAPY_YAML).unwrap();
+        let error = open_source(config.source, &Cancel::new())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.contains("unavailable") && error.contains("IQ file") && error.contains("rtl_tcp")
+        );
+    }
+
+    #[test]
+    fn receiver_apply_is_atomic_and_preserves_legacy_units() {
+        let rtl = include_str!("../../../examples/m1-rtl-tcp.yaml");
+        let mut config = parse_config(rtl).unwrap();
+        config
+            .apply_receiver(240_000, 7_050_000, 24_000, Some(SoapyGain::ManualDb(19.7)))
+            .unwrap();
+        let applied = config.source.rtl_config().unwrap();
+        assert_eq!(applied.gain, Gain::Manual(197));
+        assert_eq!(applied.rf_center_hz + config.slices[0].offset_hz, 7_074_000);
+        for (rate, offset, gain) in [
+            (480_000, 0, 20.0),
+            (240_000, 119_000, 20.0),
+            (240_000, 0, 12.34),
+            (240_000, 0, f64::NAN),
+        ] {
+            assert!(
+                config
+                    .apply_receiver(rate, 14_050_000, offset, Some(SoapyGain::ManualDb(gain)))
+                    .is_err()
+            );
+            assert_eq!(config.source.rate_and_center(), (240_000, 7_050_000));
+            assert_eq!(config.slices[0].offset_hz, 24_000);
+            assert_eq!(config.source.rtl_config().unwrap().gain, Gain::Manual(197));
+        }
+        let powered = parse_config(&rtl.replace("bias_tee: false", "bias_tee: true")).unwrap();
+        validate(&powered, true).unwrap();
+        assert!(
+            validate_desktop(&powered)
+                .unwrap_err()
+                .to_string()
+                .contains("bias_tee: false")
+        );
+        let mut file = parse_config(include_str!("../../../examples/m1-file.yaml")).unwrap();
+        assert!(file.apply_receiver(240_000, 7_050_000, 0, None).is_err());
+        file.apply_receiver(240_000, 14_050_000, -3_000, None)
+            .unwrap();
+        assert_eq!(file.slices[0].offset_hz, -3_000);
+    }
     #[test]
     fn rejects_non_regular_config_paths() {
         let temp = tempfile::tempdir().unwrap();

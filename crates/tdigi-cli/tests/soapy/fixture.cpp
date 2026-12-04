@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// A test-only Soapy module. Each serial models a different driver behaviour.
+#include <SoapySDR/Constants.h>
+#include <SoapySDR/Device.hpp>
+#include <SoapySDR/Errors.h>
+#include <SoapySDR/Registry.hpp>
+#include <SoapySDR/Version.hpp>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <complex>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <thread>
+
+namespace {
+using namespace std::chrono_literals;
+const std::string driver = "tdigi_fixture";
+const std::vector<std::string> serials = {"cf32", "cs16", "fallback", "gap", "unplug", "bad-rate",
+    "bad-frequency", "bad-scale", "setup-stall", "stream-stall", "overflow-stall", "corruption"};
+const size_t rate = 240000;
+const size_t shortRead = 3001;
+
+std::string root() {
+    const char *dir = std::getenv("TDIGI_TEST_SOAPY_DIR");
+    if (dir == nullptr) throw std::runtime_error("missing fixture directory");
+    return dir;
+}
+
+class Receiver final : public SoapySDR::Device {
+    std::string serial, format;
+    std::ifstream iq;
+    double appliedRate = 0, center = 0, gain = 0;
+    bool agc = false, active = false, waiting = false;
+    size_t reads = 0, sample = 0, faults = 0;
+    std::chrono::steady_clock::time_point drainDeadline;
+
+    void log(const std::string &event) const {
+        std::ofstream(root() + "/" + serial + ".log", std::ios::app) << event << '\n';
+    }
+
+public:
+    explicit Receiver(const std::string &id) : serial(id), iq(root() + "/sample.cf32", std::ios::binary) {
+        if (!iq) throw std::runtime_error("missing CF32 test input");
+        log("make");
+    }
+    ~Receiver() override { log("unmake"); }
+    std::string getDriverKey() const override { return driver; }
+    std::string getHardwareKey() const override { return "TDIGI test receiver"; }
+    size_t getNumChannels(int dir) const override { return (dir == SOAPY_SDR_RX || serial == "stream-stall") ? 1 : 0; }
+    std::vector<std::string> getStreamFormats(int, size_t) const override {
+        // List CS16 first to detect code that assumes the first advertised format is preferable.
+        if (serial == "cs16" || serial == "bad-scale") return {"CS16"};
+        return {"CS16", "CF32"};
+    }
+    std::string getNativeStreamFormat(int, size_t, double &fullScale) const override {
+        fullScale = serial == "bad-scale" ? 0.0 : 2048.0;
+        return "CS16";
+    }
+    SoapySDR::RangeList getSampleRateRange(int, size_t) const override { return {{rate, rate}}; }
+    void setSampleRate(int, size_t, double hz) override {
+        if (serial == "setup-stall") {
+            log("setting-rate");
+            const auto deadline = std::chrono::steady_clock::now() + 2s;
+            while (!std::ifstream(root() + "/resume-setup") && std::chrono::steady_clock::now() < deadline)
+                std::this_thread::sleep_for(5ms);
+        }
+        appliedRate = hz + (serial == "bad-rate" ? 23 : 0);
+    }
+    double getSampleRate(int, size_t) const override { return appliedRate; }
+    SoapySDR::RangeList getFrequencyRange(int, size_t) const override { return {{100000, 30000000}}; }
+    void setFrequency(int, size_t, double hz, const SoapySDR::Kwargs &) override {
+        center = hz + (serial == "bad-frequency" ? 500000 : 0);
+    }
+    double getFrequency(int, size_t) const override { return center; }
+    std::vector<std::string> listGains(int, size_t) const override { return {"TUNER"}; }
+    SoapySDR::Range getGainRange(int, size_t) const override { return {0, 40, 0.1}; }
+    bool hasGainMode(int, size_t) const override { return true; }
+    void setGainMode(int, size_t, bool mode) override { agc = mode; log(mode ? "auto" : "manual"); }
+    bool getGainMode(int, size_t) const override { return agc; }
+    void setGain(int, size_t, double db) override { gain = db; log("gain " + std::to_string(db)); }
+    double getGain(int, size_t) const override { return gain; }
+
+    SoapySDR::Stream *setupStream(int dir, const std::string &fmt, const std::vector<size_t> &channels,
+                                  const SoapySDR::Kwargs &) override {
+        if (dir != SOAPY_SDR_RX || channels != std::vector<size_t>{0} ||
+            (fmt != "CF32" && fmt != "CS16") || (serial == "cs16" && fmt != "CS16"))
+            throw std::runtime_error("unsupported channel or format");
+        if (serial == "fallback" && fmt == "CF32") {
+            log("reject-CF32");
+            throw std::runtime_error("CF32 conversion unavailable");
+        }
+        format = fmt;
+        log(fmt);
+        return reinterpret_cast<SoapySDR::Stream *>(this);
+    }
+    size_t getStreamMTU(SoapySDR::Stream *) const override { return 8192; }
+    void closeStream(SoapySDR::Stream *) override { log("close"); }
+    int activateStream(SoapySDR::Stream *, int, long long, size_t) override {
+        active = true;
+        log("activate");
+        return 0;
+    }
+    int deactivateStream(SoapySDR::Stream *, int, long long) override {
+        active = false;
+        log("deactivate");
+        return 0;
+    }
+
+    int readStream(SoapySDR::Stream *, void *const *buffers, size_t n, int &flags,
+                   long long &timeNs, long timeoutUs) override {
+        if (!active || timeoutUs <= 0 || timeoutUs > 1000000) return SOAPY_SDR_STREAM_ERROR;
+        flags = 0;
+        timeNs = 0;
+        ++reads;
+        if (serial == "cf32" && reads == 1) return SOAPY_SDR_TIMEOUT;
+        if (serial == "cf32" && reads == 2) return 0;
+        if (reads > 1 && (serial == "stream-stall" || serial == "overflow-stall")) {
+            if (!waiting) log("waiting");
+            waiting = true;
+            std::this_thread::sleep_for(std::chrono::microseconds(timeoutUs));
+            return serial == "stream-stall" ? SOAPY_SDR_TIMEOUT : SOAPY_SDR_OVERFLOW;
+        }
+        if (reads == 2 && serial == "corruption") return SOAPY_SDR_CORRUPTION;
+        if (reads > 1 && serial == "unplug") return SOAPY_SDR_STREAM_ERROR;
+
+        size_t count = std::min(n, shortRead);
+        if (serial == "gap" && faults < 2) {
+            const size_t breakAt = 14 * rate;
+            if (sample == breakAt) {
+                ++faults;
+                if (faults == 1) return SOAPY_SDR_OVERFLOW;
+                // A known-length CF32 corruption follows an unknown-length overflow.
+                count = std::min<size_t>(37, count);
+                std::fill_n(static_cast<std::complex<float> *>(buffers[0]), count,
+                            std::complex<float>(std::numeric_limits<float>::quiet_NaN(), 0));
+                iq.clear();
+                iq.seekg(0);
+                sample = 0;
+                return static_cast<int>(count);
+            }
+            count = std::min(count, breakAt - sample);
+        }
+        // Extra silence after the slot lets the receiver's FIR/resampler deliver its tail.
+        if (sample >= rate * 16) {
+            // Keep the live receiver on air until jt9 publishes the completed slot.
+            if (drainDeadline == std::chrono::steady_clock::time_point{})
+                drainDeadline = std::chrono::steady_clock::now() + 20s;
+            if (std::chrono::steady_clock::now() >= drainDeadline) return SOAPY_SDR_STREAM_ERROR;
+            std::this_thread::sleep_for(25ms);
+            count = 1;
+        }
+        std::vector<std::complex<float>> values(count);
+        iq.read(reinterpret_cast<char *>(values.data()), count * sizeof(values.front()));
+        if (format == "CF32") {
+            std::copy(values.begin(), values.end(), static_cast<std::complex<float> *>(buffers[0]));
+        } else {
+            auto *out = static_cast<std::complex<int16_t> *>(buffers[0]);
+            auto quantize = [](float v) {
+                return static_cast<int16_t>(std::lround(std::clamp(v, -1.f, 1.f) * 2048));
+            };
+            for (size_t i = 0; i < count; ++i) out[i] = {quantize(values[i].real()), quantize(values[i].imag())};
+        }
+        sample += count;
+        return static_cast<int>(count);
+    }
+};
+
+SoapySDR::KwargsList findDevices(const SoapySDR::Kwargs &args) {
+    SoapySDR::KwargsList found;
+    for (const auto &serial : serials) {
+        if (args.count("serial") && args.at("serial") != serial) continue;
+        found.push_back({{"driver", driver}, {"serial", serial}, {"label", "Test " + serial},
+                         {"fixture_key", "enumerated-only"}});
+    }
+    return found;
+}
+SoapySDR::Device *makeDevice(const SoapySDR::Kwargs &args) {
+    if (args.at("fixture_key") != "enumerated-only") throw std::runtime_error("lost enumerated selector");
+    return new Receiver(args.at("serial"));
+}
+SoapySDR::Registry registry(driver, findDevices, makeDevice, SOAPY_SDR_ABI_VERSION);
+}

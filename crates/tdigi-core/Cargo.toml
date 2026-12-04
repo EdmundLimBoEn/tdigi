@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+soapysdr = { version = "=0.5.1", optional = true, default-features = false }
 num-complex.workspace = true
 rubato.workspace = true
 hound.workspace = true
@@ -12,6 +13,9 @@ time.workspace = true
 tempfile.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = { version = "=2.2.0", default-features = false, features = ["deserialize"] }
+
+[features]
+soapy = ["dep:soapysdr"]
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
