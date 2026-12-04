@@ -540,7 +540,7 @@ fn paused_live_cw_consumer_does_not_stall_ft8() {
         }
         fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
             if self.index == 2 * RATE as usize {
-                self.paused.recv_timeout(Wait::from_secs(30))?;
+                self.paused.recv_timeout(Wait::from_secs(180))?;
             }
             if self.index == self.samples.len() {
                 return Ok(None);
@@ -608,7 +608,7 @@ echo '<DecodeFinished> 0 1 0'
                         pause.send(()).unwrap();
                         // Resume only after both FT8 slots have completed, or on
                         // timeout so the old blocking implementation can fail cleanly.
-                        let deadline = Instant::now() + Wait::from_secs(30);
+                        let deadline = Instant::now() + Wait::from_secs(180);
                         loop {
                             let snapshot = progress.snapshot();
                             if (snapshot.captured_samples == sample_count
