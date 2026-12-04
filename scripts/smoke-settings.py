@@ -130,8 +130,9 @@ def settings_run(stages,first):
                 if stage == "external-edit":
                     profile = settings_tmp / "profile/config.yaml"
                     contents = profile.read_text()
-                    assert "antenna: ''" in contents
-                    profile.write_text(contents.replace("antenna: ''", "antenna: External antenna", 1))
+                    empty_antenna = '  antenna: ""'
+                    assert empty_antenna in contents
+                    profile.write_text(contents.replace(empty_antenna, "  antenna: External antenna", 1))
                 (settings_tmp/(stage+".ready")).touch()
             assert process.wait(timeout=15)==0
         finally:
