@@ -481,11 +481,10 @@ mod native {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(10));
         }
-        let restored_config = Applied::restore(&config, &Cancel::new()).unwrap().unwrap();
-        // Stop first on real exclusive hardware; this fixture permits a second probe.
-        assert_eq!(restored_config.requested().dial_hz, 14_074_000);
         restored.stop(id);
         wait_for(&restored, Phase::Idle);
+        let restored_config = Applied::restore(&config, &Cancel::new()).unwrap().unwrap();
+        assert_eq!(restored_config.requested().dial_hz, 14_074_000);
         assert!(
             fs::read_to_string(dir.join("retune-ok.log"))
                 .unwrap()

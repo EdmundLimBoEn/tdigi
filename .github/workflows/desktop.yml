@@ -76,6 +76,8 @@ jobs:
         run: |
           bash scripts/smoke-ui.sh --app "$(command -v tdigi-desktop)" --out "$PWD/dist/native-smoke"
           (cd dist/native-smoke && sha256sum *.json *.png > SHA256SUMS)
+      - name: Reject retune and stale-slot mutations
+        run: bash scripts/test-band-retune-mutations.sh
       - uses: actions/upload-artifact@v4
         with:
           name: tdigi-deb-x86_64
