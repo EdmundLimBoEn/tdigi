@@ -669,6 +669,7 @@ echo '<DecodeFinished> 0 65 0'
                     phases.insert(state.slice, state.phase);
                 }
                 SessionEvent::Diagnostic(_) => {}
+                other => panic!("unexpected monitored event: {other:?}"),
             },
             None,
         )

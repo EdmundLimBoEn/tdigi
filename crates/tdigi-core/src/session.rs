@@ -1,4 +1,6 @@
 mod monitor;
+#[cfg(test)]
+mod monitor_tests;
 use crate::{
     Cancel, Decode, Result,
     config::{Slice, validate_slices},
@@ -218,6 +220,8 @@ const EVENT_CAPACITY: usize = 32;
 // record count (jt9 output itself is bounded). No callback runs under the lock.
 const DIGITAL_BATCH_CAPACITY: usize = 2;
 
+// Keep bounded live events inline so capture does not allocate a box per update.
+#[allow(clippy::large_enum_variant)]
 enum DeliveryItem {
     Event(SessionEvent),
     Digital {

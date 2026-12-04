@@ -483,6 +483,11 @@ mod native {
         controller
             .set_receiver(selected.config_revision, receiver(240_000, 7_050_000))
             .unwrap();
+        let mut cw = Applied::restore(&config, &Cancel::new()).unwrap().unwrap();
+        cw.config.slices.truncate(1);
+        cw.config.slices[0].mode = tdigi_core::decoder::Mode::Cw;
+        cw.config.slices[0].decoder = "cw".into();
+        cw.persist(&config).unwrap();
         let restored = Controller::default();
         restored.configure_startup(config.clone());
         restored.auto_start(dir.into()).unwrap();
@@ -496,6 +501,15 @@ mod native {
                 .contains("retune-ok")
         );
         assert_eq!(running.effective.as_ref().unwrap().dial_hz, 7_074_000);
+        assert!(
+            running
+                .effective
+                .as_ref()
+                .unwrap()
+                .decoder_path
+                .as_os_str()
+                .is_empty()
+        );
         let id = running.session_id;
         restored.select_band(running.config_revision, 20).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -504,6 +518,7 @@ mod native {
             assert_eq!(state.phase, Phase::Running, "{:?}", state.last_error);
             assert_eq!(state.session_id, id);
             if !state.retuning && state.effective.as_ref().unwrap().dial_hz == 14_074_000 {
+                assert_eq!(state.effective.as_ref().unwrap().decoder_path, decoder);
                 assert!(!state.decoding_paused);
                 break;
             }

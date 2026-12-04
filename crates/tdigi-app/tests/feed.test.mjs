@@ -143,14 +143,14 @@ const ctx = {
   createLinearGradient: () => ({ addColorStop: noop })
 };
 for (const id of ["waterfall", "trace"]) {
-  nodes[id] = { clientWidth: 4, clientHeight: 3, width: 8, height: 6, getContext: () => ctx };
+  nodes[id] = { dataset: {}, clientWidth: 4, clientHeight: 3, width: 8, height: 6, getContext: () => ctx };
 }
 for (const id of ["scope-status", "scale-floor", "scale-ceiling"]) nodes[id] = {};
 const scope = new Scope();
 scope.sessionId = 1;
 scope.delivered = scope.totalDrawn = 0;
 scope.renderScale = noop;
-const frame = (sequence, epoch, bins = [40, 60, 100, 50]) => ({ sessionId: 1, sequence, epoch, bins });
+const frame = (sequence, epoch, bins = [40, 60, 100, 50]) => ({ sessionId: 1, sequence, epoch, bins, rateHz: 2048, centerHz: 14050000, binHz: 512 });
 scope.receive(Array.from({ length: 1000 }, (_, i) => frame(i + 1, 0)));
 assert.equal(callbacks.length, 1);
 assert.deepEqual(scope.pendingFrames.map(f => f.sequence), [998, 999, 1000]);
@@ -182,7 +182,7 @@ const idleState = { ...state, phase: "idle", requested: replayPlan, sessionReque
   sessionRevision: 1, configRevision: 2, spectrumSequence: 1104 };
 feed.render([record], idleState);
 assert.equal(ft8.body.children.length, 0);
-assert.equal(ft8.meta.textContent, "7.074.000 · 0 decodes");
+assert.equal(ft8.meta.textContent, "7.074.000 · Inactive");
 assert.equal(displayPlan({ ...idleState, phase: "failed" }), replayPlan);
 scope.update(idleState);
 assert.equal(scope.needsRecovery(idleState), false);
