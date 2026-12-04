@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-case "${1:?Pass linux or windows}" in
+case "${1:?Pass linux, appimage or windows}" in
   linux) target=x86_64-unknown-linux-gnu; features=custom-protocol,soapy;;
+  appimage) target=x86_64-unknown-linux-gnu; features=custom-protocol;;
   windows) target=x86_64-pc-windows-msvc; features=custom-protocol;;
   *) exit 2;;
 esac

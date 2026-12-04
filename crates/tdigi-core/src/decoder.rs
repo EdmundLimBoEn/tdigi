@@ -226,23 +226,27 @@ impl Jt9Backend {
     }
 }
 
-// AppImage's library paths belong to the webview, not a host-installed decoder.
+// AppImage's GUI runtime and the private decoder must not load each other's libraries.
 #[cfg(target_os = "linux")]
 fn isolate_host_decoder(command: &mut Command, executable: &Path) {
     let Some(root) = env::var_os("APPDIR").and_then(|path| fs::canonicalize(path).ok()) else {
         return;
     };
-    if executable.starts_with(&root) {
-        return;
-    }
+    let bundled = root.join("usr/lib/TDIGI/decoders/ws/jt9");
+    let private = bundled
+        .canonicalize()
+        .is_ok_and(|path| path == executable && path.starts_with(&root));
     for key in [
         "PATH",
         "LD_LIBRARY_PATH",
         "QT_PLUGIN_PATH",
         "QT_QPA_PLATFORM_PLUGIN_PATH",
         "QML2_IMPORT_PATH",
+        "QML_IMPORT_PATH",
     ] {
-        if let Some(value) = env::var_os(key) {
+        if private && key != "PATH" {
+            command.env_remove(key);
+        } else if let Some(value) = env::var_os(key) {
             let paths = host_paths(&root, &value);
             if paths.is_empty() {
                 command.env_remove(key);
@@ -251,13 +255,77 @@ fn isolate_host_decoder(command: &mut Command, executable: &Path) {
             }
         }
     }
+    if private {
+        command.env("LD_LIBRARY_PATH", bundled.parent().unwrap().join("lib"));
+        command.env_remove("LD_PRELOAD");
+        command.env_remove("QT_QPA_PLATFORM");
+    } else if let Some(value) = env::var_os("LD_PRELOAD") {
+        // The loader accepts both colon- and whitespace-separated objects.
+        let value = value.to_string_lossy();
+        let paths = value
+            .split(|c: char| c == ':' || c.is_ascii_whitespace())
+            .filter(|entry| !entry.is_empty() && !inside_appdir(&root, Path::new(entry)))
+            .collect::<Vec<_>>();
+        if paths.is_empty() {
+            command.env_remove("LD_PRELOAD");
+        } else {
+            command.env("LD_PRELOAD", paths.join(":"));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn inside_appdir(root: &Path, path: &Path) -> bool {
+    // Resolve existing ancestors too: an injected symlink may lead to an absent subdir.
+    if path
+        .ancestors()
+        .find_map(|ancestor| fs::canonicalize(ancestor).ok())
+        .is_some_and(|ancestor| ancestor.starts_with(root))
+    {
+        return true;
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized.starts_with(root)
 }
 
 #[cfg(target_os = "linux")]
 fn host_paths(root: &Path, value: &std::ffi::OsStr) -> Vec<PathBuf> {
     env::split_paths(value)
-        .filter(|path| !fs::canonicalize(path).is_ok_and(|path| path.starts_with(root)))
+        .filter(|path| !path.as_os_str().is_empty() && !inside_appdir(root, path))
         .collect()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn appimage_paths_exclude_gui_and_empty_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("AppDir");
+    fs::create_dir(&root).unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    let external = dir.path().join("AppDir-other");
+    let absent = root.join("usr/lib/absent");
+    let inputs = [
+        PathBuf::new(),
+        alias.clone(),
+        alias.join("not-present"),
+        absent,
+        root.join("usr/../lib"),
+        external.clone(),
+    ];
+    assert_eq!(
+        host_paths(&root, &env::join_paths(inputs).unwrap()),
+        vec![external]
+    );
 }
 
 fn read_bounded(mut reader: impl Read, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {

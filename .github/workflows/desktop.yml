@@ -128,7 +128,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
@@ -142,7 +142,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Extract verified external decoder for tests only
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/tdigi-windows-cache
+          key: tdigi-win-${{ hashFiles('packaging/windows/msys2.lock.json','packaging/ws/inputs.lock.json') }}
+      - name: Build and stage the audited WS decoder
         shell: pwsh
         run: ./packaging/windows/stage.ps1
       - name: Install verified Tauri CLI
@@ -171,12 +175,75 @@ jobs:
         working-directory: crates/tdigi-app
         run: |
           cargo tauri --version
-          cargo tauri build --ci --bundles nsis --config ../../packaging/tauri-bundle.json -- --locked
-      - name: Verify silent install, real webview and external decoder
+          cargo tauri build --ci --bundles nsis --config ../../packaging/tauri-bundled-windows.json -- --locked
+      - name: Verify silent install, real webview, bundled decoder and missing DLL mutation
         shell: pwsh
         run: ./packaging/windows/check-installed.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: tdigi-windows-x86_64
           path: dist/windows/*
+          if-no-files-found: error
+
+  appimage-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/tdigi-appimage
+          key: tdigi-appimage-${{ hashFiles('packaging/appimage/Dockerfile', 'packaging/appimage/*.lock*', 'packaging/ws/inputs.lock.json', 'Cargo.lock') }}
+      - name: Build pinned Jammy AppImage and source pack
+        run: bash packaging/appimage/build.sh dist/appimage-build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tdigi-appimage-candidate
+          path: dist/appimage-build/
+          compression-level: 0
+          if-no-files-found: error
+
+  appimage-smoke:
+    needs: appimage-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:24.04
+            os: ubuntu
+          - image: archlinux:latest
+            os: arch
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tdigi-appimage-candidate
+          path: dist/appimage-build
+      - name: Check exact AppImage, bundled decoder replay and missing decoder mutation
+        run: bash packaging/appimage/smoke.sh '${{ matrix.image }}' dist/appimage-build 'dist/appimage-smoke/${{ matrix.os }}'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tdigi-appimage-smoke-${{ matrix.os }}
+          path: dist/appimage-smoke/${{ matrix.os }}
+          if-no-files-found: error
+
+  appimage-publish:
+    needs: appimage-smoke
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tdigi-appimage-candidate
+          path: dist/appimage-build
+      - name: Verify delivered files
+        working-directory: dist/appimage-build/product
+        run: sha256sum -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tdigi-appimage-x86_64
+          path: dist/appimage-build/product/
+          compression-level: 0
           if-no-files-found: error

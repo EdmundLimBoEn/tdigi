@@ -161,3 +161,22 @@ If a system-installed module crashes during an all-device scan, try the RTL-only
 - Screenshot of the monitor, receiver status line (source, sample rate, center/dial, phase), all loss counters, decoded FT8 rows and the remote comparison. Attach the captured `tdigi-desktop.log`. The waterfall is relative dBFS, not calibrated RF power. Include DF, SNR and DT when available. If reception fails, include the exact error and the outcome of the file-replay test above.
 
 The current monitor keeps up to 500 newest decoded rows, while the decode counter covers the entire session. The shared waterfall is an opt-in 2,048-bin FFT of raw IQ, with up to eight display updates per second. It freezes at stop/EOF and clears on a gap or receiver reconfiguration. Docks, theme/layout switching, zoom, logging, remote access, additional decoders and per-mode waterfalls are deferred.
+
+## Portable AppImage replay
+
+The `tdigi-appimage-x86_64` CI artifact is the portable file/rtl_tcp profile.
+Verify the SHA256SUMS manifest and retrieve the matching corresponding-source
+material from the same run. Restore execute permission after downloading if
+necessary; launch the image normally or run it without FUSE:
+
+```sh
+chmod +x TDIGI*.AppImage
+./TDIGI*.AppImage --appimage-extract-and-run
+```
+
+The image contains its own WS decoder, not the WS GUI. Native Arch packages
+continue to use system `wsjtx` and are the profile for direct USB through
+SoapySDR. The CI gate replays the synthesized IQ fixture in clean Ubuntu 24.04
+and Arch containers without a system decoder, checks the effective bundled
+path and verifies that a missing bundled decoder prevents replay. It captures
+a screenshot from the actual packaged webview.
