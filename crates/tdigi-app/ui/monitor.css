@@ -3,8 +3,8 @@
   --bg:#0b0d12; --bg0:#0e1016; --panel:#151821; --top:#1b1f2a; --bg3:#232836;
   --line:#2c3342; --line2:#3a4254; --text:#e7e9ef; --dim:#8d93a3; --mute:#697080;
   --mint:#6ee7b7; --mono:ui-monospace,"Cascadia Mono",Menlo,Consolas,monospace;
-  --ft8:#4ade80; --ft4:#22d3ee; --js8:#c4b5fd; --oli:#fbbf24; --rtty:#fb7185; --cw:#7dd3fc;
-  --cqbg:#123326; --cqfg:#86efac; --ownbg:#3f1320; --ownfg:#fda4af;
+  --ft8:#4ade80; --ft4:#22d3ee; --js8:#c4b5fd; --oli:#a7f3d0; --rtty:#818cf8; --cw:#7dd3fc;
+  --cqbg:#123326; --cqfg:#86efac; --ownbg:#163451; --ownfg:#bfdbfe;
   font:12.5px/1.35 system-ui,-apple-system,"Segoe UI","Liberation Sans",sans-serif; letter-spacing:.01em;
 }
 * { box-sizing:border-box; }

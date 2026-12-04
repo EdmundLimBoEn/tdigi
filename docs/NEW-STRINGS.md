@@ -59,7 +59,7 @@ messages or invented station details are displayed.
   replace radio-model presets and fabricated CPU/clock-sync measurements.
 - Only configured slices have markers, based on the actual IQ bandwidth.
   No unsupplied wide/zoom, mini waterfalls, band shading, or fake traffic.
-- Six panels retain the mockup's 3×2 grid and original mode colors; the real records
+- Six panels retain the mockup's 3×2 grid; RTTY and Olivia rails and own-call highlights are cool colours per Edmund's preference; other colours follow mockup 1. the real records
   use semantic tables with UTC and SGT and display full dates and absolute RF in cell tooltips.
   Unconfigured panels stay empty; no DXCC novelty inference without a log.
 - A CQ filter remains from the earlier monitor; the settings dialog retains
@@ -131,7 +131,7 @@ No new static UI wording. Existing “Requested settings” / “rtl_tcp has no 
 | Desktop config | Invalid config path |
 ## Questions for Edmund
 
-Does the no-red/orange preference apply to anything, e.g. mode rails or own-call highlight? Currently following mockup 1.
+Mockup 1 uses rose and amber for the RTTY and Olivia rails; we swapped them to cool colours per your no-red/orange preference. OK?
 
 ## Listening VFO and scope
 

@@ -107,10 +107,11 @@ function render(snapshot) {
   const label = selectedPlan ? sourceNames[selectedPlan.source] + " · " + selectedPlan.label : "Choose a source in Settings.";
   const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== state.configRevision
     ? " · Next: " + sourceNames[requested.source] + " · " + mhz(requested.dialHz) : "";
-  text("source", selectedPlan ? (selectedPlan.source === "soapy" ? selectedPlan.label.split(" · RX")[0] : sourceNames[selectedPlan.source]) : label);
+  const shortDevice = selectedPlan?.label.split(" — ")[0].split(" · RX")[0];
+  text("source", selectedPlan ? (selectedPlan.source === "soapy" ? shortDevice : sourceNames[selectedPlan.source]) : label);
   el("source").title = label + next;
-  const receiver = selectedPlan?.source === "soapy" ? selectedPlan.label : plan && sourceNames[plan.source];
-  text("receiver-status", [receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s", plan ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent].join(" · "));
+  const receiver = selectedPlan?.source === "soapy" ? shortDevice : plan && sourceNames[plan.source];
+  text("receiver-status", [receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s", plan ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent, ...(state.decodingPaused && state.phase === "running" ? ["Requested settings"] : [])].join(" · "));
   el("receiver-status").title = el("receiver-status").textContent;
   const isLive = plan && plan.source !== "file";
   if (effective?.readback === "driver" && selectedPlan) {
@@ -292,7 +293,7 @@ async function observeBandSwitch() {
   const hovered = layout.bands.find(b => b.hovered);
   const stage = selected?.name === "40 m" ? "switched" :
     hovered?.name === "40 m" ? "hover" : "selected";
-  if (bandStages.has(stage)) return;
+  if (bandStages.has(stage) || !layout.markers.some(marker => marker.dialHz === state.effective?.dialHz)) return;
   bandStages.add(stage);
   await invoke("smoke_band_state", { stage, layout });
 }
