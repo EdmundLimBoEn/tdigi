@@ -179,6 +179,13 @@ impl Jt9Backend {
             }
             thread::sleep(Duration::from_millis(10));
         };
+        if tree.reaped() {
+            // Any PID-based kill or wait could now hit an unrelated process.
+            return Err(
+                "jt9 was reaped outside TDIGI (SIGCHLD ignored after spawn); exit status lost"
+                    .into(),
+            );
+        }
         // Even a normally exited wrapper can leave children holding the pipes.
         let terminated = tree.terminate();
         if completion.is_err() {

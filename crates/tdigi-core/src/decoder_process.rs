@@ -15,7 +15,8 @@ impl ProcessTree {
     pub fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
         use std::os::unix::process::CommandExt;
         // With SIGCHLD ignored the kernel reaps children itself, so the group ID would
-        // not stay reserved until `terminate`.
+        // not stay reserved until `terminate`. The process must also keep SIGCHLD at its
+        // default for the decoder's lifetime; a later change is only detected on the next poll.
         // SAFETY: an all-zero sigaction is valid; a null new action only queries.
         let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
         if unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut current) } != 0 {
@@ -54,6 +55,12 @@ impl ProcessTree {
         }
         // SAFETY: waitid filled info; si_pid stays zero when no child has exited.
         Ok(unsafe { info.si_pid() } != 0)
+    }
+
+    /// True once the kernel reaped the leader behind our back; its PID and group ID
+    /// may then belong to unrelated processes.
+    pub fn reaped(&self) -> bool {
+        self.reaped
     }
 
     pub fn terminate(self) -> io::Result<()> {
@@ -152,6 +159,10 @@ mod windows {
             Ok(child.try_wait()?.is_some())
         }
 
+        pub fn reaped(&self) -> bool {
+            false
+        }
+
         pub fn terminate(self) -> io::Result<()> {
             // SAFETY: this is our live job handle, containing only the decoder tree.
             if unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) } == 0 {
@@ -168,6 +179,8 @@ mod tests {
     use super::*;
 
     const IGNORED_CHILD: &str = "decoder_process::tests::rejects_spawn_when_sigchld_ignored";
+    /// Distinguishes a passing helper from a harness run that matched no test.
+    const HELPER_PASSED: i32 = 73;
 
     #[test]
     #[ignore = "run by inherited_sigchld_ignore_is_rejected with SIGCHLD ignored"]
@@ -176,6 +189,7 @@ mod tests {
             panic!("spawn succeeded with SIGCHLD ignored");
         };
         assert!(error.to_string().contains("SIGCHLD"), "{error}");
+        std::process::exit(HELPER_PASSED);
     }
 
     #[test]
@@ -192,6 +206,6 @@ mod tests {
             });
         }
         let status = command.status().unwrap();
-        assert!(status.success());
+        assert_eq!(status.code(), Some(HELPER_PASSED));
     }
 }
