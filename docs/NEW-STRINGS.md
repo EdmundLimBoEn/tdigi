@@ -93,6 +93,17 @@ denote live values, not placeholder text displayed in the app.
 | ui/settings.js:142; :166; :174–176 | Stop receiving to apply changes or scan for devices.; Scanning…; {count} device found.; {count} devices found.; No local devices found. Check the connection and device permissions, then scan again. | Scan progress, result and edit lock. |
 | src/controller.rs:307, :435; src/picker.rs:427 | Choose a receive source in Settings; Unknown band preset; Band presets require a live source | Backend validation text shown in error region. |
 
+| ui/index.html:7, :18 | TDIGI — Contest; Source | Window/document title and source tooltip before selection. |
+| ui/spectrum.js | {mode} {dial MHz} | Bandmap label (trim trailing zeros, keep at least three fractional digits). |
+| ui/settings.js | {label} · {driver} · {serial}; {label} · {driver}; {label} · {serial}; {label} | Device selector options, omitting missing driver/serial details. |
+| src/picker.rs | {driver} {serial} · RX {channel} | Selected native RX device label in toolbar, settings and receiver status. For RTL-SDR the driver field is the receiver label below. |
+| tdigi-core/src/source/soapy.rs | {model} — {mode}, bias tee {power}; RTL-SDR Blog V4; RTL-SDR Blog V4 Lite; direct sampling; tuner mode; on; off | Scan results and RTL-SDR receiver label; all values reflect the receiver profile. |
+| src/controller.rs | Receiver is active, probing or closing; Settings changed. Refresh the source selection.; Window is closing; Receive worker panicked; Applied dial frequency is out of range | Receive command errors displayed in the monitor or settings error region. |
+| src/picker.rs | Device selection expired. Scan again.; This build has no native SoapySDR support. Select file or rtl_tcp.; Replay requires a file source; Desktop receive requires bias_tee: false; Device has no sample rate on the supported FT8 DSP grid; Device has no supported whole-Hz RF center | Source selection, scan and receiver configuration errors. |
+| src/discovery.rs | jt9 not found: install WSJT-X (https://wsjt.sourceforge.io/wsjtx.html), then add its bin directory to PATH or supply the absolute jt9 path in Settings | Missing decoder startup error. |
+| src/controller.rs | {decoder path}: {error} | Runtime session error, prefixed with the actual decoder executable. |
+| tdigi-core/src/config.rs | SWL must be true; only the slice offset is adjustable for an IQ file; rtl_tcp requires auto or manual gain; rtl_tcp manual gain must be in whole tenths of a dB; manual gain must be finite; specify only one converter offset unit; converter offset MHz must represent a whole Hz in range; not a regular config file: {path}; source type does not match replay/live command; invalid RF center or dial frequency; invalid Soapy driver/serial selector; invalid or excluded local Soapy driver; desktop receive requires bias_tee: false | Authored config and imported YAML validation diagnostics (in addition to the multi-slice text above). |
+
 Raw received messages, station calls, filenames, model/serial/driver identifiers,
 actual measured values, numeric frequency ticks, and system or decoder errors
 are data, not authored copy. The existing error region forwards the runtime

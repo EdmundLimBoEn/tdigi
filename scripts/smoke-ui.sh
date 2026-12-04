@@ -40,18 +40,20 @@ from collections import Counter
 app, tmp, out, expected_path, combined_path, mockup = sys.argv[1:]
 tmp, out = pathlib.Path(tmp), pathlib.Path(out)
 
-def run(config, filename, capture=False):
+def run(config, filename, capture=False, compact=False, env=None):
     report = out / filename
     report.unlink(missing_ok=True)
     args = [app, "--smoke-report", str(report)]
+    if compact:
+        args.append("--smoke-compact")
     if config:
         args.extend(["--replay", str(tmp/"examples"/config)])
     if capture:
         ready = tmp / "capture-ready"
         args.extend(["--smoke-capture-ready", str(ready)])
-        png = out / "tdigi-replay.png"
+        png = out / ("tdigi-compact.png" if compact else "tdigi-replay.png")
         png.unlink(missing_ok=True)
-        with subprocess.Popen(args, cwd=tmp) as process:
+        with subprocess.Popen(args, cwd=tmp, env=env) as process:
             try:
                 deadline = time.monotonic() + 120
                 while not report.is_file() and process.poll() is None and time.monotonic() < deadline:
@@ -62,7 +64,7 @@ def run(config, filename, capture=False):
                 dimensions, colors = subprocess.check_output(
                     ["identify", "-format", "%wx%h %k", str(png)], text=True).split()
                 assert dimensions == "1440x900" and int(colors) > 10, (dimensions, colors)
-                comparison = out / "tdigi-replay-comparison.png"
+                comparison = out / ("tdigi-compact-comparison.png" if compact else "tdigi-replay-comparison.png")
                 subprocess.run(["convert", str(png), mockup, "+append", str(comparison)], check=True)
                 print("Replay screenshot:", png.resolve())
                 print("Replay comparison:", comparison.resolve())
@@ -73,7 +75,7 @@ def run(config, filename, capture=False):
                     process.kill()
                     process.wait()
     else:
-        subprocess.run(args, cwd=tmp, check=True, timeout=120)
+        subprocess.run(args, cwd=tmp, env=env, check=True, timeout=120)
     data = json.loads(report.read_text())
     assert len(data["heartbeats"]) == 2 and data["heartbeats"][0] < data["heartbeats"][1], data
     assert data["banner"] == "SWL MODE — RX ONLY, TX DISABLED", data
@@ -224,6 +226,22 @@ def assert_mixed(combined):
 
 
 assert_mixed(combined)
+compact = run("m3-ft8-ft4-file.yaml", "compact-replay.json", capture=True, compact=True)
+assert compact["phase"] == "finished", compact
+numeric = compact["compactNumeric"]
+assert numeric["width"] == 1024 and len(numeric["panels"]) == 6, numeric
+for panel in numeric["panels"]:
+    assert len(panel["cells"]) == 5 and all(cell["fits"] for cell in panel["cells"]), panel
+    assert any(cell["text"] == "-24" for cell in panel["cells"]), panel
+    assert any(cell["text"] == "-0.20" for cell in panel["cells"]), panel
+    assert any(cell["text"] == "2200" for cell in panel["cells"]), panel
+# Native startup without a discovered decoder must not advertise active panels.
+empty_path = tmp / "no-decoder-path"
+empty_path.mkdir()
+no_jt9 = run("m3-ft8-ft4-file.yaml", "missing-jt9.json", env=dict(os.environ, PATH=str(empty_path)))
+assert no_jt9["phase"] == "failed" and "jt9 not found" in no_jt9["error"], no_jt9
+assert all(p["active"] == "false" for p in no_jt9["layout"]["panels"]), no_jt9
+assert all(not s["decoderAvailable"] for s in no_jt9["state"]["sessionRequested"]["slices"]), no_jt9
 try:
     assert_mixed(dict(combined, records=combined["records"][:-1] + combined["records"][:1]))
 except AssertionError:

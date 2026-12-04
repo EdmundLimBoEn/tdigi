@@ -189,7 +189,7 @@ function observe() {
       smokeSent = await invoke("smoke_observed", { observation: {
         heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
         error: el("error").hidden ? null : el("error").textContent,
-        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: observeLayout()
+        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: observeLayout(), compactNumeric: innerWidth === 1024 ? compactNumericCheck() : null
       }});
     } catch (error) { showError(error); smokeSent = false; }
     finally { observationRunning = false; }
@@ -206,6 +206,30 @@ function txControls() {
       node.textContent, node.value, node.id, node.title, node.getAttribute("aria-label"), ...associated
     ].join(" "));
   });
+}
+
+function compactNumericCheck() {
+  const modes = ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"];
+  const sample = modes.map((mode, sequence) => ({
+    sessionId: state.sessionId, sequence, mode, slotUtc: "2026-12-04T16:00:15Z",
+    dialHz: 14074000, dfHz: 2200, snrDb: -24, dtS: -0.2, message: "CQ"
+  }));
+  const plan = { ...state.sessionRequested, source: "file" };
+  feed.render(sample, { ...state, sessionRequested: plan }, true);
+  try {
+    return { width: innerWidth, panels: [...feed.panels.values()].map(({ pane, body }) => ({
+      mode: pane.dataset.mode,
+      cells: [...body.querySelectorAll("td:not(.message):not(.call)")].map(cell => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const style = getComputedStyle(cell);
+        const available = cell.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        return { text: cell.textContent, fits: range.getBoundingClientRect().width <= available + 0.5 };
+      })
+    })) };
+  } finally {
+    feed.render(records, state, true);
+  }
 }
 
 function observeLayout() {

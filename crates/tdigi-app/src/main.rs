@@ -23,6 +23,8 @@ struct Args {
     replay: Option<PathBuf>,
     #[arg(long, hide = true)]
     smoke_report: Option<PathBuf>,
+    #[arg(long, hide = true, requires = "smoke_report")]
+    smoke_compact: bool,
     #[arg(long, hide = true, requires_all = ["smoke_report", "replay"])]
     smoke_close_ready: Option<PathBuf>,
     #[arg(long, hide = true, requires_all = ["smoke_report", "replay"], conflicts_with = "smoke_close_ready")]
@@ -66,6 +68,7 @@ struct Observation {
     height_resize: Option<HeightResize>,
     performance: Option<Performance>,
     layout: serde_json::Value,
+    compact_numeric: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -266,6 +269,7 @@ fn smoke_observed(
         "heightResize": observation.height_resize,
         "performance": observation.performance,
         "layout": observation.layout,
+        "compactNumeric": observation.compact_numeric,
         "records": snapshot.records,
         "state": snapshot,
     });
@@ -402,7 +406,12 @@ fn main() {
     tauri::Builder::default()
         .manage(Controller::new(args.replay))
         .manage(smoke)
-        .setup(|app| {
+        .setup(move |app| {
+            if args.smoke_compact {
+                app.get_webview_window("main")
+                    .unwrap()
+                    .set_size(tauri::LogicalSize::new(1024, 680))?;
+            }
             publish(
                 app.handle().clone(),
                 app.state::<Controller>().inner().clone(),

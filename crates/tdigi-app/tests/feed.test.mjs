@@ -78,3 +78,46 @@ assert.equal(cw.meta.textContent, "14.059300 · Inactive");
 assert.equal(waterfallStep(1), 1);
 assert.equal(waterfallStep(1.5), 2);
 assert.equal(waterfallStep(2), 2);
+
+// An indefinitely paused RAF must retain only the newest drawable rows.
+const { Scope } = await import("../ui/spectrum.js");
+globalThis.devicePixelRatio = 2;
+const callbacks = [];
+globalThis.requestAnimationFrame = callback => (callbacks.push(callback), callbacks.length);
+globalThis.ResizeObserver = class { observe() {} };
+const noop = () => {};
+const ctx = {
+  clearRect: noop, drawImage: noop, putImageData: noop, beginPath: noop,
+  moveTo: noop, lineTo: noop, stroke: noop, closePath: noop, fill: noop,
+  createImageData: (width, height) => ({ height, data: new Uint8ClampedArray(width * height * 4) }),
+  createLinearGradient: () => ({ addColorStop: noop })
+};
+for (const id of ["waterfall", "trace"]) {
+  nodes[id] = { clientWidth: 4, clientHeight: 3, width: 8, height: 6, getContext: () => ctx };
+}
+for (const id of ["scope-status", "scale-floor", "scale-ceiling"]) nodes[id] = {};
+const scope = new Scope();
+scope.sessionId = 1;
+scope.delivered = scope.totalDrawn = 0;
+scope.renderScale = noop;
+const frame = (sequence, epoch, bins = [40, 60, 100, 50]) => ({ sessionId: 1, sequence, epoch, bins });
+scope.receive(Array.from({ length: 1000 }, (_, i) => frame(i + 1, 0)));
+assert.equal(callbacks.length, 1);
+assert.deepEqual(scope.pendingFrames.map(f => f.sequence), [998, 999, 1000]);
+scope.receive([frame(1001, 1, []), frame(1002, 1), frame(1003, 0)]);
+assert.deepEqual(scope.pendingFrames.map(f => f.sequence), [1001, 1002]);
+scope.receive(Array.from({ length: 100 }, (_, i) => frame(1003 + i, 1)));
+assert.equal(callbacks.length, 1);
+assert.deepEqual(scope.pendingFrames.map(f => f.sequence), [1100, 1101, 1102]);
+callbacks.shift()();
+assert.equal(scope.drawn, 1102);
+assert.equal(scope.rows, 6);
+assert.equal(scope.totalDrawn, 3);
+assert.equal(scope.pendingFrames.length, 0);
+scope.receive(frame(1103, 2, []));
+callbacks.shift()();
+assert.equal(scope.rows, 0);
+assert.equal(scope.drawn, null);
+scope.receive(frame(1104, 2));
+callbacks.shift()();
+assert.equal(scope.drawn, 1104);
