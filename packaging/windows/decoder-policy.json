@@ -12,7 +12,6 @@
   "systemImports": [
     "advapi32.dll",
     "api-ms-win-core-synch-l1-2-0.dll",
-    "api-ms-win-crt-conio-l1-1-0.dll",
     "api-ms-win-crt-convert-l1-1-0.dll",
     "api-ms-win-crt-environment-l1-1-0.dll",
     "api-ms-win-crt-filesystem-l1-1-0.dll",
@@ -20,19 +19,12 @@
     "api-ms-win-crt-locale-l1-1-0.dll",
     "api-ms-win-crt-math-l1-1-0.dll",
     "api-ms-win-crt-private-l1-1-0.dll",
-    "api-ms-win-crt-process-l1-1-0.dll",
     "api-ms-win-crt-runtime-l1-1-0.dll",
     "api-ms-win-crt-stdio-l1-1-0.dll",
     "api-ms-win-crt-string-l1-1-0.dll",
     "api-ms-win-crt-time-l1-1-0.dll",
     "api-ms-win-crt-utility-l1-1-0.dll",
-    "bcrypt.dll",
-    "kernel32.dll",
-    "msvcrt.dll",
-    "ntdll.dll",
-    "ucrtbase.dll",
-    "user32.dll",
-    "ws2_32.dll"
+    "kernel32.dll"
   ],
   "requiredImports": [
     "libfftw3f-3.dll",

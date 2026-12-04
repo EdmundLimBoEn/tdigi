@@ -560,10 +560,14 @@ mod tests {
         #[cfg(windows)]
         let mut decoder = {
             let exe = dir.path().join("wrapper.cmd");
-            fs::write(&exe, concat!(
-                "@echo off\r\n",
-                "powershell.exe -NoProfile -Command \"New-Item -ItemType File -Path ready | Out-Null; Start-Sleep -Seconds 30\"\r\n",
-            )).unwrap();
+            fs::write(
+                &exe,
+                concat!(
+                    "@echo off\r\n",
+                    "cmd.exe /D /C \"echo ready>ready & ping.exe -n 31 127.0.0.1 >nul\"\r\n",
+                ),
+            )
+            .unwrap();
             Jt9Backend::new(&exe, "ft8".into(), 0).unwrap()
         };
         let ready = decoder.workdir.path().join("ready");

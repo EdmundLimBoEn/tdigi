@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'chown -R "$TDIGI_UID:$TDIGI_GID" /out /cache' EXIT
 # Inputs are mounted read-only; all build products stay in a fresh scratch checkout.
 cd /work
 mkdir -p src
-tar -C /input --exclude=./.git --exclude=./target --exclude=./dist --exclude=./packaging/generated -cf - . | tar -C src -xf -
+tar xf /out/tdigi-source-snapshot.tar -C src
 cd src
 export XDG_CACHE_HOME=/work/cache
 export CARGO_TARGET_DIR=/work/target
@@ -58,11 +59,15 @@ cp /out/product/THIRD-PARTY-NOTICES.md "$resource/"
 cp /out/product/source-index.json "$resource/"
 cp -a /out/product/licenses "$resource/"
 cp packaging/generated/RUST-NOTICES.html /out/product/
+python3 packaging/appimage/verify-appdir.py seal "$appdir" /out/product/source-index.json
 # Pack the completed AppDir without another linuxdeploy scan of private libraries.
 export ARCH=x86_64
 export OUTPUT=/out/product/TDIGI-x86_64.AppImage
 "$XDG_CACHE_HOME/tauri/linuxdeploy-plugin-appimage-x86_64/linuxdeploy-plugin-appimage.AppImage" --appimage-extract-and-run --appdir "$appdir"
 chmod +x "$OUTPUT"
+mkdir -p /work/final-image
+(cd /work/final-image && "$OUTPUT" --appimage-extract >/dev/null)
+python3 packaging/appimage/verify-appdir.py verify /work/final-image/squashfs-root /out/product/source-index.json
 {
     printf '%s\n' "$TDIGI_SOURCE_SHA" "$TDIGI_BUILDER_IMAGE"
     rustc --version

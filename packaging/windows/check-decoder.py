@@ -18,7 +18,7 @@ stage = importlib.import_module("stage-decoder")
 def report_run(exe, cwd, wav, env):
     # Avoid an interactive loader error dialog on the mutation run.
     command = [str(exe), "-8", "-p", "15", "-m", "1", "-d", "2", "-w", "0",
-               "-a", ".", "-t", ".", str(wav)]
+               "-a", ".", "-t", ".", wav.name]
     result = subprocess.run(command, cwd=cwd, env=env, capture_output=True,
                             text=True, errors="replace", timeout=45)
     stdout = result.stdout + result.stderr
@@ -27,6 +27,7 @@ def report_run(exe, cwd, wav, env):
         match = re.match(r"^\s*(\d{6})\s+(-?\d+)\s+(-?\d+\.\d+)\s+(\d+)\s+~\s+(.*?)\s*$", line)
         if match:
             time, snr, dt, df, message = match.groups()
+            message = re.sub(r"\s+a\d\s*$", "", message).strip()
             rows.append({"time":time,"snr":int(snr),"dt":float(dt),"df":int(df),"message":message})
     return {"exit":result.returncode & 0xffffffff, "stdout":stdout,"rows":rows}
 
@@ -120,7 +121,7 @@ def main():
     manifest = json.loads((args.install / "source-index.json").read_text(encoding="utf-8"))
     expected_files = {item["name"].lower(): item for item in manifest["files"]}
     actual = {p.name.lower(): p for p in decoder.iterdir() if p.is_file()}
-    if set(actual) != set(expected_files):
+    if set(actual) != set(expected_files) or len(list(decoder.iterdir())) != len(actual):
         raise RuntimeError(f"Installed decoder tree mismatch: {actual.keys()} != {expected_files.keys()}")
     for name, file in actual.items():
         stage.verify(file, expected_files[name])
@@ -154,8 +155,8 @@ def main():
     assert_golden(positive, expected)
     for row in stock["rows"]:
         candidate = next(r for r in positive["rows"] if r["message"] == row["message"])
-        if (abs(row["snr"] - candidate["snr"]) > 3 or
-                abs(row["dt"] - candidate["dt"]) > .2 or abs(row["df"] - candidate["df"]) > 4):
+        if (abs(row["snr"] - candidate["snr"]) > 2 or
+                abs(row["dt"] - candidate["dt"]) > .100001 or abs(row["df"] - candidate["df"]) > 4):
             raise RuntimeError(f"Decoder reference parity failed: {row} vs {candidate}")
     mutant = args.fixture / "mutated-decoder"
     shutil.copytree(decoder, mutant)
@@ -178,7 +179,7 @@ def main():
         "positive": positive,
         "mutation": {"removed":required_dll.name, **negative},
         "restored": restored,
-        "tolerance":{"snrDb":3,"dtSeconds":.2,"dfHz":4},
+        "tolerance":{"snrDb":2,"dtSeconds":.1,"dfHz":4},
     }
     args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(f"Installed decoder verified: {exe}")

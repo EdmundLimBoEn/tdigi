@@ -71,6 +71,15 @@ def check_bundle_maps(pid, root):
         proc = pathlib.Path(f"/proc/{child}")
         try:
             commands.add(str((proc/"exe").resolve(strict=True)))
+        except OSError:
+            # WebKit's sandbox can make its process exe link unreadable.
+            try:
+                arg0 = os.fsdecode((proc/"cmdline").read_bytes().split(b"\0", 1)[0])
+                if pathlib.Path(arg0).is_absolute():
+                    commands.add(arg0)
+            except OSError:
+                pass
+        try:
             for line in (proc/"maps").read_text().splitlines():
                 fields = line.split(maxsplit=5)
                 if len(fields) == 6 and fields[5].startswith("/"):

@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -194,6 +195,7 @@ def stage_closure(exe, target, root, owners):
         if package is not None:
             record.update(package=package["name"], version=package["version"],
                           packageSha256=package["sha256"], packageMember=member,
+                          packageUrl=LOCK["binaryBaseUrl"] + package["filename"],
                           license=package["license"], source=package["source"])
         else:
             record.update(source="ws-file-decoder-source.tar.gz", license=["GPL-3.0-or-later"])
@@ -208,8 +210,9 @@ def stage_closure(exe, target, root, owners):
             else:
                 raise RuntimeError(f"Unreviewed import {dep} in {name}")
     system = sorted({dep for item in graph.values() for dep in item["imports"]} - graph.keys())
-    if exe.name.lower() == "jt9.exe" and not set(POLICY["requiredImports"]) <= graph.keys():
-        raise RuntimeError("Decoder does not import the required FFTW runtime")
+    if exe.name.lower() == "jt9.exe":
+        if set(graph) != {"jt9.exe", *POLICY["runtimeFiles"]} or system != POLICY["systemImports"]:
+            raise RuntimeError(f"Rebuilt PE closure differs from the measured pinned toolchain: {list(graph)}, {system}")
     return {"files": list(graph.values()), "systemImports": system}
 
 
@@ -269,6 +272,25 @@ def deliver_sources(source, root, cache, generated, graph):
         for name in ("COPYING", "COPYRIGHT"):
             member = next(m for m in tar if Path(m.name).name == name and len(Path(m.name).parts) == 2)
             (licenses / "fftw" / name).write_bytes(tar.extractfile(member).read())
+    if "libquadmath" in package_names:
+        # The library-level LGPL grant doesn't capture every math routine's
+        # additional permissive copyright and attribution conditions.
+        gcc = next(p for p in packages if p["name"] == PREFIX + "gcc")
+        gcc_archive = sources / gcc["source"]
+        member = next(n for n in tar_contents(gcc_archive) if n.endswith(".tar.xz"))
+        notices = []
+        with tarfile.open(fileobj=io.BytesIO(tar_member(gcc_archive, member)), mode="r|xz") as tar:
+            for item in tar:
+                if not item.isfile() or "/libquadmath/" not in item.name or not item.name.endswith((".c", ".h")):
+                    continue
+                data = tar.extractfile(item).read().decode("utf-8", errors="replace")
+                blocks = [block for block in re.findall(r"/\*.*?\*/", data, re.S)
+                          if re.search(r"(?i)copyright|permission to use|redistribution", block)]
+                if blocks:
+                    notices.append(item.name + "\n" + "\n".join(blocks))
+        if not notices:
+            raise RuntimeError("GCC libquadmath source is missing component notices")
+        (licenses / "libquadmath" / "MATH-NOTICES.txt").write_text("\n\n".join(notices), encoding="utf-8")
     for fn in ("msys2.lock.json", "decoder-policy.json", "stage-decoder.py", "requirements.txt"):
         shutil.copy2(HERE / fn, sources)
     (sources / "REBUILD-WINDOWS.md").write_text(
@@ -300,7 +322,10 @@ Package build records identify the original makepkg inputs; PKGBUILD
 digests were matched against each binary package's .BUILDINFO.
 """, encoding="utf-8")
     graph["sourceArchives"] = [
-        {"name": path.name, "bytes": path.stat().st_size, "sha256": digest(path)}
+        {"name": path.name, "bytes": path.stat().st_size, "sha256": digest(path),
+         "artifactPath": "source/" + path.name,
+         **({"upstream": LOCK["sourceBaseUrl"] + path.name}
+            if path.name in LOCK["correspondingSources"] else {})}
         for path in sorted(sources.glob("*.tar.*"))
     ]
     graph["staticAndRuntimePackages"] = packages
@@ -317,7 +342,8 @@ digests were matched against each binary package's .BUILDINFO.
     }
     (generated / "source-index.json").write_text(json.dumps(graph, indent=2) + "\n", encoding="utf-8")
     rows = "\n".join(
-        f"| {p['name']} | {p['version']} | {'; '.join(p['license'])} | `{p['source']}` |"
+        f"| {p['name']} | {p['version']} | {'; '.join(p['license'])} | "
+        f"[{p['source']}]({LOCK['sourceBaseUrl'] + p['source']}) |"
         for p in packages
     )
     notices = f"""# Windows TDIGI third-party notices

@@ -6,20 +6,28 @@ out="$(realpath -m "${1:-dist/appimage-build}")"
 cache="$(realpath -m "${TDIGI_APPIMAGE_CACHE:-$HOME/.cache/tdigi-appimage}")"
 mkdir -p "$out" "$cache"
 image=tdigi-appimage-jammy:build
-git archive --format=tar HEAD > "$out/tdigi-source-snapshot.tar"
+source_sha="$(git rev-parse HEAD)"
+source_epoch="$(git log -1 --format=%ct "$source_sha")"
+git archive --format=tar "$source_sha" > "$out/tdigi-source-snapshot.tar"
 bash packaging/appimage/runtime.sh "$out"
 docker build -t "$image" -f packaging/appimage/Dockerfile packaging/appimage
 docker image inspect "$image" --format '{{.Id}}' > "$out/builder-image.txt"
 docker run --rm \
-    -e TDIGI_SOURCE_SHA="$(git rev-parse HEAD)" -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+    -e TDIGI_UID="$(id -u)" -e TDIGI_GID="$(id -g)" \
+    -e TDIGI_SOURCE_SHA="$source_sha" -e SOURCE_DATE_EPOCH="$source_epoch" \
     -e TDIGI_BUILDER_IMAGE="$(cat "$out/builder-image.txt")" -e GITHUB_TOKEN \
     --mount "type=bind,src=$root,dst=/input,readonly" \
     --mount "type=bind,src=$out,dst=/out" \
     --mount "type=bind,src=$cache,dst=/cache" \
     "$image" bash /input/packaging/appimage/build-container.sh
 
-docker run --rm --network none --mount "type=bind,src=$out/product,dst=/source,readonly" \
+docker run --rm --network none -e SOURCE_DATE_EPOCH="$source_epoch" -e LC_ALL=C.UTF-8 --mount "type=bind,src=$out/product,dst=/source,readonly" \
     "$image" bash -euc 'mkdir -p /work/ws && tar xf /source/ws-decoder-source.tar.gz -C /work/ws
       cmake -S /work/ws/source -B /work/ws/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTDIGI_BUILD_SIMULATORS=ON
       cmake --build /work/ws/build --parallel "$(nproc)"
-      ctest --test-dir /work/ws/build --output-on-failure'
+      ctest --test-dir /work/ws/build --output-on-failure
+      expected=$(awk "/^jt9 SHA-256 /{print \$3}" /source/decoder-audit.txt)
+      actual=$(sha256sum /work/ws/build/jt9 | cut -d" " -f1)
+      test "$expected" = "$actual"
+      echo "Network-disabled WS rebuild matched original decoder SHA-256 $actual"' | tee "$out/product/offline-rebuild.txt"
+(cd "$out/product" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)

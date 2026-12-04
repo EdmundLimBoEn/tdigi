@@ -2,11 +2,14 @@
 # Build rather than ship the stock type-2 runtime: its static-library provenance
 # cannot be established solely from the appimagetool binary release.
 set -euo pipefail
+if [[ -n "${TDIGI_UID:-}" ]]; then
+  trap 'chown -R "$TDIGI_UID:$TDIGI_GID" /out' EXIT
+fi
 scripts=/repo/packaging/appimage
 mkdir -p /out/product /out/runtime-licenses /work
 cd /work
 mkdir -p source
-cp "$scripts"/runtime-packages.lock "$scripts"/runtime-build.sh "$scripts"/runtime-package-sources.py source/
+cp "$scripts"/runtime-packages.lock "$scripts"/runtime-build.sh "$scripts"/runtime-package-sources.py "$scripts"/runtime-relink.md source/
 download() {
   curl -fL --retry 3 --max-time 600 -o "$2" "$1"
   printf '%s  %s\n' "$3" "$2" | sha256sum -c -
@@ -41,6 +44,10 @@ gcc -std=gnu99 -Os -D_FILE_OFFSET_BITS=64 -DGIT_COMMIT=\"https://github.com/AppI
   -ffunction-sections -fdata-sections -I/usr/local/include/squashfuse -I/usr/include/fuse3 -c runtime.c -o runtime.o
 gcc -static-pie -Wl,--gc-sections -T data_sections.ld runtime.o \
   -lsquashfuse -lsquashfuse_ll -lzstd -lz -lfuse3 -Wl,-Map,/work/source/runtime.map -o runtime
+# Fail closed if the actual linked static archive closure changes.
+archives=$(grep -Eo '/[^ (]+\.a' /work/source/runtime.map | sed 's@.*/@@' | sort -u)
+expected=$'libc.a\nlibfuse3.a\nlibgcc.a\nlibgcc_eh.a\nlibsquashfuse.a\nlibsquashfuse_ll.a\nlibssp_nonshared.a\nlibz.a\nlibzstd.a'
+test "$archives" = "$expected"
 strip --strip-debug --strip-unneeded runtime
 printf 'AI\002' | dd of=runtime bs=1 count=3 seek=8 conv=notrunc
 cp runtime /out/runtime-x86_64
