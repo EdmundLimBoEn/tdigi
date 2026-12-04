@@ -8,7 +8,7 @@ use tdigi_core::{
 };
 
 #[derive(Parser)]
-#[command(version, about = "TDIGI — receive-only FT8/FT4 monitoring")]
+#[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -280,11 +280,42 @@ fn run(cli: Cli) -> Result<()> {
     let stats = match open_source(config.source, &cancel) {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
-        Ok(source) => Session::new_multi(source, &config.slices, &jt9)?.run_with_diagnostics(
-            &cancel,
-            |decode| println!("{decode}"),
-            |diagnostic| eprintln!("warning: {diagnostic}"),
-        )?,
+        Ok(source) => {
+            let session = Session::new_multi(source, &config.slices, &jt9)?;
+            let progress = session.progress();
+            let result = session.run_received(
+                &cancel,
+                |record| match record {
+                    tdigi_core::session::ReceiveRecord::Digital(decode) => println!("{decode}"),
+                    tdigi_core::session::ReceiveRecord::Cw(record) => println!(
+                        "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
+                        record.event.utc,
+                        record.slice,
+                        record.dial_hz,
+                        record.event.tone_hz,
+                        record.event.wpm,
+                        record.event.confidence,
+                        record.event.text
+                    ),
+                },
+                |diagnostic| eprintln!("warning: {diagnostic}"),
+                None,
+            );
+            let delivery_stats = progress.snapshot();
+            for (kind, drops) in [
+                ("CW", delivery_stats.cw_events_dropped),
+                ("digital", delivery_stats.digital_events_dropped),
+            ] {
+                for (slice, count) in drops {
+                    if count > 0 {
+                        eprintln!(
+                            "warning: dropped {count} overloaded live {kind} events on slice {slice}"
+                        );
+                    }
+                }
+            }
+            result?
+        }
     };
     eprintln!(
         "SWL: decoded {} slots, dropped {}, clipped {} samples",

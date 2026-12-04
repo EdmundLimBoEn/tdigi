@@ -20,7 +20,7 @@ fn receiver(rate_hz: u32, center_hz: i64) -> Receiver {
 }
 
 #[test]
-fn band_presets_decode_both_modes_on_the_same_receiver() {
+fn band_presets_decode_three_modes_on_the_same_receiver() {
     let controller = Controller::default();
     let selected = controller
         .select_source(0, rtl("127.0.0.1:1234".into()))
@@ -40,7 +40,8 @@ fn band_presets_decode_both_modes_on_the_same_receiver() {
         dials(),
         vec![
             (Mode::Ft8, 24_000, 14_074_000),
-            (Mode::Ft4, 30_000, 14_080_000)
+            (Mode::Ft4, 30_000, 14_080_000),
+            (Mode::Cw, 9_300, 14_059_300)
         ]
     );
     let selected = controller
@@ -50,7 +51,8 @@ fn band_presets_decode_both_modes_on_the_same_receiver() {
         dials(),
         vec![
             (Mode::Ft8, 24_000, 7_074_000),
-            (Mode::Ft4, -2_500, 7_047_500)
+            (Mode::Ft4, -2_500, 7_047_500),
+            (Mode::Cw, -20_700, 7_029_300)
         ]
     );
     controller
@@ -60,7 +62,8 @@ fn band_presets_decode_both_modes_on_the_same_receiver() {
         dials(),
         vec![
             (Mode::Ft8, 24_000, 14_074_000),
-            (Mode::Ft4, 30_000, 14_080_000)
+            (Mode::Ft4, 30_000, 14_080_000),
+            (Mode::Cw, 9_300, 14_059_300)
         ]
     );
 }
@@ -415,4 +418,43 @@ mod native {
             "controller::picker_tests::native::ordered_source_switches",
         );
     }
+}
+
+#[test]
+fn band_presets_apply_supported_slices_and_preserve_swl() {
+    let controller = Controller::default();
+    let mut selected = controller
+        .select_source(0, rtl("127.0.0.1:1234".into()))
+        .unwrap();
+    for band in tdigi_core::bands::PRESETS {
+        selected = controller
+            .select_band(selected.config_revision, band.meters)
+            .unwrap();
+        let plan = selected.requested.as_ref().unwrap();
+        assert!(selected.swl_locked);
+        assert_eq!(plan.center_hz, band.center_hz);
+        assert_eq!(plan.rate_hz, tdigi_core::bands::PRESET_RATE);
+        assert_eq!(plan.dial_hz, band.ft8_hz);
+        let ft4 = plan
+            .slices
+            .iter()
+            .find(|s| s.mode == "FT4")
+            .map(|s| s.dial_hz);
+        assert_eq!(ft4, band.ft4_hz);
+        assert_eq!(plan.slices.len(), 2 + usize::from(band.ft4_hz.is_some()));
+        assert!(plan.slices.iter().all(|slice| !slice.decoder_available));
+        let cw = plan.slices.iter().find(|slice| slice.mode == "CW").unwrap();
+        assert_eq!(cw.decoder, "cw");
+        assert_eq!(cw.dial_hz + tdigi_core::bands::CW_AUDIO_HZ, band.cw_hz);
+        assert_eq!(plan.center_hz + cw.offset_hz, cw.dial_hz);
+    }
+    assert!(
+        controller
+            .select_band(selected.config_revision, 99)
+            .is_err()
+    );
+    assert_eq!(
+        controller.status().config_revision,
+        selected.config_revision
+    );
 }

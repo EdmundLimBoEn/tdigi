@@ -1,31 +1,166 @@
 import assert from "node:assert/strict";
-import { cells } from "../ui/feed.js";
+import { readFileSync } from "node:fs";
+import { waterfallStep } from "../ui/spectrum.js";
+import { Feed } from "../ui/feed.js";
+import { bandFor, configuredSlices } from "../ui/modes.js";
+
+const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
+const paletteTokens = source => Object.fromEntries(
+  [...source.match(/:root\s*\{([^}]+)\}/)[1].matchAll(/--([\w-]+):\s*(#[\da-f]{6})\s*;/gi)].map(([, name, value]) => [name, value])
+);
+const mockup = read("../../../docs/mockups/tdigi-1-contest.html");
+const monitor = read("../ui/monitor.css");
+assert.deepEqual(paletteTokens(monitor), paletteTokens(mockup));
+const literals = source => source.match(/#[\da-f]{6,8}\b/gi) ?? [];
+// RGB anchors of the mockup's classic waterfall cmap (not CSS literals there).
+const allowed = new Set([...literals(mockup), "#04060e", "#081840", "#125eae", "#26b886", "#dae02c", "#fffff4"]);
+for (const color of literals(monitor)) assert(allowed.has(color), `Non-mockup colour: ${color}`);
 
 const record = {
   slotUtc: "2026-12-04T16:00:15Z", mode: "FT8", dialHz: 14074000,
-  dfHz: 1200, snrDb: -12, dtS: -0.2, message: "CQ K1ABC FN42"
+  dfHz: 1200, snrDb: -12, dtS: -0.2, message: "CQ K1ABC FN42",
+  sessionId: 1, sequence: 1
 };
-assert.deepEqual(cells(record), [
-  "04/12/2026, 16:00:15", "05/12/2026, 00:00:15", "FT8",
-  "14.075200", "1200", "-12", "-0.20", "CQ K1ABC FN42"
-]);
-
-const { Feed } = await import("../ui/feed.js");
-const makeNode = () => ({ children: [], append(node) { this.children.push(node); },
-  replaceChildren(node) { this.children = [node]; }, dataset: {} });
-const nodes = { filter: { value: "cq" }, "feed-count": {}, "feed-empty": {} };
+const makeNode = () => ({
+  children: [], dataset: {}, classList: Object.assign(new Set(), { toggle() {} }),
+  append(...nodes) { this.children.push(...nodes); },
+  replaceChildren(node) { this.children = node.children; },
+  setAttribute() {}
+});
+const nodes = { filter: { value: "cq" }, panels: makeNode() };
 globalThis.document = {
-  querySelector: () => makeNode(),
   getElementById: id => nodes[id],
   createDocumentFragment: makeNode,
   createElement: makeNode
 };
+const state = {
+  sessionId: 1,
+  sessionRequested: { centerHz: 14050000, stationCall: "K0EDL", slices: [
+    { name: "ft8", mode: "FT8", offsetHz: 24000, dialHz: 14074000, decoder: "jt9", decoderAvailable: true },
+    { name: "ft4", mode: "FT4", offsetHz: 30000, dialHz: 14080000, decoder: "jt9", decoderAvailable: true }
+  ] },
+  effective: { centerHz: 14050000, decoderPath: "/usr/bin/jt9" },
+  sliceStates: { ft8: { phase: "capturing" }, ft4: { phase: "capturing" } }
+};
 const feed = new Feed();
-feed.render([]);
-assert.equal(nodes["feed-empty"].textContent, "No decoded messages yet.");
-feed.render([{ ...record, sequence: 1, message: "K1ABC K2DEF -10" }]);
-assert.equal(nodes["feed-empty"].textContent, "No CQ messages in retained activity");
-assert.equal(nodes["feed-count"].textContent, "0 shown · 1 retained");
+feed.render([], state);
+const ft8 = feed.panels.get("ft8"), ft4 = feed.panels.get("ft4");
+assert.equal(ft8.empty.textContent, "No decoded messages yet.");
+assert.equal(feed.panels.get("cw").pane.dataset.active, "false");
+assert.equal(ft4.pane.dataset.active, "true");
+feed.render([{ ...record, message: "K1ABC K2DEF -10" }], state);
+assert.equal(ft8.empty.textContent, "No CQ messages in retained activity");
 nodes.filter.value = "all";
 nodes.filter.onchange();
-assert.equal(nodes["feed-empty"].hidden, true);
+assert.equal(ft8.body.children.length, 1);
+assert.equal(ft8.body.children[0].children[0].title, "04/12/2026, 16:00:15");
+assert.equal(ft8.body.children[0].children[1].title, "05/12/2026, 00:00:15");
+assert.equal(ft8.body.children[0].children[4].title, "14.075200");
+feed.render([record, { ...record, mode: "FT4", dialHz: 14080000, sequence: 2 }], state);
+assert.equal(ft4.body.children[0].dataset.mode, "FT4");
+assert.equal(ft8.body.children[0].dataset.mode, "FT8");
+assert(ft8.body.children[0].classList.has("cq"));
+feed.render([{ ...record, sequence: 3, message: "W9XYZ K0EDL R-06" }], state);
+assert(ft8.body.children[0].classList.has("own"));
+feed.render([{ ...record, sequence: 4, message: "K1ABC <W9XYZ> RR73; CQ TEST" }],
+  { ...state, sessionRequested: { ...state.sessionRequested, stationCall: "W9XYZ" } });
+assert(ft8.body.children[0].classList.has("own"));
+assert.deepEqual(configuredSlices(state).map(slice => slice.dialHz), [14074000, 14080000]);
+assert.equal(bandFor([{ meters: 20, lowHz: 14000000, highHz: 14350000 }], 14074000).meters, 20);
+feed.render([], { ...state, sessionRequested: { ...state.sessionRequested, slices: state.sessionRequested.slices.slice(0, 1) } });
+assert.equal(ft4.pane.dataset.slices, "");
+assert.equal(ft4.pane.dataset.active, "false");
+
+const cwState = {
+  sessionId: 2, sessionRequested: { centerHz: 14050000, slices: [
+    { name: "cw", mode: "CW", offsetHz: 9300, dialHz: 14059300, decoder: "cw", decoderAvailable: true }
+  ] }, effective: { centerHz: 14050000, decoderPath: "" },
+  sliceStates: { cw: { phase: "capturing" } }
+};
+feed.render([{ ...record, sessionId: 2, mode: "CW", slice: "cw", dialHz: 14059300, dfHz: 700,
+  snrDb: null, dtS: null, message: "CQ K0EDL", sequence: 4 }], cwState);
+const cw = feed.panels.get("cw");
+assert.equal(cw.pane.dataset.active, "true");
+assert.equal(cw.body.children[0].children.length, 3);
+assert.equal(cw.body.children[0].children[1].textContent, "14.060000");
+assert.equal(cw.body.children[0].children[2].textContent, "CQ K0EDL");
+feed.render([], { ...cwState, sessionRequested: { ...cwState.sessionRequested,
+  plannedSlices: [{ ...cwState.sessionRequested.slices[0], decoderAvailable: false }], slices: []
+} });
+assert.equal(cw.pane.dataset.active, "false");
+assert.equal(cw.meta.textContent, "14.059300 · Inactive");
+
+const mixed = {
+  ...cwState, sessionRequested: { ...cwState.sessionRequested, slices: [
+    state.sessionRequested.slices[0], cwState.sessionRequested.slices[0]
+  ] }, sliceStates: { ft8: { phase: "capturing" }, cw: { phase: "capturing" } }
+};
+const cwRecords = [..."CQ TEST"].map((message, i) => ({
+  ...record, sessionId: 2, sequence: i + 11, slice: "cw", mode: "CW", dialHz: 14059300,
+  dfHz: 700, toneHz: 700.1, wpm: 20, confidence: 0.9, snrDb: null, dtS: null, message
+}));
+feed.render([{ ...record, sessionId: 2, sequence: 10 }, ...cwRecords], mixed);
+assert.equal(cw.body.children.length, 1);
+assert.equal(cw.body.children[0].children.length, 3);
+assert.equal(cw.body.children[0].children[2].textContent, "CQ TEST");
+nodes.filter.value = "cq";
+nodes.filter.onchange();
+assert.equal(cw.body.children.length, 1);
+assert.equal(cw.body.children[0].children[2].textContent, "CQ TEST");
+assert.equal(cw.empty.hidden, true);
+assert.equal(ft8.body.children[0].children[3].textContent, "-0.20");
+const later = { ...cwRecords[0], slotUtc: "2026-12-04T16:00:25Z", sequence: 18, message: "TEST" };
+feed.render([...cwRecords, later], mixed);
+assert.deepEqual(cw.body.children.map(row => row.children[2].textContent), ["TEST", "CQ TEST"]);
+feed.render(cwRecords, { ...mixed, sliceStates: {} });
+assert.equal(cw.pane.dataset.active, "false");
+
+assert.equal(waterfallStep(1), 1);
+assert.equal(waterfallStep(1.5), 2);
+assert.equal(waterfallStep(2), 2);
+
+// An indefinitely paused RAF must retain only the newest drawable rows.
+const { Scope } = await import("../ui/spectrum.js");
+globalThis.devicePixelRatio = 2;
+const callbacks = [];
+globalThis.requestAnimationFrame = callback => (callbacks.push(callback), callbacks.length);
+globalThis.ResizeObserver = class { observe() {} };
+const noop = () => {};
+const strokeStyles = [], gradientStops = [];
+const ctx = {
+  clearRect: noop, drawImage: noop, putImageData: noop, beginPath: noop,
+  moveTo: noop, lineTo: noop, stroke() { strokeStyles.push(this.strokeStyle); }, closePath: noop, fill: noop,
+  createImageData: (width, height) => ({ height, data: new Uint8ClampedArray(width * height * 4) }),
+  createLinearGradient: () => ({ addColorStop: (...stop) => gradientStops.push(stop) })
+};
+for (const id of ["waterfall", "trace"]) {
+  nodes[id] = { clientWidth: 4, clientHeight: 3, width: 8, height: 6, getContext: () => ctx };
+}
+for (const id of ["scope-status", "scale-floor", "scale-ceiling"]) nodes[id] = {};
+const scope = new Scope();
+scope.sessionId = 1;
+scope.delivered = scope.totalDrawn = 0;
+scope.renderScale = noop;
+const frame = (sequence, epoch, bins = [40, 60, 100, 50]) => ({ sessionId: 1, sequence, epoch, bins });
+scope.receive(Array.from({ length: 1000 }, (_, i) => frame(i + 1, 0)));
+assert.equal(callbacks.length, 1);
+assert.deepEqual(scope.pendingFrames.map(f => f.sequence), [998, 999, 1000]);
+scope.receive([frame(1001, 1, []), frame(1002, 1), frame(1003, 0)]);
+assert.deepEqual(scope.pendingFrames.map(f => f.sequence), [1001, 1002]);
+scope.receive(Array.from({ length: 100 }, (_, i) => frame(1003 + i, 1)));
+assert.equal(callbacks.length, 1);
+assert.deepEqual(scope.pendingFrames.map(f => f.sequence), [1100, 1101, 1102]);
+callbacks.shift()();
+assert.equal(scope.drawn, 1102);
+assert.equal(scope.rows, 6);
+assert.equal(scope.totalDrawn, 3);
+assert.equal(strokeStyles.at(-1), "rgba(167,243,208,0.85)");
+assert.deepEqual(gradientStops, [[0, "rgba(110, 231, 183, 0.45)"], [1, "rgba(110, 231, 183, 0.02)"]]);
+assert.equal(scope.pendingFrames.length, 0);
+scope.receive(frame(1103, 2, []));
+callbacks.shift()();
+assert.equal(scope.rows, 0);
+assert.equal(scope.drawn, null);
+scope.receive(frame(1104, 2));
+callbacks.shift()();
+assert.equal(scope.drawn, 1104);

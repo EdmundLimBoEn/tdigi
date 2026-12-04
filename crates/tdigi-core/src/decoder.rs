@@ -14,18 +14,21 @@ const STDOUT_LIMIT: usize = 128 * 1024;
 const STDERR_LIMIT: usize = 8 * 1024;
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Mode {
     Ft8,
     Ft4,
+    Cw,
 }
 
 impl Mode {
+    /// Zero for a streaming mode without a UTC slot period.
     pub const fn period_nanos(self) -> i128 {
         match self {
             Self::Ft8 => 15_000_000_000,
             Self::Ft4 => 7_500_000_000,
+            Self::Cw => 0,
         }
     }
 
@@ -37,6 +40,7 @@ impl Mode {
         match self {
             Self::Ft8 => "-8",
             Self::Ft4 => "-5",
+            Self::Cw => unreachable!(),
         }
     }
 
@@ -45,6 +49,7 @@ impl Mode {
         match self {
             Self::Ft8 => "15",
             Self::Ft4 => "7",
+            Self::Cw => unreachable!(),
         }
     }
 
@@ -52,6 +57,7 @@ impl Mode {
         match self {
             Self::Ft8 => " ~  ",
             Self::Ft4 => " +  ",
+            Self::Cw => unreachable!(),
         }
     }
 }
@@ -61,6 +67,7 @@ impl fmt::Display for Mode {
         f.write_str(match self {
             Self::Ft8 => "FT8",
             Self::Ft4 => "FT4",
+            Self::Cw => "CW",
         })
     }
 }
@@ -116,6 +123,9 @@ impl Jt9Backend {
     }
 
     pub fn with_mode(path: &Path, slice: String, dial_hz: i64, mode: Mode) -> Result<Self> {
+        if mode == Mode::Cw {
+            return Err("CW is not a jt9 mode".into());
+        }
         let mut builder = tempfile::Builder::new();
         builder.prefix("tdigi-jt9-");
         #[cfg(unix)]
@@ -382,6 +392,9 @@ pub fn parse_jt9_mode(
     dial_hz: i64,
     mode: Mode,
 ) -> Result<Vec<Decode>> {
+    if mode == Mode::Cw {
+        return Err("CW is not a jt9 mode".into());
+    }
     let utc = slot_utc.to_offset(UtcOffset::UTC);
     let hhmmss = utc.format(time::macros::format_description!("[hour][minute][second]"))?;
     let mut records = Vec::new();

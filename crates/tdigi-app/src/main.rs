@@ -17,12 +17,14 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Parser)]
-#[command(version, about = "TDIGI — receive-only FT8/FT4 desktop")]
+#[command(version, about = "TDIGI — receive-only FT8/FT4/CW desktop")]
 struct Args {
     #[arg(long)]
     replay: Option<PathBuf>,
     #[arg(long, hide = true)]
     smoke_report: Option<PathBuf>,
+    #[arg(long, hide = true, requires = "smoke_report")]
+    smoke_compact: bool,
     #[arg(long, hide = true, requires_all = ["smoke_report", "replay"])]
     smoke_close_ready: Option<PathBuf>,
     #[arg(long, hide = true, requires_all = ["smoke_report", "replay"], conflicts_with = "smoke_close_ready")]
@@ -61,9 +63,12 @@ struct Observation {
     error: Option<String>,
     rows: Vec<ObservedRow>,
     spectrum: ObservedSpectrum,
+    flat_spectrum: Option<ObservedSpectrum>,
     regression: Option<ReplayRegression>,
     height_resize: Option<HeightResize>,
     performance: Option<Performance>,
+    layout: serde_json::Value,
+    compact_numeric: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -85,6 +90,8 @@ struct ObservedSpectrum {
     pixel_height: u32,
     pixels: Vec<u8>,
     row_samples: Vec<Vec<u8>>,
+    history_samples: Vec<Vec<u8>>,
+    painted_rows: u32,
     delivered: u64,
     drawn: u64,
     axis: String,
@@ -106,6 +113,7 @@ struct ReplayRegression {
     after: ObservedSpectrum,
     tab_forward: bool,
     tab_backward: bool,
+    hidden_tune_rejected: bool,
     status: String,
     source: String,
 }
@@ -180,6 +188,20 @@ fn set_receiver(
 }
 
 #[tauri::command]
+fn band_presets() -> &'static [tdigi_core::bands::BandPreset] {
+    tdigi_core::bands::PRESETS
+}
+
+#[tauri::command]
+fn select_band(
+    controller: State<'_, Controller>,
+    expected_revision: u64,
+    meters: u16,
+) -> Result<Status, CommandError> {
+    controller.select_band(expected_revision, meters)
+}
+
+#[tauri::command]
 fn stop(controller: State<'_, Controller>, session_id: u64) -> Status {
     controller.stop(session_id)
 }
@@ -242,9 +264,12 @@ fn smoke_observed(
         "error": observation.error,
         "rows": observation.rows,
         "spectrum": observation.spectrum,
+        "flatSpectrum": observation.flat_spectrum,
         "regression": observation.regression,
         "heightResize": observation.height_resize,
         "performance": observation.performance,
+        "layout": observation.layout,
+        "compactNumeric": observation.compact_numeric,
         "records": snapshot.records,
         "state": snapshot,
     });
@@ -313,6 +338,7 @@ fn publish(app: AppHandle, controller: Controller) {
                 status: snapshot,
                 records,
                 spectrum,
+                spectrum_frames,
             } = controller.updates(last_record, last_frame);
             if last_state != Some(snapshot.sequence)
                 && app.emit_to("main", "tdigi-status", &snapshot).is_ok()
@@ -341,9 +367,15 @@ fn publish(app: AppHandle, controller: Controller) {
             }
             if let Some(frame) = spectrum
                 && gate.accept(Instant::now())
-                && app.emit_to("main", "tdigi-spectrum", &frame).is_ok()
             {
-                last_frame = Some((frame.session_id, frame.sequence));
+                let sent = if spectrum_frames.is_empty() {
+                    app.emit_to("main", "tdigi-spectrum", &frame)
+                } else {
+                    app.emit_to("main", "tdigi-spectrum", &spectrum_frames)
+                };
+                if sent.is_ok() {
+                    last_frame = Some((frame.session_id, frame.sequence));
+                }
             }
             if Instant::now() >= next_heartbeat {
                 heartbeat_sequence += 1;
@@ -374,7 +406,12 @@ fn main() {
     tauri::Builder::default()
         .manage(Controller::new(args.replay))
         .manage(smoke)
-        .setup(|app| {
+        .setup(move |app| {
+            if args.smoke_compact {
+                app.get_webview_window("main")
+                    .unwrap()
+                    .set_size(tauri::LogicalSize::new(1024, 680))?;
+            }
             publish(
                 app.handle().clone(),
                 app.state::<Controller>().inner().clone(),
@@ -401,6 +438,8 @@ fn main() {
             list_sources,
             select_source,
             set_receiver,
+            band_presets,
+            select_band,
             start,
             stop,
             smoke_enabled,
