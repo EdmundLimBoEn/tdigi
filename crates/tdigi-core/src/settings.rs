@@ -615,6 +615,17 @@ pub struct SettingsFile {
     loaded: Option<String>,
 }
 
+struct SettingsLock(fs::File);
+
+impl Drop for SettingsLock {
+    fn drop(&mut self) {
+        // A decoder subprocess can fork while the lock is held. Explicitly
+        // unlock the shared file description instead of waiting for every
+        // inherited descriptor to close at exec.
+        let _ = self.0.unlock();
+    }
+}
+
 impl SettingsFile {
     pub fn load(path: &Path) -> Result<Self> {
         let loaded = read_optional(path)?;
@@ -657,6 +668,7 @@ impl SettingsFile {
             .open(lock_name)?;
         lock.try_lock()
             .map_err(|e| format!("config is locked by another writer: {e}"))?;
+        let _lock = SettingsLock(lock);
         if read_optional(&self.path)? != self.loaded {
             return Err("config changed on disk; reload settings before applying".into());
         }

@@ -235,9 +235,11 @@ outputs and uses the real listening PCM path; neither changes RX decode inputs.
 | --- | --- |
 | `crates/tdigi-app/ui/index.html:204` | Reload settings |
 | `crates/tdigi-app/src/controller.rs:695` | Default |
-| `crates/tdigi-app/ui/preferences.js:134` | System default |
+| `crates/tdigi-app/ui/preferences.js:135` | System default |
 | `crates/tdigi-core/src/settings.rs:233–236` | Colors: expected six-digit foreground hex; Colors: expected six-digit background hex; Colors: text contrast must be at least 4.5:1 |
-| `crates/tdigi-core/src/settings.rs:659–661` | config is locked by another writer: {error}; config changed on disk; reload settings before applying |
+| `crates/tdigi-core/src/settings.rs:669–672` | config is locked by another writer: {error}; config changed on disk; reload settings before applying |
 | `crates/tdigi-core/src/settings.rs:196–202,465–524` | My Grid: invalid station text; My Grid: expected a four- or six-character Maidenhead locator; unsupported settings version or non-SWL configuration; My Call: invalid station text; IARU Region: expected 1, 2 or 3; Station Details: invalid antenna or time zone text; decoder fallback must be an absolute path; imported config path must be absolute; Output: expected a device identifier; PSK Reporter: valid My Call and My Grid and explicit confirmation required; receive source and plan must both be present or absent |
 | `crates/tdigi-core/src/settings.rs:533–542` | Working Frequencies: duplicate region/band/mode; Working Frequencies: {meters} m {mode} dial is outside the supported band |
 | `crates/tdigi-app/src/controller.rs:768,776,915,1082` | No settings file to reload; Window is closing; PSK Reporter disabled locally; settings not saved: {error}; Requested dial is not the primary frequency of this band plan |
+
+| `crates/tdigi-core/src/settings.rs:308,348,413–446,581,593,676,698–699` | unsupported settings version; invalid desktop config: {wrapper_error}; legacy config: {legacy_error}; Band presets require a live source; expected a receive source; expected a receive plan; dial frequency overflow; config file exceeds size limit; config was replaced but directory sync failed; durability uncertain: {detail}; {error}; profile changed after replacement; {error}; could not reread profile: {reread} |
