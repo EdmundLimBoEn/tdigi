@@ -37,7 +37,7 @@ def shipped_packages(manifest, target, features):
 def main():
     manifest, target, features, output, exceptions_path = sys.argv[1:6]
     exceptions = {}
-    for line in pathlib.Path(exceptions_path).read_text().splitlines():
+    for line in pathlib.Path(exceptions_path).read_text(encoding="utf-8").splitlines():
         if line.strip() and not line.startswith("#"):
             label, attribution, source = (part.strip() for part in line.split("|"))
             exceptions[label] = (attribution, source)
@@ -50,7 +50,7 @@ def main():
         files = sorted(p for p in root.iterdir() if p.is_file() and NOTICE_FILE.match(p.name))
         if files:
             body = "".join(
-                f"<h4>{html.escape(f.name)}</h4>\n<pre>{html.escape(f.read_text(errors='replace'))}</pre>\n"
+                f"<h4>{html.escape(f.name)}</h4>\n<pre>{html.escape(f.read_text(encoding='utf-8', errors='replace'))}</pre>\n"
                 for f in files
             )
         elif package["authors"]:
@@ -68,9 +68,9 @@ def main():
         sys.exit("shipped crates without licence/notice files (review and add to "
                  f"{exceptions_path} with the attribution source): " + ", ".join(missing))
     out = pathlib.Path(output)
-    text = out.read_text()
+    text = out.read_text(encoding="utf-8")
     appendix = "<h1>Crate-provided licence and notice files</h1>\n" + "".join(sections)
-    out.write_text(text.replace("</html>", appendix + "</html>"))
+    out.write_text(text.replace("</html>", appendix + "</html>"), encoding="utf-8")
 
 
 if __name__ == "__main__":
