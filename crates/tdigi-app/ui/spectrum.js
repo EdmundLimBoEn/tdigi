@@ -209,7 +209,7 @@ export class Scope {
     el("scale-ceiling").textContent = db(range.high);
     const ctx = this.traceContext;
     ctx.clearRect(0, 0, this.trace.width, this.trace.height);
-    ctx.strokeStyle = "#23445a";
+    ctx.strokeStyle = "#2c3342";
     for (let i = 1; i < 4; i++) {
       ctx.beginPath();
       ctx.moveTo(0, i * this.trace.height / 4);
@@ -217,13 +217,14 @@ export class Scope {
       ctx.stroke();
     }
     const levels = this.levels(bins, this.trace.width);
-    ctx.strokeStyle = "rgba(167,243,208,0.85)";
-    ctx.beginPath();
-    for (let x = 0; x < levels.length; x++) {
-      const y = (1 - this.scaled(levels[x], range) / 255) * (this.trace.height - 1);
-      if (x === 0) ctx.moveTo(0, y); else ctx.lineTo(x, y);
-    }
-    ctx.stroke();
+    const tracePath = () => {
+      ctx.beginPath();
+      for (let x = 0; x < levels.length; x++) {
+        const y = (1 - this.scaled(levels[x], range) / 255) * (this.trace.height - 1);
+        if (x === 0) ctx.moveTo(0, y); else ctx.lineTo(x, y);
+      }
+    };
+    tracePath();
     ctx.lineTo(levels.length - 1, this.trace.height);
     ctx.lineTo(0, this.trace.height);
     ctx.closePath();
@@ -232,6 +233,9 @@ export class Scope {
     fill.addColorStop(1, "rgba(110, 231, 183, 0.02)");
     ctx.fillStyle = fill;
     ctx.fill();
+    ctx.strokeStyle = "rgba(167,243,208,0.85)";
+    tracePath();
+    ctx.stroke();
     el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;
   }
   flatMutation() {
