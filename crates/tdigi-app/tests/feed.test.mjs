@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { waterfallStep } from "../ui/spectrum.js";
 import { Feed } from "../ui/feed.js";
 import { bandFor, configuredSlices } from "../ui/modes.js";
+
+const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
+const paletteTokens = source => Object.fromEntries(
+  [...source.match(/:root\s*\{([^}]+)\}/)[1].matchAll(/--([\w-]+):\s*(#[\da-f]{6})\s*;/gi)].map(([, name, value]) => [name, value])
+);
+const mockup = read("../../../docs/mockups/tdigi-1-contest.html");
+const monitor = read("../ui/monitor.css");
+assert.deepEqual(paletteTokens(monitor), paletteTokens(mockup));
+const literals = source => source.match(/#[\da-f]{6,8}\b/gi) ?? [];
+// RGB anchors of the mockup's classic waterfall cmap (not CSS literals there).
+const allowed = new Set([...literals(mockup), "#04060e", "#081840", "#125eae", "#26b886", "#dae02c", "#fffff4"]);
+for (const color of literals(monitor)) assert(allowed.has(color), `Non-mockup colour: ${color}`);
 
 const record = {
   slotUtc: "2026-12-04T16:00:15Z", mode: "FT8", dialHz: 14074000,
@@ -100,3 +114,53 @@ feed.render([...cwRecords, later], mixed);
 assert.deepEqual(cw.body.children.map(row => row.children[2].textContent), ["TEST", "CQ TEST"]);
 feed.render(cwRecords, { ...mixed, sliceStates: {} });
 assert.equal(cw.pane.dataset.active, "false");
+
+assert.equal(waterfallStep(1), 1);
+assert.equal(waterfallStep(1.5), 2);
+assert.equal(waterfallStep(2), 2);
+
+// An indefinitely paused RAF must retain only the newest drawable rows.
+const { Scope } = await import("../ui/spectrum.js");
+globalThis.devicePixelRatio = 2;
+const callbacks = [];
+globalThis.requestAnimationFrame = callback => (callbacks.push(callback), callbacks.length);
+globalThis.ResizeObserver = class { observe() {} };
+const noop = () => {};
+const strokeStyles = [], gradientStops = [];
+const ctx = {
+  clearRect: noop, drawImage: noop, putImageData: noop, beginPath: noop,
+  moveTo: noop, lineTo: noop, stroke() { strokeStyles.push(this.strokeStyle); }, closePath: noop, fill: noop,
+  createImageData: (width, height) => ({ height, data: new Uint8ClampedArray(width * height * 4) }),
+  createLinearGradient: () => ({ addColorStop: (...stop) => gradientStops.push(stop) })
+};
+for (const id of ["waterfall", "trace"]) {
+  nodes[id] = { clientWidth: 4, clientHeight: 3, width: 8, height: 6, getContext: () => ctx };
+}
+for (const id of ["scope-status", "scale-floor", "scale-ceiling"]) nodes[id] = {};
+const scope = new Scope();
+scope.sessionId = 1;
+scope.delivered = scope.totalDrawn = 0;
+scope.renderScale = noop;
+const frame = (sequence, epoch, bins = [40, 60, 100, 50]) => ({ sessionId: 1, sequence, epoch, bins });
+scope.receive(Array.from({ length: 1000 }, (_, i) => frame(i + 1, 0)));
+assert.equal(callbacks.length, 1);
+assert.deepEqual(scope.pendingFrames.map(f => f.sequence), [998, 999, 1000]);
+scope.receive([frame(1001, 1, []), frame(1002, 1), frame(1003, 0)]);
+assert.deepEqual(scope.pendingFrames.map(f => f.sequence), [1001, 1002]);
+scope.receive(Array.from({ length: 100 }, (_, i) => frame(1003 + i, 1)));
+assert.equal(callbacks.length, 1);
+assert.deepEqual(scope.pendingFrames.map(f => f.sequence), [1100, 1101, 1102]);
+callbacks.shift()();
+assert.equal(scope.drawn, 1102);
+assert.equal(scope.rows, 6);
+assert.equal(scope.totalDrawn, 3);
+assert.equal(strokeStyles.at(-1), "rgba(167,243,208,0.85)");
+assert.deepEqual(gradientStops, [[0, "rgba(110, 231, 183, 0.45)"], [1, "rgba(110, 231, 183, 0.02)"]]);
+assert.equal(scope.pendingFrames.length, 0);
+scope.receive(frame(1103, 2, []));
+callbacks.shift()();
+assert.equal(scope.rows, 0);
+assert.equal(scope.drawn, null);
+scope.receive(frame(1104, 2));
+callbacks.shift()();
+assert.equal(scope.drawn, 1104);

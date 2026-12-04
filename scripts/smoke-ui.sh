@@ -49,19 +49,21 @@ from collections import Counter
 app, tmp, out, expected_path, combined_path, mockup = sys.argv[1:]
 tmp, out = pathlib.Path(tmp), pathlib.Path(out)
 
-def run(config, filename, capture=False):
+def run(config, filename, capture=False, compact=False, env=None):
     report = out / filename
     report.unlink(missing_ok=True)
     args = [app, "--smoke-report", str(report)]
+    if compact:
+        args.append("--smoke-compact")
     if config:
         args.extend(["--replay", str(tmp/"examples"/config)])
     if capture:
-        ready = tmp / "capture-ready"
+        ready = tmp / (filename + ".capture-ready")
         ready.unlink(missing_ok=True)
         args.extend(["--smoke-capture-ready", str(ready)])
-        png = out / (capture if isinstance(capture, str) else "tdigi-replay.png")
+        png = out / (capture if isinstance(capture, str) else "tdigi-compact.png" if compact else "tdigi-replay.png")
         png.unlink(missing_ok=True)
-        with subprocess.Popen(args, cwd=tmp) as process:
+        with subprocess.Popen(args, cwd=tmp, env=env) as process:
             try:
                 deadline = time.monotonic() + 120
                 while not report.is_file() and process.poll() is None and time.monotonic() < deadline:
@@ -72,9 +74,10 @@ def run(config, filename, capture=False):
                 dimensions, colors = subprocess.check_output(
                     ["identify", "-format", "%wx%h %k", str(png)], text=True).split()
                 assert dimensions == "1440x900" and int(colors) > 10, (dimensions, colors)
+
                 print("Replay screenshot:", png.resolve())
                 if capture is True:
-                    comparison = out / "tdigi-replay-comparison.png"
+                    comparison = out / ("tdigi-compact-comparison.png" if compact else "tdigi-replay-comparison.png")
                     subprocess.run(["convert", str(png), mockup, "+append", str(comparison)], check=True)
                     print("Replay comparison:", comparison.resolve())
                 ready.touch()
@@ -84,7 +87,7 @@ def run(config, filename, capture=False):
                     process.kill()
                     process.wait()
     else:
-        subprocess.run(args, cwd=tmp, check=True, timeout=120)
+        subprocess.run(args, cwd=tmp, env=env, check=True, timeout=120)
     data = json.loads(report.read_text())
     assert len(data["heartbeats"]) == 2 and data["heartbeats"][0] < data["heartbeats"][1], data
     assert data["banner"] == "SWL MODE — RX ONLY, TX DISABLED", data
@@ -105,7 +108,8 @@ def assert_layout(data, expected_slices, expected_band):
         assert marker["mode"] == configured["mode"], marker
         assert marker["dialHz"] == plan["centerHz"] + configured["offsetHz"], marker
         assert abs(marker["fraction"] - (.5 + configured["offsetHz"] / plan["rateHz"])) < 1 / data["spectrum"]["width"], marker
-        assert marker["label"] == marker["mode"] + " " + f'{marker["dialHz"] / 1e6:.6f}'.rstrip("0").rstrip("."), marker
+        whole, fraction = f'{marker["dialHz"] / 1e6:.6f}'.split(".")
+        assert marker["label"] == marker["mode"] + " " + whole + "." + fraction.rstrip("0").ljust(3, "0"), marker
     for panel in layout["panels"]:
         assert panel["headers"] == (["UTC", "Freq", "Text"] if panel["mode"] in ("CW", "RTTY", "Olivia") else ["UTC", "SNR", "Freq", "Call", "Message"] if panel["mode"] == "JS8Call" else ["UTC", "SGT", "dB", "DT", "Freq", "Message"]), panel
         assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
@@ -146,13 +150,26 @@ assert spectrum["rows"] > 0 and spectrum["nonempty"] and spectrum["sequence"] > 
 assert spectrum["width"] > 100 and spectrum["height"] > 40, spectrum
 assert spectrum["sequence"] == data["state"]["spectrum"]["sequence"] and len(data["state"]["spectrum"]["bins"]) == 2048, spectrum
 assert "14.074000 MHz" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14.170" in spectrum["axis"], spectrum
-# Independent pixel oracle: compare every max-pooled column to the median-ranged cool palette.
+# Independent pixel oracle: compare every max-pooled column to the median-ranged mockup classic palette.
 # The fixture peaks are on the positive-frequency side of the FFT.
 def palette(level):
-    stops = [(5, 12, 27), (17, 42, 94), (24, 104, 160), (48, 194, 211), (206, 255, 232)]
-    p = level / 255 * 4
-    j = min(3, int(p))
-    return [math.floor(a + (b-a)*(p-j) + 0.5) for a, b in zip(stops[j], stops[j+1])] + [255]
+    v = level / 255
+    if v < .22:
+        t = v/.22
+        rgb = (4+8*t, 6+18*t, 14+50*t)
+    elif v < .45:
+        t = (v-.22)/.23
+        rgb = (8+10*t, 24+70*t, 64+110*t)
+    elif v < .65:
+        t = (v-.45)/.20
+        rgb = (18+20*t, 94+90*t, 174-40*t)
+    elif v < .82:
+        t = (v-.65)/.17
+        rgb = (38+180*t, 184+40*t, 134-90*t)
+    else:
+        t = (v-.82)/.18
+        rgb = (218+37*t, 224+31*t, 44+200*t)
+    return [round(c) for c in rgb] + [255]
 
 def check_pixels(spectrum, bins):
     width = spectrum["pixelWidth"]
@@ -160,7 +177,7 @@ def check_pixels(spectrum, bins):
     assert len(pixels) == 4*width
     expected = []
     floor = max(0, sorted(bins)[len(bins)//2] - 5)
-    ceiling = min(255, floor + 76)
+    ceiling = min(255, floor + 93)
     for x in range(width):
         lo = x*len(bins)//width
         hi = max(lo+1, (x+1)*len(bins)//width)
@@ -221,6 +238,26 @@ def assert_mixed(combined):
 
 
 assert_mixed(combined)
+compact = run("m3-ft8-ft4-file.yaml", "compact-replay.json", capture=True, compact=True)
+assert compact["phase"] == "finished", compact
+numeric = compact["compactNumeric"]
+assert numeric["width"] == 1024 and len(numeric["panels"]) == 6, numeric
+for panel in numeric["panels"]:
+    if panel["mode"] == "CW":
+        assert len(panel["cells"]) == 2 and all(cell["fits"] for cell in panel["cells"]), panel
+        assert any(cell["text"] == "14.074700" for cell in panel["cells"]), panel
+    else:
+        assert len(panel["cells"]) == 5 and all(cell["fits"] for cell in panel["cells"]), panel
+        assert any(cell["text"] == "-24" for cell in panel["cells"]), panel
+        assert any(cell["text"] == "-0.20" for cell in panel["cells"]), panel
+        assert any(cell["text"] == "2200" for cell in panel["cells"]), panel
+# Native startup without a discovered decoder must not advertise active panels.
+empty_path = tmp / "no-decoder-path"
+empty_path.mkdir()
+no_jt9 = run("m3-ft8-ft4-file.yaml", "missing-jt9.json", env=dict(os.environ, PATH=str(empty_path)))
+assert no_jt9["phase"] == "failed" and "jt9 not found" in no_jt9["error"], no_jt9
+assert all(p["active"] == "false" for p in no_jt9["layout"]["panels"]), no_jt9
+assert all(not s["decoderAvailable"] for s in no_jt9["state"]["sessionRequested"]["slices"]), no_jt9
 try:
     assert_mixed(dict(combined, records=combined["records"][:-1] + combined["records"][:1]))
 except AssertionError:

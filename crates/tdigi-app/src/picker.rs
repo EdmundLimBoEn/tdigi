@@ -520,7 +520,7 @@ impl Applied {
                 offset_hz: slice.offset_hz,
                 dial_hz: center_hz + slice.offset_hz,
                 decoder: slice.decoder.clone(),
-                decoder_available: true,
+                decoder_available: false,
                 profile: slice.mode.profile(),
             })
             .collect();
