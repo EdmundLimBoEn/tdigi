@@ -149,6 +149,11 @@ No new static UI wording. Existing “Requested settings” / “rtl_tcp has no 
 | Core retune | receiver settings differ from retune request |
 | Desktop retune | missing pending receive plan |
 | Desktop config | Invalid config path |
+
+## Palette decision
+
+Palette follows mockup 1 exactly (Edmund t612u). The permanent SWL banner wording and omission of the second mockup span remain pending Edmund.
+
 ## Listening VFO and scope
 
 | File and line | Text / format | Purpose |

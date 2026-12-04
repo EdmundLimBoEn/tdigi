@@ -237,7 +237,7 @@ for panel in numeric["panels"]:
     assert all(cell["fits"] for cell in panel["cells"]), panel
     texts = [cell["text"] for cell in panel["cells"]]
     expected_cells = ["1600", "0000", "-24", "-0.2", "2200"] if panel["mode"] in ("FT8", "FT4") else (
-        ["1600", "0000", "-24", "14.076.200"] if panel["mode"] == "JS8Call" else ["1600", "0000", "14.076.200"])
+        ["1600", "0000", "-24", "14.076.200"] if panel["mode"] == "JS8Call" else ["1600", "0000", "14.074.700" if panel["mode"] == "CW" else "14.076.200"])
     assert texts == expected_cells, panel
 # Native startup without a discovered decoder must not advertise active panels.
 empty_path = tmp / "no-decoder-path"

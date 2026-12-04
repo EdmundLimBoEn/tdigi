@@ -296,7 +296,8 @@ function compactNumericCheck() {
   const modes = ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"];
   const sample = modes.map((mode, sequence) => ({
     sessionId: state.sessionId, sequence, mode, slotUtc: "2026-12-04T16:00:15Z",
-    dialHz: 14074000, dfHz: 2200, snrDb: -24, dtS: -0.2, message: "CQ"
+    dialHz: 14074000, dfHz: mode === "CW" ? 700 : 2200,
+    snrDb: mode === "CW" ? null : -24, dtS: mode === "CW" ? null : -0.2, message: "CQ"
   }));
   const plan = { ...state.sessionRequested, source: "file", slices: modes.map(mode => ({
     name: mode, mode, offsetHz: 14074000 - state.effective.centerHz, decoder: "test", decoderAvailable: true
