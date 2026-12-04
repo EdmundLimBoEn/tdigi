@@ -274,6 +274,14 @@ assert len(panel["rows"]) == 1 and panel["rows"][0]["message"] == "CQ TEST", pan
 assert [marker["label"] for marker in cw["layout"]["markers"]] == ["CW 14.0593"], cw
 assert len(cw["rows"]) == 1 and cw["rows"][0]["cells"][2] == "CW" and cw["rows"][0]["cells"][-1] == "CQ TEST", cw
 
+# A long character is not a long silence: three 8 WPM zeros each exceed
+# the old end-to-end cutoff, but only the four-second pause starts a row.
+slow = run("cw-slow.yaml", "cw-slow-replay.json")
+assert slow["phase"] == "finished" and slow["error"] is None, slow
+assert "".join(record["message"] for record in slow["records"]) == "CQ000 TEST", slow
+panel, = [panel for panel in slow["layout"]["panels"] if panel["mode"] == "CW"]
+assert [row["message"] for row in panel["rows"]] == ["TEST", "CQ000"], panel
+
 wide = run("wide-spectrum.yaml", "wide-replay.json", capture=True)
 assert wide["phase"] == "finished" and wide["error"] is None, wide
 assert_layout(wide, ["ft8", "ft4"], "20 m")

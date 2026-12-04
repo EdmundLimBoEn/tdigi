@@ -262,7 +262,7 @@ fn verify(events: &[CwEvent], expected: &str, wpm: f32, hz: f32) {
             (event.tone_hz - hz).abs() < 35.0,
             "{event:?}, expected {hz}"
         );
-        assert!(event.utc >= START);
+        assert!(event.mark_start_utc >= START && event.mark_start_utc <= event.utc);
         assert!((0.0..=1.0).contains(&event.confidence));
     }
     assert!(events.windows(2).all(|e| e[0].utc <= e[1].utc));
@@ -382,10 +382,14 @@ fn squelch_requires_sustained_tone_and_expires_after_fade() {
     assert!(!squelch.update(2 * frame, SQUELCH_OPEN_RATIO, true));
     assert!(squelch.update(3 * frame, SQUELCH_OPEN_RATIO, true));
 
-    assert!(squelch.update(4 * frame, 0.0, false));
+    assert!(!squelch.update(4 * frame, 0.0, false));
+    assert!(squelch.open(4 * frame));
+    for i in 5..8 {
+        assert!(!squelch.update(i * frame, 22.0, true));
+    }
     let refresh = SQUELCH_HOLD_SAMPLES;
-    assert!(squelch.update(refresh, SQUELCH_HOLD_RATIO, true));
-    assert!(squelch.update(refresh + frame, SQUELCH_HOLD_RATIO, true));
+    assert!(!squelch.update(refresh, SQUELCH_HOLD_RATIO, true));
+    assert!(!squelch.update(refresh + frame, SQUELCH_HOLD_RATIO, true));
     assert!(squelch.update(refresh + 2 * frame, SQUELCH_HOLD_RATIO, true));
     let expired = refresh + 2 * frame + SQUELCH_HOLD_SAMPLES + frame;
     assert!(!squelch.update(expired, 0.0, false));
@@ -921,4 +925,55 @@ fn stopping_receiver_a_does_not_reset_receiver_b_with_same_local_ids() {
         assert_eq!(b_stats.captured_samples, samples.len() as u64);
         assert_eq!(b_stats.unknown_gaps, 0);
     });
+}
+
+// Synthetic re-review fixture: strong CQ TEST followed by unkeyed narrowband noise.
+#[test]
+fn strong_signal_followed_by_narrowband_noise() {
+    let wav = hound::WavReader::new(std::io::Cursor::new(include_bytes!(
+        "fixtures/strong-to-noise.wav"
+    )))
+    .unwrap();
+    let samples: Vec<_> = wav
+        .into_samples::<i16>()
+        .map(|s| f32::from(s.unwrap()) / 32768.0)
+        .collect();
+    assert_eq!(
+        text(&decode_audio(&samples, &mut CwDecoder::new(START))),
+        "CQ TEST"
+    );
+    assert!(
+        decode_audio(
+            &samples[4 * AUDIO_RATE_HZ as usize..],
+            &mut CwDecoder::new(START)
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn rejected_character_does_not_emit_pending_separator() {
+    let mut timing = Timing {
+        dit: Some(60.0),
+        ..Timing::default()
+    };
+    let mut events = Vec::new();
+    let mark = |start, quality| Pulse {
+        mark: true,
+        ms: 60.0,
+        start,
+        end: start + 720,
+        quality,
+        confirmed: true,
+        tone: 700.0,
+    };
+    timing.consume(mark(0, 1.0), START, &mut events);
+    timing.silence(420.0, START, &mut events);
+    timing.consume(mark(5760, 0.0), START, &mut events);
+    timing.silence(420.0, START, &mut events);
+    assert_eq!(text(&events), "E");
+    timing.consume(mark(11520, 1.0), START, &mut events);
+    timing.silence(180.0, START, &mut events);
+    assert_eq!(text(&events), "E E");
+    assert_eq!(events[1].mark_start_utc, events[2].mark_start_utc);
 }

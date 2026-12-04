@@ -1203,6 +1203,7 @@ mod delivery_tests {
             provenance: Provenance::Live,
             event: CwEvent {
                 utc: OffsetDateTime::UNIX_EPOCH,
+                mark_start_utc: OffsetDateTime::UNIX_EPOCH,
                 tone_hz: 700.,
                 wpm: 20.,
                 confidence: 1.,

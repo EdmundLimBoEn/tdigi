@@ -108,11 +108,13 @@ appended. CW-only reception does not resolve or launch jt9.
 
 The controller publishes each decoded character/prosign or word separator
 using the existing bounded record feed. CW records have mode `CW`,
-`slotUtc` (character time, not a UTC slot), slice name, dial Hz, rounded
+`slotUtc` (character end time, not a UTC slot), `markStartUtc` (first mark),
+slice name, dial Hz, rounded
 `dfHz`, fractional `toneHz`, `wpm`, `confidence`, `message`, and
 provenance; `snrDb` and `dtS` are null, and `lowConfidence` is omitted.
 The CW panel assembles those records into UTC, frequency and text lines per
-slice, splitting at long silences or frequency changes. Confidence remains in
+slice, splitting at long silences between the previous end and next first
+mark, or frequency changes. Confidence remains in
 the raw records; the CQ filter only affects message-based modes. The default
 slice uses the preset activity frequency minus 700 Hz. Core API: `Session::run_received`
 delivers distinct `ReceiveRecord::Digital` and `ReceiveRecord::Cw` variants;
@@ -145,11 +147,12 @@ decoder code was copied.
 The decoder gates character emission on a sustained spectral tone-to-noise
 ratio. Three consecutive mark frames must reach 40× the mean out-of-lobe
 noise-bin power to open the squelch; once open, 24× refreshes a two-second
-hold. This is a tone SNR proxy, not a calibrated RF SNR measurement. At least
-one confirmed mark and character confidence of 0.05 are required; the gate
+hold. This is a tone SNR proxy, not a calibrated RF SNR measurement. The hold
+only selects the threshold; at least one independently confirmed mark in the
+current character and character confidence of 0.05 are required. The gate
 prefers omissions to weak-signal false copy. Timing observations still
-contribute to reacquisition, and word boundaries are emitted only on a
-confirmed mark. The fixed 384-clip benchmark (manifest SHA-256
+contribute to reacquisition, and pending word boundaries are emitted only
+immediately before an accepted character. The fixed 384-clip benchmark (manifest SHA-256
 `a02a7768359690a551a0f97f371106beddd245d80a159f39639c8479a6342a07`)
 retained +10 dB selected-carrier CER of 1.33%, and reduced −5 dB insertions
 from 932 (selected) / 929 (auto) to zero, at the cost of 1,195 deletions and
