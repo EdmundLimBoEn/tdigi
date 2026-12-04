@@ -4,12 +4,12 @@ The tests generate offline sample files; they neither key a rig nor play RF
 audio. They assert decoded text from the production IQ source, USB slicer,
 session event bus and mode decoder.
 
-## Edserve, 4 December 2026
+## Edserve, 4 December 2026 (pre-review performance run)
 
 Release CLI, separate 24 ksample/s synthetic captures; user + system CPU
 time including the slicer, receiver and child processes, as measured by
 `getrusage(RUSAGE_CHILDREN)`. JS8 used the headless Ubuntu Noble 2.2 package
-and the pinned protocol-2 text adapter. These are measurements of this run,
+and the then-current protocol-1 text adapter. The revised adapter uses protocol 2. These are measurements of the original run,
 not sensitivity, guaranteed real-time or other-platform performance claims.
 
 | Input | Exact output | CPU seconds |
@@ -26,7 +26,7 @@ text channel's `CQ TEST 73`, and the JS8 sentence. Eight complete digital
 slots decoded, zero dropped slots, zero clipped samples, 15.14 user + 0.58
 system CPU seconds, 30.18 s wall time on a busy host.
 
-Additional generated IQ checks:
+Additional generated IQ checks, including the post-review regressions:
 
 - JS8 Normal/Fast/Turbo/Slow: exact sentence, zero output for noise and wrong
   dial. Directed `K1ABC: K2ABC MSG RECEIVE ONLY TEST`, with upstream CRC-16

@@ -50,13 +50,14 @@ PSK31 is an in-tree tuned differential BPSK31 receiver (31.25 symbols/s,
 nominal 1500 Hz carrier, no QPSK or automatic frequency discovery). Its
 Varicode table is preserved from the pinned fldigi source; see the third-party
 notices. The tuned receiver reacquires after carrier loss and tracks small
-clock-rate changes. A short initial fragment may be lost while acquiring a
+clock-rate changes and gradual carrier drift. A short initial fragment may be lost while acquiring a
 midstream signal; the remaining full Varicode characters are emitted.
 
 Olivia 8/500 (`mode: OLIVIA`) and 16/500 (`mode: OLIVIA16`) use the
 in-tree receive-only fldigi MFSK receiver adapter at 1500 Hz audio center.
-Both profiles have a band-energy guard against noise-induced decoded
-characters; this may reject weak signals or a delayed FEC tail. No
+Both profiles require upstream synchronization S/N, in-band tone concentration
+and band energy before emitting text. The guard may reject weak signals or
+a delayed FEC tail and does not guarantee rejection of arbitrary noise. No
 unqualified profile autodetection is claimed. See the vendor README
 for source and license provenance.
 
@@ -65,8 +66,8 @@ token, flags, measured SNR/DT/audio offset, UTC slot and speed. The receiver
 joins only unique adjacent-offset candidates from consecutive slots on the
 same capture segment. The tested directed MSG sequence verifies the upstream
 16-bit checksum; the tested compound sender/recipient sequence reconstructs
-both calls. Checksum failures are diagnostics only; unresolved placeholders and interrupted or
-ambiguous sequences remain visibly partial; not all compound variants are
+both calls. Checksum failures are diagnostics only; unresolved placeholders
+and interrupted or ambiguous sequences remain visibly partial; not all compound variants are
 qualified. `helpers/js8/fixture.cpp` is an offline-only generator for the
 directed and compound frame vectors used by the tests, and is not part of
 the receive executable.
