@@ -1,10 +1,11 @@
 :root {
   color-scheme: dark;
   --bg:#0b0d12; --bg0:#0e1016; --panel:#151821; --top:#1b1f2a; --bg3:#232836;
-  --line:#2c3342; --line2:#3a4254; --text:#e7e9ef; --dim:#8d93a3; --mute:#697080;
+  --line:#2c3342; --line2:#3a4254; --text:#e7e9ef; --dim:#8d93a3; --mute:#5d6474;
   --mint:#6ee7b7; --mono:ui-monospace,"Cascadia Mono",Menlo,Consolas,monospace;
-  --ft8:#4ade80; --ft4:#22d3ee; --js8:#c4b5fd; --oli:#a7f3d0; --rtty:#818cf8; --cw:#7dd3fc;
-  --cqbg:#123326; --cqfg:#86efac; --ownbg:#163451; --ownfg:#bfdbfe;
+  --ft8:#4ade80; --ft4:#22d3ee; --js8:#c4b5fd; --oli:#fbbf24; --rtty:#fb7185; --cw:#7dd3fc;
+  --cqbg:#123326; --cqfg:#86efac; --ownbg:#3f1320; --ownfg:#fda4af;
+  --bg1:#151821; --dxbg:#3a2710; --dxfg:#fdba74; --warn:#fbbf24;
   font:12.5px/1.35 system-ui,-apple-system,"Segoe UI","Liberation Sans",sans-serif; letter-spacing:.01em;
 }
 * { box-sizing:border-box; }
@@ -144,22 +145,22 @@ dialog p:empty { display: none; }
 .scope { position:relative; }
 .scope-plot { touch-action:none; cursor:crosshair; }
 #listen-overlay { position:absolute;inset:0;pointer-events:none;overflow:hidden; }
-#listen-passband { position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--mint) 14%,transparent);border-inline:1px solid color-mix(in srgb,var(--mint) 50%,transparent); }
+#listen-passband { position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--warn) 14%,transparent);border-inline:1px solid color-mix(in srgb,var(--warn) 50%,transparent); }
 #listen-overlay button { position:absolute;pointer-events:auto;padding:0;border:0;border-radius:0;background:transparent;transform:translateX(-50%);touch-action:none; }
 #listen-marker { top:0;height:16px;width:13px;cursor:ew-resize;z-index:2; }
-#listen-marker::before { content:"";position:absolute;pointer-events:none;left:50%;top:0;height:100vh;border-left:1px solid var(--mint); }
-#listen-marker::after { content:"";position:absolute;top:0;left:2.5px;border-top:7px solid var(--mint);border-inline:4px solid transparent; }
+#listen-marker::before { content:"";position:absolute;pointer-events:none;left:50%;top:0;height:100vh;border-left:1px solid var(--warn); }
+#listen-marker::after { content:"";position:absolute;top:0;left:2.5px;border-top:7px solid var(--warn);border-inline:4px solid transparent; }
 #listen-low-handle,#listen-high-handle { width:9px;cursor:ew-resize;top:16px;height:24px;z-index:3; }
 #listen-low-handle { top:40px; }
 #listen-overlay button::selection { background:transparent; }
-#listen-low-handle::before,#listen-high-handle::before { content:"";position:absolute;left:3px;top:0;width:2px;height:24px;background:var(--mint); }
-#listen-low-handle:hover::before,#listen-high-handle:hover::before { background:var(--ownfg); }
-#listen-toggle[aria-pressed="true"] { background:var(--ownbg);border-color:var(--ownfg);color:var(--ownfg); }
-#listen-controls { display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap;background:var(--panel);border-top:1px solid var(--line);padding:5px 10px;color:var(--text); }
+#listen-low-handle::before,#listen-high-handle::before { content:"";position:absolute;left:3px;top:0;width:2px;height:24px;background:var(--warn); }
+#listen-low-handle:hover::before,#listen-high-handle:hover::before { background:var(--text); }
+#listen-toggle[aria-pressed="true"] { background:var(--dxbg);border-color:var(--mute);color:var(--dxfg); }
+#listen-controls { display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap;background:var(--bg1);accent-color:var(--warn);border-top:1px solid var(--line);padding:5px 10px;color:var(--text); }
 #listen-controls label { display:flex;align-items:center;gap:4px;font-size:11px;color:var(--dim); }
 #listen-controls input:not([type=checkbox],[type=range]) { width:64px;padding:3px 5px;background:var(--bg0);border:1px solid var(--line);border-radius:4px;font-family:var(--mono); }
 #listen-controls #listen-frequency { width:100px; }
 #listen-controls input[type=range] { width:75px; }
-#listen-status { color:var(--mint);font-size:11px;max-width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+#listen-status { color:var(--warn);font-size:11px;max-width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
 .h-cw .row.low-confidence .message { color:var(--dim); }
 .h-cw .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }
