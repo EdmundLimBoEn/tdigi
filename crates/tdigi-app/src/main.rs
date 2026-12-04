@@ -428,6 +428,8 @@ fn smoke_settings_checkpoint(
     if !matches!(
         stage.as_str(),
         "general"
+            | "external-edit"
+            | "rebased"
             | "frequencies"
             | "colors-feed"
             | "reporting"
