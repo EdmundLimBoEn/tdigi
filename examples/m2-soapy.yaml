@@ -1,0 +1,11 @@
+station: {call: K0EDL, tz: Asia/Singapore}
+swl: true
+source:
+  type: soapy
+  driver: rtlsdr
+  serial: "00000001"
+  channel: 0
+  rate: 2048000
+  freq_hz: 14050000
+  gain: auto
+slices: [{name: ft8, mode: FT8, offset_hz: 24000, decoder: jt9}]

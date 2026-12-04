@@ -2,13 +2,13 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 case "${1:?Pass linux or windows}" in
-  linux) target=x86_64-unknown-linux-gnu;;
-  windows) target=x86_64-pc-windows-msvc;;
+  linux) target=x86_64-unknown-linux-gnu; features=custom-protocol,soapy;;
+  windows) target=x86_64-pc-windows-msvc; features=custom-protocol;;
   *) exit 2;;
 esac
 mkdir -p packaging/generated
 cargo about generate --locked --fail --manifest-path crates/tdigi-app/Cargo.toml \
-  --features custom-protocol --config packaging/about.toml --target "$target" \
+  --features "$features" --config packaging/about.toml --target "$target" \
   --output-file packaging/generated/RUST-NOTICES.html packaging/about.hbs
 test -s packaging/generated/RUST-NOTICES.html
 python=$(command -v python3 || command -v python)

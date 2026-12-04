@@ -6,7 +6,7 @@ pkgdesc='Receive-only amateur radio digital-mode desktop monitor'
 arch=('x86_64')
 url='https://github.com/EdmundLimBoEn/tdigi'
 license=('GPL-3.0-or-later')
-depends=('gtk3' 'webkit2gtk-4.1' 'xdotool' 'librsvg' 'wsjtx')
+depends=('gtk3' 'webkit2gtk-4.1' 'xdotool' 'librsvg' 'wsjtx' 'soapysdr' 'soapyrtlsdr' 'rtl-sdr')
 makedepends=('rust' 'pkgconf')
 source=("tdigi-${pkgver}.tar.gz")
 # The CI source artifact replaces the placeholder with the exact archive's digest.
@@ -21,7 +21,7 @@ prepare() {
 
 build() {
     cd "tdigi-$pkgver"
-    cargo build --frozen --release -p tdigi-app --features custom-protocol
+    cargo build --frozen --release -p tdigi-app --features custom-protocol,soapy
 }
 
 package() {

@@ -26,13 +26,15 @@ jobs:
             build-essential pkg-config ca-certificates curl wget file libgtk-3-dev \
             libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev \
             librsvg2-dev wsjtx python3 xvfb xauth dbus-daemon imagemagick \
-            fonts-dejavu-core libgl1-mesa-dri
+            fonts-dejavu-core libgl1-mesa-dri libsoapysdr-dev soapysdr-tools soapysdr-module-rtlsdr rtl-sdr
           echo "TDIGI_JT9=$(command -v jt9)" >> "$GITHUB_ENV"
           echo "TDIGI_FT8SIM=$(command -v ft8sim)" >> "$GITHUB_ENV"
       - run: cargo fmt --all --check
       - run: cargo clippy --locked -p tdigi-app --all-targets -- -D warnings
       - run: cargo clippy --locked -p tdigi-app --all-targets --features custom-protocol -- -D warnings
       - run: cargo test --locked -p tdigi-app --release --features custom-protocol
+      - run: cargo clippy --locked --workspace --all-targets --features custom-protocol,soapy -- -D warnings
+      - run: cargo test --locked --workspace --release --features custom-protocol,soapy -- --nocapture
       - name: Generate locked Linux Rust notices
         run: |
           cargo install cargo-about --version 0.9.3 --locked --features cli
@@ -47,7 +49,7 @@ jobs:
           echo "$RUNNER_TEMP/tauri-cli" >> "$GITHUB_PATH"
       - name: Build native Debian package
         working-directory: crates/tdigi-app
-        run: cargo tauri build --ci --bundles deb --config ../../packaging/tauri-bundle.json -- --locked
+        run: cargo tauri build --ci --features soapy --bundles deb --config ../../packaging/tauri-bundle.json -- --locked
       - name: Verify and assemble Debian package
         run: |
           set -euo pipefail

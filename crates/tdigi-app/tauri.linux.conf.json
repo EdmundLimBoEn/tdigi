@@ -6,7 +6,9 @@
     "linux": {
       "deb": {
         "depends": [
-          "wsjtx"
+          "wsjtx",
+          "libsoapysdr0.8",
+          "soapysdr-module-rtlsdr"
         ]
       }
     }

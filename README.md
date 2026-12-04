@@ -8,9 +8,9 @@ Receive-only (SWL) multi-decoder desktop app for amateur radio. Its bundled loca
 - Historical spec: [`docs/SPEC-v1.md`](docs/SPEC-v1.md)
 - Mockup notes: [`docs/NOTES.md`](docs/NOTES.md), drafts in [`docs/mockups/`](docs/mockups/)
 
-M1 provides a Rust core and a terminal FT8 decoder for recorded IQ and RTL-SDR via rtl_tcp. Hardware reception is pending operator testing; the automated live adapter test uses a loopback receiver. Windows and Linux only.
+M1 provides a Rust core and a terminal FT8 decoder for recorded IQ and RTL-SDR via rtl_tcp. The Linux desktop also supports native receivers through SoapySDR. Windows supports file replay and rtl_tcp. Hardware reception is pending operator testing.
 
-See [M1 quick start](docs/M1.md) for installation, fixture replay, live configuration and tests, and [desktop decisions](docs/DECISIONS.md) for the M2 path.
+See [M1 quick start](docs/M1.md) for installation, fixture replay, live configuration and tests, and the [Arch desktop guide](docs/ARCH-TEST.md) for USB receiver setup and live FT8 testing.
 
 Dependencies must be free and open source. SDRplay (closed API) and the IC-7760 / Xiegu G90 IQ inputs are out of scope for v1.
 

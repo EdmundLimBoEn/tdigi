@@ -6,7 +6,7 @@ set -euo pipefail
 out=/out
 work=/home/builder/work
 pacman -Syu --needed --noconfirm \
-    base-devel git rustup pkgconf gtk3 webkit2gtk-4.1 librsvg xdotool \
+    base-devel git rustup pkgconf gtk3 webkit2gtk-4.1 librsvg xdotool soapysdr soapyrtlsdr rtl-sdr \
     qt5-base qt5-declarative fftw hamlib boost-libs libgcc libgfortran libgomp \
     libstdc++ libusb portaudio qt5-multimedia qt5-serialport readline \
     asciidoc asciidoctor boost cmake gcc-fortran ninja qt5-tools \
@@ -63,6 +63,9 @@ test -s /usr/share/licenses/tdigi-desktop/RUST-NOTICES.html
 cp /usr/share/licenses/tdigi-desktop/RUST-NOTICES.html "$out/"
 command -v jt9
 command -v ft8sim
+soapy_info=$(SoapySDRUtil --info)
+echo "$soapy_info"
+grep -E 'Available factories.*[[:space:],]rtlsdr([,[:space:]]|$)' <<<"$soapy_info"
 ldd /usr/bin/tdigi-desktop | tee "$out/ldd.txt"
 if grep -q 'not found' "$out/ldd.txt"; then
     echo 'Missing shared library' >&2
@@ -74,6 +77,7 @@ printf '%s\n' 'qt5-websockets AUR pin: 5d1816fa8a45120e25d4f5b1e9a0b3b169c84c63'
 pacman -Q >> "$out/build-manifest.txt"
 (
     cd "$work/tdigi/src/tdigi-0.1.0"
+    as_builder env CARGO_BUILD_JOBS=2 cargo test --locked --release -p tdigi-core -p tdigi-cli --features soapy -- --nocapture
     as_builder bash scripts/smoke-ui.sh --app /usr/bin/tdigi-desktop --out "$work/smoke"
 )
 cp -r "$work/smoke" "$out/"
