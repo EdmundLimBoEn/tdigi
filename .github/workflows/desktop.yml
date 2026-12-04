@@ -1,5 +1,11 @@
 name: desktop
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: desktop-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 env:
@@ -142,13 +148,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: windows-inputs
         with:
           path: ${{ runner.temp }}/tdigi-windows-cache
           key: tdigi-win-${{ hashFiles('packaging/windows/msys2.lock.json','packaging/ws/inputs.lock.json') }}
       - name: Build and stage the audited WS decoder
         shell: pwsh
         run: ./packaging/windows/stage.ps1
+      - uses: actions/cache/save@v4
+        if: always() && steps.windows-inputs.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/tdigi-windows-cache
+          key: ${{ steps.windows-inputs.outputs.cache-primary-key }}
       - name: Install verified Tauri CLI
         shell: pwsh
         run: |
@@ -190,7 +202,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: appimage-inputs
         with:
           path: ~/.cache/tdigi-appimage
           key: tdigi-appimage-${{ hashFiles('packaging/appimage/Dockerfile', 'packaging/appimage/*.lock*', 'packaging/ws/inputs.lock.json', 'Cargo.lock') }}
@@ -198,6 +211,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash packaging/appimage/build.sh dist/appimage-build
+      - uses: actions/cache/save@v4
+        if: always() && steps.appimage-inputs.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cache/tdigi-appimage
+          key: ${{ steps.appimage-inputs.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
           name: tdigi-appimage-candidate

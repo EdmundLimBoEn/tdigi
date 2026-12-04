@@ -59,6 +59,15 @@ def run(args, **kwargs):
     return subprocess.run([str(a) for a in args], check=True, **kwargs)
 
 
+def record_test(args, report, env=None):
+    result = subprocess.run([str(a) for a in args], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    report.write_bytes(result.stdout)
+    sys.stdout.buffer.write(result.stdout)
+    sys.stdout.buffer.flush()
+    result.check_returncode()
+
+
 def tar_contents(archive):
     return run([TAR, "-tf", archive], stdout=subprocess.PIPE, text=True).stdout.splitlines()
 
@@ -409,11 +418,11 @@ def main():
     decoder = generated / "decoders" / "ws"
     graph = stage_closure(build_dir / "jt9.exe", decoder, root, owners)
     deliver_sources(source, root, cache, generated, graph)
-    audit = run([sys.executable, WS / "audit-binary.py", "--source", source_archive,
+    for receipt in (cache / "upstream").rglob("*.receipt.json"):
+        shutil.copy2(receipt, generated / "source")
+    record_test([sys.executable, WS / "audit-binary.py", "--source", source_archive,
                  "--binary", decoder / "jt9.exe", "--map", build_dir / "jt9.map",
-                 "--reference", reference], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    (generated / "source" / "decoder-audit.txt").write_bytes(audit.stdout)
-    sys.stdout.buffer.write(audit.stdout)
+                 "--reference", reference], generated / "source" / "decoder-audit.txt")
 
     ft4sim = build_dir / "ft4sim.exe"
     compare_args = [sys.executable, WS / "compare.py", "--reference", reference,
@@ -426,9 +435,7 @@ def main():
     # Test both reference and rebuilt binary with system PATH only.
     test_env = dict(os.environ, PATH=os.pathsep.join(os.path.join(os.environ["SystemRoot"], p)
                     for p in ("System32", "")))
-    result = run(compare_args, env=test_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    (generated / "source" / "decoder-comparison.txt").write_bytes(result.stdout)
-    sys.stdout.buffer.write(result.stdout)
+    record_test(compare_args, generated / "source" / "decoder-comparison.txt", test_env)
 
     # Rebuild from the publishable source archive alone (not the original WS
     # archive or the working source tree), using the same pre-fetched toolchain.
@@ -436,7 +443,7 @@ def main():
                                     scratch / "offline-rebuild", root, env)
     stage_closure(rebuild_dir / "jt9.exe", scratch / "offline-stage", root, owners)
     compare_args[compare_args.index("--candidate") + 1] = scratch / "offline-stage" / "jt9.exe"
-    run(compare_args, env=test_env)
+    record_test(compare_args, generated / "source" / "offline-comparison.txt", test_env)
     (generated / "source" / "offline-rebuild.txt").write_text(
         f"First build: {digest(decoder / 'jt9.exe')}\n"
         f"Source-pack rebuild: {digest(scratch / 'offline-stage' / 'jt9.exe')}\n"

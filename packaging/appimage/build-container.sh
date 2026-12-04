@@ -2,8 +2,8 @@
 set -euo pipefail
 trap 'chown -R "$TDIGI_UID:$TDIGI_GID" /out /cache' EXIT
 # Inputs are mounted read-only; all build products stay in a fresh scratch checkout.
+mkdir -p /work/src
 cd /work
-mkdir -p src
 tar xf /out/tdigi-source-snapshot.tar -C src
 cd src
 export XDG_CACHE_HOME=/work/cache
@@ -23,6 +23,7 @@ cmake --build /work/ws/build --parallel "$(nproc)"
 ctest --test-dir /work/ws/build --output-on-failure
 # The pinned simulator is fixture-only, not copied into the installable image.
 reference=$(python3 packaging/ws/fetch.py --cache /cache/ws linux)
+cp "$source_archive.receipt.json" "$reference.receipt.json" /out/product/
 dpkg-deb -x "$reference" /work/reference
 python3 packaging/ws/audit-binary.py --source "$source_archive" --binary /work/ws/build/jt9 --map /work/ws/build/jt9.map --reference /work/reference/usr/bin/jt9 | tee /out/product/decoder-audit.txt
 python3 packaging/ws/compare.py --reference /work/reference/usr/bin/jt9 --candidate /work/ws/build/jt9 --simulator /work/reference/usr/bin/ft8sim --ft4sim /work/ws/build/ft4sim | tee /out/product/decoder-parity.txt

@@ -10,6 +10,8 @@ import sys
 import tarfile
 import tempfile
 
+from ubuntu_inputs import fetch_all, load
+
 
 def sha(path):
     h = hashlib.sha256()
@@ -94,6 +96,8 @@ def package_record(package, licenses, packages):
 
 
 def native_source_pack(out, packages):
+    source_lock = load("ubuntu-sources.lock.json")
+    binary_lock = load("ubuntu-packages.lock.json")
     sources = {}
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -101,13 +105,14 @@ def native_source_pack(out, packages):
             spec = f"{record['source']}={record['source_version']}"
             if spec in sources:
                 continue
+            assert spec in source_lock, f"Unpinned corresponding source: {spec}"
             path = root / record["source"]
             path.mkdir()
-            subprocess.run(["apt-get", "-o", "Acquire::Retries=10", "-o", "Acquire::https::Timeout=60", "source",
-                            "--download-only", "--only-source", spec], cwd=path, check=True)
-            files = sorted(path.iterdir())
-            assert any(file.suffix == ".dsc" for file in files), spec
-            sources[spec] = {file.relative_to(root).as_posix(): sha(file) for file in files}
+            entries = source_lock[spec]["files"]
+            fetched = fetch_all(entries, "/cache/ubuntu-sources", binary_lock["snapshot_fallback"], workers=4)
+            for file in fetched:
+                shutil.copyfile(file, path / file.name)
+            sources[spec] = {file.relative_to(root).as_posix(): sha(file) for file in sorted(path.iterdir())}
         with tarfile.open(out / "ubuntu-native-source.tar", "w") as archive:
             for path in sorted(root.iterdir()):
                 archive.add(path, arcname=path.name)
@@ -205,7 +210,8 @@ def main(appdir, origins_path, out):
     native_notices += ["", "AppRun, the embedded AppImage runtime, and Tauri-generated hooks:",
                        "see appimage-tools-source.tar, appimage-runtime-source.tar.gz and source-index.json."]
     (out / "THIRD-PARTY-NOTICES.md").write_text("\n".join(native_notices) + "\n")
-    index = dict(profile="appimage", archive_snapshot="20261130T000000Z",
+    index = dict(profile="appimage", archive_snapshot=load("ubuntu-packages.lock.json")["snapshot_fallback"],
+                 signed_release_indexes=load("ubuntu-packages.lock.json")["signed_release_indexes"],
                  files=files, native_sources=native_sources, tools_sources=tools_sources,
                  runtime_source={"archive": "appimage-runtime-source.tar.gz", "sha256": sha(out / "appimage-runtime-source.tar.gz"), "binary_sha256": sha(out.parent / "runtime-x86_64")},
                  generated=["THIRD-PARTY-NOTICES.md", "source-index.json", "licenses/"])

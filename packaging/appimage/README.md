@@ -1,0 +1,46 @@
+# Portable Linux packaging
+
+Run from a clean committed checkout:
+
+```sh
+bash packaging/appimage/build.sh dist/appimage-build
+bash packaging/appimage/smoke.sh ubuntu:24.04 dist/appimage-build dist/smoke/ubuntu
+bash packaging/appimage/smoke.sh archlinux:latest dist/appimage-build dist/smoke/arch
+```
+
+The portable build uses the digest-pinned Jammy base in `Dockerfile`.
+There is no system jt9 or GUI library inside either test image; only display,
+screenshot and sandbox helpers are installed. The Tauri AppImage AppDir is
+assembled first; then the private Ws decoder ELF closure is inserted and the
+output-only plugin creates the final image. A clean nonroot replay checks DOM
+rows, exact decoder path, library origins and a missing-decoder mutation.
+
+## Jammy input lock
+
+Ubuntu snapshot index requests repeatedly returned HTTP 500/503 during the
+initial CI runs. The builder therefore uses a stronger content lock:
+`ubuntu-packages.lock.json` contains the full resolved package set, each
+new/upgraded .deb's pool path, byte count, SHA256, source identity, exact
+installed version set and authenticated InRelease index digests.
+`ubuntu-sources.lock.json` contains the exact source package files from the same
+signed source indexes. Both locks were generated using apt's dependency solver
+and authenticated Jammy archive metadata on the exact base image.
+
+Ordinary Ubuntu archive/security URLs and the dated snapshot pool are only
+byte mirrors. Downloads from either are accepted only if they match the lock;
+an unavailable historical version fails the build, rather than selecting a new
+version. The Dockerfile re-verifies every .deb, installs the entire locked
+closure with networking disabled and compares the installed version set.
+The source inventory downloads only the locked source versions actually
+corresponding to files in the AppDir, not all 279 builder source packages.
+
+To refresh intentionally, start a disposable container from the exact Jammy
+base image, configure jammy, jammy-updates and jammy-security with both deb
+and deb-src indexes, run authenticated `apt-get update`, and run
+`python3 packaging/appimage/lock-ubuntu.py <container-name>`. Review the
+resulting lock diff and run both replay gates. Do not regenerate these locks
+during package CI, and update the snapshot fallback timestamp only when
+refreshing a snapshot.
+
+The source-built type-2 AppImage runtime has its own digest-pinned Alpine
+builder and package/source receipt. See `runtime-relink.md` for LGPL relinking.

@@ -10,7 +10,11 @@ source_sha="$(git rev-parse HEAD)"
 source_epoch="$(git log -1 --format=%ct "$source_sha")"
 git archive --format=tar "$source_sha" > "$out/tdigi-source-snapshot.tar"
 bash packaging/appimage/runtime.sh "$out"
-docker build -t "$image" -f packaging/appimage/Dockerfile packaging/appimage
+context="$(mktemp -d)"
+trap 'rm -rf "$context"' EXIT
+cp packaging/appimage/Dockerfile "$context/"
+python3 packaging/appimage/ubuntu_inputs.py "$cache/ubuntu-binaries" "$context"
+docker build -t "$image" "$context"
 docker image inspect "$image" --format '{{.Id}}' > "$out/builder-image.txt"
 docker run --rm \
     -e TDIGI_UID="$(id -u)" -e TDIGI_GID="$(id -g)" \
