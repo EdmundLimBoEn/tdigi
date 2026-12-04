@@ -59,7 +59,7 @@ messages or invented station details are displayed.
   replace radio-model presets and fabricated CPU/clock-sync measurements.
 - Only configured slices have markers, based on the actual IQ bandwidth.
   No unsupplied wide/zoom, mini waterfalls, band shading, or fake traffic.
-- Six panels retain the mockup's 3×2 grid; RTTY and Olivia rails and own-call highlights are cool colours per Edmund's preference; other colours follow mockup 1. the real records
+- Six panels retain the mockup's 3×2 grid and exact palette, including RTTY rose, Olivia amber and own-call highlights. The real records
   use semantic tables with UTC and SGT and display full dates and absolute RF in cell tooltips.
   Unconfigured panels stay empty; no DXCC novelty inference without a log.
 - A CQ filter remains from the earlier monitor; the settings dialog retains
@@ -147,9 +147,10 @@ No new static UI wording. Existing “Requested settings” / “rtl_tcp has no 
 | Core retune | receiver settings differ from retune request |
 | Desktop retune | missing pending receive plan |
 | Desktop config | Invalid config path |
-## Questions for Edmund
 
-Mockup 1 uses rose and amber for the RTTY and Olivia rails; we swapped them to cool colours per your no-red/orange preference. OK?
+## Palette decision
+
+Palette follows mockup 1 exactly (Edmund t612u). The permanent SWL banner wording and omission of the second mockup span remain pending Edmund.
 
 ## Listening VFO and scope
 
