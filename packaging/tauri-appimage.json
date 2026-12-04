@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "resources": {
+      "../../packaging/generated/RUST-NOTICES.html": "RUST-NOTICES.html",
+      "../../packaging/THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
+      "../../LICENSE": "LICENSE"
+    },
+    "linux": {
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
+  }
+}

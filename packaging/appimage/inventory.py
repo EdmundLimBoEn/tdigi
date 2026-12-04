@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+"""Generate native notices and corresponding-source packs from the final AppDir."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL).strip()
+
+
+def build_id(path):
+    result = subprocess.run(["readelf", "-n", path], capture_output=True, text=True)
+    match = re.search(r"Build ID: ([a-f0-9]+)", result.stdout)
+    return match[1] if match else None
+
+
+def find_owner(path):
+    # dpkg tracks the pre-usrmerge spelling for some files.
+    for file in [path, path.resolve()]:
+        spellings = [str(file)]
+        if str(file).startswith("/usr/"):
+            spellings += [str(file)[4:]]
+        for value in spellings:
+            try:
+                return run("dpkg-query", "-S", value).splitlines()[0].rsplit(": ", 1)[0]
+            except subprocess.CalledProcessError:
+                continue
+    raise RuntimeError(f"No package owner for {path}")
+
+
+def file_origin(relative, file, private_origins):
+    prefix = "usr/lib/TDIGI/decoders/ws/"
+    if relative.startswith(prefix) and relative[len(prefix):] in private_origins:
+        return Path(private_origins[relative[len(prefix):]])
+    candidates = [Path("/" + relative)]
+    if relative.startswith("usr/lib/"):
+        candidates += [Path("/usr/lib/x86_64-linux-gnu/" + relative[len("usr/lib/"):]),
+                       Path("/usr/lib/x86_64-linux-gnu/" + file.name),
+                       Path("/lib/x86_64-linux-gnu/" + file.name)]
+    digest = sha(file)
+    bid = build_id(file) if elf(file) else None
+    for candidate in candidates:
+        if candidate.is_file() and (sha(candidate) == digest or (bid and build_id(candidate) == bid)):
+            return candidate
+    raise RuntimeError(f"No corroborated origin for {relative}")
+
+
+def elf(path):
+    with path.open("rb") as f:
+        return f.read(4) == b"\x7fELF"
+
+
+def check_abi(file):
+    if not elf(file):
+        return
+    output = subprocess.check_output(["readelf", "--version-info", file], text=True)
+    if "Version needs section" in output:
+        versions = re.findall(r"Name: GLIBC_(\d+)\.(\d+)", output.split("Version needs section")[-1])
+        assert all(tuple(map(int, version)) <= (2, 35) for version in versions), (file, versions)
+    assert not re.match(r"(libc\.so|libm\.so|libmvec\.so|libpthread\.so|libdl\.so|librt\.so|ld-linux|.*_dri\.so)", file.name), file
+
+
+def package_record(package, licenses, packages):
+    if package in packages:
+        return packages[package]
+    binary, version, source, source_version = run(
+        "dpkg-query", "-W", "-f=${binary:Package}\t${Version}\t${source:Package}\t${source:Version}", package
+    ).split("\t")
+    assert source and source_version
+    copyright = Path("/usr/share/doc") / binary.split(":")[0] / "copyright"
+    assert copyright.is_file(), copyright
+    notice = licenses / binary.replace(":", "_") / "copyright"
+    notice.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(copyright, notice)
+    record = dict(package=binary, version=version, source=source, source_version=source_version,
+                  license_text=notice.relative_to(licenses.parent).as_posix())
+    packages[package] = record
+    return record
+
+
+def native_source_pack(out, packages):
+    sources = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for record in sorted(packages.values(), key=lambda value: (value["source"], value["source_version"])):
+            spec = f"{record['source']}={record['source_version']}"
+            if spec in sources:
+                continue
+            path = root / record["source"]
+            path.mkdir()
+            subprocess.run(["apt-get", "-o", "Acquire::Retries=3", "source",
+                            "--download-only", "--only-source", spec], cwd=path, check=True)
+            files = sorted(path.iterdir())
+            assert any(file.suffix == ".dsc" for file in files), spec
+            sources[spec] = {file.relative_to(root).as_posix(): sha(file) for file in files}
+        with tarfile.open(out / "ubuntu-native-source.tar", "w") as archive:
+            for path in sorted(root.iterdir()):
+                archive.add(path, arcname=path.name)
+    return sources
+
+
+def copy_release_sources(out, licenses):
+    root = Path(__file__).resolve().parent
+    entries = json.loads((root / "source-tools.lock.json").read_text())
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)
+        for name, entry in entries.items():
+            file = path / name
+            subprocess.run(["curl", "-fL", "--retry", "3", "--max-time", "600",
+                            "-o", file, entry["url"]], check=True)
+            assert sha(file) == entry["sha256"], name
+            with tarfile.open(file) as release:
+                for suffix in entry["license_files"]:
+                    matches = [member for member in release.getmembers()
+                               if member.name.split("/", 1)[-1] == suffix]
+                    assert len(matches) == 1, (name, suffix)
+                    notice = licenses / file.stem / Path(suffix).name
+                    notice.parent.mkdir(parents=True, exist_ok=True)
+                    notice.write_bytes(release.extractfile(matches[0]).read())
+        with tarfile.open(out / "appimage-tools-source.tar", "w") as archive:
+            for file in sorted(path.iterdir()):
+                archive.add(file, arcname=file.name)
+    return entries
+
+
+def main(appdir, origins_path, out):
+    private_origins = json.loads(origins_path.read_text())
+    licenses = out / "licenses"
+    licenses.mkdir(exist_ok=True)
+    shutil.copytree(out.parent / "runtime-licenses", licenses / "appimage-runtime", dirs_exist_ok=True)
+    with tarfile.open(out / "ws-decoder-source.tar.gz") as archive:
+        for member in archive.getmembers():
+            if member.isfile() and Path(member.name).name in {"COPYING", "AUTHORS", "README"}:
+                dst = licenses / "WS" / Path(member.name).name
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(archive.extractfile(member).read())
+    assert (licenses / "WS" / "COPYING").is_file()
+    shutil.copytree("/usr/share/common-licenses", licenses / "common", dirs_exist_ok=True, symlinks=False)
+    files, packages = {}, {}
+    for file in sorted(appdir.rglob("*")):
+        relative = file.relative_to(appdir).as_posix()
+        if file.is_symlink():
+            assert file.resolve(strict=True).is_relative_to(appdir), relative
+            files[relative] = dict(symlink=str(file.readlink()))
+            continue
+        if not file.is_file():
+            continue
+        item = dict(sha256=sha(file), bytes=file.stat().st_size)
+        files[relative] = item
+        check_abi(file)
+        if relative == "AppRun":
+            item["source_asset"] = "appimage-tools-source.tar:apprun.tar.gz"
+        elif relative == "usr/bin/tdigi-desktop" or relative in {"TDIGI.png", ".DirIcon", "TDIGI.desktop"} or relative.startswith(("usr/share/icons/", "usr/share/applications/", "usr/lib/TDIGI/")) and not relative.startswith("usr/lib/TDIGI/decoders/"):
+            item["source_asset"] = "tdigi-source.tar.gz"
+        elif relative == "usr/lib/TDIGI/decoders/ws/jt9":
+            item["source_asset"] = "ws-decoder-source.tar.gz"
+        elif relative.startswith("apprun-hooks/") or file.name in {"giomodule.cache", "loaders.cache", "immodules.cache", "gschemas.compiled"}:
+            item["source_asset"] = "appimage-tools-source.tar:tauri.tar.gz"
+            item["generated"] = "Tauri's linuxdeploy GTK hook and package-provided cache generators"
+        else:
+            origin = file_origin(relative, file, private_origins)
+            owner = find_owner(origin)
+            item.update(package_record(owner, licenses, packages))
+            item.update(upstream_path=str(origin), upstream_sha256=sha(origin), build_id=build_id(file))
+            if item["sha256"] != item["upstream_sha256"]:
+                item["transformation"] = "Tauri linuxdeploy/GTK relocation or private decoder RUNPATH"
+    native_sources = native_source_pack(out, packages)
+    tools_sources = copy_release_sources(out, licenses)
+    native_notices = [
+        "# TDIGI AppImage third-party notices",
+        "",
+        "The receive-only decoder is derived from WS (formerly WSJT-X Improved)",
+        "3.2.0 build 260924, GPL-3.0-or-later. SuperFox and unresolved Numerical Recipes",
+        "code are excluded; see the exact source and patches in ws-decoder-source.tar.gz.",
+        "Upstream: https://wsjt-x-improved.sourceforge.io/",
+        "",
+        "The same downloadable CI artifact contains the corresponding sources for",
+        "the binary, including native Ubuntu source packages and the locked Rust sources.",
+        "Keep these files alongside the binary for as long as the binary is distributed.",
+        "For public release distribution use durable source assets with equivalent access.",
+        "Individual package copyright/licence notices are in licenses/; common licence",
+        "texts are in licenses/common/. Replace compatible LGPL libraries in the extracted",
+        "AppDir; use the packaging/appimage scripts in tdigi-source.tar.gz to repack it.",
+        "",
+        "| Native package | Version | Corresponding source |",
+        "|---|---|---|",
+    ]
+    for package in sorted(packages.values(), key=lambda p: p["package"]):
+        native_notices.append(f"| {package['package']} | {package['version']} | {package['source']} {package['source_version']} |")
+    native_notices += ["", "AppRun, the embedded AppImage runtime, and Tauri-generated hooks:",
+                       "see appimage-tools-source.tar, appimage-runtime-source.tar.gz and source-index.json."]
+    (out / "THIRD-PARTY-NOTICES.md").write_text("\n".join(native_notices) + "\n")
+    index = dict(profile="appimage", archive_snapshot="20261130T000000Z",
+                 files=files, native_sources=native_sources, tools_sources=tools_sources,
+                 runtime_source={"archive": "appimage-runtime-source.tar.gz", "sha256": sha(out / "appimage-runtime-source.tar.gz"), "binary_sha256": sha(out.parent / "runtime-x86_64")},
+                 generated=["THIRD-PARTY-NOTICES.md", "source-index.json", "licenses/"])
+    (out / "source-index.json").write_text(json.dumps(index, indent=2, sort_keys=True) + "\n")
+
+
+if __name__ == "__main__":
+    main(*(Path(argument).resolve() for argument in sys.argv[1:]))

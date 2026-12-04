@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Inputs are mounted read-only; all build products stay in a fresh scratch checkout.
+cd /work
+mkdir -p src
+tar -C /input --exclude=./.git --exclude=./target --exclude=./dist --exclude=./packaging/generated -cf - . | tar -C src -xf -
+cd src
+export XDG_CACHE_HOME=/work/cache
+export CARGO_TARGET_DIR=/work/target
+export RUSTUP_TOOLCHAIN=1.100.1 SOURCE_DATE_EPOCH
+export APPIMAGE_EXTRACT_AND_RUN=1
+export LC_ALL=C.UTF-8
+mkdir -p /out/product /out/fixture /work/ws /work/cli /work/reference
+python3 packaging/appimage/fetch-tools.py /cache/tools "$XDG_CACHE_HOME/tauri"
+tar xf "$XDG_CACHE_HOME/tauri/tauri-cli.tgz" -C /work/cli
+export PATH=/work/cli:$PATH
+cargo tauri --version
+source_archive=$(python3 packaging/ws/fetch.py --cache /cache/ws source)
+python3 packaging/ws/prepare-source.py "$source_archive" /work/ws/source
+cmake -S /work/ws/source -B /work/ws/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTDIGI_BUILD_SIMULATORS=ON
+cmake --build /work/ws/build --parallel "$(nproc)"
+ctest --test-dir /work/ws/build --output-on-failure
+# The pinned simulator is fixture-only, not copied into the installable image.
+reference=$(python3 packaging/ws/fetch.py --cache /cache/ws linux)
+dpkg-deb -x "$reference" /work/reference
+python3 packaging/ws/audit-binary.py --source "$source_archive" --binary /work/ws/build/jt9 --map /work/ws/build/jt9.map --reference /work/reference/usr/bin/jt9 | tee /out/product/decoder-audit.txt
+python3 packaging/ws/compare.py --reference /work/reference/usr/bin/jt9 --candidate /work/ws/build/jt9 --simulator /work/reference/usr/bin/ft8sim --ft4sim /work/ws/build/ft4sim | tee /out/product/decoder-parity.txt
+cp /work/ws/build/jt9.map /out/product/decoder-link.map
+export TDIGI_FT8SIM=/work/reference/usr/bin/ft8sim
+export TDIGI_JT9=/work/ws/build/jt9
+env TDIGI_FIXTURE_DIR=/out/fixture/demo-iq cargo test --locked -p tdigi-cli --release --test replay replay_expected_messages -- --exact
+mkdir -p /out/fixture/examples
+cp examples/m1-file.yaml /out/fixture/examples/
+cp crates/tdigi-cli/tests/data/expected.tsv /out/fixture/
+(cd /out/fixture && sha256sum demo-iq/sample.cf32 examples/m1-file.yaml expected.tsv > SHA256SUMS)
+unset TDIGI_FT8SIM TDIGI_JT9
+bash packaging/generate-notices.sh appimage
+export LDAI_RUNTIME_FILE=/out/runtime-x86_64
+test -x "$LDAI_RUNTIME_FILE"
+(cd crates/tdigi-app && cargo tauri build --ci --bundles appimage --config ../../packaging/tauri-appimage.json -- --locked)
+appdir="$CARGO_TARGET_DIR/release/bundle/appimage/TDIGI.AppDir"
+test -d "$appdir"
+for name in WebKitNetworkProcess WebKitWebProcess libwebkit2gtkinjectedbundle.so libwebkit2gtk-4.1.so.0 libjavascriptcoregtk-4.1.so.0 libgtk-3.so.0; do
+    test -n "$(find "$appdir" -name "$name" -print -quit)"
+done
+resource="$appdir/usr/lib/TDIGI"
+python3 packaging/appimage/stage-decoder.py /work/ws/build/jt9 "$resource/decoders/ws"
+mv "$resource/decoders/ws/origins.json" /work/ws/decoder-origins.json
+test ! -e "$appdir/usr/bin/jt9"
+# Keep corresponding source and notices outside the executable. The binary and
+# the source packs are distributed together in the same downloadable artifact.
+tar -C /work/ws -czf /out/product/ws-decoder-source.tar.gz source
+bash packaging/source-pack.sh /out/product/tdigi-source.tar.gz /out/tdigi-source-snapshot.tar
+python3 packaging/appimage/inventory.py "$appdir" /work/ws/decoder-origins.json /out/product
+cp /out/product/THIRD-PARTY-NOTICES.md "$resource/"
+cp /out/product/source-index.json "$resource/"
+cp -a /out/product/licenses "$resource/"
+cp packaging/generated/RUST-NOTICES.html /out/product/
+# Pack the completed AppDir without another linuxdeploy scan of private libraries.
+export ARCH=x86_64
+export OUTPUT=/out/product/TDIGI-x86_64.AppImage
+"$XDG_CACHE_HOME/tauri/linuxdeploy-plugin-appimage-x86_64/linuxdeploy-plugin-appimage.AppImage" --appimage-extract-and-run --appdir "$appdir"
+chmod +x "$OUTPUT"
+{
+    printf '%s\n' "$TDIGI_SOURCE_SHA" "$TDIGI_BUILDER_IMAGE"
+    rustc --version
+    cargo tauri --version
+    gcc --version
+    gfortran --version
+    dpkg-query -W -f='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n'
+    printf '\nSizes (bytes):\n'
+    du -sb "$appdir" "$resource/decoders/ws"
+    stat --printf='%s %n\n' "$OUTPUT"
+} > /out/product/build-manifest.txt
+(cd /out/product && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && sha256sum -c SHA256SUMS)

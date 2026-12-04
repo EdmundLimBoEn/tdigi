@@ -1,0 +1,17 @@
+{
+  "apprun.tar.gz": {
+    "url": "https://codeload.github.com/AppImage/AppImageKit/tar.gz/5735cc5bed206497cddfbd2a75e1982c2606c35d",
+    "sha256": "65ce93060bb5d662fcff878ab5c63b530af16f2a4c86ae1c93f3dc7bf55e4e12",
+    "license_files": ["LICENSE"]
+  },
+  "runtime.tar.gz": {
+    "url": "https://codeload.github.com/AppImage/type2-runtime/tar.gz/fedfad51acc2860b2916a1eef32ba4a500ff31ef",
+    "sha256": "e27ea3c837e9c660e1a9a2993b673ae93bbb53077330efba8654031e302d4e8e",
+    "license_files": ["LICENSE"]
+  },
+  "tauri.tar.gz": {
+    "url": "https://codeload.github.com/tauri-apps/tauri/tar.gz/tauri-cli-v2.13.0",
+    "sha256": "18ec2c902f7b0b0e2ebae89e5d60c01cf8c223f12cc66bb51ca56de0cf58724a",
+    "license_files": ["LICENSE-MIT", "LICENSE-APACHE-2.0"]
+  }
+}
