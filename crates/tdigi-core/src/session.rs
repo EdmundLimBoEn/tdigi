@@ -945,6 +945,7 @@ impl Session {
                                     },
                                     &request.slices,
                                     &launchable,
+                                    depth,
                                 )
                             })()
                         } else {
