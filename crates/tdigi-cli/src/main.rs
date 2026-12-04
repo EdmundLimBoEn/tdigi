@@ -3,11 +3,12 @@ use std::{path::PathBuf, process::ExitCode};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
+    decoder::Mode,
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
 #[derive(Parser)]
-#[command(version, about = "TDIGI — receive-only FT8 monitoring")]
+#[command(version, about = "TDIGI — receive-only FT8/FT4 monitoring")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -159,7 +160,7 @@ impl Common {
             source,
             vec![Slice {
                 name: "ft8".into(),
-                mode: "FT8".into(),
+                mode: Mode::Ft8,
                 decoder: "jt9".into(),
                 offset_hz: required(self.offset, "offset")?,
             }],
@@ -191,7 +192,9 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
         }
     }
     if source.is_live() {
-        eprintln!("warning: FT8 needs the PC clock synchronized to UTC within ~1 s (enable NTP)");
+        eprintln!(
+            "warning: FT8/FT4 need the PC clock synchronized to UTC within ~1 s (enable NTP)"
+        );
     }
     Ok(())
 }
@@ -264,27 +267,37 @@ fn run(cli: Cli) -> Result<()> {
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
-    let slice = config.slices.into_iter().next().unwrap();
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
-    log_source(&config.source, slice.offset_hz)?;
+    log_source(&config.source, config.slices[0].offset_hz)?;
+    if config.slices.len() > 1 {
+        for slice in &config.slices {
+            eprintln!(
+                "slice: {} {} offset={:+} Hz",
+                slice.name, slice.mode, slice.offset_hz
+            );
+        }
+    }
     let stats = match open_source(config.source, &cancel) {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
-        Ok(source) => Session::new(source, slice.name, slice.offset_hz, &jt9)?
-            .run_with_diagnostics(
-                &cancel,
-                |decode| println!("{decode}"),
-                |diagnostic| match diagnostic {
-                    tdigi_core::session::Diagnostic::DroppedSlot(utc) => {
-                        eprintln!("warning: dropped overloaded live slot {utc}")
-                    }
-                },
-            )?,
+        Ok(source) => Session::new_multi(source, &config.slices, &jt9)?.run_with_diagnostics(
+            &cancel,
+            |decode| println!("{decode}"),
+            |diagnostic| eprintln!("warning: {diagnostic}"),
+        )?,
     };
     eprintln!(
         "SWL: decoded {} slots, dropped {}, clipped {} samples",
         stats.slots_decoded, stats.slots_dropped, stats.clipped_samples
     );
+    for (slice, dropped) in &stats.slots_dropped_by_slice {
+        let failed = stats.slots_failed_by_slice[slice];
+        if *dropped > 0 || failed > 0 {
+            eprintln!(
+                "SWL: slice {slice}: dropped {dropped} queued slots, {failed} decoder failures"
+            );
+        }
+    }
     Ok(())
 }
 
