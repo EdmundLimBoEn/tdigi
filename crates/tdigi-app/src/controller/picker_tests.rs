@@ -46,6 +46,64 @@ fn selected_source_and_band_are_persisted_atomically() {
 }
 
 #[test]
+fn saved_preset_layouts_upgrade_but_explicit_layouts_are_preserved() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("saved.json");
+    let config = serde_json::json!({
+        "swl": true,
+        "source": {
+            "type": "rtl_tcp", "endpoint": "127.0.0.1:1234", "rate": 240000,
+            "freq_hz": 7010000, "receiver_profile": "tuner", "gain": "197"
+        },
+        "slices": [{"name": "ft8", "mode": "FT8", "offset_hz": 64000, "decoder": "jt9"}]
+    });
+    let save =
+        |value: &serde_json::Value| fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+    let restore = || Applied::restore(&path, &Cancel::new()).unwrap().unwrap();
+    // Unversioned raw config and wrapped v0 files both migrate.
+    for value in [config.clone(), serde_json::json!({"config": config})] {
+        save(&value);
+        let restored = restore();
+        let requested = restored.requested();
+        assert_eq!(requested.center_hz, 7_010_000);
+        assert_eq!(requested.rate_hz, 240_000);
+        assert!(matches!(requested.gain, Some(GainSetting::ManualDb(db)) if db == 19.7));
+        assert_eq!(
+            requested
+                .slices
+                .iter()
+                .map(|s| (s.mode.as_str(), s.offset_hz))
+                .collect::<Vec<_>>(),
+            vec![("FT8", 64_000), ("FT4", 37_500), ("CW", 19_300)]
+        );
+        restored.persist(&path).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["version"], 1);
+        assert_eq!(
+            saved["slice_layout"],
+            serde_json::json!({"kind": "band_preset", "meters": 40})
+        );
+    }
+
+    // An explicitly chosen layout must remain unchanged, even if it is a preset subset.
+    for kind in ["yaml_import", "user_edit"] {
+        save(&serde_json::json!({"version": 1, "slice_layout": {"kind": kind}, "config": config}));
+        assert_eq!(restore().requested().slices.len(), 1);
+    }
+    // A v0 wrapped YAML import or custom offset also stays exactly as authored.
+    save(&serde_json::json!({"config": config, "path": temp.path().join("import.yaml")}));
+    assert_eq!(restore().requested().slices.len(), 1);
+    let mut custom = config.clone();
+    custom["slices"][0]["name"] = serde_json::json!("custom");
+    custom["slices"][0]["offset_hz"] = serde_json::json!(64001);
+    save(&custom);
+    let restored = restore();
+    assert_eq!(restored.requested().slices[0].name, "custom");
+    assert_eq!(restored.requested().slices[0].offset_hz, 64001);
+    assert_eq!(restored.requested().slices.len(), 1);
+}
+
+#[test]
 fn band_presets_decode_three_modes_on_the_same_receiver() {
     let controller = Controller::default();
     let selected = controller
@@ -466,6 +524,53 @@ mod native {
         controller.stop(running.session_id);
         wait_for(&controller, Phase::Idle);
 
+        // This is the unversioned 40 m layout written by older desktop builds.
+        let legacy = dir.join("legacy-40m.json");
+        fs::write(
+            &legacy,
+            serde_json::to_vec(&serde_json::json!({
+                "config": {
+                    "swl": true,
+                    "source": {"type": "soapy", "driver": "rtlsdr", "serial": "retune-ok",
+                        "channel": 0, "rate": 240000, "freq_hz": 7010000, "gain": "auto"},
+                    "slices": [
+                        {"name": "ft8", "mode": "FT8", "offset_hz": 64000, "decoder": "jt9"},
+                        {"name": "ft4", "mode": "FT4", "offset_hz": 37500, "decoder": "jt9"}
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let migrated = Controller::default();
+        migrated.configure_startup(legacy.clone());
+        migrated.auto_start(dir.into()).unwrap();
+        let running = wait_for(&migrated, Phase::Running);
+        assert_eq!(running.effective.as_ref().unwrap().center_hz, 7_010_000);
+        assert_eq!(
+            running
+                .session_requested
+                .as_ref()
+                .unwrap()
+                .slices
+                .iter()
+                .map(|s| (s.mode.as_str(), s.offset_hz, s.decoder_available))
+                .collect::<Vec<_>>(),
+            vec![
+                ("FT8", 64_000, true),
+                ("FT4", 37_500, true),
+                ("CW", 19_300, true)
+            ]
+        );
+        migrated.stop(running.session_id);
+        wait_for(&migrated, Phase::Idle);
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&legacy).unwrap()).unwrap();
+        assert_eq!(saved["version"], 1);
+        assert_eq!(
+            saved["slice_layout"],
+            serde_json::json!({"kind": "band_preset", "meters": 40})
+        );
+
         // Store a different source and centre, then start a fresh controller from disk.
         let scan = controller.list_sources().unwrap();
         let json = serde_json::to_value(scan).unwrap();
@@ -520,6 +625,21 @@ mod native {
             if !state.retuning && state.effective.as_ref().unwrap().dial_hz == 14_074_000 {
                 assert_eq!(state.effective.as_ref().unwrap().decoder_path, decoder);
                 assert!(!state.decoding_paused);
+                assert_eq!(
+                    state
+                        .session_requested
+                        .as_ref()
+                        .unwrap()
+                        .slices
+                        .iter()
+                        .map(|s| (s.mode.as_str(), s.offset_hz, s.decoder_available))
+                        .collect::<Vec<_>>(),
+                    vec![
+                        ("FT8", 24_000, true),
+                        ("FT4", 30_000, true),
+                        ("CW", 9_300, true)
+                    ]
+                );
                 break;
             }
             assert!(Instant::now() < deadline);
@@ -679,6 +799,11 @@ fn restored_import_keeps_named_slices_when_gain_changes() {
         )
         .unwrap();
     assert_eq!(state.requested.unwrap().slices[1].name, "imported-ft4");
+    let document: serde_json::Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    assert_eq!(
+        document["slice_layout"],
+        serde_json::json!({"kind": "yaml_import"})
+    );
     drop(controller);
     let restarted = Controller::default();
     restarted.configure_startup(saved.clone());
