@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(feature = "audio-output")]
+mod audio;
 mod controller;
 mod discovery;
 mod picker;
@@ -34,6 +36,8 @@ struct Args {
         conflicts_with = "replay"
     )]
     smoke_perf_endpoint: Option<String>,
+    #[arg(long, hide = true, requires = "smoke_perf_endpoint")]
+    smoke_listen_dir: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -50,6 +54,7 @@ struct Smoke {
     close_ready: Option<PathBuf>,
     capture_ready: Option<PathBuf>,
     perf_endpoint: Option<String>,
+    listen_dir: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -195,18 +200,79 @@ fn select_band(
 }
 
 #[tauri::command]
+fn set_listen(
+    controller: State<'_, Controller>,
+    request: controller::ListenRequest,
+) -> Result<Status, CommandError> {
+    controller.set_listen(request)
+}
+
+#[tauri::command]
+fn set_scope_view(
+    controller: State<'_, Controller>,
+    receiver_id: String,
+    session_id: u64,
+    base_view_revision: u64,
+    rf_epoch: u64,
+    center_hz: f64,
+    span_hz: f64,
+) -> Result<Status, CommandError> {
+    controller.set_scope_view(
+        &receiver_id,
+        session_id,
+        base_view_revision,
+        rf_epoch,
+        center_hz,
+        span_hz,
+    )
+}
+
+#[tauri::command]
 fn stop(controller: State<'_, Controller>, session_id: u64) -> Status {
     controller.stop(session_id)
 }
 
 #[tauri::command]
-fn smoke_enabled(smoke: State<'_, Smoke>) -> (bool, bool, bool, Option<String>) {
+fn smoke_enabled(smoke: State<'_, Smoke>) -> (bool, bool, bool, Option<String>, bool) {
     (
         smoke.report.lock().unwrap().is_some(),
         smoke.replay,
         smoke.close_ready.is_some(),
         smoke.perf_endpoint.clone(),
+        smoke.listen_dir.is_some(),
     )
+}
+
+#[tauri::command]
+fn smoke_listen_checkpoint(
+    stage: String,
+    observation: serde_json::Value,
+    controller: State<'_, Controller>,
+    smoke: State<'_, Smoke>,
+) -> Result<bool, CommandError> {
+    let dir = smoke
+        .listen_dir
+        .as_ref()
+        .ok_or_else(|| CommandError::new("Disabled", "Smoke mode not enabled", None))?;
+    if !matches!(stage.as_str(), "full" | "zoom" | "filter") {
+        return Err(CommandError::new(
+            "Observation",
+            "Invalid smoke stage",
+            None,
+        ));
+    }
+    let path = dir.join(format!("listen-{stage}.json"));
+    if !path.exists() {
+        let data = serde_json::json!({"observation": observation, "state": controller.snapshot()});
+        let tmp = path.with_extension("partial");
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec(&data).expect("serializable report"),
+        )
+        .and_then(|_| std::fs::rename(&tmp, &path))
+        .map_err(|e| CommandError::new("Report", e, None))?;
+    }
+    Ok(dir.join(format!("listen-{stage}.ready")).is_file())
 }
 
 #[tauri::command]
@@ -380,15 +446,17 @@ fn publish(app: AppHandle, controller: Controller) {
 
 fn main() {
     let args = Args::parse();
+    let null_audio = args.smoke_listen_dir.is_some();
     let smoke = Smoke {
         replay: args.replay.is_some(),
         report: Mutex::new(args.smoke_report),
         close_ready: args.smoke_close_ready,
         capture_ready: args.smoke_capture_ready,
         perf_endpoint: args.smoke_perf_endpoint,
+        listen_dir: args.smoke_listen_dir,
     };
     tauri::Builder::default()
-        .manage(Controller::new(args.replay))
+        .manage(Controller::new(args.replay).with_null_audio(null_audio))
         .manage(smoke)
         .setup(|app| {
             publish(
@@ -417,11 +485,14 @@ fn main() {
             list_sources,
             select_source,
             set_receiver,
+            set_listen,
+            set_scope_view,
             band_presets,
             select_band,
             start,
             stop,
             smoke_enabled,
+            smoke_listen_checkpoint,
             smoke_observed
         ])
         .run(tauri::generate_context!())

@@ -29,7 +29,7 @@ export class Feed {
       const engine = element("span", "engine");
       header.append(element("span", "m " + mode.key, mode.name), meta, engine);
       const cols = element("div", "cols");
-      for (const name of ["UTC", "SGT", "dB", "DT", "Freq", "Message"]) cols.append(element("span", "", name));
+      for (const name of (mode.key === "cw" ? ["UTC", "SGT", "Freq", "Text"] : ["UTC", "SGT", "dB", "DT", "Freq", "Message"])) cols.append(element("span", "", name));
       const rows = element("div", "rows");
       rows.tabIndex = 0;
       rows.setAttribute("aria-label", mode.name + " Activity");
@@ -55,12 +55,19 @@ export class Feed {
       const retained = records.filter(record => modeKey(record.mode) === mode);
       const visible = this.filter.value === "cq" ? retained.filter(cq) : retained;
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
-      const available = configured.length > 0 && Boolean(state.effective?.decoderPath);
+      const pauseLabels = {outsideUsableSpan: "Outside usable span", centreUnverified: "Centre unverified"};
+      const paused = configured.filter(slice => pauseLabels[slice.phase]);
+      const available = configured.length > paused.length && Boolean(state.effective && (mode === "cw" || state.effective.decoderPath));
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);
-      panel.meta.textContent = configured.length ? configured.map(slice => freq(slice.dialHz)).join(" / ") + " · " + (available ? retained.length + " decodes" : "Inactive") : "Inactive";
+      const latestCw = mode === "cw" ? retained.at(-1) : null;
+      const count = available ? (latestCw?.wpm != null ? "~" + Math.round(latestCw.wpm) + " WPM" : retained.length + " decodes") : "Inactive";
+      const reasons = [...new Set(paused.map(slice => pauseLabels[slice.phase]))];
+      panel.meta.textContent = configured.length ? configured.map(slice => freq(slice.dialHz)).join(" / ") + " · " +
+        (paused.length === configured.length ? reasons.join(" / ") : [count, ...reasons].join(" · ")) : "Inactive";
+      panel.meta.title = panel.meta.textContent;
       panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
-      panel.engine.title = configured.length ? state.effective?.decoderPath ?? "" : "";
+      panel.engine.title = configured.length && mode !== "cw" ? state.effective?.decoderPath ?? "" : "";
       const fragment = document.createDocumentFragment();
       for (const record of [...visible].reverse()) {
         const row = element("div", "row");
@@ -75,11 +82,15 @@ export class Feed {
           time.title = full;
           row.append(time);
         }
-        const df = element("span", "fr", String(record.dfHz));
-        df.title = freq(record.dialHz + record.dfHz);
+        const isCw = record.mode === "CW";
+        const rf = freq(record.dialHz + (isCw ? record.toneHz ?? record.dfHz : record.dfHz));
+        const df = element("span", "fr", isCw ? rf : String(record.dfHz));
+        df.title = rf;
+        if (isCw && record.confidence != null && record.confidence < .5) row.classList.add("low-confidence");
         const message = element("span", "message", record.message);
         message.title = record.message;
-        row.append(element("span", "db", String(record.snrDb)), element("span", "dt", record.dtS.toFixed(2)), df, message);
+        if (isCw) row.append(df, message);
+        else row.append(element("span", "db", String(record.snrDb ?? "")), element("span", "dt", record.dtS?.toFixed(2) ?? ""), df, message);
         fragment.append(row);
       }
       if (!visible.length && configured.length) {
@@ -96,9 +107,12 @@ export class Feed {
       const bounds = row.getBoundingClientRect();
       return bounds.width > 0 && bounds.height > 0 && bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
     }).map(row => {
-      const [utc, sgt, db, dt, df, message] = row.children;
+      const cw = row.dataset.mode === "CW";
+      const [utc, sgt] = row.children;
+      const [df, message] = Array.from(row.children).slice(-2);
       return { sessionId: Number(row.dataset.session), cells: [
-        utc.title, sgt.title, row.dataset.mode, df.title, df.textContent, db.textContent, dt.textContent, message.textContent
+        utc.title, sgt.title, row.dataset.mode, df.title, df.textContent,
+        cw ? "" : row.children[2].textContent, cw ? "" : row.children[3].textContent, message.textContent
       ] };
     });
   }

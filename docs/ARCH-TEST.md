@@ -72,7 +72,7 @@ Inactive. The 20 m chip and both markers should match the captured
 frequencies; no transmit controls should appear. Close the replay and
 choose the live source in Settings before selecting another band.
 
-On Ubuntu 24.04, download the `tdigi-deb-x86_64` artifact, verify its SHA256SUMS, and install with `sudo apt install ./TDIGI_*.deb` (use the actual artifact filename). The package enables native SoapySDR. System packages supply the RTL module, GTK/WebKitGTK and wsjtx. AppImage distribution is deferred pending a bundled-library source and notice audit.
+On Ubuntu 24.04, download the `tdigi-deb-x86_64` artifact, verify its SHA256SUMS, and install with `sudo apt install ./TDIGI_*.deb` (use the actual artifact filename). The package enables native SoapySDR. System packages supply the RTL module, GTK/WebKitGTK, ALSA and wsjtx. AppImage distribution is deferred pending a bundled-library source and notice audit.
 
 ## Reproduce the desktop smoke test on Ubuntu or Debian
 
@@ -82,8 +82,8 @@ Install these development and display dependencies on Debian 12 or 13 or Ubuntu 
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
 	build-essential pkg-config ca-certificates curl wget file \
-	libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev \
-	librsvg2-dev libsoapysdr-dev wsjtx python3 xvfb xauth dbus-daemon \
+	libgtk-3-dev libasound2-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev \
+	librsvg2-dev libsoapysdr-dev wsjtx python3 xvfb xauth xdotool dbus-daemon \
 	imagemagick fonts-dejavu-core libgl1-mesa-dri
 rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
 cargo +1.100.1 install tauri-cli --version '=2.13.0' --locked

@@ -60,7 +60,6 @@ Each package includes `RUST-NOTICES.html`, generated from the locked desktop dep
 
 The Unix SIGCHLD residual documented in PR #1 is accepted for later work. M1 does not add pidfd signalling or a reaping supervisor.
 
-<<<<<<< HEAD
 ### Product scope and extension points
 
 TDIGI is receive-only in v1, not an exclusively receive-only project.
@@ -169,7 +168,6 @@ Local release results (i7-10510U, Rust 1.100.1):
 - Additional tests cover the complete Latin alphabet, digits, punctuation,
   prosigns, drifting tone, invalid/discontinuous audio and gap-induced
   reset with a fresh UTC anchor and typed slice-state events.
-=======
 ### Region 3 receive presets
 
 The ten HF presets in `tdigi-core/src/bands.rs` are listening defaults, not a
@@ -203,4 +201,44 @@ after a completed capture apply to the next session.
 - Centre values are TDIGI receiver choices, not upstream calling frequencies.
   All planned slice offsets must be 5–900 kHz from the centre; unit tests
   also reject changes moving a centre onto a dial or outside the usable span.
->>>>>>> origin/ui/mockup-1
+
+### Listening VFO (receive-only in v1)
+
+The desktop session has a separate software VFO and viewport; neither is
+a decoder slice. Capture owns source reads and centre tuning. Each monitor
+has its own bounded queue of shared IQ blocks (eight approximately 8 ms
+blocks at ordinary source rates); monitor loss resets that branch, never
+counts as RF loss, and never waits on live capture. Offline null/WAV tests
+can explicitly drain the same tap deterministically. File playback paces
+at the RF sample clock only while listening is enabled. No TX code is
+introduced.
+
+The same session event channel carries keyed VFO and slice transitions.
+Completed slotted jobs retain the capture epoch, session and slice identity,
+even if processed after a hardware tune. Absolute decoder dials remain
+unchanged; retuning recomputes offsets and reacquires full UTC slots. Source
+gaps and intentional tuning discards are distinct. For Soapy RTL, teardown,
+new stream, readback and sample-count discard qualify the software fence
+(physical receiver qualification remains outstanding). Generic Soapy and
+stock rtl_tcp retunes have requested-only centre provenance: they can feed
+the listener but labelled decoding is paused. File sources cannot change
+hardware centre. The pure centre planner retains the most feasible
+configured slice passbands.
+
+AM, NFM, mono WFM (240 kS/s minimum source IQ), USB, LSB and CW share a
+phase-continuous frequency mixer, complex channel filter, anti-aliased
+rational rate conversion, demodulator and audio conditioner. WFM supports
+50/75 µs de-emphasis. CW adds a positive BFO, independent from the CW text
+decoder. CPAL 0.18.2 on the desktop plays receive PCM only, with ALSA
+(or a PipeWire ALSA bridge) on Linux and WASAPI on Windows. The bounded
+callback FIFO has 60 ms capacity and 25 ms prefill; the owning audio worker
+controls the output stream. Null/WAV sinks exercise the same DSP without
+hardware. On device error decoding continues.
+
+Full scope uses the established 2,048-bin FFT; zoom mixes and anti-aliases
+before the FFT, preserving true RF bin coordinates and reset on
+viewport/epoch changes. The UI sends independently revisioned VFO and view
+commands, renders only current epoch/view frames and retains absolute
+slice markers. Physical audio output, actual SDR settling/clock drift,
+and sustained real-time CPU/latency are separate hardware qualification
+checks, not inferred from simulated test success.

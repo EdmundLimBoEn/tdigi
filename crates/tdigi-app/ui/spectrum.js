@@ -6,6 +6,32 @@ const palette = Array.from({length: 256}, (_, i) => {
   return stops[j].map((v, k) => Math.round(v + (stops[j + 1][k] - v) * (p - j)));
 });
 const el = id => document.getElementById(id);
+
+export function rfViewport(frame) {
+  if (!frame) return null;
+  const low = frame.viewLowHz ?? frame.centerHz - frame.rateHz / 2;
+  const high = frame.viewHighHz ?? frame.centerHz + frame.rateHz / 2;
+  return { low, high, span: high - low, binHz: frame.binHz ?? frame.rateHz / 2048,
+    firstBinHz: frame.firstBinHz ?? low };
+}
+
+export function levelForPixel(bins, viewport, pixel, width) {
+  if (viewport.firstBinHz === viewport.low && viewport.binHz * bins.length === viewport.span) {
+    // Preserve the full-span plot's existing max-pooling convention.
+    const start = Math.floor(pixel * bins.length / width);
+    const end = Math.max(start + 1, Math.floor((pixel + 1) * bins.length / width));
+    let level = 0;
+    for (let i = start; i < end; i++) level = Math.max(level, bins[i]);
+    return level;
+  }
+  const low = viewport.low + pixel / width * viewport.span;
+  const high = viewport.low + (pixel + 1) / width * viewport.span;
+  const start = Math.max(0, Math.floor((low - viewport.firstBinHz) / viewport.binHz + .5));
+  const end = Math.min(bins.length, Math.ceil((high - viewport.firstBinHz) / viewport.binHz + .5));
+  let level = 0;
+  for (let i = start; i < end; i++) level = Math.max(level, bins[i]);
+  return level;
+}
 export class Scope {
   constructor() {
     this.canvas = el("waterfall");
@@ -24,10 +50,19 @@ export class Scope {
       this.clear();
       this.schedule();
     }
+    this.receiverId = state.listen?.receiverId;
+    this.rfEpoch = state.listen?.rfEpoch;
+    this.viewRevision = state.scopeView?.revision;
+    if (this.frame && ((this.rfEpoch ?? 0) > (this.frame.rfEpoch ?? this.frame.epoch ?? 0)
+        || (this.viewRevision ?? 0) > (this.frame.viewRevision ?? 0))) {
+      this.frame = null;
+      this.clear();
+      this.schedule();
+    }
     this.slices = configuredSlices(state);
     const plan = this.frame ?? state.effective ?? (state.sessionId ? state.sessionRequested : state.requested);
     if (this.plan?.centerHz !== plan?.centerHz || this.plan?.rateHz !== plan?.rateHz ||
-        this.plan?.dialHz !== plan?.dialHz) {
+        this.plan?.dialHz !== plan?.dialHz || this.plan?.viewRevision !== plan?.viewRevision) {
       this.plan = plan;
       this.schedule();
     }
@@ -38,7 +73,14 @@ export class Scope {
   }
   receive(frame) {
     if (frame.sessionId !== this.sessionId || (this.frame && this.frame.sequence >= frame.sequence)) return;
-    if (this.frame?.epoch !== frame.epoch) this.clear();
+    // View revisions form a separate monotonic stream inside an RF epoch.
+    const epoch = frame.rfEpoch ?? frame.epoch;
+    if ((frame.receiverId != null && this.receiverId != null && frame.receiverId !== this.receiverId)
+        || (this.rfEpoch ?? 0) > epoch
+        || (this.viewRevision ?? 0) > (frame.viewRevision ?? 0)) return;
+    const priorEpoch = this.frame?.rfEpoch ?? this.frame?.epoch;
+    if (priorEpoch === epoch && (this.frame?.viewRevision ?? 0) > (frame.viewRevision ?? 0)) return;
+    if (priorEpoch !== epoch || this.frame?.viewRevision !== frame.viewRevision) this.clear();
     this.frame = frame;
     this.plan = frame;
     if (frame.bins.length) this.delivered++;
@@ -49,6 +91,7 @@ export class Scope {
     this.traceContext.clearRect(0, 0, this.trace.width, this.trace.height);
     this.rows = 0;
     this.drawn = null;
+    delete this.canvas.dataset.frameId;
   }
   schedule() {
     if (this.pending) return;
@@ -80,18 +123,27 @@ export class Scope {
   renderScale() {
     const plan = this.plan;
     const width = el("bandmap").clientWidth;
-    const key = JSON.stringify([plan?.centerHz, plan?.rateHz, this.sliceKey, width]);
+    const viewport = rfViewport(plan);
+    const key = JSON.stringify([viewport, this.sliceKey, width, this.frame?.viewRevision, this.frame?.rfEpoch ?? this.frame?.epoch]);
     if (this.axisKey === key) return;
     this.axisKey = key;
     el("axis").replaceChildren();
-    if (plan) {
+    const axis = el("axis");
+    if (viewport) {
+      axis.dataset.lowHz = viewport.low;
+      axis.dataset.highHz = viewport.high;
+      axis.dataset.binHz = viewport.binHz;
+      axis.dataset.viewRevision = this.frame?.viewRevision ?? 0;
+      axis.dataset.rfEpoch = this.frame?.rfEpoch ?? this.frame?.epoch ?? 0;
+      const decimals = Math.max(3, Math.min(6, Math.ceil(Math.log10(1e6 / (viewport.span / 10)))));
       for (let i = 0; i <= 10; i++) {
         const tick = document.createElement("span");
-        tick.textContent = ((plan.centerHz + (i / 10 - .5) * plan.rateHz) / 1e6).toFixed(3);
+        tick.textContent = ((viewport.low + i / 10 * viewport.span) / 1e6).toFixed(decimals);
         el("axis").append(tick);
       }
-      el("scope-info").textContent = `Relative dBFS / ${(plan.rateHz / 2048).toFixed(1)} Hz bin · MHz`;
+      el("scope-info").textContent = `Relative dBFS / ${viewport.binHz.toFixed(1)} Hz bin · MHz`;
     } else {
+      for (const k of ["lowHz", "highHz", "binHz", "viewRevision", "rfEpoch"]) delete axis.dataset[k];
       el("scope-info").textContent = "Relative dBFS / FFT bin";
     }
     const markers = el("markers"), bandmap = el("bandmap");
@@ -100,8 +152,8 @@ export class Scope {
     if (plan) {
       let previousLabelEnd = 0;
       for (const slice of [...(this.slices ?? [])].sort((a, b) => a.dialHz - b.dialHz)) {
-        const dialHz = plan.centerHz + slice.offsetHz;
-        const fraction = (dialHz - plan.centerHz) / plan.rateHz + .5;
+        const dialHz = slice.dialHz;
+        const fraction = (dialHz - viewport.low) / viewport.span;
         if (fraction < 0 || fraction > 1) continue;
         const marker = document.createElement("div");
         marker.className = "mk " + slice.key;
@@ -127,6 +179,7 @@ export class Scope {
     if (resized) this.row = null;
     const plan = this.plan;
     this.renderScale();
+    this.onDraw?.();
     const bins = this.frame?.bins;
     if (!bins?.length) {
       el("scope-status").textContent = "Waiting for contiguous IQ";
@@ -147,10 +200,7 @@ export class Scope {
     }
     ctx.strokeStyle = "#9de8c3"; ctx.beginPath();
     for (let x = 0; x < width; x++) {
-      let level = 0;
-      const start = Math.floor(x * bins.length / width);
-      const end = Math.max(start + 1, Math.floor((x + 1) * bins.length / width));
-      for (let i = start; i < end; i++) level = Math.max(level, bins[i]);
+      const level = levelForPixel(bins, rfViewport(plan), x, width);
       if (newFrame) {
         const [r, g, b] = palette[level];
         const i = x * 4;
@@ -167,6 +217,7 @@ export class Scope {
       this.rows = Math.min(this.rows + 1, height);
       this.totalDrawn++;
     }
+    this.canvas.dataset.frameId = this.frame.sequence;
     el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;
   }
   observe() {

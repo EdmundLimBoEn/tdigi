@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Debian 12/13 and Ubuntu 24.04 build/run dependencies:
-# sudo apt-get install -y --no-install-recommends build-essential pkg-config ca-certificates curl wget file libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev libsoapysdr-dev wsjtx python3 xvfb xauth dbus-daemon imagemagick fonts-dejavu-core libgl1-mesa-dri
+# sudo apt-get install -y --no-install-recommends build-essential pkg-config ca-certificates curl wget file libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev libsoapysdr-dev libasound2-dev wsjtx python3 xvfb xauth xdotool dbus-daemon imagemagick fonts-dejavu-core libgl1-mesa-dri
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
@@ -18,7 +18,7 @@ if [[ -z "$app" ]]; then
   app="$root/target/release/tdigi-desktop"
 fi
 [[ -x "$app" ]]
-command -v jt9 ft8sim xvfb-run xauth dbus-run-session python3 cc import identify convert
+command -v jt9 ft8sim xvfb-run xauth dbus-run-session python3 cc import identify convert xdotool
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 out="${out:-$root/target/desktop-smoke}"
@@ -282,13 +282,66 @@ worker = threading.Thread(target=paced_iq, daemon=True)
 worker.start()
 perf_path = out / "performance.json"
 perf_path.unlink(missing_ok=True)
-with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endpoint", endpoint], cwd=tmp) as process:
+stages = ["full", "zoom", "filter"]
+for stage in stages:
+    for ext in ["json", "png"]:
+        (out / f"listen-{stage}.{ext}").unlink(missing_ok=True)
+    (tmp / f"listen-{stage}.ready").unlink(missing_ok=True)
+with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endpoint", endpoint,
+                       "--smoke-listen-dir", str(tmp)], cwd=tmp) as process:
     try:
         start = time.monotonic()
         samples = []
-        while process.poll() is None and time.monotonic()-start < 40 and not perf_path.exists():
-            samples.append((time.monotonic(), cpu_ticks(process.pid)))
+        baseline_end = None
+        observed = {}
+        while process.poll() is None and time.monotonic()-start < 90 and not perf_path.exists():
+            if baseline_end is None:
+                samples.append((time.monotonic(), cpu_ticks(process.pid)))
+            for stage in stages:
+                checkpoint = tmp / f"listen-{stage}.json"
+                if stage in observed or not checkpoint.is_file():
+                    continue
+                if stage == "full":
+                    baseline_end = time.monotonic()
+                shot = out / f"listen-{stage}.png"
+                subprocess.run(["import", "-window", "root", str(shot)], check=True, timeout=15)
+                data = json.loads(checkpoint.read_text())
+                observed[stage] = data
+                shutil.copyfile(checkpoint, out / checkpoint.name)
+                (tmp / f"listen-{stage}.ready").touch()
+                if stage == "zoom":
+                    # The backend snapshot and recorded CSS handle coordinates
+                    # correspond to the just-rendered zoom frame.
+                    o = data["observation"]
+                    x, y = round(o["handle"]["x"]), round(o["handle"]["y"])
+                    delta = max(5, round(600 * o["plotWidth"] / (o["highHz"]-o["lowHz"])))
+                    window = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "^TDIGI"], text=True).split()[-1]
+                    subprocess.run(["xdotool", "mousemove", "--window", window, str(x), str(y), "mousedown", "1"], check=True)
+                    for i in range(1, 5):
+                        subprocess.run(["xdotool", "mousemove", "--window", window, str(x+round(delta*i/4)), str(y)], check=True)
+                        time.sleep(.08)
+                    subprocess.run(["xdotool", "mouseup", "1"], check=True)
             time.sleep(.1)
+        assert set(observed) == set(stages), "Listening gesture observations missing"
+        full, zoom, changed = (observed[k] for k in stages)
+        f, z, c = (k["observation"] for k in (full, zoom, changed))
+        zoomed, panned = z["zoomed"], z["panned"]
+        assert zoomed["highHz"]-zoomed["lowHz"] < f["highHz"]-f["lowHz"]
+        assert zoomed["binHz"] < f["binHz"]
+        anchor = z["anchorFraction"]
+        assert abs((f["lowHz"] + anchor*(f["highHz"]-f["lowHz"])) -
+                   (zoomed["lowHz"] + anchor*(zoomed["highHz"]-zoomed["lowHz"]))) <= f["binHz"]
+        assert panned["lowHz"] < zoomed["lowHz"] and panned["viewRevision"] > zoomed["viewRevision"]
+        assert panned["highHz"]-panned["lowHz"] == zoomed["highHz"]-zoomed["lowHz"]
+        assert f["rfEpoch"] == z["rfEpoch"] == c["rfEpoch"], "In-span tuning changed RF epoch"
+        assert abs(z["dialHz"]-z["expectedTuneHz"]) <= z["binHz"]
+        assert zoom["state"]["listen"]["plan"]["dialHz"] == z["dialHz"]
+        assert zoom["state"]["listen"]["enabled"] is True
+        assert changed["state"]["listen"]["plan"]["highHz"] == c["filterHighHz"]
+        assert c["dialHz"] == z["dialHz"] and c["filterHighHz"] > z["filterHighHz"]
+        assert c["vfoRevision"] > z["vfoRevision"] and c["passbandWidth"] > z["passbandWidth"]
+        assert all(item["frameId"] > 0 for item in (f,z,c))
+        print("Listening scope: zoom, anchored pan, click-to-tune and captured handle drag verified")
         assert perf_path.exists(), "Timed spectrum observation missing"
         perf = json.loads(perf_path.read_text())
         metrics = perf["performance"]

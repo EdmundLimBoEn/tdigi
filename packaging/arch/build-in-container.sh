@@ -6,7 +6,7 @@ set -euo pipefail
 out=/out
 work=/home/builder/work
 pacman -Syu --needed --noconfirm \
-    base-devel git rustup pkgconf gtk3 webkit2gtk-4.1 librsvg xdotool soapysdr soapyrtlsdr rtl-sdr \
+    base-devel git rustup pkgconf gtk3 alsa-lib webkit2gtk-4.1 librsvg xdotool soapysdr soapyrtlsdr rtl-sdr \
     qt5-base qt5-declarative fftw hamlib boost-libs libgcc libgfortran libgomp \
     libstdc++ libusb portaudio qt5-multimedia qt5-serialport readline \
     asciidoc asciidoctor boost cmake gcc-fortran ninja qt5-tools \

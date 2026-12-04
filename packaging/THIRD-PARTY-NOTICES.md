@@ -6,12 +6,12 @@ RUST-NOTICES.html lists the target-specific locked Rust dependencies,
 selected license terms and available crate license/copyright texts.
 The source archive contains the pinned cargo-about recipe and allowlist.
 
-Linux packages use system GTK/WebKitGTK, WSJT-X (jt9), SoapySDR (Boost Software License 1.0),
+Linux packages use system GTK/WebKitGTK, ALSA (speaker audio), WSJT-X (jt9), SoapySDR (Boost Software License 1.0),
 SoapyRTLSDR (MIT), and librtlsdr (GPL-2.0-or-later). The distribution supplies these components. The Debian recipe removes the
 unused prebuilt GStreamer media plugin Tauri adds by default. AppImage distribution is deferred
 until its bundled native-library matching-source and notice audit is complete.
 
-Windows packages require operator-installed WSJT-X and system Evergreen
+Windows speaker audio uses system WASAPI. Windows packages require operator-installed WSJT-X and system Evergreen
 WebView2. Neither is bundled. The decoder and its DLL dependencies are used
 only in CI scratch space; redistribution is deferred until the MSYS2, Qt and
 FFTW corresponding-source and notice audit is complete.

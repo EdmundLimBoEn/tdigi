@@ -13,9 +13,10 @@ export const sessionPlan = state => state.sessionId ? state.sessionRequested : s
 
 export function configuredSlices(state) {
   const plan = sessionPlan(state);
-  const center = state.effective?.centerHz ?? plan?.centerHz;
+  const center = plan?.centerHz ?? state.effective?.centerHz;
   return (plan?.slices ?? []).map(slice => ({
-    ...slice, dialHz: center + slice.offsetHz, key: modeKey(slice.mode)
+    ...slice, dialHz: state.sliceStates?.[slice.name]?.dialHz ?? slice.dialHz ?? center + slice.offsetHz,
+    phase: state.sliceStates?.[slice.name]?.phase, key: modeKey(slice.mode)
   }));
 }
 

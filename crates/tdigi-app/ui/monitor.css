@@ -117,3 +117,26 @@ dialog p:empty { display: none; }
 #source { font-weight: 600; }
 
 #drawer .banner { padding:6px;margin-bottom:10px; }
+
+/* Listening controls use a separate overlay; decoder markers remain passive. */
+.scope { position:relative; }
+.scope-plot { touch-action:none; cursor:crosshair; }
+#listen-overlay { position:absolute;inset:0;pointer-events:none;overflow:hidden; }
+#listen-passband { position:absolute;top:0;bottom:0;background:#fbbf2422;border-inline:1px solid #fbbf2480; }
+#listen-overlay button { position:absolute;pointer-events:auto;padding:0;border:0;border-radius:0;background:transparent;top:0;bottom:0;transform:translateX(-50%);touch-action:none; }
+#listen-marker { width:9px;cursor:ew-resize;z-index:2; }
+#listen-marker::before { content:"";position:absolute;left:4px;top:0;bottom:0;border-left:1px solid #fbbf24; }
+#listen-marker::after { content:"";position:absolute;top:0;left:0;border-top:7px solid #fbbf24;border-inline:4px solid transparent; }
+#listen-low-handle,#listen-high-handle { width:9px;cursor:ew-resize;z-index:3; }
+#listen-overlay button::selection { background:transparent; }
+#listen-low-handle::before,#listen-high-handle::before { content:"";position:absolute;left:3px;top:16px;width:2px;height:24px;background:#fbbf24; }
+#listen-low-handle:hover::before,#listen-high-handle:hover::before { background:#fff6c2; }
+#listen-toggle[aria-pressed="true"] { background:#3b3217;border-color:#99731c;color:#ffdf8a; }
+#listen-controls { display:flex;align-items:center;gap:5px 10px;flex-wrap:wrap;background:var(--panel);border-top:1px solid var(--line);padding:5px 10px;color:var(--text); }
+#listen-controls label { display:flex;align-items:center;gap:4px;font-size:11px;color:var(--dim); }
+#listen-controls input:not([type=checkbox],[type=range]) { width:64px;padding:3px 5px;background:var(--bg0);border:1px solid var(--line);border-radius:4px;font-family:var(--mono); }
+#listen-controls #listen-frequency { width:100px; }
+#listen-controls input[type=range] { width:75px; }
+#listen-status { color:#fbbf24;font-size:11px;max-width:200px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+.h-cw .cols,.h-cw .row { grid-template-columns:49px 49px 76px minmax(0,1fr); }
+.h-cw .row.low-confidence .message { color:var(--dim); }

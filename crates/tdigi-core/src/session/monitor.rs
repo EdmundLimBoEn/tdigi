@@ -1,0 +1,515 @@
+use super::SessionEvent;
+use crate::{
+    Cancel, Result,
+    listen::{AudioSink, AudioSinkStats, Demodulator, ListenMode, VfoPlan},
+    radio::{CentreProvenance, RfFootprint, TuningCapability, plan_center, usable_half_width},
+    source::{IqBlock, IqSource, SourceInfo},
+    spectrum::{ScopeView, SpectrumMapping, ZoomSpectrum},
+};
+use serde::Serialize;
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering::Relaxed},
+        mpsc,
+    },
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VfoState {
+    pub receiver_id: String,
+    pub session_id: u64,
+    pub vfo_id: String,
+    pub revision: u64,
+    pub rf_epoch: u64,
+    pub enabled: bool,
+    pub plan: VfoPlan,
+    pub phase: &'static str,
+    pub error: Option<String>,
+    pub tuning_capability: &'static str,
+    pub center_hz: i64,
+    pub rate_hz: u32,
+    pub requested_center_hz: Option<i64>,
+    pub centre_verified: bool,
+    pub output_rate_hz: Option<u32>,
+    pub audio_stats: Option<AudioSinkStats>,
+    pub zoom_drops: u64,
+    pub monitor_drops: u64,
+    pub intentional_discard_samples: u64,
+    pub scope_view: ScopeView,
+}
+
+#[derive(Clone, Default)]
+pub struct MonitorControl(Arc<Mutex<Requests>>);
+
+#[derive(Default)]
+struct Requests {
+    listen: Option<ListenCommand>,
+    view: Option<(ScopeView, Option<u64>)>,
+}
+
+struct ListenCommand {
+    revision: u64,
+    enabled: bool,
+    plan: VfoPlan,
+    coordinates: Option<(u64, Option<u64>)>,
+}
+
+impl MonitorControl {
+    pub fn listen(&self, revision: u64, enabled: bool, plan: VfoPlan) {
+        self.0.lock().unwrap().listen = Some(ListenCommand {
+            revision,
+            enabled,
+            plan,
+            coordinates: None,
+        });
+    }
+    pub fn view(&self, view: ScopeView) {
+        self.0.lock().unwrap().view = Some((view, None));
+    }
+    pub fn listen_at(
+        &self,
+        revision: u64,
+        enabled: bool,
+        plan: VfoPlan,
+        epoch: u64,
+        view_revision: Option<u64>,
+    ) {
+        self.0.lock().unwrap().listen = Some(ListenCommand {
+            revision,
+            enabled,
+            plan,
+            coordinates: Some((epoch, view_revision)),
+        });
+    }
+    pub fn view_at(&self, view: ScopeView, epoch: u64) {
+        self.0.lock().unwrap().view = Some((view, Some(epoch)));
+    }
+}
+
+pub type SinkFactory = Box<dyn FnMut() -> Result<Box<dyn AudioSink>> + Send>;
+pub type ViewObserver<'a> =
+    dyn FnMut(SourceInfo, u64, ScopeView, SpectrumMapping, Vec<u8>) + Send + 'a;
+
+pub struct Monitor<'a> {
+    pub control: MonitorControl,
+    pub state: VfoState,
+    pub view: ScopeView,
+    pub sink: SinkFactory,
+    /// Deterministic offline null/WAV verification only; never enabled for speaker/live output.
+    pub offline_drain: bool,
+    pub observer: Box<ViewObserver<'a>>,
+}
+
+impl VfoState {
+    pub fn initial(source: &dyn IqSource, session_id: u64, dial_hz: i64) -> Self {
+        let info = source.info();
+        Self {
+            receiver_id: "default".into(),
+            session_id,
+            vfo_id: "listen".into(),
+            revision: 0,
+            rf_epoch: 0,
+            enabled: false,
+            plan: VfoPlan::new(dial_hz, ListenMode::Usb),
+            phase: "disabled",
+            error: None,
+            tuning_capability: match source.tuning_capability() {
+                TuningCapability::Fixed => "fixed",
+                TuningCapability::RequestedOnly(_) => "requestedOnly",
+                TuningCapability::Verified(_) => "verified",
+            },
+            center_hz: info.rf_center_hz,
+            rate_hz: info.rate_hz,
+            requested_center_hz: None,
+            centre_verified: source.centre_provenance() == CentreProvenance::Verified,
+            output_rate_hz: None,
+            audio_stats: None,
+            zoom_drops: 0,
+            monitor_drops: 0,
+            intentional_discard_samples: 0,
+            scope_view: ScopeView::full(info.rf_center_hz, info.rate_hz),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Stamped {
+    block: Arc<IqBlock>,
+    info: SourceInfo,
+    state: VfoState,
+    view: ScopeView,
+}
+
+struct Tap {
+    tx: mpsc::SyncSender<(u64, Stamped)>,
+    loss: Arc<AtomicU64>,
+}
+impl Tap {
+    fn offer(&self, block: Stamped, offline: bool) {
+        if offline {
+            let _ = self.tx.send((self.loss.load(Relaxed), block));
+            return;
+        }
+        let generation = self.loss.load(Relaxed);
+        if matches!(
+            self.tx.try_send((generation, block)),
+            Err(mpsc::TrySendError::Full(_))
+        ) {
+            self.loss.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+fn tap() -> (Tap, mpsc::Receiver<(u64, Stamped)>, Arc<AtomicU64>) {
+    let (tx, rx) = mpsc::sync_channel(8);
+    let loss = Arc::new(AtomicU64::new(0));
+    (
+        Tap {
+            tx,
+            loss: Arc::clone(&loss),
+        },
+        rx,
+        loss,
+    )
+}
+
+pub(super) struct Runtime {
+    control: MonitorControl,
+    pub state: VfoState,
+    view: ScopeView,
+    audio: Tap,
+    scope: Tap,
+    // A revision invalidates queued data, even when no more IQ arrives.
+    current: Arc<Mutex<(VfoState, ScopeView)>>,
+    pace: Option<(Instant, u64)>,
+    offline_drain: bool,
+}
+
+impl Runtime {
+    pub(super) fn start<'scope, 'env>(
+        config: Monitor<'env>,
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+        tx: mpsc::SyncSender<SessionEvent>,
+        cancel: &'scope Cancel,
+    ) -> Self {
+        let (audio, audio_rx, audio_loss) = tap();
+        let (zoom, zoom_rx, zoom_loss) = tap();
+        let current = Arc::new(Mutex::new((config.state.clone(), config.view)));
+        let audio_current = Arc::clone(&current);
+        let audio_zoom_loss = Arc::clone(&zoom_loss);
+        let zoom_current = Arc::clone(&current);
+        let mut factory = config.sink;
+        scope.spawn(move || {
+            let mut sink: Option<Box<dyn AudioSink>> = None;
+            let mut dsp: Option<Demodulator> = None;
+            let mut previous = None;
+            let mut pcm_epoch = 0;
+            let mut failed_revision = None;
+            let mut sink_drops = 0;
+            let mut report_at = Instant::now();
+            while !cancel.is_cancelled() {
+                let state = audio_current.lock().unwrap().0.clone();
+                let loss = audio_loss.load(Relaxed);
+                let key = (state.rf_epoch, state.revision, loss);
+                if previous != Some(key) || !state.enabled {
+                    dsp = None;
+                    pcm_epoch += 1;
+                    if let Some(sink) = &mut sink {
+                        sink.invalidate(pcm_epoch);
+                    }
+                    if !state.enabled
+                        && let Some(mut sink) = sink.take()
+                    {
+                        let _ = sink.finish();
+                    }
+                    previous = Some(key);
+                }
+                let (generation, block) = match audio_rx.recv_timeout(Duration::from_millis(10)) {
+                    Ok(msg) => msg,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                let latest = audio_current.lock().unwrap().0.clone();
+                if latest.revision != state.revision
+                    || latest.rf_epoch != state.rf_epoch
+                    || !state.enabled
+                    || state.phase == "settling"
+                    || generation != loss
+                    || block.state.rf_epoch != state.rf_epoch
+                    || block.state.revision != state.revision
+                    || failed_revision == Some(state.revision)
+                {
+                    continue;
+                }
+                let result = (|| -> Result<()> {
+                    if sink.is_none() {
+                        let mut opened = factory()?;
+                        opened.invalidate(pcm_epoch);
+                        sink = Some(opened);
+                    }
+                    let sink = sink.as_mut().unwrap();
+                    if dsp.is_none() {
+                        dsp = Some(Demodulator::new(
+                            block.info.rate_hz,
+                            block.info.rf_center_hz,
+                            state.plan,
+                            sink.rate_hz(),
+                        )?);
+                        let mut applied = state.clone();
+                        applied.phase = "listening";
+                        applied.output_rate_hz = Some(sink.rate_hz());
+                        applied.monitor_drops = loss + sink_drops;
+                        applied.audio_stats = Some(sink.stats());
+                        applied.zoom_drops = audio_zoom_loss.load(Relaxed);
+                        let _ = tx.send(SessionEvent::VfoState(applied));
+                    }
+                    let frames = dsp.as_mut().unwrap().push(&block.block.samples)?;
+                    // Drop old-revision PCM before it reaches a device.
+                    let latest = audio_current.lock().unwrap().0.clone();
+                    if latest.enabled
+                        && latest.revision == state.revision
+                        && latest.rf_epoch == state.rf_epoch
+                    {
+                        let report = sink.write_mono(pcm_epoch, &frames)?;
+                        sink_drops += report.dropped as u64;
+                        if Instant::now() >= report_at {
+                            let mut applied = latest;
+                            applied.phase = "listening";
+                            applied.output_rate_hz = Some(sink.rate_hz());
+                            applied.monitor_drops = loss + sink_drops;
+                            applied.zoom_drops = audio_zoom_loss.load(Relaxed);
+                            applied.audio_stats = Some(sink.stats());
+                            let _ = tx.send(SessionEvent::VfoState(applied));
+                            report_at = Instant::now() + Duration::from_millis(250);
+                        }
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    failed_revision = Some(state.revision);
+                    let mut failed = state;
+                    failed.phase = "audioUnavailable";
+                    failed.error = Some(error.to_string());
+                    let _ = tx.send(SessionEvent::VfoState(failed));
+                    if let Some(mut sink) = sink.take() {
+                        let _ = sink.finish();
+                    }
+                    dsp = None;
+                }
+            }
+            if !cancel.is_cancelled()
+                && let (Some(dsp), Some(sink)) = (&mut dsp, &mut sink)
+                && let Ok(frames) = dsp.finish()
+            {
+                let _ = sink.write_mono(pcm_epoch, &frames);
+            }
+            if let Some(mut sink) = sink {
+                if cancel.is_cancelled() {
+                    sink.invalidate(pcm_epoch + 1);
+                }
+                let _ = sink.finish();
+            }
+        });
+        let mut observer = config.observer;
+        scope.spawn(move || {
+            let mut spectrum: Option<ZoomSpectrum> = None;
+            let mut previous = None;
+            while !cancel.is_cancelled() {
+                let (generation, block) = match zoom_rx.recv_timeout(Duration::from_millis(10)) {
+                    Ok(msg) => msg,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                };
+                let loss = zoom_loss.load(Relaxed);
+                let (state, view) = zoom_current.lock().unwrap().clone();
+                if generation != loss
+                    || block.state.rf_epoch != state.rf_epoch
+                    || block.view.revision != view.revision
+                {
+                    continue;
+                }
+                let key = (state.rf_epoch, view.revision, loss);
+                if previous != Some(key) {
+                    spectrum = Some(ZoomSpectrum::new(
+                        block.info.rf_center_hz,
+                        block.info.rate_hz,
+                        view,
+                    ));
+                    previous = Some(key);
+                }
+                let spectrum = spectrum.as_mut().unwrap();
+                let mapping = spectrum.mapping();
+                spectrum.push(&block.block.samples, |bins| {
+                    observer(block.info, state.rf_epoch, view, mapping, bins)
+                });
+            }
+        });
+        Self {
+            control: config.control,
+            state: config.state,
+            view: config.view,
+            audio,
+            scope: zoom,
+            current,
+            pace: None,
+            offline_drain: config.offline_drain,
+        }
+    }
+
+    fn publish(&mut self, tx: &mpsc::SyncSender<SessionEvent>) -> Result<()> {
+        self.state.scope_view = self.view;
+        *self.current.lock().unwrap() = (self.state.clone(), self.view);
+        tx.send(SessionEvent::VfoState(self.state.clone()))?;
+        Ok(())
+    }
+
+    pub(super) fn gap(&mut self, tx: &mpsc::SyncSender<SessionEvent>) -> Result<()> {
+        self.state.rf_epoch += 1;
+        self.state.output_rate_hz = None;
+        self.state.audio_stats = None;
+        self.state.phase = if self.state.enabled {
+            "settling"
+        } else {
+            "disabled"
+        };
+        self.pace = None;
+        self.publish(tx)
+    }
+
+    pub(super) fn commands(
+        &mut self,
+        source: &mut dyn IqSource,
+        slices: &[RfFootprint],
+        cancel: &Cancel,
+        tx: &mpsc::SyncSender<SessionEvent>,
+        mut before_retune: impl FnMut(u64) -> Result<()>,
+    ) -> Result<Option<CentreProvenance>> {
+        let requests = std::mem::take(&mut *self.control.0.lock().unwrap());
+        if let Some((view, expected_epoch)) = requests.view {
+            if expected_epoch.is_none_or(|epoch| epoch == self.state.rf_epoch) {
+                self.view = view.clamped(source.info().rf_center_hz, source.info().rate_hz);
+            } else {
+                self.view.revision = self.view.revision.max(view.revision);
+            }
+            self.state.scope_view = self.view;
+            *self.current.lock().unwrap() = (self.state.clone(), self.view);
+        }
+        let Some(ListenCommand {
+            revision,
+            enabled,
+            plan,
+            coordinates,
+        }) = requests.listen
+        else {
+            return Ok(None);
+        };
+        if revision <= self.state.revision {
+            return Ok(None);
+        }
+        self.state.revision = revision;
+        if coordinates.is_some_and(|(epoch, view)| {
+            epoch != self.state.rf_epoch || view.is_some_and(|view| view != self.view.revision)
+        }) {
+            self.state.error = Some("Scope viewport changed".into());
+            self.publish(tx)?;
+            return Ok(None);
+        }
+        self.state.error = None;
+        self.state.audio_stats = None;
+        self.state.output_rate_hz = None;
+        let info = source.info();
+        let center: Result<i64> = (|| {
+            if !enabled {
+                return Ok(info.rf_center_hz);
+            }
+            plan.validate(info.rate_hz)?;
+            let (low_hz, high_hz) = plan.footprint()?;
+            plan_center(
+                &source.tuning_capability(),
+                info.rf_center_hz,
+                usable_half_width(info.rate_hz),
+                RfFootprint { low_hz, high_hz },
+                slices,
+            )
+        })();
+        let center = match center {
+            Ok(center) => center,
+            Err(error) => {
+                self.state.error = Some(error.to_string());
+                self.publish(tx)?;
+                return Ok(None);
+            }
+        };
+        self.state.enabled = enabled;
+        self.state.plan = plan;
+        self.state.phase = if enabled { "tuning" } else { "disabled" };
+        self.pace = None;
+        if center == info.rf_center_hz {
+            self.publish(tx)?;
+            return Ok(None);
+        }
+        self.state.requested_center_hz = Some(center);
+        self.gap(tx)?;
+        before_retune(self.state.rf_epoch)?;
+        let outcome = crate::radio::RadioControl::set_rx_center(source, center, cancel)?;
+        self.state.phase = "tuning";
+        self.state.intentional_discard_samples += outcome.discarded_samples;
+        self.state.center_hz = outcome.info.rf_center_hz;
+        self.state.rate_hz = outcome.info.rate_hz;
+        self.state.centre_verified = outcome.provenance == CentreProvenance::Verified;
+        self.state.requested_center_hz = if self.state.centre_verified {
+            None
+        } else {
+            Some(center)
+        };
+        self.view = self
+            .view
+            .clamped(outcome.info.rf_center_hz, outcome.info.rate_hz);
+        self.view.revision += 1;
+        self.publish(tx)?;
+        Ok(Some(outcome.provenance))
+    }
+
+    pub(super) fn block(
+        &mut self,
+        block: Arc<IqBlock>,
+        info: SourceInfo,
+        live: bool,
+        cancel: &Cancel,
+    ) {
+        if self.state.enabled && !live && !self.offline_drain {
+            let (start, first) = *self
+                .pace
+                .get_or_insert_with(|| (Instant::now(), block.first_index));
+            let target = start
+                + Duration::from_secs_f64(
+                    block.first_index.saturating_sub(first) as f64 / f64::from(info.rate_hz),
+                );
+            while !cancel.is_cancelled() && Instant::now() < target {
+                std::thread::sleep(
+                    target
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(8)),
+                );
+            }
+        }
+        if self.state.phase == "settling" {
+            self.state.phase = "tuning";
+            *self.current.lock().unwrap() = (self.state.clone(), self.view);
+        }
+        let stamped = Stamped {
+            block,
+            info,
+            state: self.state.clone(),
+            view: self.view,
+        };
+        if self.state.enabled {
+            self.audio
+                .offer(stamped.clone(), !live && self.offline_drain);
+        }
+        self.scope.offer(stamped, !live && self.offline_drain);
+    }
+}

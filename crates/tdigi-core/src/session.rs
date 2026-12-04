@@ -1,3 +1,4 @@
+mod monitor;
 use crate::{
     Cancel, Decode, Result,
     config::{Slice, validate_slices},
@@ -8,6 +9,7 @@ use crate::{
     source::{GapKind, IqSource, ReadOutcome, SourceInfo},
     spectrum::{BINS, Spectrum},
 };
+pub use monitor::{Monitor, MonitorControl, VfoState};
 use std::{
     collections::VecDeque,
     path::Path,
@@ -81,6 +83,8 @@ pub enum SlicePhase {
     Capturing,
     Gap,
     CaptureEnded,
+    OutsideUsableSpan,
+    CentreUnverified,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -89,19 +93,45 @@ pub struct SliceState {
     pub slice: String,
     pub mode: Mode,
     pub phase: SlicePhase,
+    pub receiver_id: String,
+    pub session_id: u64,
+    pub rf_epoch: u64,
+    pub dial_hz: i64,
+    pub offset_hz: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RfContext {
+    pub receiver_id: String,
+    pub session_id: u64,
+    pub rf_epoch: u64,
+    pub slice_id: String,
 }
 
 /// Session-scoped event bus. Slice names are unique within this source session.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionEvent {
     Decode(ReceiveRecord),
+    DecodeInEpoch {
+        context: RfContext,
+        record: ReceiveRecord,
+    },
     SliceState(SliceState),
+    VfoState(VfoState),
     Diagnostic(Diagnostic),
+}
+
+fn decode_event(context: Option<RfContext>, record: ReceiveRecord) -> SessionEvent {
+    match context {
+        Some(context) => SessionEvent::DecodeInEpoch { context, record },
+        None => SessionEvent::Decode(record),
+    }
 }
 
 #[derive(Default)]
 struct Pending {
-    slots: VecDeque<Slot>,
+    slots: VecDeque<(Slot, Option<RfContext>)>,
     closed: bool,
 }
 
@@ -130,6 +160,10 @@ struct SliceCapture {
     slice: UsbSlice,
     capture_decoder: CaptureDecoder,
     last_slot: Option<time::OffsetDateTime>,
+    paused: Option<SlicePhase>,
+    receiver_id: Option<String>,
+    session_id: u64,
+    rf_epoch: u64,
 }
 
 impl SliceCapture {
@@ -137,11 +171,33 @@ impl SliceCapture {
         SessionEvent::SliceState(SliceState {
             slice: self.name.clone(),
             mode: self.mode,
-            phase,
+            phase: if phase == SlicePhase::Capturing {
+                self.paused.unwrap_or(phase)
+            } else {
+                phase
+            },
+            receiver_id: self.receiver_id.clone().unwrap_or_else(|| "default".into()),
+            session_id: self.session_id,
+            rf_epoch: self.rf_epoch,
+            dial_hz: self.dial_hz,
+            offset_hz: self.paused.is_none().then_some(self.offset_hz),
+        })
+    }
+
+    fn context(&self) -> Option<RfContext> {
+        Some(RfContext {
+            receiver_id: self.receiver_id.clone()?,
+            session_id: self.session_id,
+            rf_epoch: self.rf_epoch,
+            slice_id: self.name.clone(),
         })
     }
 
     fn reanchor(&mut self, info: SourceInfo) -> Result<()> {
+        self.offset_hz = self.dial_hz - info.rf_center_hz;
+        if self.paused.is_some() {
+            return Ok(());
+        }
         self.slice = UsbSlice::new(info.rate_hz, self.offset_hz)?;
         self.capture_decoder = CaptureDecoder::new(self.mode, info.start_utc)?;
         Ok(())
@@ -153,11 +209,12 @@ impl SliceCapture {
         live: bool,
         tx: &mpsc::SyncSender<SessionEvent>,
     ) -> Result<Vec<Slot>> {
+        let context = self.context();
         match &mut self.capture_decoder {
             CaptureDecoder::Slotted(framer) => framer.push(audio),
             CaptureDecoder::Cw(decoder) => {
                 for event in decoder.push(audio)? {
-                    tx.send(SessionEvent::Decode(ReceiveRecord::Cw(CwRecord {
+                    let record = ReceiveRecord::Cw(CwRecord {
                         slice: self.name.clone(),
                         dial_hz: self.dial_hz,
                         provenance: if live {
@@ -166,7 +223,8 @@ impl SliceCapture {
                             Provenance::Replay
                         },
                         event,
-                    })))?;
+                    });
+                    tx.send(decode_event(context.clone(), record))?;
                 }
                 Ok(Vec::new())
             }
@@ -204,11 +262,11 @@ impl SliceCapture {
                 let dropped = state.slots.pop_front().unwrap();
                 progress.slots_dropped.fetch_add(1, Relaxed);
                 tx.send(SessionEvent::Diagnostic(Diagnostic::DroppedSlot(
-                    dropped.utc,
+                    dropped.0.utc,
                 )))?;
             }
             progress.clipped_samples.fetch_add(slot.clipped, Relaxed);
-            state.slots.push_back(slot);
+            state.slots.push_back((slot, self.context()));
             queue.1.notify_all();
         }
         Ok(())
@@ -263,6 +321,10 @@ impl Session {
                         slice: UsbSlice::new(info.rate_hz, config.offset_hz)?,
                         capture_decoder: CaptureDecoder::new(config.mode, info.start_utc)?,
                         last_slot: None,
+                        paused: None,
+                        receiver_id: None,
+                        session_id: 0,
+                        rf_epoch: 0,
                     },
                     if config.mode == Mode::Cw {
                         None
@@ -334,9 +396,11 @@ impl Session {
         self.run_events(
             cancel,
             |event| match event {
-                SessionEvent::Decode(record) => consume(record),
+                SessionEvent::Decode(record) | SessionEvent::DecodeInEpoch { record, .. } => {
+                    consume(record)
+                }
                 SessionEvent::Diagnostic(message) => diagnostic(message),
-                SessionEvent::SliceState(_) => {}
+                SessionEvent::SliceState(_) | SessionEvent::VfoState(_) => {}
             },
             observer,
         )
@@ -345,8 +409,27 @@ impl Session {
     pub fn run_events(
         self,
         cancel: &Cancel,
+        consume: impl FnMut(SessionEvent),
+        observer: Option<&mut SpectrumObserver<'_>>,
+    ) -> Result<SessionStats> {
+        self.run_internal(cancel, consume, observer, None)
+    }
+
+    pub fn run_monitored(
+        self,
+        cancel: &Cancel,
+        consume: impl FnMut(SessionEvent),
+        monitor: Monitor<'_>,
+    ) -> Result<SessionStats> {
+        self.run_internal(cancel, consume, None, Some(monitor))
+    }
+
+    fn run_internal(
+        self,
+        cancel: &Cancel,
         mut consume: impl FnMut(SessionEvent),
         mut observer: Option<&mut SpectrumObserver<'_>>,
+        monitor: Option<Monitor<'_>>,
     ) -> Result<SessionStats> {
         let (tx, rx) = mpsc::sync_channel(32);
         let live = self.source.is_live();
@@ -363,6 +446,22 @@ impl Session {
             let queues = &queues;
             let progress = &*progress;
             let capture_tx = tx.clone();
+            let mut monitor =
+                monitor.map(|monitor| monitor::Runtime::start(monitor, scope, tx.clone(), cancel));
+            if let Some(monitor) = &monitor {
+                source.set_interactive(true);
+                for slice in &mut slices {
+                    slice.session_id = monitor.state.session_id;
+                    slice.receiver_id = Some(monitor.state.receiver_id.clone());
+                }
+            }
+            let footprints: Vec<_> = slices
+                .iter()
+                .map(|slice| crate::radio::RfFootprint {
+                    low_hz: slice.dial_hz,
+                    high_hz: slice.dial_hz + 3500,
+                })
+                .collect();
             let capture = scope.spawn(move || -> Result<()> {
                 let result = (|| -> Result<()> {
                     let mut spectrum = observer
@@ -372,6 +471,40 @@ impl Session {
                     let mut capturing = false;
                     let mut segment_first = 0;
                     while !cancel.is_cancelled() {
+                        if let Some(monitor) = &mut monitor
+                            && let Some(provenance) = monitor.commands(
+                                &mut *source,
+                                &footprints,
+                                cancel,
+                                &capture_tx,
+                                |epoch| {
+                                    for slice in &mut slices {
+                                        slice.rf_epoch = epoch;
+                                        capture_tx.send(slice.state(SlicePhase::Gap))?;
+                                    }
+                                    Ok(())
+                                },
+                            )?
+                        {
+                            let info = source.info();
+                            for (slice, footprint) in slices.iter_mut().zip(&footprints) {
+                                slice.paused =
+                                    if provenance != crate::radio::CentreProvenance::Verified {
+                                        Some(SlicePhase::CentreUnverified)
+                                    } else if !crate::radio::slice_usable(
+                                        info.rf_center_hz,
+                                        crate::radio::usable_half_width(info.rate_hz),
+                                        *footprint,
+                                    ) {
+                                        Some(SlicePhase::OutsideUsableSpan)
+                                    } else {
+                                        None
+                                    };
+                                slice.rf_epoch = monitor.state.rf_epoch;
+                            }
+                            reanchor = true;
+                            capturing = false;
+                        }
                         match source.read_next(cancel)? {
                             ReadOutcome::Block(mut block) => {
                                 if reanchor {
@@ -404,7 +537,14 @@ impl Session {
                                     let info = source.info();
                                     spectrum.push(&block.samples, |row| observer(info, Some(row)));
                                 }
+                                let block = Arc::new(block);
+                                if let Some(monitor) = &mut monitor {
+                                    monitor.block(Arc::clone(&block), source.info(), live, cancel);
+                                }
                                 for (slice, queue) in slices.iter_mut().zip(queues) {
+                                    if slice.paused.is_some() {
+                                        continue;
+                                    }
                                     let Some(audio) = slice.slice.push(&block)? else {
                                         continue;
                                     };
@@ -425,6 +565,12 @@ impl Session {
                             } => {
                                 reanchor = true;
                                 capturing = false;
+                                if let Some(monitor) = &mut monitor {
+                                    monitor.gap(&capture_tx)?;
+                                    for slice in &mut slices {
+                                        slice.rf_epoch = monitor.state.rf_epoch;
+                                    }
+                                }
                                 for slice in &slices {
                                     capture_tx.send(slice.state(SlicePhase::Gap))?;
                                 }
@@ -454,6 +600,9 @@ impl Session {
                     }
                     if !cancel.is_cancelled() && !reanchor {
                         for (slice, queue) in slices.iter_mut().zip(queues) {
+                            if slice.paused.is_some() {
+                                continue;
+                            }
                             if let Some(audio) = slice.slice.finish()? {
                                 let slots = slice.audio(audio, live, &capture_tx)?;
                                 slice.enqueue(slots, queue, live, cancel, progress, &capture_tx)?;
@@ -465,9 +614,12 @@ impl Session {
                     }
                     Ok(())
                 })();
-                let end_states = slices
-                    .iter()
-                    .try_for_each(|slice| capture_tx.send(slice.state(SlicePhase::CaptureEnded)));
+                drop(monitor);
+                let end_states = slices.iter().try_for_each(|slice| {
+                    capture_tx
+                        .send(slice.state(SlicePhase::CaptureEnded))
+                        .map_err(|_| "Session event subscriber closed")
+                });
                 for queue in queues {
                     let mut state = queue.0.lock().unwrap();
                     state.closed = true;
@@ -486,7 +638,7 @@ impl Session {
                     scope.spawn(move || -> Result<()> {
                         let result = (|| {
                             loop {
-                                let slot = {
+                                let (slot, context) = {
                                     let mut state = queue.0.lock().unwrap();
                                     while state.slots.is_empty()
                                         && !state.closed
@@ -523,7 +675,10 @@ impl Session {
                                     if live {
                                         record.provenance = crate::decoder::Provenance::Live;
                                     }
-                                    tx.send(SessionEvent::Decode(ReceiveRecord::Digital(record)))?;
+                                    tx.send(decode_event(
+                                        context.clone(),
+                                        ReceiveRecord::Digital(record),
+                                    ))?;
                                 }
                             }
                             Ok(())

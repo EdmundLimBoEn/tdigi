@@ -1,6 +1,7 @@
 import { bandFor, sessionPlan } from "./modes.js";
 import { Feed } from "./feed.js";
 import { Scope } from "./spectrum.js";
+import { ListenControls } from "./listen.js";
 import { ReceiverSettings } from "./settings.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -11,7 +12,9 @@ const active = state => ["starting", "running", "stopping"].includes(state.phase
 let state = null, commandPending = false, pending = [], smoke = false, smokeReplay = false, smokeCloseActive = false, smokeSent = false;
 let heartbeats = [], records = [], recordWatermark = 0;
 let observationRunning = false, recovering = false, perfEndpoint, perfStart, perfResult;
+let smokeListen = false, smokeListenStarted = false, smokeListenDone = false;
 const feed = new Feed(), scope = new Scope();
+const listener = new ListenControls(scope, invoke, () => state, render);
 
 function showError(error) {
   const node = el("error");
@@ -59,6 +62,7 @@ function render(snapshot) {
   }
   state = snapshot;
   scope.update(state);
+  listener.update(state);
   feed.render(records, state);
   text("phase", state.phase);
   const requested = state.requested;
@@ -168,6 +172,16 @@ function observe() {
     }
   }
   if (perfEndpoint && !perfResult) return;
+  if (smokeListen && !smokeListenDone) {
+    if (!smokeListenStarted) {
+      smokeListenStarted = true;
+      listenGestureChecks().then(() => {
+        smokeListenDone = true;
+        observe();
+      }).catch(showError);
+    }
+    return;
+  }
   if (!smoke || smokeSent || heartbeats.length < 2 || !state || ((smokeCloseActive || perfEndpoint) ? state.phase !== "running" : active(state)) || (smokeReplay && state.sessionId === 0)) return;
   if (observationRunning || records.length !== Math.min(state.decodedRecords, 500)
       || (state.spectrumSequence && scope.frame?.sequence !== state.spectrumSequence)) return;
@@ -202,7 +216,7 @@ function observeLayout() {
       meta: pane.querySelector(".meta").textContent,
       rows: [...pane.querySelectorAll(".row")].map(row => ({
         mode: row.dataset.mode, utc: row.children[0].textContent, sgt: row.children[1].textContent,
-        message: row.children[5].textContent, cq: row.classList.contains("cq")
+        message: row.lastElementChild.textContent, cq: row.classList.contains("cq")
       }))
     })),
     markers: [...el("markers").children].filter(visible).map(marker => ({
@@ -251,6 +265,88 @@ el("stop").onclick = () => runCommand("stop", { sessionId: state.sessionId });
 
 const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 
+// These are actual DOM events in the Tauri webview. The final handle drag
+// is driven by trusted X11 pointer events so pointer capture is exercised.
+async function waitFor(predicate, description) {
+  const deadline = performance.now() + 10000;
+  while (!predicate()) {
+    if (performance.now() >= deadline) throw new Error("Gesture timeout: " + description);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  await paint();
+}
+
+function listenObservation(extra = {}) {
+  const axis = el("axis").dataset;
+  const overlay = el("listen-overlay").dataset;
+  const handle = el("listen-high-handle").getBoundingClientRect();
+  const plot = document.querySelector(".scope-plot").getBoundingClientRect();
+  const passband = el("listen-passband").getBoundingClientRect();
+  return {
+    lowHz: Number(axis.lowHz), highHz: Number(axis.highHz), binHz: Number(axis.binHz),
+    viewRevision: Number(axis.viewRevision), rfEpoch: Number(axis.rfEpoch), frameId: Number(scope.canvas.dataset.frameId),
+    dialHz: Number(overlay.dialHz), filterLowHz: Number(overlay.lowHz), filterHighHz: Number(overlay.highHz),
+    vfoRevision: Number(overlay.revision), passbandWidth: passband.width, plotWidth: plot.width,
+    handle: {x: handle.left + handle.width / 2, y: handle.top + 26},
+    ...extra
+  };
+}
+
+async function screenshotCheckpoint(stage, extra) {
+  const observation = listenObservation(extra);
+  const deadline = performance.now() + 15000;
+  while (!(await invoke("smoke_listen_checkpoint", {stage, observation}))) {
+    if (performance.now() >= deadline) throw new Error("Screenshot timeout: " + stage);
+    await new Promise(resolve => setTimeout(resolve, 75));
+  }
+}
+
+function pointerGesture(from, to = from) {
+  const rect = scope.canvas.getBoundingClientRect();
+  const event = (type, fraction) => scope.canvas.dispatchEvent(new PointerEvent(type, {
+    bubbles: true, cancelable: true, pointerId: 91, pointerType: "mouse", button: 0,
+    clientX: rect.left + rect.width * fraction, clientY: rect.top + 20
+  }));
+  event("pointerdown", from);
+  if (from !== to) event("pointermove", to);
+  event("pointerup", to);
+}
+
+async function listenGestureChecks() {
+  const full = listenObservation();
+  await screenshotCheckpoint("full", {});
+  let rect = scope.canvas.getBoundingClientRect();
+  const anchorFraction = .6;
+  scope.canvas.dispatchEvent(new WheelEvent("wheel", {
+    bubbles: true, cancelable: true, deltaY: -300, deltaMode: 0,
+    clientX: rect.left + rect.width * anchorFraction, clientY: rect.top + 20
+  }));
+  await waitFor(() => scope.frame?.viewRevision > full.viewRevision && Number(el("axis").dataset.viewRevision) === scope.frame.viewRevision
+    && scope.drawn === scope.frame.sequence && !listener.viewCommands.busy, "zoom frame");
+  const zoomed = listenObservation();
+  pointerGesture(.5, .55);
+  await waitFor(() => scope.frame?.viewRevision > zoomed.viewRevision && Number(el("axis").dataset.viewRevision) === scope.frame.viewRevision
+    && scope.drawn === scope.frame.sequence && !listener.viewCommands.busy, "pan frame");
+  const panned = listenObservation();
+  const clickFraction = .55;
+  const expectedTuneHz = panned.lowHz + clickFraction * (panned.highHz - panned.lowHz);
+  const revision = state.listen.revision;
+  pointerGesture(clickFraction);
+  await waitFor(() => state.listen.revision > revision && !listener.listenCommands.busy
+    && Number(el("listen-overlay").dataset.dialHz) === state.listen.plan.dialHz, "click tune");
+
+  // Enable the listener and expose the effective filter to the operator.
+  if (el("listen-controls").hidden) el("listen-settings").click();
+  if (!state.listen.enabled) el("listen-toggle").click();
+  await waitFor(() => state.listen.enabled && ["listening", "audioUnavailable"].includes(state.listen.phase)
+    && !listener.listenCommands.busy, "audio branch");
+  const beforeDrag = listenObservation();
+  await screenshotCheckpoint("zoom", {anchorFraction, zoomed, panned, clickFraction, expectedTuneHz});
+  await waitFor(() => !listener.listenCommands.busy && !listener.drag && state.listen.revision > beforeDrag.vfoRevision
+    && state.listen.plan.highHz !== beforeDrag.filterHighHz, "trusted passband drag");
+  await screenshotCheckpoint("filter", {});
+}
+
 async function resizeWaterfallHeight() {
   const height = scope.canvas.style.height;
   scope.canvas.style.height = Math.max(1, Math.floor(scope.canvas.clientHeight / 3)) + "px";
@@ -298,7 +394,7 @@ try {
   await subscribe("tdigi-decode", decodeDelta);
   await subscribe("tdigi-spectrum", receiveSpectrum);
   await listen("tdigi-heartbeat", event => heartbeat(event.payload));
-  [smoke, smokeReplay, smokeCloseActive, perfEndpoint] = await invoke("smoke_enabled");
+  [smoke, smokeReplay, smokeCloseActive, perfEndpoint, smokeListen] = await invoke("smoke_enabled");
   installBands(await invoke("band_presets"));
   applySnapshot(await invoke("get_state"));
   const initialEvents = pending;

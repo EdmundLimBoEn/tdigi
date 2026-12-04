@@ -2,7 +2,7 @@ use crate::{
     discovery,
     picker::{self, Applied, Capabilities, Catalog, Receiver, Requested, Scan, Selection},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
@@ -10,11 +10,20 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(test)]
+use tdigi_core::spectrum::BINS;
 use tdigi_core::{
     Cancel, Decode, Session, SessionStats,
-    session::{CwRecord, ReceiveRecord, SessionEvent, SessionProgress, SliceState},
+    session::{
+        CwRecord, Monitor, MonitorControl, ReceiveRecord, RfContext, SessionEvent, SessionProgress,
+        SliceState, VfoState,
+    },
 };
-use tdigi_core::{source::SourceInfo, spectrum::BINS};
+use tdigi_core::{
+    listen::VfoPlan,
+    source::SourceInfo,
+    spectrum::{ScopeView, SpectrumMapping},
+};
 use time::format_description::well_known::Rfc3339;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -65,6 +74,8 @@ pub struct Record {
     pub session_id: u64,
     pub sequence: u64,
     pub ordinal: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rf_context: Option<RfContext>,
     slot_utc: String,
     slice: String,
     mode: String,
@@ -90,6 +101,7 @@ impl Record {
             session_id,
             sequence,
             ordinal,
+            rf_context: None,
             slot_utc: decode.slot_utc.format(&Rfc3339).unwrap_or_default(),
             slice: decode.slice,
             mode: decode.mode.to_string(),
@@ -114,6 +126,7 @@ impl Record {
             session_id,
             sequence,
             ordinal,
+            rf_context: None,
             slot_utc: record.event.utc.format(&Rfc3339).unwrap_or_default(),
             slice: record.slice,
             mode: "CW".into(),
@@ -160,6 +173,20 @@ impl From<SessionStats> for Counters {
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListenRequest {
+    receiver_id: String,
+    session_id: u64,
+    vfo_id: String,
+    base_vfo_revision: u64,
+    rf_epoch: u64,
+    base_view_revision: Option<u64>,
+    request_id: u64,
+    enabled: bool,
+    plan: VfoPlan,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Effective {
@@ -185,6 +212,12 @@ pub struct SpectrumFrame {
     center_hz: i64,
     rate_hz: u32,
     bins: Vec<u8>,
+    receiver_id: String,
+    view_revision: u64,
+    first_bin_hz: f64,
+    bin_hz: f64,
+    view_low_hz: f64,
+    view_high_hz: f64,
 }
 
 #[derive(Clone, Serialize)]
@@ -205,6 +238,12 @@ pub struct Status {
     decoded_records: u64,
     slice_states: BTreeMap<String, SliceState>,
     spectrum_produced: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listen: Option<VfoState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listen_request_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope_view: Option<ScopeView>,
     pub spectrum_sequence: u64,
     pub last_error: Option<CommandError>,
 }
@@ -236,12 +275,16 @@ impl Snapshot {
     }
 
     fn record_received(&mut self, record: ReceiveRecord) {
+        self.record_received_at(record, None);
+    }
+
+    fn record_received_at(&mut self, record: ReceiveRecord, context: Option<RfContext>) {
         self.sequence += 1;
         self.decoded_records += 1;
         if self.records.len() == 500 {
             self.records.pop_front();
         }
-        let record = match record {
+        let mut record = match record {
             ReceiveRecord::Digital(decode) => {
                 Record::new(self.session_id, self.sequence, self.decoded_records, decode)
             }
@@ -249,6 +292,7 @@ impl Snapshot {
                 Record::new_cw(self.session_id, self.sequence, self.decoded_records, record)
             }
         };
+        record.rf_context = context;
         self.records.push_back(Arc::new(record));
     }
 }
@@ -270,6 +314,9 @@ impl Default for Status {
             decoded_records: 0,
             slice_states: BTreeMap::new(),
             spectrum_produced: 0,
+            listen: None,
+            listen_request_id: None,
+            scope_view: None,
             spectrum_sequence: 0,
             last_error: None,
         }
@@ -283,9 +330,12 @@ struct Inner {
     applied: Option<Applied>,
     probe: Option<Cancel>,
     progress: Option<Arc<SessionProgress>>,
+    monitor: Option<MonitorControl>,
     next_progress: Option<Instant>,
     cancel: Option<Cancel>,
     closing: bool,
+    null_audio: bool,
+
     pending_replay: Option<PathBuf>,
 }
 
@@ -356,6 +406,11 @@ impl Controller {
             pending_replay,
             ..Inner::default()
         })))
+    }
+
+    pub fn with_null_audio(self, enabled: bool) -> Self {
+        self.0.lock().unwrap().null_audio = enabled;
+        self
     }
 
     fn refresh_progress(inner: &mut Inner) {
@@ -513,6 +568,7 @@ impl Controller {
             };
             let cancel = Cancel::new();
             inner.cancel = Some(cancel.clone());
+            inner.state.listen_request_id = None;
             let state = &mut inner.state;
             state.session_id += 1;
             state.sequence += 1;
@@ -520,6 +576,8 @@ impl Controller {
             state.records.clear();
             state.slice_states.clear();
             state.spectrum = None;
+            state.listen = None;
+            state.scope_view = None;
             state.last_error = None;
             state.counters = None;
             state.decoded_records = 0;
@@ -572,6 +630,11 @@ impl Controller {
                     state.phase = Phase::Failed;
                     state.last_error = Some(error);
                 }
+            }
+            inner.monitor = None;
+            if let Some(listen) = &mut inner.state.listen {
+                listen.enabled = false;
+                listen.phase = "disabled";
             }
             inner.cancel = None;
         });
@@ -654,6 +717,10 @@ impl Controller {
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
+        let null_audio = self.0.lock().unwrap().null_audio;
+        let vfo = VfoState::initial(&*source, generation, effective.dial_hz);
+        let view = ScopeView::full(info.rf_center_hz, info.rate_hz);
+        let control = MonitorControl::default();
         let session = Session::new_multi(source, &plan.config.slices, &effective.decoder_path)
             .map_err(|e| CommandError::new("Decoder", e, None))?;
         {
@@ -663,23 +730,31 @@ impl Controller {
                 return Ok(SessionStats::default());
             }
             state.effective = Some(effective.clone());
+            state.listen = Some(vfo.clone());
+            state.scope_view = Some(view);
             state.phase = Phase::Running;
             state.sequence += 1;
             inner.progress = Some(session.progress());
+            inner.monitor = Some(control.clone());
         }
-        let mut epoch = 0;
-        let mut observe = |info: SourceInfo, bins: Option<[u8; BINS]>| {
+        let observe = |info: SourceInfo,
+                       epoch: u64,
+                       view: ScopeView,
+                       mapping: SpectrumMapping,
+                       bins: Vec<u8>| {
             let mut inner = self.0.lock().unwrap();
             let state = &mut inner.state;
-            if state.session_id != generation || state.phase != Phase::Running {
+            if state.session_id != generation
+                || state.phase != Phase::Running
+                || state.listen.as_ref().is_some_and(|v| v.rf_epoch > epoch)
+                || state.scope_view.is_some_and(|v| v.revision > view.revision)
+            {
                 return;
             }
-            if bins.is_none() {
-                epoch += 1;
-            }
+            state.scope_view = Some(view);
             state.sequence += 1;
             state.spectrum_sequence += 1;
-            state.spectrum_produced += u64::from(bins.is_some());
+            state.spectrum_produced += u64::from(!bins.is_empty());
             state.spectrum = Some(Arc::new(SpectrumFrame {
                 session_id: generation,
                 sequence: state.spectrum_sequence,
@@ -687,11 +762,17 @@ impl Controller {
                 epoch,
                 center_hz: info.rf_center_hz,
                 rate_hz: info.rate_hz,
-                bins: bins.map(Vec::from).unwrap_or_default(),
+                bins,
+                receiver_id: "default".into(),
+                view_revision: view.revision,
+                first_bin_hz: mapping.first_bin_hz,
+                bin_hz: mapping.bin_hz,
+                view_low_hz: mapping.view_low_hz,
+                view_high_hz: mapping.view_high_hz,
             }));
         };
         session
-            .run_events(
+            .run_monitored(
                 cancel,
                 |event| {
                     let mut inner = self.0.lock().unwrap();
@@ -703,14 +784,70 @@ impl Controller {
                         SessionEvent::Decode(record) if state.phase == Phase::Running => {
                             state.record_received(record)
                         }
+                        SessionEvent::DecodeInEpoch { context, record }
+                            if state.phase == Phase::Running =>
+                        {
+                            state.record_received_at(record, Some(context));
+                        }
                         SessionEvent::SliceState(slice) => {
                             state.slice_states.insert(slice.slice.clone(), slice);
                             state.sequence += 1;
                         }
+                        SessionEvent::VfoState(vfo) if state.phase == Phase::Running => {
+                            if state.listen.as_ref().is_none_or(|old| {
+                                (vfo.revision, vfo.rf_epoch) >= (old.revision, old.rf_epoch)
+                            }) {
+                                if state
+                                    .listen
+                                    .as_ref()
+                                    .is_some_and(|old| old.rf_epoch != vfo.rf_epoch)
+                                {
+                                    state.spectrum = None;
+                                }
+                                if let Some(effective) = &mut state.effective {
+                                    effective.center_hz = vfo.center_hz;
+                                    effective.offset_hz = effective.dial_hz - vfo.center_hz;
+                                    if vfo.requested_center_hz.is_some() && !vfo.centre_verified {
+                                        effective.readback = "requested";
+                                    } else if vfo.centre_verified && effective.source == "soapy" {
+                                        effective.readback = "driver";
+                                    }
+                                }
+                                if state
+                                    .scope_view
+                                    .is_none_or(|view| view.revision <= vfo.scope_view.revision)
+                                {
+                                    state.scope_view = Some(vfo.scope_view);
+                                }
+                                state.listen = Some(vfo);
+                                state.sequence += 1;
+                            }
+                        }
                         _ => {}
                     }
                 },
-                Some(&mut observe),
+                Monitor {
+                    control,
+                    state: vfo,
+                    view,
+                    sink: Box::new(move || {
+                        if null_audio {
+                            return Ok(Box::new(tdigi_core::listen::NullSink::new(48_000)));
+                        }
+                        #[cfg(feature = "audio-output")]
+                        {
+                            Ok(Box::new(crate::audio::CpalSink::open(
+                                requested.source != "file",
+                            )?))
+                        }
+                        #[cfg(not(feature = "audio-output"))]
+                        {
+                            Err("Audio output unavailable in this build".into())
+                        }
+                    }),
+                    offline_drain: false,
+                    observer: Box::new(observe),
+                },
             )
             .map_err(|e| {
                 CommandError::new(
@@ -719,6 +856,135 @@ impl Controller {
                     None,
                 )
             })
+    }
+
+    pub fn set_listen(&self, request: ListenRequest) -> Result<Status, CommandError> {
+        let ListenRequest {
+            receiver_id,
+            session_id,
+            vfo_id,
+            base_vfo_revision: revision,
+            rf_epoch,
+            base_view_revision,
+            request_id,
+            enabled,
+            plan,
+        } = request;
+        let mut inner = self.0.lock().unwrap();
+        if receiver_id != "default"
+            || vfo_id != "listen"
+            || inner.state.phase != Phase::Running
+            || inner.state.session_id != session_id
+        {
+            return Err(CommandError::new(
+                "StaleSession",
+                "Receive session changed",
+                None,
+            ));
+        }
+        if inner.state.listen_request_id == Some(request_id) {
+            return Ok(inner.state.status.clone());
+        }
+        if inner
+            .state
+            .listen_request_id
+            .is_some_and(|last| last > request_id)
+            || inner
+                .state
+                .listen
+                .as_ref()
+                .is_none_or(|state| state.rf_epoch != rf_epoch)
+            || base_view_revision.is_some_and(|revision| {
+                inner
+                    .state
+                    .scope_view
+                    .is_none_or(|view| view.revision != revision)
+            })
+        {
+            return Err(CommandError::new(
+                "StaleRevision",
+                "Scope viewport changed",
+                None,
+            ));
+        }
+        let control = inner
+            .monitor
+            .clone()
+            .ok_or_else(|| CommandError::new("Busy", "Receiver not running", None))?;
+        let state = inner.state.listen.as_mut().unwrap();
+        if revision != state.revision {
+            return Err(CommandError::new(
+                "StaleRevision",
+                "Listening plan changed",
+                None,
+            ));
+        }
+        plan.validate(state.rate_hz)
+            .map_err(|e| CommandError::new("Listen", e, None))?;
+        if state.tuning_capability == "fixed" && !plan.fits(state.center_hz, state.rate_hz) {
+            return Err(CommandError::new(
+                "Listen",
+                "Fixed source: frequency outside usable RF span",
+                None,
+            ));
+        }
+        state.revision += 1;
+        state.enabled = enabled;
+        state.plan = plan;
+        state.phase = if enabled { "tuning" } else { "disabled" };
+        state.error = None;
+        control.listen_at(state.revision, enabled, plan, rf_epoch, base_view_revision);
+        inner.state.listen_request_id = Some(request_id);
+        inner.state.sequence += 1;
+        Ok(inner.state.status.clone())
+    }
+
+    pub fn set_scope_view(
+        &self,
+        receiver_id: &str,
+        session_id: u64,
+        revision: u64,
+        rf_epoch: u64,
+        center_hz: f64,
+        span_hz: f64,
+    ) -> Result<Status, CommandError> {
+        let mut inner = self.0.lock().unwrap();
+        if receiver_id != "default"
+            || inner.state.phase != Phase::Running
+            || inner.state.session_id != session_id
+        {
+            return Err(CommandError::new(
+                "StaleSession",
+                "Receive session changed",
+                None,
+            ));
+        }
+        if !center_hz.is_finite() || !span_hz.is_finite() || span_hz <= 0.0 {
+            return Err(CommandError::new("Scope", "Invalid scope viewport", None));
+        }
+        let control = inner
+            .monitor
+            .clone()
+            .ok_or_else(|| CommandError::new("Busy", "Receiver not running", None))?;
+        let state = &mut inner.state;
+        let vfo = state.listen.as_ref().unwrap();
+        if vfo.rf_epoch != rf_epoch || state.scope_view.unwrap().revision != revision {
+            return Err(CommandError::new(
+                "StaleRevision",
+                "Scope viewport changed",
+                None,
+            ));
+        }
+        let view = ScopeView {
+            center_hz,
+            span_hz,
+            revision: revision + 1,
+        }
+        .clamped(vfo.center_hz, vfo.rate_hz);
+        state.scope_view = Some(view);
+        state.sequence += 1;
+        control.view_at(view, rf_epoch);
+        Ok(state.status.clone())
     }
 
     pub fn stop(&self, session_id: u64) -> Status {
@@ -753,6 +1019,90 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn listener_rejects_stale_views_and_fixed_off_edge_requests() {
+        use tdigi_core::{
+            listen::ListenMode,
+            source::{IqBlock, IqSource},
+        };
+        struct Fixed;
+        impl IqSource for Fixed {
+            fn info(&self) -> SourceInfo {
+                SourceInfo {
+                    rf_center_hz: 14_050_000,
+                    rate_hz: 240_000,
+                    start_utc: time::OffsetDateTime::UNIX_EPOCH,
+                }
+            }
+            fn read_block(&mut self, _: &Cancel) -> tdigi_core::Result<Option<IqBlock>> {
+                Ok(None)
+            }
+        }
+        let controller = Controller::default();
+        {
+            let mut inner = controller.0.lock().unwrap();
+            inner.state.phase = Phase::Running;
+            inner.state.session_id = 7;
+            inner.state.listen = Some(VfoState::initial(&Fixed, 7, 14_074_000));
+            inner.state.scope_view = Some(ScopeView::full(14_050_000, 240_000));
+            inner.monitor = Some(MonitorControl::default());
+        }
+        let request = |request_id, revision, rf_epoch, base_view_revision, dial_hz| ListenRequest {
+            receiver_id: "default".into(),
+            vfo_id: "listen".into(),
+            session_id: 7,
+            base_vfo_revision: revision,
+            rf_epoch,
+            base_view_revision,
+            request_id,
+            enabled: true,
+            plan: VfoPlan::new(dial_hz, ListenMode::Usb),
+        };
+        assert!(
+            controller
+                .set_listen(request(1, 0, 0, Some(0), 14_300_000))
+                .is_err()
+        );
+        assert!(
+            controller
+                .set_listen(request(1, 0, 1, Some(0), 14_074_000))
+                .is_err()
+        );
+        assert!(
+            controller
+                .set_listen(request(1, 0, 0, Some(1), 14_074_000))
+                .is_err()
+        );
+        let accepted = controller
+            .set_listen(request(1, 0, 0, Some(0), 14_074_500))
+            .unwrap();
+        assert_eq!(accepted.listen.as_ref().unwrap().revision, 1);
+        let repeat = controller
+            .set_listen(request(1, 0, 0, Some(0), 14_074_500))
+            .unwrap();
+        assert_eq!(repeat.sequence, accepted.sequence);
+        assert!(
+            controller
+                .set_listen(request(2, 0, 0, Some(0), 14_074_000))
+                .is_err()
+        );
+        let view = controller
+            .set_scope_view("default", 7, 0, 0, 14_060_000.0, 30_000.0)
+            .unwrap();
+        assert_eq!(view.scope_view.unwrap().revision, 1);
+        assert!(
+            controller
+                .set_listen(request(2, 1, 0, Some(0), 14_074_000))
+                .is_err()
+        );
+        assert!(
+            controller
+                .set_listen(request(2, 1, 0, Some(1), 14_074_000))
+                .is_ok()
+        );
+        assert_eq!(controller.status().listen_request_id, Some(2));
+    }
+
     use super::*;
     use std::{
         fs,
@@ -871,6 +1221,12 @@ mod tests {
                 rate_hz: 240_000,
                 dial_hz: 14_074_000,
                 bins: vec![255; BINS],
+                receiver_id: "default".into(),
+                view_revision: 0,
+                first_bin_hz: 13_930_000.0,
+                bin_hz: 240_000.0 / BINS as f64,
+                view_low_hz: 13_930_000.0,
+                view_high_hz: 14_170_000.0,
             }));
         }
         let snapshot = controller.snapshot();

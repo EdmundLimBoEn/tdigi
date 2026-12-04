@@ -12,5 +12,6 @@ license = "GPL-3.0-or-later"
 num-complex = "=0.4.6"
 rubato = "=0.16.2"
 hound = "=3.5.1"
+cpal = { version = "=0.18.2", default-features = false }
 time = { version = "0.3", features = ["parsing", "formatting", "macros"] }
 tempfile = "3"

@@ -15,7 +15,6 @@ FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existin
 | crates/tdigi-cli/src/main.rs:275 | slice: {name} {mode} offset={signed offset} Hz | Report each slice when more than one is configured. |
 | crates/tdigi-app/src/main.rs:20 | TDIGI — receive-only FT8/FT4 desktop | Desktop CLI description. |
 
-<<<<<<< HEAD
 ## CW receive decoder strings
 
 No UI copy is introduced by this decoder PR. The mockup/presets PR owns the
@@ -34,7 +33,6 @@ dedicated CW panel.
 | Core API | CW reception requires the receive-record callback | Reject using the legacy digital-only callback with a CW slice. |
 | CLI description | TDIGI — receive-only FT8/FT4/CW monitoring | List the available modes. |
 | Desktop CLI description | TDIGI — receive-only FT8/FT4/CW desktop | List the available modes. |
-=======
 # Mockup 1 — copy for Edmund to review
 
 The contest mockup supplies the layout, mode names, column headings, band
@@ -69,4 +67,25 @@ messages or invented station details are displayed.
 | --- | --- | --- |
 | `crates/tdigi-app/src/controller.rs:418` | Unknown band preset | Invalid preset request. |
 | `crates/tdigi-app/src/picker.rs:425` | Band presets require a live source | Refuse retuning a recorded file. |
->>>>>>> origin/ui/mockup-1
+
+## Listening VFO and scope
+
+| File and line | Text / format | Purpose |
+| --- | --- | --- |
+| `crates/tdigi-app/ui/index.html:36–38` | Listening frequency; Filter low edge; Filter high edge | Accessible plot cursor and handle names. |
+| `crates/tdigi-app/ui/index.html:42` | Full IQ span; Listen; Audio ▾ | Reset zoom, enable/disable speaker playback, expand listening controls. |
+| `crates/tdigi-app/ui/index.html:44` | Mode; AM; NFM; WFM; USB; LSB; CW | Software receive mode names. |
+| `crates/tdigi-app/ui/index.html:45–47` | Freq (MHz); −; +; Decrease frequency; Increase frequency; Fine step | Decimal frequency entry, mode-dependent precision and accessible step controls. |
+| `crates/tdigi-app/ui/index.html:48–54` | Volume; AGC; Squelch (dBFS); Off; Filter low (Hz); Filter high (Hz); BFO (Hz); De-emphasis (µs); 50; 75 | Audio and signed passband parameters with explicit units; mode-specific settings. |
+| `crates/tdigi-app/ui/listen.js:158` | Enter MHz with up to six decimal places | Invalid frequency entry message. |
+| `crates/tdigi-app/ui/listen.js:250–256` | Tuning; Listening; Settling; Audio unavailable; Centre unverified; {backend error}; {mode} · {dial MHz} ▾ | Actual listener state and compact settings summary. |
+| `crates/tdigi-app/ui/listen.js:259` | {min MHz}–{max MHz} MHz | Fixed-source tuning bound tooltip. |
+| `crates/tdigi-app/ui/ipc.js:273,299` | Gesture timeout: {description}; Screenshot timeout: {stage} | Smoke-only Xvfb diagnostics. |
+| `crates/tdigi-app/src/audio.rs:385` | Audio output unavailable; disable and enable Listen to retry | Device error and retry action. |
+| `crates/tdigi-app/src/audio.rs:473–524` | No audio output device; No supported mono or stereo PCM audio output configuration; Unsupported PCM audio output format; {CPAL backend error} | Honest error states for missing, incompatible or failed audio output. |
+| `crates/tdigi-app/ui/feed.js:32,58–67` | Text; Outside usable span; Centre unverified; ~{measured WPM} WPM | Mockup CW text column/current speed and honest paused decoder state. |
+| `crates/tdigi-app/src/controller.rs` (set_listen / set_scope_view) | Receive session changed; Scope viewport changed; Receiver not running; Listening plan changed; Fixed source: frequency outside usable RF span; Invalid scope viewport; Audio output unavailable in this build | Session, coordinate and revision validation and capability errors. |
+| `crates/tdigi-core/src/listen/mod.rs:105–140` | invalid listening passband; invalid listening controls; WFM requires at least 240 kS/s; listening passband exceeds available IQ bandwidth; listening frequency overflow | Validate software demodulator parameters. |
+| `crates/tdigi-core/src/listen/dsp.rs` | listening passband outside usable IQ span; unsupported audio output rate; listening offset overflow; unexpected listen rate conversion count; cannot feed a finished listener; nonfinite listen IQ; listen timeline overflow | Listen DSP and conversion errors. |
+| `crates/tdigi-core/src/listen/audio.rs` | WAV sink closed | CI sink error. |
+| `crates/tdigi-core/src/radio.rs`, `source.rs`, `source/soapy.rs` | fixed source: hardware retune unavailable; fixed source: frequency outside usable RF span; VFO passband outside usable RF span; no supported RX centre fits VFO passband; RTL RX centre transition failed; reopen receiver; Soapy RX stream unavailable after failed centre transition | RX centre transition and source capability errors. |

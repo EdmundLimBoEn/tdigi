@@ -31,9 +31,28 @@
     <canvas id="trace" aria-label="RF spectrum trace"></canvas>
     <canvas id="waterfall" aria-label="RF waterfall"></canvas>
     <div id="markers"></div>
+    <div id="listen-overlay" hidden>
+      <div id="listen-passband"></div>
+      <button id="listen-marker" type="button" aria-label="Listening frequency"></button>
+      <button id="listen-low-handle" type="button" aria-label="Filter low edge"></button>
+      <button id="listen-high-handle" type="button" aria-label="Filter high edge"></button>
+    </div>
   </div>
   <div class="axis" id="axis"></div>
-  <div class="scale"><span>−110 dBFS</span><div class="gradient"></div><span>0 dBFS</span><span id="scope-info" class="dim">Relative dBFS / FFT bin</span><span class="spacer"></span><span id="scope-status">Waiting for IQ</span></div>
+  <div class="scale"><span>−110 dBFS</span><div class="gradient"></div><span>0 dBFS</span><span id="scope-info" class="dim">Relative dBFS / FFT bin</span><span class="spacer"></span><span id="scope-status">Waiting for IQ</span><button type="button" id="scope-full" disabled>Full IQ span</button><button type="button" id="listen-toggle" aria-pressed="false" disabled>Listen</button><output id="listen-status" role="status"></output><button type="button" id="listen-settings" aria-controls="listen-controls" aria-expanded="false" disabled>Audio ▾</button></div>
+  <div id="listen-controls" hidden>
+    <label>Mode <select id="listen-mode"><option>AM</option><option>NFM</option><option>WFM</option><option>USB</option><option>LSB</option><option>CW</option></select></label>
+    <label>Freq (MHz) <input id="listen-frequency" type="text" inputmode="decimal" spellcheck="false"></label>
+    <button type="button" id="listen-down" aria-label="Decrease frequency">−</button><button type="button" id="listen-up" aria-label="Increase frequency">+</button>
+    <label><input id="listen-fine" type="checkbox"> Fine step</label>
+    <label>Volume <input id="listen-volume" type="range" min="0" max="1" step=".01"></label>
+    <label><input id="listen-agc" type="checkbox"> AGC</label>
+    <label>Squelch (dBFS) <input id="listen-squelch" type="number" min="-160" max="0" step="1" placeholder="Off"></label>
+    <label>Filter low (Hz) <input id="listen-low" type="number" step="10"></label>
+    <label>Filter high (Hz) <input id="listen-high" type="number" step="10"></label>
+    <label id="listen-bfo-label" hidden>BFO (Hz) <input id="listen-bfo" type="number" min="400" max="900" step="10"></label>
+    <label id="listen-deemphasis-label" hidden>De-emphasis (µs) <select id="listen-deemphasis"><option value="50">50</option><option value="75">75</option></select></label>
+  </div>
 </section>
 <main class="grid" id="panels" aria-label="Activity"></main>
 <div class="qso-bar">
