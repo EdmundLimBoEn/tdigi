@@ -4,7 +4,9 @@
 (commit fedfad51acc2860b2916a1eef32ba4a500ff31ef), its libfuse 3.15.0 patch,
 the unmodified libfuse and squashfuse 0.5.2 archives, and the matched Alpine
 source archives and package recipes for the statically linked musl, zlib,
-zstd and GCC support code. `runtime.map` records the actual link inputs.
+zstd and GCC support code. `runtime-linked-archives.txt` records the audited static archive closure.
+The full `runtime.map` is delivered alongside the image and source archive,
+not within the archive: GCC LTO creates temporary filenames in it.
 
 Use the Alpine 3.21 builder digest
 `sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab`

@@ -43,11 +43,12 @@ printf 'https://github.com/AppImage/type2-runtime/commit/fedfad5\n' > version
 gcc -std=gnu99 -Os -D_FILE_OFFSET_BITS=64 -DGIT_COMMIT=\"https://github.com/AppImage/type2-runtime/commit/fedfad5\" \
   -ffunction-sections -fdata-sections -I/usr/local/include/squashfuse -I/usr/include/fuse3 -c runtime.c -o runtime.o
 gcc -static-pie -Wl,--gc-sections -T data_sections.ld runtime.o \
-  -lsquashfuse -lsquashfuse_ll -lzstd -lz -lfuse3 -Wl,-Map,/work/source/runtime.map -o runtime
+  -lsquashfuse -lsquashfuse_ll -lzstd -lz -lfuse3 -Wl,-Map,/out/product/runtime.map -o runtime
 # Fail closed if the actual linked static archive closure changes.
-archives=$(grep -Eo '/[^ (]+\.a' /work/source/runtime.map | sed 's@.*/@@' | sort -u)
+archives=$(grep -Eo '/[^ (]+\.a' /out/product/runtime.map | sed 's@.*/@@' | sort -u)
 expected=$'libc.a\nlibfuse3.a\nlibgcc.a\nlibgcc_eh.a\nlibsquashfuse.a\nlibsquashfuse_ll.a\nlibssp_nonshared.a\nlibz.a\nlibzstd.a'
 test "$archives" = "$expected"
+printf '%s\n' "$archives" > /work/source/runtime-linked-archives.txt
 strip --strip-debug --strip-unneeded runtime
 printf 'AI\002' | dd of=runtime bs=1 count=3 seek=8 conv=notrunc
 cp runtime /out/runtime-x86_64

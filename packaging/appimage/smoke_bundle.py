@@ -64,5 +64,3 @@ def check_bundle_maps(pid, root, out):
         assert found and all(path.is_relative_to(root) for path in found), (component, found)
     assert any(pathlib.Path(command).name == "WebKitWebProcess" and pathlib.Path(command).is_relative_to(root) for command in commands), commands
     assert web_process_namespaces and all(web_process_namespaces), (commands, namespaces)
-
-

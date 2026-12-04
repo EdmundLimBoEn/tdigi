@@ -451,10 +451,10 @@ def main():
     stage_closure(rebuild_dir / "jt9.exe", scratch / "offline-stage", root, owners)
     first_hash = digest(decoder / "jt9.exe")
     rebuild_hash = digest(scratch / "offline-stage" / "jt9.exe")
-    if first_hash != rebuild_hash:
-        raise RuntimeError(f"Clean decoder builds differ: {first_hash} != {rebuild_hash}")
     compare_args[compare_args.index("--candidate") + 1] = scratch / "offline-stage" / "jt9.exe"
     record_test(compare_args, generated / "source" / "offline-comparison.txt", test_env)
+    if first_hash != rebuild_hash:
+        raise RuntimeError(f"Clean decoder builds differ: {first_hash} != {rebuild_hash}")
     (generated / "source" / "offline-rebuild.txt").write_text(
         f"First build: {digest(decoder / 'jt9.exe')}\n"
         f"Source-pack rebuild: {digest(scratch / 'offline-stage' / 'jt9.exe')}\n"
