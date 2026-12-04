@@ -47,6 +47,7 @@ test("clock sync observation expires instead of presenting stale synchronization
   const now = Date.parse(stamp);
   const observed = {clockObservedUtc:stamp, clockSync:"synchronized"};
   assert.equal(clockStatus(observed,now+4000),"synchronized");
+  assert.equal(clockStatus({...observed,clockObservedUtc:"2026-12-04T12:00:00.125074177Z"},now+4000),"synchronized");
   assert.equal(clockStatus(observed,now+11000),"unavailable");
   assert.equal(clockStatus(observed,now-2000),"unavailable");
   assert.equal(clockStatus({...observed,clockSync:"unsynchronized"},now),"unsynchronized");

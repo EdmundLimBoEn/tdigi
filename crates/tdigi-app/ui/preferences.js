@@ -32,7 +32,8 @@ function validGrid(grid) {
 }
 
 export function clockStatus(snapshot, now = Date.now()) {
-  const age = now - Date.parse(snapshot?.clockObservedUtc);
+  const stamp = snapshot?.clockObservedUtc?.replace(/(\.\d{3})\d+Z$/, "$1Z");
+  const age = now - Date.parse(stamp);
   return Number.isFinite(age) && age >= -1000 && age <= 10000 ? snapshot.clockSync : "unavailable";
 }
 
