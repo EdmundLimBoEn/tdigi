@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { waterfallStep } from "../ui/spectrum.js";
 import { Feed } from "../ui/feed.js";
 import { bandFor, configuredSlices, displayPlan } from "../ui/modes.js";
@@ -11,10 +12,51 @@ const paletteTokens = source => Object.fromEntries(
 const mockup = read("../../../docs/mockups/tdigi-1-contest.html");
 const monitor = read("../ui/monitor.css");
 assert.deepEqual(paletteTokens(monitor), paletteTokens(mockup));
-const literals = source => source.match(/#[\da-f]{6,8}\b/gi) ?? [];
-// RGB anchors of the mockup's classic waterfall cmap (not CSS literals there).
-const allowed = new Set([...literals(mockup), "#04060e", "#081840", "#125eae", "#26b886", "#dae02c", "#fffff4"]);
-for (const color of literals(monitor)) assert(allowed.has(color), `Non-mockup colour: ${color}`);
+// Canonicalize equivalent spellings, including alpha and shorthand hex.
+const colorPattern = /#[\da-f]{8}\b|#[\da-f]{6}\b|#[\da-f]{4}\b|#[\da-f]{3}\b|rgba?\([^)]*\)|\btransparent\b/gi;
+const colors = source => [...source.matchAll(colorPattern)].map(([literal]) => {
+  if (literal.toLowerCase() === "transparent") return "0,0,0,0";
+  if (literal.startsWith("#")) {
+    let hex = literal.slice(1);
+    if (hex.length <= 4) hex = [...hex].map(c => c + c).join("");
+    const rgba = hex.match(/../g).map(c => parseInt(c, 16));
+    return [...rgba.slice(0, 3), rgba.length === 4 ? rgba[3] / 255 : 1].join(",");
+  }
+  const rgba = literal.slice(literal.indexOf("(") + 1, -1).split(/[,/\s]+/).filter(Boolean).map(Number);
+  assert(rgba.length === 3 || rgba.length === 4, `Unsupported colour: ${literal}`);
+  return [...rgba.slice(0, 3), rgba[3] ?? 1].join(",");
+});
+const styles = html => [
+  ...[...html.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/gi)].map(m => m[1]),
+  ...[...html.matchAll(/\bstyle=(["'])([\s\S]*?)\1/gi)].map(m => m[2])
+].join("\n");
+const scripts = html => [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)].map(m => m[1]).join("\n");
+const declarations = css => [...css.matchAll(/(?:^|[;{])\s*[-\w]+\s*:\s*([^;{}]+)/gm)].map(m => m[1]).join("\n");
+const jsColors = js => [...js.matchAll(/(["'`])((?:\\.|(?!\1)[^\\])*)\1/g)].flatMap(([, , value]) =>
+  colors(value.trim().match(/^(?:#[\da-f]{3,8}|rgba?\([^)]*\)|transparent)$/i) || /gradient\(/i.test(value) ?
+    value : declarations(value))
+);
+const allowed = new Set(colors(declarations(styles(mockup))).concat(jsColors(scripts(mockup))));
+const rgb = channels => [...Uint8ClampedArray.from(channels), 1].join(",");
+const mockupCmap = mockup.match(/function cmap\(v\)\{[\s\S]*?\n  \}/)[0];
+const appCmap = read("../ui/spectrum.js").match(/function classic\(v\) \{[\s\S]*?\n\}/)[0];
+for (const mode of ["classic", "gray", "viridis"]) {
+  const cmap = runInNewContext(`(${mockupCmap})`, { document: { body: { getAttribute: () => mode } } });
+  const stops = [0, 1, ...[...mockupCmap.matchAll(/v\s*<\s*([\d.]+)/g)].map(m => Number(m[1]))];
+  for (const stop of stops) allowed.add(rgb(cmap(stop)));
+  if (mode === "classic") {
+    const classic = runInNewContext(`(${appCmap})`);
+    for (let i = 0; i < 256; i++) assert.equal(rgb(classic(i / 255)), rgb(cmap(i / 255)), `Waterfall colour at ${i}`);
+  }
+}
+for (const file of readdirSync(new URL("../ui/", import.meta.url), { recursive: true })) {
+  if (!/\.(?:css|js|html)$/.test(file)) continue;
+  const source = read(`../ui/${file}`);
+  const literals = file.endsWith(".css") ? colors(declarations(source)) :
+    file.endsWith(".js") ? jsColors(source) :
+    file.endsWith(".html") ? colors(declarations(styles(source))).concat(jsColors(scripts(source))) : [];
+  for (const color of literals) assert(allowed.has(color), `Non-mockup colour in ${file}: ${color}`);
+}
 
 const record = {
   slotUtc: "2026-12-04T16:00:15Z", mode: "FT8", dialHz: 14074000,

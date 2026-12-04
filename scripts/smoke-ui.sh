@@ -582,7 +582,21 @@ with subprocess.Popen([app, "--smoke-report", str(report), "--smoke-band-dir", s
         assert {m["mode"]:m["dialHz"] for m in switched["layout"]["markers"] if m["mode"] in ("FT8", "FT4")} == {"FT8":7074000,"FT4":7047500}
         assert "RF 7010000" in (band_tmp / "retune-ok.log").read_text()
         assert "freq_hz: 7010000" in (config_dir / "config.yaml").read_text()
+        assert switched["layout"]["dial"] == "7.074.000", switched["layout"]["dial"]
         screenshot("switched")
+        # DOM state alone can get ahead of the X11 compositor. Read the actual
+        # captured pixels at the inner bottom edge of both band chips.
+        geometry = dict(line.split("=", 1) for line in subprocess.check_output(
+            ["xdotool", "getwindowgeometry", "--shell", window], text=True).splitlines())
+        png = out / "band-switched.png"
+        def underline(band):
+            chip = next(b for b in switched["layout"]["bands"] if b["name"] == band)
+            x = int(geometry["X"]) + round(chip["x"])
+            y = int(geometry["Y"]) + math.ceil(chip["bottom"]) - 1
+            return subprocess.check_output(["convert", str(png), "-crop", f"1x1+{x}+{y}",
+                                            "+repage", "-depth", "8", "rgb:-"])
+        assert underline("40 m") == bytes((110, 231, 183)), "40 m selected underline not painted"
+        assert underline("20 m") != bytes((110, 231, 183)), "Stale 20 m underline still painted"
         stop = switched["layout"]["stop"]
         next_band, = [b for b in switched["layout"]["bands"] if b["name"] == "20 m"]
         subprocess.run(["xdotool", "mousemove", "--window", window, str(round(stop["x"])), str(round(stop["y"])),
