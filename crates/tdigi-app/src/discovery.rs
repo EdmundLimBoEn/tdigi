@@ -74,7 +74,8 @@ pub(crate) mod tests {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
         let resources = temp.path().join("resources");
-        let bad = resources.join("decoders/wsjtx").join(BASENAME);
+        let bad_bin = temp.path().join("bad-bin");
+        let bad = bad_bin.join(BASENAME);
         create(&bad);
         let interpreter = temp.path().join("interpreter");
         fs::write(&interpreter, "#!/bin/sh\nexit 0\n").unwrap();
@@ -83,10 +84,10 @@ pub(crate) mod tests {
         let bin = temp.path().join("bin");
         let good = create(&bin.join(BASENAME));
         assert_eq!(
-            discover_with_locations(&resources, [bin], [], None).unwrap(),
+            discover_with_locations(&resources, [bad_bin.clone(), bin], [], None).unwrap(),
             good
         );
-        assert!(discover_with_locations(&resources, [], [], None).is_err());
+        assert!(discover_with_locations(&resources, [bad_bin], [], None).is_err());
     }
 
     #[test]

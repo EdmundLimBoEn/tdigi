@@ -378,9 +378,15 @@ fn check_execute_access(path: &Path) -> std::io::Result<()> {
 
 /// Verify a discovery candidate can actually launch before changing receiver state.
 pub fn probe_executable(path: &Path) -> Result<PathBuf> {
-    let executable = resolve_executable(path)?;
+    resolve_with(path, |candidate| {
+        check_execute_access(candidate)?;
+        launch_probe(candidate)
+    })
+}
+
+fn launch_probe(executable: &Path) -> Result<()> {
     let workdir = tempfile::tempdir()?;
-    let mut command = Command::new(&executable);
+    let mut command = Command::new(executable);
     command
         .arg("--help")
         .current_dir(workdir.path())
@@ -389,7 +395,7 @@ pub fn probe_executable(path: &Path) -> Result<PathBuf> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(target_os = "linux")]
-    isolate_host_decoder(&mut command, &executable);
+    isolate_host_decoder(&mut command, executable);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -419,10 +425,14 @@ pub fn probe_executable(path: &Path) -> Result<PathBuf> {
     if !status.success() {
         return Err(format!("jt9 launch probe exited with {status}").into());
     }
-    Ok(executable)
+    Ok(())
 }
 
 pub fn resolve_executable(path: &Path) -> Result<PathBuf> {
+    resolve_with(path, |candidate| Ok(check_execute_access(candidate)?))
+}
+
+fn resolve_with(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<PathBuf> {
     let is_basename = path.file_name() == Some(path.as_os_str());
     let roots = if is_basename {
         env::var_os("PATH")
@@ -445,10 +455,12 @@ pub fn resolve_executable(path: &Path) -> Result<PathBuf> {
         #[cfg(unix)]
         let candidates = [Some(candidate)];
         for candidate in candidates.into_iter().flatten().filter(|p| p.is_file()) {
-            match candidate.canonicalize().and_then(|resolved| {
-                check_execute_access(&resolved)?;
+            let checked: Result<PathBuf> = (|| {
+                let resolved = candidate.canonicalize()?;
+                check(&resolved)?;
                 Ok(resolved)
-            }) {
+            })();
+            match checked {
                 Ok(resolved) => return Ok(resolved),
                 Err(error) => {
                     last_error = Some(format!(
