@@ -12,6 +12,7 @@ use std::{
 };
 use time::OffsetDateTime;
 
+pub mod kiwi;
 #[cfg(feature = "soapy")]
 pub mod soapy;
 
