@@ -10,9 +10,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
@@ -76,12 +76,12 @@ jobs:
         run: |
           bash scripts/smoke-ui.sh --app "$(command -v tdigi-desktop)" --out "$PWD/dist/native-smoke"
           (cd dist/native-smoke && sha256sum *.json tdigi-replay.png > SHA256SUMS)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tdigi-deb-x86_64
           path: dist/deb/*
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: tdigi-native-linux-smoke
@@ -92,7 +92,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Prepare source recipe
         run: |
           set -euo pipefail
@@ -114,12 +114,12 @@ jobs:
             sha256sum *.pkg.tar.zst PKGBUILD tdigi-0.1.0.tar.gz THIRD-PARTY-NOTICES.md RUST-NOTICES.html container-image.txt ldd.txt build-manifest.txt smoke/*.json smoke/tdigi-replay.png > SHA256SUMS
             sha256sum -c SHA256SUMS
           )
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tdigi-arch-x86_64
           path: dist/arch/
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: tdigi-arch-smoke-diagnostics
@@ -130,16 +130,16 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: desktop-${{ runner.os }}-${{ runner.arch }}-1.100.1-${{ hashFiles('Cargo.lock') }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Extract verified external decoder for tests only
@@ -175,7 +175,7 @@ jobs:
       - name: Verify silent install, real webview and external decoder
         shell: pwsh
         run: ./packaging/windows/check-installed.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: tdigi-windows-x86_64
           path: dist/windows/*

@@ -1,0 +1,11 @@
+name: workflow lint
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  action-runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: ruby scripts/check-action-runtimes.rb .github/workflows/*.y*ml
