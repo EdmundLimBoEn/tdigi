@@ -6,7 +6,7 @@ use crate::{
     slice::validate_channel,
     source::{
         FileFormat, FileSource, Gain, IqSource, ReceiverProfile, RtlConfig, RtlSource, SourceInfo,
-        kiwi::KiwiIqConfig,
+        kiwi::{KiwiIqConfig, ReceiverPassword},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -98,8 +98,8 @@ pub enum Source {
     },
     WebSdr {
         url: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        password: Option<String>,
+        #[serde(skip)]
+        password: Option<ReceiverPassword>,
         #[serde(default)]
         callsign: String,
         rate: u32,
@@ -259,7 +259,7 @@ impl Source {
         };
         let config = KiwiIqConfig {
             url: url.clone(),
-            password: password.clone().filter(|password| !password.is_empty()),
+            password: password.clone(),
             callsign: callsign.clone(),
             dial_hz: *freq_hz,
             low_cut_hz: *low_cut_hz,

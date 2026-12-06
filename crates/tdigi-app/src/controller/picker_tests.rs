@@ -1212,7 +1212,11 @@ fn saved_user_edit_preserves_secondary_slices_when_primary_offset_changes() {
 
 #[test]
 fn websdr_requires_opt_in_and_keeps_one_slice() {
-    let controller = Controller::default();
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.yaml");
+    let controller = Controller::default().with_settings_smoke(true);
+    controller.configure_startup(path.clone());
+    let fixture_password = "runtime-only-fixture";
     let Err(denied) = controller.select_source(
         0,
         Selection::WebSdr {
@@ -1228,8 +1232,8 @@ fn websdr_requires_opt_in_and_keeps_one_slice() {
         .select_source(
             0,
             Selection::WebSdr {
-                url: "ws://127.0.0.1:8073/1/SND".into(),
-                password: Some("secret".into()),
+                url: "wss://127.0.0.1:8073/1/SND".into(),
+                password: Some(fixture_password.into()),
                 opted_in: true,
             },
         )
@@ -1239,7 +1243,27 @@ fn websdr_requires_opt_in_and_keeps_one_slice() {
     assert_eq!(requested.slices.len(), 1);
     assert_eq!(requested.offset_hz, 0);
     assert!(requested.planned_slices.is_empty());
-    assert!(!requested.label.contains("secret"));
+    assert!(!requested.label.contains(fixture_password));
+    let yaml = fs::read_to_string(&path).unwrap();
+    let view = controller.settings_view();
+    let json = serde_json::to_string(&view).unwrap();
+    let safe = |snapshot: &str| {
+        snapshot.contains("wss://127.0.0.1:8073/1/SND")
+            && !snapshot.contains("password")
+            && !snapshot.contains(fixture_password)
+    };
+    let (yaml_safe, ipc_safe) = (safe(&yaml), safe(&json));
+    assert!(
+        yaml_safe && ipc_safe,
+        "YAML safe: {yaml_safe}, IPC safe: {ipc_safe}"
+    );
+    {
+        let inner = controller.0.lock().unwrap();
+        let source = &inner.applied.as_ref().unwrap().config.source;
+        let kiwi = source.kiwi_config().unwrap();
+        assert!(kiwi.password.is_some());
+        assert!(!format!("{source:?} {kiwi:?}").contains(fixture_password));
+    }
     let Err(shifted) = controller.set_receiver(
         selected.config_revision,
         Receiver {

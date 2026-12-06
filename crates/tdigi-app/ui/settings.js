@@ -40,7 +40,19 @@ export class ReceiverSettings {
       el("settings").focus();
     });
     el("kind").onchange = () => this.refresh();
-    el("websdr-opt-in").onchange = () => this.refresh();
+    this.webSdrEndpoint = el("websdr-url").value.trim();
+    this.webSdrConsent = null;
+    el("websdr-url").oninput = () => {
+      this.syncWebSdrEndpoint();
+      this.refresh();
+    };
+    el("websdr-opt-in").onchange = () => {
+      const checked = el("websdr-opt-in").checked;
+      const endpoint = this.syncWebSdrEndpoint();
+      el("websdr-opt-in").checked = checked;
+      this.webSdrConsent = checked && endpoint ? endpoint : null;
+      this.refresh();
+    };
     el("profile").onchange = () => this.refresh();
     el("gain-mode").onchange = () => this.refresh();
     el("scan").onclick = () => this.scan();
@@ -130,6 +142,21 @@ export class ReceiverSettings {
     el("draft-dial").value = Number.isSafeInteger(hz) && hz > 0 ? (hz / 1e6).toFixed(6) + " MHz" : "—";
   }
 
+  syncWebSdrEndpoint() {
+    const endpoint = el("websdr-url").value.trim();
+    if (endpoint !== this.webSdrEndpoint) {
+      this.webSdrEndpoint = endpoint;
+      this.webSdrConsent = null;
+      el("websdr-opt-in").checked = false;
+      setValue("websdr-password", "");
+    }
+    return endpoint;
+  }
+
+  webSdrConfirmed() {
+    return this.syncWebSdrEndpoint() === this.webSdrConsent && el("websdr-opt-in").checked;
+  }
+
   updateControls(receiving, commandPending) {
     const state = this.getState();
     const blocked = !state || receiving || commandPending || this.busy;
@@ -149,7 +176,7 @@ export class ReceiverSettings {
     el("converter").disabled = !converter;
     el("scan").disabled = blocked;
     el("select-source").disabled = blocked || (kind === "soapy" && !el("device").value)
-      || (kind === "webSdr" && !el("websdr-opt-in").checked);
+      || (kind === "webSdr" && !this.webSdrConfirmed());
     const webSdr = state?.requested?.source === "webSdr";
     el("gain-fields").hidden = state?.requested?.source === "file" || webSdr;
     el("offset-input").disabled = this.busy || webSdr;
@@ -209,9 +236,9 @@ export class ReceiverSettings {
         selection = { type, endpoint: el("endpoint").value.trim(), profile,
           converterOffsetHz: profile === "converter" ? number("converter") : 0 };
       } else if (type === "webSdr") {
-        const password = el("websdr-password").value;
-        selection = { type, url: el("websdr-url").value.trim(), password: password || null,
-          optedIn: el("websdr-opt-in").checked };
+        if (!this.webSdrConfirmed()) return;
+        selection = { type, url: this.webSdrConsent, password: el("websdr-password").value || null,
+          optedIn: true };
       } else {
         selection = { type, id: el("device").value, channel: number("channel") };
       }

@@ -2,9 +2,11 @@
 
 ## v1 status
 
-KiwiSDR and Web-888 IQ (`mod=iq`, compression off, little-endian) are implemented as `KiwiIqSource` in `crates/tdigi-core`. One typed URL, one `SND` socket. The pipeline rate is `MSG audio_rate` after `validate_rate`. Samples are resampled from `MSG sample_rate`. A dial is `Requested` until a `SND` frame sets the new-frequency flag, then `Verified`. `too_busy`, `down`, `redirect`, `badp`, `backoff`, and inactivity stop the socket. There is no reconnect.
+`KiwiIqSource` in `crates/tdigi-core` receives KiwiSDR and Web-888 IQ on one `SND` socket. It never follows HTTP upgrade redirects. A receiver password requires `wss://` and lives only in memory. `badp=0` means authentication succeeded. Nonzero `badp`, `too_busy`, `down`, `redirect`, `backoff`, and inactivity stop the socket. There is no reconnect.
 
-OpenWebRX is deferred. Its socket carries demodulated audio, not IQ, and needs an audio path that does not enter `UsbSlice`. OpenWebRX+ `mod=iq` is also deferred.
+The pipeline rate comes from `MSG audio_rate`. The measured rate in `MSG sample_rate` must be within 0.5× to 2× the pipeline rate. Startup and retune wait for the `SND` new-frequency flag and timestamp the first retained IQ frame before handing it to the decoder. An advertised nonzero `freq_offset` is unsupported and stops the connection.
+
+OpenWebRX remains deferred. Its socket carries demodulated audio and needs a path outside `UsbSlice`. OpenWebRX+ `mod=iq` is also deferred.
 
 The rest of this file is the protocol reference. Sources were read from GitHub; no public receiver was connected. Do not copy GPL or AGPL sources.
 
@@ -71,7 +73,7 @@ Each WebSocket binary payload starts with a 3-byte tag: `MSG`, `SND`, or `W/F` (
 | `too_busy` | No free channel (`rx/rx_server.cpp:526`). Value is `rx_chans`. |
 | `redirect` | Admin overflow URL (`rx/rx_server.cpp:626-629`). Do not follow in a loop. |
 | `down` | Often `reason_disabled=... down=<n>` when the receiver is disabled (`rx/rx_server.cpp:411`). kiwiclient treats any `down` as fatal (`kiwi/client.py:495-496`). |
-| `badp` | 1 bad password or only passworded channels left; 2 still learning local IP; 3 admin IP denied; 4 no admin password; 5 duplicate IP; 6 database update; 7 admin already open (`kiwi/client.py:480-494`). |
+| `badp` | 0 authentication succeeded; 1 bad password or only passworded channels left; 2 still learning local IP; 3 admin IP denied; 4 no admin password; 5 duplicate IP; 6 database update; 7 admin already open (`kiwi/client.py:480-494`). |
 | `camp` / `audio_camp` / `camp_disconnect` | Camping, not a second tuner. |
 | `audio_adpcm_state` | `index,prev` to preset the IMA decoder when camping a compressed stream. |
 

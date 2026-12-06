@@ -446,7 +446,9 @@ impl Applied {
                 }
                 let source = Source::WebSdr {
                     url,
-                    password: password.filter(|password| !password.is_empty()),
+                    password: password
+                        .filter(|password| !password.trim().is_empty())
+                        .map(Into::into),
                     callsign: String::new(),
                     rate: 12_000,
                     freq_hz: 14_074_000,

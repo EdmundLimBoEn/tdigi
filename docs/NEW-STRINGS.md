@@ -267,6 +267,10 @@ Placeholder tokens only. Do not treat them as final copy.
 | `crates/tdigi-app/src/picker.rs` | pending:websdr.opt_in | Reject selection without the checkbox. |
 | `crates/tdigi-core` | pending:websdr.url | Reject a URL that is not `ws://` or `wss://`. |
 | `crates/tdigi-core` | pending:websdr.password | Reject a password that would break the auth line. |
+| `crates/tdigi-core` | pending:websdr.password_tls | A receiver password requires `wss://`. |
+| `crates/tdigi-core` | pending:websdr.http_redirect | The server redirected the WebSocket upgrade. The client did not follow it. |
+| `crates/tdigi-core` | pending:websdr.timeout | The receiver did not finish connecting or confirm the tune before the deadline. |
+| `crates/tdigi-core` | pending:websdr.freq_offset | The receiver advertises a frequency offset that this input does not support. |
 | `crates/tdigi-core` | pending:websdr.callsign | Reject an ident that is not a short callsign. |
 | `crates/tdigi-core` | pending:websdr.one_slice | Reject a second slice, a non-zero offset, or a band preset. |
 | `crates/tdigi-core` | pending:websdr.rate | Reject a server rate the pipeline cannot use. |
@@ -278,7 +282,7 @@ Placeholder tokens only. Do not treat them as final copy.
 | `crates/tdigi-core` | pending:websdr.not_iq | Reject a `SND` frame that is not IQ. |
 | `crates/tdigi-core` | pending:websdr.sample | Reject a non-finite sample. |
 | `crates/tdigi-core` | pending:websdr.closed | The socket closed before the stream was armed. |
-| `crates/tdigi-core` | pending:websdr.tls | TLS on this build could not take a read timeout. |
+| `crates/tdigi-core` | pending:websdr.tls | The system did not provide any usable TLS root certificates. |
 | `crates/tdigi-core` | pending:websdr.too_busy {value} | Server has no free channel. Stop. |
 | `crates/tdigi-core` | pending:websdr.down {value} | Receiver disabled. Stop. |
 | `crates/tdigi-core` | pending:websdr.redirect {value} | Overflow redirect. Do not follow it. |
