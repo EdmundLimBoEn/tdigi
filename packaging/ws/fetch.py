@@ -3,8 +3,8 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
+from email import message_from_bytes
 import hashlib
-from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -12,11 +12,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
 LOCK = json.loads((ROOT / "inputs.lock.json").read_text())
 BASE = "https://sourceforge.net/projects/wsjt-x-improved/files/WS_v3.2.0/"
+RANGE_TIMEOUT = 15
 
 
 def digest(path):
@@ -38,7 +38,7 @@ def verify(path, item):
 def range_download(url, part, size):
     # SourceForge's assigned mirrors sometimes throttle a single stream. The
     # complete pinned digest still governs acceptance, never the range headers.
-    result = subprocess.run(["curl", "-fsSIL", "--max-time", "30", "-o", os.devnull,
+    result = subprocess.run(["curl", "-q", "-fsSIL", "--max-time", "30", "-o", os.devnull,
                              "-w", "%{url_effective}", url], text=True, capture_output=True)
     if result.returncode != 0:
         return False
@@ -48,41 +48,50 @@ def range_download(url, part, size):
 
     def chunk(bounds):
         start, end = bounds
+        length = end - start + 1
+        header_path = part.parent / f"range-{start}.headers"
+        with subprocess.Popen(
+            ["curl", "-q", "-fsL", "--max-time", str(RANGE_TIMEOUT),
+             "--range", f"{start}-{end}", "--dump-header", str(header_path), resolved],
+            stdout=subprocess.PIPE,
+        ) as transfer:
+            # Cap the read even if the server ignores Range and sends the full file.
+            data = transfer.stdout.read(length + 1)
+            if len(data) > length:
+                transfer.kill()
+                return None
+            if transfer.wait() != 0 or len(data) != length:
+                return None
+
+        # Redirect and proxy responses may precede the final HTTP response.
+        responses = header_path.read_bytes().split(b"\r\n\r\n")
+        status, _, headers = next(
+            (response.partition(b"\r\n") for response in reversed(responses)
+             if response.startswith(b"HTTP/")), (b"", b"", b""),
+        )
         expected = f"bytes {start}-{end}/{size}"
-        for attempt in range(2):
-            try:
-                request = Request(resolved, headers={"Range": f"bytes={start}-{end}", "User-Agent": "curl/8"})
-                with urlopen(request, timeout=15) as response:
-                    if response.status != 206 or response.headers.get("Content-Range") != expected:
-                        return None
-                    data = response.read(end - start + 2)
-                if len(data) == end - start + 1:
-                    path = part.parent / f"range-{start}"
-                    path.write_bytes(data)
-                    return start, path
-            except (OSError, ValueError, HTTPException):
-                if attempt == 1:
-                    return None
-        return None
+        if (status.split()[1:2] != [b"206"]
+                or message_from_bytes(headers).get("Content-Range") != expected):
+            return None
+        path = part.parent / f"range-{start}"
+        path.write_bytes(data)
+        return start, path
 
     first = chunk(ranges[0])
     if first is None:
         return False
     pieces = {first[0]: first[1]}
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    pool = ThreadPoolExecutor(max_workers=6)
+    try:
         futures = [pool.submit(chunk, bounds) for bounds in ranges[1:]]
-        try:
-            for fut in as_completed(futures):
-                piece = fut.result()
-                if piece is None:
-                    return False
-                pieces[piece[0]] = piece[1]
-        finally:
-            for fut in futures:
-                fut.cancel()
-            pool.shutdown(wait=False, cancel_futures=True)
-    if len(pieces) != len(ranges):
-        return False
+        for fut in as_completed(futures):
+            piece = fut.result()
+            if piece is None:
+                return False
+            pieces[piece[0]] = piece[1]
+    finally:
+        # Running transfers have their own deadline; drain them before reusing scratch paths.
+        pool.shutdown(cancel_futures=True)
     with part.open("wb") as out:
         for start, _end in ranges:
             with pieces[start].open("rb") as data:
