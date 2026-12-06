@@ -594,20 +594,29 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
         Some(Duration::from_secs(2)),
     )?;
     let reported = stream.buffer_size().ok().filter(|&n| n > 0);
-    let period = match reported {
-        Some(n) => n as usize,
-        None => {
-            // Some backends expose the period only through their first callback.
-            stream.play()?;
-            first_period.recv_timeout(Duration::from_secs(1))?
-        }
-    };
-    let fifo = Arc::new(PcmQueue::new(config.sample_rate, period, failed)?);
+    let fifo = queue_for_device_period(config.sample_rate, reported, failed, || {
+        // Some backends expose the period only through their first callback.
+        stream.play()?;
+        Ok(first_period.recv_timeout(Duration::from_secs(1))?)
+    })?;
     queue.get_or_init(|| Arc::clone(&fifo));
     if reported.is_some() {
         stream.play()?;
     }
     Ok((fifo, stream))
+}
+
+fn queue_for_device_period(
+    rate: u32,
+    reported: Option<u32>,
+    failed: Arc<AtomicBool>,
+    callback_period: impl FnOnce() -> Result<usize>,
+) -> Result<Arc<PcmQueue>> {
+    let period = match reported {
+        Some(n) => n as usize,
+        None => callback_period()?,
+    };
+    Ok(Arc::new(PcmQueue::new(rate, period, failed)?))
 }
 
 #[cfg(test)]
@@ -703,11 +712,16 @@ mod tests {
 
     #[test]
     fn low_rate_device_drains_full_periods_without_silence() {
-        for period in [1024, 2048] {
-            let queue = queue(16_000, period);
+        const PERIOD: usize = 2048;
+        for reported in [Some(PERIOD as u32), None] {
+            let queue = queue_for_device_period(16_000, reported, Arc::default(), || {
+                assert!(reported.is_none());
+                Ok(PERIOD)
+            })
+            .unwrap();
             let mut consumer = Consumer::new(queue.clone());
-            let mono = vec![0.5f32; period];
-            let mut stereo = vec![0.0f32; 2 * period];
+            let mono = vec![0.5f32; PERIOD];
+            let mut stereo = vec![0.0f32; 2 * PERIOD];
             for _ in 0..8 {
                 assert_eq!(queue.push(&mono).dropped, 0);
                 consumer.render(&mut stereo, 2);

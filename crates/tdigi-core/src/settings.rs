@@ -790,45 +790,29 @@ fn publish_tempfile(temp: tempfile::NamedTempFile, dest: &Path) -> std::io::Resu
     // keep() clears FILE_ATTRIBUTE_TEMPORARY on Windows. persist() would rename
     // that away and then refuse an open destination.
     let staging = temp.into_temp_path().keep()?;
-    let published = publish_rename(&staging, dest);
-    if published.is_err() {
-        let _ = fs::remove_file(&staging);
+    if let Err(error) = retry_staging_operation(|| fs::rename(&staging, dest)) {
+        retry_staging_operation(|| match fs::remove_file(&staging) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        })?;
+        return Err(error);
     }
-    published
+    Ok(())
 }
 
-fn publish_rename(from: &Path, to: &Path) -> std::io::Result<()> {
-    #[cfg(not(windows))]
-    return fs::rename(from, to);
-
-    // Antivirus and indexers briefly open the new document without sharing
-    // delete. A holder that stays open still fails after this bound, which
-    // is what windows_sharing_violation_preserves_existing_file requires.
+fn retry_staging_operation(operation: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    // Antivirus and indexers can briefly hold either path without sharing delete.
     #[cfg(windows)]
-    {
-        const ATTEMPTS: u32 = 8;
-        let mut denied = std::io::Error::other("settings replace was not attempted");
-        for attempt in 0..ATTEMPTS {
-            match fs::rename(from, to) {
-                Ok(()) => return Ok(()),
-                Err(error) => {
-                    let retry = attempt + 1 < ATTEMPTS && windows_replace_denied(&error);
-                    if !retry {
-                        return Err(error);
-                    }
-                    denied = error;
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                }
+    for _ in 1..8 {
+        match operation() {
+            // ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION.
+            Err(error) if matches!(error.raw_os_error(), Some(5 | 32)) => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
+            result => return result,
         }
-        Err(denied)
     }
-}
-
-#[cfg(windows)]
-fn windows_replace_denied(error: &std::io::Error) -> bool {
-    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION.
-    matches!(error.raw_os_error(), Some(5 | 32))
+    operation()
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>> {
@@ -1359,6 +1343,37 @@ mod tests {
             }
             reader.join().unwrap();
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_replace_preserves_open_reader_with_delete_sharing() {
+        use std::{io::Read, os::windows::fs::OpenOptionsExt};
+
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        const FILE_SHARE_DELETE: u32 = 4;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let mut active = SettingsFile::load(&path).unwrap();
+        active.save(Settings::default()).unwrap();
+        let original = fs::read(&path).unwrap();
+        let mut reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&path)
+            .unwrap();
+
+        let mut candidate = Settings::default();
+        candidate.station.call = "K1ABC".into();
+        active.save(candidate).unwrap();
+
+        let mut old_bytes = Vec::new();
+        reader.read_to_end(&mut old_bytes).unwrap();
+        assert_eq!(old_bytes, original);
+        let replacement = SettingsFile::load(&path).unwrap();
+        assert_eq!(replacement.settings.station.call, "K1ABC");
     }
 
     #[cfg(windows)]
