@@ -10,7 +10,7 @@ assign() {
   if ((${#plugins[@]} > 0)); then
     export "$key=$dir"
   else
-    unset "$key"
+    export "$key="
   fi
 }
 assign GST_PLUGIN_SYSTEM_PATH "$appdir/usr/lib/gstreamer"

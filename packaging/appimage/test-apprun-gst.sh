@@ -10,8 +10,8 @@ write_probe() {
   mkdir -p "$appdir/usr/bin"
   cat > "$appdir/usr/bin/tdigi-desktop" <<'PROBE'
 #!/usr/bin/env bash
-printf 'GST_PLUGIN_SYSTEM_PATH=%s\n' "${GST_PLUGIN_SYSTEM_PATH-}"
-printf 'GST_PLUGIN_SYSTEM_PATH_1_0=%s\n' "${GST_PLUGIN_SYSTEM_PATH_1_0-}"
+printf 'GST_PLUGIN_SYSTEM_PATH=%s\n' "${GST_PLUGIN_SYSTEM_PATH-<unset>}"
+printf 'GST_PLUGIN_SYSTEM_PATH_1_0=%s\n' "${GST_PLUGIN_SYSTEM_PATH_1_0-<unset>}"
 printf 'QT_PLUGIN_PATH=%s\n' "${QT_PLUGIN_PATH-}"
 PROBE
   chmod +x "$appdir/usr/bin/tdigi-desktop"
@@ -36,17 +36,17 @@ assert_clean() {
   system="$(sed -n 's/^GST_PLUGIN_SYSTEM_PATH=//p' "$envfile")"
   current="$(sed -n 's/^GST_PLUGIN_SYSTEM_PATH_1_0=//p' "$envfile")"
   qt="$(sed -n 's/^QT_PLUGIN_PATH=//p' "$envfile")"
-  [[ "$qt" == "$host" ]]
+  [[ "$qt" == "$host" ]] || return 1
   if [[ "$system" == *"$host"* || "$current" == *"$host"* ]]; then
     echo "host Qt path leaked into GStreamer system variables" >&2
     echo "GST_PLUGIN_SYSTEM_PATH=$system" >&2
     echo "GST_PLUGIN_SYSTEM_PATH_1_0=$current" >&2
     return 1
   fi
-  if [[ -n "$bundled" ]]; then
-    [[ "$current" == "$bundled" && -z "$system" ]]
-  else
-    [[ -z "$system" && -z "$current" ]]
+  if [[ -n "$system" || "$current" != "$bundled" ]]; then
+    echo "unexpected GStreamer system paths" >&2
+    cat "$envfile" >&2
+    return 1
   fi
 }
 
@@ -72,8 +72,10 @@ cat "$old/env.txt" >&2
 
 fixed="$scratch/fixed"
 write_probe "$fixed"
-install -m 0755 "$root/apprun-gst.sh" "$fixed/usr/bin/tdigi-gst-env"
-write_legacy "$fixed" "$fixed/usr/bin/tdigi-gst-env"
+printf '[Desktop Entry]\nType=Application\nName=TDIGI test\nExec=tdigi-desktop\n' > "$fixed/tdigi.desktop"
+bash "$root/install-gst-launcher.sh" "$fixed"
+target="$(sed -n 's/^Exec=//p' "$fixed/tdigi.desktop")"
+write_legacy "$fixed" "$fixed/usr/bin/$target"
 launch "$fixed"
 assert_clean "$fixed/env.txt"
 
