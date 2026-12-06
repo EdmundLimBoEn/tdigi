@@ -156,6 +156,11 @@ struct FrameText {
 }
 
 impl FrameText {
+    fn is_standalone_broadcast(&self, flags: u8) -> bool {
+        // JS8Call's FrameHeartbeat kind (0) covers both HB and CQ.
+        flags & 3 == 3 && self.kind == 0
+    }
+
     fn sender(&self) -> Option<String> {
         let from = if self.from.is_empty() {
             &self.compound
@@ -257,6 +262,24 @@ struct Pending {
     parts: Parts,
 }
 
+impl Pending {
+    fn is_adjacent(&self, record: &Decode) -> bool {
+        self.anchor_hz.abs_diff(record.df_hz) <= 10
+            && record.slot_utc.unix_timestamp_nanos() - self.last.unix_timestamp_nanos()
+                == record.mode.period_nanos()
+    }
+
+    fn accepts(&self, text: &FrameText) -> bool {
+        match (&self.parts, text.kind) {
+            (Parts::Data | Parts::Directed { .. }, 4) => true,
+            (Parts::Compound, 2 | 3) => {
+                text.from == "<....>" && !text.to.is_empty() && text.to != "<....>"
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Assembly {
     pending: Vec<Pending>,
@@ -311,19 +334,14 @@ impl Assembly {
         let continuation = |flags: u8| flags & 1 == 0;
         let matches: Vec<Vec<usize>> = frames
             .iter()
-            .map(|(record, flags, _)| {
+            .map(|(record, flags, text)| {
                 if !continuation(*flags) {
                     return Vec::new();
                 }
                 self.pending
                     .iter()
                     .enumerate()
-                    .filter(|(_, p)| {
-                        p.anchor_hz.abs_diff(record.df_hz) <= 10
-                            && record.slot_utc.unix_timestamp_nanos()
-                                - p.last.unix_timestamp_nanos()
-                                == record.mode.period_nanos()
-                    })
+                    .filter(|(_, p)| p.is_adjacent(record) && p.accepts(text))
                     .map(|(i, _)| i)
                     .collect()
             })
@@ -351,22 +369,24 @@ impl Assembly {
                 out.push(partial(self.pending.remove(i).record));
             }
         }
+        let mut frame_outputs = vec![Vec::new(); frames.len()];
         let (continuations, firsts): (Vec<_>, Vec<_>) = frames
             .into_iter()
             .zip(ambiguous)
-            .partition(|((_, flags, _), _)| continuation(*flags));
+            .enumerate()
+            .partition(|(_, ((_, flags, _), _))| continuation(*flags));
         for group in [continuations, firsts] {
-            for ((mut record, flags, text), ambiguous) in group {
+            for (i, ((mut record, flags, text), ambiguous)) in group {
                 record.low_confidence |= ambiguous;
-                self.push(record, flags, text, out);
+                self.push(record, flags, text, &mut frame_outputs[i]);
             }
         }
+        out.extend(frame_outputs.into_iter().flatten());
     }
 
     fn push(&mut self, mut record: Decode, flags: u8, text: FrameText, out: &mut Vec<Decode>) {
         let first = flags & 1 != 0;
         let last = flags & 2 != 0;
-        let period = record.mode.period_nanos();
         let utc = record.slot_utc;
         let kind = text.kind;
         record.message = text.message.clone();
@@ -380,24 +400,18 @@ impl Assembly {
             .pending
             .iter()
             .enumerate()
-            .filter(|(_, p)| {
-                p.anchor_hz.abs_diff(record.df_hz) <= 10
-                    && utc.unix_timestamp_nanos() - p.last.unix_timestamp_nanos() == period
-            })
+            .filter(|(_, p)| p.is_adjacent(&record) && (first || p.accepts(&text)))
             .map(|(i, _)| i)
             .collect();
 
         if !first && matches.len() == 1 {
             let i = matches[0];
             let mut p = self.pending.remove(i);
-            let joined = match (&p.parts, kind) {
-                (Parts::Data | Parts::Directed { .. }, 4) => {
+            match p.parts {
+                Parts::Data | Parts::Directed { .. } => {
                     p.record.message.push_str(&text.message);
-                    true
                 }
-                (Parts::Compound, 2 | 3)
-                    if text.from == "<....>" && !text.to.is_empty() && text.to != "<....>" =>
-                {
+                Parts::Compound => {
                     let sender = p
                         .record
                         .js8
@@ -415,14 +429,9 @@ impl Assembly {
                         header_len: p.record.message.len(),
                         checksum: if last { 0 } else { text.checksum },
                     };
-                    true
                 }
-                _ => false,
-            };
-            if joined
-                && p.record.message.len() <= 4096
-                && p.record.js8.as_ref().unwrap().frames.len() < 128
-            {
+            }
+            if p.record.message.len() <= 4096 && p.record.js8.as_ref().unwrap().frames.len() < 128 {
                 let df_hz = record.df_hz;
                 merge_metadata(&mut p.record, record);
                 p.last = utc;
@@ -597,30 +606,17 @@ impl Js8Backend {
         frames.dedup_by(|a, b| {
             a.decode.df_hz == b.decode.df_hz && a.token == b.token && a.flags == b.flags
         });
-        let offsets: Vec<_> = frames.iter().map(|frame| frame.decode.df_hz).collect();
-        let mut out = Vec::new();
-        self.assembly
-            .flush_expired(utc, mode.period_nanos(), &mut out);
-        let mut interpreted = Vec::new();
-        for Frame {
-            mut decode,
-            token,
-            flags,
-        } in frames
-        {
-            if offsets
-                .iter()
-                .filter(|&&df| df.abs_diff(decode.df_hz) <= 10)
-                .count()
-                > 1
-            {
-                decode.low_confidence = true;
-            }
+        let mut signals: Vec<_> = frames
+            .iter()
+            .map(|frame| (frame.decode.df_hz, frame.flags & 1 == 0, false))
+            .collect();
+        let mut decoded = Vec::new();
+        for (i, frame) in frames.into_iter().enumerate() {
             let mut command = Command::new(&self.text);
             command.current_dir(self.dir.path()).args([
-                flags.to_string(),
+                frame.flags.to_string(),
                 number.to_string(),
-                token.clone(),
+                frame.token.clone(),
             ]);
             let text = run_decoder(command, &self.text, Duration::from_secs(5), cancel)?;
             if text.is_empty() {
@@ -630,6 +626,28 @@ impl Js8Backend {
             if text.message.is_empty() || text.message.chars().any(char::is_control) {
                 continue;
             }
+            signals[i].2 = text.is_standalone_broadcast(frame.flags);
+            decoded.push((i, frame, text));
+        }
+        let mut interpreted = Vec::new();
+        for (
+            i,
+            Frame {
+                mut decode,
+                token,
+                flags,
+            },
+            text,
+        ) in decoded
+        {
+            let (df, continuation, broadcast) = signals[i];
+            decode.low_confidence |= signals.iter().enumerate().any(
+                |(j, &(other_df, other_continuation, other_broadcast))| {
+                    i != j
+                        && df.abs_diff(other_df) <= 10
+                        && !(broadcast && other_continuation || continuation && other_broadcast)
+                },
+            );
             decode.js8 = Some(Js8Metadata {
                 sender: None,
                 complete: false,
@@ -650,6 +668,9 @@ impl Js8Backend {
             });
             interpreted.push((decode, flags, text));
         }
+        let mut out = Vec::new();
+        self.assembly
+            .flush_expired(utc, mode.period_nanos(), &mut out);
         self.assembly.push_slot(interpreted, &mut out);
         let mut decodes = Vec::new();
         let mut rejections = Vec::new();
@@ -981,6 +1002,160 @@ fi"#,
             both.iter()
                 .all(|record| !record.js8.as_ref().unwrap().complete),
             "{both:?}"
+        );
+    }
+
+    #[test]
+    fn drift_does_not_confuse_data_and_compound_continuations() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let t1 = utc + time::Duration::seconds(15);
+        let t2 = utc + time::Duration::seconds(30);
+        let mut assembly = Assembly::default();
+        let mut out = Vec::new();
+        assembly.push_slot(vec![(record(utc, 1500), 1, data("ONE "))], &mut out);
+        assembly.push_slot(
+            vec![
+                (record(t1, 1509), 0, data("TWO ")),
+                (
+                    record(t1, 1520),
+                    1,
+                    FrameText {
+                        kind: 1,
+                        compound: "K1ABC/P".into(),
+                        message: "K1ABC/P: ".into(),
+                        ..Default::default()
+                    },
+                ),
+            ],
+            &mut out,
+        );
+        assert!(out.is_empty(), "{out:?}");
+        assembly.push_slot(
+            vec![
+                (record(t2, 1500), 2, data("THREE")),
+                (
+                    record(t2, 1518),
+                    2,
+                    FrameText {
+                        kind: 2,
+                        from: "<....>".into(),
+                        to: "K2ABC/P".into(),
+                        command: " ACK".into(),
+                        message: "K2ABC/P ACK ".into(),
+                        ..Default::default()
+                    },
+                ),
+            ],
+            &mut out,
+        );
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert_eq!(out[0].message, "ONE TWO THREE");
+        assert_eq!(out[1].message, "K1ABC/P: K2ABC/P ACK ");
+        assert!(out.iter().all(|r| r.js8.as_ref().unwrap().complete));
+    }
+
+    #[test]
+    fn slot_outputs_follow_input_order() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let mut out = Vec::new();
+        Assembly::default().push_slot(
+            vec![
+                (record(utc, 1500), 3, data("STANDALONE")),
+                (record(utc, 1600), 2, data("ORPHAN")),
+            ],
+            &mut out,
+        );
+        assert_eq!(
+            out.iter().map(|r| r.df_hz).collect::<Vec<_>>(),
+            [1500, 1600]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nearby_cq_and_heartbeat_do_not_block_a_join_in_decode_slot() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            path
+        };
+        let decoder = script(
+            "js8",
+            r#"for wav do :; done
+stamp=${wav#*_}
+stamp=${stamp%.wav}
+case "$wav" in
+  *120000.wav|*120030.wav|*120100.wav)
+    printf '%s  -5  0.0 1500 A  DATA00000001         1   \n' "$stamp"
+    printf '%s\n' '<DecodeFinished>   1'
+    exit ;;
+  *120015.wav) token=2URtg4DOPiD1; df=1508; flags=3 ;;
+  *120045.wav) token=HEARTBEAT001; df=1508; flags=3 ;;
+  *120115.wav) token=DATA00000003; df=1513; flags=2 ;;
+  *) exit 1 ;;
+esac
+printf '%s  -5  0.0 1504 A  DATA00000002         2   \n' "$stamp"
+printf '%s  -5  0.0 %s A  %s         %s   \n' "$stamp" "$df" "$token" "$flags"
+printf '%s\n' '<DecodeFinished>   2'"#,
+        );
+        let text = script(
+            "text",
+            r#"case "$3" in
+  DATA00000001) printf '%s\n' '{"kind":4,"message":"HELLO ","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+  DATA00000002) printf '%s\n' '{"kind":4,"message":"WORLD","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+  2URtg4DOPiD1) printf '%s\n' '{"kind":0,"message":"K1ABC: @ALLCALL CQ DX FN42 ","compound":"K1ABC","from":"","to":"","command":"","extra":"","checksum":0,"cq":true}' ;;
+  HEARTBEAT001) printf '%s\n' '{"kind":0,"message":"K1ABC: @HB HEARTBEAT FN42 ","compound":"K1ABC","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+  DATA00000003) printf '%s\n' '{"kind":4,"message":"OTHER","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+  *) exit 1 ;;
+esac"#,
+        );
+        let mut backend = Js8Backend {
+            decoder,
+            text,
+            dir: tempfile::tempdir().unwrap(),
+            mode: Mode::Js8,
+            slice: "js8".into(),
+            dial_hz: 14_078_000,
+            assembly: Assembly::default(),
+        };
+        let mut decode = |second| {
+            backend
+                .decode_slot(
+                    Slot {
+                        utc: datetime!(2026-12-04 12:00 UTC) + time::Duration::seconds(second),
+                        pcm: vec![0; Mode::Js8.frames_per_slot()],
+                        clipped: 0,
+                    },
+                    &Cancel::new(),
+                )
+                .unwrap()
+                .decodes
+        };
+        for (second, message, cq) in [
+            (0, "K1ABC: @ALLCALL CQ DX FN42 ", true),
+            (30, "K1ABC: @HB HEARTBEAT FN42 ", false),
+        ] {
+            assert!(decode(second).is_empty());
+            let out = decode(second + 15);
+            assert_eq!(out.len(), 2, "{out:?}");
+            assert_eq!(out[0].message, "HELLO WORLD");
+            assert_eq!(out[1].message, message);
+            assert_eq!(out[1].js8.as_ref().unwrap().cq, cq);
+            assert!(out.iter().all(|r| {
+                let meta = r.js8.as_ref().unwrap();
+                meta.complete && !r.low_confidence && meta.frames.iter().all(|f| !f.low_confidence)
+            }));
+        }
+        assert!(decode(60).is_empty());
+        let competing = decode(75);
+        assert_eq!(competing.len(), 2, "{competing:?}");
+        assert!(
+            competing
+                .iter()
+                .all(|r| r.low_confidence && !r.js8.as_ref().unwrap().complete)
         );
     }
 
