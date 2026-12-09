@@ -9,7 +9,8 @@ The source pack selects the ordinary FT8 and FT4 object closure (identified by
 GNU linker maps, plus module/include dependencies). A separate file-only driver
 preserves 41/47/50 FT8 passes and FT4 output. It does not run shared memory,
 multi-mode/GUI decoding, SuperFox or hardware/audio output. Reference waveform
-generation is required internally for subtraction. The simulator targets are
+generation is required internally for subtraction. The adapter can also write
+FT8 and FT4 PCM to a file for transmit preparation. The simulator targets are
 optional and are not installed or distributed as binaries.
 
 The source pack replaces upstream jt9.f90 and decoder.f90 with a smaller
@@ -25,8 +26,8 @@ the distributed pack.
 
 ## Offline rebuild
 
-Install GCC/G++/gfortran, CMake 3.22+, Ninja, Boost headers, FFTW single precision
-with threads, and OpenMP. From this source pack:
+Install GCC/G++/gfortran, CMake 3.22+, Ninja, Python 3, Boost headers, FFTW
+single precision with threads, and OpenMP. From this source pack:
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
