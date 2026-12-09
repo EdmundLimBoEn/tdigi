@@ -34,6 +34,22 @@ pub fn devices() -> Vec<(String, String)> {
         .collect()
 }
 
+pub fn input_info(device_id: &str) -> Result<(u32, usize)> {
+    let device = input_device(device_id)?;
+    let config = device.default_input_config()?;
+    Ok((config.sample_rate(), usize::from(config.channels())))
+}
+
+fn input_device(device_id: &str) -> Result<cpal::Device> {
+    let host = cpal::default_host();
+    let device = if device_id == "default" {
+        host.default_input_device()
+    } else {
+        host.device_by_id(&device_id.parse()?)
+    };
+    device.ok_or_else(|| "pending:radio.audio.input_missing".into())
+}
+
 struct CaptureOwner {
     stop: mpsc::Sender<()>,
     thread: Option<thread::JoinHandle<()>>,
@@ -50,9 +66,16 @@ impl Drop for CaptureOwner {
 
 pub struct CaptureChannel {
     rate: u32,
+    started_utc: time::OffsetDateTime,
     received: mpsc::Receiver<AudioBlock>,
     failed: Arc<AtomicBool>,
     _owner: Arc<CaptureOwner>,
+}
+
+impl CaptureChannel {
+    pub fn started_utc(&self) -> time::OffsetDateTime {
+        self.started_utc
+    }
 }
 
 /// A single capture device can be split into operator-mapped receiver channels.
@@ -157,8 +180,8 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
         .name("receiver-audio-input".into())
         .spawn(
             move || match start_input(&device_id, channels, senders, worker_failed) {
-                Ok((rate, stream)) => {
-                    if ready_tx.send(Ok(rate)).is_ok() {
+                Ok((rate, started_utc, stream)) => {
+                    if ready_tx.send(Ok((rate, started_utc))).is_ok() {
                         let _ = stop_rx.recv();
                     }
                     drop(stream);
@@ -168,7 +191,7 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
                 }
             },
         )?;
-    let rate = ready_rx.recv_timeout(Duration::from_secs(5))??;
+    let (rate, started_utc) = ready_rx.recv_timeout(Duration::from_secs(5))??;
     let owner = Arc::new(CaptureOwner {
         stop: stop_tx,
         thread: Some(worker),
@@ -177,6 +200,7 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
         .into_iter()
         .map(|received| CaptureChannel {
             rate,
+            started_utc,
             received,
             failed: failed.clone(),
             _owner: owner.clone(),
@@ -189,14 +213,8 @@ fn start_input(
     channels: Vec<usize>,
     senders: Vec<mpsc::SyncSender<AudioBlock>>,
     failed: Arc<AtomicBool>,
-) -> Result<(u32, cpal::Stream)> {
-    let host = cpal::default_host();
-    let device = if device_id == "default" {
-        host.default_input_device()
-    } else {
-        host.device_by_id(&device_id.parse()?)
-    }
-    .ok_or("pending:radio.audio.input_missing")?;
+) -> Result<(u32, time::OffsetDateTime, cpal::Stream)> {
+    let device = input_device(device_id)?;
     let config = device.default_input_config()?;
     let count = usize::from(config.channels());
     if channels.iter().any(|&channel| channel >= count) {
@@ -210,8 +228,9 @@ fn start_input(
         SampleFormat::U16 => build::<u16>(&device, &stream_config, channels, senders, failed)?,
         _ => return Err("pending:radio.audio.unsupported_format".into()),
     };
+    let started_utc = time::OffsetDateTime::now_utc();
     stream.play()?;
-    Ok((rate, stream))
+    Ok((rate, started_utc, stream))
 }
 
 fn build<T: SizedSample + Copy>(

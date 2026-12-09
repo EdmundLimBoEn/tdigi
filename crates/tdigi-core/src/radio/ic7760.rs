@@ -95,6 +95,10 @@ impl SerialTransport {
     /// `path` is the OS port for controller USB virtual port A or B.
     /// USB B must be configured for CI-V if virtual port B is selected.
     pub fn open(path: &str, baud: u32) -> Result<Self> {
+        #[cfg(unix)]
+        if path.starts_with("/dev/pts/") {
+            return Self::open_pty(path, baud);
+        }
         let mut port = serialport::new(path, baud)
             .timeout(Duration::from_millis(50))
             .flow_control(serialport::FlowControl::None)
@@ -130,6 +134,59 @@ impl SerialTransport {
     pub fn set_dtr(&mut self, enabled: bool) -> Result<()> {
         self.port.write_data_terminal_ready(enabled)?;
         Ok(())
+    }
+}
+
+/// Live AF is labelled only while the receiver still reports its initial dial.
+#[cfg(feature = "audio-input")]
+pub struct RadioAudioSource {
+    audio: crate::radio::audio::AudioDecodeSource,
+    radio: Ic7760<SerialTransport>,
+    receiver: ReceiverId,
+    frequency_hz: u64,
+    next_check: Instant,
+}
+
+#[cfg(feature = "audio-input")]
+impl RadioAudioSource {
+    pub fn new(
+        audio: crate::radio::audio::AudioDecodeSource,
+        radio: Ic7760<SerialTransport>,
+        receiver: ReceiverId,
+        frequency_hz: u64,
+    ) -> Self {
+        Self {
+            audio,
+            radio,
+            receiver,
+            frequency_hz,
+            next_check: Instant::now() + Duration::from_secs(1),
+        }
+    }
+}
+
+#[cfg(feature = "audio-input")]
+impl crate::source::IqSource for RadioAudioSource {
+    fn info(&self) -> crate::source::SourceInfo {
+        self.audio.info()
+    }
+    fn is_live(&self) -> bool {
+        true
+    }
+    fn is_audio(&self) -> bool {
+        true
+    }
+    fn centre_provenance(&self) -> crate::radio::CentreProvenance {
+        crate::radio::CentreProvenance::Verified
+    }
+    fn read_block(&mut self, cancel: &crate::Cancel) -> Result<Option<crate::source::IqBlock>> {
+        if Instant::now() >= self.next_check {
+            if self.radio.frequency(&self.receiver)? != self.frequency_hz {
+                return Err("pending:ic7760.frequency_changed".into());
+            }
+            self.next_check = Instant::now() + Duration::from_secs(1);
+        }
+        self.audio.read_block(cancel)
     }
 }
 

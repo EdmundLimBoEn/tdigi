@@ -58,6 +58,35 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `pending:radio.audio.cancelled` | Audio capture was cancelled before a receiver opened. |
 | `pending:radio.audio.receiver_unavailable` | The selected audio channel is missing or already open. |
 
+## IC-7760 receiver settings
+
+| Key | Context |
+| --- | --- |
+| `pending:ic7760.option` | Radio source label in the source picker. |
+| `pending:ic7760.port` | Controller USB serial device path. |
+| `pending:ic7760.virtual_port` | Controller virtual USB port selection. |
+| `pending:ic7760.usb_a` | Virtual port A option. |
+| `pending:ic7760.usb_b` | Virtual port B option. |
+| `pending:ic7760.address` | CI-V address entered in hexadecimal. |
+| `pending:ic7760.baud` | Serial port baud rate. |
+| `pending:ic7760.ptt_method` | PTT method setting. |
+| `pending:ic7760.ptt_cat` | CI-V PTT option. |
+| `pending:ic7760.ptt_rts` | RTS PTT option. |
+| `pending:ic7760.ptt_dtr` | DTR PTT option. |
+| `pending:ic7760.audio_device` | Receive audio input device. |
+| `pending:ic7760.audio_default` | System default input device. |
+| `pending:ic7760.audio_scan` | Refresh input devices. |
+| `pending:ic7760.audio_channel` | Explicit input channel index. |
+| `pending:ic7760.receiver` | Main or Sub receiver selection. |
+| `pending:ic7760.main` | Main receiver option. |
+| `pending:ic7760.sub` | Sub receiver option. |
+| `pending:ic7760.invalid_settings` | Invalid radio connection settings. |
+| `pending:ic7760.use_radio_tuning` | Frequency and sample rate are controlled by the radio and input device. |
+| `pending:ic7760.frequency_changed` | The rig's observed dial changed during setup or reception. |
+| `pending:ic7760.audio_rate_changed` | Input device sample rate differs from the selected setting. |
+| `pending:ic7760.audio_unavailable` | Audio input is not compiled into this build. |
+| `pending:ic7760.cli` | CLI source diagnostic prefix. |
+
 FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existing Mode column.
 
 | File and line | Text | Purpose |
