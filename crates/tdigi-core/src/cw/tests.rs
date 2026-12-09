@@ -297,6 +297,85 @@ fn iq_file_speeds() {
 }
 
 #[test]
+fn two_receiver_channels_merge_tagged_decodes_and_isolate_failure() {
+    use crate::radio::{
+        interfaces::{ReceiverBank, ReceiverId},
+        loopback::{LoopbackBank, LoopbackReceiver},
+        multichannel::{ChannelEvent, ChannelIdentity, DecodeChannel, run_channels},
+    };
+
+    let samples = iq("CQ TEST", 20.0, OFFSET as f32 + 700.0, f32::INFINITY, 0.0);
+    let blocks = samples.len().div_ceil(16_384);
+    let receiver = |id: &str, center: i64, failure| LoopbackReceiver {
+        id: ReceiverId(id.into()),
+        info: SourceInfo {
+            rate_hz: RATE,
+            rf_center_hz: center,
+            start_utc: START,
+        },
+        samples: samples.clone(),
+        fail_after_blocks: failure,
+    };
+    let mut bank = LoopbackBank::new(vec![
+        receiver("main", 7_000_000, Some(blocks)),
+        receiver("sub", 14_000_000, None),
+    ])
+    .unwrap();
+    let cancel = Cancel::new();
+    let channels = ["main", "sub"]
+        .into_iter()
+        .map(|id| {
+            let receiver_id = ReceiverId(id.into());
+            let source = bank.open_iq(&receiver_id, &cancel).unwrap();
+            let session = Session::new_multi(
+                source,
+                &[Slice {
+                    name: "cw".into(),
+                    mode: Mode::Cw,
+                    decoder: "cw".into(),
+                    offset_hz: OFFSET,
+                }],
+                Path::new("nonexistent-jt9"),
+            )
+            .unwrap();
+            DecodeChannel {
+                identity: ChannelIdentity {
+                    radio_id: "test-radio".into(),
+                    receiver_id,
+                    channel_id: id.into(),
+                },
+                session,
+            }
+        })
+        .collect();
+    let mut decoded = std::collections::HashMap::<String, (i64, String)>::new();
+    let mut finished = std::collections::HashMap::new();
+    run_channels(channels, &cancel, |event| match event {
+        ChannelEvent::Event {
+            identity,
+            event: SessionEvent::Decode(ReceiveRecord::Cw(record)),
+        } => {
+            assert_eq!(identity.radio_id, "test-radio");
+            assert_eq!(identity.channel_id, identity.receiver_id.0);
+            let entry = decoded
+                .entry(identity.channel_id)
+                .or_insert_with(|| (record.dial_hz, String::new()));
+            assert_eq!(entry.0, record.dial_hz);
+            entry.1.push_str(&record.event.text);
+        }
+        ChannelEvent::Finished { identity, result } => {
+            finished.insert(identity.channel_id, result.is_ok());
+        }
+        _ => {}
+    })
+    .unwrap();
+    assert_eq!(decoded.get("main"), Some(&(7_007_000, "CQ TEST".into())));
+    assert_eq!(decoded.get("sub"), Some(&(14_007_000, "CQ TEST".into())));
+    assert_eq!(finished.get("main"), Some(&false));
+    assert_eq!(finished.get("sub"), Some(&true));
+}
+
+#[test]
 fn mutations_fail() {
     let samples = iq("CQ TEST", 20.0, OFFSET as f32 + 700.0, f32::INFINITY, 0.0);
     assert_eq!(text(&decode_iq(&samples, OFFSET)), "CQ TEST");
