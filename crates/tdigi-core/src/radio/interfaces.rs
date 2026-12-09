@@ -1,7 +1,7 @@
 //! Separate receive, control and sample-output interfaces.
 use crate::{Cancel, Result, source::IqSource};
 use num_complex::Complex32;
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 /// An ID is scoped to a single radio and must remain stable while it is open.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -141,6 +141,7 @@ pub trait PttControl: Send + Sync {
 /// normally and reports late errors. Neither operation keys PTT.
 pub trait TxAudioSink: Send {
     fn rate_hz(&self) -> u32;
+    fn stop_handle(&self) -> Arc<dyn TxAudioStop>;
     fn write_audio(&mut self, samples: &[f32], cancel: &Cancel, deadline: Instant) -> Result<()>;
     fn finish(&mut self, cancel: &Cancel, deadline: Instant) -> Result<()>;
     fn abort(&mut self, deadline: Instant) -> Result<()>;
