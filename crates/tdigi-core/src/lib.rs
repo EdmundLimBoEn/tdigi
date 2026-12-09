@@ -1,3 +1,4 @@
+pub mod awards;
 pub mod bands;
 pub mod config;
 pub mod cw;
