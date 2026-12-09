@@ -66,7 +66,12 @@ fn ft4_audio_source_reaches_the_real_decoder() {
     let session = Session::new_multi(Box::new(source), &[slice], &decoder).unwrap();
     let mut records = Vec::new();
     session
-        .run(&Cancel::new(), |record| records.push(record))
+        .run_observed(
+            &Cancel::new(),
+            |record| records.push(record),
+            |diagnostic| panic!("unexpected diagnostic: {diagnostic:?}"),
+            Some(&mut |_, _| panic!("audio must not produce an IQ spectrum")),
+        )
         .unwrap();
     assert!(
         records
