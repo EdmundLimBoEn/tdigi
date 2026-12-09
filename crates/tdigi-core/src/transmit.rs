@@ -1,6 +1,7 @@
 //! Transmit scheduling and signal preparation.
 
 pub mod controller;
+pub mod rigctld;
 pub mod safety;
 
 use crate::{Cancel, Result, decoder::Mode, decoder_process::ProcessTree};
