@@ -10,6 +10,7 @@ pub mod interfaces;
 pub mod loopback;
 pub mod multichannel;
 pub mod registry;
+pub mod rigctld;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
