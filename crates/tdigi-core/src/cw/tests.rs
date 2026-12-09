@@ -375,6 +375,111 @@ fn two_receiver_channels_merge_tagged_decodes_and_isolate_failure() {
     assert_eq!(finished.get("sub"), Some(&true));
 }
 
+#[cfg(unix)]
+#[test]
+fn failed_decoder_does_not_cancel_another_receiver() {
+    use crate::radio::{
+        interfaces::ReceiverId,
+        loopback::LoopbackRadio,
+        multichannel::{ChannelEvent, ChannelIdentity, DecodeChannel, run_channels},
+    };
+    use std::{
+        os::unix::fs::PermissionsExt,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
+
+    struct Gated {
+        source: LoopbackRadio,
+        gate: Arc<AtomicBool>,
+    }
+    impl IqSource for Gated {
+        fn info(&self) -> SourceInfo {
+            self.source.info()
+        }
+        fn read_block(&mut self, cancel: &Cancel) -> crate::Result<Option<IqBlock>> {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !self.gate.load(Ordering::Acquire) && !cancel.is_cancelled() {
+                if Instant::now() >= deadline {
+                    return Err("test gate timed out".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.source.read_block(cancel)
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let decoder = temp.path().join("jt9-fails");
+    std::fs::write(&decoder, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&decoder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let info = SourceInfo {
+        rate_hz: RATE,
+        rf_center_hz: 7_000_000,
+        start_utc: START,
+    };
+    let bad = LoopbackRadio::new(info, vec![Complex32::new(0.0, 0.0); RATE as usize * 15]).unwrap();
+    let gate = Arc::new(AtomicBool::new(false));
+    let good = Gated {
+        source: LoopbackRadio::new(
+            SourceInfo {
+                rf_center_hz: 14_000_000,
+                ..info
+            },
+            iq("CQ TEST", 20.0, OFFSET as f32 + 700.0, f32::INFINITY, 0.0),
+        )
+        .unwrap(),
+        gate: gate.clone(),
+    };
+    let channel = |id: &str, source: Box<dyn IqSource>, mode, decoder_name: &str| DecodeChannel {
+        identity: ChannelIdentity {
+            radio_id: "test-radio".into(),
+            receiver_id: ReceiverId(id.into()),
+            channel_id: id.into(),
+        },
+        session: Session::new_multi(
+            source,
+            &[Slice {
+                name: id.into(),
+                mode,
+                decoder: decoder_name.into(),
+                offset_hz: OFFSET,
+            }],
+            &decoder,
+        )
+        .unwrap(),
+    };
+    let channels = vec![
+        channel("bad", Box::new(bad), Mode::Ft8, "jt9"),
+        channel("good", Box::new(good), Mode::Cw, "cw"),
+    ];
+    let cancel = Cancel::new();
+    let mut text = String::new();
+    let mut failed = false;
+    let mut completed = false;
+    run_channels(channels, &cancel, |event| match event {
+        ChannelEvent::Finished { identity, result } if identity.channel_id == "bad" => {
+            failed = result.is_err();
+            gate.store(true, Ordering::Release);
+        }
+        ChannelEvent::Finished { identity, result } if identity.channel_id == "good" => {
+            completed = result.is_ok()
+        }
+        ChannelEvent::Event {
+            identity,
+            event: SessionEvent::Decode(ReceiveRecord::Cw(record)),
+        } if identity.channel_id == "good" => text.push_str(&record.event.text),
+        _ => {}
+    })
+    .unwrap();
+    assert!(failed && completed);
+    assert!(!cancel.is_cancelled());
+    assert_eq!(text, "CQ TEST");
+}
+
 #[test]
 fn mutations_fail() {
     let samples = iq("CQ TEST", 20.0, OFFSET as f32 + 700.0, f32::INFINITY, 0.0);

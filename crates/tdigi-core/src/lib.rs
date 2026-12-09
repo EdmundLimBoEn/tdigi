@@ -40,8 +40,14 @@ impl std::fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
+#[derive(Default)]
+struct CancelState {
+    cancelled: AtomicBool,
+    parent: Option<Arc<CancelState>>,
+}
+
 #[derive(Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel(Arc<CancelState>);
 
 impl Cancel {
     pub fn new() -> Self {
@@ -49,10 +55,43 @@ impl Cancel {
     }
 
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.0.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// Parent cancellation propagates to the child, not the other way around.
+    pub fn child(&self) -> Self {
+        Self(Arc::new(CancelState {
+            cancelled: AtomicBool::new(false),
+            parent: Some(self.0.clone()),
+        }))
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        let mut state = Some(&*self.0);
+        while let Some(current) = state {
+            if current.cancelled.load(Ordering::Relaxed) {
+                return true;
+            }
+            state = current.parent.as_deref();
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+
+    #[test]
+    fn child_cancellation_is_isolated_and_parent_cancellation_propagates() {
+        let parent = Cancel::new();
+        let first = parent.child();
+        let grandchild = first.child();
+        let second = parent.child();
+        first.cancel();
+        assert!(first.is_cancelled() && grandchild.is_cancelled());
+        assert!(!parent.is_cancelled() && !second.is_cancelled());
+        parent.cancel();
+        assert!(second.is_cancelled());
     }
 }
