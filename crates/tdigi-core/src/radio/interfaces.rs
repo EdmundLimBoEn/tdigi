@@ -43,7 +43,7 @@ pub struct RigState {
     pub mode: String,
     pub split: bool,
     pub power: Option<PowerSetting>,
-    pub ptt: bool,
+    pub ptt: Option<bool>,
 }
 
 /// A device's native scale is not a calibrated RF output measurement.
@@ -60,7 +60,6 @@ pub trait RigControl: Send {
     fn set_mode(&mut self, mode: &str) -> Result<()>;
     fn set_split(&mut self, enabled: bool) -> Result<()>;
     fn set_power(&mut self, power: PowerSetting) -> Result<()>;
-    fn set_ptt(&mut self, enabled: bool) -> Result<()>;
 }
 
 /// Operations for radios with separately controlled receivers, such as Main

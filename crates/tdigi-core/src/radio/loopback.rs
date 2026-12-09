@@ -273,6 +273,7 @@ pub struct LoopbackRadio {
     input: Vec<Complex32>,
     position: usize,
     rig: RigState,
+    tx: LoopbackTx,
     audio: LoopbackAudioSink,
     iq: Vec<Complex32>,
 }
@@ -283,6 +284,8 @@ impl LoopbackRadio {
         if info.rf_center_hz <= 0 || input.iter().any(|v| !v.re.is_finite() || !v.im.is_finite()) {
             return Err("invalid loopback input".into());
         }
+        let tx = LoopbackTx::default();
+        let audio = tx.audio_sink(info.rate_hz)?;
         Ok(Self {
             info,
             input,
@@ -292,13 +295,10 @@ impl LoopbackRadio {
                 mode: "USB".into(),
                 split: false,
                 power: Some(PowerSetting::Milliwatts(0)),
-                ptt: false,
+                ptt: Some(false),
             },
-            audio: LoopbackAudioSink {
-                rate_hz: info.rate_hz,
-                audio: Arc::default(),
-                stopped: Arc::default(),
-            },
+            tx,
+            audio,
             iq: Vec::new(),
         })
     }
@@ -310,6 +310,9 @@ impl LoopbackRadio {
             .try_lock()
             .map_err(|_| "loopback capture busy")?
             .clone())
+    }
+    pub fn ptt(&self) -> LoopbackPtt {
+        self.tx.ptt()
     }
     pub fn captured_iq(&self) -> &[Complex32] {
         &self.iq
@@ -337,7 +340,9 @@ impl IqSource for LoopbackRadio {
 
 impl RigControl for LoopbackRadio {
     fn state(&mut self) -> Result<RigState> {
-        Ok(self.rig.clone())
+        let mut state = self.rig.clone();
+        state.ptt = Some(self.tx.is_keyed());
+        Ok(state)
     }
     fn set_frequency(&mut self, hz: u64) -> Result<()> {
         if hz == 0 {
@@ -363,10 +368,6 @@ impl RigControl for LoopbackRadio {
             return Err("invalid native power level".into());
         }
         self.rig.power = Some(power);
-        Ok(())
-    }
-    fn set_ptt(&mut self, enabled: bool) -> Result<()> {
-        self.rig.ptt = enabled;
         Ok(())
     }
 }
@@ -474,6 +475,35 @@ mod tests {
     }
 
     #[test]
+    fn delayed_key_and_busy_audio_stop_leave_no_new_output() {
+        let radio = LoopbackTx::default();
+        let ptt = radio.ptt();
+        let stale = ptt.prepare_key().unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                barrier.wait();
+                ptt.key(stale, deadline())
+            });
+            ptt.release(deadline()).unwrap();
+            barrier.wait();
+            assert!(worker.join().unwrap().is_err());
+        });
+        assert!(!radio.is_keyed());
+
+        let mut sink = radio.audio_sink(48_000).unwrap();
+        let stop = sink.stop_handle();
+        let held = radio.audio.lock().unwrap();
+        assert!(stop.stop(deadline()).is_err());
+        drop(held);
+        assert!(
+            sink.write_audio(&[0.5], &Cancel::new(), deadline())
+                .is_err()
+        );
+        assert!(radio.captured_audio().unwrap().is_empty());
+    }
+
+    #[test]
     fn receiver_failure_does_not_stop_another_band() {
         let info = SourceInfo {
             rate_hz: 48_000,
@@ -533,7 +563,8 @@ mod tests {
         assert_eq!((block.first_index, block.samples.len()), (0, 16_384));
         radio.set_frequency(7_074_000).unwrap();
         radio.set_split(true).unwrap();
-        radio.set_ptt(true).unwrap();
+        let ptt = radio.ptt();
+        ptt.key(ptt.prepare_key().unwrap(), deadline()).unwrap();
         radio
             .write_audio(&[0.25, -0.5], &cancel, deadline())
             .unwrap();
@@ -545,7 +576,7 @@ mod tests {
         assert!(radio.read_block(&cancel).unwrap().is_none());
         assert_eq!(radio.info(), info);
         assert_eq!(radio.state().unwrap().frequency_hz, 7_074_000);
-        assert!(radio.state().unwrap().split && radio.state().unwrap().ptt);
+        assert!(radio.state().unwrap().split && radio.state().unwrap().ptt == Some(true));
         assert_eq!(radio.captured_audio().unwrap(), [0.25, -0.5]);
         assert_eq!(radio.captured_iq(), &[sample]);
     }
