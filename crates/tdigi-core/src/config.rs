@@ -2,23 +2,25 @@
 
 use crate::{
     Cancel, Result,
+    decoder::{Depth, Mode},
     slice::validate_channel,
     source::{
         FileFormat, FileSource, Gain, IqSource, ReceiverProfile, RtlConfig, RtlSource, SourceInfo,
     },
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     Cf32le,
     S16le,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {
     Tuner,
@@ -26,36 +28,38 @@ pub enum Profile {
     Converter,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(rename = "station")]
-    _station: Option<Station>,
+    pub(crate) _station: Option<Station>,
     #[serde(deserialize_with = "deserialize_swl")]
     swl: bool,
     pub source: Source,
     pub slices: Vec<Slice>,
+    #[serde(skip)]
+    pub depth: Depth,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Station {
+pub(crate) struct Station {
     #[serde(rename = "call")]
-    _call: String,
+    pub(crate) _call: String,
     #[serde(rename = "tz")]
-    _tz: String,
+    pub(crate) _tz: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slice {
     pub name: String,
-    pub mode: String,
+    pub mode: Mode,
     pub offset_hz: i64,
     pub decoder: String,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Source {
     File {
@@ -100,6 +104,24 @@ pub enum SoapyGain {
     Auto,
     DriverDefault,
     ManualDb(f64),
+}
+
+impl Serialize for SoapyGain {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => serializer.serialize_str("auto"),
+            Self::DriverDefault => serializer.serialize_str("driver_default"),
+            Self::ManualDb(db) => {
+                use serde::ser::SerializeStruct;
+                let mut map = serializer.serialize_struct("GainYaml", 1)?;
+                map.serialize_field("manual_db", db)?;
+                map.end()
+            }
+        }
+    }
 }
 
 impl SoapyGain {
@@ -181,7 +203,14 @@ impl Source {
                     return Err("manual gain must be finite".into());
                 }
             }
-            Self::File { .. } => {}
+            Self::File {
+                path, start_utc, ..
+            } => {
+                if path.as_os_str().is_empty() {
+                    return Err("IQ file path must be nonempty".into());
+                }
+                OffsetDateTime::parse(start_utc, &Rfc3339)?;
+            }
         }
         Ok(())
     }
@@ -240,6 +269,10 @@ impl Source {
 }
 
 impl Config {
+    pub fn station_call(&self) -> Option<&str> {
+        self._station.as_ref().map(|station| station._call.as_str())
+    }
+
     /// Construct a receive-only configuration from already parsed command-line fields.
     pub fn new(source: Source, slices: Vec<Slice>) -> Self {
         Self {
@@ -247,10 +280,12 @@ impl Config {
             swl: true,
             source,
             slices,
+            depth: Depth::Normal,
         }
     }
 
     /// Replace the desktop receiver settings only after the whole new plan validates.
+    /// The current picker edits the primary (first) slice; other offsets come from the plan.
     pub fn apply_receiver(
         &mut self,
         rate: u32,
@@ -259,9 +294,7 @@ impl Config {
         gain: Option<SoapyGain>,
     ) -> Result<()> {
         let mut next = self.clone();
-        let [slice] = next.slices.as_mut_slice() else {
-            return Err("expected one receive slice".into());
-        };
+        let slice = next.slices.first_mut().ok_or("expected a receive slice")?;
         slice.offset_hz = offset_hz;
         match &mut next.source {
             Source::File {
@@ -308,7 +341,7 @@ fn auto_gain() -> String {
     "auto".into()
 }
 
-fn deserialize_swl<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn deserialize_swl<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<bool, D::Error> {
     struct SwlVisitor;
@@ -328,7 +361,7 @@ fn deserialize_swl<'de, D: serde::Deserializer<'de>>(
     deserializer.deserialize_any(SwlVisitor)
 }
 
-pub fn parse_config(input: &str) -> Result<Config> {
+pub(crate) fn parse_legacy_config(input: &str) -> Result<Config> {
     let mut options = serde_saphyr::Options::default();
     options.strict_booleans = true;
     let config: Config = serde_saphyr::from_str_with_options(input, options)?;
@@ -336,7 +369,14 @@ pub fn parse_config(input: &str) -> Result<Config> {
     Ok(config)
 }
 
-pub fn load_config(path: &Path) -> Result<Config> {
+pub fn parse_config(input: &str) -> Result<Config> {
+    if crate::settings::version(input)?.is_some() {
+        return crate::settings::Settings::parse(input)?.runtime();
+    }
+    parse_legacy_config(input)
+}
+
+pub(crate) fn read_file(path: &Path) -> Result<String> {
     use std::io::Read;
     let not_regular = || format!("not a regular config file: {}", path.display());
     if !path.metadata()?.is_file() {
@@ -349,12 +389,31 @@ pub fn load_config(path: &Path) -> Result<Config> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK);
     }
-    let mut file = options.open(path)?;
+    // A reader that omits FILE_SHARE_DELETE makes MoveFileEx(REPLACE_EXISTING)
+    // fail with ERROR_ACCESS_DENIED. Share delete so a load cannot block a save.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        const FILE_SHARE_DELETE: u32 = 4;
+        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
+    }
+    let file = options.open(path)?;
     if !file.metadata()?.is_file() {
         return Err(not_regular().into());
     }
     let mut input = String::new();
-    file.read_to_string(&mut input)?;
+    file.take(crate::settings::MAX_CONFIG_BYTES as u64 + 1)
+        .read_to_string(&mut input)?;
+    if input.len() > crate::settings::MAX_CONFIG_BYTES {
+        return Err("config file exceeds size limit".into());
+    }
+    Ok(input)
+}
+
+pub fn load_config(path: &Path) -> Result<Config> {
+    let input = read_file(path)?;
     let mut config = parse_config(&input)?;
     if let Source::File { path: iq, .. } = &mut config.source {
         *iq = path.parent().unwrap_or(Path::new(".")).join(&*iq);
@@ -366,24 +425,34 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
     if !config.swl {
         return Err("SWL must be true".into());
     }
-    let [slice] = config.slices.as_slice() else {
-        return Err("M1 requires exactly one slice".into());
-    };
-    if slice.mode != "FT8" || slice.decoder != "jt9" || slice.name.trim().is_empty() {
-        return Err("M1 requires a named FT8 USB slice using jt9".into());
-    }
     if config.source.is_live() != live {
         return Err("source type does not match replay/live command".into());
     }
     config.source.validate_settings()?;
     let (rate, center) = config.source.rate_and_center();
-    validate_channel(rate, slice.offset_hz)?;
-    if center <= 0
-        || center
-            .checked_add(slice.offset_hz)
-            .is_none_or(|dial| dial <= 0)
-    {
-        return Err("invalid RF center or dial frequency".into());
+    validate_slices(&config.slices, rate, center)
+}
+
+pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Result<()> {
+    if slices.is_empty() {
+        return Err("at least one receive slice is required".into());
+    }
+    let mut names = HashSet::new();
+    for slice in slices {
+        let expected = if slice.mode == Mode::Cw { "cw" } else { "jt9" };
+        if slice.decoder != expected || slice.name.trim().is_empty() || !names.insert(&slice.name) {
+            return Err(
+                "receive slices require unique nonempty names and a matching decoder".into(),
+            );
+        }
+        validate_channel(rate, slice.offset_hz)?;
+        if center <= 0
+            || center
+                .checked_add(slice.offset_hz)
+                .is_none_or(|dial| dial <= 0)
+        {
+            return Err("invalid RF center or dial frequency".into());
+        }
     }
     Ok(())
 }
@@ -578,11 +647,76 @@ mod tests {
             good.replace("swl: true", "swl: on"),
             good.replace("swl: true", ""),
             good.replace("swl: true", "swl: true\nptt: true"),
-            good.replace("mode: FT8", "mode: FT4"),
+            good.replace("mode: FT8", "mode: JS8"),
+            good.replace("mode: FT8", "mode: ft4"),
         ] {
             assert!(parse_config(&bad).map_or(true, |c| validate(&c, false).is_err()));
         }
     }
+
+    #[test]
+    fn multiple_receive_slices_are_strict_and_applied_atomically() {
+        let yaml = include_str!("../../../examples/m1-file.yaml").replace(
+            "decoder: jt9}]",
+            "decoder: jt9}, {name: ft4, mode: FT4, offset_hz: 30000, decoder: jt9}]",
+        );
+        let mut config = parse_config(&yaml).unwrap();
+        validate(&config, false).unwrap();
+        assert_eq!(config.slices[0].mode, Mode::Ft8);
+        assert_eq!(config.slices[1].mode, Mode::Ft4);
+        config
+            .apply_receiver(240_000, 14_050_000, 20_000, None)
+            .unwrap();
+        assert_eq!(config.slices[0].offset_hz, 20_000);
+        assert_eq!(config.slices[1].offset_hz, 30_000);
+        let mut live = parse_config(&include_str!("../../../examples/m1-rtl-tcp.yaml").replace(
+            "decoder: jt9}]",
+            "decoder: jt9}, {name: ft4, mode: FT4, offset_hz: 200000, decoder: jt9}]",
+        ))
+        .unwrap();
+        validate(&live, true).unwrap();
+        // The primary still fits the reduced sample rate; the secondary does not.
+        assert!(live.apply_receiver(240_000, 14_050_000, 0, None).is_err());
+        assert_eq!(live.source.rate_and_center(), (2_048_000, 14_050_000));
+        assert_eq!(live.slices[0].offset_hz, 24_000);
+        assert_eq!(live.slices[1].offset_hz, 200_000);
+        for bad in [
+            yaml.replace("name: ft4", "name: ft8"),
+            yaml.replace("name: ft4", "name: ''"),
+            yaml.replace("mode: FT4", "mode: CW"),
+            yaml.replace("mode: FT4", "mode: FT4, bandwidth: 3000"),
+            yaml.replace("offset_hz: 30000", "offset_hz: 120000"),
+            yaml.replace("offset_hz: 30000", "offset_hz: 3.5"),
+            yaml.replace("decoder: jt9}]", "decoder: other}]"),
+            yaml.lines()
+                .filter(|line| !line.starts_with("slices:"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\nslices: []\n",
+        ] {
+            assert!(
+                parse_config(&bad).map_or(true, |config| validate(&config, false).is_err()),
+                "accepted {bad}"
+            );
+        }
+    }
+    #[test]
+    fn cw_configuration_requires_its_in_tree_decoder() {
+        let yaml = include_str!("../../../examples/m1-file.yaml")
+            .replace("mode: FT8", "mode: CW")
+            .replace("decoder: jt9", "decoder: cw");
+        let config = parse_config(&yaml).unwrap();
+        assert_eq!(config.slices[0].mode, Mode::Cw);
+        validate(&config, false).unwrap();
+        assert!(
+            validate(
+                &parse_config(&yaml.replace("decoder: cw", "decoder: jt9")).unwrap(),
+                false
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn live_config_radio_options() {
         let good = include_str!("../../../examples/m1-rtl-tcp.yaml");

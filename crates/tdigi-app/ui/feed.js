@@ -1,57 +1,189 @@
+import { HighlightReducer } from "./highlights.js";
+import { modes, configuredSlices, plannedSlices, sessionPlan, modeKey, freq, groupedFreq } from "./modes.js";
+
 const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
   timeZone, year: "numeric", month: "2-digit", day: "2-digit",
   hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
 });
 const utc = formatter("UTC"), sgt = formatter("Asia/Singapore");
-
-export function cells(record) {
-  const time = new Date(record.slotUtc);
-  return [
-    utc.format(time), sgt.format(time), record.mode,
-    ((record.dialHz + record.dfHz) / 1e6).toFixed(6),
-    String(record.dfHz), String(record.snrDb), record.dtS.toFixed(2), record.message
-  ];
-}
 const cq = record => /^CQ(?:\s|$)/.test(record.message);
+
+// CW events are characters/prosigns; keep them as raw records but present
+// contiguous text by slice. A long silent interval starts a new line.
+function cwLines(records) {
+  const lines = [], latest = new Map(), pendingSpaces = new Set();
+  for (const record of records) {
+    if (record.message === " ") {
+      pendingSpaces.add(record.slice);
+      continue;
+    }
+    const stamp = Date.parse(record.slotUtc);
+    const start = Date.parse(record.markStartUtc ?? record.slotUtc);
+    let line = latest.get(record.slice);
+    const gap = Math.max(3000, 16800 / (record.wpm || 20));
+    if (!line || start - line.lastStamp > gap || record.dialHz !== line.dialHz
+        || Math.abs(record.dfHz - line.dfHz) > 100) {
+      line = { ...record, message: "", lastStamp: stamp };
+      lines.push(line);
+      latest.set(record.slice, line);
+    } else if (pendingSpaces.has(record.slice)) {
+      line.message += " ";
+    }
+    pendingSpaces.delete(record.slice);
+    line.message += record.message;
+    line.lastStamp = stamp;
+  }
+  return lines;
+}
+
+function element(tag, className, content) {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (content != null) node.textContent = content;
+  return node;
+}
 
 export class Feed {
   constructor() {
-    this.body = document.querySelector("#feed tbody");
+    this.grid = document.getElementById("panels");
     this.filter = document.getElementById("filter");
-    this.filter.onchange = () => this.render(this.records ?? [], true);
+    this.filter.onchange = () => this.render(this.records ?? [], this.state, true);
+    this.panels = new Map();
+    this.highlights = new HighlightReducer();
+    for (const mode of modes) {
+      const pane = element("section", "pane h-" + mode.key);
+      pane.dataset.mode = mode.name;
+      pane.setAttribute("aria-label", mode.name);
+      const header = element("header", "ph");
+      const meta = element("span", "meta");
+      const engine = element("span", "engine");
+      header.append(element("span", "m " + mode.key, mode.name), meta, engine);
+      const cols = element("tr", "cols");
+      for (const [name, key] of mode.columns) {
+        const th = element("th", key, name);
+        th.scope = "col";
+        cols.append(th);
+      }
+      const table = element("table", "decode-table");
+      table.setAttribute("aria-label", mode.name);
+      const head = element("thead", "");
+      head.append(cols);
+      const body = element("tbody", "");
+      table.append(head, body);
+      const rows = element("div", "rows");
+      rows.tabIndex = 0;
+      rows.setAttribute("aria-label", mode.name + " Activity");
+      const empty = element("p", "empty");
+      rows.append(table, empty);
+      pane.append(header);
+      pane.append(rows);
+      this.grid.append(pane);
+      this.panels.set(mode.key, { pane, meta, engine, rows, body, empty, columns: mode.columns });
+    }
   }
-  render(records, force = false) {
-    const key = records.length ? records.at(-1).sequence : null;
+
+  setPreferences(snapshot) {
+    this.preferences = snapshot;
+    this.render(this.records ?? [], this.state);
+  }
+
+  render(records, state, force = false) {
+    if (!state) return;
+    const slices = configuredSlices(state);
+    const planned = plannedSlices(state);
+    const call = this.preferences && this.preferences.revision === state.configRevision ? this.preferences.settings.station.call : sessionPlan(state)?.stationCall;
+    const rules = this.preferences?.settings.highlights;
+    this.highlights.ingest(records, state.sessionId);
+    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.sliceStates, state.effective?.decoderPath, state.decodingPaused, state.sessionId, state.phase, state.configRevision, state.sessionRevision, this.preferences?.revision]);
     if (!force && key === this.key) return;
     this.key = key;
     this.records = records;
-    const visible = this.filter.value === "cq" ? records.filter(cq) : records;
-    const fragment = document.createDocumentFragment();
-    for (const record of [...visible].reverse()) {
-      const row = document.createElement("tr");
-      row.dataset.session = record.sessionId;
-      if (cq(record)) row.className = "cq";
-      for (const value of cells(record)) {
-        const cell = document.createElement("td");
-        cell.textContent = value;
-        row.append(cell);
+    this.state = state;
+
+    for (const [mode, panel] of this.panels) {
+      const configured = slices.filter(slice => slice.key === mode);
+      const superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== (state.planRevision ?? state.configRevision);
+      const retained = superseded ? [] : records.filter(record => modeKey(record.mode) === mode &&
+        (sessionPlan(state)?.source === "file" || !sessionPlan(state)?.source || configured.some(slice => slice.dialHz === record.dialHz)));
+      const lines = mode === "cw" ? cwLines(retained) : retained;
+      const visible = this.filter.value === "cq" && mode !== "cw" ? lines.filter(cq) : lines;
+      panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
+      const pauseLabels = {outsideUsableSpan: "Outside usable span", centreUnverified: "Centre unverified"};
+      const paused = configured.filter(slice => pauseLabels[slice.phase]);
+      const available = state.phase === "running" && !state.decodingPaused && configured.some(slice => slice.decoderAvailable && slice.phase === "capturing");
+      const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);
+      panel.pane.dataset.active = String(available);
+      panel.pane.classList.toggle("inactive", !available);
+      const latestCw = mode === "cw" ? retained.at(-1) : null;
+      const count = available ? (latestCw?.wpm != null ? "~" + Math.round(latestCw.wpm) + " WPM" : retained.length + " decodes") : "Inactive";
+      const reasons = [...new Set(paused.map(slice => pauseLabels[slice.phase]))];
+      panel.meta.textContent = displayed.length ? displayed.map(slice => groupedFreq(slice.dialHz)).join(" / ") + " · " +
+        (configured.length && paused.length === configured.length ? reasons.join(" / ") : [count, ...reasons].join(" · ")) : "Inactive";
+      panel.meta.title = panel.meta.textContent;
+      panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
+      panel.engine.title = configured.length && mode !== "cw" ? state.effective?.decoderPath ?? "" : "";
+      const fragment = document.createDocumentFragment();
+      for (const record of [...visible].reverse()) {
+        const row = element("tr", "row");
+        row.dataset.session = record.sessionId;
+        row.dataset.mode = record.mode;
+        const highlight = this.highlights.classify(record, call, rules);
+        if (highlight) {
+          row.classList.add(highlight.rule === "own_call" ? "own" : highlight.rule);
+          if (highlight.fg && highlight.bg) {
+            row.dataset.highlight = highlight.rule;
+            const defaults = {cq:["#86efac","#123326"],own_call:["#fda4af","#3f1320"],new_grid:["#fdba74","#3a2710"],new_dxcc:["#fdba74","#3a2710"]};
+            const [fg,bg] = defaults[highlight.rule];
+            if (highlight.fg.toLowerCase() !== fg || highlight.bg.toLowerCase() !== bg) row.dataset.customHighlight = "true";
+            row.style.setProperty("--highlight-fg",highlight.fg);
+            row.style.setProperty("--highlight-bg",highlight.bg);
+          }
+          row.title = highlight.label;
+        }
+        const stamp = new Date(record.slotUtc);
+        for (const [, key] of panel.columns) {
+          let cell;
+          if (key === "utc" || key === "sgt") {
+            const full = (key === "utc" ? utc : sgt).format(stamp);
+            cell = element("td", key, full.match(/\d{2}:\d{2}:\d{2}/)[0].slice(0,5).replace(":", ""));
+            cell.title = full;
+          } else if (key === "fr") {
+            const absolute = record.dialHz + (record.mode === "CW" ? record.toneHz ?? record.dfHz : record.dfHz);
+            cell = element("td", key, mode === "ft8" || mode === "ft4" ? String(record.dfHz) : groupedFreq(absolute));
+            cell.title = freq(absolute);
+            cell.dataset.dfHz = record.dfHz;
+          } else if (key === "db") {
+            cell = element("td", key, record.snrDb == null ? "—" : (record.snrDb >= 0 ? "+" : "") + record.snrDb);
+          } else if (key === "dt") {
+            cell = element("td", key, record.dtS == null ? "—" : record.dtS.toFixed(1));
+          } else if (key === "call") {
+            cell = element("td", key, record.call ?? "—");
+          } else {
+            cell = element("td", key, record.message);
+            cell.title = highlight ? highlight.label + " · " + record.message : record.message;
+            if (highlight) cell.setAttribute("aria-label", cell.title);
+          }
+          row.append(cell);
+        }
+        if (record.mode === "CW" && record.confidence != null && record.confidence < .5) row.classList.add("low-confidence");
+        fragment.append(row);
       }
-      fragment.append(row);
+      panel.empty.hidden = visible.length > 0 || !configured.length;
+      if (!panel.empty.hidden) panel.empty.textContent = retained.length ? "No CQ messages in retained activity" : "No decoded messages yet.";
+      panel.body.replaceChildren(fragment);
     }
-    this.body.replaceChildren(fragment);
-    document.getElementById("feed-count").textContent = `${visible.length} shown · ${records.length} retained`;
-    const empty = document.getElementById("feed-empty");
-    empty.hidden = visible.length > 0;
-    empty.textContent = records.length ? "No CQ messages in retained activity" : "No decoded messages yet.";
   }
+
   observe() {
-    const viewport = this.body.closest(".feed-scroll").getBoundingClientRect();
-    return [...this.body.rows].filter(row => {
+    return [...this.grid.querySelectorAll(".row")].filter(row => {
+      const viewport = row.closest(".rows").getBoundingClientRect();
       const bounds = row.getBoundingClientRect();
       return bounds.width > 0 && bounds.height > 0 && bounds.top >= viewport.top && bounds.bottom <= viewport.bottom;
-    }).map(row => ({
-      sessionId: Number(row.dataset.session),
-      cells: [...row.cells].map(cell => cell.textContent)
-    }));
+    }).map(row => {
+      const cell = key => row.querySelector("." + key);
+      return { sessionId: Number(row.dataset.session), cells: [
+        cell("utc").title, cell("sgt").title, row.dataset.mode, cell("fr").title, cell("fr").dataset.dfHz.toString(), cell("db")?.textContent ?? "—", cell("dt")?.textContent ?? "—", cell("message").textContent
+      ] };
+    });
   }
 }

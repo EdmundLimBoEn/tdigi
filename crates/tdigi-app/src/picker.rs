@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tdigi_core::{
     Cancel,
-    config::{
-        Config, Profile, Slice, SoapyGain, Source, load_config, open_source, validate_desktop,
-    },
+    config::{Config, Profile, Slice, SoapyGain, Source, open_source, validate_desktop},
+    decoder::Mode,
+    settings::Settings,
     source::{Gain, IqSource},
 };
 
@@ -100,6 +100,21 @@ pub struct Requested {
     pub offset_hz: i64,
     pub dial_hz: i64,
     pub gain: Option<GainSetting>,
+    pub slices: Vec<RequestedSlice>,
+    pub planned_slices: Vec<RequestedSlice>,
+    pub station_call: Option<String>,
+    pub decoder_fallback: Option<PathBuf>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestedSlice {
+    pub name: String,
+    pub mode: String,
+    pub offset_hz: i64,
+    pub dial_hz: i64,
+    pub decoder: String,
+    pub decoder_available: bool,
 }
 
 #[derive(Serialize)]
@@ -199,7 +214,7 @@ fn receive_plan(source: Source, offset_hz: i64) -> Config {
         source,
         vec![Slice {
             name: "ft8".into(),
-            mode: "FT8".into(),
+            mode: Mode::Ft8,
             decoder: "jt9".into(),
             offset_hz,
         }],
@@ -210,6 +225,8 @@ fn receive_plan(source: Source, offset_hz: i64) -> Config {
 pub struct Applied {
     pub config: Config,
     pub path: Option<PathBuf>,
+    pub imported_settings: Option<Settings>,
+    pub decoder_fallback: Option<PathBuf>,
     pub capabilities: Option<Capabilities>,
     #[cfg(feature = "soapy")]
     device: Option<DeviceDescriptor>,
@@ -220,6 +237,8 @@ impl Applied {
         Self {
             config,
             path,
+            imported_settings: None,
+            decoder_fallback: None,
             capabilities: None,
             #[cfg(feature = "soapy")]
             device: None,
@@ -231,8 +250,10 @@ impl Applied {
         replay_only: bool,
         cancel: &Cancel,
     ) -> Result<Self, CommandError> {
-        let config =
-            load_config(&path).map_err(|e| CommandError::new("Config", e, Some("configPath")))?;
+        let path = std::path::absolute(path).map_err(config_error)?;
+        let settings = Settings::load(&path, false)
+            .map_err(|e| CommandError::new("Config", e, Some("configPath")))?;
+        let config = settings.runtime().map_err(config_error)?;
         if replay_only && config.source.is_live() {
             return Err(CommandError::new(
                 "Config",
@@ -240,6 +261,26 @@ impl Applied {
                 Some("configPath"),
             ));
         }
+        let mut applied = Self::from_config(config, Some(path), cancel)?;
+        applied.imported_settings = Some(settings);
+        Ok(applied)
+    }
+
+    pub(crate) fn from_settings(
+        settings: &Settings,
+        cancel: &Cancel,
+    ) -> Result<Self, CommandError> {
+        let config = settings.runtime().map_err(config_error)?;
+        let mut applied = Self::from_config(config, settings.imported_config.clone(), cancel)?;
+        applied.decoder_fallback = settings.decode.fallback_path.clone();
+        Ok(applied)
+    }
+
+    pub(crate) fn from_config(
+        config: Config,
+        path: Option<PathBuf>,
+        cancel: &Cancel,
+    ) -> Result<Self, CommandError> {
         let applied = if let Source::Soapy {
             driver,
             serial,
@@ -253,7 +294,9 @@ impl Applied {
                 let caps = soapy::probe(&device, *channel, cancel).map_err(probe_error)?;
                 Self {
                     config,
-                    path: Some(path),
+                    path,
+                    imported_settings: None,
+                    decoder_fallback: None,
                     capabilities: Some(caps),
                     device: Some(device),
                 }
@@ -264,10 +307,60 @@ impl Applied {
                 return Err(unavailable());
             }
         } else {
-            Self::new(config, Some(path))
+            Self::new(config, path)
         };
         applied.validate()?;
         Ok(applied)
+    }
+
+    #[cfg(test)]
+    pub fn restore(path: &std::path::Path, cancel: &Cancel) -> Result<Option<Self>, CommandError> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let settings = Settings::load(path, true).map_err(config_error)?;
+        Self::from_settings(&settings, cancel).map(Some)
+    }
+
+    #[cfg(all(test, feature = "soapy"))]
+    pub fn persist(&self, path: &std::path::Path) -> Result<(), CommandError> {
+        let mut file = tdigi_core::settings::SettingsFile::load(path).map_err(config_error)?;
+        let mut settings = file.settings.clone();
+        settings.replace_runtime(self.config.clone());
+        settings.imported_config = self.path.clone();
+        settings.decode.fallback_path = self.decoder_fallback.clone();
+        file.save(settings).map_err(config_error)
+    }
+
+    pub fn auto_detect(cancel: &Cancel) -> Result<Option<Self>, CommandError> {
+        #[cfg(feature = "soapy")]
+        {
+            let catalog = Catalog {
+                generation: 1,
+                devices: soapy::enumerate_driver("rtlsdr", cancel).map_err(probe_error)?,
+            };
+            let candidate = catalog
+                .devices
+                .iter()
+                .position(|d| d.profile().hf_upconverter);
+            if let Some(index) = candidate {
+                let device = &catalog.devices[index];
+                // Reuse the exact selector rules used when restoring the persisted plan.
+                soapy::resolve(&device.driver, &device.serial, cancel).map_err(probe_error)?;
+                return Self::select(
+                    Selection::Soapy {
+                        id: format!("{}/{index}", catalog.generation),
+                        channel: 0,
+                    },
+                    &catalog,
+                    cancel,
+                )
+                .map(Some);
+            }
+        }
+        #[cfg(not(feature = "soapy"))]
+        let _ = cancel;
+        Ok(None)
     }
 
     pub fn select(
@@ -322,6 +415,8 @@ impl Applied {
                     Self {
                         config,
                         path: None,
+                        imported_settings: None,
+                        decoder_fallback: None,
                         device: Some(device),
                         capabilities: Some(caps),
                     }
@@ -337,7 +432,7 @@ impl Applied {
         Ok(applied)
     }
 
-    fn validate(&self) -> Result<(), CommandError> {
+    pub(crate) fn validate(&self) -> Result<(), CommandError> {
         if matches!(self.config.source, Source::RtlTcp { bias_tee: true, .. }) {
             return Err(CommandError::new(
                 "Config",
@@ -363,6 +458,29 @@ impl Applied {
         Ok(())
     }
 
+    pub fn with_settings(&self, settings: &Settings) -> Result<Self, CommandError> {
+        let mut next = self.clone();
+        next.config = settings.runtime().map_err(config_error)?;
+        next.path = settings.imported_config.clone();
+        next.decoder_fallback = settings.decode.fallback_path.clone();
+        next.validate()?;
+        Ok(next)
+    }
+
+    pub fn idle_band_rate(&self) -> u32 {
+        let rate = tdigi_core::bands::PRESET_RATE;
+        #[cfg(feature = "soapy")]
+        if self.capabilities.as_ref().is_some_and(|caps| {
+            !caps
+                .rates
+                .iter()
+                .any(|range| range.contains(f64::from(rate)))
+        }) {
+            return self.config.source.rate_and_center().0;
+        }
+        rate
+    }
+
     pub fn updated(&self, receiver: Receiver) -> Result<Self, CommandError> {
         let mut updated = self.clone();
         updated
@@ -376,6 +494,22 @@ impl Applied {
             .map_err(config_error)?;
         updated.validate()?;
         Ok(updated)
+    }
+
+    pub fn source_at(
+        &self,
+        rate_hz: u32,
+        center_hz: i64,
+        offset_hz: i64,
+        gain: Option<GainSetting>,
+    ) -> Result<Source, CommandError> {
+        // Validate the source independently from the previous plan; the new plan
+        // is resolved and validated as a whole before it reaches the receiver.
+        let mut config = receive_plan(self.config.source.clone(), offset_hz);
+        config
+            .apply_receiver(rate_hz, center_hz, offset_hz, gain.map(Into::into))
+            .map_err(config_error)?;
+        Ok(config.source)
     }
 
     pub fn requested(&self) -> Requested {
@@ -433,6 +567,40 @@ impl Applied {
             ),
         };
         let offset_hz = self.config.slices[0].offset_hz;
+        let dial_hz = center_hz + offset_hz;
+        let slices: Vec<_> = self
+            .config
+            .slices
+            .iter()
+            .map(|slice| RequestedSlice {
+                name: slice.name.clone(),
+                mode: slice.mode.to_string(),
+                offset_hz: slice.offset_hz,
+                dial_hz: center_hz + slice.offset_hz,
+                decoder: slice.decoder.clone(),
+                decoder_available: false,
+            })
+            .collect();
+        let planned_slices = if self.config.source.is_live()
+            && !slices.iter().any(|slice| slice.mode == "JS8Call")
+        {
+            tdigi_core::bands::PRESETS
+                .iter()
+                .find(|band| (band.low_hz..=band.high_hz).contains(&dial_hz))
+                .and_then(|band| band.js8_hz)
+                .map(|dial_hz| RequestedSlice {
+                    name: "js8".into(),
+                    mode: "JS8Call".into(),
+                    offset_hz: dial_hz - center_hz,
+                    dial_hz,
+                    decoder: "js8call".into(),
+                    decoder_available: false,
+                })
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
         Requested {
             direct_sampling: matches!(
                 self.config.source,
@@ -446,8 +614,12 @@ impl Applied {
             rate_hz,
             center_hz,
             offset_hz,
-            dial_hz: center_hz + offset_hz,
+            dial_hz,
             gain,
+            slices,
+            planned_slices,
+            station_call: self.config.station_call().map(str::to_owned),
+            decoder_fallback: self.decoder_fallback.clone(),
         }
     }
 

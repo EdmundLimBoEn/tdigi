@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(feature = "audio-output")]
+mod audio;
 mod controller;
 mod discovery;
 mod picker;
@@ -17,12 +19,14 @@ use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Parser)]
-#[command(version, about = "TDIGI — receive-only FT8 desktop")]
+#[command(version, about = "TDIGI — receive-only FT8/FT4/CW desktop")]
 struct Args {
     #[arg(long)]
     replay: Option<PathBuf>,
     #[arg(long, hide = true)]
     smoke_report: Option<PathBuf>,
+    #[arg(long, hide = true, requires = "smoke_report")]
+    smoke_compact: bool,
     #[arg(long, hide = true, requires_all = ["smoke_report", "replay"])]
     smoke_close_ready: Option<PathBuf>,
     #[arg(long, hide = true, requires_all = ["smoke_report", "replay"], conflicts_with = "smoke_close_ready")]
@@ -34,6 +38,16 @@ struct Args {
         conflicts_with = "replay"
     )]
     smoke_perf_endpoint: Option<String>,
+    #[arg(long, hide = true, requires = "smoke_perf_endpoint")]
+    smoke_listen_dir: Option<PathBuf>,
+    #[arg(long, hide = true, requires = "smoke_report", conflicts_with_all = ["replay", "smoke_perf_endpoint"])]
+    smoke_band_dir: Option<PathBuf>,
+    #[arg(long, hide = true)]
+    smoke_settings_dir: Option<PathBuf>,
+    #[arg(long, hide = true, requires = "smoke_settings_dir")]
+    smoke_settings_endpoint: Option<std::net::SocketAddr>,
+    #[arg(long, hide = true, requires = "smoke_settings_dir")]
+    smoke_settings_source: Option<std::net::SocketAddr>,
 }
 
 #[derive(Serialize)]
@@ -50,6 +64,10 @@ struct Smoke {
     close_ready: Option<PathBuf>,
     capture_ready: Option<PathBuf>,
     perf_endpoint: Option<String>,
+    listen_dir: Option<PathBuf>,
+    band_dir: Option<PathBuf>,
+    settings_dir: Option<PathBuf>,
+    settings_source: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -61,9 +79,12 @@ struct Observation {
     error: Option<String>,
     rows: Vec<ObservedRow>,
     spectrum: ObservedSpectrum,
+    flat_spectrum: Option<ObservedSpectrum>,
     regression: Option<ReplayRegression>,
     height_resize: Option<HeightResize>,
     performance: Option<Performance>,
+    layout: serde_json::Value,
+    compact_numeric: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -85,6 +106,8 @@ struct ObservedSpectrum {
     pixel_height: u32,
     pixels: Vec<u8>,
     row_samples: Vec<Vec<u8>>,
+    history_samples: Vec<Vec<u8>>,
+    painted_rows: u32,
     delivered: u64,
     drawn: u64,
     axis: String,
@@ -106,6 +129,7 @@ struct ReplayRegression {
     after: ObservedSpectrum,
     tab_forward: bool,
     tab_backward: bool,
+    hidden_tune_rejected: bool,
     status: String,
     source: String,
 }
@@ -131,11 +155,18 @@ fn resource_dir(app: &AppHandle) -> Result<PathBuf, CommandError> {
 }
 
 #[tauri::command]
-fn view_ready(app: AppHandle, controller: State<'_, Controller>) -> Result<Status, CommandError> {
+async fn view_ready(
+    app: AppHandle,
+    controller: State<'_, Controller>,
+) -> Result<Status, CommandError> {
     if let Some(path) = controller.take_replay() {
         return controller.start(path, None, resource_dir(&app)?, true);
     }
-    Ok(controller.status())
+    let controller = controller.inner().clone();
+    let resource = resource_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || controller.auto_start(resource))
+        .await
+        .map_err(|e| CommandError::new("Worker", e, None))?
 }
 
 #[tauri::command]
@@ -175,8 +206,102 @@ fn set_receiver(
     controller: State<'_, Controller>,
     expected_revision: u64,
     receiver: picker::Receiver,
+    fallback: Option<PathBuf>,
 ) -> Result<Status, CommandError> {
-    controller.set_receiver(expected_revision, receiver)
+    controller.set_receiver_with_fallback(expected_revision, receiver, fallback)
+}
+
+#[tauri::command]
+async fn get_settings(
+    controller: State<'_, Controller>,
+) -> Result<controller::SettingsView, CommandError> {
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || controller.settings_view())
+        .await
+        .map_err(|e| CommandError::new("Worker", e, None))
+}
+
+#[tauri::command]
+async fn apply_settings(
+    controller: State<'_, Controller>,
+    expected_revision: u64,
+    settings: tdigi_core::settings::Settings,
+) -> Result<controller::SettingsView, CommandError> {
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        controller.apply_settings(expected_revision, settings)?;
+        Ok(controller.settings_view())
+    })
+    .await
+    .map_err(|e| CommandError::new("Worker", e, None))?
+}
+
+#[tauri::command]
+async fn revoke_reporting(
+    controller: State<'_, Controller>,
+) -> Result<controller::SettingsView, CommandError> {
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        controller.revoke_reporting()?;
+        Ok(controller.settings_view())
+    })
+    .await
+    .map_err(|e| CommandError::new("Worker", e, None))?
+}
+
+#[tauri::command]
+async fn reload_settings(
+    controller: State<'_, Controller>,
+) -> Result<controller::SettingsView, CommandError> {
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        controller.reload_settings()?;
+        Ok(controller.settings_view())
+    })
+    .await
+    .map_err(|e| CommandError::new("Worker", e, None))?
+}
+
+#[tauri::command]
+fn band_presets() -> &'static [tdigi_core::bands::BandPreset] {
+    tdigi_core::bands::PRESETS
+}
+
+#[tauri::command]
+fn select_band(
+    controller: State<'_, Controller>,
+    expected_revision: u64,
+    meters: u16,
+) -> Result<Status, CommandError> {
+    controller.select_band(expected_revision, meters)
+}
+
+#[tauri::command]
+fn set_listen(
+    controller: State<'_, Controller>,
+    request: controller::ListenRequest,
+) -> Result<Status, CommandError> {
+    controller.set_listen(request)
+}
+
+#[tauri::command]
+fn set_scope_view(
+    controller: State<'_, Controller>,
+    receiver_id: String,
+    session_id: u64,
+    base_view_revision: u64,
+    rf_epoch: u64,
+    center_hz: f64,
+    span_hz: f64,
+) -> Result<Status, CommandError> {
+    controller.set_scope_view(
+        &receiver_id,
+        session_id,
+        base_view_revision,
+        rf_epoch,
+        center_hz,
+        span_hz,
+    )
 }
 
 #[tauri::command]
@@ -185,13 +310,165 @@ fn stop(controller: State<'_, Controller>, session_id: u64) -> Status {
 }
 
 #[tauri::command]
-fn smoke_enabled(smoke: State<'_, Smoke>) -> (bool, bool, bool, Option<String>) {
+fn smoke_enabled(
+    smoke: State<'_, Smoke>,
+) -> (
+    bool,
+    bool,
+    bool,
+    Option<String>,
+    bool,
+    bool,
+    bool,
+    Option<String>,
+) {
     (
         smoke.report.lock().unwrap().is_some(),
         smoke.replay,
         smoke.close_ready.is_some(),
         smoke.perf_endpoint.clone(),
+        smoke.listen_dir.is_some(),
+        smoke.band_dir.is_some(),
+        smoke.settings_dir.is_some(),
+        smoke.settings_source.clone(),
     )
+}
+
+#[tauri::command]
+fn smoke_listen_checkpoint(
+    stage: String,
+    observation: serde_json::Value,
+    controller: State<'_, Controller>,
+    smoke: State<'_, Smoke>,
+) -> Result<bool, CommandError> {
+    let dir = smoke
+        .listen_dir
+        .as_ref()
+        .ok_or_else(|| CommandError::new("Disabled", "Smoke mode not enabled", None))?;
+    if !matches!(stage.as_str(), "full" | "zoom" | "filter") {
+        return Err(CommandError::new(
+            "Observation",
+            "Invalid smoke stage",
+            None,
+        ));
+    }
+    let path = dir.join(format!("listen-{stage}.json"));
+    if !path.exists() {
+        let snapshot = serde_json::to_value(controller.snapshot()).expect("serializable snapshot");
+        // A monitor loss may reset PCM between a DOM paint and this invocation.
+        // Persist only observations of the same applied VFO generation.
+        if stage != "full" {
+            let listen = &snapshot["listen"];
+            if listen["phase"] != "listening"
+                || observation["appliedPhase"] != "listening"
+                || observation["vfoRevision"] != listen["revision"]
+                || observation["rfEpoch"] != listen["rfEpoch"]
+                || observation["observedFrames"].as_u64().unwrap_or(0) < 4800
+                || listen["audioStats"]["observedFrames"].as_u64().unwrap_or(0) < 4800
+            {
+                return Ok(false);
+            }
+        }
+        let data = serde_json::json!({"observation": observation, "state": snapshot});
+        let tmp = path.with_extension("partial");
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec(&data).expect("serializable report"),
+        )
+        .and_then(|_| std::fs::rename(&tmp, &path))
+        .map_err(|e| CommandError::new("Report", e, None))?;
+    }
+    Ok(dir.join(format!("listen-{stage}.ready")).is_file())
+}
+
+#[tauri::command]
+fn smoke_band_state(
+    controller: State<'_, Controller>,
+    smoke: State<'_, Smoke>,
+    stage: String,
+    layout: serde_json::Value,
+) -> Result<(), CommandError> {
+    let dir = smoke
+        .band_dir
+        .as_ref()
+        .ok_or_else(|| CommandError::new("Disabled", "Smoke mode not enabled", None))?;
+    if !matches!(
+        stage.as_str(),
+        "selected" | "hover" | "switched" | "stopped"
+    ) {
+        return Err(CommandError::new(
+            "Observation",
+            "Incomplete webview observation",
+            None,
+        ));
+    }
+    let report = dir.join(format!("{stage}.json"));
+    let tmp = report.with_extension("partial");
+    let data = serde_json::json!({"layout": layout, "state": controller.snapshot()});
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec(&data).expect("serializable report"),
+    )
+    .and_then(|_| std::fs::rename(tmp, report))
+    .map_err(|e| CommandError::new("Report", e, None))
+}
+
+#[tauri::command]
+fn smoke_settings_checkpoint(
+    app: AppHandle,
+    stage: String,
+    observation: serde_json::Value,
+    controller: State<'_, Controller>,
+    smoke: State<'_, Smoke>,
+) -> Result<bool, CommandError> {
+    let dir = smoke
+        .settings_dir
+        .as_ref()
+        .ok_or_else(|| CommandError::new("Disabled", "Smoke mode not enabled", None))?;
+    if !matches!(
+        stage.as_str(),
+        "general"
+            | "external-edit"
+            | "rebased"
+            | "frequencies"
+            | "colors-feed"
+            | "reporting"
+            | "revoked"
+            | "default-colors"
+            | "dxcc"
+            | "grid"
+            | "stopped-colors"
+            | "restart"
+            | "feed-ft4-only"
+            | "mixed"
+            | "failure"
+            | "done"
+    ) {
+        return Err(CommandError::new(
+            "Observation",
+            "Invalid smoke stage",
+            None,
+        ));
+    }
+    let path = dir.join(format!("{stage}.json"));
+    if !path.exists() {
+        let data = serde_json::json!({"observation": observation, "state": controller.snapshot()});
+        let tmp = path.with_extension("partial");
+        std::fs::write(
+            &tmp,
+            serde_json::to_vec(&data).expect("serializable report"),
+        )
+        .and_then(|_| std::fs::rename(tmp, path))
+        .map_err(|e| CommandError::new("Report", e, None))?;
+    }
+    let ready = dir.join(format!("{stage}.ready")).is_file();
+    if ready && stage == "done" {
+        app.get_webview_window("main")
+            .ok_or_else(|| CommandError::new("Window", "Main window missing", None))?
+            .close()
+            .map_err(|e| CommandError::new("Window", e, None))?;
+    }
+    Ok(ready)
 }
 
 #[tauri::command]
@@ -201,6 +478,9 @@ fn smoke_observed(
     smoke: State<'_, Smoke>,
     observation: Observation,
 ) -> Result<bool, CommandError> {
+    if smoke.settings_dir.is_some() {
+        return Ok(false);
+    }
     let mut path = smoke.report.lock().unwrap();
     let report = path
         .as_ref()
@@ -208,7 +488,13 @@ fn smoke_observed(
     let snapshot = controller.snapshot();
     let close_active = smoke.close_ready.is_some();
     if let Some(ready) = &smoke.close_ready
-        && (snapshot.phase != controller::Phase::Running || !ready.is_file())
+        && (snapshot.phase
+            != if smoke.band_dir.is_some() {
+                controller::Phase::Idle
+            } else {
+                controller::Phase::Running
+            }
+            || !ready.is_file())
     {
         return Ok(false);
     }
@@ -242,9 +528,12 @@ fn smoke_observed(
         "error": observation.error,
         "rows": observation.rows,
         "spectrum": observation.spectrum,
+        "flatSpectrum": observation.flat_spectrum,
         "regression": observation.regression,
         "heightResize": observation.height_resize,
         "performance": observation.performance,
+        "layout": observation.layout,
+        "compactNumeric": observation.compact_numeric,
         "records": snapshot.records,
         "state": snapshot,
     });
@@ -313,6 +602,7 @@ fn publish(app: AppHandle, controller: Controller) {
                 status: snapshot,
                 records,
                 spectrum,
+                spectrum_frames,
             } = controller.updates(last_record, last_frame);
             if last_state != Some(snapshot.sequence)
                 && app.emit_to("main", "tdigi-status", &snapshot).is_ok()
@@ -341,9 +631,15 @@ fn publish(app: AppHandle, controller: Controller) {
             }
             if let Some(frame) = spectrum
                 && gate.accept(Instant::now())
-                && app.emit_to("main", "tdigi-spectrum", &frame).is_ok()
             {
-                last_frame = Some((frame.session_id, frame.sequence));
+                let sent = if spectrum_frames.is_empty() {
+                    app.emit_to("main", "tdigi-spectrum", &frame)
+                } else {
+                    app.emit_to("main", "tdigi-spectrum", &spectrum_frames)
+                };
+                if sent.is_ok() {
+                    last_frame = Some((frame.session_id, frame.sequence));
+                }
             }
             if Instant::now() >= next_heartbeat {
                 heartbeat_sequence += 1;
@@ -364,17 +660,54 @@ fn publish(app: AppHandle, controller: Controller) {
 
 fn main() {
     let args = Args::parse();
+    let verify_replay = args.replay.is_some() && args.smoke_report.is_some();
+    let null_audio = args.smoke_listen_dir.is_some();
+    let smoke_mode = args.smoke_report.is_some() || args.smoke_settings_dir.is_some();
+    let controller = Controller::new(args.replay.clone())
+        .with_null_audio(null_audio)
+        .with_settings_smoke(args.smoke_settings_dir.is_some())
+        .with_replay_verification(verify_replay)
+        .with_offline_reporter(smoke_mode);
+    if let Some(endpoint) = args.smoke_settings_endpoint {
+        controller
+            .set_loopback_reporter(endpoint)
+            .expect("loopback smoke reporter");
+    }
+    assert!(
+        args.smoke_settings_source
+            .is_none_or(|addr| addr.ip().is_loopback() && addr.port() != 0),
+        "smoke source must be loopback"
+    );
     let smoke = Smoke {
         replay: args.replay.is_some(),
         report: Mutex::new(args.smoke_report),
-        close_ready: args.smoke_close_ready,
+        close_ready: args
+            .smoke_close_ready
+            .or_else(|| args.smoke_band_dir.as_ref().map(|dir| dir.join("ready"))),
         capture_ready: args.smoke_capture_ready,
         perf_endpoint: args.smoke_perf_endpoint,
+        listen_dir: args.smoke_listen_dir,
+        band_dir: args.smoke_band_dir,
+        settings_dir: args.smoke_settings_dir,
+        settings_source: args.smoke_settings_source.map(|addr| addr.to_string()),
     };
     tauri::Builder::default()
-        .manage(Controller::new(args.replay))
+        .manage(controller)
         .manage(smoke)
-        .setup(|app| {
+        .setup(move |app| {
+            if args.smoke_compact {
+                app.get_webview_window("main")
+                    .unwrap()
+                    .set_size(tauri::LogicalSize::new(1024, 680))?;
+            }
+            let smoke = app.state::<Smoke>();
+            if let Some(dir) = &smoke.settings_dir {
+                app.state::<Controller>()
+                    .configure_startup(dir.join("profile/config.yaml"));
+            } else if smoke.report.lock().unwrap().is_none() || smoke.band_dir.is_some() {
+                let path = app.path().app_config_dir()?.join("config.yaml");
+                app.state::<Controller>().configure_startup(path);
+            }
             publish(
                 app.handle().clone(),
                 app.state::<Controller>().inner().clone(),
@@ -397,14 +730,25 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_state,
+            get_settings,
+            apply_settings,
+            revoke_reporting,
+            reload_settings,
             view_ready,
             list_sources,
             select_source,
             set_receiver,
+            set_listen,
+            set_scope_view,
+            band_presets,
+            select_band,
             start,
             stop,
             smoke_enabled,
-            smoke_observed
+            smoke_listen_checkpoint,
+            smoke_observed,
+            smoke_band_state,
+            smoke_settings_checkpoint
         ])
         .run(tauri::generate_context!())
         .expect("TDIGI desktop runtime");

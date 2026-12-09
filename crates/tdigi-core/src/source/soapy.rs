@@ -1,7 +1,11 @@
-use super::{GapKind, IqBlock, IqSource, ReadOutcome, SourceInfo, make_block, validate_rate};
+use super::{
+    GapKind, IqBlock, IqSource, ReadOutcome, SourceInfo, block_samples, make_block, take_first,
+    validate_rate,
+};
 use crate::{
     Cancel, Cancelled, Result,
     config::{SoapyGain, local_soapy_driver},
+    radio::{CentreProvenance, RetuneOutcome, TuningCapability, TuningRange},
 };
 use num_complex::{Complex, Complex32};
 use serde::Serialize;
@@ -444,11 +448,24 @@ impl Samples {
         })
     }
 
-    fn read(&mut self) -> std::result::Result<Vec<Complex32>, soapysdr::Error> {
+    fn deactivate(&mut self) -> Result<()> {
+        match self {
+            Self::Float { stream, .. } => stream.deactivate(None)?,
+            Self::Signed { stream, .. } => stream.deactivate(None)?,
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, max_samples: usize) -> std::result::Result<Vec<Complex32>, soapysdr::Error> {
         match self {
             Self::Float { stream, buffer } => {
-                let count = stream.read(&mut [buffer], READ_TIMEOUT_US)?;
-                let valid = buffer.get(..count).ok_or_else(invalid_read_count)?;
+                let buffer_len = buffer.len().min(max_samples);
+                let requested = &mut buffer[..buffer_len];
+                let count = stream.read(&mut [requested], READ_TIMEOUT_US)?;
+                let valid = buffer
+                    .get(..buffer_len)
+                    .and_then(|b| b.get(..count))
+                    .ok_or_else(invalid_read_count)?;
                 Ok(valid.to_vec())
             }
             Self::Signed {
@@ -456,8 +473,13 @@ impl Samples {
                 buffer,
                 scale,
             } => {
-                let count = stream.read(&mut [buffer], READ_TIMEOUT_US)?;
-                let valid = buffer.get(..count).ok_or_else(invalid_read_count)?;
+                let buffer_len = buffer.len().min(max_samples);
+                let requested = &mut buffer[..buffer_len];
+                let count = stream.read(&mut [requested], READ_TIMEOUT_US)?;
+                let valid = buffer
+                    .get(..buffer_len)
+                    .and_then(|b| b.get(..count))
+                    .ok_or_else(invalid_read_count)?;
                 Ok(valid
                     .iter()
                     .map(|s| Complex32::new(f32::from(s.re) / *scale, f32::from(s.im) / *scale))
@@ -484,7 +506,14 @@ fn buffer_len(mtu: usize) -> Result<usize> {
 pub struct SoapySource {
     info: SourceInfo,
     gain_db: Option<f64>,
-    stream: Samples,
+    stream: Option<Samples>,
+    device: Device,
+    channel: usize,
+    selector: DeviceDescriptor,
+    caps: Capabilities,
+    gain: SoapyGain,
+    interactive: bool,
+    provenance: CentreProvenance,
     settling_remaining: usize,
     next_index: u64,
     first: Option<ReadOutcome>,
@@ -510,11 +539,7 @@ impl SoapySource {
         }
         device.set_sample_rate(Rx, channel, f64::from(rate))?;
         check_cancel(cancel)?;
-        if profile.hf_upconverter && freq_hz < 24_000_000 {
-            device.set_component_frequency(Rx, channel, "RF", freq_hz as f64, ())?;
-        } else {
-            device.set_frequency(Rx, channel, freq_hz as f64, ())?;
-        }
+        tune_rf(&device, selector, channel, freq_hz)?;
         check_cancel(cancel)?;
         let gain_db = configure_gain(&device, selector, channel, &caps, gain)?;
         check_readback(
@@ -536,7 +561,14 @@ impl SoapySource {
                 start_utc: OffsetDateTime::now_utc(),
             },
             gain_db,
-            stream,
+            stream: Some(stream),
+            device,
+            channel,
+            selector: selector.clone(),
+            caps,
+            gain,
+            interactive: false,
+            provenance: CentreProvenance::Verified,
             settling_remaining: if selector.driver == "rtlsdr" {
                 rate as usize
             } else {
@@ -552,7 +584,140 @@ impl SoapySource {
     }
 }
 
+fn tune_rf(
+    device: &Device,
+    selector: &DeviceDescriptor,
+    channel: usize,
+    freq_hz: i64,
+) -> Result<()> {
+    if selector.profile().hf_upconverter && freq_hz < 24_000_000 {
+        device.set_component_frequency(Rx, channel, "RF", freq_hz as f64, ())?;
+    } else {
+        device.set_frequency(Rx, channel, freq_hz as f64, ())?;
+    }
+    Ok(())
+}
+
 impl IqSource for SoapySource {
+    fn tuning_capability(&self) -> TuningCapability {
+        let ranges = self
+            .caps
+            .frequencies
+            .iter()
+            .filter_map(|r| {
+                // Integer-Hz controls cannot promise fractional tuner steps.
+                if r.step < 0.0
+                    || !r.step.is_finite()
+                    || r.minimum.is_nan()
+                    || r.maximum.is_nan()
+                    || (r.step != 0.0 && (r.minimum.fract() != 0.0 || r.step.fract() != 0.0))
+                {
+                    return None;
+                }
+                let step_hz = r.step as i64;
+                let minimum = r.minimum.ceil() as i64;
+                let minimum_hz = if step_hz > 0 && minimum < 1 {
+                    // Preserve the advertised step origin when trimming
+                    // physically invalid nonpositive HF frequencies.
+                    let offset = (1 - i128::from(minimum)).rem_euclid(i128::from(step_hz));
+                    if offset == 0 {
+                        1
+                    } else {
+                        1 + (step_hz - offset as i64)
+                    }
+                } else {
+                    minimum.max(1)
+                };
+                let range = TuningRange {
+                    minimum_hz,
+                    maximum_hz: r.maximum.floor() as i64,
+                    step_hz,
+                };
+                (range.minimum_hz <= range.maximum_hz).then_some(range)
+            })
+            .collect();
+        if self.selector.driver == "rtlsdr" {
+            TuningCapability::Verified(ranges)
+        } else {
+            // Generic Soapy readback confirms a control value, not necessarily
+            // the RF identity of stream buffers. Only RTL uses the qualified
+            // fresh-stream + settling policy here.
+            TuningCapability::RequestedOnly(ranges)
+        }
+    }
+
+    fn centre_provenance(&self) -> CentreProvenance {
+        self.provenance
+    }
+
+    fn set_interactive(&mut self, interactive: bool) {
+        self.interactive = interactive;
+    }
+
+    fn set_rx_center(&mut self, hz: i64, cancel: &Cancel) -> Result<RetuneOutcome> {
+        self.caps.validate(self.info.rate_hz, hz, self.gain)?;
+        check_cancel(cancel)?;
+        self.first = None;
+        self.provenance = CentreProvenance::Requested;
+        // Remove old stream ownership before changing RF so a failed readback
+        // or activation cannot leak old samples under new labels.
+        if let Some(mut stream) = self.stream.take() {
+            stream.deactivate()?;
+        }
+        check_cancel(cancel)?;
+        tune_rf(&self.device, &self.selector, self.channel, hz)?;
+        check_cancel(cancel)?;
+        check_readback(
+            "sample rate",
+            f64::from(self.info.rate_hz),
+            self.device.sample_rate(Rx, self.channel)?,
+        )?;
+        check_readback(
+            "center frequency",
+            hz as f64,
+            self.device.frequency(Rx, self.channel)?,
+        )?;
+        check_cancel(cancel)?;
+        self.stream = Some(Samples::activate(
+            &self.device,
+            self.channel,
+            &self.selector,
+            &self.caps,
+            cancel,
+        )?);
+        self.info.rf_center_hz = hz;
+        self.next_index = 0;
+        self.settling_remaining = self.info.rate_hz as usize;
+        self.last_progress = Instant::now();
+        // Consume discontinuities during intentional transition; only the
+        // first good retained IQ block establishes the new segment origin.
+        let result = loop {
+            match self.read_next(cancel) {
+                Ok(ReadOutcome::Block(block)) => break Ok(ReadOutcome::Block(block)),
+                Ok(ReadOutcome::Gap { .. }) => continue,
+                Ok(ReadOutcome::End) => break Err(Cancelled.into()),
+                Err(error) => break Err(error),
+            }
+        };
+        match result {
+            Ok(first) => self.first = Some(first),
+            Err(error) => {
+                self.stream = None;
+                return Err(error);
+            }
+        }
+        self.provenance = if self.selector.driver == "rtlsdr" {
+            CentreProvenance::Verified
+        } else {
+            CentreProvenance::Requested
+        };
+        Ok(RetuneOutcome {
+            info: self.info,
+            provenance: self.provenance,
+            discarded_samples: u64::from(self.info.rate_hz),
+        })
+    }
+
     fn info(&self) -> SourceInfo {
         self.info
     }
@@ -577,8 +742,17 @@ impl IqSource for SoapySource {
         if cancel.is_cancelled() {
             return Ok(ReadOutcome::End);
         }
+        let max_samples = block_samples(self.info.rate_hz, self.interactive);
         if let Some(first) = self.first.take() {
-            return Ok(first);
+            return match first {
+                ReadOutcome::Block(block) => {
+                    let mut pending = Some(block);
+                    let block = take_first(&mut pending, max_samples).expect("present first block");
+                    self.first = pending.map(ReadOutcome::Block);
+                    Ok(ReadOutcome::Block(block))
+                }
+                other => Ok(other),
+            };
         }
         loop {
             if cancel.is_cancelled() {
@@ -587,7 +761,11 @@ impl IqSource for SoapySource {
             if self.last_progress.elapsed() >= IDLE_TIMEOUT {
                 return Err("Soapy RX idle for 5 seconds without valid IQ".into());
             }
-            let read = self.stream.read();
+            let read = self
+                .stream
+                .as_mut()
+                .ok_or("Soapy RX stream unavailable after failed centre transition")?
+                .read(max_samples);
             if cancel.is_cancelled() {
                 return Ok(ReadOutcome::End);
             }

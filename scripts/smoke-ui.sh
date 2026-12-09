@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Debian 12/13 and Ubuntu 24.04 build/run dependencies:
-# sudo apt-get install -y --no-install-recommends build-essential pkg-config ca-certificates curl wget file libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev libsoapysdr-dev wsjtx python3 xvfb xauth dbus-daemon imagemagick fonts-dejavu-core libgl1-mesa-dri
+# sudo apt-get install -y --no-install-recommends build-essential pkg-config ca-certificates curl wget file libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev libsoapysdr-dev libasound2-dev wsjtx python3 xvfb xauth xdotool dbus-daemon imagemagick fonts-dejavu-core libgl1-mesa-dri
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
@@ -14,11 +14,11 @@ while (( $# )); do
   esac
 done
 if [[ -z "$app" ]]; then
-  cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol
+  cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol,soapy
   app="$root/target/release/tdigi-desktop"
 fi
 [[ -x "$app" ]]
-command -v jt9 ft8sim xvfb-run xauth dbus-run-session python3 cc import identify
+command -v jt9 ft8sim xvfb-run xauth xdotool dbus-run-session python3 cc c++ import identify convert
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 out="${out:-$root/target/desktop-smoke}"
@@ -27,28 +27,37 @@ chmod 700 "$tmp/runtime"
 out="$(realpath "$out")"
 cp examples/m1-file.yaml "$tmp/examples/"
 TDIGI_FIXTURE_DIR="$tmp/demo-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay replay_expected_messages -- --exact
+TDIGI_COMBINED_FIXTURE_DIR="$tmp/combined-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay combined_replay_exact_messages -- --exact
+sed 's@../demo-iq/combined.cf32@../combined-iq/combined.cf32@' examples/m3-ft8-ft4-file.yaml > "$tmp/examples/m3-ft8-ft4-file.yaml"
+TDIGI_WIDE_FIXTURE_DIR="$tmp/wide-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay generate_wide_spectrum_fixture -- --ignored --exact
+sed 's@../demo-iq/combined.cf32@../wide-iq/wide.cf32@;s/rate: 240000/rate: 2048000/' examples/m3-ft8-ft4-file.yaml > "$tmp/examples/wide-spectrum.yaml"
 sed 's/offset_hz: 24000/offset_hz: 60000/' "$tmp/examples/m1-file.yaml" > "$tmp/examples/wrong-offset.yaml"
 printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
+python3 scripts/cw-smoke-fixture.py "$tmp"
 export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/runtime"
-xvfb-run -a -s '-screen 0 1280x800x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" <<'PY'
+xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" "$root/docs/mockups/preview-1.png" <<'PY'
 import json, math, os, pathlib, shutil, signal, socket, subprocess, sys, threading, time
-app, tmp, out, expected_path = sys.argv[1:]
+from collections import Counter
+app, tmp, out, expected_path, combined_path, mockup = sys.argv[1:]
 tmp, out = pathlib.Path(tmp), pathlib.Path(out)
 
-def run(config, filename, capture=False):
+def run(config, filename, capture=False, compact=False, env=None):
     report = out / filename
     report.unlink(missing_ok=True)
     args = [app, "--smoke-report", str(report)]
+    if compact:
+        args.append("--smoke-compact")
     if config:
         args.extend(["--replay", str(tmp/"examples"/config)])
     if capture:
-        ready = tmp / "capture-ready"
+        ready = tmp / (filename + ".capture-ready")
+        ready.unlink(missing_ok=True)
         args.extend(["--smoke-capture-ready", str(ready)])
-        png = out / "tdigi-replay.png"
+        png = out / (capture if isinstance(capture, str) else "tdigi-compact.png" if compact else "tdigi-replay.png")
         png.unlink(missing_ok=True)
-        with subprocess.Popen(args, cwd=tmp) as process:
+        with subprocess.Popen(args, cwd=tmp, env=env) as process:
             try:
-                deadline = time.monotonic() + 90
+                deadline = time.monotonic() + 120
                 while not report.is_file() and process.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.05)
                 # Capture while the actual observed window is still alive, even for a failed assertion.
@@ -56,8 +65,12 @@ def run(config, filename, capture=False):
                 assert report.is_file() and process.poll() is None, "No live DOM observation"
                 dimensions, colors = subprocess.check_output(
                     ["identify", "-format", "%wx%h %k", str(png)], text=True).split()
-                assert dimensions == "1280x800" and int(colors) > 10, (dimensions, colors)
+                assert dimensions == "1440x900" and int(colors) > 10, (dimensions, colors)
                 print("Replay screenshot:", png.resolve())
+                if capture is True:
+                    comparison = out / ("tdigi-compact-comparison.png" if compact else "tdigi-replay-comparison.png")
+                    subprocess.run(["convert", str(png), mockup, "+append", str(comparison)], check=True)
+                    print("Replay comparison:", comparison.resolve())
                 ready.touch()
                 assert process.wait(timeout=10) == 0
             finally:
@@ -65,17 +78,49 @@ def run(config, filename, capture=False):
                     process.kill()
                     process.wait()
     else:
-        subprocess.run(args, cwd=tmp, check=True, timeout=90)
+        subprocess.run(args, cwd=tmp, env=env, check=True, timeout=120)
     data = json.loads(report.read_text())
     assert len(data["heartbeats"]) == 2 and data["heartbeats"][0] < data["heartbeats"][1], data
     assert data["banner"] == "SWL MODE — RX ONLY, TX DISABLED", data
     print("Webview observation:", report)
     return data
 
+def assert_layout(data, expected_slices, expected_band):
+    layout = data["layout"]
+    assert [p["mode"] for p in layout["panels"]] == ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"], layout
+    assert len(layout["gridColumns"].split()) == 3, layout
+    assert [b["name"] for b in layout["bands"]] == ["160 m", "80 m", "60 m", "40 m", "30 m", "20 m", "17 m", "15 m", "12 m", "10 m"], layout
+    plan = data["state"]["sessionRequested"]
+    assert {m["name"] for m in layout["markers"]} == set(expected_slices), layout
+    assert {name for p in layout["panels"] for name in p["slices"].split(",") if name} == set(expected_slices), layout
+    assert [b["name"] for b in layout["bands"] if b["selected"]] == [expected_band], layout
+    for marker in layout["markers"]:
+        configured = next(s for s in plan["slices"] if s["name"] == marker["name"])
+        assert marker["mode"] == configured["mode"], marker
+        assert marker["dialHz"] == plan["centerHz"] + configured["offsetHz"], marker
+        assert abs(marker["fraction"] - (.5 + configured["offsetHz"] / plan["rateHz"])) < 1 / data["spectrum"]["width"], marker
+        whole, fraction = f'{marker["dialHz"] / 1e6:.6f}'.split(".")
+        assert marker["label"] == marker["mode"] + " " + whole + "." + fraction.rstrip("0").ljust(3, "0"), marker
+    for panel in layout["panels"]:
+        assert panel["headers"] == (["UTC", "SGT", "dB", "DT", "Freq", "Message"] if panel["mode"] in ("FT8", "FT4") else ["UTC", "SGT", "SNR", "Freq", "Call", "Message"] if panel["mode"] == "JS8Call" else ["UTC", "SGT", "Freq", "Text"]), panel
+        assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
+        for row in panel["rows"]:
+            observed, = [r for r in data["rows"] if r["cells"][-1] == row["message"]]
+            assert row["utc"] == observed["cells"][0][-8:-3].replace(":", ""), row
+            assert row["sgt"] == observed["cells"][1][-8:-3].replace(":", ""), row
+            assert row["cq"] == row["message"].startswith("CQ "), row
+            assert row["dtFits"], row
+        assert (panel["active"] == "true") == (data["phase"] == "running" and any(data["state"]["sliceStates"].get(s, {}).get("phase") == "capturing" for s in panel["slices"].split(","))), panel
+        if not panel["slices"]:
+            assert panel["meta"] == "Inactive" and not panel["rows"], panel
+    assert "UTC" in layout["status"] and "SGT" in layout["status"] and "Center" in layout["status"], layout
+    assert not layout["txControls"], layout["txControls"]
+
 idle = run(None, "idle.json")
 assert idle["phase"] == "idle" and not idle["rows"], idle
-data = run("m1-file.yaml", "replay.json", capture=True)
+data = run("m1-file.yaml", "replay.json")
 assert data["phase"] == "finished" and data["error"] is None, data
+assert_layout(data, ["ft8"], "20 m")
 assert data["state"]["decodedRecords"] == len(data["rows"]), data
 assert data["state"]["counters"]["slotsDecoded"] == 1, data
 expected = [line.split("\t")[-1] for line in pathlib.Path(expected_path).read_text().splitlines()
@@ -95,34 +140,53 @@ spectrum = data["spectrum"]
 assert spectrum["rows"] > 0 and spectrum["nonempty"] and spectrum["sequence"] > 0, spectrum
 assert spectrum["width"] > 100 and spectrum["height"] > 40, spectrum
 assert spectrum["sequence"] == data["state"]["spectrum"]["sequence"] and len(data["state"]["spectrum"]["bins"]) == 2048, spectrum
-assert "14.074000 MHz" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14.170" in spectrum["axis"], spectrum
-# Independent pixel oracle: compare every max-pooled column to the fixed palette.
+assert "14.074.000" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14.170" in spectrum["axis"], spectrum
+# Independent pixel oracle: compare every max-pooled column to the median-ranged mockup classic palette.
 # The fixture peaks are on the positive-frequency side of the FFT.
 def palette(level):
-    stops = [(5, 12, 27), (17, 42, 94), (24, 104, 160), (48, 194, 211), (206, 255, 232)]
-    p = level / 255 * 4
-    j = min(3, int(p))
-    return [math.floor(a + (b-a)*(p-j) + 0.5) for a, b in zip(stops[j], stops[j+1])] + [255]
+    v = level / 255
+    if v < .22:
+        t = v/.22
+        rgb = (4+8*t, 6+18*t, 14+50*t)
+    elif v < .45:
+        t = (v-.22)/.23
+        rgb = (8+10*t, 24+70*t, 64+110*t)
+    elif v < .65:
+        t = (v-.45)/.20
+        rgb = (18+20*t, 94+90*t, 174-40*t)
+    elif v < .82:
+        t = (v-.65)/.17
+        rgb = (38+180*t, 184+40*t, 134-90*t)
+    else:
+        t = (v-.82)/.18
+        rgb = (218+37*t, 224+31*t, 44+200*t)
+    return [round(c) for c in rgb] + [255]
 
 def check_pixels(spectrum, bins):
     width = spectrum["pixelWidth"]
     pixels = spectrum["pixels"]
     assert len(pixels) == 4*width
     expected = []
+    floor = max(0, sorted(bins)[len(bins)//2] - 5)
+    ceiling = min(255, floor + 93)
     for x in range(width):
         lo = x*len(bins)//width
         hi = max(lo+1, (x+1)*len(bins)//width)
-        expected.extend(palette(max(bins[lo:hi])))
+        scaled = min(255, max(0, math.floor(255*(max(bins[lo:hi])-floor)/(ceiling-floor)+0.5)))
+        expected.extend(palette(scaled))
     assert len(set(tuple(expected[i:i+4]) for i in range(0, len(expected), 4))) > 5
     assert all(abs(a-b) <= 1 for a, b in zip(pixels, expected)), "Waterfall RGB differs from max-pooled final FFT"
 
 bins = data["state"]["spectrum"]["bins"]
 check_pixels(spectrum, bins)
 reg = data["regression"]
-assert reg["tabForward"] and reg["tabBackward"], reg
-assert "finished · File replay" in reg["status"] and "Dial 14.074000 MHz · 2 decodes" in reg["status"], reg["status"]
-assert "Next: rtl_tcp · 7.074000 MHz" in reg["source"], reg["source"]
+assert reg["tabForward"] and reg["tabBackward"] and reg["hiddenTuneRejected"], reg
+assert "File replay" in reg["status"] and "Center 14.050.000" in reg["status"], reg["status"]
+assert "Next: rtl_tcp · 7.074.000" in reg["source"], reg["source"]
 assert data["state"]["requested"]["dialHz"] == 7074000
+assert data["state"]["requested"]["centerHz"] == 7010000
+assert data["state"]["requested"]["rateHz"] == 2048000
+assert {s["mode"]: s["dialHz"] for s in data["state"]["requested"]["slices"]} == {"FT8": 7074000, "FT4": 7047500, "CW": 7029300}
 assert data["state"]["sessionRequested"]["dialHz"] == 14074000
 before, resized, after = (reg[key] for key in ("before", "resized", "after"))
 assert before["rows"] == resized["rows"] == after["rows"] > 0
@@ -137,6 +201,124 @@ for old_row, new_row in zip(before["rowSamples"], resized["rowSamples"]):
         assert any(actual == old_row[4*k:4*k+4]
                    for k in {max(0, math.floor(source)), min(before["pixelWidth"]-1, math.ceil(source))}), (x, actual)
 assert data["state"]["spectrumProduced"] >= spectrum["delivered"] >= spectrum["drawn"] > 0
+
+combined = run("m3-ft8-ft4-file.yaml", "combined-replay.json")
+assert combined["phase"] == "finished" and combined["error"] is None, combined
+assert_layout(combined, ["ft8", "ft4"], "20 m")
+assert combined["state"]["counters"]["slotsDecoded"] == 3, combined
+def assert_mixed(combined):
+    expected_combined = [line.split("\t") for line in pathlib.Path(combined_path).read_text().splitlines()[1:]]
+    assert Counter((record["slice"], record["dialHz"], record["slotUtc"], record["mode"], record["message"])
+                   for record in combined["records"]) == Counter(
+        (slice_name, int(dial), utc, mode, message)
+        for slice_name, dial, utc, mode, _, message in expected_combined), combined
+    oracle = {message: (slice_name, dial, utc, mode, df)
+              for slice_name, dial, utc, mode, df, message in expected_combined}
+    for record in combined["records"]:
+        slice_name, dial, utc, mode, df = oracle[record["message"]]
+        assert (record["slice"], record["dialHz"], record["slotUtc"], record["mode"]) == (slice_name, int(dial), utc, mode), record
+        assert abs(record["dfHz"] - int(df)) <= 4, record
+    # Both mode panels have room for their two golden rows at 1440×900.
+    assert Counter((row["cells"][2], row["cells"][-1]) for row in combined["rows"]) == Counter(
+        (mode, message) for _, _, _, mode, _, message in expected_combined), combined
+    for row in combined["rows"]:
+        cells = row["cells"]
+        _, dial, _, mode, df = oracle[cells[-1]]
+        assert cells[2] == mode and abs(int(cells[4]) - int(df)) <= 4, row
+        assert abs(float(cells[3]) * 1e6 - (int(dial) + int(cells[4]))) < 0.01, row
+
+
+assert_mixed(combined)
+compact = run("m3-ft8-ft4-file.yaml", "compact-replay.json", capture=True, compact=True)
+assert compact["phase"] == "finished", compact
+numeric = compact["compactNumeric"]
+assert numeric["width"] == 1024 and len(numeric["panels"]) == 6, numeric
+for panel in numeric["panels"]:
+    assert all(cell["fits"] for cell in panel["cells"]), panel
+    texts = [cell["text"] for cell in panel["cells"]]
+    expected_cells = ["1600", "0000", "-24", "-0.2", "2200"] if panel["mode"] in ("FT8", "FT4") else (
+        ["1600", "0000", "-24", "14.076.200"] if panel["mode"] == "JS8Call" else ["1600", "0000", "14.074.700" if panel["mode"] == "CW" else "14.076.200"])
+    assert texts == expected_cells, panel
+# Native startup without a discovered decoder must not advertise active panels.
+empty_path = tmp / "no-decoder-path"
+empty_path.mkdir()
+no_jt9 = run("m3-ft8-ft4-file.yaml", "missing-jt9.json", env=dict(os.environ, PATH=str(empty_path)))
+assert no_jt9["phase"] == "failed" and "jt9 not found" in no_jt9["error"], no_jt9
+assert all(p["active"] == "false" for p in no_jt9["layout"]["panels"]), no_jt9
+assert all(not s["decoderAvailable"] for s in no_jt9["state"]["sessionRequested"]["slices"]), no_jt9
+try:
+    assert_mixed(dict(combined, records=combined["records"][:-1] + combined["records"][:1]))
+except AssertionError:
+    print("Mutation rejected: duplicate retained record replaces unique mixed-mode message")
+else:
+    raise AssertionError("Combined message oracle accepted a duplicate and missing record")
+
+# A CW-only replay exercises the in-tree decoder and real desktop transcript,
+# without using jt9 or providing any invented slotted metrics.
+cw = run("cw.yaml", "cw-replay.json", capture="tdigi-cw-replay.png")
+assert cw["phase"] == "finished" and cw["error"] is None, cw
+assert cw["state"]["effective"]["decoderPath"] == "", cw
+assert cw["state"]["counters"]["slotsDecoded"] == 0, cw
+assert cw["state"]["counters"]["cwEventsDropped"] == {"cw": 0}, cw
+assert cw["state"]["sliceStates"]["cw"]["phase"] == "captureEnded", cw
+assert "".join(record["message"] for record in cw["records"]) == "CQ TEST", cw
+for record in cw["records"]:
+    assert record["mode"] == "CW" and record["slice"] == "cw" and record["provenance"] == "replay", record
+    assert record["dialHz"] == 14059300 and abs(record["toneHz"] - 700) < 5, record
+    assert abs(record["wpm"] - 20) < 2, record
+    assert record["snrDb"] is None and record["dtS"] is None, record
+panel, = [panel for panel in cw["layout"]["panels"] if panel["mode"] == "CW"]
+assert panel["active"] == "false" and panel["slices"] == "cw", panel
+assert panel["headers"] == ["UTC", "SGT", "Freq", "Text"], panel
+assert len(panel["rows"]) == 1 and panel["rows"][0]["message"] == "CQ TEST", panel
+assert [marker["label"] for marker in cw["layout"]["markers"]] == ["CW 14.0593"], cw
+assert len(cw["rows"]) == 1 and cw["rows"][0]["cells"][2] == "CW" and cw["rows"][0]["cells"][-1] == "CQ TEST", cw
+
+# A long character is not a long silence: three 8 WPM zeros each exceed
+# the old end-to-end cutoff, but only the four-second pause starts a row.
+slow = run("cw-slow.yaml", "cw-slow-replay.json")
+assert slow["phase"] == "finished" and slow["error"] is None, slow
+assert "".join(record["message"] for record in slow["records"]) == "CQ000 TEST", slow
+panel, = [panel for panel in slow["layout"]["panels"] if panel["mode"] == "CW"]
+assert [row["message"] for row in panel["rows"]] == ["TEST", "CQ000"], panel
+
+wide = run("wide-spectrum.yaml", "wide-replay.json", capture=True)
+assert wide["phase"] == "finished" and wide["error"] is None, wide
+assert_layout(wide, ["ft8", "ft4"], "20 m")
+assert_mixed(wide)
+assert wide["state"]["counters"]["capturedSamples"] == 15 * 2048000
+assert wide["state"]["spectrumProduced"] >= 119
+check_pixels(wide["spectrum"], wide["state"]["spectrum"]["bins"])
+
+def assert_signal_contrast(spectrum):
+    assert spectrum["paintedRows"] == spectrum["rows"] >= 80, spectrum["rows"]
+    width = spectrum["pixelWidth"]
+    rows = spectrum["historySamples"]
+    assert len(rows) >= 6
+    def peak(row, hz):
+        x = round((.5 + hz / 2048000) * width)
+        return max(sum(row[4*i:4*i+3])/3 for i in range(max(0, x-2), min(width, x+3)))
+    # Known synthetic CW / AM carriers persist; the FT8/FT4 copies appear
+    # during their real bursts. Compare against adjacent unoccupied bins.
+    for signal, noise, threshold in [
+            (-30000, -50000, 45), (10000, -6000, 45), (150000, 125000, 45),
+            (158000, 175000, 20), (25200, -6000, 30), (31500, 45000, 30),
+            (105200, 80000, 30), (201500, 240000, 30)]:
+        contrast = max(peak(row, signal) - peak(row, noise) for row in rows)
+        assert contrast > threshold, (signal, noise, contrast, threshold)
+    assert len({tuple(row[i:i+3]) for row in rows for i in range(0, len(row), 4)}) > 12
+
+assert_signal_contrast(wide["spectrum"])
+# The smoke-only mutation runs the actual production painter on a second
+# WebKit canvas with the FFT input zeroed. The real screenshot is untouched.
+flat = wide["flatSpectrum"]
+assert flat["rows"] == wide["spectrum"]["rows"] and flat["paintedRows"] == 0, flat
+try:
+    assert_signal_contrast(flat)
+except AssertionError:
+    print("Mutation rejected: flattened FFT history fails signal/noise canvas oracle")
+else:
+    raise AssertionError("Flat-spectrum mutation survived")
 
 # Exactly one 2048-sample FFT before EOF leaves every older row transparent.
 with (tmp / "demo-iq/sample.cf32").open("rb") as iq:
@@ -153,6 +335,35 @@ assert before["rows"] == shorter["rows"] == restored["rows"] == 1
 assert before["sequence"] == shorter["sequence"] == restored["sequence"]
 assert all(alpha == 255 for alpha in before["pixels"][3::4]) and before["nonempty"]
 assert before["pixels"] == shorter["pixels"] == restored["pixels"], "Newest waterfall row changed on height resize"
+
+# 40 m FT4 is a half-kHz dial. A real one-frame session must expose the
+# complete visible label, and the R3 7.200 MHz band edge excludes 7.250 MHz.
+config40 = (tmp / "examples/m3-ft8-ft4-file.yaml").read_text().replace(
+    "../combined-iq/combined.cf32", "../demo-iq/one-frame.cf32").replace(
+    "freq_hz: 14050000", "freq_hz: 7050000").replace("offset_hz: 30000", "offset_hz: -2500")
+(tmp / "examples/40m-marker.yaml").write_text(config40)
+marker40 = run("40m-marker.yaml", "40m-marker.json")
+assert_layout(marker40, ["ft8", "ft4"], "40 m")
+assert any(marker["label"] == "FT4 7.0475" for marker in marker40["layout"]["markers"])
+(tmp / "examples/outside-band.yaml").write_text(config.replace("freq_hz: 14050000", "freq_hz: 7226000"))
+outside = run("outside-band.yaml", "outside-band.json")
+assert outside["phase"] == "finished" and not any(band["selected"] for band in outside["layout"]["bands"])
+
+# Remove FT4 from the valid combined fixture, leaving the original FT8 IQ
+# and decoder intact. The DOM must lose the FT4 slice marker and activity.
+(tmp / "examples/missing-slice.yaml").write_text(
+    "\n".join(line for line in (tmp / "examples/m3-ft8-ft4-file.yaml").read_text().splitlines()
+              if "name: ft4" not in line) + "\n")
+missing = run("missing-slice.yaml", "missing-slice.json")
+assert missing["phase"] == "finished" and missing["error"] is None, missing
+assert_layout(missing, ["ft8"], "20 m")
+assert sorted(row["cells"][-1] for row in missing["rows"]) == sorted(expected), missing
+try:
+    assert_layout(missing, ["ft8", "ft4"], "20 m")
+except AssertionError:
+    print("Mutation rejected: removing FT4 slice fails layout assertion")
+else:
+    raise AssertionError("Layout oracle accepted missing FT4 slice")
 
 negative = run("wrong-offset.yaml", "wrong-offset.json")
 assert negative["phase"] == "finished" and negative["error"] is None, negative
@@ -178,7 +389,16 @@ def paced_iq():
                 if not chunk:
                     return
                 commands.extend(chunk)
-            block = bytes([132, 128, 128, 132, 124, 128, 128, 124]) * 3000
+            # 12,000 samples: both tones have an integer number of cycles
+            # per block, so the loopback stream is phase-continuous.
+            # Gesture oracle tunes +21 kHz. The +22 kHz tone passes the
+            # original USB filter; +24.1 kHz enters only after widening.
+            block = bytearray()
+            for n in range(12000):
+                a, b = math.tau * 22000*n/240000, math.tau * 24100*n/240000
+                i = .08*math.cos(a) + .45*math.cos(b)
+                q = .08*math.sin(a) + .45*math.sin(b)
+                block.extend([round(127.5 + 127.5*i), round(127.5 + 127.5*q)])
             deadline = time.monotonic()
             try:
                 while not stop_stream.is_set():
@@ -208,13 +428,81 @@ worker = threading.Thread(target=paced_iq, daemon=True)
 worker.start()
 perf_path = out / "performance.json"
 perf_path.unlink(missing_ok=True)
-with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endpoint", endpoint], cwd=tmp) as process:
+stages = ["full", "zoom", "filter"]
+for stage in stages:
+    for ext in ["json", "png"]:
+        (out / f"listen-{stage}.{ext}").unlink(missing_ok=True)
+    (tmp / f"listen-{stage}.ready").unlink(missing_ok=True)
+with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endpoint", endpoint,
+                       "--smoke-listen-dir", str(tmp)], cwd=tmp) as process:
     try:
         start = time.monotonic()
         samples = []
-        while process.poll() is None and time.monotonic()-start < 40 and not perf_path.exists():
-            samples.append((time.monotonic(), cpu_ticks(process.pid)))
+        baseline_end = None
+        observed = {}
+        while process.poll() is None and time.monotonic()-start < 90 and not perf_path.exists():
+            if baseline_end is None:
+                samples.append((time.monotonic(), cpu_ticks(process.pid)))
+            for stage in stages:
+                checkpoint = tmp / f"listen-{stage}.json"
+                if stage in observed or not checkpoint.is_file():
+                    continue
+                if stage == "full":
+                    baseline_end = time.monotonic()
+                shot = out / f"listen-{stage}.png"
+                subprocess.run(["import", "-window", "root", str(shot)], check=True, timeout=15)
+                data = json.loads(checkpoint.read_text())
+                observed[stage] = data
+                shutil.copyfile(checkpoint, out / checkpoint.name)
+                (tmp / f"listen-{stage}.ready").touch()
+                if stage in ("full", "zoom"):
+                    # The backend snapshot and recorded CSS handle coordinates
+                    # correspond to the just-rendered zoom frame.
+                    o = data["observation"]
+                    target = "marker" if stage == "full" else "handle"
+                    x, y = round(o[target]["x"]), round(o[target]["y"])
+                    delta = 18 if stage == "full" else max(5, round(600 * o["plotWidth"] / (o["highHz"]-o["lowHz"])))
+                    window = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "^TDIGI"], text=True).split()[-1]
+                    subprocess.run(["xdotool", "mousemove", "--window", window, str(x), str(y), "mousedown", "1"], check=True)
+                    for i in range(1, 5):
+                        subprocess.run(["xdotool", "mousemove", "--window", window, str(x+round(delta*i/4)), str(y)], check=True)
+                        time.sleep(.08)
+                    subprocess.run(["xdotool", "mouseup", "1"], check=True)
             time.sleep(.1)
+        assert set(observed) == set(stages), "Listening gesture observations missing"
+        full, zoom, changed = (observed[k] for k in stages)
+        f, z, c = (k["observation"] for k in (full, zoom, changed))
+        assert full["state"]["listen"]["plan"]["mode"] == "CW" and f["filterHighHz"] - f["filterLowHz"] <= 500
+        dragged = z["dragged"]
+        assert abs((dragged["dialHz"] - f["dialHz"]) - 18*(f["highHz"]-f["lowHz"])/f["plotWidth"]) <= f["binHz"]
+        assert dragged["viewRevision"] == f["viewRevision"] and dragged["filterLowHz"] == f["filterLowHz"] and dragged["filterHighHz"] == f["filterHighHz"]
+        zoomed, panned = z["zoomed"], z["panned"]
+        assert zoomed["highHz"]-zoomed["lowHz"] < f["highHz"]-f["lowHz"]
+        assert zoomed["binHz"] < f["binHz"]
+        anchor = z["anchorFraction"]
+        assert abs((f["lowHz"] + anchor*(f["highHz"]-f["lowHz"])) -
+                   (zoomed["lowHz"] + anchor*(zoomed["highHz"]-zoomed["lowHz"]))) <= f["binHz"]
+        assert panned["lowHz"] < zoomed["lowHz"] and panned["viewRevision"] > zoomed["viewRevision"]
+        assert panned["highHz"]-panned["lowHz"] == zoomed["highHz"]-zoomed["lowHz"]
+        assert f["rfEpoch"] == z["rfEpoch"] == c["rfEpoch"], "In-span tuning changed RF epoch"
+        assert abs(z["dialHz"]-z["expectedTuneHz"]) <= z["binHz"]
+        assert zoom["state"]["listen"]["plan"]["dialHz"] == z["dialHz"]
+        assert zoom["state"]["listen"]["enabled"] is True
+        assert changed["state"]["listen"]["plan"]["highHz"] == c["filterHighHz"]
+        assert c["dialHz"] == z["dialHz"] and c["filterHighHz"] > z["filterHighHz"]
+        assert c["vfoRevision"] > z["vfoRevision"] and c["passbandWidth"] > z["passbandWidth"]
+        assert all(item["frameId"] > 0 for item in (f,z,c))
+        # Do not mistake an optimistic IPC acknowledgement for applied DSP.
+        for stage, observation in [(zoom, z), (changed, c)]:
+            listen = stage["state"]["listen"]
+            assert observation["appliedPhase"] == listen["phase"] == "listening"
+            assert listen["enabled"] and not listen["plan"]["agc"]
+            assert listen["revision"] == observation["vfoRevision"]
+            assert observation["observedFrames"] >= 4800 and listen["audioStats"]["observedFrames"] >= 4800
+            assert observation["observedPeak"] > 0 and listen["audioStats"]["observedPeak"] > 0
+        assert c["observedPeak"] > 2.5 * z["observedPeak"]
+        assert changed["state"]["listen"]["audioStats"]["observedPeak"] > 2.5 * zoom["state"]["listen"]["audioStats"]["observedPeak"]
+        print(f"Listening scope: zoom, pan, click, captured filter drag, applied audio peak {z['observedPeak']:.4f} → {c['observedPeak']:.4f}")
         assert perf_path.exists(), "Timed spectrum observation missing"
         perf = json.loads(perf_path.read_text())
         metrics = perf["performance"]
@@ -232,6 +520,105 @@ with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endp
         assert process.wait(timeout=10) == 0
     finally:
         stop_stream.set()
+        if process.poll() is None:
+            if not perf_path.exists():
+                try:
+                    subprocess.run(["import", "-window", "root", str(out / "listen-failed.png")], check=False, timeout=15)
+                except subprocess.TimeoutExpired:
+                    pass
+            process.kill()
+            process.wait()
+
+# Independently drive the native webview by X11 mouse input. The persisted
+# source is an isolated V4L fixture, with verified readback and tagged IQ.
+band_tmp = tmp / "band-switch"
+band_tmp.mkdir()
+config_home = band_tmp / "config"
+config_dir = config_home / "org.tdigi.desktop"
+config_dir.mkdir(parents=True)
+settings = config_dir / "last-receiver.json"
+settings.write_text(json.dumps({"swl": True, "source": {"type": "soapy", "driver": "rtlsdr",
+    "serial": "retune-ok", "channel": 0, "rate": 240000, "freq_hz": 14050000, "gain": "auto"},
+    "slices": [{"name": "ft8", "mode": "FT8", "offset_hz": 24000, "decoder": "jt9"},
+               {"name": "ft4", "mode": "FT4", "offset_hz": 30000, "decoder": "jt9"}]}))
+(band_tmp / "sample.cf32").write_bytes(bytes(3001 * 8))
+fixture = pathlib.Path.cwd() / "crates/tdigi-cli/tests/soapy/fixture.cpp"
+subprocess.run(["sh", "-ec", 'c++ -std=c++17 -O2 -Wall -Werror -fPIC -shared "$1" -o "$2" $(pkg-config --cflags --libs SoapySDR)',
+                "build-fixture", str(fixture), str(band_tmp / "fixtureSupport.so")], check=True)
+env = dict(os.environ, XDG_CONFIG_HOME=str(config_home), SOAPY_SDR_ROOT=str(band_tmp),
+           SOAPY_SDR_PLUGIN_PATH=str(band_tmp), TDIGI_TEST_SOAPY_DIR=str(band_tmp),
+           TDIGI_TEST_SOAPY_PACED="1")
+report = out / "live-band-switch.json"
+subprocess.run(["xdotool", "mousemove", "1400", "850"], check=True)
+with subprocess.Popen([app, "--smoke-report", str(report), "--smoke-band-dir", str(band_tmp)], cwd=tmp, env=env) as process:
+    def band_report(stage):
+        path = band_tmp / (stage + ".json")
+        deadline = time.monotonic() + 30
+        while not path.exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(.05)
+        assert path.exists(), f"Missing band stage: {stage}"
+        data = json.loads(path.read_text())
+        assert data["state"]["phase"] == ("idle" if stage == "stopped" else "running"), data["state"]
+        assert all(b["hits"] and not b["disabled"] for b in data["layout"]["bands"]), data["layout"]["bands"]
+        shutil.copy(path, out / ("band-" + stage + ".json"))
+        return data
+    def screenshot(stage):
+        path = out / ("band-" + stage + ".png")
+        subprocess.run(["import", "-window", "root", str(path)], check=True, timeout=15)
+        assert int(subprocess.check_output(["identify", "-format", "%k", str(path)])) > 10
+    try:
+        selected = band_report("selected")
+        bands = selected["layout"]["bands"]
+        active, = [b for b in bands if b["selected"]]
+        assert active["name"] == "20 m" and active["shadow"] != "none", bands
+        screenshot("selected")
+        target, = [b for b in bands if b["name"] == "40 m"]
+        window = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "^TDIGI$"], text=True).splitlines()[-1]
+        subprocess.run(["xdotool", "mousemove", "--window", window, str(round(target["x"])), str(round(target["y"]))], check=True)
+        hovered = band_report("hover")
+        hover, = [b for b in hovered["layout"]["bands"] if b["hovered"]]
+        assert hover["name"] == "40 m" and hover["background"] != target["background"] and not hover["selected"], hover
+        assert next(b for b in hovered["layout"]["bands"] if b["selected"])["name"] == "20 m"
+        screenshot("hover")
+        subprocess.run(["xdotool", "click", "1"], check=True)
+        switched = band_report("switched")
+        assert switched["state"]["sessionId"] == selected["state"]["sessionId"]
+        assert switched["state"]["effective"]["centerHz"] == 7010000
+        assert switched["state"]["effective"]["dialHz"] == 7074000
+        assert not switched["state"]["decodingPaused"]
+        assert next(b for b in switched["layout"]["bands"] if b["selected"])["name"] == "40 m"
+        assert {m["mode"]:m["dialHz"] for m in switched["layout"]["markers"] if m["mode"] in ("FT8", "FT4")} == {"FT8":7074000,"FT4":7047500}
+        assert "RF 7010000" in (band_tmp / "retune-ok.log").read_text()
+        assert "freq_hz: 7010000" in (config_dir / "config.yaml").read_text()
+        assert switched["layout"]["dial"] == "7.074.000", switched["layout"]["dial"]
+        screenshot("switched")
+        # DOM state alone can get ahead of the X11 compositor. Read the actual
+        # captured pixels at the inner bottom edge of both band chips.
+        geometry = dict(line.split("=", 1) for line in subprocess.check_output(
+            ["xdotool", "getwindowgeometry", "--shell", window], text=True).splitlines())
+        png = out / "band-switched.png"
+        def underline(band):
+            chip = next(b for b in switched["layout"]["bands"] if b["name"] == band)
+            x = int(geometry["X"]) + round(chip["x"])
+            y = int(geometry["Y"]) + math.ceil(chip["bottom"]) - 1
+            return subprocess.check_output(["convert", str(png), "-crop", f"1x1+{x}+{y}",
+                                            "+repage", "-depth", "8", "rgb:-"])
+        assert underline("40 m") == bytes((110, 231, 183)), "40 m selected underline not painted"
+        assert underline("20 m") != bytes((110, 231, 183)), "Stale 20 m underline still painted"
+        stop = switched["layout"]["stop"]
+        next_band, = [b for b in switched["layout"]["bands"] if b["name"] == "20 m"]
+        subprocess.run(["xdotool", "mousemove", "--window", window, str(round(stop["x"])), str(round(stop["y"])),
+                        "click", "1", "mousemove", "--window", window, str(round(next_band["x"])), str(round(next_band["y"])),
+                        "click", "1"], check=True)
+        stopped = band_report("stopped")
+        assert stopped["state"]["requested"]["dialHz"] == 14074000
+        assert next(b for b in stopped["layout"]["bands"] if b["selected"])["name"] == "20 m"
+        assert stopped["layout"]["historyFetches"] == 0, stopped["layout"]
+        screenshot("stopped")
+        (band_tmp / "ready").touch()
+        assert process.wait(timeout=15) == 0
+        print("Verified actual hover and mid-session band switch:", out)
+    finally:
         if process.poll() is None:
             process.kill()
             process.wait()
@@ -263,7 +650,7 @@ __attribute__((constructor)) static void hold_jt9(void) {
 }
 """, text=True, check=True)
 wrapper = bin_dir / "jt9"
-wrapper.write_text('#!/bin/sh\n' 'export LD_PRELOAD="$TDIGI_CLOSE_PRELOAD"\n' 'exec "$TDIGI_REAL_JT9" "$@"\n')
+wrapper.write_text('#!/bin/sh\n' '[ "$1" = --help ] && exec "$TDIGI_REAL_JT9" "$@"\n' 'export LD_PRELOAD="$TDIGI_CLOSE_PRELOAD"\n' 'exec "$TDIGI_REAL_JT9" "$@"\n')
 wrapper.chmod(0o755)
 env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", TMPDIR=str(close_tmp),
            TDIGI_CLOSE_PID=str(pidfile), TDIGI_REAL_JT9=str(real_jt9), TDIGI_CLOSE_PRELOAD=str(preload))
@@ -292,6 +679,8 @@ with subprocess.Popen(args, cwd=tmp, env=env) as process:
         assert process.wait(timeout=10) == 0, "Window close failed"
         observed = json.loads(report.read_text())
         assert observed["phase"] == "running" and observed["state"]["phase"] == "running", observed
+        assert all(b["disabled"] and b["hits"] for b in observed["layout"]["bands"]), observed["layout"]["bands"]
+        assert observed["layout"]["replayClickIgnored"]
         assert observed["state"]["counters"]["capturedSamples"] > 0, observed
         assert observed["state"]["counters"]["slotsDecoded"] == 0, observed
         assert not pathlib.Path(f"/proc/{decoder_pid}").exists(), "jt9 leaked after close"
@@ -309,4 +698,6 @@ with subprocess.Popen(args, cwd=tmp, env=env) as process:
                     os.kill(decoder_pid, signal.SIGKILL)
             except (FileNotFoundError, ProcessLookupError):
                 pass
+
+subprocess.run([sys.executable, "scripts/smoke-settings.py", app, str(tmp), str(out)],check=True)
 PY

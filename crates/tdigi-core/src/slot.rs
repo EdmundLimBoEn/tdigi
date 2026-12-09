@@ -1,16 +1,15 @@
-//! UTC-aligned FT8 slot framing over a continuous mono sample clock.
+//! UTC-aligned digital mode slot framing over a continuous mono sample clock.
 
 use time::OffsetDateTime;
 
 use crate::{
     Result,
+    decoder::Mode,
     slice::{AUDIO_RATE_HZ, AudioBlock},
 };
 
-const PERIOD_SECONDS: i128 = 15;
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
-const PERIOD_NANOS: i128 = PERIOD_SECONDS * NANOS_PER_SECOND;
-pub const FRAMES_PER_SLOT: usize = AUDIO_RATE_HZ as usize * PERIOD_SECONDS as usize;
+pub const FRAMES_PER_SLOT: usize = Mode::Ft8.frames_per_slot();
 
 #[derive(Debug)]
 pub struct Slot {
@@ -25,12 +24,20 @@ pub struct SlotFramer {
     utc: OffsetDateTime,
     pcm: Vec<i16>,
     clipped: u64,
+    mode: Mode,
 }
 
 impl SlotFramer {
     pub fn new(start_utc: OffsetDateTime) -> Result<Self> {
+        Self::with_mode(start_utc, Mode::Ft8)
+    }
+
+    pub fn with_mode(start_utc: OffsetDateTime, mode: Mode) -> Result<Self> {
+        if mode == Mode::Cw {
+            return Err("CW is not a slotted mode".into());
+        }
         let start_ns = start_utc.unix_timestamp_nanos();
-        let delay_ns = (-start_ns).rem_euclid(PERIOD_NANOS);
+        let delay_ns = (-start_ns).rem_euclid(mode.period_nanos());
         let utc = OffsetDateTime::from_unix_timestamp_nanos(start_ns + delay_ns)?;
         let first =
             (delay_ns * i128::from(AUDIO_RATE_HZ) + NANOS_PER_SECOND - 1) / NANOS_PER_SECOND;
@@ -38,12 +45,13 @@ impl SlotFramer {
             expected_index: 0,
             next_slot_index: u64::try_from(first)?,
             utc,
-            pcm: Vec::with_capacity(FRAMES_PER_SLOT),
+            pcm: Vec::with_capacity(mode.frames_per_slot()),
             clipped: 0,
+            mode,
         })
     }
 
-    /// Discard an initial partial UTC slot and only return complete 15 s slots.
+    /// Discard an initial partial UTC slot and only return complete mode-specific slots.
     /// Dropping this framer discards an unfinished slot.
     pub fn push(&mut self, block: AudioBlock) -> Result<Vec<Slot>> {
         if block.rate_hz != AUDIO_RATE_HZ || block.first_index != self.expected_index {
@@ -68,18 +76,21 @@ impl SlotFramer {
             self.clipped += u64::from(!(-1.0..=1.0).contains(&value));
             self.pcm
                 .push((value.clamp(-1.0, 1.0) * 32767.0).round() as i16);
-            if self.pcm.len() == FRAMES_PER_SLOT {
+            if self.pcm.len() == self.mode.frames_per_slot() {
                 slots.push(Slot {
                     utc: self.utc,
-                    pcm: std::mem::replace(&mut self.pcm, Vec::with_capacity(FRAMES_PER_SLOT)),
+                    pcm: std::mem::replace(
+                        &mut self.pcm,
+                        Vec::with_capacity(self.mode.frames_per_slot()),
+                    ),
                     clipped: std::mem::take(&mut self.clipped),
                 });
                 self.utc = OffsetDateTime::from_unix_timestamp_nanos(
-                    self.utc.unix_timestamp_nanos() + PERIOD_NANOS,
+                    self.utc.unix_timestamp_nanos() + self.mode.period_nanos(),
                 )?;
                 self.next_slot_index = self
                     .next_slot_index
-                    .checked_add(FRAMES_PER_SLOT as u64)
+                    .checked_add(self.mode.frames_per_slot() as u64)
                     .ok_or("audio timeline overflow")?;
             }
         }
@@ -149,6 +160,20 @@ mod tests {
         assert_eq!(slots[0].pcm[0], 0);
         assert_eq!(slots[0].pcm[FRAMES_PER_SLOT - 1], -32767);
         assert_eq!(slots[0].clipped, 1);
+    }
+
+    #[test]
+    fn ft4_half_seconds_cross_midnight_and_skip_initial_partial() {
+        let mut framer =
+            SlotFramer::with_mode(datetime!(2026-12-04 23:59:51 UTC), Mode::Ft4).unwrap();
+        let slots = framer.push(block(0, 9 * 12_000, 0.0)).unwrap();
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].utc, datetime!(2026-12-04 23:59:52.5 UTC));
+        assert_eq!(slots[0].pcm.len(), 90_000);
+        let slots = framer.push(block(9 * 12_000, 180_000, 0.0)).unwrap();
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0].utc, datetime!(2026-12-05 00:00:00 UTC));
+        assert_eq!(slots[1].utc, datetime!(2026-12-05 00:00:07.5 UTC));
     }
 
     #[test]

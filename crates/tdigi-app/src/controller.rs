@@ -2,16 +2,33 @@ use crate::{
     discovery,
     picker::{self, Applied, Capabilities, Catalog, Receiver, Requested, Scan, Selection},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex},
     thread,
     time::{Duration, Instant},
 };
-use tdigi_core::{Cancel, Decode, Session, SessionStats, session::SessionProgress};
-use tdigi_core::{source::SourceInfo, spectrum::BINS};
+#[cfg(test)]
+use tdigi_core::spectrum::BINS;
+use tdigi_core::{
+    Cancel, Decode, Session, SessionStats,
+    session::{
+        CentreRetune, CwRecord, Monitor, MonitorControl, ReceiveRecord, RfContext, SessionEvent,
+        SessionProgress, SliceState, VfoState,
+    },
+};
+use tdigi_core::{
+    listen::VfoPlan,
+    radio::CentreProvenance,
+    reporter::{
+        ParsedMessage, Receiver as ReportReceiver, Reporter, ReporterStatus, parse_message,
+    },
+    settings::{DurabilityUncertain, ReceivePlan, Settings, SettingsFile, WorkingFrequency},
+    source::SourceInfo,
+    spectrum::{ScopeView, SpectrumMapping},
+};
 use time::format_description::well_known::Rfc3339;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -62,35 +79,87 @@ pub struct Record {
     pub session_id: u64,
     pub sequence: u64,
     pub ordinal: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rf_context: Option<RfContext>,
     slot_utc: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mark_start_utc: Option<String>,
     slice: String,
     mode: String,
     dial_hz: i64,
     df_hz: u32,
-    snr_db: i32,
-    dt_s: f64,
+    snr_db: Option<i32>,
+    dt_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wpm: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confidence: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tone_hz: Option<f32>,
     message: String,
-    low_confidence: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parsed_message: Option<ParsedMessage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    low_confidence: Option<bool>,
     off_air: Option<bool>,
     provenance: &'static str,
 }
 impl Record {
-    fn new(session_id: u64, sequence: u64, ordinal: u64, decode: Decode) -> Self {
+    fn new(
+        session_id: u64,
+        sequence: u64,
+        ordinal: u64,
+        decode: Decode,
+        parsed_message: Option<ParsedMessage>,
+    ) -> Self {
         Self {
             session_id,
             sequence,
             ordinal,
+            rf_context: None,
             slot_utc: decode.slot_utc.format(&Rfc3339).unwrap_or_default(),
+            mark_start_utc: None,
             slice: decode.slice,
             mode: decode.mode.to_string(),
             dial_hz: decode.dial_hz,
             df_hz: decode.df_hz,
-            snr_db: decode.snr_db,
-            dt_s: decode.dt_s,
+            snr_db: Some(decode.snr_db),
+            dt_s: Some(decode.dt_s),
+            wpm: None,
+            confidence: None,
+            tone_hz: None,
+            parsed_message,
             message: decode.message,
-            low_confidence: decode.low_confidence,
+            low_confidence: Some(decode.low_confidence),
             off_air: decode.off_air,
             provenance: match decode.provenance {
+                tdigi_core::decoder::Provenance::Live => "live",
+                tdigi_core::decoder::Provenance::Replay => "replay",
+            },
+        }
+    }
+    fn new_cw(session_id: u64, sequence: u64, ordinal: u64, record: CwRecord) -> Self {
+        Self {
+            session_id,
+            sequence,
+            ordinal,
+            rf_context: None,
+            slot_utc: record.event.utc.format(&Rfc3339).unwrap_or_default(),
+            mark_start_utc: record.event.mark_start_utc.format(&Rfc3339).ok(),
+            slice: record.slice,
+            mode: "CW".into(),
+            dial_hz: record.dial_hz,
+            df_hz: record.event.tone_hz.round() as u32,
+            snr_db: None,
+            dt_s: None,
+            wpm: Some(record.event.wpm),
+            confidence: Some(record.event.confidence),
+            tone_hz: Some(record.event.tone_hz),
+            parsed_message: None,
+            message: record.event.text,
+            low_confidence: None,
+            off_air: None,
+            provenance: match record.provenance {
                 tdigi_core::decoder::Provenance::Live => "live",
                 tdigi_core::decoder::Provenance::Replay => "replay",
             },
@@ -107,7 +176,11 @@ pub struct Counters {
     unknown_gaps: u64,
     slots_decoded: u64,
     slots_dropped: u64,
+    slots_dropped_by_slice: std::collections::BTreeMap<String, u64>,
+    slots_failed_by_slice: std::collections::BTreeMap<String, u64>,
     clipped_samples: u64,
+    cw_events_dropped: BTreeMap<String, u64>,
+    digital_events_dropped: BTreeMap<String, u64>,
 }
 impl From<SessionStats> for Counters {
     fn from(stats: SessionStats) -> Self {
@@ -118,9 +191,27 @@ impl From<SessionStats> for Counters {
             unknown_gaps: stats.unknown_gaps,
             slots_decoded: stats.slots_decoded,
             slots_dropped: stats.slots_dropped,
+            slots_dropped_by_slice: stats.slots_dropped_by_slice,
+            slots_failed_by_slice: stats.slots_failed_by_slice,
             clipped_samples: stats.clipped_samples,
+            cw_events_dropped: stats.cw_events_dropped,
+            digital_events_dropped: stats.digital_events_dropped,
         }
     }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListenRequest {
+    receiver_id: String,
+    session_id: u64,
+    vfo_id: String,
+    base_vfo_revision: u64,
+    rf_epoch: u64,
+    base_view_revision: Option<u64>,
+    request_id: u64,
+    enabled: bool,
+    plan: VfoPlan,
 }
 
 #[derive(Clone, Serialize)]
@@ -148,6 +239,12 @@ pub struct SpectrumFrame {
     center_hz: i64,
     rate_hz: u32,
     bins: Vec<u8>,
+    receiver_id: String,
+    view_revision: u64,
+    first_bin_hz: f64,
+    bin_hz: f64,
+    view_low_hz: f64,
+    view_high_hz: f64,
 }
 
 #[derive(Clone, Serialize)]
@@ -157,6 +254,9 @@ pub struct Status {
     pub sequence: u64,
     pub phase: Phase,
     config_revision: u64,
+    plan_revision: u64,
+    retuning: bool,
+    decoding_paused: bool,
     swl_locked: bool,
     enabled_source_types: &'static [&'static str],
     requested: Option<Requested>,
@@ -166,7 +266,14 @@ pub struct Status {
     effective: Option<Effective>,
     counters: Option<Counters>,
     decoded_records: u64,
+    slice_states: BTreeMap<String, SliceState>,
     spectrum_produced: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listen: Option<VfoState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listen_request_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope_view: Option<ScopeView>,
     pub spectrum_sequence: u64,
     pub last_error: Option<CommandError>,
 }
@@ -177,6 +284,7 @@ pub struct Snapshot {
     pub status: Status,
     pub records: VecDeque<Arc<Record>>,
     pub spectrum: Option<Arc<SpectrumFrame>>,
+    pub spectrum_history: VecDeque<Arc<SpectrumFrame>>,
 }
 
 impl std::ops::Deref for Snapshot {
@@ -192,18 +300,45 @@ impl std::ops::DerefMut for Snapshot {
 }
 
 impl Snapshot {
+    #[cfg(test)]
     fn record_decode(&mut self, decode: Decode) {
+        self.record_received(ReceiveRecord::Digital(decode));
+    }
+
+    #[cfg(test)]
+    fn record_received(&mut self, record: ReceiveRecord) {
+        let parsed = match &record {
+            ReceiveRecord::Digital(decode) => parse_message(&decode.message),
+            _ => None,
+        };
+        self.record_received_at(record, None, parsed);
+    }
+
+    fn record_received_at(
+        &mut self,
+        record: ReceiveRecord,
+        context: Option<RfContext>,
+        parsed: Option<ParsedMessage>,
+    ) {
         self.sequence += 1;
         self.decoded_records += 1;
         if self.records.len() == 500 {
             self.records.pop_front();
         }
-        self.records.push_back(Arc::new(Record::new(
-            self.session_id,
-            self.sequence,
-            self.decoded_records,
-            decode,
-        )));
+        let mut record = match record {
+            ReceiveRecord::Digital(decode) => Record::new(
+                self.session_id,
+                self.sequence,
+                self.decoded_records,
+                decode,
+                parsed,
+            ),
+            ReceiveRecord::Cw(record) => {
+                Record::new_cw(self.session_id, self.sequence, self.decoded_records, record)
+            }
+        };
+        record.rf_context = context;
+        self.records.push_back(Arc::new(record));
     }
 }
 impl Default for Status {
@@ -213,6 +348,9 @@ impl Default for Status {
             sequence: 0,
             phase: Phase::Idle,
             config_revision: 0,
+            plan_revision: 0,
+            retuning: false,
+            decoding_paused: false,
             swl_locked: true,
             enabled_source_types: picker::ENABLED,
             requested: None,
@@ -222,11 +360,38 @@ impl Default for Status {
             effective: None,
             counters: None,
             decoded_records: 0,
+            slice_states: BTreeMap::new(),
             spectrum_produced: 0,
+            listen: None,
+            listen_request_id: None,
+            scope_view: None,
             spectrum_sequence: 0,
             last_error: None,
         }
     }
+}
+
+fn decoder_for_slices(
+    slices: &[tdigi_core::config::Slice],
+    resource: &Path,
+    fallback: Option<&Path>,
+) -> Result<PathBuf, CommandError> {
+    let decoder_path = if slices
+        .iter()
+        .all(|slice| slice.mode == tdigi_core::decoder::Mode::Cw)
+    {
+        PathBuf::new()
+    } else {
+        discovery::discover(
+            resource,
+            std::env::var_os("PATH")
+                .iter()
+                .flat_map(std::env::split_paths),
+            fallback,
+        )
+        .map_err(|e| CommandError::new("Decoder", e, Some("fallback")))?
+    };
+    Ok(decoder_path)
 }
 
 #[derive(Default)]
@@ -236,10 +401,26 @@ struct Inner {
     applied: Option<Applied>,
     probe: Option<Cancel>,
     progress: Option<Arc<SessionProgress>>,
+    monitor: Option<MonitorControl>,
     next_progress: Option<Instant>,
     cancel: Option<Cancel>,
     closing: bool,
+    null_audio: bool,
+    settings_smoke: bool,
+
     pending_replay: Option<PathBuf>,
+    settings_path: Option<PathBuf>,
+    settings: Settings,
+    settings_file: Option<SettingsFile>,
+    settings_error: Option<String>,
+    reporter: Reporter,
+    reporter_revocation: u64,
+    writing_settings: bool,
+    startup_done: bool,
+    pending_band: Option<(Applied, Settings, PathBuf)>,
+    decoder_resource: PathBuf,
+    decoder_fallback: Option<PathBuf>,
+    verify_replay: bool,
 }
 
 impl Inner {
@@ -261,7 +442,79 @@ impl Inner {
         Ok(())
     }
 
+    fn save_settings(
+        &mut self,
+        mut candidate: Settings,
+    ) -> Result<Option<CommandError>, CommandError> {
+        if let Some(error) = &self.settings_error {
+            return Err(CommandError::new("Config", error, None));
+        }
+        candidate.normalize_validate().map_err(settings_error)?;
+        let result = self
+            .settings_file
+            .as_mut()
+            .map_or(Ok(()), |file| file.save(candidate.clone()));
+        let warning = match result {
+            Ok(()) => None,
+            Err(error) if error.is::<DurabilityUncertain>() => Some(settings_error(error)),
+            Err(error) => return Err(settings_error(error)),
+        };
+        self.settings = candidate;
+        self.configure_reporter()?;
+        Ok(warning)
+    }
+
+    fn revoke_reporting(&mut self) -> Result<(), CommandError> {
+        self.reporter.configure(None).map_err(settings_error)?;
+        self.reporter_revocation = self.reporter_revocation.wrapping_add(1);
+        if self.settings.reporting.psk_reporter.enabled {
+            self.settings.reporting.psk_reporter.revoke();
+            self.state.sequence += 1;
+        }
+        if let Some((_, candidate, _)) = &mut self.pending_band {
+            candidate.reporting.psk_reporter.revoke();
+        }
+        Ok(())
+    }
+
+    fn configure_reporter(&mut self) -> Result<(), CommandError> {
+        let station = &self.settings.station;
+        let consent = &self.settings.reporting.psk_reporter;
+        let enabled = !self.closing && consent.eligible(station);
+        self.reporter
+            .configure(enabled.then(|| ReportReceiver {
+                call: station.call.clone(),
+                grid: station.grid.clone(),
+                antenna: station.antenna.clone(),
+            }))
+            .map_err(settings_error)
+    }
+
+    fn save_apply(&mut self, plan: Applied, candidate: Settings) -> Result<(), CommandError> {
+        let warning = self.save_settings(candidate)?;
+        self.apply(plan);
+        if let Some(warning) = warning {
+            self.state.last_error = Some(warning.clone());
+            return Err(warning);
+        }
+        Ok(())
+    }
     fn apply(&mut self, plan: Applied) {
+        let plan_key = |plan: &Applied| {
+            serde_json::json!([
+                plan.config.source,
+                plan.config.slices,
+                plan.config.depth,
+                plan.decoder_fallback
+            ])
+        };
+        if self
+            .applied
+            .as_ref()
+            .is_none_or(|old| plan_key(old) != plan_key(&plan))
+        {
+            self.state.plan_revision += 1;
+        }
         self.state.requested = Some(plan.requested());
         self.state.capabilities = plan.capabilities.clone();
         self.applied = Some(plan);
@@ -287,12 +540,13 @@ enum Input {
 }
 
 #[derive(Clone, Default)]
-pub struct Controller(Arc<Mutex<Inner>>);
+pub struct Controller(Arc<Mutex<Inner>>, Arc<Condvar>);
 
 pub struct Updates {
     pub status: Status,
     pub records: Vec<Arc<Record>>,
     pub spectrum: Option<Arc<SpectrumFrame>>,
+    pub spectrum_frames: Vec<Arc<SpectrumFrame>>,
 }
 
 fn no_selection() -> CommandError {
@@ -303,12 +557,403 @@ fn no_selection() -> CommandError {
     )
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    revision: u64,
+    settings: Settings,
+    working_frequencies: Vec<WorkingFrequency>,
+    default_working_frequencies: Vec<WorkingFrequency>,
+    clock_sync: &'static str,
+    clock_observed_utc: String,
+    audio_devices: Vec<AudioDevice>,
+    reporter: ReporterStatus,
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct AudioDevice {
+    id: String,
+    label: String,
+}
+
+fn settings_error(error: impl ToString) -> CommandError {
+    let message = error.to_string();
+    let field =
+        if message.to_lowercase().contains("grid") || message.to_lowercase().contains("locator") {
+            "grid"
+        } else if message.to_lowercase().contains("call") {
+            "call"
+        } else if message.to_lowercase().contains("frequency")
+            || message.to_lowercase().contains("dial")
+        {
+            "working_frequencies"
+        } else {
+            "settings"
+        };
+    CommandError::new("Config", message, Some(field))
+}
+
+fn selected_band(settings: &Settings, dial: i64) -> Option<u16> {
+    tdigi_core::bands::PRESETS
+        .iter()
+        .find(|band| {
+            settings
+                .effective_rows(settings.station.iaru_region, band.meters)
+                .iter()
+                .any(|row| row.dial_hz == dial)
+                || Settings::default()
+                    .effective_rows(settings.station.iaru_region, band.meters)
+                    .iter()
+                    .any(|row| row.dial_hz == dial)
+        })
+        .map(|band| band.meters)
+}
+
+fn select_runtime(settings: &Settings, plan: Applied) -> Result<(Applied, Settings), CommandError> {
+    if let Some(mut candidate) = plan.imported_settings.clone() {
+        candidate.decode.fallback_path = settings.decode.fallback_path.clone();
+        return Ok((plan.with_settings(&candidate)?, candidate));
+    }
+    let mut candidate = settings.clone();
+    candidate.imported_config = None;
+    let dial = plan.requested().dial_hz;
+    if let Some(meters) = selected_band(&candidate, dial) {
+        candidate
+            .set_band(plan.config.source.clone(), meters)
+            .map_err(settings_error)?;
+    } else {
+        let depth = candidate.decode.depth;
+        candidate.replace_runtime(plan.config.clone());
+        candidate.decode.depth = depth;
+    }
+    Ok((plan.with_settings(&candidate)?, candidate))
+}
+
+fn clock_sync() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        // busctl's own timeout bounds the D-Bus transaction; no timing
+        // inference is made from received messages.
+        let result = std::process::Command::new("busctl")
+            .args([
+                "--timeout=2s",
+                "get-property",
+                "org.freedesktop.timedate1",
+                "/org/freedesktop/timedate1",
+                "org.freedesktop.timedate1",
+                "NTPSynchronized",
+            ])
+            .output();
+        if let Ok(result) = result
+            && result.status.success()
+        {
+            match String::from_utf8_lossy(&result.stdout).trim() {
+                "b true" => return "synchronized",
+                "b false" => return "unsynchronized",
+                _ => {}
+            }
+        }
+    }
+    "unavailable"
+}
+
 impl Controller {
     pub fn new(pending_replay: Option<PathBuf>) -> Self {
-        Self(Arc::new(Mutex::new(Inner {
-            pending_replay,
-            ..Inner::default()
-        })))
+        Self(
+            Arc::new(Mutex::new(Inner {
+                pending_replay,
+                ..Inner::default()
+            })),
+            Arc::default(),
+        )
+    }
+
+    pub fn with_replay_verification(self, enabled: bool) -> Self {
+        self.0.lock().unwrap().verify_replay = enabled;
+        self
+    }
+
+    pub fn with_null_audio(self, enabled: bool) -> Self {
+        self.0.lock().unwrap().null_audio = enabled;
+        self
+    }
+
+    pub fn with_settings_smoke(self, enabled: bool) -> Self {
+        self.0.lock().unwrap().settings_smoke = enabled;
+        self
+    }
+
+    pub fn with_offline_reporter(self, offline: bool) -> Self {
+        if offline {
+            self.0.lock().unwrap().reporter = Reporter::offline();
+        }
+        self
+    }
+
+    pub fn set_loopback_reporter(&self, endpoint: std::net::SocketAddr) -> tdigi_core::Result<()> {
+        self.0.lock().unwrap().reporter = Reporter::loopback(endpoint)?;
+        Ok(())
+    }
+
+    pub fn settings_view(&self) -> SettingsView {
+        let test_devices = self.0.lock().unwrap().settings_smoke;
+        let mut audio_devices = vec![AudioDevice {
+            id: "default".into(),
+            label: "Default".into(),
+        }];
+        if test_devices {
+            audio_devices.extend([
+                AudioDevice {
+                    id: "smoke-null".into(),
+                    label: "Test null output".into(),
+                },
+                AudioDevice {
+                    id: "smoke-disconnected".into(),
+                    label: "Test disconnected output".into(),
+                },
+            ]);
+        } else {
+            #[cfg(feature = "audio-output")]
+            audio_devices.extend(
+                crate::audio::output_devices()
+                    .into_iter()
+                    .map(|(id, label)| AudioDevice { id, label }),
+            );
+        }
+        let clock_sync = if test_devices {
+            "unavailable"
+        } else {
+            clock_sync()
+        };
+        let inner = self.0.lock().unwrap();
+        let all_rows = |settings: &Settings| {
+            (1..=3)
+                .flat_map(|region| {
+                    tdigi_core::bands::PRESETS
+                        .iter()
+                        .flat_map(move |band| settings.effective_rows(region, band.meters))
+                })
+                .collect()
+        };
+        SettingsView {
+            revision: inner.state.config_revision,
+            settings: inner.settings.clone(),
+            working_frequencies: all_rows(&inner.settings),
+            default_working_frequencies: all_rows(&Settings::default()),
+            clock_sync,
+            clock_observed_utc: time::OffsetDateTime::now_utc()
+                .format(&Rfc3339)
+                .expect("UTC timestamp"),
+            audio_devices,
+            reporter: inner.reporter.status(),
+            error: inner.settings_error.clone(),
+        }
+    }
+
+    pub fn revoke_reporting(&self) -> Result<(), CommandError> {
+        let mut inner = self.0.lock().unwrap();
+        inner.revoke_reporting()?;
+        inner.state.config_revision += 1;
+        inner.state.sequence += 1;
+        // Close the gate first, but do not acknowledge durable revocation
+        // until Apply has returned the file to us.
+        while inner.writing_settings {
+            inner = self.1.wait(inner).unwrap();
+        }
+        if inner.settings.reporting.psk_reporter.enabled {
+            inner.revoke_reporting()?;
+            inner.state.config_revision += 1;
+        }
+        let candidate = inner.settings.clone();
+        if let Some(file) = &mut inner.settings_file {
+            file.save(candidate).map_err(settings_error)?;
+        } else if inner.settings_path.is_some() {
+            return Err(settings_error(
+                inner
+                    .settings_error
+                    .as_deref()
+                    .unwrap_or("No settings file to reload"),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn reload_settings(&self) -> Result<(), CommandError> {
+        let probe = self.reserve_probe(None)?;
+        let path = self
+            .0
+            .lock()
+            .unwrap()
+            .settings_path
+            .clone()
+            .ok_or_else(|| settings_error("No settings file to reload"))?;
+        let mut file = SettingsFile::load(&path).map_err(settings_error)?;
+        let applied = if file.settings.source.is_some() {
+            Some(Applied::from_settings(&file.settings, &probe.cancel)?)
+        } else {
+            None
+        };
+        let mut inner = self.0.lock().unwrap();
+        if inner.closing {
+            return Err(settings_error("Window is closing"));
+        }
+        let mut candidate = file.settings.clone();
+        // Reloading another writer must not grant consent on this instance.
+        if candidate.reporting.psk_reporter.enabled
+            && !inner
+                .settings
+                .reporting
+                .psk_reporter
+                .eligible(&candidate.station)
+        {
+            candidate.reporting.psk_reporter.revoke();
+            file.save(candidate.clone()).map_err(settings_error)?;
+        }
+        inner.settings_file = Some(file);
+        inner.settings_error = None;
+        inner.settings = candidate;
+        inner.configure_reporter()?;
+        if let Some(plan) = applied {
+            inner.apply(plan);
+        } else {
+            if inner.applied.take().is_some() {
+                inner.state.plan_revision += 1;
+            }
+            inner.state.requested = None;
+            inner.state.capabilities = None;
+            inner.state.config_revision += 1;
+            inner.state.sequence += 1;
+        }
+        Ok(())
+    }
+
+    pub fn apply_settings(&self, revision: u64, candidate: Settings) -> Result<(), CommandError> {
+        self.apply_settings_with(revision, candidate, || {})
+    }
+
+    fn apply_settings_with(
+        &self,
+        revision: u64,
+        mut candidate: Settings,
+        before_write: impl FnOnce(),
+    ) -> Result<(), CommandError> {
+        let mut inner = self.0.lock().unwrap();
+        let disabling = !candidate.reporting.psk_reporter.enabled;
+        let was_enabled = inner.settings.reporting.psk_reporter.enabled || inner.probe.is_some();
+        if disabling {
+            inner.revoke_reporting()?;
+        }
+        if revision != inner.state.config_revision
+            || inner.closing
+            || inner.probe.is_some()
+            || inner.state.retuning
+        {
+            if disabling && was_enabled {
+                return Err(settings_error(
+                    "PSK Reporter disabled locally; settings not saved because the profile changed or is busy",
+                ));
+            }
+            return Err(CommandError::new(
+                "StaleRevision",
+                "Settings changed. Refresh the source selection.",
+                Some("expectedRevision"),
+            ));
+        }
+        // The drawer can change preferences but cannot substitute an
+        // unprobed source or alter the explicitly imported plan.
+        let previous = &inner.settings;
+        if candidate.station.call.trim().to_ascii_uppercase() != previous.station.call
+            || !candidate
+                .station
+                .grid
+                .eq_ignore_ascii_case(&previous.station.grid)
+        {
+            candidate.reporting.psk_reporter.enabled = false;
+        }
+        if !candidate.reporting.psk_reporter.enabled {
+            candidate.reporting.psk_reporter.revoke();
+        } else {
+            candidate.reporting.psk_reporter.confirmed_call =
+                candidate.station.call.trim().to_ascii_uppercase();
+            candidate.reporting.psk_reporter.confirmed_grid = candidate.station.grid.clone();
+        }
+        candidate.source = inner.settings.source.clone();
+        candidate.receive_plan = inner.settings.receive_plan.clone();
+        candidate.imported_config = inner.settings.imported_config.clone();
+        candidate.decode.fallback_path = inner.settings.decode.fallback_path.clone();
+        candidate.normalize_validate().map_err(settings_error)?;
+        if candidate.station.call != inner.settings.station.call
+            && !candidate.station.call.is_empty()
+            && !tdigi_core::reporter::valid_call(&candidate.station.call)
+        {
+            return Err(settings_error("My Call: invalid amateur callsign"));
+        }
+        let previous = serde_json::to_value(&inner.settings).expect("serializable settings");
+        let next = serde_json::to_value(&candidate).expect("serializable settings");
+        let requires_idle = ["working_frequencies", "decode", "audio"]
+            .iter()
+            .any(|key| previous[key] != next[key])
+            || previous["station"]["iaru_region"] != next["station"]["iaru_region"];
+        if requires_idle {
+            inner.idle(Some(revision))?;
+        }
+        let applied = inner
+            .applied
+            .as_ref()
+            .map(|plan| plan.with_settings(&candidate))
+            .transpose()?;
+        if let Some(error) = &inner.settings_error {
+            return Err(settings_error(error));
+        }
+        // Reserve the configuration revision, then let the event consumer run
+        // while the filesystem performs durable replacement.
+        inner.probe = Some(Cancel::new());
+        let revocation = inner.reporter_revocation;
+        inner.writing_settings = true;
+        let mut file = inner.settings_file.take();
+        drop(inner);
+        before_write();
+        let mut result = file
+            .as_mut()
+            .map_or(Ok(()), |file| file.save(candidate.clone()));
+        let committed = result.is_ok()
+            || result
+                .as_ref()
+                .is_err_and(|error| error.is::<DurabilityUncertain>());
+        let mut inner = self.0.lock().unwrap();
+        if committed && revocation != inner.reporter_revocation {
+            // A revoke arriving during the write wins over that write.
+            candidate.reporting.psk_reporter.revoke();
+            result = file
+                .as_mut()
+                .map_or(Ok(()), |file| file.save(candidate.clone()));
+        }
+        if !committed
+            && revocation != inner.reporter_revocation
+            && let Some(file) = &mut file
+            && let Err(error) = file.save(inner.settings.clone())
+        {
+            inner.state.last_error = Some(settings_error(format!(
+                "PSK Reporter disabled locally; settings not saved: {error}"
+            )));
+        }
+        inner.probe = None;
+        inner.settings_file = file;
+        inner.writing_settings = false;
+        self.1.notify_all();
+        if committed {
+            inner.settings = candidate;
+            let reporter_result = inner.configure_reporter();
+            if let Some(plan) = applied {
+                inner.apply(plan);
+            } else {
+                inner.state.config_revision += 1;
+                inner.state.sequence += 1;
+            }
+            reporter_result?;
+        }
+        result.map_err(settings_error)
     }
 
     fn refresh_progress(inner: &mut Inner) {
@@ -331,6 +976,7 @@ impl Controller {
         inner.state.clone()
     }
 
+    #[cfg(test)]
     pub fn status(&self) -> Status {
         let mut inner = self.0.lock().unwrap();
         Self::refresh_progress(&mut inner);
@@ -355,10 +1001,21 @@ impl Controller {
             .as_ref()
             .filter(|f| frame != Some((f.session_id, f.sequence)))
             .cloned();
+        let spectrum_frames = state
+            .spectrum_history
+            .iter()
+            .filter(|row| {
+                frame.is_none_or(|(session, sequence)| {
+                    session != row.session_id || sequence < row.sequence
+                })
+            })
+            .cloned()
+            .collect();
         Updates {
             status: state.status.clone(),
             records,
             spectrum,
+            spectrum_frames,
         }
     }
 
@@ -397,20 +1054,248 @@ impl Controller {
         if inner.closing {
             return Err(CommandError::new("Closing", "Window is closing", None));
         }
-        inner.apply(applied);
+        let (applied, candidate) = select_runtime(&inner.settings, applied)?;
+        inner.save_apply(applied, candidate)?;
         Ok(inner.state.status.clone())
     }
 
+    #[cfg(test)]
     pub fn set_receiver(&self, revision: u64, receiver: Receiver) -> Result<Status, CommandError> {
+        let fallback = self
+            .0
+            .lock()
+            .unwrap()
+            .applied
+            .as_ref()
+            .and_then(|plan| plan.decoder_fallback.clone());
+        self.set_receiver_with_fallback(revision, receiver, fallback)
+    }
+
+    pub fn set_receiver_with_fallback(
+        &self,
+        revision: u64,
+        receiver: Receiver,
+        fallback: Option<PathBuf>,
+    ) -> Result<Status, CommandError> {
         let mut inner = self.0.lock().unwrap();
         inner.idle(Some(revision))?;
-        let applied = inner
+        let old = inner.applied.as_ref().ok_or_else(no_selection)?;
+        let mut candidate = inner.settings.clone();
+        let dial = receiver
+            .center_hz
+            .checked_add(receiver.offset_hz)
+            .ok_or_else(|| settings_error("Invalid dial frequency"))?;
+        let band = if old.config.source.is_live()
+            && matches!(candidate.receive_plan, Some(ReceivePlan::Band { .. }))
+        {
+            selected_band(&candidate, dial)
+        } else {
+            None
+        };
+        candidate.decode.fallback_path = fallback;
+        let applied = if let Some(meters) = band {
+            let source = old.source_at(
+                receiver.rate_hz,
+                receiver.center_hz,
+                receiver.offset_hz,
+                receiver.gain,
+            )?;
+            candidate.set_band(source, meters).map_err(settings_error)?;
+            let plan = old.with_settings(&candidate)?;
+            if plan.requested().dial_hz != dial {
+                return Err(settings_error(
+                    "Requested dial is not the primary frequency of this band plan",
+                ));
+            }
+            plan
+        } else {
+            let adjusted = old.updated(receiver)?;
+            candidate.replace_runtime(adjusted.config.clone());
+            adjusted.with_settings(&candidate)?
+        };
+        inner.save_apply(applied, candidate)?;
+        Ok(inner.state.status.clone())
+    }
+
+    pub fn select_band(&self, revision: u64, meters: u16) -> Result<Status, CommandError> {
+        let band = tdigi_core::bands::preset(meters)
+            .ok_or_else(|| CommandError::new("Config", "Unknown band preset", Some("band")))?;
+        let mut inner = self.0.lock().unwrap();
+        if inner.state.phase == Phase::Running
+            && inner.monitor.is_some()
+            && inner
+                .state
+                .listen
+                .as_ref()
+                .is_some_and(|vfo| vfo.tuning_capability != "fixed")
+        {
+            if inner.closing
+                || inner.probe.is_some()
+                || inner.state.retuning
+                || revision != inner.state.config_revision
+            {
+                return Err(CommandError::new(
+                    "Busy",
+                    "Receiver is active, probing or closing",
+                    None,
+                ));
+            }
+            let rate = inner.state.effective.as_ref().unwrap().rate_hz;
+            let (applied, candidate) = Self::band_candidate(&inner, band, rate)?;
+            let requested = applied.requested();
+            if inner.state.effective.as_ref().unwrap().center_hz == requested.center_hz
+                && inner
+                    .applied
+                    .as_ref()
+                    .unwrap()
+                    .config
+                    .slices
+                    .iter()
+                    .map(|s| (&s.name, s.mode, s.offset_hz))
+                    .eq(applied
+                        .config
+                        .slices
+                        .iter()
+                        .map(|s| (&s.name, s.mode, s.offset_hz)))
+            {
+                return Ok(inner.state.status.clone());
+            }
+            let decoder = decoder_for_slices(
+                &applied.config.slices,
+                &inner.decoder_resource,
+                inner.decoder_fallback.as_deref(),
+            )?;
+            inner.monitor.as_ref().unwrap().retune_band_with_decoder(
+                CentreRetune {
+                    center_hz: requested.center_hz,
+                    slices: applied.config.slices.clone(),
+                },
+                Some(decoder.clone()),
+            );
+            inner.pending_band = Some((applied, candidate, decoder));
+            inner.state.last_error = None;
+            inner.state.retuning = true;
+            inner.state.sequence += 1;
+            return Ok(inner.state.status.clone());
+        }
+        inner.idle(Some(revision))?;
+        let rate = inner
             .applied
             .as_ref()
             .ok_or_else(no_selection)?
-            .updated(receiver)?;
-        inner.apply(applied);
+            .idle_band_rate();
+        let (applied, candidate) = Self::band_candidate(&inner, band, rate)?;
+        inner.save_apply(applied, candidate)?;
         Ok(inner.state.status.clone())
+    }
+
+    fn band_candidate(
+        inner: &Inner,
+        band: tdigi_core::bands::BandPreset,
+        rate: u32,
+    ) -> Result<(Applied, Settings), CommandError> {
+        let old = inner.applied.as_ref().ok_or_else(no_selection)?;
+        if !old.config.source.is_live() {
+            return Err(settings_error("Band presets require a live source"));
+        }
+        let mut candidate = inner.settings.clone();
+        let source = old.source_at(rate, band.center_hz, 0, None)?;
+        candidate
+            .set_band(source, band.meters)
+            .map_err(settings_error)?;
+        let applied = old.with_settings(&candidate)?;
+        Ok((applied, candidate))
+    }
+
+    pub fn configure_startup(&self, settings_path: PathBuf) {
+        let mut inner = self.0.lock().unwrap();
+        match SettingsFile::load(&settings_path) {
+            Ok(file) => {
+                inner.settings = file.settings.clone();
+                // The pre-versioned desktop remembered its source as JSON.
+                if !settings_path.exists()
+                    && settings_path
+                        .file_name()
+                        .is_some_and(|n| n == "config.yaml")
+                {
+                    let legacy = settings_path.with_file_name("last-receiver.json");
+                    if legacy.exists() {
+                        match Settings::load_legacy_desktop(&legacy) {
+                            Ok(settings) => inner.settings = settings,
+                            Err(e) => inner.settings_error = Some(e.to_string()),
+                        }
+                    }
+                }
+                inner.settings_file = Some(file);
+                if let Err(e) = inner.configure_reporter() {
+                    inner.settings_error = Some(e.message);
+                }
+            }
+            Err(e) => inner.settings_error = Some(e.to_string()),
+        }
+        inner.settings_path = Some(settings_path);
+    }
+
+    pub fn auto_start(&self, resource: PathBuf) -> Result<Status, CommandError> {
+        self.auto_start_with(resource, Applied::auto_detect)
+    }
+
+    fn auto_start_with(
+        &self,
+        resource: PathBuf,
+        detect: impl FnOnce(&Cancel) -> Result<Option<Applied>, CommandError>,
+    ) -> Result<Status, CommandError> {
+        let settings = {
+            let mut inner = self.0.lock().unwrap();
+            if inner.startup_done || inner.settings_path.is_none() {
+                return Ok(inner.state.status.clone());
+            }
+            inner.startup_done = true;
+            if let Some(error) = inner.settings_error.clone() {
+                inner.state.phase = Phase::Failed;
+                inner.state.last_error = Some(settings_error(error));
+                inner.state.sequence += 1;
+                return Ok(inner.state.status.clone());
+            }
+            inner.settings.clone()
+        };
+        let probe = self.reserve_probe(None)?;
+        let detect_source = settings.source.is_none();
+        let result = if detect_source {
+            detect(&probe.cancel)
+        } else {
+            Applied::from_settings(&settings, &probe.cancel).map(Some)
+        };
+        let revision = {
+            let mut inner = self.0.lock().unwrap();
+            if inner.closing {
+                return Ok(inner.state.status.clone());
+            }
+            match result.and_then(|plan| {
+                if let Some(plan) = plan {
+                    if detect_source {
+                        let (plan, candidate) = select_runtime(&inner.settings, plan)?;
+                        inner.save_apply(plan, candidate)?;
+                    } else {
+                        inner.apply(plan);
+                    }
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }) {
+                Ok(true) => inner.state.config_revision,
+                Ok(false) => return Ok(inner.state.status.clone()),
+                Err(error) => {
+                    inner.state.phase = Phase::Failed;
+                    inner.state.last_error = Some(error);
+                    inner.state.sequence += 1;
+                    return Ok(inner.state.status.clone());
+                }
+            }
+        };
+        drop(probe);
+        self.start_selected(revision, None, resource)
     }
 
     pub fn take_replay(&self) -> Option<PathBuf> {
@@ -452,12 +1337,20 @@ impl Controller {
             };
             let cancel = Cancel::new();
             inner.cancel = Some(cancel.clone());
+            inner.reporter.clear_session();
+            inner.state.listen_request_id = None;
             let state = &mut inner.state;
             state.session_id += 1;
             state.sequence += 1;
             state.phase = Phase::Starting;
+            state.retuning = false;
+            state.decoding_paused = false;
             state.records.clear();
+            state.slice_states.clear();
             state.spectrum = None;
+            state.listen = None;
+            state.scope_view = None;
+            state.spectrum_history.clear();
             state.last_error = None;
             state.counters = None;
             state.decoded_records = 0;
@@ -469,7 +1362,7 @@ impl Controller {
             state.session_revision = state
                 .session_requested
                 .as_ref()
-                .map(|_| state.config_revision);
+                .map(|_| state.plan_revision);
             state.spectrum_sequence = 0;
             state.spectrum_produced = 0;
             (state.status.clone(), cancel, input)
@@ -493,8 +1386,16 @@ impl Controller {
                 inner.state.counters = Some(progress.snapshot().into());
             }
             inner.next_progress = None;
+            let stopping = inner.state.phase == Phase::Stopping;
+            if result.is_err()
+                && !stopping
+                && let Some((plan, candidate, _)) = inner.pending_band.take()
+            {
+                // Keep the attempted band editable without persisting unverified readback.
+                inner.settings = candidate;
+                inner.apply(plan);
+            }
             let state = &mut inner.state;
-            let stopping = state.phase == Phase::Stopping;
             state.sequence += 1;
             match result {
                 Ok(stats) => {
@@ -508,10 +1409,24 @@ impl Controller {
                 Err(_) if stopping => state.phase = Phase::Idle,
                 Err(error) => {
                     state.phase = Phase::Failed;
+                    state.effective = None;
+                    if let Some(plan) = &mut state.session_requested {
+                        for slice in &mut plan.slices {
+                            slice.decoder_available = false;
+                        }
+                    }
                     state.last_error = Some(error);
                 }
             }
+            inner.reporter.clear_session();
+            inner.monitor = None;
+            if let Some(listen) = &mut inner.state.listen {
+                listen.enabled = false;
+                listen.phase = "disabled";
+            }
             inner.cancel = None;
+            inner.pending_band = None;
+            inner.state.retuning = false;
         });
         Ok(accepted)
     }
@@ -532,21 +1447,17 @@ impl Controller {
                 if cancel.is_cancelled() || inner.state.session_id != generation {
                     return Ok(SessionStats::default());
                 }
+                inner.reporter.configure(None).map_err(settings_error)?;
+                inner.settings = plan.imported_settings.clone().expect("path input settings");
                 inner.apply(plan.clone());
                 inner.state.session_requested = inner.state.requested.clone();
-                inner.state.session_revision = Some(inner.state.config_revision);
+                inner.state.session_revision = Some(inner.state.plan_revision);
                 plan
             }
         };
         let requested = plan.requested();
-        let decoder_path = discovery::discover(
-            resource,
-            std::env::var_os("PATH")
-                .iter()
-                .flat_map(std::env::split_paths),
-            fallback,
-        )
-        .map_err(|e| CommandError::new("Decoder", e, Some("fallback")))?;
+        let fallback = fallback.or(plan.decoder_fallback.as_deref());
+        let decoder_path = decoder_for_slices(&plan.config.slices, resource, fallback)?;
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
@@ -583,11 +1494,19 @@ impl Controller {
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
-        let session = Session::new(
+        let (null_audio, verify_replay, test_devices) = {
+            let inner = self.0.lock().unwrap();
+            (inner.null_audio, inner.verify_replay, inner.settings_smoke)
+        };
+        let audio_controller = self.clone();
+        let vfo = VfoState::initial(&*source, generation, effective.dial_hz);
+        let view = ScopeView::full(info.rf_center_hz, info.rate_hz);
+        let control = MonitorControl::default();
+        let session = Session::new_multi_with_depth(
             source,
-            slice.name.clone(),
-            slice.offset_hz,
+            &plan.config.slices,
             &effective.decoder_path,
+            plan.config.depth,
         )
         .map_err(|e| CommandError::new("Decoder", e, None))?;
         {
@@ -596,46 +1515,230 @@ impl Controller {
             if state.session_id != generation || state.phase == Phase::Stopping {
                 return Ok(SessionStats::default());
             }
+            if let Some(plan) = &mut state.session_requested {
+                for slice in &mut plan.slices {
+                    slice.decoder_available = true;
+                }
+            }
             state.effective = Some(effective.clone());
+            state.listen = Some(vfo.clone());
+            state.scope_view = Some(view);
             state.phase = Phase::Running;
             state.sequence += 1;
+            inner.reporter.set_session_live(requested.source != "file");
             inner.progress = Some(session.progress());
+            inner.monitor = Some(control.clone());
+            inner.decoder_resource = resource.to_owned();
+            inner.decoder_fallback = fallback.map(Path::to_owned);
         }
-        let mut epoch = 0;
-        let mut observe = |info: SourceInfo, bins: Option<[u8; BINS]>| {
+        let retain_history = requested.source == "file";
+        let observe = |info: SourceInfo,
+                       epoch: u64,
+                       view: ScopeView,
+                       mapping: SpectrumMapping,
+                       bins: Vec<u8>| {
             let mut inner = self.0.lock().unwrap();
             let state = &mut inner.state;
-            if state.session_id != generation || state.phase != Phase::Running {
+            if state.session_id != generation
+                || state.phase != Phase::Running
+                || state.listen.as_ref().is_some_and(|v| v.rf_epoch > epoch)
+                || state.scope_view.is_some_and(|v| v.revision > view.revision)
+            {
                 return;
             }
-            if bins.is_none() {
-                epoch += 1;
-            }
+            state.scope_view = Some(view);
             state.sequence += 1;
             state.spectrum_sequence += 1;
-            state.spectrum_produced += u64::from(bins.is_some());
-            state.spectrum = Some(Arc::new(SpectrumFrame {
+            state.spectrum_produced += u64::from(!bins.is_empty());
+            let frame = Arc::new(SpectrumFrame {
                 session_id: generation,
                 sequence: state.spectrum_sequence,
-                dial_hz: effective.dial_hz,
+                dial_hz: state.effective.as_ref().unwrap().dial_hz,
                 epoch,
                 center_hz: info.rf_center_hz,
                 rate_hz: info.rate_hz,
-                bins: bins.map(Vec::from).unwrap_or_default(),
-            }));
+                bins,
+                receiver_id: "default".into(),
+                view_revision: view.revision,
+                first_bin_hz: mapping.first_bin_hz,
+                bin_hz: mapping.bin_hz,
+                view_low_hz: mapping.view_low_hz,
+                view_high_hz: mapping.view_high_hz,
+            });
+            state.spectrum = Some(frame.clone());
+            // Replay produces FFTs in captured time, not wall time. Keep only
+            // bounded contiguous history so the wall-clock IPC gate does not
+            // reduce a 15-second recording to a few painted rows.
+            if retain_history {
+                if state.spectrum_history.back().is_some_and(|old| {
+                    old.epoch != frame.epoch || old.view_revision != frame.view_revision
+                }) {
+                    state.spectrum_history.clear();
+                }
+                if state.spectrum_history.len() == 256 {
+                    state.spectrum_history.pop_front();
+                }
+                state.spectrum_history.push_back(frame);
+            }
         };
         session
-            .run_observed(
+            .run_monitored(
                 cancel,
-                |decode| {
+                |event| {
                     let mut inner = self.0.lock().unwrap();
+                    if inner.state.session_id != generation {
+                        return;
+                    }
+                    let parsed = match &event {
+                        SessionEvent::Decode(ReceiveRecord::Digital(decode))
+                        | SessionEvent::DecodeInEpoch {
+                            record: ReceiveRecord::Digital(decode),
+                            ..
+                        } => parse_message(&decode.message),
+                        _ => None,
+                    };
+                    if inner.state.phase == Phase::Running {
+                        inner.reporter.on_event_parsed(&event, parsed.as_ref());
+                    }
+                    if let SessionEvent::BandRetuned(outcome) = &event {
+                        if inner.state.phase != Phase::Running {
+                            return;
+                        }
+                        let Some((plan, candidate, decoder)) = inner.pending_band.take() else {
+                            return;
+                        };
+                        // Apply actual hardware state even if writing remembered settings fails.
+                        let save_error = match inner.save_settings(candidate.clone()) {
+                            Ok(warning) => warning,
+                            Err(error) => Some(error),
+                        };
+                        inner.settings = candidate;
+                        inner.apply(plan);
+                        let state = &mut inner.state;
+                        state.session_requested = state.requested.clone();
+                        state.session_revision = Some(state.plan_revision);
+                        let offset = state.session_requested.as_ref().unwrap().offset_hz;
+                        let paused = outcome.provenance != CentreProvenance::Verified;
+                        state.decoding_paused = paused;
+                        for slice in &mut state.session_requested.as_mut().unwrap().slices {
+                            slice.decoder_available = !paused;
+                        }
+                        let active = state.effective.as_mut().unwrap();
+                        active.decoder_path = decoder;
+                        active.center_hz = outcome.info.rf_center_hz;
+                        active.offset_hz = offset;
+                        active.dial_hz = active.center_hz + offset;
+                        if paused {
+                            active.readback = "requested";
+                        } else if active.source == "soapy" {
+                            active.readback = "driver";
+                        }
+                        state.retuning = false;
+                        state.slice_states.clear();
+                        state.spectrum = None;
+                        state.spectrum_history.clear();
+                        if let Some(error) = save_error {
+                            state.last_error = Some(error);
+                        }
+                        state.sequence += 1;
+                        return;
+                    }
+                    if let SessionEvent::BandRetuneRejected(error) = &event {
+                        inner.pending_band = None;
+                        inner.state.retuning = false;
+                        inner.state.last_error =
+                            Some(CommandError::new("Config", error, Some("band")));
+                        inner.state.sequence += 1;
+                        return;
+                    }
                     let state = &mut inner.state;
-                    if state.session_id == generation && state.phase == Phase::Running {
-                        state.record_decode(decode);
+                    match event {
+                        SessionEvent::Decode(record) if state.phase == Phase::Running => {
+                            state.record_received_at(record, None, parsed)
+                        }
+                        SessionEvent::DecodeInEpoch { context, record }
+                            if state.phase == Phase::Running =>
+                        {
+                            state.record_received_at(record, Some(context), parsed);
+                        }
+                        SessionEvent::SliceState(slice) => {
+                            state.slice_states.insert(slice.slice.clone(), slice);
+                            state.sequence += 1;
+                        }
+                        SessionEvent::VfoState(vfo)
+                            if state.phase == Phase::Running
+                                && state.listen.as_ref().is_none_or(|old| {
+                                    (vfo.revision, vfo.rf_epoch) >= (old.revision, old.rf_epoch)
+                                }) =>
+                        {
+                            if vfo.phase != "settling" {
+                                state.decoding_paused =
+                                    vfo.requested_center_hz.is_some() && !vfo.centre_verified;
+                            }
+                            if state
+                                .listen
+                                .as_ref()
+                                .is_some_and(|old| old.rf_epoch != vfo.rf_epoch)
+                            {
+                                state.spectrum = None;
+                                state.spectrum_history.clear();
+                            }
+                            if let Some(effective) = &mut state.effective {
+                                effective.center_hz = vfo.center_hz;
+                                effective.offset_hz = effective.dial_hz - vfo.center_hz;
+                                if vfo.requested_center_hz.is_some() && !vfo.centre_verified {
+                                    effective.readback = "requested";
+                                } else if vfo.centre_verified && effective.source == "soapy" {
+                                    effective.readback = "driver";
+                                }
+                            }
+                            if state
+                                .scope_view
+                                .is_none_or(|view| view.revision <= vfo.scope_view.revision)
+                            {
+                                state.scope_view = Some(vfo.scope_view);
+                            }
+                            state.listen = Some(vfo);
+                            state.sequence += 1;
+                        }
+                        SessionEvent::Diagnostic(diagnostic) => eprintln!("warning: {diagnostic}"),
+                        _ => {}
                     }
                 },
-                |_| {},
-                Some(&mut observe),
+                Monitor {
+                    control,
+                    state: vfo,
+                    view,
+                    sink: Box::new(move || {
+                        let output = audio_controller
+                            .0
+                            .lock()
+                            .unwrap()
+                            .settings
+                            .audio
+                            .listen_output
+                            .clone();
+                        if test_devices && output == "smoke-disconnected" {
+                            return Err("Audio output unavailable".into());
+                        }
+                        if null_audio || test_devices {
+                            return Ok(Box::new(tdigi_core::listen::NullSink::new(48_000)));
+                        }
+                        #[cfg(feature = "audio-output")]
+                        {
+                            Ok(Box::new(crate::audio::CpalSink::open(
+                                requested.source != "file",
+                                output,
+                            )?))
+                        }
+                        #[cfg(not(feature = "audio-output"))]
+                        {
+                            Err("Audio output unavailable in this build".into())
+                        }
+                    }),
+                    offline_drain: verify_replay && requested.source == "file",
+                    observer: Box::new(observe),
+                },
             )
             .map_err(|e| {
                 CommandError::new(
@@ -644,6 +1747,137 @@ impl Controller {
                     None,
                 )
             })
+    }
+
+    pub fn set_listen(&self, request: ListenRequest) -> Result<Status, CommandError> {
+        let ListenRequest {
+            receiver_id,
+            session_id,
+            vfo_id,
+            base_vfo_revision: revision,
+            rf_epoch,
+            base_view_revision,
+            request_id,
+            enabled,
+            plan,
+        } = request;
+        let mut inner = self.0.lock().unwrap();
+        if receiver_id != "default"
+            || vfo_id != "listen"
+            || inner.state.phase != Phase::Running
+            || inner.state.retuning
+            || inner.state.session_id != session_id
+        {
+            return Err(CommandError::new(
+                "StaleSession",
+                "Receive session changed",
+                None,
+            ));
+        }
+        if inner.state.listen_request_id == Some(request_id) {
+            return Ok(inner.state.status.clone());
+        }
+        if inner
+            .state
+            .listen_request_id
+            .is_some_and(|last| last > request_id)
+            || inner
+                .state
+                .listen
+                .as_ref()
+                .is_none_or(|state| state.rf_epoch != rf_epoch)
+            || base_view_revision.is_some_and(|revision| {
+                inner
+                    .state
+                    .scope_view
+                    .is_none_or(|view| view.revision != revision)
+            })
+        {
+            return Err(CommandError::new(
+                "StaleRevision",
+                "Scope viewport changed",
+                None,
+            ));
+        }
+        let control = inner
+            .monitor
+            .clone()
+            .ok_or_else(|| CommandError::new("Busy", "Receiver not running", None))?;
+        let state = inner.state.listen.as_mut().unwrap();
+        if revision != state.revision {
+            return Err(CommandError::new(
+                "StaleRevision",
+                "Listening plan changed",
+                None,
+            ));
+        }
+        plan.validate(state.rate_hz)
+            .map_err(|e| CommandError::new("Listen", e, None))?;
+        if state.tuning_capability == "fixed" && !plan.fits(state.center_hz, state.rate_hz) {
+            return Err(CommandError::new(
+                "Listen",
+                "Fixed source: frequency outside usable RF span",
+                None,
+            ));
+        }
+        state.revision += 1;
+        state.enabled = enabled;
+        state.plan = plan;
+        state.phase = if enabled { "tuning" } else { "disabled" };
+        state.error = None;
+        control.listen_at(state.revision, enabled, plan, rf_epoch, base_view_revision);
+        inner.state.listen_request_id = Some(request_id);
+        inner.state.sequence += 1;
+        Ok(inner.state.status.clone())
+    }
+
+    pub fn set_scope_view(
+        &self,
+        receiver_id: &str,
+        session_id: u64,
+        revision: u64,
+        rf_epoch: u64,
+        center_hz: f64,
+        span_hz: f64,
+    ) -> Result<Status, CommandError> {
+        let mut inner = self.0.lock().unwrap();
+        if receiver_id != "default"
+            || inner.state.phase != Phase::Running
+            || inner.state.retuning
+            || inner.state.session_id != session_id
+        {
+            return Err(CommandError::new(
+                "StaleSession",
+                "Receive session changed",
+                None,
+            ));
+        }
+        if !center_hz.is_finite() || !span_hz.is_finite() || span_hz <= 0.0 {
+            return Err(CommandError::new("Scope", "Invalid scope viewport", None));
+        }
+        let control = inner
+            .monitor
+            .clone()
+            .ok_or_else(|| CommandError::new("Busy", "Receiver not running", None))?;
+        let state = &mut inner.state;
+        let vfo = state.listen.as_ref().unwrap();
+        if vfo.rf_epoch != rf_epoch || state.scope_view.unwrap().revision != revision {
+            return Err(CommandError::new(
+                "StaleRevision",
+                "Scope viewport changed",
+                None,
+            ));
+        }
+        let view = ScopeView {
+            center_hz,
+            span_hz,
+            revision: revision + 1,
+        }
+        .clamped(vfo.center_hz, vfo.rate_hz);
+        state.scope_view = Some(view);
+        state.sequence += 1;
+        control.view_at(view, rf_epoch);
+        Ok(state.status.clone())
     }
 
     pub fn stop(&self, session_id: u64) -> Status {
@@ -663,6 +1897,7 @@ impl Controller {
     pub fn close(&self) {
         let mut inner = self.0.lock().unwrap();
         inner.closing = true;
+        let _ = inner.reporter.configure(None);
         if let Some(cancel) = &inner.probe {
             cancel.cancel();
         }
@@ -678,6 +1913,90 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn listener_rejects_stale_views_and_fixed_off_edge_requests() {
+        use tdigi_core::{
+            listen::ListenMode,
+            source::{IqBlock, IqSource},
+        };
+        struct Fixed;
+        impl IqSource for Fixed {
+            fn info(&self) -> SourceInfo {
+                SourceInfo {
+                    rf_center_hz: 14_050_000,
+                    rate_hz: 240_000,
+                    start_utc: time::OffsetDateTime::UNIX_EPOCH,
+                }
+            }
+            fn read_block(&mut self, _: &Cancel) -> tdigi_core::Result<Option<IqBlock>> {
+                Ok(None)
+            }
+        }
+        let controller = Controller::default();
+        {
+            let mut inner = controller.0.lock().unwrap();
+            inner.state.phase = Phase::Running;
+            inner.state.session_id = 7;
+            inner.state.listen = Some(VfoState::initial(&Fixed, 7, 14_074_000));
+            inner.state.scope_view = Some(ScopeView::full(14_050_000, 240_000));
+            inner.monitor = Some(MonitorControl::default());
+        }
+        let request = |request_id, revision, rf_epoch, base_view_revision, dial_hz| ListenRequest {
+            receiver_id: "default".into(),
+            vfo_id: "listen".into(),
+            session_id: 7,
+            base_vfo_revision: revision,
+            rf_epoch,
+            base_view_revision,
+            request_id,
+            enabled: true,
+            plan: VfoPlan::new(dial_hz, ListenMode::Usb),
+        };
+        assert!(
+            controller
+                .set_listen(request(1, 0, 0, Some(0), 14_300_000))
+                .is_err()
+        );
+        assert!(
+            controller
+                .set_listen(request(1, 0, 1, Some(0), 14_074_000))
+                .is_err()
+        );
+        assert!(
+            controller
+                .set_listen(request(1, 0, 0, Some(1), 14_074_000))
+                .is_err()
+        );
+        let accepted = controller
+            .set_listen(request(1, 0, 0, Some(0), 14_074_500))
+            .unwrap();
+        assert_eq!(accepted.listen.as_ref().unwrap().revision, 1);
+        let repeat = controller
+            .set_listen(request(1, 0, 0, Some(0), 14_074_500))
+            .unwrap();
+        assert_eq!(repeat.sequence, accepted.sequence);
+        assert!(
+            controller
+                .set_listen(request(2, 0, 0, Some(0), 14_074_000))
+                .is_err()
+        );
+        let view = controller
+            .set_scope_view("default", 7, 0, 0, 14_060_000.0, 30_000.0)
+            .unwrap();
+        assert_eq!(view.scope_view.unwrap().revision, 1);
+        assert!(
+            controller
+                .set_listen(request(2, 1, 0, Some(0), 14_074_000))
+                .is_err()
+        );
+        assert!(
+            controller
+                .set_listen(request(2, 1, 0, Some(1), 14_074_000))
+                .is_ok()
+        );
+        assert_eq!(controller.status().listen_request_id, Some(2));
+    }
+
     use super::*;
     use std::{
         fs,
@@ -717,6 +2036,59 @@ mod tests {
     }
 
     #[test]
+    fn decode_event_preserves_ft4_mode_and_slice() {
+        let mut state = Snapshot::default();
+        state.record_decode(Decode {
+            slot_utc: time::OffsetDateTime::UNIX_EPOCH,
+            slice: "ft4-custom".into(),
+            mode: tdigi_core::decoder::Mode::Ft4,
+            dial_hz: 14_080_000,
+            df_hz: 1200,
+            snr_db: 0,
+            dt_s: 0.0,
+            message: "CQ K1ABC FN42".into(),
+            low_confidence: false,
+            off_air: None,
+            provenance: tdigi_core::decoder::Provenance::Replay,
+        });
+        let json = serde_json::to_value(&state.records[0]).unwrap();
+        assert_eq!(json["mode"], "FT4");
+        assert_eq!(json["slice"], "ft4-custom");
+        assert_eq!(json["dialHz"], 14_080_000);
+    }
+
+    #[test]
+    fn cw_record_exposes_measured_metadata_without_slot_metrics() {
+        let mut state = Snapshot::default();
+        state.record_received(ReceiveRecord::Cw(CwRecord {
+            slice: "cw".into(),
+            dial_hz: 14_039_300,
+            provenance: tdigi_core::decoder::Provenance::Replay,
+            event: tdigi_core::cw::CwEvent {
+                utc: time::OffsetDateTime::UNIX_EPOCH + time::Duration::milliseconds(200),
+                mark_start_utc: time::OffsetDateTime::UNIX_EPOCH,
+                tone_hz: 700.25,
+                wpm: 20.0,
+                confidence: 0.5,
+                text: "A".into(),
+            },
+        }));
+        let json = serde_json::to_value(&state.records[0]).unwrap();
+        assert_eq!(json["mode"], "CW");
+        assert_eq!(json["markStartUtc"], "1970-01-01T00:00:00Z");
+        assert_eq!(json["slotUtc"], "1970-01-01T00:00:00.2Z");
+        assert_eq!(json["slice"], "cw");
+        assert_eq!(json["dialHz"], 14_039_300);
+        assert_eq!(json["dfHz"], 700);
+        assert_eq!(json["toneHz"], 700.25);
+        assert_eq!(json["wpm"], 20.0);
+        assert_eq!(json["confidence"], 0.5);
+        assert_eq!(json["message"], "A");
+        assert!(json["snrDb"].is_null() && json["dtS"].is_null());
+        assert!(json.get("lowConfidence").is_none());
+    }
+
+    #[test]
     fn publication_shares_only_new_records_and_separates_spectrum() {
         let controller = Controller::default();
         {
@@ -746,6 +2118,12 @@ mod tests {
                 rate_hz: 240_000,
                 dial_hz: 14_074_000,
                 bins: vec![255; BINS],
+                receiver_id: "default".into(),
+                view_revision: 0,
+                first_bin_hz: 13_930_000.0,
+                bin_hz: 240_000.0 / BINS as f64,
+                view_low_hz: 13_930_000.0,
+                view_high_hz: 14_170_000.0,
             }));
         }
         let snapshot = controller.snapshot();
@@ -838,12 +2216,7 @@ mod tests {
         )
         .unwrap();
         let decoder = temp.path().join(discovery::BASENAME);
-        fs::write(&decoder, []).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&decoder, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        discovery::tests::create(&decoder);
 
         let controller = Controller::default();
         let accepted = controller

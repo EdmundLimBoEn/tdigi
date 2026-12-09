@@ -20,7 +20,7 @@ namespace {
 using namespace std::chrono_literals;
 const std::string driver = "tdigi_fixture";
 const std::vector<std::string> serials = {"cf32", "cs16", "fallback", "gap", "unplug", "bad-rate",
-    "bad-frequency", "bad-scale", "setup-stall", "stream-stall", "overflow-stall", "corruption"};
+    "bad-frequency", "bad-scale", "setup-stall", "stream-stall", "overflow-stall", "corruption", "retune-generic"};
 const size_t rate = 240000;
 const size_t shortRead = 3001;
 
@@ -36,7 +36,9 @@ class Receiver final : public SoapySDR::Device {
     std::ifstream iq;
     double appliedRate = 0, center = 0, gain = 0;
     bool agc = false, active = false, waiting = false;
-    size_t reads = 0, sample = 0, faults = 0;
+    size_t reads = 0, sample = 0, faults = 0, activations = 0;
+    bool retunable() const { return serial.rfind("retune-", 0) == 0; }
+    bool rtl() const { return serial == "v4l" || (retunable() && serial != "retune-generic"); }
     std::chrono::steady_clock::time_point drainDeadline;
 
     void log(const std::string &event) const {
@@ -46,10 +48,11 @@ class Receiver final : public SoapySDR::Device {
 public:
     explicit Receiver(const std::string &id) : serial(id), iq(root() + "/sample.cf32", std::ios::binary) {
         if (!iq) throw std::runtime_error("missing CF32 test input");
+        if (rtl() && std::ifstream(root() + "/autostart-busy")) throw std::runtime_error("device busy");
         log("make");
     }
     ~Receiver() override { log("unmake"); }
-    std::string getDriverKey() const override { return serial == "v4l" ? "rtlsdr" : driver; }
+    std::string getDriverKey() const override { return rtl() ? "rtlsdr" : driver; }
     std::string getHardwareKey() const override { return "TDIGI test receiver"; }
     size_t getNumChannels(int dir) const override { return (dir == SOAPY_SDR_RX || serial == "stream-stall") ? 1 : 0; }
     std::vector<std::string> getStreamFormats(int, size_t) const override {
@@ -73,11 +76,12 @@ public:
     }
     double getSampleRate(int, size_t) const override { return appliedRate; }
     SoapySDR::RangeList getFrequencyRange(int, size_t) const override {
-        return {{serial == "v4l" ? 24000000.0 : 100000.0, 30000000}};
+        return {{rtl() ? 24000000.0 : 100000.0, 30000000}};
     }
     void setFrequency(int, size_t, const std::string &component, double hz, const SoapySDR::Kwargs &) override {
-        if (serial != "v4l" || component != "RF") throw std::runtime_error("unsupported RF component");
-        center = hz;
+        if (!rtl() || component != "RF") throw std::runtime_error("unsupported RF component");
+        if (active) throw std::runtime_error("RF changed while old stream active");
+        center = hz + (serial == "retune-bad" && activations > 0 ? 500000 : 0);
         log("RF " + std::to_string(static_cast<long>(hz)));
     }
     std::string readSetting(const std::string &key) const override { return settings.at(key); }
@@ -86,7 +90,9 @@ public:
         log(key + "=" + value);
     }
     void setFrequency(int, size_t, double hz, const SoapySDR::Kwargs &) override {
-        center = serial == "v4l" ? std::max(24000000.0, hz) : hz + (serial == "bad-frequency" ? 500000 : 0);
+        if (active) throw std::runtime_error("RF changed while old stream active");
+        center = rtl() ? std::max(24000000.0, hz) : hz + (serial == "bad-frequency" ? 500000 : 0);
+        if (retunable()) log("RF " + std::to_string(static_cast<long>(hz)));
     }
     double getFrequency(int, size_t) const override { return center; }
     std::vector<std::string> listGains(int, size_t) const override { return {"TUNER"}; }
@@ -115,6 +121,8 @@ public:
     int activateStream(SoapySDR::Stream *, int, long long, size_t) override {
         active = true;
         log("activate");
+        ++activations;
+        if (retunable()) sample = 0;
         return 0;
     }
     int deactivateStream(SoapySDR::Stream *, int, long long) override {
@@ -129,6 +137,25 @@ public:
         flags = 0;
         timeNs = 0;
         ++reads;
+        if (retunable()) {
+            if (serial == "retune-stall" && activations == 2) {
+                if (!waiting) log("waiting");
+                waiting = true;
+                std::this_thread::sleep_for(std::chrono::microseconds(timeoutUs));
+                return SOAPY_SDR_TIMEOUT;
+            }
+            size_t count = std::min(n, shortRead);
+            auto *out = static_cast<std::complex<float> *>(buffers[0]);
+            for (size_t i = 0; i < count; ++i) {
+                // Inject recognizably OLD samples throughout a full second of
+                // the second activation. Then mark the new RF segment.
+                const bool stale = activations == 2 && sample + i < rate;
+                out[i] = {stale ? -1.0f : static_cast<float>(center), static_cast<float>(sample + i)};
+            }
+            sample += count;
+            if (std::getenv("TDIGI_TEST_SOAPY_PACED")) std::this_thread::sleep_for(std::chrono::microseconds(count * 1000000 / rate));
+            return static_cast<int>(count);
+        }
         if (serial == "v4l" && agc && (reads == 1 || reads == 3)) return SOAPY_SDR_OVERFLOW;
         if (serial == "cf32" && reads == 1) return SOAPY_SDR_TIMEOUT;
         if (serial == "cf32" && reads == 2) return 0;
@@ -201,7 +228,8 @@ SoapySDR::Device *makeDevice(const SoapySDR::Kwargs &args) {
 }
 SoapySDR::KwargsList findBlog(const SoapySDR::Kwargs &args) {
     SoapySDR::KwargsList found;
-    for (const auto &serial : {"v4l", "shared", "shared"}) {
+    if (std::getenv("TDIGI_TEST_SOAPY_DIR") && std::ifstream(root() + "/autostart-none")) return found;
+    for (const auto &serial : {"v4l", "shared", "shared", "retune-ok", "retune-bad", "retune-stall"}) {
         if (args.count("serial") && args.at("serial") != serial) continue;
         found.push_back({{"driver", "rtlsdr"}, {"serial", serial}, {"manufacturer", "RTLSDRBlog"},
                          {"product", "Blog V4L"}, {"rtl", std::to_string(found.size())},
