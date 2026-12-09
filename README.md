@@ -10,7 +10,7 @@ TDIGI is a multi-decoder amateur radio desktop app intended to grow into a conte
 - Mockup notes: [`docs/NOTES.md`](docs/NOTES.md), drafts in [`docs/mockups/`](docs/mockups/)
 - Radio and SDR interface research: [`docs/RADIOS.md`](docs/RADIOS.md)
 
-M1 provides a Rust core and a terminal FT8 decoder for recorded IQ and RTL-SDR via rtl_tcp. The Linux desktop also supports native receivers through SoapySDR. Windows supports file replay and rtl_tcp. Hardware reception is pending operator testing.
+TDIGI receives recorded IQ, `rtl_tcp`, and KiwiSDR or Web-888 I/Q. Linux desktop builds also support native receivers through SoapySDR. The packaged Windows build does not enable SoapySDR. Hardware reception is pending operator testing. See [WebSDR inputs](docs/WEBSDR.md) for remote receiver constraints.
 
 See [M1 quick start](docs/M1.md) for installation, fixture replay, live configuration and tests, and the [Arch desktop guide](docs/ARCH-TEST.md) for USB receiver setup and live FT8 testing.
 
