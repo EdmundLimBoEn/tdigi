@@ -280,7 +280,7 @@ export class ReceiverSettings {
         selection = { type: "driver", driver: type, settings, rateHz: number("driver-rate"), centerHz: number("driver-center") };
       } else if (type === "ic7760") {
         selection = { type, port: el("ic7760-port").value.trim(), virtualPort: el("ic7760-virtual-port").value,
-          baud: number("ic7760-baud"), address: parseInt(el("ic7760-address").value, 16), pttMethod: el("ic7760-ptt").value,
+          baud: number("ic7760-baud"), address: parseInt(el("ic7760-address").value, 16), pttMethod: "cat",
           audioDevice: el("ic7760-audio").value, audioChannel: number("ic7760-channel"), receiver: el("ic7760-receiver").value };
       } else {
         selection = { type, id: el("device").value, channel: number("channel") };

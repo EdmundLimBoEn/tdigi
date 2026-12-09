@@ -24,12 +24,11 @@ test("IC-7760 selection sends the configured port and audio mapping", async () =
     element("ic7760-virtual-port").value = "b";
     element("ic7760-address").value = "B2";
     element("ic7760-baud").valueAsNumber = 19200;
-    element("ic7760-ptt").value = "rts";
     element("ic7760-audio").value = "test-input";
     element("ic7760-channel").valueAsNumber = 1;
     element("ic7760-receiver").value = "sub";
     await settings.selectSource();
     assert.deepEqual(sent, [{ type: "ic7760", port: "/dev/ttyUSB1", virtualPort: "b", baud: 19200,
-      address: 0xb2, pttMethod: "rts", audioDevice: "test-input", audioChannel: 1, receiver: "sub" }]);
+      address: 0xb2, pttMethod: "cat", audioDevice: "test-input", audioChannel: 1, receiver: "sub" }]);
   } finally { delete globalThis.document; }
 });

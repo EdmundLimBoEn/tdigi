@@ -69,10 +69,6 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `pending:ic7760.usb_b` | Virtual port B option. |
 | `pending:ic7760.address` | CI-V address entered in hexadecimal. |
 | `pending:ic7760.baud` | Serial port baud rate. |
-| `pending:ic7760.ptt_method` | PTT method setting. |
-| `pending:ic7760.ptt_cat` | CI-V PTT option. |
-| `pending:ic7760.ptt_rts` | RTS PTT option. |
-| `pending:ic7760.ptt_dtr` | DTR PTT option. |
 | `pending:ic7760.usb_send_off` | Keep USB SEND disabled while opening/configuring the port because Linux can pulse DTR. |
 | `pending:ic7760.audio_device` | Receive audio input device. |
 | `pending:ic7760.audio_default` | System default input device. |
