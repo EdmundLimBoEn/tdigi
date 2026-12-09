@@ -691,7 +691,7 @@ impl<T: Transport> RigControl for Ic7760<T> {
                 value: self.power()?.into(),
                 maximum: 255,
             }),
-            ptt: self.tx_active()?,
+            ptt: Some(self.tx_active()?),
         })
     }
     fn set_frequency(&mut self, hz: u64) -> Result<()> {
@@ -713,9 +713,6 @@ impl<T: Transport> RigControl for Ic7760<T> {
             } if value <= 255 => self.set_power_raw(value as u8),
             _ => Err("IC-7760 supports only native power settings".into()),
         }
-    }
-    fn set_ptt(&mut self, _enabled: bool) -> Result<()> {
-        Err("PTT requires an explicitly enabled safety controller".into())
     }
 }
 

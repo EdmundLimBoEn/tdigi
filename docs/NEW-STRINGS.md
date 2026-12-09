@@ -73,6 +73,7 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `pending:ic7760.ptt_cat` | CI-V PTT option. |
 | `pending:ic7760.ptt_rts` | RTS PTT option. |
 | `pending:ic7760.ptt_dtr` | DTR PTT option. |
+| `pending:ic7760.usb_send_off` | Keep USB SEND disabled while opening/configuring the port because Linux can pulse DTR. |
 | `pending:ic7760.audio_device` | Receive audio input device. |
 | `pending:ic7760.audio_default` | System default input device. |
 | `pending:ic7760.audio_scan` | Refresh input devices. |
@@ -85,6 +86,7 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `pending:ic7760.frequency_changed` | The rig's observed dial changed during setup or reception. |
 | `pending:ic7760.audio_rate_changed` | Input device sample rate differs from the selected setting. |
 | `pending:ic7760.audio_unavailable` | Audio input is not compiled into this build. |
+| `pending:ic7760.no_iq_controls` | IQ listening and viewport controls are unavailable for AF capture. |
 | `pending:ic7760.cli` | CLI source diagnostic prefix. |
 
 FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existing Mode column.

@@ -5,6 +5,8 @@ Cargo.lock and build scripts) is provided alongside each CI artifact.
 RUST-NOTICES.html lists the target-specific locked Rust dependencies,
 selected license terms and available crate license/copyright texts.
 The source archive contains the pinned cargo-about recipe and allowlist.
+Serial control uses serialport 4.10.1 under MPL-2.0. Its source and license
+are included in the Cargo dependency notices and corresponding-source pack.
 
 Linux packages use system GTK/WebKitGTK, ALSA (LGPL-2.1-or-later; speaker audio), WSJT-X (jt9), SoapySDR (Boost Software License 1.0),
 SoapyRTLSDR (MIT), and librtlsdr (GPL-2.0-or-later). The distribution supplies these components. The Debian recipe removes the
