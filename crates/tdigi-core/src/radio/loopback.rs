@@ -2,8 +2,9 @@
 use crate::{
     Cancel, Result,
     radio::interfaces::{
-        AudioSource, PowerSetting, PttControl, PttKind, PttPermit, ReceiverBank,
+        AudioSource, PowerSetting, PttControl, PttControllerId, PttKind, PttPermit, ReceiverBank,
         ReceiverDescriptor, ReceiverId, RigControl, RigState, TxAudioSink, TxAudioStop, TxIqSink,
+        allocate_ptt_controller_id,
     },
     source::{IqBlock, IqSource, SourceInfo, validate_rate},
 };
@@ -31,16 +32,15 @@ pub struct LoopbackTx {
 }
 
 struct LoopbackPttState {
-    id: u64,
+    id: PttControllerId,
     value: AtomicU64,
 }
 
 impl Default for LoopbackTx {
     fn default() -> Self {
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Self {
             ptt: Arc::new(LoopbackPttState {
-                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                id: allocate_ptt_controller_id().expect("PTT controller IDs exhausted"),
                 value: AtomicU64::new(0),
             }),
             audio: Arc::default(),
