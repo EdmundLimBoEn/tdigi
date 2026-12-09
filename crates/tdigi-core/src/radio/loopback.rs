@@ -1,0 +1,220 @@
+//! In-memory radio for exercising the interfaces without hardware.
+use crate::{
+    Cancel, Result,
+    radio::interfaces::{PttControl, PttKind, RigControl, RigState, TxAudioSink, TxIqSink},
+    source::{IqBlock, IqSource, SourceInfo, validate_rate},
+};
+use num_complex::Complex32;
+
+pub struct LoopbackRadio {
+    info: SourceInfo,
+    input: Vec<Complex32>,
+    position: usize,
+    rig: RigState,
+    audio: Vec<f32>,
+    iq: Vec<Complex32>,
+}
+
+impl LoopbackRadio {
+    pub fn new(info: SourceInfo, input: Vec<Complex32>) -> Result<Self> {
+        validate_rate(info.rate_hz)?;
+        if info.rf_center_hz <= 0 || input.iter().any(|v| !v.re.is_finite() || !v.im.is_finite()) {
+            return Err("invalid loopback input".into());
+        }
+        Ok(Self {
+            info,
+            input,
+            position: 0,
+            rig: RigState {
+                frequency_hz: info.rf_center_hz as u64,
+                mode: "USB".into(),
+                split: false,
+                power_milliwatts: 0,
+                ptt: false,
+            },
+            audio: Vec::new(),
+            iq: Vec::new(),
+        })
+    }
+
+    pub fn captured_audio(&self) -> &[f32] {
+        &self.audio
+    }
+    pub fn captured_iq(&self) -> &[Complex32] {
+        &self.iq
+    }
+}
+
+impl IqSource for LoopbackRadio {
+    fn info(&self) -> SourceInfo {
+        self.info
+    }
+
+    fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>> {
+        if cancel.is_cancelled() || self.position == self.input.len() {
+            return Ok(None);
+        }
+        let first_index = self.position;
+        let end = self.position.saturating_add(16_384).min(self.input.len());
+        self.position = end;
+        Ok(Some(IqBlock {
+            first_index: first_index as u64,
+            samples: self.input[first_index..end].to_vec(),
+        }))
+    }
+}
+
+impl RigControl for LoopbackRadio {
+    fn state(&mut self) -> Result<RigState> {
+        Ok(self.rig.clone())
+    }
+    fn set_frequency(&mut self, hz: u64) -> Result<()> {
+        if hz == 0 {
+            return Err("frequency must be positive".into());
+        }
+        self.rig.frequency_hz = hz;
+        Ok(())
+    }
+    fn set_mode(&mut self, mode: &str) -> Result<()> {
+        if mode.is_empty() || mode.len() > 32 || mode.chars().any(char::is_control) {
+            return Err("invalid mode".into());
+        }
+        self.rig.mode = mode.to_owned();
+        Ok(())
+    }
+    fn set_split(&mut self, enabled: bool) -> Result<()> {
+        self.rig.split = enabled;
+        Ok(())
+    }
+    fn set_power(&mut self, milliwatts: u32) -> Result<()> {
+        self.rig.power_milliwatts = milliwatts;
+        Ok(())
+    }
+    fn set_ptt(&mut self, enabled: bool) -> Result<()> {
+        self.rig.ptt = enabled;
+        Ok(())
+    }
+}
+
+impl PttControl for LoopbackRadio {
+    fn kind(&self) -> PttKind {
+        PttKind::Loopback
+    }
+    fn key(&mut self) -> Result<()> {
+        self.rig.ptt = true;
+        Ok(())
+    }
+    fn release(&mut self) -> Result<()> {
+        self.rig.ptt = false;
+        Ok(())
+    }
+}
+
+impl TxAudioSink for LoopbackRadio {
+    fn rate_hz(&self) -> u32 {
+        self.info.rate_hz
+    }
+    fn write_audio(&mut self, samples: &[f32]) -> Result<()> {
+        if samples.iter().any(|s| !s.is_finite()) {
+            return Err("nonfinite audio sample".into());
+        }
+        self.audio.extend_from_slice(samples);
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn abort(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl TxIqSink for LoopbackRadio {
+    fn rate_hz(&self) -> u32 {
+        self.info.rate_hz
+    }
+    fn write_iq(&mut self, samples: &[Complex32]) -> Result<()> {
+        if samples
+            .iter()
+            .any(|s| !s.re.is_finite() || !s.im.is_finite())
+        {
+            return Err("nonfinite IQ sample".into());
+        }
+        self.iq.extend_from_slice(samples);
+        Ok(())
+    }
+    fn finish(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn abort(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use time::macros::datetime;
+
+    #[test]
+    fn receiver_control_and_sample_capture_keep_independent_state() {
+        let sample = Complex32::new(0.25, -0.5);
+        let info = SourceInfo {
+            rate_hz: 48_000,
+            rf_center_hz: 14_074_000,
+            start_utc: datetime!(2026-12-04 12:00 UTC),
+        };
+        let mut radio = LoopbackRadio::new(info, vec![sample; 16_385]).unwrap();
+        let cancel = Cancel::new();
+        let block = radio.read_block(&cancel).unwrap().unwrap();
+        assert_eq!((block.first_index, block.samples.len()), (0, 16_384));
+        radio.set_frequency(7_074_000).unwrap();
+        radio.set_split(true).unwrap();
+        radio.set_ptt(true).unwrap();
+        radio.write_audio(&[0.25, -0.5]).unwrap();
+        radio.write_iq(&[sample]).unwrap();
+        assert_eq!(
+            radio.read_block(&cancel).unwrap().unwrap().first_index,
+            16_384
+        );
+        assert!(radio.read_block(&cancel).unwrap().is_none());
+        assert_eq!(radio.info(), info);
+        assert_eq!(radio.state().unwrap().frequency_hz, 7_074_000);
+        assert!(radio.state().unwrap().split && radio.state().unwrap().ptt);
+        assert_eq!(radio.captured_audio(), &[0.25, -0.5]);
+        assert_eq!(radio.captured_iq(), &[sample]);
+    }
+
+    #[test]
+    fn invalid_operations_do_not_mutate_capture_or_control() {
+        let info = SourceInfo {
+            rate_hz: 48_000,
+            rf_center_hz: 14_074_000,
+            start_utc: datetime!(2026-12-04 12:00 UTC),
+        };
+        let mut radio = LoopbackRadio::new(info, vec![Complex32::new(0.0, 0.0)]).unwrap();
+        let initial = radio.state().unwrap();
+        assert!(radio.set_frequency(0).is_err());
+        assert!(radio.set_mode("USB\nT 1").is_err());
+        assert_eq!(radio.state().unwrap(), initial);
+        assert!(radio.write_audio(&[1.0, f32::NAN]).is_err());
+        assert!(radio.captured_audio().is_empty());
+        assert!(
+            radio
+                .write_iq(&[Complex32::new(f32::INFINITY, 0.0)])
+                .is_err()
+        );
+        assert!(radio.captured_iq().is_empty());
+        let cancel = Cancel::new();
+        cancel.cancel();
+        assert!(radio.read_block(&cancel).unwrap().is_none());
+        assert_eq!(
+            radio
+                .read_block(&Cancel::new())
+                .unwrap()
+                .unwrap()
+                .first_index,
+            0
+        );
+    }
+}

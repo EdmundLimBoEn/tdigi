@@ -17,11 +17,6 @@ use tdigi_core::source::soapy::{self, DeviceDescriptor, SoapySource};
 #[derive(Clone, Serialize)]
 pub enum Capabilities {}
 
-#[cfg(feature = "soapy")]
-pub const ENABLED: &[&str] = &["file", "rtlTcp", "soapy", "webSdr"];
-#[cfg(not(feature = "soapy"))]
-pub const ENABLED: &[&str] = &["file", "rtlTcp", "webSdr"];
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum GainSetting {

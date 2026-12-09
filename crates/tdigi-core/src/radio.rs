@@ -2,6 +2,10 @@
 use crate::{Result, source::SourceInfo};
 use serde::Serialize;
 
+pub mod interfaces;
+pub mod loopback;
+pub mod registry;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum CentreProvenance {
