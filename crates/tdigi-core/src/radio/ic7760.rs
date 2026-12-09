@@ -5,8 +5,8 @@ use crate::{
     Result,
     civ::{self, Event, ExpectedReply, Frame, Parsed, Parser, Session},
     radio::interfaces::{
-        MeterControl, Meters, PowerSetting, PttControl, PttKind, PttPermit, ReceiverControl,
-        ReceiverId, ReceiverState, RigControl, RigState,
+        DataMode, MeterControl, Meters, PowerSetting, PttControl, PttKind, PttPermit,
+        ReceiverControl, ReceiverId, ReceiverState, RigControl, RigState,
     },
 };
 use std::{
@@ -105,6 +105,23 @@ impl SerialTransport {
         Ok(Self { port })
     }
 
+    /// Open a Unix pseudo-terminal for simulator tests without modem ioctls.
+    #[cfg(unix)]
+    pub fn open_pty(path: &str, baud: u32) -> Result<Self> {
+        let number = path
+            .strip_prefix("/dev/pts/")
+            .ok_or("expected a pseudo-terminal")?;
+        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("expected a pseudo-terminal".into());
+        }
+        let port = serialport::new(path, baud)
+            .timeout(Duration::from_millis(50))
+            .exclusive(false)
+            .preserve_dtr_on_open()
+            .open()?;
+        Ok(Self { port })
+    }
+
     pub fn set_rts(&mut self, enabled: bool) -> Result<()> {
         self.port.write_request_to_send(enabled)?;
         Ok(())
@@ -174,6 +191,26 @@ impl<T: Transport> Ic7760<T> {
 
     pub fn next_broadcast(&mut self) -> Option<Frame> {
         self.broadcasts.pop_front()
+    }
+
+    /// Read unsolicited CI-V traffic while no command is in flight.
+    pub fn poll_broadcast(&mut self, deadline: Instant) -> Result<Option<Frame>> {
+        if let Some(frame) = self.broadcasts.pop_front() {
+            return Ok(Some(frame));
+        }
+        while Instant::now() < deadline {
+            let Some(byte) = self.transport.read_byte(deadline)? else {
+                continue;
+            };
+            match self.parser.push(byte) {
+                Some(Parsed::Frame(frame)) => return Ok(Some(frame)),
+                Some(Parsed::Collision) => {
+                    return Err("CI-V collision; reconnect before another command".into());
+                }
+                None => {}
+            }
+        }
+        Ok(None)
     }
 
     fn exchange(
@@ -280,7 +317,13 @@ impl<T: Transport> Ic7760<T> {
         Ok(ReceiverState {
             frequency_hz: self.frequency(receiver)?,
             mode: mode_name(bytes[0])?.into(),
-            data_mode: Some(bytes[1] != 0),
+            data_mode: Some(match bytes[1] {
+                0 => DataMode::Off,
+                1 => DataMode::Data1,
+                2 => DataMode::Data2,
+                3 => DataMode::Data3,
+                _ => unreachable!(),
+            }),
             filter: Some(bytes[2]),
         })
     }
@@ -367,9 +410,13 @@ impl<T: PttTransport> Clone for PttHandle<T> {
 }
 
 impl<T: PttTransport> PttHandle<T> {
-    pub fn enable(radio: Ic7760<T>, kind: PttKind) -> Result<Self> {
+    pub fn enable(mut radio: Ic7760<T>, kind: PttKind) -> Result<Self> {
         if !matches!(kind, PttKind::Cat | PttKind::SerialRts | PttKind::SerialDtr) {
             return Err("unsupported IC-7760 PTT method".into());
+        }
+        radio.configure_civ_timeout(1)?;
+        if radio.read(&[0x1a, 0x05, 0x00, 0x56])?.as_slice() != [1] {
+            return Err("CI-V TX timeout was not confirmed".into());
         }
         Ok(Self {
             inner: Arc::new(PttInner {
@@ -392,6 +439,30 @@ impl<T: PttTransport> PttHandle<T> {
                     return Err("PTT control failed; physical state unknown".into());
                 }
                 Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        }
+    }
+}
+
+impl<T: PttTransport> Drop for PttInner<T> {
+    fn drop(&mut self) {
+        if let Ok(radio) = self.radio.get_mut() {
+            match self.kind {
+                PttKind::Cat => {
+                    let frame = Frame {
+                        to: radio.address,
+                        from: civ::DEFAULT_CONTROLLER,
+                        body: vec![0x1c, 0x00, 0x00],
+                    };
+                    if let Ok(bytes) = frame.encode() {
+                        let _ = radio
+                            .transport
+                            .write_frame(&bytes, Instant::now() + Duration::from_millis(100));
+                    }
+                }
+                kind => {
+                    let _ = radio.transport.set_line(kind, false);
+                }
             }
         }
     }
@@ -516,7 +587,12 @@ impl<T: Transport> ReceiverControl for Ic7760<T> {
         self.set_mode_for(
             receiver,
             &state.mode,
-            u8::from(state.data_mode.ok_or("data mode required")?),
+            match state.data_mode.ok_or("data mode required")? {
+                DataMode::Off => 0,
+                DataMode::Data1 => 1,
+                DataMode::Data2 => 2,
+                DataMode::Data3 => 3,
+            },
             state.filter.ok_or("filter required")?,
         )
     }
@@ -609,7 +685,7 @@ mod tests {
                 frequency_hz: 14_074_000,
                 mode: "USB".into(),
                 filter: Some(2),
-                data_mode: Some(true)
+                data_mode: Some(DataMode::Data1)
             }
         );
         assert_eq!(
@@ -618,7 +694,7 @@ mod tests {
                 frequency_hz: 7_074_000,
                 mode: "CW".into(),
                 filter: Some(3),
-                data_mode: Some(false)
+                data_mode: Some(DataMode::Off)
             }
         );
         assert_eq!(radio.power().unwrap(), 42);
@@ -682,5 +758,126 @@ mod tests {
         assert_eq!(radio.frequency(&sub).unwrap(), 7_101_500);
         drop(radio);
         server.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pseudo_terminal_exercises_serial_framing() {
+        use serialport::SerialPort;
+        let (mut master, mut slave) = serialport::TTYPort::pair().unwrap();
+        slave.set_exclusive(false).unwrap();
+        let path = slave.name().unwrap();
+        let (finished, wait) = std::sync::mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut sim = Simulator::default();
+            let mut bytes = [0; 128];
+            let count = master.read(&mut bytes).unwrap();
+            sim.write_frame(&bytes[..count], Instant::now()).unwrap();
+            let mut output = Vec::new();
+            while let Some(byte) = sim.read_byte(Instant::now()).unwrap() {
+                output.push(byte);
+            }
+            master.write_all(&output).unwrap();
+            wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        });
+        let mut radio = Ic7760::new(SerialTransport::open_pty(&path, 19_200).unwrap(), ADDRESS);
+        assert_eq!(radio.frequency(&ReceiverId(SUB.into())).unwrap(), 7_074_000);
+        finished.send(()).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn lost_transport_reports_unknown_ptt_release() {
+        use std::sync::atomic::AtomicBool;
+        struct Disconnecting {
+            inner: Simulator,
+            lost: Arc<AtomicBool>,
+        }
+        impl Transport for Disconnecting {
+            fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+                if self.lost.load(Ordering::SeqCst) {
+                    return Err("disconnected".into());
+                }
+                self.inner.write_frame(bytes, deadline)
+            }
+            fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+                self.inner.read_byte(deadline)
+            }
+        }
+        impl PttTransport for Disconnecting {
+            fn set_line(&mut self, kind: PttKind, enabled: bool) -> Result<()> {
+                self.inner.set_line(kind, enabled)
+            }
+        }
+        let lost = Arc::new(AtomicBool::new(false));
+        let transport = Disconnecting {
+            inner: Simulator::default(),
+            lost: lost.clone(),
+        };
+        let ptt = PttHandle::enable(Ic7760::new(transport, ADDRESS), PttKind::Cat).unwrap();
+        let deadline = || Instant::now() + Duration::from_secs(1);
+        ptt.key(ptt.prepare_key().unwrap(), deadline()).unwrap();
+        lost.store(true, Ordering::SeqCst);
+        assert!(
+            ptt.release(deadline())
+                .unwrap_err()
+                .to_string()
+                .contains("unknown")
+        );
+    }
+
+    #[test]
+    fn release_invalidates_a_key_blocked_during_preparation() {
+        use std::sync::{atomic::AtomicBool, mpsc};
+        struct Blocked {
+            inner: Simulator,
+            block: Arc<AtomicBool>,
+            entered: mpsc::Sender<()>,
+            resume: mpsc::Receiver<()>,
+        }
+        impl Transport for Blocked {
+            fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+                if self.block.load(Ordering::SeqCst)
+                    && bytes.windows(4).any(|w| w == [0x1a, 0x05, 0x00, 0x56])
+                {
+                    self.entered.send(())?;
+                    self.resume.recv_timeout(Duration::from_secs(1))?;
+                }
+                self.inner.write_frame(bytes, deadline)
+            }
+            fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+                self.inner.read_byte(deadline)
+            }
+        }
+        impl PttTransport for Blocked {
+            fn set_line(&mut self, kind: PttKind, enabled: bool) -> Result<()> {
+                self.inner.set_line(kind, enabled)
+            }
+        }
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = mpsc::channel();
+        let block = Arc::new(AtomicBool::new(false));
+        let transport = Blocked {
+            inner: Simulator::default(),
+            block: block.clone(),
+            entered: entered_tx,
+            resume: resume_rx,
+        };
+        let ptt = PttHandle::enable(Ic7760::new(transport, ADDRESS), PttKind::Cat).unwrap();
+        let permit = ptt.prepare_key().unwrap();
+        block.store(true, Ordering::SeqCst);
+        let worker_ptt = ptt.clone();
+        let worker = std::thread::spawn(move || {
+            worker_ptt.key(permit, Instant::now() + Duration::from_secs(1))
+        });
+        entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(
+            ptt.release(Instant::now() + Duration::from_millis(20))
+                .is_err()
+        );
+        block.store(false, Ordering::SeqCst);
+        resume_tx.send(()).unwrap();
+        assert!(worker.join().unwrap().is_err());
+        assert!(!ptt.inner.radio.lock().unwrap().transport.inner.tx());
     }
 }

@@ -50,6 +50,13 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `pending:radio.audio.nonfinite_sample` | The audio stream contains a non-finite sample. |
 | `pending:radio.audio.timeline_overflow` | The audio sample counter exceeds its supported range. |
 | `pending:radio.audio.nonzero_offset` | An audio receive slice specifies an RF offset instead of the radio dial. |
+| `pending:radio.audio.input_failed` | The input stream failed, overflowed, or delivered malformed frames. |
+| `pending:radio.audio.invalid_channels` | The selected input channels are missing, duplicated, or out of range. |
+| `pending:radio.audio.input_missing` | The selected audio input device cannot be found. |
+| `pending:radio.audio.unsupported_format` | The input device's default sample format is unsupported. |
+| `pending:radio.audio.no_iq` | An IQ stream was requested from an audio-only input. |
+| `pending:radio.audio.cancelled` | Audio capture was cancelled before a receiver opened. |
+| `pending:radio.audio.receiver_unavailable` | The selected audio channel is missing or already open. |
 
 FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existing Mode column.
 

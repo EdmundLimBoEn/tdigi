@@ -4066,6 +4066,7 @@ dependencies = [
 name = "tdigi-core"
 version = "0.1.0"
 dependencies = [
+ "cpal",
  "hound",
  "libc",
  "num-complex",

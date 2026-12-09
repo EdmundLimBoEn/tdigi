@@ -68,6 +68,8 @@ impl ScopeAssembler {
         }
         let expected_len = if current == 15 { 39 } else { 50 };
         if total != 15
+            || !(2..=15).contains(&current)
+            || state.header.is_none()
             || current != state.next
             || data.len() != expected_len + 3
             || data[3..].iter().any(|&value| value > 200)

@@ -163,6 +163,7 @@ impl Simulator {
                 self.tx = *value == 1;
                 Some(vec![civ::OK])
             }
+            [0x1a, 0x05, 0x00, 0x56] => Some(vec![0x1a, 0x05, 0x00, 0x56, self.timeout]),
             [0x1a, 0x05, 0x00, 0x56, value] if *value <= 5 => {
                 self.timeout = *value;
                 Some(vec![civ::OK])
@@ -210,5 +211,30 @@ pub fn serve_tcp(mut stream: TcpStream) -> Result<()> {
         simulator.write_frame(&bytes[..count], Instant::now())?;
         let output: Vec<_> = simulator.output.drain(..).collect();
         stream.write_all(&output)?;
+    }
+}
+
+/// Create a Unix pseudo-terminal and serve its master until interrupted.
+#[cfg(unix)]
+pub fn serve_pty() -> Result<()> {
+    use serialport::SerialPort;
+    let (mut master, mut slave) = serialport::TTYPort::pair()?;
+    slave.set_exclusive(false)?;
+    let path = slave.name().ok_or("pseudo-terminal has no device path")?;
+    println!("CI-V simulator pseudo-terminal: {path}");
+    std::io::stdout().flush()?;
+    let mut simulator = Simulator::default();
+    let mut bytes = [0; 1024];
+    loop {
+        match master.read(&mut bytes) {
+            Ok(0) => return Ok(()),
+            Ok(count) => {
+                simulator.write_frame(&bytes[..count], Instant::now())?;
+                let output: Vec<_> = simulator.output.drain(..).collect();
+                master.write_all(&output)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => continue,
+            Err(error) => return Err(error.into()),
+        }
     }
 }
