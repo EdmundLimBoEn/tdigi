@@ -12,6 +12,7 @@ mod loopback;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SampleRates {
+    NotApplicable,
     /// Supported rates are determined by probing the particular device.
     DeviceDependent,
     /// The driver accepts rates on the core DSP grid, subject to device limits.
@@ -132,6 +133,11 @@ const DRIVERS: &[Driver] = &[
 
 pub fn manifests() -> impl Iterator<Item = &'static Manifest> {
     DRIVERS.iter().map(|driver| &driver.manifest)
+}
+
+/// Control adapters do not supply IQ and are listed separately from sources.
+pub fn control_manifests() -> impl Iterator<Item = &'static Manifest> {
+    std::iter::once(&crate::radio::rigctld::MANIFEST)
 }
 
 pub fn enabled_source_types() -> Vec<&'static str> {
