@@ -83,6 +83,32 @@
     "source": "adwaita-icon-theme",
     "version": "41.0-1ubuntu1"
   },
+  "alsa-lib=1.2.6.1-1ubuntu1": {
+    "files": [
+      {
+        "bytes": 33288,
+        "file": "pool/main/a/alsa-lib/alsa-lib_1.2.6.1-1ubuntu1.debian.tar.xz",
+        "sha256": "9963f0c83a6617b7ffbb583a1c7fb60cf1c8cdc76f0418ab84839ae98dbf9e79"
+      },
+      {
+        "bytes": 3002,
+        "file": "pool/main/a/alsa-lib/alsa-lib_1.2.6.1-1ubuntu1.dsc",
+        "sha256": "c7c5cca1618e5c6d98534a753139ba8c689e40cba77d26261d9764e866d5e24e"
+      },
+      {
+        "bytes": 1079670,
+        "file": "pool/main/a/alsa-lib/alsa-lib_1.2.6.1.orig.tar.bz2",
+        "sha256": "ad582993d52cdb5fb159a0beab60a6ac57eab0cc1bdf85dc4db6d6197f02333f"
+      },
+      {
+        "bytes": 833,
+        "file": "pool/main/a/alsa-lib/alsa-lib_1.2.6.1.orig.tar.bz2.asc",
+        "sha256": "6a1f4df007b3e1804c57162e9fef8f2b99c4d7ea48bd4def27d0b9b7dab7350c"
+      }
+    ],
+    "source": "alsa-lib",
+    "version": "1.2.6.1-1ubuntu1"
+  },
   "apparmor=3.0.4-2ubuntu2.5": {
     "files": [
       {
