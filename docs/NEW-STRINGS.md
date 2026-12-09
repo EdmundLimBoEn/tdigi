@@ -22,6 +22,18 @@
 | `pending:dxcc.country_imported` | The country files were updated. |
 | `pending:dxcc.country_error` | The country files could not be loaded or saved. |
 
+## Radio audio receive errors
+
+These keys need Edmund's wording before audio receive is exposed in the UI.
+
+| Key | Context |
+| --- | --- |
+| `pending:radio.audio.invalid_dial` | The audio source has no positive radio dial frequency. |
+| `pending:radio.audio.discontinuous_block` | The audio stream returns an empty block or a gap in sample indices. |
+| `pending:radio.audio.nonfinite_sample` | The audio stream contains a non-finite sample. |
+| `pending:radio.audio.timeline_overflow` | The audio sample counter exceeds its supported range. |
+| `pending:radio.audio.nonzero_offset` | An audio receive slice specifies an RF offset instead of the radio dial. |
+
 FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existing Mode column.
 
 | File and line | Text | Purpose |
