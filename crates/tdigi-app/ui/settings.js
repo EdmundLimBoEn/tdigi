@@ -186,7 +186,7 @@ export class ReceiverSettings {
     const kind = el("kind").value;
     const native = state?.enabledSourceTypes.includes("soapy");
     el("settings").disabled = !state || this.busy;
-    el("soapy-unavailable").hidden = native;
+    el("soapy-unavailable").hidden = native || kind !== "soapy";
     el("kind").disabled = this.busy;
     const generic = this.sourceManifests.some(manifest => manifest.id === kind && manifest.genericSettings);
     for (const fields of el("source-form").querySelectorAll("[data-source-kind]")) {
