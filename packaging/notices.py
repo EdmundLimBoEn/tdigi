@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent
 WS_NAME = "WS (formerly WSJT-X Improved)"
 WS_VERSION = "3.2.0 build 260924"
 PROFILES = {
-    "native": "Linux packages use system GTK/WebKitGTK, ALSA (speaker audio), WSJT-X (jt9), SoapySDR (Boost Software License 1.0),\nSoapyRTLSDR (MIT), and librtlsdr (GPL-2.0-or-later). The distribution supplies these components. The Debian recipe removes the\nunused prebuilt GStreamer media plugin Tauri adds by default.",
+    "native": "Linux packages use system GTK/WebKitGTK, ALSA (LGPL-2.1-or-later; speaker audio), WSJT-X (jt9), SoapySDR (Boost Software License 1.0),\nSoapyRTLSDR (MIT), and librtlsdr (GPL-2.0-or-later). The distribution supplies these components. The Debian recipe removes the\nunused prebuilt GStreamer media plugin Tauri adds by default.",
     "appimage": "tdigi-appimage-x86_64",
     "windows": "tdigi-windows-x86_64",
 }
@@ -43,6 +43,8 @@ The portable AppImage and NSIS ({PROFILES["appimage"]} and
 notices include the pinned upstream WS copyright statement and identify
 the actual native libraries and corresponding-source packs. System Evergreen
 WebView2 remains a Windows prerequisite.
+The AppImage includes ALSA (LGPL-2.1-or-later); its generated native notices
+and corresponding-source pack identify the bundled library.
 
 The Rust webview2-com-sys crate statically links Microsoft's
 WebView2LoaderStatic.lib. Whether to accept that SDK loader as a platform
