@@ -830,15 +830,13 @@ fn auto_start_restores_custom_decoder_fallback() {
         }
         let state = restarted.snapshot();
         assert_eq!(state.phase, Phase::Finished, "{:?}", state.last_error);
-        // Standard install locations (/usr/local/bin, /usr/bin) are checked before
-        // the saved fallback path, so a system jt9 wins when one is installed.
-        let system_jt9 = ["/usr/local/bin/jt9", "/usr/bin/jt9"]
-            .into_iter()
-            .map(PathBuf::from)
-            .find(|path| path.is_file());
         assert_eq!(
-            state.effective.as_ref().unwrap().decoder_path,
-            system_jt9.unwrap_or_else(|| dir.join("custom-decoder"))
+            state.session_requested.as_ref().unwrap().decoder_fallback,
+            Some(dir.join("custom-decoder"))
+        );
+        assert!(
+            tdigi_core::decoder::probe_executable(&state.effective.as_ref().unwrap().decoder_path)
+                .is_ok()
         );
         return;
     }

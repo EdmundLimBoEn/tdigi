@@ -37,6 +37,7 @@ def fetch(entry, cache, snapshot):
     mirrors = [
         "http://archive.ubuntu.com/ubuntu/",
         "http://security.ubuntu.com/ubuntu/",
+        "https://mirrors.edge.kernel.org/ubuntu/",
         "https://snapshot.ubuntu.com/ubuntu/" + snapshot + "/",
     ]
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:

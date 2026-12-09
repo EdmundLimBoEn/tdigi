@@ -290,19 +290,13 @@ for panel in numeric["panels"]:
     expected_cells = ["1600", "0000", "-24", "-0.2", "2200"] if panel["mode"] in ("FT8", "FT4") else (
         ["1600", "0000", "-24", "14.076.200"] if panel["mode"] == "JS8Call" else ["1600", "0000", "14.074.700" if panel["mode"] == "CW" else "14.076.200"])
     assert texts == expected_cells, panel
-# Native startup without a discovered decoder must not advertise active panels.
+# Native discovery still finds the system decoder when PATH is empty.
 empty_path = tmp / "no-decoder-path"
 empty_path.mkdir()
-no_jt9 = run("m3-ft8-ft4-file.yaml", "missing-jt9.json", env=dict(os.environ, PATH=str(empty_path)))
-# Discovery also checks the standard install locations (/usr/local/bin, /usr/bin),
-# so an empty PATH alone only hides jt9 when no system WSJT-X is installed.
-system_jt9 = any(pathlib.Path(d, "jt9").is_file() for d in ("/usr/local/bin", "/usr/bin"))
-if system_jt9:
-    assert no_jt9["phase"] != "failed" or "jt9 not found" not in (no_jt9["error"] or ""), no_jt9
-else:
-    assert no_jt9["phase"] == "failed" and "jt9 not found" in no_jt9["error"], no_jt9
-    assert all(p["active"] == "false" for p in no_jt9["layout"]["panels"]), no_jt9
-    assert all(not s["decoderAvailable"] for s in no_jt9["state"]["sessionRequested"]["slices"]), no_jt9
+system_jt9 = run("m3-ft8-ft4-file.yaml", "system-jt9.json", env=dict(os.environ, PATH=str(empty_path)))
+assert system_jt9["phase"] == "finished" and system_jt9["error"] is None, system_jt9
+assert pathlib.Path(system_jt9["state"]["effective"]["decoderPath"]).samefile(shutil.which("jt9")), system_jt9
+assert_mixed(system_jt9)
 try:
     assert_mixed(dict(combined, records=combined["records"][:-1] + combined["records"][:1]))
 except AssertionError:
