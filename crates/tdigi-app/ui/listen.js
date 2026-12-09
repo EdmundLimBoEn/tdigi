@@ -188,7 +188,7 @@ export class ListenControls {
   }
 
   get radio() { return this.getState()?.listen; }
-  get live() { const state = this.getState(); return state?.phase === "running" && !state.retuning && !!this.radio; }
+  get live() { const state = this.getState(); return state?.phase === "running" && !state.retuning && state.sessionRequested?.source !== "ic7760" && !!this.radio; }
   get target() { return this.listenTarget ?? this.radio; }
   get plan() { return this.preview ?? this.target?.plan; }
 

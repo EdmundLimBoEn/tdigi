@@ -117,6 +117,18 @@ pub enum Source {
         freq_hz: i64,
         settings: DriverSettings,
     },
+    Ic7760 {
+        port: String,
+        virtual_port: String,
+        baud: u32,
+        address: u8,
+        ptt_method: String,
+        audio_device: String,
+        audio_channel: usize,
+        receiver: String,
+        rate: u32,
+        freq_hz: i64,
+    },
 }
 
 /// Driver configuration is redacted from diagnostic Debug output. Driver
@@ -228,7 +240,8 @@ impl Source {
             | Self::RtlTcp { rate, freq_hz, .. }
             | Self::Soapy { rate, freq_hz, .. }
             | Self::WebSdr { rate, freq_hz, .. }
-            | Self::Driver { rate, freq_hz, .. } => (*rate, *freq_hz),
+            | Self::Driver { rate, freq_hz, .. }
+            | Self::Ic7760 { rate, freq_hz, .. } => (*rate, *freq_hz),
         }
     }
 
@@ -265,6 +278,28 @@ impl Source {
                 self.kiwi_config()?;
             }
             Self::Driver { .. } => crate::radio::registry::validate_driver(self)?,
+            Self::Ic7760 {
+                port,
+                virtual_port,
+                baud,
+                address,
+                ptt_method,
+                audio_device,
+                receiver,
+                ..
+            } => {
+                if port.is_empty()
+                    || *baud == 0
+                    || *address == 0
+                    || *address >= 0xfc
+                    || !matches!(virtual_port.as_str(), "a" | "b")
+                    || !matches!(ptt_method.as_str(), "cat" | "rts" | "dtr")
+                    || audio_device.is_empty()
+                    || !matches!(receiver.as_str(), "main" | "sub")
+                {
+                    return Err("pending:ic7760.invalid_settings".into());
+                }
+            }
         }
         Ok(())
     }
@@ -430,6 +465,18 @@ impl Config {
                 *new_rate = rate;
                 *new_center = freq_hz;
             }
+            Source::Ic7760 {
+                rate: new_rate,
+                freq_hz: new_center,
+                ..
+            } => {
+                if offset_hz != 0 || gain.is_some() {
+                    return Err("pending:radio.audio.nonzero_offset".into());
+                }
+                if rate != *new_rate || freq_hz != *new_center {
+                    return Err("pending:ic7760.use_radio_tuning".into());
+                }
+            }
         }
         validate_desktop(&next)?;
         *self = next;
@@ -533,6 +580,11 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
         && (config.slices.len() != 1 || config.slices[0].offset_hz != 0)
     {
         return Err("pending:websdr.one_slice".into());
+    }
+    if matches!(config.source, Source::Ic7760 { .. })
+        && config.slices.iter().any(|slice| slice.offset_hz != 0)
+    {
+        return Err("pending:radio.audio.nonzero_offset".into());
     }
     let (rate, center) = config.source.rate_and_center();
     validate_slices(&config.slices, rate, center)

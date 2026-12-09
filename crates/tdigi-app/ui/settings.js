@@ -58,6 +58,7 @@ export class ReceiverSettings {
     el("profile").onchange = () => this.refresh();
     el("gain-mode").onchange = () => this.refresh();
     el("scan").onclick = () => this.scan();
+    el("ic7760-audio-scan").onclick = () => this.scanAudio();
     el("source-form").onsubmit = event => {
       event.preventDefault();
       this.selectSource();
@@ -107,9 +108,10 @@ export class ReceiverSettings {
     setValue("rate-input", plan.rateHz);
     this.updateDial();
     const isFile = plan.source === "file";
-    el("center-input").readOnly = isFile;
-    el("rate-input").readOnly = isFile;
-    el("gain-fields").hidden = isFile;
+    const radioAudio = plan.source === "ic7760";
+    el("center-input").readOnly = isFile || radioAudio;
+    el("rate-input").readOnly = isFile || radioAudio;
+    el("gain-fields").hidden = isFile || radioAudio;
     const caps = state.capabilities;
     const hints = [];
     const rates = el("supported-rates");
@@ -184,7 +186,7 @@ export class ReceiverSettings {
     const kind = el("kind").value;
     const native = state?.enabledSourceTypes.includes("soapy");
     el("settings").disabled = !state || this.busy;
-    el("soapy-unavailable").hidden = native;
+    el("soapy-unavailable").hidden = native || kind !== "soapy";
     el("kind").disabled = this.busy;
     const generic = this.sourceManifests.some(manifest => manifest.id === kind && manifest.genericSettings);
     for (const fields of el("source-form").querySelectorAll("[data-source-kind]")) {
@@ -199,10 +201,11 @@ export class ReceiverSettings {
       || (kind === "webSdr" && !this.webSdrConfirmed());
     const webSdr = state?.requested?.source === "webSdr";
     const driver = state?.requested?.source === "driver";
-    el("gain-fields").hidden = state?.requested?.source === "file" || webSdr || driver;
-    el("offset-input").disabled = this.busy || webSdr;
-    if (webSdr) setValue("offset-input", 0);
-    const manual = state?.requested?.source !== "file" && !webSdr && !driver && el("gain-mode").value === "manual";
+    const radioAudio = state?.requested?.source === "ic7760";
+    el("gain-fields").hidden = state?.requested?.source === "file" || webSdr || driver || radioAudio;
+    el("offset-input").disabled = this.busy || webSdr || radioAudio;
+    if (webSdr || radioAudio) setValue("offset-input", 0);
+    const manual = state?.requested?.source !== "file" && !webSdr && !driver && !radioAudio && el("gain-mode").value === "manual";
     el("gain-input-wrap").hidden = !manual;
     el("gain-input").disabled = !manual;
     el("receiver-fields").disabled = this.busy;
@@ -247,6 +250,16 @@ export class ReceiverSettings {
     });
   }
 
+  scanAudio() {
+    this.perform(async () => {
+      const selected = el("ic7760-audio").value;
+      const devices = await this.invoke("list_audio_inputs");
+      el("ic7760-audio").replaceChildren(new Option("pending:ic7760.audio_default", "default"),
+        ...devices.map(([id, label]) => new Option(label, id)));
+      el("ic7760-audio").value = devices.some(([id]) => id === selected) ? selected : "default";
+    });
+  }
+
   async selectSource() {
     const selected = await this.perform(async () => {
       const type = el("kind").value;
@@ -265,6 +278,10 @@ export class ReceiverSettings {
         try { settings = JSON.parse(el("driver-settings").value); }
         catch { throw new Error("pending:radio.driver.invalid_json"); }
         selection = { type: "driver", driver: type, settings, rateHz: number("driver-rate"), centerHz: number("driver-center") };
+      } else if (type === "ic7760") {
+        selection = { type, port: el("ic7760-port").value.trim(), virtualPort: el("ic7760-virtual-port").value,
+          baud: number("ic7760-baud"), address: parseInt(el("ic7760-address").value, 16), pttMethod: "cat",
+          audioDevice: el("ic7760-audio").value, audioChannel: number("ic7760-channel"), receiver: el("ic7760-receiver").value };
       } else {
         selection = { type, id: el("device").value, channel: number("channel") };
       }
@@ -280,7 +297,7 @@ export class ReceiverSettings {
   async applyReceiver() {
     const applied = await this.perform(async () => {
       const mode = el("gain-mode").value;
-      const gain = ["file", "webSdr", "driver"].includes(this.getState().requested.source) ? null
+      const gain = ["file", "webSdr", "driver", "ic7760"].includes(this.getState().requested.source) ? null
         : mode === "manual" ? { manualDb: number("gain-input") } : mode;
       const receiver = { rateHz: number("rate-input"), centerHz: number("center-input"),
         offsetHz: number("offset-input"), gain };

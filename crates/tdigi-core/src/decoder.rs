@@ -396,7 +396,7 @@ pub(crate) fn run_decoder(
 }
 
 #[cfg(target_os = "linux")]
-fn isolate_host_decoder(command: &mut Command, executable: &Path) {
+pub(crate) fn isolate_host_decoder(command: &mut Command, executable: &Path) {
     let Some(root) = env::var_os("APPDIR").and_then(|path| fs::canonicalize(path).ok()) else {
         return;
     };

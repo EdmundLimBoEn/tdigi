@@ -205,6 +205,15 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
         } => {
             eprintln!("pending:radio.driver.summary {driver} {rate} {freq_hz} {offset}");
         }
+        Source::Ic7760 {
+            port,
+            receiver,
+            rate,
+            freq_hz,
+            ..
+        } => {
+            eprintln!("pending:ic7760.cli {port} {receiver} {rate} {freq_hz}");
+        }
     }
     if source.is_live() {
         eprintln!(

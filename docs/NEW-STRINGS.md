@@ -50,6 +50,41 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `pending:radio.audio.nonfinite_sample` | The audio stream contains a non-finite sample. |
 | `pending:radio.audio.timeline_overflow` | The audio sample counter exceeds its supported range. |
 | `pending:radio.audio.nonzero_offset` | An audio receive slice specifies an RF offset instead of the radio dial. |
+| `pending:radio.audio.input_failed` | The input stream failed, overflowed, or delivered malformed frames. |
+| `pending:radio.audio.invalid_channels` | The selected input channels are missing, duplicated, or out of range. |
+| `pending:radio.audio.input_missing` | The selected audio input device cannot be found. |
+| `pending:radio.audio.unsupported_format` | The input device's default sample format is unsupported. |
+| `pending:radio.audio.no_iq` | An IQ stream was requested from an audio-only input. |
+| `pending:radio.audio.cancelled` | Audio capture was cancelled before a receiver opened. |
+| `pending:radio.audio.receiver_unavailable` | The selected audio channel is missing or already open. |
+
+## IC-7760 receiver settings
+
+| Key | Context |
+| --- | --- |
+| `pending:ic7760.option` | Radio source label in the source picker. |
+| `pending:ic7760.port` | Controller USB serial device path. |
+| `pending:ic7760.virtual_port` | Controller virtual USB port selection. |
+| `pending:ic7760.usb_a` | Virtual port A option. |
+| `pending:ic7760.usb_b` | Virtual port B option. |
+| `pending:ic7760.address` | CI-V address entered in hexadecimal. |
+| `pending:ic7760.baud` | Serial port baud rate. |
+| `pending:ic7760.usb_send_off` | Keep USB SEND disabled while opening/configuring the port because Linux can pulse DTR. |
+| `pending:ic7760.audio_device` | Receive audio input device. |
+| `pending:ic7760.audio_default` | System default input device. |
+| `pending:ic7760.audio_scan` | Refresh input devices. |
+| `pending:ic7760.audio_channel` | Explicit input channel index. |
+| `pending:ic7760.receiver` | Main or Sub receiver selection. |
+| `pending:ic7760.main` | Main receiver option. |
+| `pending:ic7760.sub` | Sub receiver option. |
+| `pending:ic7760.invalid_settings` | Invalid radio connection settings. |
+| `pending:ic7760.control_failed` | The serial connection or CI-V command failed. |
+| `pending:ic7760.use_radio_tuning` | Frequency and sample rate are controlled by the radio and input device. |
+| `pending:ic7760.frequency_changed` | The rig's observed dial changed during setup or reception. |
+| `pending:ic7760.audio_rate_changed` | Input device sample rate differs from the selected setting. |
+| `pending:ic7760.audio_unavailable` | Audio input is not compiled into this build. |
+| `pending:ic7760.no_iq_controls` | IQ listening and viewport controls are unavailable for AF capture. |
+| `pending:ic7760.cli` | CLI source diagnostic prefix. |
 
 FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existing Mode column.
 
