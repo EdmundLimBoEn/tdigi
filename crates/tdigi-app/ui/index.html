@@ -117,6 +117,24 @@
         <label for="websdr-opt-in"><input id="websdr-opt-in" type="checkbox"> pending:websdr.opt_in_label</label>
         <p>pending:websdr.one_slice</p>
       </fieldset>
+      <fieldset id="ic7760-fields" data-source-kind="ic7760" hidden disabled>
+        <p>pending:ic7760.usb_send_off</p>
+        <label for="ic7760-port">pending:ic7760.port</label>
+        <input id="ic7760-port" type="text" spellcheck="false" required>
+        <label for="ic7760-virtual-port">pending:ic7760.virtual_port</label>
+        <select id="ic7760-virtual-port"><option value="a">pending:ic7760.usb_a</option><option value="b">pending:ic7760.usb_b</option></select>
+        <label for="ic7760-address">pending:ic7760.address</label>
+        <input id="ic7760-address" type="text" value="B2" pattern="[0-9A-Fa-f]{1,2}" required>
+        <label for="ic7760-baud">pending:ic7760.baud</label>
+        <input id="ic7760-baud" type="number" value="19200" min="1" required>
+        <label for="ic7760-audio">pending:ic7760.audio_device</label>
+        <select id="ic7760-audio"><option value="default">pending:ic7760.audio_default</option></select>
+        <button id="ic7760-audio-scan" type="button">pending:ic7760.audio_scan</button>
+        <label for="ic7760-channel">pending:ic7760.audio_channel</label>
+        <input id="ic7760-channel" type="number" min="0" value="0" required>
+        <label for="ic7760-receiver">pending:ic7760.receiver</label>
+        <select id="ic7760-receiver"><option value="main">pending:ic7760.main</option><option value="sub">pending:ic7760.sub</option></select>
+      </fieldset>
       <fieldset id="soapy-fields" data-source-kind="soapy" hidden disabled>
         <button id="scan" type="button">Scan for devices</button>
         <p id="scan-status" role="status"></p>

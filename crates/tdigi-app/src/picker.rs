@@ -78,6 +78,16 @@ pub enum Selection {
         rate_hz: u32,
         center_hz: i64,
     },
+    Ic7760 {
+        port: String,
+        virtual_port: String,
+        baud: u32,
+        address: u8,
+        ptt_method: String,
+        audio_device: String,
+        audio_channel: usize,
+        receiver: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -482,6 +492,72 @@ impl Applied {
                 };
                 Self::new(receive_plan(source, 0), None)
             }
+            Selection::Ic7760 {
+                port,
+                virtual_port,
+                baud,
+                address,
+                ptt_method,
+                audio_device,
+                audio_channel,
+                receiver,
+            } => {
+                #[cfg(feature = "audio-output")]
+                {
+                    if port.is_empty()
+                        || baud == 0
+                        || address == 0
+                        || address >= 0xfc
+                        || !matches!(virtual_port.as_str(), "a" | "b")
+                        || !matches!(ptt_method.as_str(), "cat" | "rts" | "dtr")
+                        || !matches!(receiver.as_str(), "main" | "sub")
+                    {
+                        return Err(config_error("pending:ic7760.invalid_settings"));
+                    }
+                    let (rate, channels) =
+                        tdigi_core::radio::audio_input::input_info(&audio_device)
+                            .map_err(config_error)?;
+                    if audio_channel >= channels {
+                        return Err(config_error("pending:radio.audio.invalid_channels"));
+                    }
+                    let serial = tdigi_core::radio::ic7760::SerialTransport::open(&port, baud)
+                        .map_err(|_| config_error("pending:ic7760.control_failed"))?;
+                    let mut radio = tdigi_core::radio::ic7760::Ic7760::new(serial, address);
+                    let freq_hz = i64::try_from(
+                        radio
+                            .frequency(&tdigi_core::radio::interfaces::ReceiverId(receiver.clone()))
+                            .map_err(|_| config_error("pending:ic7760.control_failed"))?,
+                    )
+                    .map_err(config_error)?;
+                    let source = Source::Ic7760 {
+                        port,
+                        virtual_port,
+                        baud,
+                        address,
+                        ptt_method,
+                        audio_device,
+                        audio_channel,
+                        receiver,
+                        rate,
+                        freq_hz,
+                    };
+                    Self::new(receive_plan(source, 0), None)
+                }
+                #[cfg(not(feature = "audio-output"))]
+                {
+                    let _ = (
+                        port,
+                        virtual_port,
+                        baud,
+                        address,
+                        ptt_method,
+                        audio_device,
+                        audio_channel,
+                        receiver,
+                    );
+                    return Err(config_error("pending:ic7760.audio_unavailable"));
+                }
+            }
         };
         applied.validate()?;
         Ok(applied)
@@ -606,6 +682,18 @@ impl Applied {
                 freq_hz,
                 ..
             } => ("driver", driver.clone(), *rate, *freq_hz, None),
+            Source::Ic7760 {
+                port,
+                rate,
+                freq_hz,
+                ..
+            } => (
+                "ic7760",
+                format!("pending:ic7760.option {port}"),
+                *rate,
+                *freq_hz,
+                None,
+            ),
             Source::Soapy {
                 driver,
                 serial,
@@ -646,7 +734,10 @@ impl Applied {
             })
             .collect();
         let planned_slices = if self.config.source.is_live()
-            && !matches!(self.config.source, Source::WebSdr { .. })
+            && !matches!(
+                self.config.source,
+                Source::WebSdr { .. } | Source::Ic7760 { .. }
+            )
             && !slices.iter().any(|slice| slice.mode == "JS8Call")
         {
             tdigi_core::bands::PRESETS

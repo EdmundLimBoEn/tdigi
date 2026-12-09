@@ -1772,6 +1772,18 @@ impl Controller {
             plan,
         } = request;
         let mut inner = self.0.lock().unwrap();
+        if inner
+            .state
+            .session_requested
+            .as_ref()
+            .is_some_and(|source| source.source == "ic7760")
+        {
+            return Err(CommandError::new(
+                "Listen",
+                "pending:ic7760.no_iq_controls",
+                None,
+            ));
+        }
         if receiver_id != "default"
             || vfo_id != "listen"
             || inner.state.phase != Phase::Running
@@ -1851,6 +1863,18 @@ impl Controller {
         span_hz: f64,
     ) -> Result<Status, CommandError> {
         let mut inner = self.0.lock().unwrap();
+        if inner
+            .state
+            .session_requested
+            .as_ref()
+            .is_some_and(|source| source.source == "ic7760")
+        {
+            return Err(CommandError::new(
+                "Scope",
+                "pending:ic7760.no_iq_controls",
+                None,
+            ));
+        }
         if receiver_id != "default"
             || inner.state.phase != Phase::Running
             || inner.state.retuning
