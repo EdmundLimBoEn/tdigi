@@ -30,7 +30,7 @@ frequency-labelled decodes rather than attributing IQ to an unverified
 frequency. Speaker playback and physical tuner settling are not yet
 hardware-qualified.
 
-Dependencies must be free and open source. SDRplay (closed API) and the IC-7760 / Xiegu G90 IQ inputs are out of scope for v1.
+Dependencies must be free and open source. IC-7760 integration is the first planned radio target; its dedicated I/Q driver requires further licence review. SDRplay's closed API and Xiegu G90 I/Q input remain out of scope for v1.
 
 ## License
 
