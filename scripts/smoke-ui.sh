@@ -6,10 +6,18 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 app=""
 out=""
+fixture=""
+bundled=""
+missing=0
+extract=0
 while (( $# )); do
   case "$1" in
     --app) app="$(realpath "$2")"; shift 2;;
     --out) out="$2"; shift 2;;
+    --fixture-dir) fixture="$(realpath "$2")"; shift 2;;
+    --bundled-replay) bundled="$2"; shift 2;;
+    --missing-decoder) missing=1; shift;;
+    --extract-and-run) extract=1; shift;;
     *) echo "Unknown argument: $1" >&2; exit 2;;
   esac
 done
@@ -18,33 +26,47 @@ if [[ -z "$app" ]]; then
   app="$root/target/release/tdigi-desktop"
 fi
 [[ -x "$app" ]]
-command -v jt9 ft8sim xvfb-run xauth xdotool dbus-run-session python3 cc c++ import identify convert
+command -v xvfb-run xauth xdotool dbus-run-session python3 c++ import identify convert
+if [[ -z "$fixture" ]]; then command -v jt9 ft8sim cc; fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 out="${out:-$root/target/desktop-smoke}"
 mkdir -p "$out" "$tmp/examples" "$tmp/runtime"
 chmod 700 "$tmp/runtime"
 out="$(realpath "$out")"
-cp examples/m1-file.yaml "$tmp/examples/"
-TDIGI_FIXTURE_DIR="$tmp/demo-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay replay_expected_messages -- --exact
-TDIGI_COMBINED_FIXTURE_DIR="$tmp/combined-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay combined_replay_exact_messages -- --exact
-sed 's@../demo-iq/combined.cf32@../combined-iq/combined.cf32@' examples/m3-ft8-ft4-file.yaml > "$tmp/examples/m3-ft8-ft4-file.yaml"
-TDIGI_WIDE_FIXTURE_DIR="$tmp/wide-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay generate_wide_spectrum_fixture -- --ignored --exact
-sed 's@../demo-iq/combined.cf32@../wide-iq/wide.cf32@;s/rate: 240000/rate: 2048000/' examples/m3-ft8-ft4-file.yaml > "$tmp/examples/wide-spectrum.yaml"
+if [[ -n "$fixture" ]]; then
+  cp -r "$fixture/demo-iq" "$tmp/demo-iq"
+  cp "$fixture/examples/m1-file.yaml" "$tmp/examples/"
+else
+  cp examples/m1-file.yaml "$tmp/examples/"
+  TDIGI_FIXTURE_DIR="$tmp/demo-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay replay_expected_messages -- --exact
+fi
+if [[ -z "$fixture" ]]; then
+  TDIGI_COMBINED_FIXTURE_DIR="$tmp/combined-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay combined_replay_exact_messages -- --exact
+  sed 's@../demo-iq/combined.cf32@../combined-iq/combined.cf32@' examples/m3-ft8-ft4-file.yaml > "$tmp/examples/m3-ft8-ft4-file.yaml"
+  TDIGI_WIDE_FIXTURE_DIR="$tmp/wide-iq" cargo +1.100.1 test --locked -p tdigi-cli --release --test replay generate_wide_spectrum_fixture -- --ignored --exact
+  sed 's@../demo-iq/combined.cf32@../wide-iq/wide.cf32@;s/rate: 240000/rate: 2048000/' examples/m3-ft8-ft4-file.yaml > "$tmp/examples/wide-spectrum.yaml"
+fi
 sed 's/offset_hz: 24000/offset_hz: 60000/' "$tmp/examples/m1-file.yaml" > "$tmp/examples/wrong-offset.yaml"
 printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
 python3 scripts/cw-smoke-fixture.py "$tmp"
 export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/runtime"
-xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" "$root/docs/mockups/preview-1.png" <<'PY'
+xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" "$root/docs/mockups/preview-1.png" "$bundled" "$missing" "$extract" <<'PY'
 import json, math, os, pathlib, shutil, signal, socket, subprocess, sys, threading, time
 from collections import Counter
-app, tmp, out, expected_path, combined_path, mockup = sys.argv[1:]
+app, tmp, out, expected_path, combined_path, mockup, bundled, missing, extract = sys.argv[1:]
+missing, extract = missing == "1", extract == "1"
+launch = [app] + (["--appimage-extract-and-run"] if extract else [])
 tmp, out = pathlib.Path(tmp), pathlib.Path(out)
+
+if bundled:
+    sys.path.insert(0, str(pathlib.Path(expected_path).resolve().parents[4] / "packaging/appimage"))
+    from smoke_bundle import check_bundle_maps
 
 def run(config, filename, capture=False, compact=False, env=None):
     report = out / filename
     report.unlink(missing_ok=True)
-    args = [app, "--smoke-report", str(report)]
+    args = launch + ["--smoke-report", str(report)]
     if compact:
         args.append("--smoke-compact")
     if config:
@@ -60,6 +82,18 @@ def run(config, filename, capture=False, compact=False, env=None):
                 deadline = time.monotonic() + 120
                 while not report.is_file() and process.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.05)
+                if bundled and report.is_file():
+                    observed = pathlib.Path(json.loads(report.read_text())["state"]["effective"]["decoderPath"])
+                    assert observed.is_file(), observed
+                    if extract:
+                        # The runtime selects an ephemeral AppDir. Compare the staged file
+                        # by content while it still exists, then verify its path inside AppDir.
+                        import hashlib
+                        assert observed.parts[-6:] == ("usr", "lib", "TDIGI", "decoders", "ws", "jt9"), observed
+                        assert hashlib.sha256(observed.read_bytes()).digest() == hashlib.sha256(pathlib.Path(bundled).read_bytes()).digest(), observed
+                    else:
+                        assert observed.samefile(bundled), (observed, bundled)
+                    check_bundle_maps(process.pid, observed.parents[5], out)
                 # Capture while the actual observed window is still alive, even for a failed assertion.
                 subprocess.run(["import", "-window", "root", str(png)], check=True, timeout=15)
                 assert report.is_file() and process.poll() is None, "No live DOM observation"
@@ -118,7 +152,10 @@ def assert_layout(data, expected_slices, expected_band):
 
 idle = run(None, "idle.json")
 assert idle["phase"] == "idle" and not idle["rows"], idle
-data = run("m1-file.yaml", "replay.json")
+data = run("m1-file.yaml", "replay.json", capture=bool(bundled or missing))
+if missing:
+    assert data["phase"] == "failed" and "jt9 not found" in data["error"] and not data["rows"], data
+    sys.exit(0)
 assert data["phase"] == "finished" and data["error"] is None, data
 assert_layout(data, ["ft8"], "20 m")
 assert data["state"]["decodedRecords"] == len(data["rows"]), data
@@ -141,6 +178,9 @@ assert spectrum["rows"] > 0 and spectrum["nonempty"] and spectrum["sequence"] > 
 assert spectrum["width"] > 100 and spectrum["height"] > 40, spectrum
 assert spectrum["sequence"] == data["state"]["spectrum"]["sequence"] and len(data["state"]["spectrum"]["bins"]) == 2048, spectrum
 assert "14.074.000" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14.170" in spectrum["axis"], spectrum
+if bundled:
+    print("Bundled decoder verified:", data["state"]["effective"]["decoderPath"])
+    sys.exit(0)
 # Independent pixel oracle: compare every max-pooled column to the median-ranged mockup classic palette.
 # The fixture peaks are on the positive-frequency side of the FFT.
 def palette(level):

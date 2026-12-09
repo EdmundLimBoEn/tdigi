@@ -8,13 +8,16 @@ The source archive contains the pinned cargo-about recipe and allowlist.
 
 Linux packages use system GTK/WebKitGTK, ALSA (speaker audio), WSJT-X (jt9), SoapySDR (Boost Software License 1.0),
 SoapyRTLSDR (MIT), and librtlsdr (GPL-2.0-or-later). The distribution supplies these components. The Debian recipe removes the
-unused prebuilt GStreamer media plugin Tauri adds by default. AppImage distribution is deferred
-until its bundled native-library matching-source and notice audit is complete.
+unused prebuilt GStreamer media plugin Tauri adds by default.
 
-Windows speaker audio uses system WASAPI. Windows packages require operator-installed WSJT-X and system Evergreen
-WebView2. Neither is bundled. The decoder and its DLL dependencies are used
-only in CI scratch space; redistribution is deferred until the MSYS2, Qt and
-FFTW corresponding-source and notice audit is complete.
+Windows speaker audio uses system WASAPI.
+
+The portable AppImage and NSIS (tdigi-appimage-x86_64 and
+tdigi-windows-x86_64) preserve the modified WS (formerly WSJT-X Improved)
+3.2.0 build 260924 decoder as a separate process. Their profile-specific generated
+notices include the pinned upstream WS copyright statement and identify
+the actual native libraries and corresponding-source packs. System Evergreen
+WebView2 remains a Windows prerequisite.
 
 The Rust webview2-com-sys crate statically links Microsoft's
 WebView2LoaderStatic.lib. Whether to accept that SDK loader as a platform
