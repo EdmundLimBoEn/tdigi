@@ -14,12 +14,13 @@ test("award lookups use the decode's own band and award state", () => {
   assert.equal(awardQuery({...record,band:"20m"},bands).band,"20m");
   const reducer = new HighlightReducer();
   reducer.ingest([record],1);
-  const base = {entityWorked:true,bandWorked:true,modeWorked:true,bandModeWorked:true,bandModeConfirmed:false};
+  const base = {entityWorked:true,entityConfirmed:true,bandWorked:true,modeWorked:true,bandModeWorked:true,bandModeConfirmed:false};
   for (const [status, expected] of [
     [{...base,entityWorked:false},"award_entity"],
     [{...base,bandWorked:false},"award_band"],
     [{...base,modeWorked:false},"award_mode"],
-    [base,"award_unconfirmed"]
+    [base,"award_unconfirmed"],
+    [{...base,entityConfirmed:false,bandModeWorked:false},"award_unconfirmed"]
   ]) {
     reducer.setAwards(new Map([[7,{status}]]));
     assert.equal(reducer.classify(record,"",rules).rule,expected);

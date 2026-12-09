@@ -15,7 +15,7 @@
 | `pending:dxcc.entity` | Decode is an unworked DXCC entity. |
 | `pending:dxcc.band` | Decode is an unworked entity on this band. |
 | `pending:dxcc.mode` | Decode is an unworked entity in this mode. |
-| `pending:dxcc.unconfirmed` | Entity is worked on this band and mode but not confirmed. |
+| `pending:dxcc.unconfirmed` | The entity or the worked band-and-mode combination is not confirmed. |
 | `pending:dxcc.country_dat` | Select an updated Big CTY DAT file. |
 | `pending:dxcc.country_csv` | Select the matching Big CTY CSV file. |
 | `pending:dxcc.country_import` | Load the selected country files. |

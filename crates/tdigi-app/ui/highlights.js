@@ -85,7 +85,7 @@ export class HighlightReducer {
   classify(record, call, rules) {
     const flags = this.flagsFor(record,call);
     const award = this.awards.get(record.sequence)?.status;
-    const needed = award && (!award.entityWorked ? "entity" : !award.bandWorked ? "band" : !award.modeWorked ? "mode" : award.bandModeWorked && !award.bandModeConfirmed ? "unconfirmed" : null);
+    const needed = award && (!award.entityWorked ? "entity" : !award.bandWorked ? "band" : !award.modeWorked ? "mode" : !award.entityConfirmed || (award.bandModeWorked && !award.bandModeConfirmed) ? "unconfirmed" : null);
     if (!(flags.own_call && (rules ? rules.own_call?.enabled : true)) && needed) return {rule:"award_" + needed,label:"pending:dxcc." + needed};
     const rule = ["own_call","cq","new_dxcc","new_grid"].find(rule => flags[rule] && (rules ? rules[rule]?.enabled : ["own_call","cq"].includes(rule)));
     return rule ? {rule,label:highlightLabels[rule],...rules?.[rule]} : null;
