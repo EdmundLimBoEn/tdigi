@@ -180,6 +180,11 @@ fn start(
 }
 
 #[tauri::command]
+fn radio_manifests() -> Vec<&'static tdigi_core::radio::registry::Manifest> {
+    tdigi_core::radio::registry::manifests().collect()
+}
+
+#[tauri::command]
 async fn list_sources(controller: State<'_, Controller>) -> Result<picker::Scan, CommandError> {
     let controller = controller.inner().clone();
     tauri::async_runtime::spawn_blocking(move || controller.list_sources())
@@ -735,6 +740,7 @@ fn main() {
             revoke_reporting,
             reload_settings,
             view_ready,
+            radio_manifests,
             list_sources,
             select_source,
             set_receiver,

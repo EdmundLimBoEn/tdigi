@@ -77,6 +77,7 @@ test("source picker follows registry availability and keeps selection across upd
     ] };
     const settings = new ReceiverSettings(() => {}, () => state, () => {}, () => {}, () => {});
     settings.preferences.updateControls = () => {};
+    settings.setSourceManifests(state.sourceManifests);
     settings.updateControls(false, false);
     const picker = element("kind");
     assert.deepEqual(picker.children.map(option => [option.value, option.disabled]), [
@@ -85,10 +86,12 @@ test("source picker follows registry availability and keeps selection across upd
     assert.equal(picker.value, "file");
     picker.value = "webSdr";
     state.sourceManifests = state.sourceManifests.map(manifest => ({ ...manifest }));
+    settings.setSourceManifests(state.sourceManifests);
     settings.updateControls(false, false);
     assert.equal(picker.replacements, 1);
     assert.equal(picker.value, "webSdr");
     state.sourceManifests[2].enabled = false;
+    settings.setSourceManifests(state.sourceManifests);
     settings.updateControls(false, false);
     assert.equal(picker.value, "file");
     assert.equal(picker.children[2].disabled, true);

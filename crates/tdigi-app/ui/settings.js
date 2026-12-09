@@ -84,7 +84,10 @@ export class ReceiverSettings {
     this.preferences.draft = null;
     this.preferences.tab("general");
     el("drawer").showModal();
-    await this.perform(() => this.preferences.open());
+    await this.perform(async () => {
+      if (this.sourceManifestKey === null) this.setSourceManifests(await this.invoke("radio_manifests"));
+      await this.preferences.open();
+    });
     if (el("drawer").open) this.pollTimer = setInterval(() => {
       this.preferences.showStatus();
       if (!this.busy) this.preferences.refresh().catch(error => this.showError(error));
@@ -158,22 +161,23 @@ export class ReceiverSettings {
     return this.syncWebSdrEndpoint() === this.webSdrConsent && el("websdr-opt-in").checked;
   }
 
+  setSourceManifests(manifests) {
+    const key = JSON.stringify(manifests.map(({ id, label, enabled }) => [id, label, enabled]));
+    if (key !== this.sourceManifestKey) {
+      const picker = el("kind"), selected = picker.value;
+      picker.replaceChildren(...manifests.map(manifest => {
+        const option = new Option(manifest.label, manifest.id);
+        option.disabled = !manifest.enabled;
+        return option;
+      }));
+      picker.value = manifests.some(manifest => manifest.id === selected && manifest.enabled)
+        ? selected : manifests.find(manifest => manifest.enabled)?.id ?? "";
+      this.sourceManifestKey = key;
+    }
+  }
+
   updateControls(receiving, commandPending) {
     const state = this.getState();
-    if (state?.sourceManifests) {
-      const key = JSON.stringify(state.sourceManifests.map(({ id, label, enabled }) => [id, label, enabled]));
-      if (key !== this.sourceManifestKey) {
-        const picker = el("kind"), selected = picker.value;
-        picker.replaceChildren(...state.sourceManifests.map(manifest => {
-          const option = new Option(manifest.label, manifest.id);
-          option.disabled = !manifest.enabled;
-          return option;
-        }));
-        picker.value = state.sourceManifests.some(manifest => manifest.id === selected && manifest.enabled)
-          ? selected : state.sourceManifests.find(manifest => manifest.enabled)?.id ?? "";
-        this.sourceManifestKey = key;
-      }
-    }
     const blocked = !state || receiving || commandPending || this.busy;
     const kind = el("kind").value;
     const native = state?.enabledSourceTypes.includes("soapy");
@@ -188,7 +192,7 @@ export class ReceiverSettings {
     el("converter-field").hidden = !converter;
     el("converter").disabled = !converter;
     el("scan").disabled = blocked;
-    el("select-source").disabled = blocked || (kind === "soapy" && !el("device").value)
+    el("select-source").disabled = blocked || !kind || (kind === "soapy" && !el("device").value)
       || (kind === "webSdr" && !this.webSdrConfirmed());
     const webSdr = state?.requested?.source === "webSdr";
     el("gain-fields").hidden = state?.requested?.source === "file" || webSdr;
