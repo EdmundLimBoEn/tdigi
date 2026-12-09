@@ -2,8 +2,8 @@
 use crate::{
     Cancel, Result,
     radio::interfaces::{
-        AudioSource, PowerSetting, PttControl, PttKind, ReceiverBank, ReceiverDescriptor,
-        ReceiverId, RigControl, RigState, TxAudioSink, TxIqSink,
+        AudioSource, PowerSetting, PttControl, PttKind, PttPermit, ReceiverBank,
+        ReceiverDescriptor, ReceiverId, RigControl, RigState, TxAudioSink, TxIqSink,
     },
     source::{IqBlock, IqSource, SourceInfo, validate_rate},
 };
@@ -24,10 +24,28 @@ fn ready(cancel: &Cancel, deadline: Instant) -> Result<()> {
 }
 
 /// Independently owned sample and PTT handles backed by the same fake radio.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct LoopbackTx {
-    ptt: Arc<AtomicU64>,
+    ptt: Arc<LoopbackPttState>,
     audio: Arc<Mutex<Vec<f32>>>,
+}
+
+struct LoopbackPttState {
+    id: u64,
+    value: AtomicU64,
+}
+
+impl Default for LoopbackTx {
+    fn default() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Self {
+            ptt: Arc::new(LoopbackPttState {
+                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                value: AtomicU64::new(0),
+            }),
+            audio: Arc::default(),
+        }
+    }
 }
 
 impl LoopbackTx {
@@ -44,7 +62,7 @@ impl LoopbackTx {
         })
     }
     pub fn is_keyed(&self) -> bool {
-        self.ptt.load(Ordering::Acquire) & 1 != 0
+        self.ptt.value.load(Ordering::Acquire) & 1 != 0
     }
     pub fn captured_audio(&self) -> Result<Vec<f32>> {
         Ok(self
@@ -55,31 +73,46 @@ impl LoopbackTx {
     }
 }
 
-pub struct LoopbackPtt(Arc<AtomicU64>);
+pub struct LoopbackPtt(Arc<LoopbackPttState>);
 
 impl PttControl for LoopbackPtt {
     fn kind(&self) -> PttKind {
         PttKind::Loopback
     }
-    fn key(&self, deadline: Instant) -> Result<()> {
+    fn prepare_key(&self) -> Result<PttPermit> {
+        Ok(PttPermit {
+            controller_id: self.0.id,
+            generation: self.0.value.load(Ordering::Acquire) & !1,
+        })
+    }
+    fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()> {
         if Instant::now() >= deadline {
             return Err("PTT key timed out".into());
         }
-        let state = self.0.load(Ordering::Acquire);
+        if permit.controller_id != self.0.id || permit.generation & 1 != 0 {
+            return Err("invalid PTT permit".into());
+        }
         self.0
-            .compare_exchange(state, state | 1, Ordering::AcqRel, Ordering::Acquire)
+            .value
+            .compare_exchange(
+                permit.generation,
+                permit.generation | 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
             .map_err(|_| "PTT key superseded")?;
         Ok(())
     }
     fn release(&self, deadline: Instant) -> Result<()> {
-        if Instant::now() >= deadline {
-            return Err("PTT release timed out".into());
-        }
         self.0
+            .value
             .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
                 Some((state & !1).wrapping_add(2))
             })
             .unwrap();
+        if Instant::now() >= deadline {
+            return Err("PTT release timed out".into());
+        }
         Ok(())
     }
 }
@@ -360,7 +393,7 @@ mod tests {
         let radio = LoopbackTx::default();
         let ptt = radio.ptt();
         let mut sink = radio.audio_sink(48_000).unwrap();
-        ptt.key(deadline()).unwrap();
+        ptt.key(ptt.prepare_key().unwrap(), deadline()).unwrap();
         assert!(radio.is_keyed());
         let cancel = Cancel::new();
         sink.write_audio(&[0.1, -0.1], &cancel, deadline()).unwrap();
@@ -372,7 +405,15 @@ mod tests {
         assert!(sink.finish(&cancel, deadline()).is_err());
         sink.abort(deadline()).unwrap();
         assert_eq!(radio.captured_audio().unwrap(), [0.1, -0.1]);
-        assert!(ptt.key(Instant::now()).is_err());
+        let old = ptt.prepare_key().unwrap();
+        ptt.release(deadline()).unwrap();
+        assert!(ptt.key(old, deadline()).is_err());
+        let expired = ptt.prepare_key().unwrap();
+        assert!(ptt.release(Instant::now()).is_err());
+        assert!(ptt.key(expired, deadline()).is_err());
+        let other = LoopbackTx::default().ptt();
+        assert!(ptt.key(other.prepare_key().unwrap(), deadline()).is_err());
+        assert!(ptt.key(ptt.prepare_key().unwrap(), Instant::now()).is_err());
         assert!(!radio.is_keyed());
     }
 
