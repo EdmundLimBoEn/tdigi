@@ -135,7 +135,7 @@ h2 { font-size:15px;margin:0; }
   .decode-table th.db { width:36px; }
   .decode-table th.dt { width:44px; }
   .decode-table th.fr { width:44px; }
-  .h-cw .decode-table th.fr,.h-rtty .decode-table th.fr,.h-oli .decode-table th.fr,.h-js8 .decode-table th.fr { width:84px; }
+  .h-cw .decode-table th.fr,.h-rtty .decode-table th.fr,.h-oli .decode-table th.fr { width:98px; }
   #source { max-width:21%; }
   .ph { gap:4px;padding-inline:5px; }
   .ph .engine { max-width:60px;overflow:hidden;text-overflow:ellipsis; }
@@ -220,8 +220,9 @@ dialog p:empty { display: none; }
 .row[data-highlight="own_call"] .message { border-inline-start: 3px double currentColor; }
 
 .h-js8 .decode-table th:nth-child(2) { width:36px; }
-.h-js8 .decode-table th:nth-child(3) { width:80px; }
-.h-js8 .decode-table th:nth-child(4) { width:64px; }
+/* JS8Call columns: UTC, SGT, SNR, Freq (absolute), Call, Message. */
+.h-js8 .decode-table th:nth-child(3) { width:38px; }
+.h-js8 .decode-table th:nth-child(4) { width:98px; }
 .h-js8 .decode-table th:nth-child(5) { width:auto; }
 .h-js8 .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }
 .h-oli .decode-table th:nth-child(2),.h-rtty .decode-table th:nth-child(2) { width:78px; }
