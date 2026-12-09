@@ -921,9 +921,13 @@ impl Session {
                 }).collect();
 
             let result = (|| -> Result<Option<PreparedBand>> {
-                let mut spectrum = observer
-                    .as_ref()
-                    .map(|_| Spectrum::new(source.info().rate_hz));
+                let mut spectrum = if source.is_audio() {
+                    None
+                } else {
+                    observer
+                        .as_ref()
+                        .map(|_| Spectrum::new(source.info().rate_hz))
+                };
                 let mut reanchor = false;
                 let mut capturing = false;
                 let mut segment_first = 0;
@@ -1042,7 +1046,9 @@ impl Session {
                                 spectrum.push(&block.samples, |row| observer(info, Some(row)));
                             }
                             let block = Arc::new(block);
-                            if let Some(monitor) = monitor.as_mut() {
+                            if !source.is_audio()
+                                && let Some(monitor) = monitor.as_mut()
+                            {
                                 monitor.block(Arc::clone(&block), source.info(), live, cancel);
                             }
                             for (slice, queue) in slices.iter_mut().zip(&queues) {
