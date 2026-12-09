@@ -34,6 +34,10 @@ RUST-NOTICES.html lists the target-specific locked Rust dependencies,
 selected license terms and available crate license/copyright texts.
 The source archive contains the pinned cargo-about recipe and allowlist.
 
+QRZ Logbook integration uses keyring, reqwest, url and zeroize (MIT or
+Apache-2.0) and rustls (Apache-2.0, ISC or MIT). RUST-NOTICES.html contains
+their license texts and target-specific dependency notices.
+
 {PROFILES["native"]}
 
 The portable AppImage and NSIS ({PROFILES["appimage"]} and

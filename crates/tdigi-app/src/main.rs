@@ -6,6 +6,8 @@ mod awards;
 mod controller;
 mod discovery;
 mod picker;
+mod qrz;
+mod qrz_state;
 
 use clap::Parser;
 use controller::{CommandError, Controller, Snapshot, Status};
@@ -147,6 +149,52 @@ struct Performance {
 #[tauri::command]
 fn get_state(controller: State<'_, Controller>) -> Snapshot {
     controller.snapshot()
+}
+
+#[tauri::command]
+async fn qrz_status(
+    app: AppHandle,
+    service: State<'_, qrz_state::QrzService>,
+) -> Result<qrz_state::Status, &'static str> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.status(&app))
+        .await
+        .map_err(|_| "pending:qrz.unavailable")?
+}
+
+#[tauri::command]
+async fn save_qrz_key(
+    app: AppHandle,
+    service: State<'_, qrz_state::QrzService>,
+    key: String,
+) -> Result<qrz_state::Status, &'static str> {
+    let service = service.inner().clone();
+    let key = zeroize::Zeroizing::new(key);
+    tauri::async_runtime::spawn_blocking(move || service.save(&app, key))
+        .await
+        .map_err(|_| "pending:qrz.unavailable")?
+}
+
+#[tauri::command]
+async fn delete_qrz_key(
+    app: AppHandle,
+    service: State<'_, qrz_state::QrzService>,
+) -> Result<qrz_state::Status, &'static str> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.delete(&app))
+        .await
+        .map_err(|_| "pending:qrz.unavailable")?
+}
+
+#[tauri::command]
+async fn sync_qrz(
+    app: AppHandle,
+    service: State<'_, qrz_state::QrzService>,
+) -> Result<qrz_state::Status, &'static str> {
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || service.sync(&app))
+        .await
+        .map_err(|_| "pending:qrz.unavailable")?
 }
 
 fn resource_dir(app: &AppHandle) -> Result<PathBuf, CommandError> {
@@ -697,6 +745,7 @@ fn main() {
     tauri::Builder::default()
         .manage(controller)
         .manage(smoke)
+        .manage(qrz_state::QrzService::default())
         .setup(move |app| {
             let award_path = if smoke_mode {
                 let smoke = app.state::<Smoke>();
@@ -755,6 +804,10 @@ fn main() {
             awards::import_adif,
             awards::import_country_files,
             get_state,
+            qrz_status,
+            save_qrz_key,
+            delete_qrz_key,
+            sync_qrz,
             get_settings,
             apply_settings,
             revoke_reporting,

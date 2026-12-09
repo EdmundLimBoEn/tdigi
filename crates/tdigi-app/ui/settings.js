@@ -1,4 +1,5 @@
 import { StationPreferences } from "./preferences.js";
+import { QrzSettings } from "./qrz.js";
 
 const el = id => document.getElementById(id);
 const number = id => el(id).valueAsNumber;
@@ -18,6 +19,7 @@ export class ReceiverSettings {
     this.busy = false;
     this.revision = 0;
     this.preferences = new StationPreferences(invoke, action => this.perform(action), onPreferences);
+    this.qrz = new QrzSettings(invoke);
     this.pollTimer = null;
 
     el("settings").onclick = () => this.open();
@@ -83,6 +85,7 @@ export class ReceiverSettings {
     this.preferences.draft = null;
     this.preferences.tab("general");
     el("drawer").showModal();
+    void this.qrz.open();
     await this.perform(() => this.preferences.open());
     if (el("drawer").open) this.pollTimer = setInterval(() => {
       this.preferences.showStatus();

@@ -22,6 +22,38 @@
 | `pending:dxcc.country_imported` | The country files were updated. |
 | `pending:dxcc.country_error` | The country files could not be loaded or saved. |
 
+## QRZ Logbook settings (pending Edmund)
+
+| Key | Context |
+| --- | --- |
+| `pending:qrz.heading` | QRZ section in Reporting settings. |
+| `pending:qrz.subscription_required` | QRZ STATUS and FETCH require a subscription. |
+| `pending:qrz.key_label` | Label for the password input holding the logbook API key temporarily. |
+| `pending:qrz.save_key` | Save the entered key to the system credential store. |
+| `pending:qrz.delete_key` | Remove the key and the cached QRZ source. |
+| `pending:qrz.sync` | Fetch the selected logbook. |
+| `pending:qrz.status_label` | Key status label. |
+| `pending:qrz.last_sync_label` | Last successful sync timestamp label. |
+| `pending:qrz.loading` | Status while keychain access is pending. |
+| `pending:qrz.key_saved` | A key is present in the system credential store. |
+| `pending:qrz.no_key` | No key is configured. |
+| `pending:qrz.unavailable` | Unexpected failure without exposing diagnostic details. |
+| `pending:qrz.network_error` | Network, timeout, HTTP or TLS error. |
+| `pending:qrz.auth_error` | QRZ refused authorization. |
+| `pending:qrz.service_error` | QRZ returned a failure. STATUS and FETCH require a subscription. |
+| `pending:qrz.invalid_response` | The server response or ADIF cannot safely be imported. |
+| `pending:qrz.keychain_unavailable` | The operating system credential store could not be accessed. |
+| `pending:qrz.invalid_key` | The entered key is empty, too long or invalid. |
+| `pending:qrz.cache_error` | The local award store or sync timestamp could not be saved. |
+| `pending:qrz.busy` | Another QRZ operation is in progress. |
+| `pending:qrz.rate_limited` | Wait before starting another sync. |
+| `pending:qrz.wazPossible` | CTY-derived CQ zone has not been worked, with complete logged zone data. The zone is an estimate. |
+| `pending:qrz.wazUnconfirmedPossible` | CTY-derived CQ zone has been worked but not confirmed. The zone is an estimate. |
+| `pending:qrz.vuccGridNeeded` | Decoded VHF grid has not been worked on this band, with complete logged grid data for that band. |
+| `pending:qrz.vuccGridUnconfirmed` | Decoded VHF grid has been worked but not confirmed on this band. |
+| `pending:qrz.wasUnconfirmedPossible` | A previously logged call has one known state, and that state has not been confirmed. Its present location is uncertain. |
+| `pending:dxcc.band_mode` | Entity has been worked on the band and mode separately, but not in this combination. |
+
 FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existing Mode column.
 
 | File and line | Text | Purpose |

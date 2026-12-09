@@ -6,6 +6,10 @@ RUST-NOTICES.html lists the target-specific locked Rust dependencies,
 selected license terms and available crate license/copyright texts.
 The source archive contains the pinned cargo-about recipe and allowlist.
 
+QRZ Logbook integration uses keyring, reqwest, url and zeroize (MIT or
+Apache-2.0) and rustls (Apache-2.0, ISC or MIT). RUST-NOTICES.html contains
+their license texts and target-specific dependency notices.
+
 Linux packages use system GTK/WebKitGTK, ALSA (LGPL-2.1-or-later; speaker audio), WSJT-X (jt9), SoapySDR (Boost Software License 1.0),
 SoapyRTLSDR (MIT), and librtlsdr (GPL-2.0-or-later). The distribution supplies these components. The Debian recipe removes the
 unused prebuilt GStreamer media plugin Tauri adds by default.
