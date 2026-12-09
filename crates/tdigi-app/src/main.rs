@@ -244,6 +244,22 @@ async fn list_sources(controller: State<'_, Controller>) -> Result<picker::Scan,
 }
 
 #[tauri::command]
+async fn list_audio_inputs() -> Result<Vec<(String, String)>, CommandError> {
+    tauri::async_runtime::spawn_blocking(|| {
+        #[cfg(feature = "audio-output")]
+        {
+            tdigi_core::radio::audio_input::devices()
+        }
+        #[cfg(not(feature = "audio-output"))]
+        {
+            Vec::new()
+        }
+    })
+    .await
+    .map_err(|e| CommandError::new("Worker", e, None))
+}
+
+#[tauri::command]
 async fn select_source(
     controller: State<'_, Controller>,
     expected_revision: u64,
@@ -822,6 +838,7 @@ fn main() {
             view_ready,
             radio_manifests,
             list_sources,
+            list_audio_inputs,
             select_source,
             set_receiver,
             set_listen,

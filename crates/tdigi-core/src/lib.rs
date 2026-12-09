@@ -16,6 +16,7 @@ pub mod slice;
 pub mod slot;
 pub mod source;
 pub mod spectrum;
+pub mod transmit;
 pub mod wsjt_udp;
 
 pub use decoder::Decode;

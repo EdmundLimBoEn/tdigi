@@ -39,6 +39,8 @@ pub struct Settings {
     pub highlights: HighlightSettings,
     #[serde(default)]
     pub reporting: ReportingSettings,
+    #[serde(default)]
+    pub transmit: TransmitSettings,
 }
 
 impl Default for Settings {
@@ -55,8 +57,16 @@ impl Default for Settings {
             audio: AudioSettings::default(),
             highlights: HighlightSettings::default(),
             reporting: ReportingSettings::default(),
+            transmit: TransmitSettings::default(),
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TransmitSettings {
+    pub enabled: bool,
+    pub auto_sequence: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -317,6 +327,7 @@ impl Settings {
         settings.rebase_path(path)?;
         if !owned {
             settings.reporting.psk_reporter.revoke();
+            settings.transmit = TransmitSettings::default();
             settings.decode.fallback_path = None;
             settings.imported_config = Some(std::path::absolute(path)?);
         }
@@ -869,6 +880,19 @@ mod tests {
     }
 
     #[test]
+    fn transmit_and_automatic_sequencing_are_independently_disabled_by_default() {
+        let previous_profile = Settings::parse("version: 1\nswl: true\n").unwrap();
+        assert!(!previous_profile.transmit.enabled);
+        assert!(!previous_profile.transmit.auto_sequence);
+        let configured =
+            Settings::parse("version: 1\nswl: true\ntransmit: {enabled: true}\n").unwrap();
+        assert!(configured.transmit.enabled);
+        assert!(!configured.transmit.auto_sequence);
+        let roundtrip = Settings::parse(&encoded(&configured)).unwrap();
+        assert_eq!(roundtrip.transmit, configured.transmit);
+    }
+
+    #[test]
     fn version_probe_is_strict_and_bad_documents_do_not_load() {
         let valid = "version: 1\nswl: true\n";
         assert!(Settings::parse(valid).is_ok());
@@ -1039,9 +1063,13 @@ mod tests {
             confirmed_call: "K0EDL".into(),
             confirmed_grid: "FN42hn".into(),
         };
+        settings.transmit.enabled = true;
+        settings.transmit.auto_sequence = true;
         fs::write(&input, encoded(&settings)).unwrap();
         let imported = Settings::load(&input, false).unwrap();
         assert!(!imported.reporting.psk_reporter.enabled);
+        assert_eq!(imported.transmit, TransmitSettings::default());
+        assert!(Settings::load(&input, true).unwrap().transmit.enabled);
         assert!(
             Settings::load(&input, true)
                 .unwrap()

@@ -334,7 +334,7 @@ impl Jt9Backend {
 
 // AppImage's GUI runtime and the private decoder must not load each other's libraries.
 #[cfg(target_os = "linux")]
-fn isolate_host_decoder(command: &mut Command, executable: &Path) {
+pub(crate) fn isolate_host_decoder(command: &mut Command, executable: &Path) {
     let Some(root) = env::var_os("APPDIR").and_then(|path| fs::canonicalize(path).ok()) else {
         return;
     };

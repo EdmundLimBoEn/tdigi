@@ -128,6 +128,26 @@ const DRIVERS: &[Driver] = &[
         validate: None,
     },
     loopback::DRIVER,
+    Driver {
+        manifest: Manifest {
+            id: "ic7760",
+            label: "pending:ic7760.option",
+            enabled: cfg!(feature = "audio-input"),
+            visible: true,
+            live: true,
+            generic_settings: false,
+            rx_iq: false,
+            rx_audio: true,
+            cat: true,
+            ptt_kinds: &["cat", "rts", "dtr"],
+            tx_audio: false,
+            tx_iq: false,
+            sample_rates: SampleRates::DeviceDependent,
+            vendor_driver: VendorDriver::DeviceDependent,
+        },
+        open: open_ic7760,
+        validate: None,
+    },
 ];
 
 pub fn manifests() -> impl Iterator<Item = &'static Manifest> {
@@ -151,6 +171,7 @@ pub fn open(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
         Source::Soapy { .. } => "soapy",
         Source::WebSdr { .. } => "webSdr",
         Source::Driver { driver, .. } => driver,
+        Source::Ic7760 { .. } => "ic7760",
     };
     let driver = DRIVERS
         .iter()
@@ -200,6 +221,63 @@ pub fn validate_driver(source: &Source) -> Result<()> {
         })
         .ok_or("pending:radio.driver.unavailable")?;
     (driver.validate.ok_or("pending:radio.driver.unavailable")?)(source)
+}
+
+#[cfg(feature = "audio-input")]
+fn open_ic7760(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+    let Source::Ic7760 {
+        port,
+        baud,
+        address,
+        audio_device,
+        audio_channel,
+        receiver,
+        rate,
+        freq_hz,
+        ..
+    } = source
+    else {
+        return Err("pending:ic7760.invalid_settings".into());
+    };
+    let receiver = crate::radio::interfaces::ReceiverId(receiver);
+    let serial = crate::radio::ic7760::SerialTransport::open(&port, baud)
+        .map_err(|_| "pending:ic7760.control_failed")?;
+    let mut radio = crate::radio::ic7760::Ic7760::new(serial, address);
+    let observed = radio
+        .frequency(&receiver)
+        .map_err(|_| "pending:ic7760.control_failed")?;
+    if observed != freq_hz as u64 {
+        return Err("pending:ic7760.frequency_changed".into());
+    }
+    if cancel.is_cancelled() {
+        return Err("pending:radio.audio.cancelled".into());
+    }
+    let mut audio = crate::radio::audio_input::open_channels(audio_device, vec![audio_channel])
+        .map_err(|_| "pending:radio.audio.input_failed")?;
+    let audio = audio.remove(0);
+    let started_utc = audio.started_utc();
+    use crate::radio::interfaces::AudioSource;
+    if audio.rate_hz() != rate {
+        return Err("pending:ic7760.audio_rate_changed".into());
+    }
+    let audio = crate::radio::audio::AudioDecodeSource::new(
+        Box::new(audio),
+        freq_hz,
+        started_utc,
+        crate::radio::CentreProvenance::Verified,
+        true,
+    )?;
+    Ok(Box::new(crate::radio::ic7760::RadioAudioSource::new(
+        audio,
+        crate::radio::ic7760::SharedRadio::new(radio),
+        receiver,
+        observed,
+    )))
+}
+
+#[cfg(not(feature = "audio-input"))]
+fn open_ic7760(_: Source, _: &Cancel) -> Result<Box<dyn IqSource>> {
+    Err("pending:ic7760.audio_unavailable".into())
 }
 
 fn open_file(source: Source, _: &Cancel) -> Result<Box<dyn IqSource>> {
@@ -295,7 +373,7 @@ mod tests {
         let soapy = entries.iter().find(|m| m.id == "soapy").unwrap();
         assert_eq!(soapy.enabled, cfg!(feature = "soapy"));
         assert_eq!(enabled_source_types().contains(&"soapy"), soapy.enabled);
-        assert!(entries.iter().all(|m| m.rx_iq
+        assert!(entries.iter().filter(|m| m.id != "ic7760").all(|m| m.rx_iq
             && !m.tx_iq
             && !m.tx_audio
             && !m.cat
