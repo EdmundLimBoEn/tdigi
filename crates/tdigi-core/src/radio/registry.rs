@@ -29,6 +29,7 @@ pub enum VendorDriver {
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
     pub id: &'static str,
+    pub label: &'static str,
     pub enabled: bool,
     pub rx_iq: bool,
     pub rx_audio: bool,
@@ -47,12 +48,14 @@ struct Driver {
 
 const fn receive_manifest(
     id: &'static str,
+    label: &'static str,
     enabled: bool,
     sample_rates: SampleRates,
     vendor_driver: VendorDriver,
 ) -> Manifest {
     Manifest {
         id,
+        label,
         enabled,
         rx_iq: true,
         rx_audio: false,
@@ -67,16 +70,29 @@ const fn receive_manifest(
 
 const DRIVERS: &[Driver] = &[
     Driver {
-        manifest: receive_manifest("file", true, SampleRates::DspGrid, VendorDriver::No),
+        manifest: receive_manifest(
+            "file",
+            "File / receive YAML",
+            true,
+            SampleRates::DspGrid,
+            VendorDriver::No,
+        ),
         open: open_file,
     },
     Driver {
-        manifest: receive_manifest("rtlTcp", true, SampleRates::RtlTcp, VendorDriver::No),
+        manifest: receive_manifest(
+            "rtlTcp",
+            "rtl_tcp server",
+            true,
+            SampleRates::RtlTcp,
+            VendorDriver::No,
+        ),
         open: open_rtl,
     },
     Driver {
         manifest: receive_manifest(
             "soapy",
+            "Local SDR (SoapySDR)",
             cfg!(feature = "soapy"),
             SampleRates::DeviceDependent,
             VendorDriver::DeviceDependent,
@@ -86,6 +102,7 @@ const DRIVERS: &[Driver] = &[
     Driver {
         manifest: receive_manifest(
             "webSdr",
+            "pending:websdr.option",
             true,
             SampleRates::DeviceDependent,
             VendorDriver::No,
