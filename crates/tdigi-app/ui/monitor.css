@@ -110,11 +110,12 @@ button:not(.seg button):not(:disabled):hover { border-color:var(--focus); }
 .row.cq .dt,.row.cq .fr { color:var(--focus); }
 .row.own { background:var(--ownbg);color:var(--ownfg); }
 .row.own .dt,.row.own .fr { color:var(--ownfg); }
-.row.award_entity,.row.award_band,.row.award_mode,.row.award_unconfirmed { background:var(--cqbg);color:var(--focus); }
+.row.award_entity,.row.award_band,.row.award_mode,.row.award_band_mode,.row.award_unconfirmed,.row.award_extra { background:var(--cqbg);color:var(--focus); }
 .row.award_entity .message { border-inline-start:3px solid var(--ft4); }
 .row.award_band .message { border-inline-start:3px dashed var(--ft4); }
 .row.award_mode .message { border-inline-start:3px dotted var(--js8); }
 .row.award_unconfirmed .message { border-inline-start:3px double var(--cw); }
+.row.award_band_mode .message,.row.award_extra .message { border-inline-start:3px solid var(--js8); }
 .pane.inactive:not(:has(.row)) { opacity:.35; }
 .pane.inactive:has(.row) .ph { opacity:.65; }
 .empty { color:var(--dim);margin:6px 8px;font-size:11px; }

@@ -36,6 +36,10 @@ The source archive contains the pinned cargo-about recipe and allowlist.
 Serial control uses serialport 4.10.1 under MPL-2.0. Its source and license
 are included in the Cargo dependency notices and corresponding-source pack.
 
+QRZ Logbook integration uses keyring, reqwest, url and zeroize (MIT or
+Apache-2.0) and rustls (Apache-2.0, ISC or MIT). RUST-NOTICES.html contains
+their license texts and target-specific dependency notices.
+
 {PROFILES["native"]}
 
 The portable AppImage and NSIS ({PROFILES["appimage"]} and

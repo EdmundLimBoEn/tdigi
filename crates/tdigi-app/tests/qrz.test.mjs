@@ -1,0 +1,27 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { QrzSettings } from "../ui/qrz.js";
+
+test("key input is cleared before a failed save and server errors are not shown", async () => {
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, { value: "", hidden: false, addEventListener() {} });
+    return elements.get(id);
+  };
+  globalThis.document = { getElementById: element };
+  try {
+    let reject;
+    const settings = new QrzSettings(() => new Promise((_, fail) => { reject = fail; }));
+    element("qrz-key").value = "fixture-secret";
+    element("qrz-save").onclick();
+    assert.equal(element("qrz-key").value, "");
+    assert.equal(element("qrz-sync").disabled, true);
+    reject("pending:qrz.fixture-secret from remote");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(element("qrz-error").textContent, "pending:qrz.unavailable");
+    assert.equal(element("qrz-sync").disabled, false);
+    assert.equal(settings.busy, false);
+  } finally {
+    delete globalThis.document;
+  }
+});

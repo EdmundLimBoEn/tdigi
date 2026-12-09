@@ -1,5 +1,11 @@
 use serde::{Deserialize, Serialize};
-use std::{fs, io::Write, path::PathBuf, sync::Mutex};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::Write,
+    path::PathBuf,
+    sync::Mutex,
+};
 use tdigi_core::{
     adif,
     awards::{AwardStatus, AwardStore, Qso},
@@ -54,6 +60,16 @@ impl AwardService {
             .map_err(|_| "pending:dxcc.store_error")
     }
 
+    pub fn clear_qrz(&self) -> Result<(), &'static str> {
+        let mut data = self.inner.lock().map_err(|_| "pending:dxcc.store_error")?;
+        let path = data.path.clone();
+        data.store
+            .as_mut()
+            .ok_or("pending:dxcc.store_error")?
+            .remove_source_and_save(&path, "qrz")
+            .map_err(|_| "pending:dxcc.store_error")
+    }
+
     #[allow(dead_code)]
     pub fn parse_records(&self, input: &str) -> Result<Vec<adif::AdifRecord>, &'static str> {
         let data = self.inner.lock().map_err(|_| "pending:dxcc.store_error")?;
@@ -103,6 +119,8 @@ pub struct AwardQuery {
     call: String,
     band: String,
     mode: String,
+    #[serde(default)]
+    grid: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -110,6 +128,115 @@ pub struct AwardQuery {
 pub struct AwardMatch {
     entity: Option<Entity>,
     status: Option<AwardStatus>,
+    extras: AwardExtras,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AwardExtras {
+    waz_possible: bool,
+    waz_unconfirmed_possible: bool,
+    vucc_grid_needed: bool,
+    vucc_grid_unconfirmed: bool,
+    was_unconfirmed_possible: bool,
+}
+
+fn grid_square(grid: &str) -> Option<String> {
+    let bytes = grid.as_bytes();
+    if bytes.len() < 4
+        || !bytes[..2]
+            .iter()
+            .all(|c| (b'A'..=b'R').contains(&c.to_ascii_uppercase()))
+        || !bytes[2..4].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    Some(grid[..4].to_ascii_uppercase())
+}
+
+fn extra_awards(
+    store: &AwardStore,
+    queries: &[AwardQuery],
+    countries: &CountryFile,
+) -> Vec<AwardExtras> {
+    let mut zones = HashMap::<u8, bool>::new();
+    let mut grids = HashMap::<(String, String), bool>::new();
+    let mut missing_grids = HashSet::new();
+    let mut states = HashMap::<String, bool>::new();
+    let mut calls = HashMap::<String, HashSet<String>>::new();
+    let mut missing_zone = false;
+    let mut missing_state = false;
+    const STATES: &str = " AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY ";
+    for qso in store.qsos() {
+        if let Some(zone) = qso.cq_zone {
+            *zones.entry(zone).or_default() |= qso.confirmed;
+        } else {
+            missing_zone = true;
+        }
+        if matches!(qso.band.as_str(), "6M" | "2M") {
+            if let Some(grid) = qso.grid.as_deref().and_then(grid_square) {
+                *grids.entry((qso.band.clone(), grid)).or_default() |= qso.confirmed;
+            } else {
+                missing_grids.insert(qso.band.clone());
+            }
+        }
+        let valid_state = qso.state.as_ref().filter(|state| {
+            STATES.contains(&format!(" {state} "))
+                && match qso.dxcc {
+                    Some(6) => state.as_str() == "AK",
+                    Some(110) => state.as_str() == "HI",
+                    Some(291) => !matches!(state.as_str(), "AK" | "HI"),
+                    _ => false,
+                }
+        });
+        if qso.dxcc.is_none() || (matches!(qso.dxcc, Some(6 | 110 | 291)) && valid_state.is_none())
+        {
+            missing_state = true;
+        }
+        if let Some(state) = valid_state {
+            *states.entry(state.clone()).or_default() |= qso.confirmed;
+            calls
+                .entry(qso.call.clone())
+                .or_default()
+                .insert(state.clone());
+        }
+    }
+    queries
+        .iter()
+        .map(|query| {
+            if !store.is_initialized() {
+                return AwardExtras::default();
+            }
+            let band = query.band.to_ascii_uppercase();
+            let zone = countries.lookup(&query.call).map(|entity| entity.cq_zone);
+            let waz_possible = !missing_zone && zone.is_some_and(|zone| !zones.contains_key(&zone));
+            let waz_unconfirmed_possible =
+                !missing_zone && zone.is_some_and(|zone| zones.get(&zone) == Some(&false));
+            let grid = query.grid.as_deref().and_then(grid_square);
+            let progress = if matches!(band.as_str(), "6M" | "2M") && !missing_grids.contains(&band)
+            {
+                grid.map(|grid| grids.get(&(band.clone(), grid)).copied())
+            } else {
+                None
+            };
+            let call_states = calls.get(&query.call.to_ascii_uppercase());
+            let was_unconfirmed_possible = !missing_state
+                && call_states.is_some_and(|values| {
+                    values.len() == 1
+                        && values
+                            .iter()
+                            .next()
+                            .is_some_and(|state| states.get(state) == Some(&false))
+                });
+            AwardExtras {
+                waz_possible,
+                waz_unconfirmed_possible,
+                vucc_grid_needed: matches!(progress, Some(None)),
+                vucc_grid_unconfirmed: matches!(progress, Some(Some(false))),
+                was_unconfirmed_possible,
+            }
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -126,16 +253,22 @@ pub fn lookup_awards(
         .map_err(|_| "pending:dxcc.store_error")?;
     let store = data.store.as_ref().ok_or("pending:dxcc.store_error")?;
     let index = store.index();
+    let extras = extra_awards(store, &queries, &data.countries);
     Ok(queries
         .into_iter()
-        .map(|query| {
+        .zip(extras)
+        .map(|(query, extras)| {
             let entity = data.countries.lookup(&query.call);
             let status = entity
                 .as_ref()
                 .and_then(|e| e.dxcc_code)
                 .filter(|_| store.is_initialized() && !query.band.is_empty())
                 .map(|code| index.status(code, &query.band, &query.mode));
-            AwardMatch { entity, status }
+            AwardMatch {
+                entity,
+                status,
+                extras,
+            }
         })
         .collect())
 }
@@ -158,4 +291,51 @@ pub fn import_adif(
     store
         .merge_and_save(&path, qsos)
         .map_err(|_| "pending:dxcc.import_error")
+}
+
+#[cfg(test)]
+mod extra_tests {
+    use super::*;
+
+    #[test]
+    fn extras_require_evidence_and_stop_claiming_novelty_for_incomplete_logs() {
+        let countries = CountryFile::bundled();
+        let mut store = AwardStore::default();
+        let mut qso = Qso {
+            call: "W1AW".into(),
+            date: "20261209".into(),
+            time: "1234".into(),
+            band: "6M".into(),
+            mode: "FT8".into(),
+            dxcc: Some(291),
+            confirmed: false,
+            state: Some("CT".into()),
+            cq_zone: Some(5),
+            grid: Some("FN31".into()),
+        };
+        let query = || AwardQuery {
+            call: "W1AW".into(),
+            band: "6m".into(),
+            mode: "FT8".into(),
+            grid: Some("FN31ab".into()),
+        };
+        assert!(!extra_awards(&store, &[query()], &countries)[0].vucc_grid_needed);
+        store.merge([qso.clone()]).unwrap();
+        let results = extra_awards(&store, &[query()], &countries);
+        assert!(results[0].waz_unconfirmed_possible);
+        assert!(results[0].vucc_grid_unconfirmed);
+        assert!(results[0].was_unconfirmed_possible);
+        let mut other = query();
+        other.grid = Some("FN32".into());
+        assert!(extra_awards(&store, &[other], &countries)[0].vucc_grid_needed);
+        qso.call = "K1ABC".into();
+        qso.cq_zone = None;
+        qso.grid = None;
+        qso.state = None;
+        store.merge([qso]).unwrap();
+        let results = extra_awards(&store, &[query()], &countries);
+        assert!(!results[0].waz_unconfirmed_possible);
+        assert!(!results[0].vucc_grid_unconfirmed);
+        assert!(!results[0].was_unconfirmed_possible);
+    }
 }

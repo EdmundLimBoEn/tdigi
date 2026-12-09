@@ -1,4 +1,5 @@
 import { StationPreferences } from "./preferences.js";
+import { QrzSettings } from "./qrz.js";
 
 const el = id => document.getElementById(id);
 const number = id => el(id).valueAsNumber;
@@ -20,6 +21,7 @@ export class ReceiverSettings {
     this.sourceManifestKey = null;
     this.sourceManifests = [];
     this.preferences = new StationPreferences(invoke, action => this.perform(action), onPreferences);
+    this.qrz = new QrzSettings(invoke);
     this.pollTimer = null;
 
     el("settings").onclick = () => this.open();
@@ -86,6 +88,7 @@ export class ReceiverSettings {
     this.preferences.draft = null;
     this.preferences.tab("general");
     el("drawer").showModal();
+    void this.qrz.open();
     await this.perform(async () => {
       if (this.sourceManifestKey === null) this.setSourceManifests(await this.invoke("radio_manifests"));
       await this.preferences.open();

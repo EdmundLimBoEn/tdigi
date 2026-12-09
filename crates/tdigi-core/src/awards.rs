@@ -152,6 +152,14 @@ impl AwardStore {
         Ok(count)
     }
 
+    pub fn remove_source_and_save(&mut self, path: &Path, source: &str) -> crate::Result<()> {
+        let mut staged = self.clone();
+        staged.sources.remove(source);
+        staged.save(path)?;
+        *self = staged;
+        Ok(())
+    }
+
     fn merge_source(
         &mut self,
         source: &str,
@@ -342,6 +350,30 @@ mod tests {
         let loaded = AwardStore::load(&path).unwrap();
         assert!(loaded.status(381, "20m", "FT8").band_mode_worked);
         assert!(!loaded.status(381, "40m", "FT4").band_worked);
+    }
+
+    #[test]
+    fn removing_qrz_source_returns_an_uninitialized_store_without_erasing_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let mut store = AwardStore::default();
+        store.replace_source_and_save(&path, "qrz", []).unwrap();
+        assert!(store.is_initialized());
+        store.remove_source_and_save(&path, "qrz").unwrap();
+        assert!(!AwardStore::load(&path).unwrap().is_initialized());
+        store
+            .merge_and_save(&path, [qso("W1AW", "20m", "FT8", true)])
+            .unwrap();
+        store
+            .replace_source_and_save(&path, "qrz", [qso("K1ABC", "40m", "FT8", false)])
+            .unwrap();
+        store.remove_source_and_save(&path, "qrz").unwrap();
+        let restored = AwardStore::load(&path).unwrap();
+        assert!(restored.is_initialized());
+        assert_eq!(
+            restored.qsos().map(|q| q.call.as_str()).collect::<Vec<_>>(),
+            vec!["W1AW"]
+        );
     }
 
     #[test]
