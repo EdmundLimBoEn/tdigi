@@ -1,4 +1,5 @@
 pub mod adif;
+pub mod alerts;
 pub mod awards;
 pub mod bands;
 pub mod civ;

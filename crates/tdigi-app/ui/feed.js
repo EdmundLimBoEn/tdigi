@@ -51,6 +51,7 @@ export class Feed {
     this.filter = document.getElementById("filter");
     this.filter.onchange = () => this.render(this.records ?? [], this.state, true);
     this.panels = new Map();
+    this.alerts = new Set();
     this.highlights = new HighlightReducer();
     for (const mode of modes) {
       const pane = element("section", "pane h-" + mode.key);
@@ -94,8 +95,20 @@ export class Feed {
     this.render(this.records ?? [], this.state, true);
   }
 
+  markAlert({sessionId, ordinal}) {
+    if (this.state?.sessionId !== sessionId) return;
+    this.alerts.add(ordinal);
+    this.render(this.records ?? [], this.state, true);
+  }
+
   render(records, state, force = false) {
     if (!state) return;
+    if (this.alertSession !== state.sessionId) {
+      this.alertSession = state.sessionId;
+      this.alerts.clear();
+    }
+    const oldest = records[0]?.ordinal;
+    if (oldest != null) for (const ordinal of this.alerts) if (ordinal < oldest) this.alerts.delete(ordinal);
     const slices = configuredSlices(state);
     const planned = plannedSlices(state);
     const call = this.preferences && this.preferences.revision === state.configRevision ? this.preferences.settings.station.call : sessionPlan(state)?.stationCall;
@@ -138,6 +151,11 @@ export class Feed {
         const row = element("tr", "row");
         row.dataset.session = record.sessionId;
         row.dataset.mode = record.mode;
+        if (record.alert || this.alerts.has(record.ordinal)) {
+          row.classList.add("alert");
+          row.dataset.alert = "true";
+          row.title = "pending:alerts.matched";
+        }
         const highlight = this.highlights.classify(record, call, rules);
         if (highlight) {
           row.classList.add(highlight.rule === "own_call" ? "own" : highlight.rule);
@@ -150,7 +168,7 @@ export class Feed {
             row.style.setProperty("--highlight-fg",highlight.fg);
             row.style.setProperty("--highlight-bg",highlight.bg);
           }
-          row.title = highlight.label;
+          row.title = row.title ? row.title + " · " + highlight.label : highlight.label;
         }
         if (record.js8?.complete === false) row.dataset.partial = "true";
         const stamp = new Date(record.slotUtc);
@@ -173,9 +191,9 @@ export class Feed {
             cell = element("td", key, record.call ?? record.js8?.sender ?? "—");
           } else {
             cell = element("td", key, record.message);
-            cell.title = highlight ? highlight.label + " · " + record.message : record.message;
+            cell.title = row.title ? row.title + " · " + record.message : record.message;
             if (record.js8?.complete === false) cell.title += " (Incomplete frame sequence)";
-            if (highlight) cell.setAttribute("aria-label", cell.title);
+            if (row.title) cell.setAttribute("aria-label", cell.title);
           }
           row.append(cell);
         }

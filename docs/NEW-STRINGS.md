@@ -479,3 +479,21 @@ failure report.
 | `packaging/ws/patches/jt9.f90:104` | `Invalid decoder option` | Reject invalid decoder options | Pending |
 | `packaging/ws/patches/jt9.f90:112` | `FFTW thread initialization failed` | FFTW initialization diagnostic | Pending |
 | `packaging/ws/patches/jt9.f90:121` | `Expected mono PCM16 12 kHz WAV` | Reject unsupported audio format | Pending |
+
+## Decode alerts (pending Edmund)
+
+| Key | Context |
+| --- | --- |
+| `pending:alerts.tab`, `pending:alerts.heading` | Settings tab and editor heading. |
+| `pending:alerts.dedupe_seconds` | Minimum interval between alerts for the same station, band and mode. |
+| `pending:alerts.add`, `pending:alerts.remove` | Add or remove a rule. |
+| `pending:alerts.condition`, `pending:alerts.value` | Rule condition and its value. |
+| `pending:alerts.kind.mode`, `pending:alerts.kind.callsign`, `pending:alerts.kind.entity`, `pending:alerts.kind.grid`, `pending:alerts.kind.band`, `pending:alerts.kind.channel`, `pending:alerts.kind.radio` | Individual matching conditions. Callsign accepts `*` and `?`; entity is a DXCC number; band uses an ADIF value such as `20m` or `70cm`. |
+| `pending:alerts.kind.new_dxcc`, `pending:alerts.kind.new_band_entity`, `pending:alerts.kind.new_mode_entity` | Award novelty conditions. |
+| `pending:alerts.enabled`, `pending:alerts.notification`, `pending:alerts.sound` | Rule enablement and outputs. |
+| `pending:alerts.invalid_settings`, `pending:alerts.invalid_rule` | Invalid interval or rule validation. |
+| `pending:alerts.matched` | Tooltip on a decode that fired an alert. |
+| `pending:alerts.conflict` | Local and external edits both changed the alert rules; reload without overwriting either. |
+| `pending:alerts.notification_title` | Desktop notification title for a matching decode. |
+| `pending:alerts.notification_error` | Native notification could not be prepared. |
+| `pending:alerts.sound_error` | The generated alert tone could not be played. |

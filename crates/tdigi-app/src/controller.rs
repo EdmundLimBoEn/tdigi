@@ -107,10 +107,36 @@ pub struct Record {
     parsed_message: Option<ParsedMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     low_confidence: Option<bool>,
+    alert: bool,
     off_air: Option<bool>,
     provenance: &'static str,
 }
 impl Record {
+    pub fn alert_input(&self) -> Option<tdigi_core::alerts::Decode<'_>> {
+        if self.provenance != "live" {
+            return None;
+        }
+        let parsed = self.parsed_message.as_ref();
+        let call = if let Some(js8) = &self.js8 {
+            js8.sender.as_deref()?
+        } else {
+            parsed?.sender.as_str()
+        };
+        Some(tdigi_core::alerts::Decode {
+            call,
+            mode: &self.mode,
+            grid: parsed.and_then(|message| message.grid.as_deref()),
+            band: tdigi_core::alerts::decode_band(self.dial_hz, i64::from(self.df_hz)),
+            channel: Some(&self.slice),
+            radio: self
+                .rf_context
+                .as_ref()
+                .map(|context| context.receiver_id.as_str()),
+        })
+    }
+    pub fn message(&self) -> &str {
+        &self.message
+    }
     fn new(
         session_id: u64,
         sequence: u64,
@@ -140,6 +166,7 @@ impl Record {
             js8: decode.js8,
             message: decode.message,
             low_confidence: Some(decode.low_confidence),
+            alert: false,
             off_air: decode.off_air,
             provenance: match decode.provenance {
                 tdigi_core::decoder::Provenance::Live => "live",
@@ -170,6 +197,7 @@ impl Record {
             message: record.event.text,
             parsed_message: None,
             low_confidence: None,
+            alert: false,
             off_air: None,
             provenance: match record.provenance {
                 tdigi_core::decoder::Provenance::Live => "live",
@@ -201,6 +229,7 @@ impl Record {
             js8: None,
             message: record.event.text,
             low_confidence: None,
+            alert: false,
             off_air: None,
             provenance: match record.provenance {
                 tdigi_core::decoder::Provenance::Live => "live",
@@ -716,6 +745,23 @@ fn clock_sync() -> &'static str {
 }
 
 impl Controller {
+    pub fn mark_alert(&self, session: u64, sequence: u64) {
+        let mut inner = self.0.lock().unwrap();
+        if inner.state.session_id != session {
+            return;
+        }
+        if let Some(record) = inner
+            .state
+            .records
+            .iter_mut()
+            .find(|record| record.sequence == sequence)
+        {
+            Arc::make_mut(record).alert = true;
+        }
+    }
+    pub fn alert_settings(&self) -> tdigi_core::alerts::AlertSettings {
+        self.0.lock().unwrap().settings.alerts.clone()
+    }
     pub fn new(pending_replay: Option<PathBuf>) -> Self {
         Self(
             Arc::new(Mutex::new(Inner {

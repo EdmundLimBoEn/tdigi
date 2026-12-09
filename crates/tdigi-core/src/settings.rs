@@ -41,6 +41,8 @@ pub struct Settings {
     pub reporting: ReportingSettings,
     #[serde(default)]
     pub transmit: TransmitSettings,
+    #[serde(default)]
+    pub alerts: crate::alerts::AlertSettings,
 }
 
 impl Default for Settings {
@@ -58,6 +60,7 @@ impl Default for Settings {
             highlights: HighlightSettings::default(),
             reporting: ReportingSettings::default(),
             transmit: TransmitSettings::default(),
+            alerts: crate::alerts::AlertSettings::default(),
         }
     }
 }
@@ -551,6 +554,7 @@ impl Settings {
         if self.version != VERSION || !self.swl {
             return Err("unsupported settings version or non-SWL configuration".into());
         }
+        self.alerts.validate()?;
         if !text_field(&self.station.call, 32) {
             return Err("My Call: invalid station text".into());
         }

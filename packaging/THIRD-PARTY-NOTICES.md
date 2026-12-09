@@ -12,6 +12,10 @@ QRZ Logbook integration uses keyring, reqwest, url and zeroize (MIT or
 Apache-2.0) and rustls (Apache-2.0, ISC or MIT). RUST-NOTICES.html contains
 their license texts and target-specific dependency notices.
 
+Desktop notifications use tauri-plugin-notification 2.8.1, available under
+MIT or Apache-2.0, and its target-specific dependencies. Their license texts
+and attributions are included in the generated RUST-NOTICES.html.
+
 Linux packages use system GTK/WebKitGTK, ALSA (LGPL-2.1-or-later; speaker audio), WSJT-X (jt9), SoapySDR (Boost Software License 1.0),
 SoapyRTLSDR (MIT), and librtlsdr (GPL-2.0-or-later). The distribution supplies these components. The Debian recipe removes the
 unused prebuilt GStreamer media plugin Tauri adds by default.

@@ -19,6 +19,18 @@ wrapper.write_text("#!/usr/bin/env python3\nimport json, os, sys\n"
                    f"os.execv({str(real_jt9)!r}, [{str(real_jt9)!r}, *sys.argv[1:]])\n")
 wrapper.chmod(0o755)
 env = dict(os.environ, PATH=str(wrapper_dir) + os.pathsep + os.environ["PATH"])
+notification_service = None
+notification_log = settings_tmp / "notifications.jsonl"
+if os.environ.get("TDIGI_SMOKE_NOTIFICATIONS"):
+    ready = settings_tmp / "notification-service-ready"
+    notification_service = subprocess.Popen(["/usr/bin/python3", "scripts/smoke-notifications.py", str(ready), str(notification_log)])
+    deadline = time.monotonic() + 10
+    while not ready.exists() and notification_service.poll() is None and time.monotonic() < deadline:
+        time.sleep(.05)
+    if not ready.exists():
+        notification_service.terminate()
+        notification_service.wait(timeout=5)
+        raise AssertionError("Notification service did not start")
 samples = array("f")
 samples.frombytes((tmp / "combined-iq/combined.cf32").read_bytes())
 if sys.byteorder != "little":
@@ -147,12 +159,22 @@ def settings_run(stages,first):
     return observed
 
 try:
-    settings_obs=settings_run(["general","award-settings","external-edit","rebased","mixed","reporting","revoked","default-colors","dxcc","grid","colors-feed","stopped-colors","frequencies","feed-ft4-only","award-feed","done"],True)
+    settings_obs=settings_run(["general","award-settings","alerts-editor","external-edit","rebased","alert-feed","mixed","reporting","revoked","default-colors","dxcc","grid","colors-feed","stopped-colors","frequencies","feed-ft4-only","award-feed","done"],True)
     general=settings_obs["general"]["observation"]
     assert all(general[key] for key in ["keyboardTab","invalidFocus","invalidUntouched","cancelDiscarded"]),general
     assert general["call"]=="N1DQ" and general["grid"]=="FN42hn",general
     assert not general["preferences"]["reporter"]["enabled"] and general["preferences"]["reporter"]["sent"]==0
     assert general["preferences"]["clockSync"]=="unavailable" and general["clockUi"]=="Unavailable",general
+    assert settings_obs["alerts-editor"]["observation"]["tab"] == "alerts"
+    fired = [r for r in settings_obs["alert-feed"]["observation"]["rows"] if r.get("alert") == "true"]
+    assert fired and all(r["mode"] == "FT4" for r in fired), fired
+    if notification_service:
+        deadline = time.monotonic() + 10
+        while (not notification_log.exists() or len(notification_log.read_text().splitlines()) < 2) and time.monotonic() < deadline:
+            time.sleep(.05)
+        notices = [json.loads(line) for line in notification_log.read_text().splitlines()]
+        assert {notice["body"] for notice in notices} == {"CQ K2ABC FN31", "K2ABC W1XYZ -09"}, notices
+        assert len(notices) == 2 and all(notice["title"] == "pending:alerts.notification_title" for notice in notices), notices
     rebase_obs=settings_obs["rebased"]["observation"]
     assert rebase_obs["customForeground"] == "rgb(255, 255, 255)" and rebase_obs["confidenceUnderline"] == "underline",rebase_obs
     rebased=rebase_obs["preferences"]["settings"]
@@ -214,3 +236,6 @@ try:
     print("Validated packaged settings, actual mixed/FT4-only live decode, repaint and loopback spotting:",out)
 finally:
     settings_stop.set()
+    if notification_service:
+        notification_service.terminate()
+        notification_service.wait(timeout=5)
