@@ -4,6 +4,7 @@ use serde::Serialize;
 
 pub mod interfaces;
 pub mod loopback;
+pub mod multichannel;
 pub mod registry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
