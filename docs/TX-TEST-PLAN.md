@@ -50,6 +50,6 @@ from sending a release command; use the radio's physical controls to recover.
 
 ## IC-7760
 
-Use the IC-7760 checklist in `docs/radios/IC-7760.md` when it lands. Verify
-the selected CI-V port or USB SEND line, USB audio routing, and radio data-mode
-settings against that checklist before running the dummy-load checks above.
+Use the [IC-7760 hardware checklist](radios/IC-7760-CHECKLIST.md) from the
+IC-7760 driver branch. Verify the CI-V port or USB SEND line, USB audio routing,
+and radio data-mode settings before running the dummy-load checks above.
