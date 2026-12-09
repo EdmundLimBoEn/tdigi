@@ -1,7 +1,10 @@
 //! In-memory radio for exercising the interfaces without hardware.
 use crate::{
     Cancel, Result,
-    radio::interfaces::{PttControl, PttKind, RigControl, RigState, TxAudioSink, TxIqSink},
+    radio::interfaces::{
+        AudioSource, PowerSetting, PttControl, PttKind, ReceiverBank, ReceiverDescriptor,
+        ReceiverId, RigControl, RigState, TxAudioSink, TxIqSink,
+    },
     source::{IqBlock, IqSource, SourceInfo, validate_rate},
 };
 use num_complex::Complex32;
@@ -86,6 +89,97 @@ pub struct LoopbackAudioSink {
     audio: Arc<Mutex<Vec<f32>>>,
 }
 
+/// A set of independently opened fake receivers, including injected failures.
+pub struct LoopbackReceiver {
+    pub id: ReceiverId,
+    pub info: SourceInfo,
+    pub samples: Vec<Complex32>,
+    pub fail_after_blocks: Option<usize>,
+}
+
+pub struct LoopbackBank {
+    receivers: Vec<LoopbackReceiver>,
+}
+
+impl LoopbackBank {
+    pub fn new(receivers: Vec<LoopbackReceiver>) -> Result<Self> {
+        let mut ids = std::collections::HashSet::new();
+        for receiver in &receivers {
+            if receiver.id.0.is_empty() || !ids.insert(&receiver.id) {
+                return Err("empty or duplicate loopback receiver ID".into());
+            }
+            validate_rate(receiver.info.rate_hz)?;
+            if receiver.info.rf_center_hz <= 0
+                || receiver
+                    .samples
+                    .iter()
+                    .any(|s| !s.re.is_finite() || !s.im.is_finite())
+            {
+                return Err("invalid loopback receiver input".into());
+            }
+        }
+        Ok(Self { receivers })
+    }
+}
+
+struct LoopbackInput {
+    radio: LoopbackRadio,
+    blocks: usize,
+    fail_after_blocks: Option<usize>,
+}
+
+impl IqSource for LoopbackInput {
+    fn info(&self) -> SourceInfo {
+        self.radio.info()
+    }
+    fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>> {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        if self.fail_after_blocks.is_some_and(|n| self.blocks >= n) {
+            return Err("injected loopback receive failure".into());
+        }
+        let block = self.radio.read_block(cancel)?;
+        if block.is_some() {
+            self.blocks += 1;
+        }
+        Ok(block)
+    }
+}
+
+impl ReceiverBank for LoopbackBank {
+    fn receivers(&self) -> Vec<ReceiverDescriptor> {
+        self.receivers
+            .iter()
+            .map(|receiver| ReceiverDescriptor {
+                id: receiver.id.clone(),
+                rx_iq: true,
+                rx_audio: false,
+            })
+            .collect()
+    }
+
+    fn open_iq(&mut self, receiver: &ReceiverId, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+        if cancel.is_cancelled() {
+            return Err(crate::Cancelled.into());
+        }
+        let receiver = self
+            .receivers
+            .iter()
+            .find(|entry| &entry.id == receiver)
+            .ok_or("unknown loopback receiver")?;
+        Ok(Box::new(LoopbackInput {
+            radio: LoopbackRadio::new(receiver.info, receiver.samples.clone())?,
+            blocks: 0,
+            fail_after_blocks: receiver.fail_after_blocks,
+        }))
+    }
+
+    fn open_audio(&mut self, _: &ReceiverId, _: &Cancel) -> Result<Box<dyn AudioSource>> {
+        Err("loopback audio receiver unavailable".into())
+    }
+}
+
 impl TxAudioSink for LoopbackAudioSink {
     fn rate_hz(&self) -> u32 {
         self.rate_hz
@@ -132,7 +226,7 @@ impl LoopbackRadio {
                 frequency_hz: info.rf_center_hz as u64,
                 mode: "USB".into(),
                 split: false,
-                power_milliwatts: 0,
+                power: Some(PowerSetting::Milliwatts(0)),
                 ptt: false,
             },
             audio: Vec::new(),
@@ -189,8 +283,12 @@ impl RigControl for LoopbackRadio {
         self.rig.split = enabled;
         Ok(())
     }
-    fn set_power(&mut self, milliwatts: u32) -> Result<()> {
-        self.rig.power_milliwatts = milliwatts;
+    fn set_power(&mut self, power: PowerSetting) -> Result<()> {
+        if matches!(power, PowerSetting::Native { value, maximum } if maximum == 0 || value > maximum)
+        {
+            return Err("invalid native power level".into());
+        }
+        self.rig.power = Some(power);
         Ok(())
     }
     fn set_ptt(&mut self, enabled: bool) -> Result<()> {
@@ -276,6 +374,52 @@ mod tests {
         assert_eq!(radio.captured_audio().unwrap(), [0.1, -0.1]);
         assert!(ptt.key(Instant::now()).is_err());
         assert!(!radio.is_keyed());
+    }
+
+    #[test]
+    fn receiver_failure_does_not_stop_another_band() {
+        let info = SourceInfo {
+            rate_hz: 48_000,
+            rf_center_hz: 7_074_000,
+            start_utc: datetime!(2026-12-04 12:00 UTC),
+        };
+        let make = |id: &str, hz, fail| LoopbackReceiver {
+            id: ReceiverId(id.into()),
+            info: SourceInfo {
+                rf_center_hz: hz,
+                ..info
+            },
+            samples: vec![Complex32::new(0.25, 0.5); 16_385],
+            fail_after_blocks: fail,
+        };
+        let mut bank = LoopbackBank::new(vec![
+            make("main", 7_074_000, Some(1)),
+            make("sub", 14_074_000, None),
+        ])
+        .unwrap();
+        let cancel = Cancel::new();
+        let mut main = bank.open_iq(&ReceiverId("main".into()), &cancel).unwrap();
+        let mut sub = bank.open_iq(&ReceiverId("sub".into()), &cancel).unwrap();
+        assert_eq!(main.info().rf_center_hz, 7_074_000);
+        assert_eq!(sub.info().rf_center_hz, 14_074_000);
+        assert_eq!(
+            main.read_block(&cancel).unwrap().unwrap().samples.len(),
+            16_384
+        );
+        assert!(main.read_block(&cancel).is_err());
+        assert_eq!(
+            sub.read_block(&cancel).unwrap().unwrap().samples.len(),
+            16_384
+        );
+        assert_eq!(
+            sub.read_block(&cancel).unwrap().unwrap().first_index,
+            16_384
+        );
+        assert!(sub.read_block(&cancel).unwrap().is_none());
+        assert!(
+            bank.open_iq(&ReceiverId("missing".into()), &cancel)
+                .is_err()
+        );
     }
 
     #[test]

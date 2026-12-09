@@ -42,8 +42,15 @@ pub struct RigState {
     pub frequency_hz: u64,
     pub mode: String,
     pub split: bool,
-    pub power_milliwatts: u32,
+    pub power: Option<PowerSetting>,
     pub ptt: bool,
+}
+
+/// A device's native scale is not a calibrated RF output measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerSetting {
+    Native { value: u32, maximum: u32 },
+    Milliwatts(u32),
 }
 
 /// CAT describes the rig's control state, not its receive sample stream.
@@ -52,7 +59,7 @@ pub trait RigControl: Send {
     fn set_frequency(&mut self, hz: u64) -> Result<()>;
     fn set_mode(&mut self, mode: &str) -> Result<()>;
     fn set_split(&mut self, enabled: bool) -> Result<()>;
-    fn set_power(&mut self, milliwatts: u32) -> Result<()>;
+    fn set_power(&mut self, power: PowerSetting) -> Result<()>;
     fn set_ptt(&mut self, enabled: bool) -> Result<()>;
 }
 
