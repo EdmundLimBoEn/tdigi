@@ -1,5 +1,27 @@
 # New or changed user-facing strings
 
+## DXCC logbook
+
+| Pending key | Context |
+| --- | --- |
+| `pending:dxcc.adif_file` | Label for the operator's ADIF file selector. |
+| `pending:dxcc.import` | Button to import the selected log. |
+| `pending:dxcc.invalid_file` | No file selected or file exceeds the import size limit. |
+| `pending:dxcc.imported` | The log import completed. |
+| `pending:dxcc.import_error` | An ADIF import could not be parsed or saved. |
+| `pending:dxcc.empty_import` | The selected log contains no QSO records. |
+| `pending:dxcc.store_error` | The local award store could not be opened or written. |
+| `pending:dxcc.too_many_queries` | An award lookup exceeds the per-request limit. |
+| `pending:dxcc.entity` | Decode is an unworked DXCC entity. |
+| `pending:dxcc.band` | Decode is an unworked entity on this band. |
+| `pending:dxcc.mode` | Decode is an unworked entity in this mode. |
+| `pending:dxcc.unconfirmed` | The entity or the worked band-and-mode combination is not confirmed. |
+| `pending:dxcc.country_dat` | Select an updated Big CTY DAT file. |
+| `pending:dxcc.country_csv` | Select the matching Big CTY CSV file. |
+| `pending:dxcc.country_import` | Load the selected country files. |
+| `pending:dxcc.country_imported` | The country files were updated. |
+| `pending:dxcc.country_error` | The country files could not be loaded or saved. |
+
 FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existing Mode column.
 
 | File and line | Text | Purpose |

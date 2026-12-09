@@ -1,4 +1,4 @@
-import { bandFor, sessionPlan, displayPlan, groupedFreq } from "./modes.js";
+import { awardQuery, bandFor, sessionPlan, displayPlan, groupedFreq } from "./modes.js";
 import { Feed } from "./feed.js";
 import { Scope } from "./spectrum.js";
 import { ListenControls } from "./listen.js";
@@ -19,6 +19,42 @@ let smokeListen = false, smokeListenStarted = false, smokeListenDone = false;
 let smokeSettings = false, settingsSource;
 const feed = new Feed(), scope = new Scope();
 const listener = new ListenControls(scope, invoke, () => state, render);
+let awardRequest = 0;
+
+async function refreshAwards() {
+  const request = ++awardRequest;
+  const eligible = records.filter(record => record.parsedMessage?.sender || record.call);
+  const queries = eligible.map(record => awardQuery(record, bands));
+  try {
+    const matches = await invoke("lookup_awards", {queries});
+    if (request === awardRequest) feed.setAwards(new Map(eligible.map((record, i) => [record.sequence, matches[i]])));
+  } catch (_) {
+    if (request === awardRequest) feed.setAwards(new Map());
+  }
+}
+
+el("adif-import").onclick = async () => {
+  const file = el("adif-file").files[0];
+  if (!file || file.size > 64 * 1024 * 1024) { text("adif-status", "pending:dxcc.invalid_file"); return; }
+  el("adif-import").disabled = true;
+  try {
+    await invoke("import_adif", {input: await file.text()});
+    text("adif-status", "pending:dxcc.imported");
+    await refreshAwards();
+  } catch (_) { text("adif-status", "pending:dxcc.import_error"); }
+  finally { el("adif-import").disabled = false; }
+};
+el("country-import").onclick = async () => {
+  const dat = el("country-dat").files[0], csv = el("country-csv").files[0];
+  if (!dat || !csv || dat.size > 5000000 || csv.size > 5000000) { text("country-status", "pending:dxcc.country_error"); return; }
+  el("country-import").disabled = true;
+  try {
+    await invoke("import_country_files", {dat:await dat.text(), csv:await csv.text()});
+    text("country-status", "pending:dxcc.country_imported");
+    await refreshAwards();
+  } catch (_) { text("country-status", "pending:dxcc.country_error"); }
+  finally { el("country-import").disabled = false; }
+};
 
 function showError(error) {
   const node = el("error");
@@ -183,6 +219,7 @@ function applySnapshot(snapshot) {
   records = snapshot.records;
   recordWatermark = snapshot.sequence;
   feed.render(records, state, true);
+  void refreshAwards();
   if (snapshot.spectrumHistory?.length) scope.receive(snapshot.spectrumHistory);
   else if (snapshot.spectrum) scope.receive(snapshot.spectrum);
   observe();
@@ -198,6 +235,7 @@ function decodeDelta(delta) {
   recordWatermark = fresh.at(-1).sequence;
   records = records.concat(fresh).slice(-500);
   feed.render(records, state);
+  void refreshAwards();
   observe();
 }
 
@@ -590,7 +628,7 @@ async function settingsCheckpoint(stage, observation = {}) {
     if (await invoke("smoke_settings_checkpoint", {stage,observation:{
       ...observation, preferences, drawer:el("drawer").open, tab:drawer.preferences.activeTab,
       rows:[...el("panels").querySelectorAll(".row")].map(row => ({
-        message:row.querySelector(".message")?.textContent, mode:row.dataset.mode, highlight:row.dataset.highlight,
+        message:row.querySelector(".message")?.textContent, mode:row.dataset.mode, highlight:row.dataset.highlight, award:row.dataset.award,
         background:getComputedStyle(row).backgroundColor, color:getComputedStyle(row).color,
         cells:Object.fromEntries([...row.cells].map(cell => [cell.className,getComputedStyle(cell).color]))
       }))
@@ -657,6 +695,8 @@ async function settingsChecks() {
   await settingsApply();
   await settingsCheckpoint("general",{keyboardTab,invalidFocus,invalidUntouched,cancelDiscarded,
     call:el("my-call").value,grid:el("my-grid").value,clockUi:el("clock-sync").textContent});
+  el("adif-file").scrollIntoView({block:"start"});
+  await settingsCheckpoint("award-settings");
   el("tab-colors").click();
   change("fg-cq","#ffffff");
   await settingsCheckpoint("external-edit");
@@ -795,6 +835,10 @@ async function settingsChecks() {
   const audioErrorStatus=el("listen-status").textContent;
   await liveMessages(secondSession,ft4);
   await settingsCheckpoint("feed-ft4-only",{invalidDialUntouched,audioErrorStatus});
+  await invoke("import_adif", {input:"<CALL:5>9V1AA<QSO_DATE:8>20261209<TIME_ON:4>1200<BAND:3>20m<MODE:3>FT8<DXCC:3>381<EOR>"});
+  await refreshAwards();
+  await waitFor(()=>el("panels").querySelector(".row.award_entity"),"Award highlight available");
+  await settingsCheckpoint("award-feed");
   await settingsCheckpoint("done");
 }
 
@@ -805,6 +849,7 @@ function subscribe(name, handler) {
 try {
   await subscribe("tdigi-status", render);
   await subscribe("tdigi-decode", decodeDelta);
+  await subscribe("tdigi-awards-changed", () => { void refreshAwards(); });
   await subscribe("tdigi-spectrum", receiveSpectrum);
   await listen("tdigi-heartbeat", event => heartbeat(event.payload));
   [smoke, smokeReplay, smokeCloseActive, perfEndpoint, smokeListen, smokeBand, smokeSettings, settingsSource] = await invoke("smoke_enabled");
