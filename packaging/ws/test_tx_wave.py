@@ -2,6 +2,7 @@
 """Exercise a freshly built TDIGI jt9 encoder and decode its audio."""
 import os
 from pathlib import Path
+import random
 import struct
 import subprocess
 import tempfile
@@ -55,6 +56,26 @@ class TxWaveTest(unittest.TestCase):
                         capture_output=True, timeout=30,
                     )
                     self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
+
+    def test_encoder_handles_random_message_inputs(self):
+        rng = random.Random(7760)
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 /+-?.<>\t"
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "audio.raw"
+            for _ in range(128):
+                message = "".join(rng.choice(alphabet) for _ in range(rng.randrange(71)))
+                mode = rng.choice((8, 4))
+                output.unlink(missing_ok=True)
+                result = subprocess.run(
+                    [JT9, "--tdigi-tx-wave", str(mode), message, "1500", "0.5", output],
+                    capture_output=True, timeout=10,
+                )
+                self.assertIn(result.returncode, (0, 1), (message, result.stderr))
+                self.assertNotIn(b"Fortran runtime error", result.stderr)
+                if result.returncode == 0:
+                    self.assertEqual(output.stat().st_size, 2 * (151680 if mode == 8 else 60480))
+                else:
                     self.assertFalse(output.exists())
 
 
