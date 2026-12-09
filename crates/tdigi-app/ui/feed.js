@@ -89,6 +89,11 @@ export class Feed {
     this.render(this.records ?? [], this.state);
   }
 
+  setAwards(matches) {
+    this.highlights.setAwards(matches);
+    this.render(this.records ?? [], this.state, true);
+  }
+
   render(records, state, force = false) {
     if (!state) return;
     const slices = configuredSlices(state);
@@ -136,6 +141,7 @@ export class Feed {
         const highlight = this.highlights.classify(record, call, rules);
         if (highlight) {
           row.classList.add(highlight.rule === "own_call" ? "own" : highlight.rule);
+          if (highlight.rule.startsWith("award_")) row.dataset.award = highlight.rule;
           if (highlight.fg && highlight.bg) {
             row.dataset.highlight = highlight.rule;
             const defaults = {cq:["#86efac","#123326"],own_call:["#fda4af","#3f1320"],new_grid:["#fdba74","#3a2710"],new_dxcc:["#fdba74","#3a2710"]};

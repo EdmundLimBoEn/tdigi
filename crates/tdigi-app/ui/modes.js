@@ -32,3 +32,11 @@ export const configuredSlices = state => slicesOf(state, "slices");
 export const plannedSlices = state => slicesOf(state, "plannedSlices");
 
 export const bandFor = (bands, hz) => bands.find(band => hz >= band.lowHz && hz <= band.highHz);
+
+export function awardQuery(record, bands) {
+  const ownBand = record.band;
+  const band = typeof ownBand === "string" && /^\d+m$/i.test(ownBand) ? ownBand :
+    typeof ownBand === "number" ? ownBand + "m" :
+    bands.find(item => record.dialHz + (record.dfHz ?? 0) >= item.lowHz && record.dialHz + (record.dfHz ?? 0) <= item.highHz)?.meters;
+  return {call:record.parsedMessage?.sender ?? record.call, band:typeof band === "number" ? band + "m" : band ?? "", mode:record.mode === "JS8Call" ? "JS8" : record.mode};
+}
