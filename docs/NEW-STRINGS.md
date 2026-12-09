@@ -22,6 +22,23 @@
 | `pending:dxcc.country_imported` | The country files were updated. |
 | `pending:dxcc.country_error` | The country files could not be loaded or saved. |
 
+## Generic radio driver
+
+These keys need Edmund's wording before a generic driver is shown in the picker.
+
+| Key | Context |
+| --- | --- |
+| `pending:radio.driver.rate` | Sample rate field for a generic receive driver. |
+| `pending:radio.driver.center` | RF centre field for a generic receive driver. |
+| `pending:radio.driver.settings` | Non-secret JSON settings for a generic receive driver. |
+| `pending:radio.driver.invalid_json` | The settings field does not contain valid JSON. |
+| `pending:radio.driver.invalid` | The selected driver's settings fail validation. |
+| `pending:radio.driver.unavailable` | The requested driver is unavailable or cannot be selected. |
+| `pending:radio.driver.no_gain` | Generic receiver gain cannot be set in the common receiver controls. |
+| `pending:radio.driver.readback` | The opened driver's sample rate, RF centre, or live status differs from the request. |
+| `pending:radio.driver.summary` | CLI summary of a generic source. |
+| `pending:radio.loopback.option` | Test-only loopback driver option when the `radio-template` feature is enabled. |
+
 ## Radio audio receive errors
 
 These keys need Edmund's wording before audio receive is exposed in the UI.

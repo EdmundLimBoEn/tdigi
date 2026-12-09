@@ -125,6 +125,14 @@
         <label for="channel">RX channel (from 0)</label>
         <input id="channel" type="number" min="0" step="1" value="0" required>
       </fieldset>
+      <fieldset id="driver-fields" data-source-kind="driver" hidden disabled>
+        <label for="driver-rate">pending:radio.driver.rate</label>
+        <input id="driver-rate" type="number" min="12000" step="50" value="48000" required>
+        <label for="driver-center">pending:radio.driver.center</label>
+        <input id="driver-center" type="number" min="1" step="1" value="14074000" required>
+        <label for="driver-settings">pending:radio.driver.settings</label>
+        <textarea id="driver-settings" spellcheck="false" required></textarea>
+      </fieldset>
       <button id="select-source" type="submit">Select source</button>
     </form>
   </details>

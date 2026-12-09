@@ -111,6 +111,24 @@ pub enum Source {
         #[serde(default)]
         opted_in: bool,
     },
+    Driver {
+        driver: String,
+        rate: u32,
+        freq_hz: i64,
+        settings: DriverSettings,
+    },
+}
+
+/// Driver configuration is redacted from diagnostic Debug output. Driver
+/// settings are persisted as ordinary configuration and must not hold secrets.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct DriverSettings(pub serde_json::Value);
+
+impl std::fmt::Debug for DriverSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<driver settings>")
+    }
 }
 
 fn kiwi_low_cut() -> i32 {
@@ -195,7 +213,13 @@ pub(crate) fn local_soapy_driver(driver: &str) -> bool {
 
 impl Source {
     pub fn is_live(&self) -> bool {
-        !matches!(self, Self::File { .. })
+        match self {
+            Self::File { .. } => false,
+            Self::Driver { driver, .. } => {
+                crate::radio::registry::driver_manifest(driver).is_none_or(|m| m.live)
+            }
+            _ => true,
+        }
     }
 
     pub fn rate_and_center(&self) -> (u32, i64) {
@@ -203,7 +227,8 @@ impl Source {
             Self::File { rate, freq_hz, .. }
             | Self::RtlTcp { rate, freq_hz, .. }
             | Self::Soapy { rate, freq_hz, .. }
-            | Self::WebSdr { rate, freq_hz, .. } => (*rate, *freq_hz),
+            | Self::WebSdr { rate, freq_hz, .. }
+            | Self::Driver { rate, freq_hz, .. } => (*rate, *freq_hz),
         }
     }
 
@@ -239,6 +264,7 @@ impl Source {
             Self::WebSdr { .. } => {
                 self.kiwi_config()?;
             }
+            Self::Driver { .. } => crate::radio::registry::validate_driver(self)?,
         }
         Ok(())
     }
@@ -390,6 +416,17 @@ impl Config {
                 freq_hz: new_center,
                 ..
             } => {
+                *new_rate = rate;
+                *new_center = freq_hz;
+            }
+            Source::Driver {
+                rate: new_rate,
+                freq_hz: new_center,
+                ..
+            } => {
+                if gain.is_some() {
+                    return Err("pending:radio.driver.no_gain".into());
+                }
                 *new_rate = rate;
                 *new_center = freq_hz;
             }
