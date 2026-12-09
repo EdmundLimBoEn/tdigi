@@ -50,9 +50,13 @@ target_link_options(jt9 PRIVATE -Wl,--gc-sections -Wl,-Map,jt9.map)
 
 include(CTest)
 if(BUILD_TESTING)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_executable(sort-test "${source_prefix}sort-test.f90")
     target_link_libraries(sort-test PRIVATE ws_decoder)
     add_test(NAME sorting-contract COMMAND sort-test)
+    add_test(NAME tx-wave-roundtrip
+        COMMAND "${CMAKE_COMMAND}" -E env "TDIGI_JT9_EXE=$<TARGET_FILE:jt9>"
+        "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_tx_wave.py")
 endif()
 
 option(TDIGI_BUILD_SIMULATORS "Build simulator executables for private fixtures" OFF)

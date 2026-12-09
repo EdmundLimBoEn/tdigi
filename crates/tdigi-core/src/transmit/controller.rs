@@ -1,0 +1,763 @@
+//! Manual transmit coordination using independent PTT and audio handles.
+use super::safety::{Event, Fault, Machine, State};
+use crate::{
+    Cancel, Result,
+    radio::interfaces::{PttControl, PttKind, TxAudioSink, TxAudioStop},
+};
+use std::{
+    sync::{Arc, Mutex, MutexGuard, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+const RELEASE_TIMEOUT: Duration = Duration::from_millis(500);
+const KEY_LEAD: Duration = Duration::from_millis(200);
+const MAX_LATENESS: Duration = Duration::from_millis(100);
+
+struct Active {
+    id: u64,
+    cancel: Cancel,
+}
+
+#[derive(Default)]
+struct Gate {
+    machine: Machine,
+    active: Option<Active>,
+    pending_audio: Option<Arc<dyn TxAudioStop>>,
+    next_id: u64,
+}
+
+struct Shared {
+    ptt: Arc<dyn PttControl>,
+    gate: Mutex<Gate>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Gate> {
+        self.gate.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn release(&self, gate: &mut Gate) -> Result<()> {
+        let released = self.ptt.release(Instant::now() + RELEASE_TIMEOUT);
+        let audio = match &gate.pending_audio {
+            Some(stop) => stop.stop(Instant::now() + RELEASE_TIMEOUT),
+            None => Ok(()),
+        };
+        if audio.is_ok() {
+            gate.pending_audio = None;
+        } else if released.is_ok()
+            && !matches!(
+                gate.machine.state(),
+                State::Releasing(super::safety::AfterRelease::Fault(_))
+            )
+        {
+            gate.machine
+                .transition(Event::Failure(Fault::Audio))
+                .map_err(|_| "invalid audio failure transition")?;
+        }
+        let event = if released.is_ok() && audio.is_ok() {
+            Event::Released
+        } else {
+            Event::ReleaseFailed
+        };
+        gate.machine
+            .transition(event)
+            .map_err(|_| "invalid release transition")?;
+        gate.active = None;
+        released?;
+        audio
+    }
+
+    fn fail(&self, id: u64, reason: Fault) {
+        let mut gate = self.lock();
+        if !gate.active.as_ref().is_some_and(|active| active.id == id) {
+            return;
+        }
+        gate.active.as_ref().unwrap().cancel.cancel();
+        let _ = gate.machine.transition(Event::Failure(reason));
+        let _ = self.release(&mut gate);
+    }
+}
+
+pub struct Controller {
+    shared: Arc<Shared>,
+    watchdog: Duration,
+}
+
+impl Controller {
+    pub fn new(ptt: Arc<dyn PttControl>, watchdog: Duration) -> Result<Self> {
+        if ptt.kind() == PttKind::Vox {
+            return Err("VOX requires an independently stoppable audio sink".into());
+        }
+        if watchdog.is_zero() || watchdog > Duration::from_secs(60) {
+            return Err("invalid transmit watchdog".into());
+        }
+        ptt.release(Instant::now() + RELEASE_TIMEOUT)?;
+        Ok(Self {
+            shared: Arc::new(Shared {
+                ptt,
+                gate: Mutex::new(Gate::default()),
+            }),
+            watchdog,
+        })
+    }
+
+    pub fn state(&self) -> State {
+        self.shared.lock().machine.state()
+    }
+
+    pub fn enable(&self, settings: &crate::settings::Settings) -> Result<()> {
+        if !settings.transmit.enabled {
+            return Err("transmit is disabled in settings".into());
+        }
+        self.shared
+            .lock()
+            .machine
+            .transition(Event::Enable {
+                callsign: &settings.station.call,
+            })
+            .map_err(|_| "transmit cannot be enabled")?;
+        Ok(())
+    }
+
+    pub fn reset_fault(&self) -> Result<()> {
+        self.shared
+            .lock()
+            .machine
+            .transition(Event::Reset)
+            .map_err(|_| "transmit fault cannot be reset")?;
+        Ok(())
+    }
+
+    pub fn stop(&self) -> Result<()> {
+        let mut gate = self.shared.lock();
+        if let Some(active) = &gate.active {
+            active.cancel.cancel();
+        }
+        gate.machine
+            .transition(Event::Stop)
+            .map_err(|_| "invalid stop transition")?;
+        self.shared.release(&mut gate)
+    }
+
+    /// Send one prepared 12 kHz waveform at the given monotonic start time.
+    /// The caller maps the chosen UTC slot to `start_at` and must run this off the UI thread.
+    pub fn transmit(
+        &self,
+        sink: &mut dyn TxAudioSink,
+        samples: &[f32],
+        start_at: Instant,
+    ) -> Result<()> {
+        if sink.rate_hz() != 12_000
+            || samples.is_empty()
+            || samples
+                .iter()
+                .any(|sample| !sample.is_finite() || sample.abs() > 1.0)
+            || Duration::from_secs_f64(samples.len() as f64 / 12_000.0) + KEY_LEAD >= self.watchdog
+            || start_at > Instant::now() + Duration::from_secs(60)
+        {
+            return Err("invalid transmit waveform or timing".into());
+        }
+        let audio_stop = sink.stop_handle();
+        let (id, permit, cancel) = {
+            let mut gate = self.shared.lock();
+            if gate.machine.state() != State::Ready {
+                return Err("transmit is not ready".into());
+            }
+            let permit = self.shared.ptt.prepare_key()?;
+            gate.machine
+                .transition(Event::Schedule)
+                .map_err(|_| "invalid transmit schedule")?;
+            gate.next_id = gate.next_id.wrapping_add(1);
+            let id = gate.next_id;
+            let cancel = Cancel::new();
+            gate.active = Some(Active {
+                id,
+                cancel: cancel.clone(),
+            });
+            gate.pending_audio = Some(audio_stop);
+            (id, permit, cancel)
+        };
+        let mut guard = TxGuard {
+            shared: self.shared.clone(),
+            id,
+            sink,
+            finished: false,
+            reason: Fault::Transport,
+        };
+        let key_at = start_at.checked_sub(KEY_LEAD).unwrap_or(start_at);
+        if !wait_until(key_at, &cancel) || Instant::now() > start_at + MAX_LATENESS {
+            self.shared.fail(id, Fault::Watchdog);
+            return Err("transmit start missed or cancelled".into());
+        }
+        {
+            let mut gate = self.shared.lock();
+            if !gate.active.as_ref().is_some_and(|active| active.id == id) {
+                return Err("transmit cancelled".into());
+            }
+            gate.machine
+                .transition(Event::BeginKey)
+                .map_err(|_| "invalid key transition")?;
+        }
+        let (done, watch) = mpsc::channel();
+        let shared = self.shared.clone();
+        let timeout = self.watchdog;
+        thread::spawn(move || {
+            if watch.recv_timeout(timeout).is_err() {
+                shared.fail(id, Fault::Watchdog);
+            }
+        });
+        let deadline = Instant::now() + self.watchdog;
+        let result = (|| -> Result<()> {
+            self.shared
+                .ptt
+                .key(permit, deadline.min(Instant::now() + RELEASE_TIMEOUT))?;
+            {
+                let mut gate = self.shared.lock();
+                if !gate.active.as_ref().is_some_and(|active| active.id == id) {
+                    return Err("transmit cancelled".into());
+                }
+                gate.machine
+                    .transition(Event::Keyed)
+                    .map_err(|_| "invalid keyed transition")?;
+            }
+            guard.reason = Fault::Audio;
+            if !wait_until(start_at, &cancel) || Instant::now() > start_at + MAX_LATENESS {
+                return Err("transmit start missed or cancelled".into());
+            }
+            guard.sink.write_audio(samples, &cancel, deadline)?;
+            guard.sink.finish(&cancel, deadline)?;
+            let mut gate = self.shared.lock();
+            if !gate.active.as_ref().is_some_and(|active| active.id == id) {
+                return Err("transmit cancelled".into());
+            }
+            gate.machine
+                .transition(Event::AudioFinished)
+                .map_err(|_| "invalid audio transition")?;
+            self.shared.release(&mut gate)
+        })();
+        guard.finished = result.is_ok();
+        if result.is_err() {
+            self.shared.fail(id, guard.reason);
+        }
+        let _ = done.send(());
+        drop(guard);
+        result
+    }
+}
+
+impl Drop for Controller {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+struct TxGuard<'a> {
+    shared: Arc<Shared>,
+    id: u64,
+    sink: &'a mut dyn TxAudioSink,
+    finished: bool,
+    reason: Fault,
+}
+
+impl Drop for TxGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.shared.fail(self.id, self.reason);
+            let _ = self.sink.abort(Instant::now() + RELEASE_TIMEOUT);
+        }
+    }
+}
+
+fn wait_until(target: Instant, cancel: &Cancel) -> bool {
+    loop {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        let Some(remaining) = target.checked_duration_since(Instant::now()) else {
+            return true;
+        };
+        thread::sleep(remaining.min(Duration::from_millis(5)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::radio::{
+        interfaces::PttPermit,
+        loopback::{LoopbackPtt, LoopbackTx},
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn enabled_settings() -> crate::settings::Settings {
+        let mut settings = crate::settings::Settings::default();
+        settings.transmit.enabled = true;
+        settings.station.call = "K0EDL".into();
+        settings
+    }
+
+    struct BlockingSink {
+        entered: mpsc::Sender<()>,
+        aborted: Arc<AtomicBool>,
+    }
+
+    struct TestAudioStop(Arc<AtomicBool>);
+
+    impl TxAudioStop for TestAudioStop {
+        fn stop(&self, _: Instant) -> Result<()> {
+            self.0.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct FlakyAudioStop(AtomicBool);
+
+    impl TxAudioStop for FlakyAudioStop {
+        fn stop(&self, _: Instant) -> Result<()> {
+            if self.0.load(Ordering::SeqCst) {
+                return Err("audio output state unknown".into());
+            }
+            Ok(())
+        }
+    }
+
+    struct StopFailureSink {
+        entered: mpsc::Sender<()>,
+        stop: Arc<FlakyAudioStop>,
+    }
+
+    struct UnresponsiveSink {
+        entered: mpsc::Sender<()>,
+        unblock: mpsc::Receiver<()>,
+        stopped: Arc<AtomicBool>,
+    }
+
+    impl TxAudioSink for UnresponsiveSink {
+        fn rate_hz(&self) -> u32 {
+            12_000
+        }
+        fn stop_handle(&self) -> Arc<dyn TxAudioStop> {
+            Arc::new(TestAudioStop(self.stopped.clone()))
+        }
+        fn write_audio(&mut self, _: &[f32], _: &Cancel, _: Instant) -> Result<()> {
+            let _ = self.entered.send(());
+            self.unblock.recv_timeout(Duration::from_secs(2))?;
+            Err("late write".into())
+        }
+        fn finish(&mut self, _: &Cancel, _: Instant) -> Result<()> {
+            Ok(())
+        }
+        fn abort(&mut self, _: Instant) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    impl TxAudioSink for StopFailureSink {
+        fn rate_hz(&self) -> u32 {
+            12_000
+        }
+        fn stop_handle(&self) -> Arc<dyn TxAudioStop> {
+            self.stop.clone()
+        }
+        fn write_audio(&mut self, _: &[f32], cancel: &Cancel, _: Instant) -> Result<()> {
+            let _ = self.entered.send(());
+            while !cancel.is_cancelled() {
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err("cancelled".into())
+        }
+        fn finish(&mut self, _: &Cancel, _: Instant) -> Result<()> {
+            Ok(())
+        }
+        fn abort(&mut self, _: Instant) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    impl TxAudioSink for BlockingSink {
+        fn rate_hz(&self) -> u32 {
+            12_000
+        }
+        fn stop_handle(&self) -> Arc<dyn TxAudioStop> {
+            Arc::new(TestAudioStop(self.aborted.clone()))
+        }
+        fn write_audio(&mut self, _: &[f32], cancel: &Cancel, deadline: Instant) -> Result<()> {
+            let _ = self.entered.send(());
+            while !cancel.is_cancelled() && Instant::now() < deadline + Duration::from_secs(1) {
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err("sink interrupted".into())
+        }
+        fn finish(&mut self, _: &Cancel, _: Instant) -> Result<()> {
+            Ok(())
+        }
+        fn abort(&mut self, _: Instant) -> Result<()> {
+            self.aborted.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct FailingRelease {
+        ptt: LoopbackPtt,
+        fail: AtomicBool,
+    }
+
+    struct FailingKey(LoopbackPtt);
+
+    impl PttControl for FailingKey {
+        fn kind(&self) -> PttKind {
+            self.0.kind()
+        }
+        fn prepare_key(&self) -> Result<PttPermit> {
+            self.0.prepare_key()
+        }
+        fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()> {
+            self.0.key(permit, deadline)?;
+            Err("key response lost".into())
+        }
+        fn release(&self, deadline: Instant) -> Result<()> {
+            self.0.release(deadline)
+        }
+    }
+
+    impl PttControl for FailingRelease {
+        fn kind(&self) -> PttKind {
+            self.ptt.kind()
+        }
+        fn prepare_key(&self) -> Result<PttPermit> {
+            self.ptt.prepare_key()
+        }
+        fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()> {
+            self.ptt.key(permit, deadline)
+        }
+        fn release(&self, deadline: Instant) -> Result<()> {
+            self.ptt.release(deadline)?;
+            if self.fail.load(Ordering::SeqCst) {
+                return Err("unconfirmed release".into());
+            }
+            Ok(())
+        }
+    }
+
+    struct PanicSink(Arc<AtomicBool>);
+
+    struct DelayedKey {
+        ptt: LoopbackPtt,
+        entered: mpsc::Sender<()>,
+        proceed: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl PttControl for DelayedKey {
+        fn kind(&self) -> PttKind {
+            self.ptt.kind()
+        }
+        fn prepare_key(&self) -> Result<PttPermit> {
+            self.ptt.prepare_key()
+        }
+        fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()> {
+            let _ = self.entered.send(());
+            self.proceed
+                .lock()
+                .unwrap()
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))?;
+            self.ptt.key(permit, deadline)
+        }
+        fn release(&self, deadline: Instant) -> Result<()> {
+            self.ptt.release(deadline)
+        }
+    }
+
+    impl TxAudioSink for PanicSink {
+        fn rate_hz(&self) -> u32 {
+            12_000
+        }
+        fn stop_handle(&self) -> Arc<dyn TxAudioStop> {
+            Arc::new(TestAudioStop(self.0.clone()))
+        }
+        fn write_audio(&mut self, _: &[f32], _: &Cancel, _: Instant) -> Result<()> {
+            panic!("sink panic")
+        }
+        fn finish(&mut self, _: &Cancel, _: Instant) -> Result<()> {
+            Ok(())
+        }
+        fn abort(&mut self, _: Instant) -> Result<()> {
+            self.0.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn manual_transmission_requires_enable_and_releases_after_drain() {
+        let radio = LoopbackTx::default();
+        let controller = Controller::new(Arc::new(radio.ptt()), Duration::from_secs(1)).unwrap();
+        let mut sink = radio.audio_sink(12_000).unwrap();
+        let audio = [0.25; 120];
+        assert!(
+            controller
+                .transmit(&mut sink, &audio, Instant::now())
+                .is_err()
+        );
+        assert!(
+            controller
+                .enable(&crate::settings::Settings::default())
+                .is_err()
+        );
+        let mut missing_call = enabled_settings();
+        missing_call.station.call.clear();
+        assert!(controller.enable(&missing_call).is_err());
+        controller.enable(&enabled_settings()).unwrap();
+        controller
+            .transmit(
+                &mut sink,
+                &audio,
+                Instant::now() + Duration::from_millis(20),
+            )
+            .unwrap();
+        assert_eq!(radio.captured_audio().unwrap(), audio);
+        assert!(!radio.is_keyed());
+        assert_eq!(controller.state(), State::Ready);
+    }
+
+    #[test]
+    fn stop_releases_while_audio_write_is_blocked() {
+        let radio = LoopbackTx::default();
+        let controller =
+            Arc::new(Controller::new(Arc::new(radio.ptt()), Duration::from_secs(2)).unwrap());
+        controller.enable(&enabled_settings()).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let aborted = Arc::new(AtomicBool::new(false));
+        let mut sink = BlockingSink {
+            entered: entered_tx,
+            aborted: aborted.clone(),
+        };
+        let worker = controller.clone();
+        let handle = thread::spawn(move || {
+            worker.transmit(
+                &mut sink,
+                &[0.2; 120],
+                Instant::now() + Duration::from_millis(20),
+            )
+        });
+        entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(radio.is_keyed());
+        controller.stop().unwrap();
+        assert!(!radio.is_keyed());
+        assert!(aborted.load(Ordering::SeqCst));
+        assert!(handle.join().unwrap().is_err());
+        assert_eq!(controller.state(), State::Disabled);
+    }
+
+    #[test]
+    fn stop_mutes_audio_without_waiting_for_a_stalled_write() {
+        let radio = LoopbackTx::default();
+        let controller =
+            Arc::new(Controller::new(Arc::new(radio.ptt()), Duration::from_secs(2)).unwrap());
+        controller.enable(&enabled_settings()).unwrap();
+        let (entered, ready) = mpsc::channel();
+        let (unblock, wait) = mpsc::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let mut sink = UnresponsiveSink {
+            entered,
+            unblock: wait,
+            stopped: stopped.clone(),
+        };
+        let worker = controller.clone();
+        let handle = thread::spawn(move || {
+            worker.transmit(
+                &mut sink,
+                &[0.2; 120],
+                Instant::now() + Duration::from_millis(20),
+            )
+        });
+        ready.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(radio.is_keyed());
+        controller.stop().unwrap();
+        assert!(!radio.is_keyed());
+        assert!(stopped.load(Ordering::SeqCst));
+        assert!(!handle.is_finished());
+        unblock.send(()).unwrap();
+        assert!(handle.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn watchdog_releases_stalled_audio_and_requires_fault_reset() {
+        let radio = LoopbackTx::default();
+        let controller =
+            Controller::new(Arc::new(radio.ptt()), Duration::from_millis(350)).unwrap();
+        controller.enable(&enabled_settings()).unwrap();
+        let (entered, _) = mpsc::channel();
+        let aborted = Arc::new(AtomicBool::new(false));
+        let mut sink = BlockingSink {
+            entered,
+            aborted: aborted.clone(),
+        };
+        assert!(
+            controller
+                .transmit(
+                    &mut sink,
+                    &[0.1; 120],
+                    Instant::now() + Duration::from_millis(20)
+                )
+                .is_err()
+        );
+        assert!(!radio.is_keyed());
+        assert!(aborted.load(Ordering::SeqCst));
+        assert_eq!(
+            controller.state(),
+            State::Fault {
+                reason: Fault::Watchdog,
+                output_stopped: true
+            }
+        );
+        assert!(controller.enable(&enabled_settings()).is_err());
+        controller.reset_fault().unwrap();
+        assert_eq!(controller.state(), State::Disabled);
+    }
+
+    #[test]
+    fn failed_release_is_not_reported_as_safe() {
+        let radio = LoopbackTx::default();
+        let ptt = Arc::new(FailingRelease {
+            ptt: radio.ptt(),
+            fail: AtomicBool::new(false),
+        });
+        let controller = Controller::new(ptt.clone(), Duration::from_secs(1)).unwrap();
+        controller.enable(&enabled_settings()).unwrap();
+        ptt.fail.store(true, Ordering::SeqCst);
+        assert!(controller.stop().is_err());
+        assert_eq!(
+            controller.state(),
+            State::Fault {
+                reason: Fault::Transport,
+                output_stopped: false
+            }
+        );
+        assert!(controller.reset_fault().is_err());
+        ptt.fail.store(false, Ordering::SeqCst);
+        controller.stop().unwrap();
+        controller.reset_fault().unwrap();
+        assert_eq!(controller.state(), State::Disabled);
+    }
+
+    #[test]
+    fn failed_audio_stop_is_not_reset_until_retry_succeeds() {
+        let radio = LoopbackTx::default();
+        let controller =
+            Arc::new(Controller::new(Arc::new(radio.ptt()), Duration::from_secs(2)).unwrap());
+        controller.enable(&enabled_settings()).unwrap();
+        let stop = Arc::new(FlakyAudioStop(AtomicBool::new(true)));
+        let (entered, ready) = mpsc::channel();
+        let mut sink = StopFailureSink {
+            entered,
+            stop: stop.clone(),
+        };
+        let worker = controller.clone();
+        let handle = thread::spawn(move || {
+            worker.transmit(
+                &mut sink,
+                &[0.2; 120],
+                Instant::now() + Duration::from_millis(20),
+            )
+        });
+        ready.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(controller.stop().is_err());
+        assert!(!radio.is_keyed());
+        assert_eq!(
+            controller.state(),
+            State::Fault {
+                reason: Fault::Audio,
+                output_stopped: false
+            }
+        );
+        assert!(controller.reset_fault().is_err());
+        assert!(handle.join().unwrap().is_err());
+        stop.0.store(false, Ordering::SeqCst);
+        controller.stop().unwrap();
+        controller.reset_fault().unwrap();
+        assert_eq!(controller.state(), State::Disabled);
+    }
+
+    #[test]
+    fn key_failure_after_physical_key_still_releases() {
+        let radio = LoopbackTx::default();
+        let controller =
+            Controller::new(Arc::new(FailingKey(radio.ptt())), Duration::from_secs(1)).unwrap();
+        controller.enable(&enabled_settings()).unwrap();
+        let mut sink = radio.audio_sink(12_000).unwrap();
+        assert!(
+            controller
+                .transmit(
+                    &mut sink,
+                    &[0.2; 120],
+                    Instant::now() + Duration::from_millis(20)
+                )
+                .is_err()
+        );
+        assert!(!radio.is_keyed());
+        assert!(radio.captured_audio().unwrap().is_empty());
+        assert_eq!(
+            controller.state(),
+            State::Fault {
+                reason: Fault::Transport,
+                output_stopped: true
+            }
+        );
+    }
+
+    #[test]
+    fn panic_releases_ptt_and_aborts_audio() {
+        let radio = LoopbackTx::default();
+        let controller = Controller::new(Arc::new(radio.ptt()), Duration::from_secs(1)).unwrap();
+        controller.enable(&enabled_settings()).unwrap();
+        let aborted = Arc::new(AtomicBool::new(false));
+        let mut sink = PanicSink(aborted.clone());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            controller.transmit(
+                &mut sink,
+                &[0.2; 120],
+                Instant::now() + Duration::from_millis(20),
+            )
+        }));
+        assert!(result.is_err());
+        assert!(!radio.is_keyed());
+        assert!(aborted.load(Ordering::SeqCst));
+        assert!(matches!(
+            controller.state(),
+            State::Fault {
+                output_stopped: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn stop_invalidates_a_delayed_key_before_it_can_reassert_ptt() {
+        let radio = LoopbackTx::default();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (proceed_tx, proceed_rx) = mpsc::channel();
+        let ptt = DelayedKey {
+            ptt: radio.ptt(),
+            entered: entered_tx,
+            proceed: Mutex::new(proceed_rx),
+        };
+        let controller = Arc::new(Controller::new(Arc::new(ptt), Duration::from_secs(1)).unwrap());
+        controller.enable(&enabled_settings()).unwrap();
+        let worker = controller.clone();
+        let mut sink = radio.audio_sink(12_000).unwrap();
+        let handle = thread::spawn(move || {
+            worker.transmit(
+                &mut sink,
+                &[0.2; 120],
+                Instant::now() + Duration::from_millis(20),
+            )
+        });
+        entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        controller.stop().unwrap();
+        proceed_tx.send(()).unwrap();
+        assert!(handle.join().unwrap().is_err());
+        assert!(!radio.is_keyed());
+        assert!(radio.captured_audio().unwrap().is_empty());
+        assert_eq!(controller.state(), State::Disabled);
+    }
+}

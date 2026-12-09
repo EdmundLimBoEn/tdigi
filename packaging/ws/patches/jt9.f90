@@ -4,7 +4,7 @@
 ! WS lib/jt9.f90 and lib/decoder.f90 (GPL-3.0-or-later).
 program jt9
   use iso_c_binding, only: c_int, c_null_char
-  use iso_fortran_env, only: int16
+  use iso_fortran_env, only: int8, int16
   use fftw3
   use readwav
   use ft8_decode, only: ft8_decoder
@@ -31,6 +31,13 @@ program jt9
   common/patience/npatience,nthreads
 
   argc=command_argument_count()
+  if(argc>0) then
+     call get_command_argument(1,arg)
+     if(arg=='--tdigi-tx-wave') then
+        call tx_wave(argc)
+        stop
+     endif
+  endif
   mode=0
   period=0.
   depth=1
@@ -99,6 +106,7 @@ program jt9
      if(mode==8) period=15.
      if(mode==5) period=7.5
   endif
+  if(mode==5.and.period==7.) period=7.5
   if((mode==8.and.period/=15.).or.(mode==5.and.period/=7.5)) error stop 'Invalid period'
   if(depth<1.or.depth>3.or.npatience<0.or.npatience>4.or.nthreads<1.or. &
        progress<0.or.progress>5.or.low<0.or.high<=low.or.high>5000) error stop 'Invalid decoder option'
@@ -165,6 +173,63 @@ program jt9
   call fftwf_cleanup()
 
 contains
+  subroutine tx_wave(nargs)
+    integer, intent(in) :: nargs
+    integer :: txmode, txsym, txlen, txrate, rc, unit, i3, n3, ichk
+    integer :: tones(103)
+    integer(int8) :: bits(77)
+    integer(int16), allocatable :: pcm(:)
+    real, allocatable :: signal(:)
+    complex :: unused(1)
+    real :: freq, level
+    character(37) :: message, sent
+    character(500) :: value, output
+
+    if(nargs/=6) error stop 'Invalid transmit encoder arguments'
+    call get_command_argument(2,value)
+    read(value,*,iostat=rc) txmode
+    if(rc/=0.or.(txmode/=8.and.txmode/=4)) error stop 'Invalid transmit mode'
+    call get_command_argument(3,message,status=rc)
+    if(rc/=0.or.len_trim(message)==0) error stop 'Invalid transmit message'
+    call get_command_argument(4,value)
+    read(value,*,iostat=rc) freq
+    if(rc/=0) error stop 'Invalid transmit frequency'
+    if(.not.(freq>=100..and.freq<=3000.)) error stop 'Invalid transmit frequency'
+    call get_command_argument(5,value)
+    read(value,*,iostat=rc) level
+    if(rc/=0) error stop 'Invalid transmit level'
+    if(.not.(level>0..and.level<=1.)) error stop 'Invalid transmit level'
+    call get_command_argument(6,output,status=rc)
+    if(rc/=0.or.len_trim(output)==0) error stop 'Invalid transmit output'
+
+    txrate=12000
+    if(txmode==8) then
+       txsym=79
+       txlen=txsym*1920
+       call genft8(message,i3,n3,sent,bits,tones)
+    else
+       txsym=103
+       txlen=(txsym+2)*576
+       ichk=0
+       call genft4(message,ichk,sent,bits,tones)
+    endif
+    if(trim(sent)/=trim(message)) error stop 'Message cannot be encoded without changes'
+    allocate(signal(txlen),pcm(txlen))
+    if(txmode==8) then
+       call gen_ft8wave(tones,txsym,1920,2.0,real(txrate),freq,unused,signal,0,txlen)
+    else
+       call gen_ft4wave(tones,txsym,576,real(txrate),freq,unused,signal,0,txlen)
+    endif
+    pcm=nint(max(-1.,min(1.,signal))*level*32767.)
+    open(newunit=unit,file=trim(output),access='stream',form='unformatted', &
+         status='replace',action='write',iostat=rc)
+    if(rc/=0) error stop 'Cannot open transmit output'
+    write(unit,iostat=rc) pcm
+    if(rc/=0) error stop 'Cannot write transmit output'
+    close(unit,iostat=rc)
+    if(rc/=0) error stop 'Cannot close transmit output'
+  end subroutine
+
   subroutine ft8_row(this,sync,snr,dt,freq,message,nap,qual)
     class(ft8_decoder), intent(inout) :: this
     integer, intent(in) :: snr,nap
