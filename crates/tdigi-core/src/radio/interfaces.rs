@@ -70,7 +70,15 @@ pub struct ReceiverState {
     pub frequency_hz: u64,
     pub mode: String,
     pub filter: Option<u8>,
-    pub data_mode: Option<bool>,
+    pub data_mode: Option<DataMode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataMode {
+    Off,
+    Data1,
+    Data2,
+    Data3,
 }
 
 pub trait ReceiverControl: Send {
@@ -136,6 +144,15 @@ pub trait TxAudioSink: Send {
     fn write_audio(&mut self, samples: &[f32], cancel: &Cancel, deadline: Instant) -> Result<()>;
     fn finish(&mut self, cancel: &Cancel, deadline: Instant) -> Result<()>;
     fn abort(&mut self, deadline: Instant) -> Result<()>;
+}
+
+/// A stop handle is independently usable while the sink is writing or draining.
+/// Stop permanently invalidates that sink, including writes that begin later.
+/// Success means queued output has been discarded or muted; if a backend cannot
+/// establish that, it must return an error and the output state is unknown.
+/// A new transmission requires a new sink. Stop must finish by its deadline.
+pub trait TxAudioStop: Send + Sync {
+    fn stop(&self, deadline: Instant) -> Result<()>;
 }
 
 /// The audio sink's failure, finish and abort contract also applies to IQ.
