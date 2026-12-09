@@ -488,6 +488,25 @@ mod tests {
     }
 
     #[test]
+    fn default_config_cannot_key_or_deliver_audio() {
+        let radio = LoopbackTx::default();
+        let controller = Controller::new(Arc::new(radio.ptt()), Duration::from_secs(1)).unwrap();
+        let mut settings = crate::settings::Settings::default();
+        settings.station.call = "K0EDL".into();
+        assert!(!settings.transmit.enabled);
+        assert!(controller.enable(&settings).is_err());
+        let mut sink = radio.audio_sink(12_000).unwrap();
+        assert!(
+            controller
+                .transmit(&mut sink, &[0.2; 120], Instant::now())
+                .is_err()
+        );
+        assert!(!radio.is_keyed());
+        assert!(radio.captured_audio().unwrap().is_empty());
+        assert_eq!(controller.state(), State::Disabled);
+    }
+
+    #[test]
     fn manual_transmission_requires_enable_and_releases_after_drain() {
         let radio = LoopbackTx::default();
         let controller = Controller::new(Arc::new(radio.ptt()), Duration::from_secs(1)).unwrap();
