@@ -14,7 +14,7 @@ use tdigi_core::{
 #[cfg(feature = "soapy")]
 pub use tdigi_core::source::soapy::Capabilities;
 #[cfg(feature = "soapy")]
-use tdigi_core::source::soapy::{self, DeviceDescriptor, SoapySource};
+use tdigi_core::source::soapy::{self, DeviceDescriptor};
 #[cfg(not(feature = "soapy"))]
 #[derive(Clone, Serialize)]
 pub enum Capabilities {}
@@ -798,9 +798,9 @@ impl Applied {
             },
         ) = (&self.device, &self.config.source)
         {
-            return Ok(Box::new(SoapySource::open(
+            return tdigi_core::radio::registry::soapy::open_selected(
                 device, *channel, *rate, *freq_hz, *gain, cancel,
-            )?));
+            );
         }
         let mut source = self.config.source.clone();
         if let Source::WebSdr { callsign, .. } = &mut source
