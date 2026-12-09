@@ -75,3 +75,11 @@ I/Q input is not yet implemented or hardware verified.
 - [Icom I/Q reference](https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_I_Q_Supp_0.pdf)
 - [Icom manuals index](https://icomamericasupport.zendesk.com/hc/en-us/articles/35051023346068-IC-7760-Manuals-and-Guides)
 - [FTDI D3XX drivers](https://ftdichip.com/drivers/d3xx-drivers/)
+
+## Simulator
+
+`cargo run -p tdigi-cli --bin civ-simulator -- --pty` creates a Unix
+pseudo-terminal and prints its path for the desktop serial-port field. On all
+platforms, `cargo run -p tdigi-cli --bin civ-simulator -- 127.0.0.1:4532`
+serves CI-V over TCP for client tests. The simulator does not provide audio
+or prove that a physical radio releases PTT when its cable is unplugged.

@@ -1,5 +1,6 @@
 [package]
 name = "tdigi-cli"
+default-run = "tdigi"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
