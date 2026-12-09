@@ -695,6 +695,8 @@ async function settingsChecks() {
   await settingsApply();
   await settingsCheckpoint("general",{keyboardTab,invalidFocus,invalidUntouched,cancelDiscarded,
     call:el("my-call").value,grid:el("my-grid").value,clockUi:el("clock-sync").textContent});
+  el("adif-file").scrollIntoView({block:"start"});
+  await settingsCheckpoint("award-settings");
   el("tab-colors").click();
   change("fg-cq","#ffffff");
   await settingsCheckpoint("external-edit");

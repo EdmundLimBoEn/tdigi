@@ -177,4 +177,21 @@ mod tests {
         assert_eq!(rows[0].qso.cq_zone, Some(5));
         assert_eq!(rows[0].qso.grid.as_deref(), Some("FN31"));
     }
+
+    #[test]
+    fn damaged_adi_input_does_not_panic() {
+        let countries = CountryFile::bundled();
+        let sample = b"<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8<EOR>";
+        let mut seed = 0x5eed_u32;
+        for _ in 0..2000 {
+            let mut bytes = sample.to_vec();
+            for _ in 0..3 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let index = seed as usize % bytes.len();
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                bytes[index] = (seed >> 24) as u8;
+            }
+            let _ = parse(&String::from_utf8_lossy(&bytes), &countries);
+        }
+    }
 }

@@ -127,6 +127,10 @@ def settings_run(stages,first):
                     name="feed-ft4-only.png" if stage=="feed-ft4-only" else f"settings-{stage}.png"
                     subprocess.run(["import","-window","root",str(out/name)],check=True,timeout=15)
                     assert int(subprocess.check_output(["identify","-format","%k",str(out/name)]))>10
+                    if stage in ("award-settings", "award-feed") and os.environ.get("TDIGI_REVIEW_DIR"):
+                        review = pathlib.Path(os.environ["TDIGI_REVIEW_DIR"])
+                        review.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(out/name, review/name)
                 if stage == "external-edit":
                     profile = settings_tmp / "profile/config.yaml"
                     contents = profile.read_text()
@@ -143,7 +147,7 @@ def settings_run(stages,first):
     return observed
 
 try:
-    settings_obs=settings_run(["general","external-edit","rebased","mixed","reporting","revoked","default-colors","dxcc","grid","colors-feed","stopped-colors","frequencies","feed-ft4-only","award-feed","done"],True)
+    settings_obs=settings_run(["general","award-settings","external-edit","rebased","mixed","reporting","revoked","default-colors","dxcc","grid","colors-feed","stopped-colors","frequencies","feed-ft4-only","award-feed","done"],True)
     general=settings_obs["general"]["observation"]
     assert all(general[key] for key in ["keyboardTab","invalidFocus","invalidUntouched","cancelDiscarded"]),general
     assert general["call"]=="N1DQ" and general["grid"]=="FN42hn",general

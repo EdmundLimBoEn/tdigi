@@ -138,6 +138,15 @@ impl CountryFile {
         Ok(countries)
     }
 
+    pub fn entity_count(&self) -> usize {
+        self.exact
+            .values()
+            .chain(self.prefixes.values())
+            .map(|entity| &entity.prefix)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+    }
+
     pub fn lookup(&self, value: &str) -> Option<Entity> {
         let call = value.trim().to_ascii_uppercase();
         if call.is_empty()
@@ -380,6 +389,16 @@ mod tests {
         let file = CountryFile::parse_with_csv(data, "F,\"France, test\",227,EU\n").unwrap();
         assert_eq!(file.lookup("F1ABC").unwrap().dxcc_code, Some(227));
         assert!(CountryFile::parse_with_csv(data, "K,United States,291,NA\n").is_err());
+        let csv = BUNDLED_CODES
+            .lines()
+            .map(|line| {
+                let (prefix, code) = line.split_once(' ').unwrap();
+                format!("{prefix},entity,{code}\n")
+            })
+            .collect::<String>();
+        let actual = CountryFile::parse_with_csv(BUNDLED_CTY, &csv).unwrap();
+        assert!(actual.entity_count() >= 300);
+        assert_eq!(actual.lookup("OR4TN").unwrap().dxcc_code, Some(13));
     }
 
     #[test]

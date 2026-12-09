@@ -72,6 +72,9 @@ pub fn import_country_files(
     }
     let countries =
         CountryFile::parse_with_csv(&dat, &csv).map_err(|_| "pending:dxcc.country_error")?;
+    if countries.entity_count() < 300 {
+        return Err("pending:dxcc.country_error");
+    }
     let mut data = service
         .inner
         .lock()

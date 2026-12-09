@@ -429,6 +429,7 @@ fn smoke_settings_checkpoint(
     if !matches!(
         stage.as_str(),
         "general"
+            | "award-settings"
             | "external-edit"
             | "rebased"
             | "frequencies"
