@@ -75,7 +75,11 @@ impl RigctldPtt {
                 return if reply == b"RPRT 0" || reply == b"RPRT 0\r" {
                     Ok(())
                 } else {
-                    Err("PTT control rejected command".into())
+                    Err(format!(
+                        "PTT control rejected command: {:?}",
+                        String::from_utf8_lossy(&reply)
+                    )
+                    .into())
                 };
             }
             reply.push(byte[0]);
@@ -262,5 +266,73 @@ mod tests {
         ptt.release(Instant::now() + Duration::from_secs(2))
             .unwrap();
         assert_eq!(server.join().unwrap(), "T 0\n");
+    }
+
+    #[test]
+    #[ignore = "requires Hamlib rigctld with its dummy rig"]
+    fn real_rigctld_dummy_reports_key_and_release() {
+        use std::process::{Child, Command, Stdio};
+        struct Daemon(Child);
+        impl Drop for Daemon {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let reservation = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = reservation.local_addr().unwrap();
+        drop(reservation);
+        let mut daemon = Daemon(
+            Command::new("rigctld")
+                .args([
+                    "-m",
+                    "1",
+                    "-P",
+                    "RIG",
+                    "-T",
+                    "127.0.0.1",
+                    "-t",
+                    &address.port().to_string(),
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while TcpStream::connect_timeout(&address, Duration::from_millis(50)).is_err() {
+            assert!(Instant::now() < deadline, "dummy rigctld did not start");
+            assert!(
+                daemon.0.try_wait().unwrap().is_none(),
+                "dummy rigctld exited"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            daemon.0.try_wait().unwrap().is_none(),
+            "dummy rigctld exited"
+        );
+        let query = |command: &[u8]| {
+            let mut socket = TcpStream::connect_timeout(&address, Duration::from_secs(1)).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            socket.write_all(command).unwrap();
+            let mut line = String::new();
+            BufReader::new(socket).read_line(&mut line).unwrap();
+            line
+        };
+        assert_eq!(query(b"_\n").trim(), "Nothing much (dummy)");
+        let ptt = RigctldPtt::new(address);
+        ptt.key(
+            ptt.prepare_key().unwrap(),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(query(b"t\n").trim(), "1");
+        ptt.release(Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(query(b"t\n").trim(), "0");
     }
 }
