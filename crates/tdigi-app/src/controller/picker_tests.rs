@@ -462,7 +462,7 @@ mod native {
             return;
         };
         let dir = Path::new(&dir);
-        let resource = dir.join("decoders/wsjtx");
+        let resource = dir.join("decoders/ws");
         fs::create_dir_all(&resource).unwrap();
         let decoder = resource.join(discovery::BASENAME);
         fs::write(&decoder, "#!/bin/sh\necho '<DecodeFinished> 0 0 0'\n").unwrap();
