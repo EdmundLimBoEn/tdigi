@@ -1,6 +1,6 @@
 use crate::{
     discovery,
-    picker::{self, Applied, Capabilities, Catalog, Receiver, Requested, Scan, Selection},
+    picker::{Applied, Capabilities, Catalog, Receiver, Requested, Scan, Selection},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -258,7 +258,7 @@ pub struct Status {
     retuning: bool,
     decoding_paused: bool,
     swl_locked: bool,
-    enabled_source_types: &'static [&'static str],
+    enabled_source_types: Vec<&'static str>,
     requested: Option<Requested>,
     session_requested: Option<Requested>,
     session_revision: Option<u64>,
@@ -352,7 +352,7 @@ impl Default for Status {
             retuning: false,
             decoding_paused: false,
             swl_locked: true,
-            enabled_source_types: picker::ENABLED,
+            enabled_source_types: tdigi_core::radio::registry::enabled_source_types(),
             requested: None,
             session_requested: None,
             session_revision: None,
@@ -622,10 +622,12 @@ fn select_runtime(settings: &Settings, plan: Applied) -> Result<(Applied, Settin
     let mut candidate = settings.clone();
     candidate.imported_config = None;
     let dial = plan.requested().dial_hz;
-    if !matches!(
-        plan.config.source,
-        tdigi_core::config::Source::WebSdr { .. }
-    ) && let Some(meters) = selected_band(&candidate, dial)
+    if plan.config.source.is_live()
+        && !matches!(
+            plan.config.source,
+            tdigi_core::config::Source::WebSdr { .. }
+        )
+        && let Some(meters) = selected_band(&candidate, dial)
     {
         candidate
             .set_band(plan.config.source.clone(), meters)
