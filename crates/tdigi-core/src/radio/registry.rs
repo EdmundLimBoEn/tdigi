@@ -264,7 +264,10 @@ fn open_ic7760(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
         true,
     )?;
     Ok(Box::new(crate::radio::ic7760::RadioAudioSource::new(
-        audio, radio, receiver, observed,
+        audio,
+        crate::radio::ic7760::SharedRadio::new(radio),
+        receiver,
+        observed,
     )))
 }
 

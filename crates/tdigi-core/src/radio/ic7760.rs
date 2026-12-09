@@ -16,7 +16,7 @@ use std::{
     net::TcpStream,
     sync::{
         Arc, Mutex, MutexGuard, TryLockError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -142,7 +142,7 @@ impl SerialTransport {
 #[cfg(feature = "audio-input")]
 pub struct RadioAudioSource {
     audio: crate::radio::audio::AudioDecodeSource,
-    radio: Ic7760<SerialTransport>,
+    radio: SharedRadio<SerialTransport>,
     receiver: ReceiverId,
     frequency_hz: u64,
     next_check: Instant,
@@ -152,7 +152,7 @@ pub struct RadioAudioSource {
 impl RadioAudioSource {
     pub fn new(
         audio: crate::radio::audio::AudioDecodeSource,
-        radio: Ic7760<SerialTransport>,
+        radio: SharedRadio<SerialTransport>,
         receiver: ReceiverId,
         frequency_hz: u64,
     ) -> Self {
@@ -181,8 +181,15 @@ impl crate::source::IqSource for RadioAudioSource {
         crate::radio::CentreProvenance::Verified
     }
     fn read_block(&mut self, cancel: &crate::Cancel) -> Result<Option<crate::source::IqBlock>> {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
         if Instant::now() >= self.next_check {
-            if self.radio.frequency(&self.receiver)? != self.frequency_hz {
+            if self
+                .radio
+                .with_radio(|radio| radio.frequency(&self.receiver))?
+                != self.frequency_hz
+            {
                 return Err("pending:ic7760.frequency_changed".into());
             }
             self.next_check = Instant::now() + Duration::from_secs(1);
@@ -445,10 +452,40 @@ impl<T: Transport> Ic7760<T> {
     }
 }
 
+/// Shares one serial connection between receiver control and a single PTT owner.
+pub struct SharedRadio<T: Transport> {
+    radio: Arc<Mutex<Ic7760<T>>>,
+    ptt_claimed: Arc<AtomicBool>,
+}
+
+impl<T: Transport> Clone for SharedRadio<T> {
+    fn clone(&self) -> Self {
+        Self {
+            radio: self.radio.clone(),
+            ptt_claimed: self.ptt_claimed.clone(),
+        }
+    }
+}
+
+impl<T: Transport> SharedRadio<T> {
+    pub fn new(radio: Ic7760<T>) -> Self {
+        Self {
+            radio: Arc::new(Mutex::new(radio)),
+            ptt_claimed: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn with_radio<R>(&self, operation: impl FnOnce(&mut Ic7760<T>) -> Result<R>) -> Result<R> {
+        let mut radio = self.radio.lock().map_err(|_| "CI-V control unavailable")?;
+        operation(&mut radio)
+    }
+}
+
 struct PttInner<T: PttTransport> {
-    radio: Mutex<Ic7760<T>>,
+    shared: SharedRadio<T>,
     id: PttControllerId,
     generation: AtomicU64,
+    known_released: AtomicBool,
     kind: PttKind,
 }
 
@@ -466,19 +503,44 @@ impl<T: PttTransport> Clone for PttHandle<T> {
 }
 
 impl<T: PttTransport> PttHandle<T> {
-    pub fn enable(mut radio: Ic7760<T>, kind: PttKind) -> Result<Self> {
+    pub fn enable(radio: Ic7760<T>, kind: PttKind) -> Result<Self> {
+        Self::enable_shared(SharedRadio::new(radio), kind)
+    }
+
+    pub fn enable_shared(shared: SharedRadio<T>, kind: PttKind) -> Result<Self> {
         if !matches!(kind, PttKind::Cat | PttKind::SerialRts | PttKind::SerialDtr) {
             return Err("unsupported IC-7760 PTT method".into());
         }
-        radio.configure_civ_timeout(1)?;
-        if radio.read(&[0x1a, 0x05, 0x00, 0x56])?.as_slice() != [1] {
-            return Err("CI-V TX timeout was not confirmed".into());
+        if shared
+            .ptt_claimed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err("PTT controller already open".into());
         }
+        let result = shared.with_radio(|radio| {
+            if radio.tx_active()? {
+                return Err("radio already reports TX".into());
+            }
+            radio.configure_civ_timeout(1)?;
+            if radio.read(&[0x1a, 0x05, 0x00, 0x56])?.as_slice() != [1] {
+                return Err("CI-V TX timeout was not confirmed".into());
+            }
+            allocate_ptt_controller_id()
+        });
+        let id = match result {
+            Ok(id) => id,
+            Err(error) => {
+                shared.ptt_claimed.store(false, Ordering::Release);
+                return Err(error);
+            }
+        };
         Ok(Self {
             inner: Arc::new(PttInner {
-                radio: Mutex::new(radio),
-                id: allocate_ptt_controller_id()?,
+                shared,
+                id,
                 generation: AtomicU64::new(0),
+                known_released: AtomicBool::new(true),
                 kind,
             }),
         })
@@ -489,7 +551,7 @@ impl<T: PttTransport> PttHandle<T> {
             if Instant::now() >= deadline {
                 return Err("PTT deadline elapsed; physical state unknown".into());
             }
-            match self.inner.radio.try_lock() {
+            match self.inner.shared.radio.try_lock() {
                 Ok(radio) => return Ok(radio),
                 Err(TryLockError::Poisoned(_)) => {
                     return Err("PTT control failed; physical state unknown".into());
@@ -502,7 +564,8 @@ impl<T: PttTransport> PttHandle<T> {
 
 impl<T: PttTransport> Drop for PttInner<T> {
     fn drop(&mut self) {
-        if let Ok(radio) = self.radio.get_mut() {
+        let known_released = self.known_released.load(Ordering::Acquire);
+        if !known_released && let Ok(mut radio) = self.shared.radio.try_lock() {
             match self.kind {
                 PttKind::Cat => {
                     let frame = Frame {
@@ -520,6 +583,9 @@ impl<T: PttTransport> Drop for PttInner<T> {
                     let _ = radio.transport.set_line(kind, false);
                 }
             }
+        }
+        if known_released {
+            self.shared.ptt_claimed.store(false, Ordering::Release);
         }
     }
 }
@@ -549,6 +615,7 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
         if permit.generation != self.inner.generation.load(Ordering::SeqCst) {
             return Err("PTT permit invalidated".into());
         }
+        self.inner.known_released.store(false, Ordering::Release);
         match self.inner.kind {
             PttKind::Cat => radio.set_before(&[0x1c, 0x00, 0x01], deadline)?,
             kind => radio.transport.set_line(kind, true)?,
@@ -580,6 +647,7 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
         if radio.tx_active_before(deadline)? {
             return Err("radio still reports TX after PTT release".into());
         }
+        self.inner.known_released.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -785,15 +853,33 @@ mod tests {
             let old = ptt.prepare_key().unwrap();
             ptt.key(old, deadline()).unwrap();
             {
-                let radio = ptt.inner.radio.lock().unwrap();
+                let radio = ptt.inner.shared.radio.lock().unwrap();
                 assert!(radio.transport.tx());
                 assert_eq!(radio.transport.timeout_setting(), 1);
             }
             ptt.release(deadline()).unwrap();
-            assert!(!ptt.inner.radio.lock().unwrap().transport.tx());
+            assert!(!ptt.inner.shared.radio.lock().unwrap().transport.tx());
             assert!(ptt.key(old, deadline()).is_err());
             ptt.release(deadline()).unwrap();
         }
+    }
+
+    #[test]
+    fn shared_radio_has_one_ptt_controller_and_keeps_receiver_control() {
+        let shared = SharedRadio::new(Ic7760::new(Simulator::default(), ADDRESS));
+        let ptt = PttHandle::enable_shared(shared.clone(), PttKind::Cat).unwrap();
+        assert!(PttHandle::enable_shared(shared.clone(), PttKind::Cat).is_err());
+        assert_eq!(
+            shared
+                .with_radio(|radio| radio.frequency(&ReceiverId(SUB.into())))
+                .unwrap(),
+            7_074_000
+        );
+        let deadline = Instant::now() + Duration::from_secs(1);
+        ptt.key(ptt.prepare_key().unwrap(), deadline).unwrap();
+        ptt.release(deadline).unwrap();
+        drop(ptt);
+        assert!(PttHandle::enable_shared(shared, PttKind::Cat).is_ok());
     }
 
     #[test]
@@ -867,7 +953,8 @@ mod tests {
             inner: Simulator::default(),
             lost: lost.clone(),
         };
-        let ptt = PttHandle::enable(Ic7760::new(transport, ADDRESS), PttKind::Cat).unwrap();
+        let shared = SharedRadio::new(Ic7760::new(transport, ADDRESS));
+        let ptt = PttHandle::enable_shared(shared.clone(), PttKind::Cat).unwrap();
         let deadline = || Instant::now() + Duration::from_secs(1);
         ptt.key(ptt.prepare_key().unwrap(), deadline()).unwrap();
         lost.store(true, Ordering::SeqCst);
@@ -877,6 +964,8 @@ mod tests {
                 .to_string()
                 .contains("unknown")
         );
+        drop(ptt);
+        assert!(PttHandle::enable_shared(shared, PttKind::Cat).is_err());
     }
 
     #[test]
@@ -931,6 +1020,6 @@ mod tests {
         block.store(false, Ordering::SeqCst);
         resume_tx.send(()).unwrap();
         assert!(worker.join().unwrap().is_err());
-        assert!(!ptt.inner.radio.lock().unwrap().transport.inner.tx());
+        assert!(!ptt.inner.shared.radio.lock().unwrap().transport.inner.tx());
     }
 }
