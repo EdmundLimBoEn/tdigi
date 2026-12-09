@@ -36,6 +36,12 @@ pub struct Client {
 
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn key_entry() -> Result<keyring::Entry, Error> {
+    #[cfg(test)]
+    if let Ok(service) = std::env::var("TDIGI_QRZ_TEST_SERVICE")
+        && service.starts_with("systems.edmundlim.tdigi.qrz.test.")
+    {
+        return keyring::Entry::new(&service, "logbook").map_err(|_| Error::Keychain);
+    }
     keyring::Entry::new("systems.edmundlim.tdigi.qrz", "logbook").map_err(|_| Error::Keychain)
 }
 
@@ -494,5 +500,55 @@ mod tests {
                 let _ = parse_adif(input);
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn assert_no_plaintext(secret: &str) {
+        fn check_directory(path: &std::path::Path, secret: &[u8]) {
+            for entry in std::fs::read_dir(path).unwrap() {
+                let entry = entry.unwrap();
+                let kind = entry.file_type().unwrap();
+                if kind.is_dir() {
+                    check_directory(&entry.path(), secret);
+                } else if kind.is_file() {
+                    let bytes = std::fs::read(entry.path()).unwrap();
+                    assert!(!bytes.windows(secret.len()).any(|window| window == secret));
+                }
+            }
+        }
+        let root = std::path::PathBuf::from(std::env::var_os("TDIGI_QRZ_TEST_DIRECTORY").unwrap());
+        for dir in ["home", "data", "config", "runtime"] {
+            check_directory(&root.join(dir), secret.as_bytes());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run scripts/smoke-qrz-keychain.py in an isolated D-Bus session"]
+    fn isolated_secret_service_roundtrip() {
+        let service = std::env::var("TDIGI_QRZ_TEST_SERVICE").unwrap();
+        assert!(service.starts_with("systems.edmundlim.tdigi.qrz.test."));
+        let secret = std::env::var("TDIGI_QRZ_TEST_SECRET").unwrap();
+        assert!(save_key(&secret).is_ok());
+        assert!(
+            load_key()
+                .unwrap()
+                .is_some_and(|value| value.as_str() == secret)
+        );
+        assert_no_plaintext(&secret);
+        assert!(delete_key().is_ok());
+        assert!(load_key().unwrap().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run scripts/smoke-qrz-keychain.py with an unavailable D-Bus session"]
+    fn unavailable_secret_service_fails_closed() {
+        let service = std::env::var("TDIGI_QRZ_TEST_SERVICE").unwrap();
+        assert!(service.starts_with("systems.edmundlim.tdigi.qrz.test."));
+        let secret = std::env::var("TDIGI_QRZ_TEST_SECRET").unwrap();
+        assert!(matches!(save_key(&secret), Err(Error::Keychain)));
+        assert!(matches!(load_key(), Err(Error::Keychain)));
+        assert_no_plaintext(&secret);
     }
 }
