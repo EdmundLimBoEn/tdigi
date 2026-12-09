@@ -1,7 +1,13 @@
 //! Separate receive, control and sample-output interfaces.
 use crate::{Cancel, Result, source::IqSource};
 use num_complex::Complex32;
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
+};
 
 /// An ID is scoped to a single radio and must remain stable while it is open.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -112,8 +118,20 @@ pub enum PttKind {
 /// Issued by one PTT controller and invalidated when it is released.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PttPermit {
-    pub controller_id: u64,
+    pub controller_id: PttControllerId,
     pub generation: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PttControllerId(u64);
+
+/// Allocate IDs from one process-wide sequence for all PTT implementations.
+pub fn allocate_ptt_controller_id() -> Result<PttControllerId> {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    NEXT_ID
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map(PttControllerId)
+        .map_err(|_| "PTT controller ID exhausted".into())
 }
 
 /// PTT is separately shareable from a sample sink. Key and release must
@@ -162,4 +180,35 @@ pub trait TxIqSink: Send {
     -> Result<()>;
     fn finish(&mut self, cancel: &Cancel, deadline: Instant) -> Result<()>;
     fn abort(&mut self, deadline: Instant) -> Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controller_ids_are_unique_across_threads() {
+        let ids = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..128)
+                            .map(|_| allocate_ptt_controller_id().unwrap())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|thread| thread.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            ids.iter()
+                .copied()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            ids.len()
+        );
+    }
 }
