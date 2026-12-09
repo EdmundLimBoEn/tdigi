@@ -465,7 +465,11 @@ impl Config {
                 *new_rate = rate;
                 *new_center = freq_hz;
             }
-            Source::Ic7760 { rate: new_rate, freq_hz: new_center, .. } => {
+            Source::Ic7760 {
+                rate: new_rate,
+                freq_hz: new_center,
+                ..
+            } => {
                 if offset_hz != 0 || gain.is_some() {
                     return Err("pending:radio.audio.nonzero_offset".into());
                 }
