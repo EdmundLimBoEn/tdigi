@@ -235,8 +235,6 @@ assert data["state"]["requested"]["dialHz"] == 7074000
 assert data["state"]["requested"]["centerHz"] == 7010000
 assert data["state"]["requested"]["rateHz"] == 2048000
 expected_next = {"FT8": 7074000, "FT4": 7047500, "CW": 7029300}
-if (tmp / "examples" / "js8.yaml").exists():
-    expected_next["JS8Call"] = 7078000
 assert {s["mode"]: s["dialHz"] for s in data["state"]["requested"]["slices"]} == expected_next
 assert data["state"]["sessionRequested"]["dialHz"] == 14074000
 before, resized, after = (reg[key] for key in ("before", "resized", "after"))
