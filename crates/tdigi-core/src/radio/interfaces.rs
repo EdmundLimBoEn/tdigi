@@ -1,6 +1,7 @@
 //! Separate receive, control and sample-output interfaces.
 use crate::{Cancel, Result, source::IqSource};
 use num_complex::Complex32;
+use std::time::Instant;
 
 /// An ID is scoped to a single radio and must remain stable while it is open.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -94,32 +95,37 @@ pub enum PttKind {
     Loopback,
 }
 
-/// PTT release must be idempotent. An error means the physical state is
-/// unknown, not that the rig has released. Callers must disarm, report the
-/// failure and retry release as appropriate. A process crash cannot guarantee
-/// a remote radio releases PTT; independent hardware timeouts remain necessary.
-pub trait PttControl: Send {
+/// PTT is separately shareable from a sample sink. Key and release must
+/// complete by their deadlines, even when another operation is stalled.
+/// Release is idempotent and invalidates any outstanding key operation so it
+/// cannot reassert PTT after release. An error means physical state is unknown;
+/// callers must disarm, report the failure and retry as appropriate. Process
+/// death cannot guarantee remote release; use a hardware timeout as well.
+pub trait PttControl: Send + Sync {
     fn kind(&self) -> PttKind;
-    fn key(&mut self) -> Result<()>;
-    fn release(&mut self) -> Result<()>;
+    fn key(&self, deadline: Instant) -> Result<()>;
+    fn release(&self, deadline: Instant) -> Result<()>;
 }
 
 /// A write queues the entire block or returns an error; an error can occur
 /// after partial delivery. Implementations must surface underruns and device
-/// loss via write or finish. On any error the owner must immediately release
-/// PTT and abort the sink. Abort discards queued samples and is idempotent;
-/// finish drains normally and reports late errors. Neither operation keys PTT.
+/// loss via write or finish. Writes and drains must honor cancellation and
+/// finish by the deadline. On any error the owner must immediately release PTT
+/// through its independent handle and abort the sink. Abort discards queued
+/// samples, is idempotent and must finish by the deadline. Finish drains
+/// normally and reports late errors. Neither operation keys PTT.
 pub trait TxAudioSink: Send {
     fn rate_hz(&self) -> u32;
-    fn write_audio(&mut self, samples: &[f32]) -> Result<()>;
-    fn finish(&mut self) -> Result<()>;
-    fn abort(&mut self) -> Result<()>;
+    fn write_audio(&mut self, samples: &[f32], cancel: &Cancel, deadline: Instant) -> Result<()>;
+    fn finish(&mut self, cancel: &Cancel, deadline: Instant) -> Result<()>;
+    fn abort(&mut self, deadline: Instant) -> Result<()>;
 }
 
 /// The audio sink's failure, finish and abort contract also applies to IQ.
 pub trait TxIqSink: Send {
     fn rate_hz(&self) -> u32;
-    fn write_iq(&mut self, samples: &[Complex32]) -> Result<()>;
-    fn finish(&mut self) -> Result<()>;
-    fn abort(&mut self) -> Result<()>;
+    fn write_iq(&mut self, samples: &[Complex32], cancel: &Cancel, deadline: Instant)
+    -> Result<()>;
+    fn finish(&mut self, cancel: &Cancel, deadline: Instant) -> Result<()>;
+    fn abort(&mut self, deadline: Instant) -> Result<()>;
 }
