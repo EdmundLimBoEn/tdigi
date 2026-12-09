@@ -102,15 +102,25 @@ pub enum PttKind {
     Loopback,
 }
 
+/// Issued by one PTT controller and invalidated when it is released.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PttPermit {
+    pub controller_id: u64,
+    pub generation: u64,
+}
+
 /// PTT is separately shareable from a sample sink. Key and release must
-/// complete by their deadlines, even when another operation is stalled.
-/// Release is idempotent and invalidates any outstanding key operation so it
-/// cannot reassert PTT after release. An error means physical state is unknown;
-/// callers must disarm, report the failure and retry as appropriate. Process
-/// death cannot guarantee remote release; use a hardware timeout as well.
+/// complete by their deadlines, even when another operation is stalled. The
+/// owner obtains a local permit before scheduling key, serialized with its
+/// stop/arm gate. Release invalidates all previously issued permits before
+/// attempting physical release, even if that attempt fails. It is idempotent.
+/// An error means physical state is unknown; callers must disarm, report the
+/// failure and retry as appropriate. Process death cannot guarantee remote
+/// release; use a hardware timeout as well.
 pub trait PttControl: Send + Sync {
     fn kind(&self) -> PttKind;
-    fn key(&self, deadline: Instant) -> Result<()>;
+    fn prepare_key(&self) -> Result<PttPermit>;
+    fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()>;
     fn release(&self, deadline: Instant) -> Result<()>;
 }
 
