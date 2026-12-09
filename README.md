@@ -8,6 +8,7 @@ TDIGI is a multi-decoder amateur radio desktop app intended to grow into a conte
 - Current product spec: [`docs/SPEC.md`](docs/SPEC.md)
 - Historical spec: [`docs/SPEC-v1.md`](docs/SPEC-v1.md)
 - Mockup notes: [`docs/NOTES.md`](docs/NOTES.md), drafts in [`docs/mockups/`](docs/mockups/)
+- Radio and SDR interface research: [`docs/RADIOS.md`](docs/RADIOS.md)
 
 M1 provides a Rust core and a terminal FT8 decoder for recorded IQ and RTL-SDR via rtl_tcp. The Linux desktop also supports native receivers through SoapySDR. Windows supports file replay and rtl_tcp. Hardware reception is pending operator testing.
 
