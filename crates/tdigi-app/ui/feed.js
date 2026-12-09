@@ -104,7 +104,7 @@ export class Feed {
       const configured = slices.filter(slice => slice.key === mode);
       const superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== (state.planRevision ?? state.configRevision);
       const retained = superseded ? [] : records.filter(record => modeKey(record.mode) === mode &&
-        (sessionPlan(state)?.source === "file" || !sessionPlan(state)?.source || configured.some(slice => slice.dialHz === record.dialHz)));
+        (sessionPlan(state)?.source === "file" || sessionPlan(state)?.live === false || !sessionPlan(state)?.source || configured.some(slice => slice.dialHz === record.dialHz)));
       const lines = mode === "cw" ? cwLines(retained) : retained;
       const visible = this.filter.value === "cq" && mode !== "cw" ? lines.filter(cq) : lines;
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");

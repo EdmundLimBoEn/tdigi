@@ -197,6 +197,14 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
                 "web SDR requested: url={url} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
+        Source::Driver {
+            driver,
+            rate,
+            freq_hz,
+            ..
+        } => {
+            eprintln!("pending:radio.driver.summary {driver} {rate} {freq_hz} {offset}");
+        }
     }
     if source.is_live() {
         eprintln!(

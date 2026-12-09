@@ -181,7 +181,9 @@ fn start(
 
 #[tauri::command]
 fn radio_manifests() -> Vec<&'static tdigi_core::radio::registry::Manifest> {
-    tdigi_core::radio::registry::manifests().collect()
+    tdigi_core::radio::registry::manifests()
+        .filter(|manifest| manifest.visible)
+        .collect()
 }
 
 #[tauri::command]

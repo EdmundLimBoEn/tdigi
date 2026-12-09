@@ -18,6 +18,7 @@ export class ReceiverSettings {
     this.busy = false;
     this.revision = 0;
     this.sourceManifestKey = null;
+    this.sourceManifests = [];
     this.preferences = new StationPreferences(invoke, action => this.perform(action), onPreferences);
     this.pollTimer = null;
 
@@ -69,7 +70,7 @@ export class ReceiverSettings {
   }
 
   focusable() {
-    return [...el("drawer").querySelectorAll("button, input, select, summary, [tabindex]")]
+    return [...el("drawer").querySelectorAll("button, input, select, textarea, summary, [tabindex]")]
       .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
   }
 
@@ -174,6 +175,7 @@ export class ReceiverSettings {
         ? selected : manifests.find(manifest => manifest.enabled)?.id ?? "";
       this.sourceManifestKey = key;
     }
+    this.sourceManifests = manifests;
   }
 
   updateControls(receiving, commandPending) {
@@ -184,8 +186,9 @@ export class ReceiverSettings {
     el("settings").disabled = !state || this.busy;
     el("soapy-unavailable").hidden = native;
     el("kind").disabled = this.busy;
+    const generic = this.sourceManifests.some(manifest => manifest.id === kind && manifest.genericSettings);
     for (const fields of el("source-form").querySelectorAll("[data-source-kind]")) {
-      fields.hidden = fields.dataset.sourceKind !== kind;
+      fields.hidden = fields.dataset.sourceKind !== (generic ? "driver" : kind);
       fields.disabled = fields.hidden || this.busy;
     }
     const converter = el("profile").value === "converter";
@@ -195,10 +198,11 @@ export class ReceiverSettings {
     el("select-source").disabled = blocked || !kind || (kind === "soapy" && !el("device").value)
       || (kind === "webSdr" && !this.webSdrConfirmed());
     const webSdr = state?.requested?.source === "webSdr";
-    el("gain-fields").hidden = state?.requested?.source === "file" || webSdr;
+    const driver = state?.requested?.source === "driver";
+    el("gain-fields").hidden = state?.requested?.source === "file" || webSdr || driver;
     el("offset-input").disabled = this.busy || webSdr;
     if (webSdr) setValue("offset-input", 0);
-    const manual = state?.requested?.source !== "file" && !webSdr && el("gain-mode").value === "manual";
+    const manual = state?.requested?.source !== "file" && !webSdr && !driver && el("gain-mode").value === "manual";
     el("gain-input-wrap").hidden = !manual;
     el("gain-input").disabled = !manual;
     el("receiver-fields").disabled = this.busy;
@@ -256,6 +260,11 @@ export class ReceiverSettings {
         if (!this.webSdrConfirmed()) return;
         selection = { type, url: this.webSdrConsent, password: el("websdr-password").value || null,
           optedIn: true };
+      } else if (this.sourceManifests.some(manifest => manifest.id === type && manifest.genericSettings)) {
+        let settings;
+        try { settings = JSON.parse(el("driver-settings").value); }
+        catch { throw new Error("pending:radio.driver.invalid_json"); }
+        selection = { type: "driver", driver: type, settings, rateHz: number("driver-rate"), centerHz: number("driver-center") };
       } else {
         selection = { type, id: el("device").value, channel: number("channel") };
       }
@@ -271,7 +280,7 @@ export class ReceiverSettings {
   async applyReceiver() {
     const applied = await this.perform(async () => {
       const mode = el("gain-mode").value;
-      const gain = this.getState().requested.source === "file" ? null
+      const gain = ["file", "webSdr", "driver"].includes(this.getState().requested.source) ? null
         : mode === "manual" ? { manualDb: number("gain-input") } : mode;
       const receiver = { rateHz: number("rate-input"), centerHz: number("center-input"),
         offsetHz: number("offset-input"), gain };

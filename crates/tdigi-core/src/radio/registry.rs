@@ -7,6 +7,8 @@ use crate::{
 use serde::Serialize;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+mod loopback;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SampleRates {
@@ -31,6 +33,9 @@ pub struct Manifest {
     pub id: &'static str,
     pub label: &'static str,
     pub enabled: bool,
+    pub visible: bool,
+    pub live: bool,
+    pub generic_settings: bool,
     pub rx_iq: bool,
     pub rx_audio: bool,
     pub cat: bool,
@@ -44,12 +49,14 @@ pub struct Manifest {
 struct Driver {
     manifest: Manifest,
     open: fn(Source, &Cancel) -> Result<Box<dyn IqSource>>,
+    validate: Option<fn(&Source) -> Result<()>>,
 }
 
 const fn receive_manifest(
     id: &'static str,
     label: &'static str,
     enabled: bool,
+    live: bool,
     sample_rates: SampleRates,
     vendor_driver: VendorDriver,
 ) -> Manifest {
@@ -57,6 +64,9 @@ const fn receive_manifest(
         id,
         label,
         enabled,
+        visible: true,
+        live,
+        generic_settings: false,
         rx_iq: true,
         rx_audio: false,
         cat: false,
@@ -74,41 +84,50 @@ const DRIVERS: &[Driver] = &[
             "file",
             "File / receive YAML",
             true,
+            false,
             SampleRates::DspGrid,
             VendorDriver::No,
         ),
         open: open_file,
+        validate: None,
     },
     Driver {
         manifest: receive_manifest(
             "rtlTcp",
             "rtl_tcp server",
             true,
+            true,
             SampleRates::RtlTcp,
             VendorDriver::No,
         ),
         open: open_rtl,
+        validate: None,
     },
     Driver {
         manifest: receive_manifest(
             "soapy",
             "Local SDR (SoapySDR)",
             cfg!(feature = "soapy"),
+            true,
             SampleRates::DeviceDependent,
             VendorDriver::DeviceDependent,
         ),
         open: open_soapy,
+        validate: None,
     },
     Driver {
         manifest: receive_manifest(
             "webSdr",
             "pending:websdr.option",
             true,
+            true,
             SampleRates::DeviceDependent,
             VendorDriver::No,
         ),
         open: open_web_sdr,
+        validate: None,
     },
+    loopback::DRIVER,
 ];
 
 pub fn manifests() -> impl Iterator<Item = &'static Manifest> {
@@ -117,23 +136,70 @@ pub fn manifests() -> impl Iterator<Item = &'static Manifest> {
 
 pub fn enabled_source_types() -> Vec<&'static str> {
     manifests()
-        .filter(|manifest| manifest.enabled)
+        .filter(|manifest| manifest.enabled && manifest.visible)
         .map(|manifest| manifest.id)
         .collect()
 }
 
 pub fn open(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+    if matches!(&source, Source::Driver { .. }) {
+        validate_driver(&source)?;
+    }
     let id = match &source {
         Source::File { .. } => "file",
         Source::RtlTcp { .. } => "rtlTcp",
         Source::Soapy { .. } => "soapy",
         Source::WebSdr { .. } => "webSdr",
+        Source::Driver { driver, .. } => driver,
     };
     let driver = DRIVERS
         .iter()
         .find(|driver| driver.manifest.id == id)
         .ok_or("unknown receive driver")?;
-    (driver.open)(source, cancel)
+    let expected = match &source {
+        Source::Driver { rate, freq_hz, .. } => Some((*rate, *freq_hz, driver.manifest.live)),
+        _ => None,
+    };
+    let opened = (driver.open)(source, cancel)?;
+    if let Some((rate, center, live)) = expected {
+        let info = opened.info();
+        if info.rate_hz != rate || info.rf_center_hz != center || opened.is_live() != live {
+            return Err("pending:radio.driver.readback".into());
+        }
+    }
+    Ok(opened)
+}
+
+pub fn driver_manifest(id: &str) -> Option<&'static Manifest> {
+    DRIVERS
+        .iter()
+        .find(|driver| driver.manifest.id == id && driver.validate.is_some())
+        .map(|driver| &driver.manifest)
+}
+
+pub fn validate_driver(source: &Source) -> Result<()> {
+    let Source::Driver {
+        driver: id,
+        settings,
+        ..
+    } = source
+    else {
+        return Err("pending:radio.driver.invalid".into());
+    };
+    if serde_json::to_vec(&settings.0)
+        .map_err(|_| "pending:radio.driver.invalid")?
+        .len()
+        > 16_384
+    {
+        return Err("pending:radio.driver.invalid".into());
+    }
+    let driver = DRIVERS
+        .iter()
+        .find(|driver| {
+            driver.manifest.id == id && driver.validate.is_some() && driver.manifest.enabled
+        })
+        .ok_or("pending:radio.driver.unavailable")?;
+    (driver.validate.ok_or("pending:radio.driver.unavailable")?)(source)
 }
 
 fn open_file(source: Source, _: &Cancel) -> Result<Box<dyn IqSource>> {
@@ -234,5 +300,79 @@ mod tests {
             && !m.tx_audio
             && !m.cat
             && m.ptt_kinds.is_empty()));
+    }
+
+    #[test]
+    fn generic_driver_loads_from_config_and_opens_registered_receiver() {
+        let yaml = r#"
+swl: true
+source:
+  type: driver
+  driver: loopback
+  rate: 48000
+  freq_hz: 14074000
+  settings:
+    samples: 3
+    i: 0.25
+    q: -0.5
+    start_utc: "2026-12-04T12:00:00Z"
+slices:
+  - name: ft8
+    mode: FT8
+    offset_hz: 0
+    decoder: jt9
+"#;
+        let config = crate::config::parse_config(yaml).unwrap();
+        crate::config::validate(&config, false).unwrap();
+        assert_eq!(
+            enabled_source_types().contains(&"loopback"),
+            cfg!(feature = "radio-template")
+        );
+        let serialized = serde_json::to_string(&config.source).unwrap();
+        let restored: Source = serde_json::from_str(&serialized).unwrap();
+        let mut receiver = open(restored, &Cancel::new()).unwrap();
+        let block = receiver.read_block(&Cancel::new()).unwrap().unwrap();
+        assert_eq!(
+            block.samples,
+            vec![num_complex::Complex32::new(0.25, -0.5); 3]
+        );
+        assert!(receiver.read_block(&Cancel::new()).unwrap().is_none());
+    }
+
+    #[test]
+    fn generic_driver_rejects_unregistered_spoofed_and_unbounded_settings() {
+        use crate::config::DriverSettings;
+        let source = |driver: &str, settings| Source::Driver {
+            driver: driver.into(),
+            rate: 48_000,
+            freq_hz: 14_074_000,
+            settings: DriverSettings(settings),
+        };
+        let valid = serde_json::json!({"samples": 3, "i": 0.25, "q": -0.5, "start_utc": "2026-12-04T12:00:00Z"});
+        for name in ["", "file", "soapy", "unknown", "loopback\0"] {
+            assert!(
+                validate_driver(&source(name, valid.clone())).is_err(),
+                "{name:?}"
+            );
+        }
+        for samples in [1_000_001_u64, u32::MAX as u64, u64::MAX] {
+            let mut settings = valid.clone();
+            settings["samples"] = samples.into();
+            assert!(validate_driver(&source("loopback", settings)).is_err());
+        }
+        let mut settings = valid;
+        settings["password"] = "must-not-appear".into();
+        let candidate = source("loopback", settings);
+        assert!(!format!("{candidate:?}").contains("must-not-appear"));
+        let error = validate_driver(&candidate).unwrap_err().to_string();
+        assert_eq!(error, "pending:radio.driver.invalid");
+        for malformed in [
+            serde_json::Value::Null,
+            serde_json::json!([]),
+            serde_json::json!({"samples": -1, "i": 0, "q": 0, "start_utc": "bad"}),
+            serde_json::json!({"samples": 0, "i": 0, "q": 0, "start_utc": "x".repeat(20_000)}),
+        ] {
+            assert!(validate_driver(&source("loopback", malformed)).is_err());
+        }
     }
 }
