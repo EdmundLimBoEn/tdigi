@@ -7,7 +7,8 @@ export const modes = [
   { name: "JS8Call", key: "js8", columns: js8 },
   { name: "Olivia", key: "oli", columns: text },
   { name: "RTTY", key: "rtty", columns: text },
-  { name: "CW", key: "cw", columns: text }
+  { name: "CW", key: "cw", columns: text },
+  { name: "PSK31", key: "psk", columns: text }
 ];
 
 export const modeKey = mode => modes.find(item => item.name.toLowerCase() === mode.toLowerCase())?.key ?? "other";

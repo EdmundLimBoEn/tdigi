@@ -1,6 +1,6 @@
 # TDIGI
 
-TDIGI is a multi-decoder amateur radio desktop app intended to grow into a contesting station. It is receive-only (SWL) in v1. Its local IQ core takes wideband IQ from an SDR, `rtl_tcp`, or a recorded file, splits it into narrow USB audio slices, and collects FT8, FT4 and CW decodes.
+TDIGI is a multi-decoder amateur radio desktop app intended to grow into a contesting station. It is receive-only (SWL) in v1. Its local IQ core takes wideband IQ from an SDR, `rtl_tcp`, or a recorded file, splits it into narrow USB audio slices, and collects FT8, FT4, CW, JS8Call, RTTY, PSK31 and Olivia decodes.
 
 **v1 has no transmit code paths.** No PTT, no CAT-TX, no TX audio, no decoder TX APIs.
 
@@ -29,6 +29,12 @@ cannot verify the new centre (such as stock rtl_tcp), the app pauses
 frequency-labelled decodes rather than attributing IQ to an unverified
 frequency. Speaker playback and physical tuner settling are not yet
 hardware-qualified.
+
+For the added modes, see the [JS8/continuous receiver guide](helpers/js8/README.md)
+and [mixed-mode RTL-TCP example](examples/m4-a2-rtl-tcp.yaml). JS8 requires a
+separately installed, pinned JS8Call 2.2 WAV decoder and receive text adapter.
+RTTY (US Baudot 45.45/170), BPSK31 and Olivia (8/500 or 16/500) are built in;
+each uses a tuned, independently configured 1500 Hz audio channel.
 
 Dependencies must be free and open source. IC-7760 integration is the first planned radio target; its dedicated I/Q driver requires further licence review. SDRplay's closed API and Xiegu G90 I/Q input remain out of scope for v1.
 

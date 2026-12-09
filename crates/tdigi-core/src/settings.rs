@@ -486,6 +486,7 @@ impl Settings {
             Mode::Ft8 => 0,
             Mode::Ft4 => 1,
             Mode::Cw => 2,
+            _ => 3,
         });
         rows
     }

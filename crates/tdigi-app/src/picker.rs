@@ -134,6 +134,8 @@ pub struct RequestedSlice {
     pub dial_hz: i64,
     pub decoder: String,
     pub decoder_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -731,6 +733,7 @@ impl Applied {
                 dial_hz: center_hz + slice.offset_hz,
                 decoder: slice.decoder.clone(),
                 decoder_available: false,
+                profile: slice.mode.profile(),
             })
             .collect();
         let planned_slices = if self.config.source.is_live()
@@ -751,6 +754,7 @@ impl Applied {
                     dial_hz,
                     decoder: "js8call".into(),
                     decoder_available: false,
+                    profile: None,
                 })
                 .into_iter()
                 .collect()

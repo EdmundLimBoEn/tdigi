@@ -16,7 +16,7 @@ use tdigi_core::{
     Cancel, Decode, Session, SessionStats,
     session::{
         CentreRetune, CwRecord, Monitor, MonitorControl, ReceiveRecord, RfContext, SessionEvent,
-        SessionProgress, SliceState, VfoState,
+        SessionProgress, SliceState, TextRecord, VfoState,
     },
 };
 use tdigi_core::{
@@ -96,6 +96,12 @@ pub struct Record {
     confidence: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tone_hz: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    segment: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    js8: Option<tdigi_core::js8::Js8Metadata>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fragment_index: Option<u64>,
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     parsed_message: Option<ParsedMessage>,
@@ -129,6 +135,9 @@ impl Record {
             confidence: None,
             tone_hz: None,
             parsed_message,
+            segment: None,
+            fragment_index: None,
+            js8: decode.js8,
             message: decode.message,
             low_confidence: Some(decode.low_confidence),
             off_air: decode.off_air,
@@ -138,6 +147,37 @@ impl Record {
             },
         }
     }
+    fn new_text(session_id: u64, sequence: u64, ordinal: u64, record: TextRecord) -> Self {
+        Self {
+            session_id,
+            sequence,
+            ordinal,
+            rf_context: None,
+            slot_utc: record.event.utc.format(&Rfc3339).unwrap_or_default(),
+            mark_start_utc: None,
+            slice: record.slice,
+            mode: record.mode.to_string(),
+            dial_hz: record.dial_hz,
+            df_hz: record.event.audio_hz,
+            snr_db: None,
+            dt_s: None,
+            wpm: None,
+            confidence: None,
+            tone_hz: None,
+            segment: Some(record.segment),
+            js8: None,
+            fragment_index: Some(record.event.fragment_index),
+            message: record.event.text,
+            parsed_message: None,
+            low_confidence: None,
+            off_air: None,
+            provenance: match record.provenance {
+                tdigi_core::decoder::Provenance::Live => "live",
+                tdigi_core::decoder::Provenance::Replay => "replay",
+            },
+        }
+    }
+
     fn new_cw(session_id: u64, sequence: u64, ordinal: u64, record: CwRecord) -> Self {
         Self {
             session_id,
@@ -156,6 +196,9 @@ impl Record {
             confidence: Some(record.event.confidence),
             tone_hz: Some(record.event.tone_hz),
             parsed_message: None,
+            segment: Some(record.segment),
+            fragment_index: None,
+            js8: None,
             message: record.event.text,
             low_confidence: None,
             off_air: None,
@@ -180,6 +223,8 @@ pub struct Counters {
     slots_failed_by_slice: std::collections::BTreeMap<String, u64>,
     clipped_samples: u64,
     cw_events_dropped: BTreeMap<String, u64>,
+    audio_blocks_dropped_by_slice: BTreeMap<String, u64>,
+    text_events_dropped: BTreeMap<String, u64>,
     digital_events_dropped: BTreeMap<String, u64>,
 }
 impl From<SessionStats> for Counters {
@@ -195,6 +240,8 @@ impl From<SessionStats> for Counters {
             slots_failed_by_slice: stats.slots_failed_by_slice,
             clipped_samples: stats.clipped_samples,
             cw_events_dropped: stats.cw_events_dropped,
+            audio_blocks_dropped_by_slice: stats.audio_blocks_dropped_by_slice,
+            text_events_dropped: stats.text_events_dropped,
             digital_events_dropped: stats.digital_events_dropped,
         }
     }
@@ -333,6 +380,9 @@ impl Snapshot {
                 decode,
                 parsed,
             ),
+            ReceiveRecord::Text(record) => {
+                Record::new_text(self.session_id, self.sequence, self.decoded_records, record)
+            }
             ReceiveRecord::Cw(record) => {
                 Record::new_cw(self.session_id, self.sequence, self.decoded_records, record)
             }
@@ -376,10 +426,7 @@ fn decoder_for_slices(
     resource: &Path,
     fallback: Option<&Path>,
 ) -> Result<PathBuf, CommandError> {
-    let decoder_path = if slices
-        .iter()
-        .all(|slice| slice.mode == tdigi_core::decoder::Mode::Cw)
-    {
+    let decoder_path = if slices.iter().all(|slice| !slice.mode.is_jt9()) {
         PathBuf::new()
     } else {
         discovery::discover(
@@ -2062,6 +2109,7 @@ mod tests {
                 low_confidence: false,
                 off_air: None,
                 provenance: tdigi_core::decoder::Provenance::Replay,
+                js8: None,
             });
         }
         assert_eq!(state.decoded_records, 501);
@@ -2084,6 +2132,7 @@ mod tests {
             low_confidence: false,
             off_air: None,
             provenance: tdigi_core::decoder::Provenance::Replay,
+            js8: None,
         });
         let json = serde_json::to_value(&state.records[0]).unwrap();
         assert_eq!(json["mode"], "FT4");
@@ -2095,6 +2144,7 @@ mod tests {
     fn cw_record_exposes_measured_metadata_without_slot_metrics() {
         let mut state = Snapshot::default();
         state.record_received(ReceiveRecord::Cw(CwRecord {
+            segment: 0,
             slice: "cw".into(),
             dial_hz: 14_039_300,
             provenance: tdigi_core::decoder::Provenance::Replay,
@@ -2140,6 +2190,7 @@ mod tests {
                     low_confidence: false,
                     off_air: None,
                     provenance: tdigi_core::decoder::Provenance::Replay,
+                    js8: None,
                 });
             }
             inner.state.spectrum_sequence = 1;

@@ -295,6 +295,38 @@ No new static UI wording. Existing “Requested settings” / “rtl_tcp has no 
 | Desktop retune | missing pending receive plan |
 | Desktop config | Invalid config path |
 
+## JS8 receive integration
+
+The JS8 panel uses the mockup's UTC/SNR/Freq/Call/Message headings. Plain data
+has no sender field; its Call cell remains empty.
+
+| Location | Text / format | Purpose |
+| --- | --- | --- |
+| JS8 helper configuration | JS8 frame helper must be version 2.2.0 | Reject a mismatched codec. |
+| JS8 backend | not a JS8 mode; JS8 requires a complete aligned slot | Reject unsupported mode and incomplete UTC slots. |
+| JS8 decoder diagnostics | unexpected JS8 frame; invalid JS8 frame; invalid JS8 flag; duplicate JS8 completion; JS8 completion count mismatch; malformed JS8 text helper response | Report malformed backend output rather than displaying packed tokens. |
+| Shared decoder diagnostics | decoder executable {path} was not found; decoder timed out; decoder exited; decoder output pipes did not close; decoder stdout exceeded its limit | Use mode-independent process errors for JT9 and JS8. |
+
+## Continuous text receivers
+
+| Location | Text / format | Purpose |
+| --- | --- | --- |
+| Core API | text receiver requires contiguous 12 kHz audio; not a streaming text mode | Reject an incorrect audio format or mode. |
+| Core API | streaming mode is not a slotted mode; streaming reception requires the receive-record callback | Generalize existing CW-only errors for text modes. |
+| CLI output | `{utc} {mode} {slice} {dial} {audio} Hz {text}` | Report a received character with nominal audio frequency, without inventing SNR or timing. |
+
+| Location | Text / format | Purpose |
+| --- | --- | --- |
+| Olivia receiver | Olivia receiver initialization failed; Olivia receiver processing failed | Surface a native RX helper error. |
+
+PSK31 reuses the mockup's engine label and uses the streaming Text table.
+Palette follows mockup 1 exactly (Edmund t612u).
+
+| Location | Text / format | Purpose |
+| --- | --- | --- |
+| JS8 tooltip | Incomplete frame sequence | A partial or checksum-rejected message is visually distinguished. |
+| Mode panel metadata | Normal / Fast / Turbo / Slow; 45.45 baud; 31.25 baud; 8/500; 16/500 | Actual configured profiles, never simulated activity. |
+
 ## Palette decision
 
 Palette follows mockup 1 exactly (Edmund t612u). The permanent SWL banner wording and omission of the second mockup span remain pending Edmund.
