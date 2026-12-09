@@ -333,9 +333,8 @@ assert panel["rows"][0]["message"] == "CQ TEST 73", panel
 psk = run("psk.yaml", "psk-replay.json", capture="tdigi-psk31-replay.png")
 assert psk["phase"] == "finished" and psk["error"] is None, psk
 assert "".join(r["message"] for r in psk["records"]) == "CQ TEST 73", psk
-panel, = [p for p in psk["layout"]["panels"] if p["mode"] == "PSK31"]
-assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "Freq", "Text"], panel
-assert panel["rows"][0]["message"] == "CQ TEST 73", panel
+# The PSK31 pane is hidden once its finished session is inactive, so it is absent from the visible layout.
+assert not [p for p in psk["layout"]["panels"] if p["mode"] == "PSK31"], psk["layout"]["panels"]
 
 for tones in (8, 16):
     oli = run(f"olivia{tones}.yaml", f"olivia{tones}-replay.json", capture=f"tdigi-olivia{tones}-replay.png")
