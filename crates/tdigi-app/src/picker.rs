@@ -521,12 +521,12 @@ impl Applied {
                         return Err(config_error("pending:radio.audio.invalid_channels"));
                     }
                     let serial = tdigi_core::radio::ic7760::SerialTransport::open(&port, baud)
-                        .map_err(config_error)?;
+                        .map_err(|_| config_error("pending:ic7760.control_failed"))?;
                     let mut radio = tdigi_core::radio::ic7760::Ic7760::new(serial, address);
                     let freq_hz = i64::try_from(
                         radio
                             .frequency(&tdigi_core::radio::interfaces::ReceiverId(receiver.clone()))
-                            .map_err(config_error)?,
+                            .map_err(|_| config_error("pending:ic7760.control_failed"))?,
                     )
                     .map_err(config_error)?;
                     let source = Source::Ic7760 {

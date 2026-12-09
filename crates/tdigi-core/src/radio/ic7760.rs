@@ -187,7 +187,8 @@ impl crate::source::IqSource for RadioAudioSource {
         if Instant::now() >= self.next_check {
             if self
                 .radio
-                .with_radio(|radio| radio.frequency(&self.receiver))?
+                .with_radio(|radio| radio.frequency(&self.receiver))
+                .map_err(|_| "pending:ic7760.control_failed")?
                 != self.frequency_hz
             {
                 return Err("pending:ic7760.frequency_changed".into());
@@ -880,6 +881,44 @@ mod tests {
         ptt.release(deadline).unwrap();
         drop(ptt);
         assert!(PttHandle::enable_shared(shared, PttKind::Cat).is_ok());
+    }
+
+    #[test]
+    fn adversarial_permit_sequences_never_rekey_after_release() {
+        let shared = SharedRadio::new(Ic7760::new(Simulator::default(), ADDRESS));
+        let ptt = PttHandle::enable_shared(shared.clone(), PttKind::Cat).unwrap();
+        let mut permits = vec![(ptt.prepare_key().unwrap(), 0u64)];
+        let mut generation = 0u64;
+        let mut transmitting = false;
+        let mut seed = 0x7b39_1e57u32;
+        for _ in 0..256 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let deadline = Instant::now() + Duration::from_secs(1);
+            match seed % 3 {
+                0 => permits.push((ptt.prepare_key().unwrap(), generation)),
+                1 => {
+                    let (permit, issued) = permits[seed as usize % permits.len()];
+                    let result = ptt.key(permit, deadline);
+                    assert_eq!(result.is_ok(), issued == generation);
+                    if issued == generation {
+                        transmitting = true;
+                    }
+                }
+                _ => {
+                    ptt.release(deadline).unwrap();
+                    generation += 1;
+                    transmitting = false;
+                }
+            }
+            assert_eq!(
+                shared.with_radio(|radio| radio.tx_active()).unwrap(),
+                transmitting
+            );
+        }
+        ptt.release(Instant::now() + Duration::from_secs(1))
+            .unwrap();
     }
 
     #[test]

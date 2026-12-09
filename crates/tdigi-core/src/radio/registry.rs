@@ -240,16 +240,20 @@ fn open_ic7760(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
         return Err("pending:ic7760.invalid_settings".into());
     };
     let receiver = crate::radio::interfaces::ReceiverId(receiver);
-    let serial = crate::radio::ic7760::SerialTransport::open(&port, baud)?;
+    let serial = crate::radio::ic7760::SerialTransport::open(&port, baud)
+        .map_err(|_| "pending:ic7760.control_failed")?;
     let mut radio = crate::radio::ic7760::Ic7760::new(serial, address);
-    let observed = radio.frequency(&receiver)?;
+    let observed = radio
+        .frequency(&receiver)
+        .map_err(|_| "pending:ic7760.control_failed")?;
     if observed != freq_hz as u64 {
         return Err("pending:ic7760.frequency_changed".into());
     }
     if cancel.is_cancelled() {
         return Err("pending:radio.audio.cancelled".into());
     }
-    let mut audio = crate::radio::audio_input::open_channels(audio_device, vec![audio_channel])?;
+    let mut audio = crate::radio::audio_input::open_channels(audio_device, vec![audio_channel])
+        .map_err(|_| "pending:radio.audio.input_failed")?;
     let audio = audio.remove(0);
     let started_utc = audio.started_utc();
     use crate::radio::interfaces::AudioSource;
