@@ -124,15 +124,6 @@ pub struct LoopbackAudioSink {
     stopped: Arc<AtomicBool>,
 }
 
-impl LoopbackAudioSink {
-    pub fn stop_handle(&self) -> LoopbackAudioStop {
-        LoopbackAudioStop {
-            stopped: self.stopped.clone(),
-            audio: self.audio.clone(),
-        }
-    }
-}
-
 pub struct LoopbackAudioStop {
     stopped: Arc<AtomicBool>,
     audio: Arc<Mutex<Vec<f32>>>,
@@ -244,6 +235,12 @@ impl TxAudioSink for LoopbackAudioSink {
     fn rate_hz(&self) -> u32 {
         self.rate_hz
     }
+    fn stop_handle(&self) -> Arc<dyn TxAudioStop> {
+        Arc::new(LoopbackAudioStop {
+            stopped: self.stopped.clone(),
+            audio: self.audio.clone(),
+        })
+    }
     fn write_audio(&mut self, samples: &[f32], cancel: &Cancel, deadline: Instant) -> Result<()> {
         ready(cancel, deadline)?;
         if self.stopped.load(Ordering::Acquire) {
@@ -276,7 +273,7 @@ pub struct LoopbackRadio {
     input: Vec<Complex32>,
     position: usize,
     rig: RigState,
-    audio: Vec<f32>,
+    audio: LoopbackAudioSink,
     iq: Vec<Complex32>,
 }
 
@@ -297,13 +294,22 @@ impl LoopbackRadio {
                 power: Some(PowerSetting::Milliwatts(0)),
                 ptt: false,
             },
-            audio: Vec::new(),
+            audio: LoopbackAudioSink {
+                rate_hz: info.rate_hz,
+                audio: Arc::default(),
+                stopped: Arc::default(),
+            },
             iq: Vec::new(),
         })
     }
 
-    pub fn captured_audio(&self) -> &[f32] {
-        &self.audio
+    pub fn captured_audio(&self) -> Result<Vec<f32>> {
+        Ok(self
+            .audio
+            .audio
+            .try_lock()
+            .map_err(|_| "loopback capture busy")?
+            .clone())
     }
     pub fn captured_iq(&self) -> &[Complex32] {
         &self.iq
@@ -369,19 +375,17 @@ impl TxAudioSink for LoopbackRadio {
     fn rate_hz(&self) -> u32 {
         self.info.rate_hz
     }
+    fn stop_handle(&self) -> Arc<dyn TxAudioStop> {
+        self.audio.stop_handle()
+    }
     fn write_audio(&mut self, samples: &[f32], cancel: &Cancel, deadline: Instant) -> Result<()> {
-        ready(cancel, deadline)?;
-        if samples.iter().any(|s| !s.is_finite()) {
-            return Err("nonfinite audio sample".into());
-        }
-        self.audio.extend_from_slice(samples);
-        Ok(())
+        self.audio.write_audio(samples, cancel, deadline)
     }
     fn finish(&mut self, cancel: &Cancel, deadline: Instant) -> Result<()> {
-        ready(cancel, deadline)
+        self.audio.finish(cancel, deadline)
     }
     fn abort(&mut self, deadline: Instant) -> Result<()> {
-        ready(&Cancel::new(), deadline)
+        self.audio.abort(deadline)
     }
 }
 
@@ -448,6 +452,15 @@ mod tests {
         );
         assert_eq!(radio.captured_audio().unwrap(), [0.1, -0.1]);
         stop.stop(deadline()).unwrap();
+        let mut next: Box<dyn TxAudioSink> = Box::new(radio.audio_sink(48_000).unwrap());
+        next.write_audio(&[0.4], &Cancel::new(), deadline())
+            .unwrap();
+        next.stop_handle().stop(deadline()).unwrap();
+        assert!(
+            next.write_audio(&[0.5], &Cancel::new(), deadline())
+                .is_err()
+        );
+        assert_eq!(radio.captured_audio().unwrap(), [0.1, -0.1, 0.4]);
         let old = ptt.prepare_key().unwrap();
         ptt.release(deadline()).unwrap();
         assert!(ptt.key(old, deadline()).is_err());
@@ -533,7 +546,7 @@ mod tests {
         assert_eq!(radio.info(), info);
         assert_eq!(radio.state().unwrap().frequency_hz, 7_074_000);
         assert!(radio.state().unwrap().split && radio.state().unwrap().ptt);
-        assert_eq!(radio.captured_audio(), &[0.25, -0.5]);
+        assert_eq!(radio.captured_audio().unwrap(), [0.25, -0.5]);
         assert_eq!(radio.captured_iq(), &[sample]);
     }
 
@@ -554,7 +567,7 @@ mod tests {
                 .write_audio(&[1.0, f32::NAN], &Cancel::new(), deadline())
                 .is_err()
         );
-        assert!(radio.captured_audio().is_empty());
+        assert!(radio.captured_audio().unwrap().is_empty());
         assert!(
             radio
                 .write_iq(
