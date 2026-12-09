@@ -112,7 +112,7 @@ async function flushBand() {
   if (queuedBand == null || commandPending || state?.retuning || drawer.busy || ["starting", "stopping"].includes(state?.phase)) return;
   const meters = queuedBand;
   queuedBand = null;
-  if (state?.requested?.source === "file" || !state?.requested) return;
+  if (state?.requested?.source === "file" || state?.requested?.live === false || !state?.requested) return;
   inFlightBand = meters;
   await runCommand("select_band", { meters, expectedRevision: state.configRevision });
   if (!state.retuning && inFlightBand === meters) inFlightBand = null;
@@ -125,7 +125,7 @@ function updateControls() {
   el("stop").disabled = !receiving || state.phase === "stopping" || commandPending;
   drawer.updateControls(Boolean(receiving), commandPending);
   for (const button of el("bands").children) {
-    button.disabled = !state?.requested || state.requested.source === "file" || drawer.busy;
+    button.disabled = !state?.requested || state.requested.source === "file" || state.requested.live === false || drawer.busy;
     const pending = Number(button.dataset.meters) === (queuedBand ?? inFlightBand);
     button.classList.toggle("pending", pending);
     button.setAttribute("aria-busy", String(pending));
@@ -170,16 +170,17 @@ function render(snapshot) {
   const gain = formatGain(selectedPlan?.gain);
   text("gain", effective?.gainDb == null ? gain : (selectedPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
   const sourceNames = { file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "pending:websdr.name" };
-  const label = selectedPlan ? sourceNames[selectedPlan.source] + " · " + selectedPlan.label : "Choose a source in Settings.";
+  const sourceName = plan => plan?.source === "driver" ? plan.label : sourceNames[plan?.source];
+  const label = selectedPlan ? sourceName(selectedPlan) + (selectedPlan.source === "driver" ? "" : " · " + selectedPlan.label) : "Choose a source in Settings.";
   const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== (state.planRevision ?? state.configRevision)
-    ? " · Next: " + sourceNames[requested.source] + " · " + mhz(requested.dialHz) : "";
+    ? " · Next: " + sourceName(requested) + " · " + mhz(requested.dialHz) : "";
   const shortDevice = selectedPlan?.label.split(" — ")[0].split(" · RX")[0];
-  text("source", selectedPlan ? (selectedPlan.source === "soapy" ? shortDevice : sourceNames[selectedPlan.source]) : label);
+  text("source", selectedPlan ? (selectedPlan.source === "soapy" ? shortDevice : sourceName(selectedPlan)) : label);
   el("source").title = label + next;
-  const receiver = selectedPlan?.source === "soapy" ? shortDevice : plan && sourceNames[plan.source];
+  const receiver = selectedPlan?.source === "soapy" ? shortDevice : plan && sourceName(plan);
   text("receiver-status", [receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s", plan ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent, ...(state.decodingPaused && state.phase === "running" ? ["Requested settings"] : [])].join(" · "));
   el("receiver-status").title = el("receiver-status").textContent;
-  const isLive = plan && plan.source !== "file";
+  const isLive = plan && plan.source !== "file" && plan.live !== false;
   if (effective?.readback === "driver" && selectedPlan) {
     text("config-label", "Device readback shown above. Requested " + mhz(selectedPlan.centerHz) +
       " center · " + formatRate(selectedPlan.rateHz) + " · " + gain + " gain.");
@@ -319,7 +320,7 @@ function observe() {
 }
 
 function txControls() {
-  return [...document.querySelectorAll("button, input, select, [role=button]")].filter(node => {
+  return [...document.querySelectorAll("button, input, select, textarea, [role=button]")].filter(node => {
     const associated = [...(node.labels ?? [])].map(label => label.textContent);
     for (const id of (node.getAttribute("aria-labelledby") ?? "").split(/\s+/)) {
       if (id) associated.push(el(id)?.textContent);

@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tdigi_core::{
     Cancel,
-    config::{Config, Profile, Slice, SoapyGain, Source, open_source, validate_desktop},
+    config::{
+        Config, DriverSettings, Profile, Slice, SoapyGain, Source, open_source, validate_desktop,
+    },
     decoder::Mode,
     settings::Settings,
     source::{Gain, IqSource},
@@ -16,11 +18,6 @@ use tdigi_core::source::soapy::{self, DeviceDescriptor, SoapySource};
 #[cfg(not(feature = "soapy"))]
 #[derive(Clone, Serialize)]
 pub enum Capabilities {}
-
-#[cfg(feature = "soapy")]
-pub const ENABLED: &[&str] = &["file", "rtlTcp", "soapy", "webSdr"];
-#[cfg(not(feature = "soapy"))]
-pub const ENABLED: &[&str] = &["file", "rtlTcp", "webSdr"];
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -75,6 +72,12 @@ pub enum Selection {
         password: Option<String>,
         opted_in: bool,
     },
+    Driver {
+        driver: String,
+        settings: serde_json::Value,
+        rate_hz: u32,
+        center_hz: i64,
+    },
 }
 
 #[derive(Deserialize)]
@@ -98,6 +101,7 @@ pub struct Receiver {
 #[serde(rename_all = "camelCase")]
 pub struct Requested {
     pub source: &'static str,
+    pub live: bool,
     pub direct_sampling: bool,
     pub label: String,
     pub rate_hz: u32,
@@ -460,6 +464,26 @@ impl Applied {
                 };
                 Self::new(receive_plan(source, 0), None)
             }
+            Selection::Driver {
+                driver,
+                settings,
+                rate_hz,
+                center_hz,
+            } => {
+                let manifest = tdigi_core::radio::registry::driver_manifest(&driver)
+                    .filter(|manifest| manifest.enabled && manifest.visible)
+                    .ok_or_else(|| config_error("pending:radio.driver.unavailable"))?;
+                if !manifest.generic_settings {
+                    return Err(config_error("pending:radio.driver.invalid"));
+                }
+                let source = Source::Driver {
+                    driver,
+                    rate: rate_hz,
+                    freq_hz: center_hz,
+                    settings: DriverSettings(settings),
+                };
+                Self::new(receive_plan(source, 0), None)
+            }
         };
         applied.validate()?;
         Ok(applied)
@@ -578,6 +602,12 @@ impl Applied {
             Source::WebSdr {
                 url, rate, freq_hz, ..
             } => ("webSdr", url.clone(), *rate, *freq_hz, None),
+            Source::Driver {
+                driver,
+                rate,
+                freq_hz,
+                ..
+            } => ("driver", driver.clone(), *rate, *freq_hz, None),
             Source::Soapy {
                 driver,
                 serial,
@@ -641,6 +671,7 @@ impl Applied {
             Vec::new()
         };
         Requested {
+            live: self.config.source.is_live(),
             direct_sampling: matches!(
                 self.config.source,
                 Source::RtlTcp {

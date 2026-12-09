@@ -5,7 +5,7 @@ use crate::{
     decoder::{Depth, Mode},
     slice::validate_channel,
     source::{
-        FileFormat, FileSource, Gain, IqSource, ReceiverProfile, RtlConfig, RtlSource, SourceInfo,
+        Gain, IqSource, ReceiverProfile, RtlConfig,
         kiwi::{KiwiIqConfig, ReceiverPassword},
     },
 };
@@ -111,6 +111,24 @@ pub enum Source {
         #[serde(default)]
         opted_in: bool,
     },
+    Driver {
+        driver: String,
+        rate: u32,
+        freq_hz: i64,
+        settings: DriverSettings,
+    },
+}
+
+/// Driver configuration is redacted from diagnostic Debug output. Driver
+/// settings are persisted as ordinary configuration and must not hold secrets.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct DriverSettings(pub serde_json::Value);
+
+impl std::fmt::Debug for DriverSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<driver settings>")
+    }
 }
 
 fn kiwi_low_cut() -> i32 {
@@ -195,7 +213,13 @@ pub(crate) fn local_soapy_driver(driver: &str) -> bool {
 
 impl Source {
     pub fn is_live(&self) -> bool {
-        !matches!(self, Self::File { .. })
+        match self {
+            Self::File { .. } => false,
+            Self::Driver { driver, .. } => {
+                crate::radio::registry::driver_manifest(driver).is_none_or(|m| m.live)
+            }
+            _ => true,
+        }
     }
 
     pub fn rate_and_center(&self) -> (u32, i64) {
@@ -203,7 +227,8 @@ impl Source {
             Self::File { rate, freq_hz, .. }
             | Self::RtlTcp { rate, freq_hz, .. }
             | Self::Soapy { rate, freq_hz, .. }
-            | Self::WebSdr { rate, freq_hz, .. } => (*rate, *freq_hz),
+            | Self::WebSdr { rate, freq_hz, .. }
+            | Self::Driver { rate, freq_hz, .. } => (*rate, *freq_hz),
         }
     }
 
@@ -239,6 +264,7 @@ impl Source {
             Self::WebSdr { .. } => {
                 self.kiwi_config()?;
             }
+            Self::Driver { .. } => crate::radio::registry::validate_driver(self)?,
         }
         Ok(())
     }
@@ -393,6 +419,17 @@ impl Config {
                 *new_rate = rate;
                 *new_center = freq_hz;
             }
+            Source::Driver {
+                rate: new_rate,
+                freq_hz: new_center,
+                ..
+            } => {
+                if gain.is_some() {
+                    return Err("pending:radio.driver.no_gain".into());
+                }
+                *new_rate = rate;
+                *new_center = freq_hz;
+            }
         }
         validate_desktop(&next)?;
         *self = next;
@@ -538,7 +575,8 @@ pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Resul
 }
 
 #[cfg(not(feature = "soapy"))]
-const NO_SOAPY: &str = "SoapySDR is unavailable in this build. Select an IQ file or rtl_tcp.";
+pub(crate) const NO_SOAPY: &str =
+    "SoapySDR is unavailable in this build. Select an IQ file or rtl_tcp.";
 
 pub fn validate_desktop(config: &Config) -> Result<()> {
     if matches!(config.source, Source::RtlTcp { bias_tee: true, .. }) {
@@ -552,48 +590,7 @@ pub fn validate_desktop(config: &Config) -> Result<()> {
 }
 
 pub fn open_source(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
-    Ok(match source {
-        Source::File {
-            path,
-            format,
-            rate,
-            freq_hz,
-            start_utc,
-        } => Box::new(FileSource::open(
-            &path,
-            match format {
-                Format::Cf32le => FileFormat::Cf32le,
-                Format::S16le => FileFormat::S16le,
-            },
-            SourceInfo {
-                rate_hz: rate,
-                rf_center_hz: freq_hz,
-                start_utc: OffsetDateTime::parse(&start_utc, &Rfc3339)?,
-            },
-        )?),
-        Source::RtlTcp { .. } => Box::new(RtlSource::connect(source.rtl_config()?, cancel)?),
-        #[cfg(feature = "soapy")]
-        Source::Soapy {
-            driver,
-            serial,
-            channel,
-            rate,
-            freq_hz,
-            gain,
-        } => {
-            use crate::source::soapy::{SoapySource, resolve};
-            let device = resolve(&driver, &serial, cancel)?;
-            Box::new(SoapySource::open(
-                &device, channel, rate, freq_hz, gain, cancel,
-            )?)
-        }
-        #[cfg(not(feature = "soapy"))]
-        Source::Soapy { .. } => return Err(NO_SOAPY.into()),
-        Source::WebSdr { .. } => Box::new(crate::source::kiwi::KiwiIqSource::connect(
-            source.kiwi_config()?,
-            cancel,
-        )?),
-    })
+    crate::radio::registry::open(source, cancel)
 }
 
 #[cfg(test)]

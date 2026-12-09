@@ -19,6 +19,39 @@ fn receiver(rate_hz: u32, center_hz: i64) -> Receiver {
     }
 }
 
+#[cfg(feature = "radio-template")]
+#[test]
+fn generic_driver_selection_opens_the_registered_receiver() {
+    let selection = Selection::Driver {
+        driver: "loopback".into(),
+        rate_hz: 48_000,
+        center_hz: 14_074_000,
+        settings: serde_json::json!({"samples": 3, "i": 0.25, "q": -0.5, "start_utc": "2026-12-04T12:00:00Z"}),
+    };
+    let controller = Controller::default();
+    let state = controller.select_source(0, selection).unwrap();
+    let requested = state.requested.unwrap();
+    assert_eq!(requested.source, "driver");
+    assert!(!requested.live);
+    assert_eq!(requested.label, "loopback");
+    let cancel = Cancel::new();
+    let mut source = controller
+        .0
+        .lock()
+        .unwrap()
+        .applied
+        .as_ref()
+        .unwrap()
+        .open(&cancel)
+        .unwrap();
+    assert_eq!(source.info().rf_center_hz, 14_074_000);
+    assert_eq!(
+        source.read_block(&cancel).unwrap().unwrap().samples.len(),
+        3
+    );
+    assert!(source.read_block(&cancel).unwrap().is_none());
+}
+
 #[test]
 fn selected_source_and_band_are_persisted_atomically() {
     let temp = tempfile::tempdir().unwrap();

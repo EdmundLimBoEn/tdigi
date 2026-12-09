@@ -21,6 +21,7 @@ tungstenite = { version = "=0.30.0", default-features = false, features = ["hand
 
 [features]
 soapy = ["dep:soapysdr"]
+radio-template = []
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

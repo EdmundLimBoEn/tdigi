@@ -67,6 +67,10 @@ pub trait IqSource: Send {
     fn is_live(&self) -> bool {
         false
     }
+    /// Real-valued AF adapted for decoding has no independently tunable IQ span.
+    fn is_audio(&self) -> bool {
+        false
+    }
     fn tuning_capability(&self) -> TuningCapability {
         TuningCapability::Fixed
     }
