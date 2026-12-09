@@ -28,6 +28,36 @@
       "source_version": "41.0-1ubuntu1"
     },
     {
+      "package": "libasound2-data",
+      "version": "1.2.6.1-1ubuntu1",
+      "arch": "all",
+      "file": "pool/main/a/alsa-lib/libasound2-data_1.2.6.1-1ubuntu1_all.deb",
+      "bytes": 19120,
+      "sha256": "53298d54c1b904ae0d28ef7e734844abcf134b58096bb0d079870bba20410880",
+      "source": "alsa-lib",
+      "source_version": "1.2.6.1-1ubuntu1"
+    },
+    {
+      "package": "libasound2-dev",
+      "version": "1.2.6.1-1ubuntu1",
+      "arch": "amd64",
+      "file": "pool/main/a/alsa-lib/libasound2-dev_1.2.6.1-1ubuntu1_amd64.deb",
+      "bytes": 109508,
+      "sha256": "c302d0f11457c4b95943b029520505613079ca6c34e2ae18ba1b4b53bf0de7df",
+      "source": "alsa-lib",
+      "source_version": "1.2.6.1-1ubuntu1"
+    },
+    {
+      "package": "libasound2",
+      "version": "1.2.6.1-1ubuntu1",
+      "arch": "amd64",
+      "file": "pool/main/a/alsa-lib/libasound2_1.2.6.1-1ubuntu1_amd64.deb",
+      "bytes": 389902,
+      "sha256": "cb208a762817bde5b83d1d52b7b89c747e9b484c857ea114bf97bacc1b29ecae",
+      "source": "alsa-lib",
+      "source_version": "1.2.6.1-1ubuntu1"
+    },
+    {
       "package": "libapparmor1",
       "version": "3.0.4-2ubuntu2.5",
       "arch": "amd64",
@@ -4959,6 +4989,9 @@
     "libarchive13\tamd64\t3.6.0-1ubuntu1.9",
     "libargon2-1\tamd64\t0~20171227-0.3",
     "libasan6\tamd64\t11.4.0-1ubuntu1~22.04.3",
+    "libasound2\tamd64\t1.2.6.1-1ubuntu1",
+    "libasound2-data\tall\t1.2.6.1-1ubuntu1",
+    "libasound2-dev\tamd64\t1.2.6.1-1ubuntu1",
     "libaspell15\tamd64\t0.60.8-4build1",
     "libassuan0\tamd64\t2.5.5-1build1",
     "libasyncns0\tamd64\t0.8-6build2",

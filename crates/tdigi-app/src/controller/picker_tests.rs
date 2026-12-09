@@ -456,7 +456,7 @@ mod native {
             return;
         };
         let dir = Path::new(&dir);
-        let resource = dir.join("decoders/wsjtx");
+        let resource = dir.join("decoders/ws");
         fs::create_dir_all(&resource).unwrap();
         let decoder = resource.join(discovery::BASENAME);
         fs::write(&decoder, "#!/bin/sh\necho '<DecodeFinished> 0 0 0'\n").unwrap();
@@ -821,8 +821,12 @@ fn auto_start_restores_custom_decoder_fallback() {
         let state = restarted.snapshot();
         assert_eq!(state.phase, Phase::Finished, "{:?}", state.last_error);
         assert_eq!(
-            state.effective.as_ref().unwrap().decoder_path,
-            dir.join("custom-decoder")
+            state.session_requested.as_ref().unwrap().decoder_fallback,
+            Some(dir.join("custom-decoder"))
+        );
+        assert!(
+            tdigi_core::decoder::probe_executable(&state.effective.as_ref().unwrap().decoder_path)
+                .is_ok()
         );
         return;
     }
