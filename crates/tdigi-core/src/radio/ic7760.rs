@@ -5,8 +5,9 @@ use crate::{
     Result,
     civ::{self, Event, ExpectedReply, Frame, Parsed, Parser, Session},
     radio::interfaces::{
-        DataMode, MeterControl, Meters, PowerSetting, PttControl, PttKind, PttPermit,
-        ReceiverControl, ReceiverId, ReceiverState, RigControl, RigState,
+        DataMode, MeterControl, Meters, PowerSetting, PttControl, PttControllerId, PttKind,
+        PttPermit, ReceiverControl, ReceiverId, ReceiverState, RigControl, RigState,
+        allocate_ptt_controller_id,
     },
 };
 use std::{
@@ -444,11 +445,9 @@ impl<T: Transport> Ic7760<T> {
     }
 }
 
-static NEXT_PTT_ID: AtomicU64 = AtomicU64::new(1);
-
 struct PttInner<T: PttTransport> {
     radio: Mutex<Ic7760<T>>,
-    id: u64,
+    id: PttControllerId,
     generation: AtomicU64,
     kind: PttKind,
 }
@@ -478,7 +477,7 @@ impl<T: PttTransport> PttHandle<T> {
         Ok(Self {
             inner: Arc::new(PttInner {
                 radio: Mutex::new(radio),
-                id: NEXT_PTT_ID.fetch_add(1, Ordering::Relaxed),
+                id: allocate_ptt_controller_id()?,
                 generation: AtomicU64::new(0),
                 kind,
             }),
