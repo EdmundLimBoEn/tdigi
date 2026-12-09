@@ -5,6 +5,109 @@ use crate::{
     source::{IqBlock, IqSource, SourceInfo, validate_rate},
 };
 use num_complex::Complex32;
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Instant,
+};
+
+fn ready(cancel: &Cancel, deadline: Instant) -> Result<()> {
+    if cancel.is_cancelled() || Instant::now() >= deadline {
+        return Err("loopback operation cancelled or timed out".into());
+    }
+    Ok(())
+}
+
+/// Independently owned sample and PTT handles backed by the same fake radio.
+#[derive(Clone, Default)]
+pub struct LoopbackTx {
+    ptt: Arc<AtomicU64>,
+    audio: Arc<Mutex<Vec<f32>>>,
+}
+
+impl LoopbackTx {
+    pub fn ptt(&self) -> LoopbackPtt {
+        LoopbackPtt(self.ptt.clone())
+    }
+    pub fn audio_sink(&self, rate_hz: u32) -> Result<LoopbackAudioSink> {
+        if rate_hz == 0 {
+            return Err("invalid audio rate".into());
+        }
+        Ok(LoopbackAudioSink {
+            rate_hz,
+            audio: self.audio.clone(),
+        })
+    }
+    pub fn is_keyed(&self) -> bool {
+        self.ptt.load(Ordering::Acquire) & 1 != 0
+    }
+    pub fn captured_audio(&self) -> Result<Vec<f32>> {
+        Ok(self
+            .audio
+            .try_lock()
+            .map_err(|_| "loopback capture busy")?
+            .clone())
+    }
+}
+
+pub struct LoopbackPtt(Arc<AtomicU64>);
+
+impl PttControl for LoopbackPtt {
+    fn kind(&self) -> PttKind {
+        PttKind::Loopback
+    }
+    fn key(&self, deadline: Instant) -> Result<()> {
+        if Instant::now() >= deadline {
+            return Err("PTT key timed out".into());
+        }
+        let state = self.0.load(Ordering::Acquire);
+        self.0
+            .compare_exchange(state, state | 1, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| "PTT key superseded")?;
+        Ok(())
+    }
+    fn release(&self, deadline: Instant) -> Result<()> {
+        if Instant::now() >= deadline {
+            return Err("PTT release timed out".into());
+        }
+        self.0
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                Some((state & !1).wrapping_add(2))
+            })
+            .unwrap();
+        Ok(())
+    }
+}
+
+pub struct LoopbackAudioSink {
+    rate_hz: u32,
+    audio: Arc<Mutex<Vec<f32>>>,
+}
+
+impl TxAudioSink for LoopbackAudioSink {
+    fn rate_hz(&self) -> u32 {
+        self.rate_hz
+    }
+    fn write_audio(&mut self, samples: &[f32], cancel: &Cancel, deadline: Instant) -> Result<()> {
+        ready(cancel, deadline)?;
+        if samples.iter().any(|s| !s.is_finite()) {
+            return Err("nonfinite audio sample".into());
+        }
+        self.audio
+            .try_lock()
+            .map_err(|_| "loopback capture busy")?
+            .extend_from_slice(samples);
+        Ok(())
+    }
+    fn finish(&mut self, cancel: &Cancel, deadline: Instant) -> Result<()> {
+        ready(cancel, deadline)
+    }
+    fn abort(&mut self, deadline: Instant) -> Result<()> {
+        ready(&Cancel::new(), deadline)
+    }
+}
 
 pub struct LoopbackRadio {
     info: SourceInfo,
@@ -96,36 +199,23 @@ impl RigControl for LoopbackRadio {
     }
 }
 
-impl PttControl for LoopbackRadio {
-    fn kind(&self) -> PttKind {
-        PttKind::Loopback
-    }
-    fn key(&mut self) -> Result<()> {
-        self.rig.ptt = true;
-        Ok(())
-    }
-    fn release(&mut self) -> Result<()> {
-        self.rig.ptt = false;
-        Ok(())
-    }
-}
-
 impl TxAudioSink for LoopbackRadio {
     fn rate_hz(&self) -> u32 {
         self.info.rate_hz
     }
-    fn write_audio(&mut self, samples: &[f32]) -> Result<()> {
+    fn write_audio(&mut self, samples: &[f32], cancel: &Cancel, deadline: Instant) -> Result<()> {
+        ready(cancel, deadline)?;
         if samples.iter().any(|s| !s.is_finite()) {
             return Err("nonfinite audio sample".into());
         }
         self.audio.extend_from_slice(samples);
         Ok(())
     }
-    fn finish(&mut self) -> Result<()> {
-        Ok(())
+    fn finish(&mut self, cancel: &Cancel, deadline: Instant) -> Result<()> {
+        ready(cancel, deadline)
     }
-    fn abort(&mut self) -> Result<()> {
-        Ok(())
+    fn abort(&mut self, deadline: Instant) -> Result<()> {
+        ready(&Cancel::new(), deadline)
     }
 }
 
@@ -133,7 +223,13 @@ impl TxIqSink for LoopbackRadio {
     fn rate_hz(&self) -> u32 {
         self.info.rate_hz
     }
-    fn write_iq(&mut self, samples: &[Complex32]) -> Result<()> {
+    fn write_iq(
+        &mut self,
+        samples: &[Complex32],
+        cancel: &Cancel,
+        deadline: Instant,
+    ) -> Result<()> {
+        ready(cancel, deadline)?;
         if samples
             .iter()
             .any(|s| !s.re.is_finite() || !s.im.is_finite())
@@ -143,18 +239,44 @@ impl TxIqSink for LoopbackRadio {
         self.iq.extend_from_slice(samples);
         Ok(())
     }
-    fn finish(&mut self) -> Result<()> {
-        Ok(())
+    fn finish(&mut self, cancel: &Cancel, deadline: Instant) -> Result<()> {
+        ready(cancel, deadline)
     }
-    fn abort(&mut self) -> Result<()> {
-        Ok(())
+    fn abort(&mut self, deadline: Instant) -> Result<()> {
+        ready(&Cancel::new(), deadline)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use time::macros::datetime;
+
+    fn deadline() -> Instant {
+        Instant::now() + Duration::from_secs(1)
+    }
+
+    #[test]
+    fn separate_ptt_and_audio_handles_can_release_and_cancel() {
+        let radio = LoopbackTx::default();
+        let ptt = radio.ptt();
+        let mut sink = radio.audio_sink(48_000).unwrap();
+        ptt.key(deadline()).unwrap();
+        assert!(radio.is_keyed());
+        let cancel = Cancel::new();
+        sink.write_audio(&[0.1, -0.1], &cancel, deadline()).unwrap();
+        cancel.cancel();
+        ptt.release(deadline()).unwrap();
+        ptt.release(deadline()).unwrap();
+        assert!(!radio.is_keyed());
+        assert!(sink.write_audio(&[0.2], &cancel, deadline()).is_err());
+        assert!(sink.finish(&cancel, deadline()).is_err());
+        sink.abort(deadline()).unwrap();
+        assert_eq!(radio.captured_audio().unwrap(), [0.1, -0.1]);
+        assert!(ptt.key(Instant::now()).is_err());
+        assert!(!radio.is_keyed());
+    }
 
     #[test]
     fn receiver_control_and_sample_capture_keep_independent_state() {
@@ -171,8 +293,10 @@ mod tests {
         radio.set_frequency(7_074_000).unwrap();
         radio.set_split(true).unwrap();
         radio.set_ptt(true).unwrap();
-        radio.write_audio(&[0.25, -0.5]).unwrap();
-        radio.write_iq(&[sample]).unwrap();
+        radio
+            .write_audio(&[0.25, -0.5], &cancel, deadline())
+            .unwrap();
+        radio.write_iq(&[sample], &cancel, deadline()).unwrap();
         assert_eq!(
             radio.read_block(&cancel).unwrap().unwrap().first_index,
             16_384
@@ -197,11 +321,19 @@ mod tests {
         assert!(radio.set_frequency(0).is_err());
         assert!(radio.set_mode("USB\nT 1").is_err());
         assert_eq!(radio.state().unwrap(), initial);
-        assert!(radio.write_audio(&[1.0, f32::NAN]).is_err());
+        assert!(
+            radio
+                .write_audio(&[1.0, f32::NAN], &Cancel::new(), deadline())
+                .is_err()
+        );
         assert!(radio.captured_audio().is_empty());
         assert!(
             radio
-                .write_iq(&[Complex32::new(f32::INFINITY, 0.0)])
+                .write_iq(
+                    &[Complex32::new(f32::INFINITY, 0.0)],
+                    &Cancel::new(),
+                    deadline()
+                )
                 .is_err()
         );
         assert!(radio.captured_iq().is_empty());
