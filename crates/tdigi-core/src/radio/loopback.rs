@@ -504,6 +504,35 @@ mod tests {
     }
 
     #[test]
+    fn randomized_key_release_sequences_never_revive_an_old_permit() {
+        let radio = LoopbackTx::default();
+        let ptt = radio.ptt();
+        let mut seed = 7_u64;
+        let mut permits = Vec::new();
+        let mut generation = 0_u64;
+        let mut keyed = false;
+        for _ in 0..10_000 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            match (seed >> 32) % 3 {
+                0 => permits.push((ptt.prepare_key().unwrap(), generation)),
+                1 => {
+                    ptt.release(deadline()).unwrap();
+                    generation += 1;
+                    keyed = false;
+                }
+                _ if !permits.is_empty() => {
+                    let (permit, issued) = permits[(seed as usize) % permits.len()];
+                    let expected = issued == generation && !keyed;
+                    assert_eq!(ptt.key(permit, deadline()).is_ok(), expected);
+                    keyed |= expected;
+                }
+                _ => {}
+            }
+            assert_eq!(radio.is_keyed(), keyed);
+        }
+    }
+
+    #[test]
     fn receiver_failure_does_not_stop_another_band() {
         let info = SourceInfo {
             rate_hz: 48_000,
