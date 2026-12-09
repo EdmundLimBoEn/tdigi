@@ -50,6 +50,14 @@ fi
 sed 's/offset_hz: 24000/offset_hz: 60000/' "$tmp/examples/m1-file.yaml" > "$tmp/examples/wrong-offset.yaml"
 printf 'swl: false\n' > "$tmp/examples/invalid.yaml"
 python3 scripts/cw-smoke-fixture.py "$tmp"
+python3 scripts/rtty-smoke-fixture.py "$tmp"
+python3 scripts/psk-smoke-fixture.py "$tmp"
+c++ -std=c++14 -O2 -Icrates/tdigi-core/vendor/olivia scripts/olivia-fixture.cpp -o "$tmp/olivia-fixture"
+/usr/bin/python3 scripts/olivia-smoke-fixture.py "$tmp" "$tmp/olivia-fixture"
+if [[ -n "${TDIGI_JS8_TEXT:-}" ]]; then
+  python3 scripts/js8-smoke-fixture.py "$tmp"
+  /usr/bin/python3 scripts/a2-composite.py "$tmp"
+fi
 export GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 XDG_RUNTIME_DIR="$tmp/runtime"
 xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- python3 - "$app" "$tmp" "$out" "$root/crates/tdigi-cli/tests/data/expected.tsv" "$root/crates/tdigi-cli/tests/data/combined-expected.tsv" "$root/docs/mockups/preview-1.png" "$bundled" "$missing" "$extract" <<'PY'
 import json, math, os, pathlib, shutil, signal, socket, subprocess, sys, threading, time
@@ -226,7 +234,10 @@ assert "Next: rtl_tcp · 7.074.000" in reg["source"], reg["source"]
 assert data["state"]["requested"]["dialHz"] == 7074000
 assert data["state"]["requested"]["centerHz"] == 7010000
 assert data["state"]["requested"]["rateHz"] == 2048000
-assert {s["mode"]: s["dialHz"] for s in data["state"]["requested"]["slices"]} == {"FT8": 7074000, "FT4": 7047500, "CW": 7029300}
+expected_next = {"FT8": 7074000, "FT4": 7047500, "CW": 7029300}
+if (tmp / "examples" / "js8.yaml").exists():
+    expected_next["JS8Call"] = 7078000
+assert {s["mode"]: s["dialHz"] for s in data["state"]["requested"]["slices"]} == expected_next
 assert data["state"]["sessionRequested"]["dialHz"] == 14074000
 before, resized, after = (reg[key] for key in ("before", "resized", "after"))
 assert before["rows"] == resized["rows"] == after["rows"] > 0
@@ -283,9 +294,15 @@ for panel in numeric["panels"]:
 empty_path = tmp / "no-decoder-path"
 empty_path.mkdir()
 no_jt9 = run("m3-ft8-ft4-file.yaml", "missing-jt9.json", env=dict(os.environ, PATH=str(empty_path)))
-assert no_jt9["phase"] == "failed" and "jt9 not found" in no_jt9["error"], no_jt9
-assert all(p["active"] == "false" for p in no_jt9["layout"]["panels"]), no_jt9
-assert all(not s["decoderAvailable"] for s in no_jt9["state"]["sessionRequested"]["slices"]), no_jt9
+# Discovery also checks the standard install locations (/usr/local/bin, /usr/bin),
+# so an empty PATH alone only hides jt9 when no system WSJT-X is installed.
+system_jt9 = any(pathlib.Path(d, "jt9").is_file() for d in ("/usr/local/bin", "/usr/bin"))
+if system_jt9:
+    assert no_jt9["phase"] != "failed" or "jt9 not found" not in (no_jt9["error"] or ""), no_jt9
+else:
+    assert no_jt9["phase"] == "failed" and "jt9 not found" in no_jt9["error"], no_jt9
+    assert all(p["active"] == "false" for p in no_jt9["layout"]["panels"]), no_jt9
+    assert all(not s["decoderAvailable"] for s in no_jt9["state"]["sessionRequested"]["slices"]), no_jt9
 try:
     assert_mixed(dict(combined, records=combined["records"][:-1] + combined["records"][:1]))
 except AssertionError:
@@ -314,6 +331,56 @@ assert len(panel["rows"]) == 1 and panel["rows"][0]["message"] == "CQ TEST", pan
 assert [marker["label"] for marker in cw["layout"]["markers"]] == ["CW 14.0593"], cw
 assert len(cw["rows"]) == 1 and cw["rows"][0]["cells"][2] == "CW" and cw["rows"][0]["cells"][-1] == "CQ TEST", cw
 
+rtty = run("rtty.yaml", "rtty-replay.json", capture="tdigi-rtty-replay.png")
+assert rtty["phase"] == "finished" and rtty["error"] is None, rtty
+assert "".join(r["message"] for r in rtty["records"]) == "CQ TEST 73", rtty
+panel, = [p for p in rtty["layout"]["panels"] if p["mode"] == "RTTY"]
+assert panel["active"] == "true" and panel["headers"] == ["UTC", "Freq", "Text"], panel
+assert panel["rows"][0]["message"] == "CQ TEST 73", panel
+
+psk = run("psk.yaml", "psk-replay.json", capture="tdigi-psk31-replay.png")
+assert psk["phase"] == "finished" and psk["error"] is None, psk
+assert "".join(r["message"] for r in psk["records"]) == "CQ TEST 73", psk
+panel, = [p for p in psk["layout"]["panels"] if p["mode"] == "PSK31"]
+assert panel["active"] == "true" and panel["headers"] == ["UTC", "Freq", "Text"], panel
+assert panel["rows"][0]["message"] == "CQ TEST 73", panel
+
+for tones in (8, 16):
+    oli = run(f"olivia{tones}.yaml", f"olivia{tones}-replay.json", capture=f"tdigi-olivia{tones}-replay.png")
+    assert oli["phase"] == "finished" and oli["error"] is None, oli
+    assert "".join(r["message"] for r in oli["records"]) == "CQ TEST 73", oli
+    panel, = [p for p in oli["layout"]["panels"] if p["mode"] == "Olivia"]
+    assert panel["active"] == "true" and panel["headers"] == ["UTC", "Freq", "Text"], panel
+    assert "".join(row["message"] for row in reversed(panel["rows"])) == "CQ TEST 73", panel
+    negative = run(f"olivia{tones}-lsb.yaml", f"olivia{tones}-lsb-replay.json")
+    assert negative["phase"] == "finished" and not negative["records"], negative
+
+if (tmp / "examples" / "js8.yaml").exists():
+    js8 = run("js8.yaml", "js8-replay.json", capture="tdigi-js8-replay.png")
+    assert js8["phase"] == "finished" and js8["error"] is None, js8
+    js8_expected = "HELLO WORLD THIS IS A RECEIVE ONLY RADIO TEST"
+    record, = js8["records"]
+    assert record["message"] == js8_expected and record["mode"] == "JS8Call", record
+    assert record["dialHz"] == 14078000 and abs(record["dfHz"] - 1500) <= 5, record
+    panel, = [p for p in js8["layout"]["panels"] if p["mode"] == "JS8Call"]
+    assert panel["active"] == "true" and panel["headers"] == ["UTC", "SNR", "Freq", "Call", "Message"], panel
+    assert panel["rows"][0]["message"] == js8_expected, panel
+
+    # One IQ capture drives both JT9 workers, JS8 and five streaming channels.
+    composite = run("a2-composite.yaml", "a2-composite.json", capture="tdigi-a2-composite.png")
+    assert composite["phase"] == "finished" and composite["error"] is None, composite
+    want = {"cw": "CQ TEST", "rtty": "CQ TEST 73", "psk": "CQ TEST 73", "olivia8": "CQ TEST 73", "olivia16": "CQ TEST 73", "js8": js8_expected}
+    for name, expected_text in want.items():
+        actual = "".join(record["message"] for record in composite["records"] if record["slice"] == name)
+        assert actual == expected_text, (name, actual, expected_text)
+    assert {r["message"] for r in composite["records"] if r["slice"] == "ft8"} == {"CQ K1ABC FN42", "K1ABC W9XYZ -12"}, composite
+    assert {r["message"] for r in composite["records"] if r["slice"] == "ft4"} == {"CQ K2ABC FN31", "K2ABC W1XYZ -09"}, composite
+    counters = composite["state"]["counters"]
+    assert counters["capturedSamples"] == (tmp/"a2-composite.cf32").stat().st_size // 8, counters
+    assert not any(counters["slotsDroppedBySlice"].values()), counters
+    assert not any(counters["textEventsDropped"].values()), counters
+    assert not any(counters["digitalEventsDropped"].values()), counters
+    assert all(p["active"] == "true" and p["rows"] for p in composite["layout"]["panels"]), composite
 # A long character is not a long silence: three 8 WPM zeros each exceed
 # the old end-to-end cutoff, but only the four-second pause starts a row.
 slow = run("cw-slow.yaml", "cw-slow-replay.json")

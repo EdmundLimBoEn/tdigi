@@ -295,6 +295,15 @@ fn run(cli: Cli) -> Result<()> {
                 &cancel,
                 |record| match record {
                     tdigi_core::session::ReceiveRecord::Digital(decode) => println!("{decode}"),
+                    tdigi_core::session::ReceiveRecord::Text(record) => println!(
+                        "{} {} {} {} {} Hz {}",
+                        record.event.utc,
+                        record.mode,
+                        record.slice,
+                        record.dial_hz,
+                        record.event.audio_hz,
+                        record.event.text
+                    ),
                     tdigi_core::session::ReceiveRecord::Cw(record) => println!(
                         "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
                         record.event.utc,
@@ -312,6 +321,8 @@ fn run(cli: Cli) -> Result<()> {
             let delivery_stats = progress.snapshot();
             for (kind, drops) in [
                 ("CW", delivery_stats.cw_events_dropped),
+                ("audio block", delivery_stats.audio_blocks_dropped_by_slice),
+                ("text", delivery_stats.text_events_dropped),
                 ("digital", delivery_stats.digital_events_dropped),
             ] {
                 for (slice, count) in drops {

@@ -6,14 +6,15 @@ const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23"
 });
 const utc = formatter("UTC"), sgt = formatter("Asia/Singapore");
-const cq = record => /^CQ(?:\s|$)/.test(record.message);
+const continuous = mode => ["cw", "rtty", "oli", "psk"].includes(mode);
+const cq = record => record.js8?.cq ?? /^CQ(?:\s|$)/.test(record.message);
 
 // CW events are characters/prosigns; keep them as raw records but present
 // contiguous text by slice. A long silent interval starts a new line.
-function cwLines(records) {
+function textLines(records) {
   const lines = [], latest = new Map(), pendingSpaces = new Set();
   for (const record of records) {
-    if (record.message === " ") {
+    if (modeKey(record.mode) === "cw" && record.message === " ") {
       pendingSpaces.add(record.slice);
       continue;
     }
@@ -21,7 +22,7 @@ function cwLines(records) {
     const start = Date.parse(record.markStartUtc ?? record.slotUtc);
     let line = latest.get(record.slice);
     const gap = Math.max(3000, 16800 / (record.wpm || 20));
-    if (!line || start - line.lastStamp > gap || record.dialHz !== line.dialHz
+    if (!line || start - line.lastStamp > gap || record.segment !== line.segment || (record.fragmentIndex != null && record.fragmentIndex !== line.lastFragment + 1) || record.dialHz !== line.dialHz
         || Math.abs(record.dfHz - line.dfHz) > 100) {
       line = { ...record, message: "", lastStamp: stamp };
       lines.push(line);
@@ -32,6 +33,7 @@ function cwLines(records) {
     pendingSpaces.delete(record.slice);
     line.message += record.message;
     line.lastStamp = stamp;
+    line.lastFragment = record.fragmentIndex;
   }
   return lines;
 }
@@ -105,8 +107,9 @@ export class Feed {
       const superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== (state.planRevision ?? state.configRevision);
       const retained = superseded ? [] : records.filter(record => modeKey(record.mode) === mode &&
         (sessionPlan(state)?.source === "file" || !sessionPlan(state)?.source || configured.some(slice => slice.dialHz === record.dialHz)));
-      const lines = mode === "cw" ? cwLines(retained) : retained;
-      const visible = this.filter.value === "cq" && mode !== "cw" ? lines.filter(cq) : lines;
+      const lines = continuous(mode) ? textLines(retained) : retained;
+      // CQ is a message-based filter, not a filter on continuous text.
+      const visible = this.filter.value === "cq" && !continuous(mode) ? lines.filter(cq) : lines;
       panel.pane.dataset.slices = configured.map(slice => slice.name).join(",");
       const pauseLabels = {outsideUsableSpan: "Outside usable span", centreUnverified: "Centre unverified"};
       const paused = configured.filter(slice => pauseLabels[slice.phase]);
@@ -115,13 +118,16 @@ export class Feed {
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);
       const latestCw = mode === "cw" ? retained.at(-1) : null;
-      const count = available ? (latestCw?.wpm != null ? "~" + Math.round(latestCw.wpm) + " WPM" : retained.length + " decodes") : "Inactive";
+      const count = available ? (mode === "cw" && latestCw?.wpm != null ? "~" + Math.round(latestCw.wpm) + " WPM"
+        : continuous(mode) ? lines.length + (lines.length === 1 ? " line" : " lines")
+        : mode === "js8" ? retained.reduce((n, record) => n + (record.js8?.frames?.length ?? 1), 0) + " frames"
+        : retained.length + " decodes") : "Inactive";
       const reasons = [...new Set(paused.map(slice => pauseLabels[slice.phase]))];
-      panel.meta.textContent = displayed.length ? displayed.map(slice => groupedFreq(slice.dialHz)).join(" / ") + " · " +
+      panel.meta.textContent = displayed.length ? displayed.map(slice => groupedFreq(slice.dialHz) + (slice.profile ? " · " + slice.profile : "")).join(" / ") + " · " +
         (configured.length && paused.length === configured.length ? reasons.join(" / ") : [count, ...reasons].join(" · ")) : "Inactive";
       panel.meta.title = panel.meta.textContent;
       panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
-      panel.engine.title = configured.length && mode !== "cw" ? state.effective?.decoderPath ?? "" : "";
+      panel.engine.title = configured.length && ["ft8", "ft4"].includes(mode) ? state.effective?.decoderPath ?? "" : "";
       const fragment = document.createDocumentFragment();
       for (const record of [...visible].reverse()) {
         const row = element("tr", "row");
@@ -140,6 +146,7 @@ export class Feed {
           }
           row.title = highlight.label;
         }
+        if (record.js8?.complete === false) row.dataset.partial = "true";
         const stamp = new Date(record.slotUtc);
         for (const [, key] of panel.columns) {
           let cell;
@@ -157,10 +164,11 @@ export class Feed {
           } else if (key === "dt") {
             cell = element("td", key, record.dtS == null ? "—" : record.dtS.toFixed(1));
           } else if (key === "call") {
-            cell = element("td", key, record.call ?? "—");
+            cell = element("td", key, record.call ?? record.js8?.sender ?? "—");
           } else {
             cell = element("td", key, record.message);
             cell.title = highlight ? highlight.label + " · " + record.message : record.message;
+            if (record.js8?.complete === false) cell.title += " (Incomplete frame sequence)";
             if (highlight) cell.setAttribute("aria-label", cell.title);
           }
           row.append(cell);

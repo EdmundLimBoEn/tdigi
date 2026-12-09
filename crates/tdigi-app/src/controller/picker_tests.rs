@@ -71,6 +71,12 @@ fn band_presets_decode_three_modes_on_the_same_receiver() {
             .collect::<Vec<_>>()
     };
     use tdigi_core::decoder::Mode;
+    let dials = || {
+        dials()
+            .into_iter()
+            .filter(|(mode, _, _)| *mode != Mode::Js8)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
         dials(),
         vec![
@@ -643,7 +649,11 @@ fn band_presets_apply_supported_slices_and_preserve_swl() {
             .find(|s| s.mode == "FT4")
             .map(|s| s.dial_hz);
         assert_eq!(ft4, band.ft4_hz);
-        assert_eq!(plan.slices.len(), 2 + usize::from(band.ft4_hz.is_some()));
+        assert_eq!(
+            plan.slices.len(),
+            2 + usize::from(band.ft4_hz.is_some())
+                + usize::from(band.js8_hz.is_some() && tdigi_core::js8::available())
+        );
         assert!(plan.slices.iter().all(|slice| !slice.decoder_available));
         let cw = plan.slices.iter().find(|slice| slice.mode == "CW").unwrap();
         assert!(!cw.decoder_available);
@@ -925,6 +935,7 @@ fn dedicated_revoke_wins_during_apply() {
             low_confidence: false,
             off_air: None,
             provenance: Provenance::Live,
+            js8: None,
         }),
     });
     assert_eq!(reporter.status().queued, 1);

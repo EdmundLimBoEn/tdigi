@@ -217,3 +217,22 @@ dialog p:empty { display: none; }
 .row[data-highlight="new_grid"] .message { border-inline-start-style: dotted; }
 .row[data-highlight="new_dxcc"] .message { border-inline-start-style: dashed; }
 .row[data-highlight="own_call"] .message { border-inline-start: 3px double currentColor; }
+
+.h-js8 .decode-table th:nth-child(2) { width:36px; }
+.h-js8 .decode-table th:nth-child(3) { width:80px; }
+.h-js8 .decode-table th:nth-child(4) { width:64px; }
+.h-js8 .decode-table th:nth-child(5) { width:auto; }
+.h-js8 .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }
+.h-oli .decode-table th:nth-child(2),.h-rtty .decode-table th:nth-child(2) { width:78px; }
+.h-oli .decode-table th:nth-child(3),.h-rtty .decode-table th:nth-child(3) { width:auto; }
+
+.psk,.h-psk { --mode:var(--psk); }
+.h-psk .decode-table th:nth-child(2) { width:78px; }
+.h-psk .decode-table th:nth-child(3) { width:auto; }
+.h-psk .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }
+.grid:has(.h-psk[data-active="true"]) { grid-template-rows:repeat(3,minmax(0,1fr)); }
+.h-psk[data-active="false"],.h-psk:not([data-active]) { display:none; }
+
+.h-js8 .row[data-partial="true"] .message { text-decoration:underline dotted var(--dim); font-style:italic; }
+
+.h-oli .decode-table td.message,.h-rtty .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }

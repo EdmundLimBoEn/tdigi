@@ -3,6 +3,7 @@ pub mod config;
 pub mod cw;
 pub mod decoder;
 mod decoder_process;
+pub mod js8;
 pub mod listen;
 pub mod radio;
 pub mod reporter;
@@ -12,6 +13,7 @@ pub mod slice;
 pub mod slot;
 pub mod source;
 pub mod spectrum;
+pub mod text;
 pub mod wsjt_udp;
 
 pub use decoder::Decode;

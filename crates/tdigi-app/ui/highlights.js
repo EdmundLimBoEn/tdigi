@@ -74,7 +74,7 @@ export class HighlightReducer {
   flagsFor(record, call) {
     return {
       ...this.flags.get(record.ordinal),
-      cq: /^CQ(?:\s|$)/.test(record.message),
+      cq: record.js8?.cq ?? /^CQ(?:\s|$)/.test(record.message),
       own_call: Boolean(call && record.message.split(/\s+/).some(token => token.replace(/^<([^<>]+)>$/, "$1").toUpperCase() === call.toUpperCase())),
     };
   }

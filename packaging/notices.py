@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent
 WS_NAME = "WS (formerly WSJT-X Improved)"
 WS_VERSION = "3.2.0 build 260924"
 PROFILES = {
-    "native": "Linux packages use system GTK/WebKitGTK, WSJT-X (jt9), SoapySDR (Boost Software License 1.0), SoapyRTLSDR (MIT), and librtlsdr (GPL-2.0-or-later). The distribution supplies these components. The Debian recipe removes the unused prebuilt GStreamer media plugin Tauri adds by default.",
+    "native": "Linux packages use system GTK/WebKitGTK, ALSA (speaker audio), WSJT-X (jt9), SoapySDR (Boost Software License 1.0),\nSoapyRTLSDR (MIT), and librtlsdr (GPL-2.0-or-later). The distribution supplies these components. The Debian recipe removes the\nunused prebuilt GStreamer media plugin Tauri adds by default.",
     "appimage": "tdigi-appimage-x86_64",
     "windows": "tdigi-windows-x86_64",
 }
@@ -35,6 +35,8 @@ The source archive contains the pinned cargo-about recipe and allowlist.
 
 {PROFILES["native"]}
 
+Windows speaker audio uses system WASAPI.
+
 The portable AppImage and NSIS ({PROFILES["appimage"]} and
 {PROFILES["windows"]}) preserve the modified {WS_NAME}
 {WS_VERSION} decoder as a separate process. Their profile-specific generated
@@ -49,6 +51,57 @@ Edmund before public release. These are unsigned CI packages, not releases.
 
 When distributing GPL components, offer corresponding source for the
 entire period the binaries are offered.
+
+## Country/entity data
+
+The receive-activity entity lookup uses the AD1C CTY data distributed in the
+pinned WS 3.2.0 source (cty.dat SHA-256
+`9035018118c2402537d989583feb8d3f724203bd7da96b21804329c0270e95e7`).
+TDIGI retains prefixes and exact exceptions for entity identification only;
+the WAE-only entries are excluded from DXCC novelty. The original notice is
+in `crates/tdigi-app/ui/cty.dat_copyright.txt` and reproduced below.
+
+   Copyright © 1994-
+
+   Permission is hereby granted, free of charge, to any person obtaining a
+   copy of this software and associated documentation files (the
+   “Software”), to deal in the Software without restriction, including
+   without limitation the rights to use, copy, modify, merge, publish,
+   distribute, sublicense, and/or sell copies of the Software, and to
+   permit persons to whom the Software is furnished to do so, subject to
+   the following conditions:
+
+   The above copyright notice and this permission notice shall be included
+   in all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS
+   OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+   IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+   SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+   Proudly powered by WordPress
+
+JS8Call 2.2 and the TDIGI JS8 text adapter are optional, separately installed
+GPL-3.0-or-later components (legacy decoder lib: GPL-3); see
+`helpers/js8/README.md` for the exact source pin, build instructions and
+distribution obligations. No JS8 decoder or adapter binaries are included in
+the TDIGI packages.
+
+The PSK31 Varicode table (crates/tdigi-core/src/text/varicode.txt) is from
+fldigi's src/psk/pskvaricode.cxx, copyright (C) 2006 Dave Freese W1HKJ,
+adapted from gmfsk; GPL-3.0-or-later. Source pin:
+https://github.com/w1hkj/fldigi/tree/61b97f4133c488063f3de1795c894d22d5032e8a
+The exact table and TDIGI receiver implementation are included in the
+matching TDIGI source archive; the project LICENSE contains GPLv3.
+
+The Olivia receiver includes eight pinned fldigi Jalocha headers (copyright
+Pawel Jalocha 1999–2004 and David Freese W1HKJ 2019, GPL-3.0-or-later),
+their COPYING, one portability patch and TDIGI's RX-only adapter in
+`crates/tdigi-core/vendor/olivia/`. All corresponding source and build
+instructions are in the TDIGI archive; see that directory's README.
+The test waveform generator is not part of the shipped application.
 """
 
 

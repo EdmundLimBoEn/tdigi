@@ -188,10 +188,10 @@ pub(crate) mod tests {
         let bin = temp.path().join("bin");
         let good = create(&bin.join(BASENAME));
         assert_eq!(
-            discover_with_locations(&resources, [bad_bin.clone(), bin], [], None).unwrap(),
+            discover_with_locations(&resources, [bad_bin.clone(), bin], Vec::new, None).unwrap(),
             good
         );
-        assert!(discover_with_locations(&resources, [bad_bin], [], None).is_err());
+        assert!(discover_with_locations(&resources, [bad_bin], Vec::new, None).is_err());
     }
 
     #[test]
@@ -230,7 +230,7 @@ pub(crate) mod tests {
         fs::remove_file(&bundled).unwrap();
         fs::write(&bundled, b"not an executable").unwrap();
         assert_eq!(
-            discover_with_locations(&resources, path(), [], Some(&fallback)).unwrap(),
+            discover_with_locations(&resources, path(), Vec::new, Some(&fallback)).unwrap(),
             system
         );
         fs::remove_file(system).unwrap();
