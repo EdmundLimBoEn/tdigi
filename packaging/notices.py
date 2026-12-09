@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent
 WS_NAME = "WS (formerly WSJT-X Improved)"
 WS_VERSION = "3.2.0 build 260924"
 PROFILES = {
-    "native": "Linux packages use system GTK/WebKitGTK, WSJT-X (jt9), SoapySDR (Boost Software License 1.0), SoapyRTLSDR (MIT), and librtlsdr (GPL-2.0-or-later). The distribution supplies these components. The Debian recipe removes the unused prebuilt GStreamer media plugin Tauri adds by default.",
+    "native": "Linux packages use system GTK/WebKitGTK, ALSA (speaker audio), WSJT-X (jt9), SoapySDR (Boost Software License 1.0),\nSoapyRTLSDR (MIT), and librtlsdr (GPL-2.0-or-later). The distribution supplies these components. The Debian recipe removes the\nunused prebuilt GStreamer media plugin Tauri adds by default.\n\nWindows speaker audio uses system WASAPI.",
     "appimage": "tdigi-appimage-x86_64",
     "windows": "tdigi-windows-x86_64",
 }
@@ -25,6 +25,7 @@ def ws_copyright(data):
 
 
 def overview():
+    cty_notice = (ROOT.parent / "crates/tdigi-app/ui/cty.dat_copyright.txt").read_text(encoding="utf-8").rstrip()
     return f"""# TDIGI desktop CI artifacts
 
 TDIGI is GPL-3.0-or-later. The matching TDIGI source archive (including its
@@ -49,6 +50,17 @@ Edmund before public release. These are unsigned CI packages, not releases.
 
 When distributing GPL components, offer corresponding source for the
 entire period the binaries are offered.
+
+## Country/entity data
+
+The receive-activity entity lookup uses the AD1C CTY data distributed in the
+pinned WS 3.2.0 source (cty.dat SHA-256
+`9035018118c2402537d989583feb8d3f724203bd7da96b21804329c0270e95e7`).
+TDIGI retains prefixes and exact exceptions for entity identification only;
+the WAE-only entries are excluded from DXCC novelty. The original notice is
+in `crates/tdigi-app/ui/cty.dat_copyright.txt` and reproduced below.
+
+{cty_notice}
 """
 
 

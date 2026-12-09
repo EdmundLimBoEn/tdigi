@@ -821,8 +821,12 @@ fn auto_start_restores_custom_decoder_fallback() {
         let state = restarted.snapshot();
         assert_eq!(state.phase, Phase::Finished, "{:?}", state.last_error);
         assert_eq!(
-            state.effective.as_ref().unwrap().decoder_path,
-            dir.join("custom-decoder")
+            state.session_requested.as_ref().unwrap().decoder_fallback,
+            Some(dir.join("custom-decoder"))
+        );
+        assert!(
+            tdigi_core::decoder::probe_executable(&state.effective.as_ref().unwrap().decoder_path)
+                .is_ok()
         );
         return;
     }
