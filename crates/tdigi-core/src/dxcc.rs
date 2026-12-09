@@ -106,6 +106,38 @@ impl CountryFile {
         Ok(file)
     }
 
+    /// Parse matching Big CTY DAT and CSV files, including ADIF DXCC codes.
+    pub fn parse_with_csv(data: &str, csv: &str) -> Result<Self, ParseError> {
+        let mut countries = Self::parse(data)?;
+        let mut codes = HashMap::new();
+        for line in csv.lines().filter(|line| !line.trim().is_empty()) {
+            let fields = csv_fields(line)?;
+            if fields.len() < 3 {
+                return Err(ParseError("invalid CTY CSV"));
+            }
+            let prefix = fields[0].trim().to_ascii_uppercase();
+            let code = fields[2]
+                .trim()
+                .parse::<u16>()
+                .map_err(|_| ParseError("invalid CTY DXCC code"))?;
+            if prefix.is_empty() || code == 0 || codes.insert(prefix, code).is_some() {
+                return Err(ParseError("invalid CTY CSV"));
+            }
+        }
+        for entity in countries
+            .exact
+            .values_mut()
+            .chain(countries.prefixes.values_mut())
+        {
+            entity.dxcc_code = Some(
+                *codes
+                    .get(&entity.prefix)
+                    .ok_or(ParseError("CTY files do not match"))?,
+            );
+        }
+        Ok(countries)
+    }
+
     pub fn lookup(&self, value: &str) -> Option<Entity> {
         let call = value.trim().to_ascii_uppercase();
         if call.is_empty()
@@ -163,6 +195,27 @@ impl CountryFile {
             .filter(|entity| entity.dxcc)
             .cloned()
     }
+}
+
+fn csv_fields(line: &str) -> Result<Vec<String>, ParseError> {
+    let mut fields = vec![String::new()];
+    let mut quoted = false;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                chars.next();
+                fields.last_mut().unwrap().push('"');
+            }
+            '"' => quoted = !quoted,
+            ',' if !quoted => fields.push(String::new()),
+            c => fields.last_mut().unwrap().push(c),
+        }
+    }
+    if quoted {
+        return Err(ParseError("invalid CTY CSV"));
+    }
+    Ok(fields)
 }
 
 fn portable_suffix(value: &str) -> bool {
@@ -319,6 +372,14 @@ mod tests {
         ] {
             assert!(CountryFile::parse(input).is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn refreshed_csv_supplies_codes_and_rejects_mismatched_data() {
+        let data = "One: 14: 27: EU: 0: 0: 0: F:\n F;\n";
+        let file = CountryFile::parse_with_csv(data, "F,\"France, test\",227,EU\n").unwrap();
+        assert_eq!(file.lookup("F1ABC").unwrap().dxcc_code, Some(227));
+        assert!(CountryFile::parse_with_csv(data, "K,United States,291,NA\n").is_err());
     }
 
     #[test]

@@ -143,7 +143,7 @@ def settings_run(stages,first):
     return observed
 
 try:
-    settings_obs=settings_run(["general","external-edit","rebased","mixed","reporting","revoked","default-colors","dxcc","grid","colors-feed","stopped-colors","frequencies","feed-ft4-only","done"],True)
+    settings_obs=settings_run(["general","external-edit","rebased","mixed","reporting","revoked","default-colors","dxcc","grid","colors-feed","stopped-colors","frequencies","feed-ft4-only","award-feed","done"],True)
     general=settings_obs["general"]["observation"]
     assert all(general[key] for key in ["keyboardTab","invalidFocus","invalidUntouched","cancelDiscarded"]),general
     assert general["call"]=="N1DQ" and general["grid"]=="FN42hn",general
@@ -196,6 +196,7 @@ try:
     assert ft4_only["state"]["sessionId"]!=mixed["state"]["sessionId"]
     assert ft4_only["observation"]["preferences"]["settings"]["audio"]["listen_output"]=="smoke-disconnected"
     assert ft4_only["state"]["phase"]=="running" and ft4_only["state"]["listen"]["phase"]=="audioUnavailable"
+    assert any(row.get("award") == "award_entity" for row in settings_obs["award-feed"]["observation"]["rows"])
     assert ft4_only["state"]["listen"]["error"] and ft4_only["observation"]["audioErrorStatus"],ft4_only["state"]["listen"]
     restart=settings_run(["restart","done"],False)["restart"]["observation"]
     assert restart["call"]=="K1ABC" and restart["grid"]=="FN42hn"

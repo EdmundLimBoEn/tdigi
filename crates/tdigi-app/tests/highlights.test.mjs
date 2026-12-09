@@ -2,9 +2,31 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HighlightReducer, entityForCall } from "../ui/highlights.js";
 import { clockStatus, mhzToHz } from "../ui/preferences.js";
+import { awardQuery } from "../ui/modes.js";
 
 const rules = Object.fromEntries(["own_call","cq","new_grid","new_dxcc"].map(name => [name,{enabled:true,fg:"#ffffff",bg:"#234567"}]));
 const decode = (ordinal, message, sender, grid, sessionId = 1) => ({ordinal,message,sessionId,mode: ordinal % 2 ? "FT8" : "FT4",parsedMessage:{sender,grid}});
+
+test("award lookups use the decode's own band and award state", () => {
+  const bands = [{meters:20,lowHz:14000000,highHz:14350000},{meters:40,lowHz:7000000,highHz:7300000}];
+  const record = {...decode(1,"CQ 9V1AA OJ11","9V1AA","OJ11"),sequence:7,dialHz:7047000,dfHz:1200};
+  assert.equal(awardQuery(record,bands).band,"40m");
+  assert.equal(awardQuery({...record,band:"20m"},bands).band,"20m");
+  const reducer = new HighlightReducer();
+  reducer.ingest([record],1);
+  const base = {entityWorked:true,bandWorked:true,modeWorked:true,bandModeWorked:true,bandModeConfirmed:false};
+  for (const [status, expected] of [
+    [{...base,entityWorked:false},"award_entity"],
+    [{...base,bandWorked:false},"award_band"],
+    [{...base,modeWorked:false},"award_mode"],
+    [base,"award_unconfirmed"]
+  ]) {
+    reducer.setAwards(new Map([[7,{status}]]));
+    assert.equal(reducer.classify(record,"",rules).rule,expected);
+  }
+  reducer.setAwards(new Map([[7,{status:{...base,bandModeConfirmed:true}}]]));
+  assert.equal(reducer.classify(record,"",rules).rule,"cq");
+});
 
 test("CTY exact exceptions, longest prefix, portable prefixes and WAE-only status", () => {
   assert.equal(entityForCall("9M6/N1UR"), "1S");

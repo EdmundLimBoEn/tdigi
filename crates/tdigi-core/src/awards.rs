@@ -44,10 +44,43 @@ pub struct AwardStore {
     sources: HashMap<String, Vec<Qso>>,
 }
 
+pub struct AwardIndex {
+    entities: HashMap<u16, bool>,
+    bands: HashMap<(u16, String), bool>,
+    modes: HashMap<(u16, String), bool>,
+    band_modes: HashMap<(u16, String, String), bool>,
+}
+
 impl AwardStore {
+    /// False until an ADIF import or source replacement has been saved.
+    pub fn is_initialized(&self) -> bool {
+        !self.sources.is_empty()
+    }
     /// Iterate across all sources. The same QSO can occur in more than one source.
     pub fn qsos(&self) -> impl Iterator<Item = &Qso> {
         self.sources.values().flatten()
+    }
+
+    /// Build an index once when looking up a batch of decoded stations.
+    pub fn index(&self) -> AwardIndex {
+        let mut index = AwardIndex {
+            entities: HashMap::new(),
+            bands: HashMap::new(),
+            modes: HashMap::new(),
+            band_modes: HashMap::new(),
+        };
+        for qso in self.qsos() {
+            if let Some(code) = qso.dxcc {
+                *index.entities.entry(code).or_default() |= qso.confirmed;
+                *index.bands.entry((code, qso.band.clone())).or_default() |= qso.confirmed;
+                *index.modes.entry((code, qso.mode.clone())).or_default() |= qso.confirmed;
+                *index
+                    .band_modes
+                    .entry((code, qso.band.clone(), qso.mode.clone()))
+                    .or_default() |= qso.confirmed;
+            }
+        }
+        index
     }
     /// Missing files represent an empty store. Other I/O and format errors are returned.
     pub fn load(path: &Path) -> crate::Result<Self> {
@@ -172,6 +205,27 @@ impl AwardStore {
     }
 }
 
+impl AwardIndex {
+    pub fn status(&self, dxcc: u16, band: &str, mode: &str) -> AwardStatus {
+        let band = band.to_ascii_uppercase();
+        let mode = mode.to_ascii_uppercase();
+        let entity = self.entities.get(&dxcc);
+        let band_match = self.bands.get(&(dxcc, band.clone()));
+        let mode_match = self.modes.get(&(dxcc, mode.clone()));
+        let both = self.band_modes.get(&(dxcc, band, mode));
+        AwardStatus {
+            entity_worked: entity.is_some(),
+            entity_confirmed: entity.copied().unwrap_or(false),
+            band_worked: band_match.is_some(),
+            band_confirmed: band_match.copied().unwrap_or(false),
+            mode_worked: mode_match.is_some(),
+            mode_confirmed: mode_match.copied().unwrap_or(false),
+            band_mode_worked: both.is_some(),
+            band_mode_confirmed: both.copied().unwrap_or(false),
+        }
+    }
+}
+
 impl Qso {
     fn key(&self) -> (String, String, String, String, String) {
         (
@@ -265,6 +319,11 @@ mod tests {
             .unwrap();
         let status = AwardStore::load(&path).unwrap().status(381, "40m", "FT4");
         assert!(status.entity_confirmed && status.band_mode_confirmed);
+        let indexed = store.index().status(381, "20m", "FT8");
+        assert!(
+            indexed.entity_confirmed && indexed.band_mode_worked && !indexed.band_mode_confirmed
+        );
+        assert!(!store.index().status(291, "20m", "FT8").entity_worked);
         assert!(!store.status(381, "20m", "FT8").band_mode_confirmed);
         let mut invalid = qso("9V1CC", "40m", "FT8", false);
         invalid.date = "bad".into();

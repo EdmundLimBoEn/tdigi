@@ -2,6 +2,7 @@
 
 #[cfg(feature = "audio-output")]
 mod audio;
+mod awards;
 mod controller;
 mod discovery;
 mod picker;
@@ -440,6 +441,7 @@ fn smoke_settings_checkpoint(
             | "stopped-colors"
             | "restart"
             | "feed-ft4-only"
+            | "award-feed"
             | "mixed"
             | "failure"
             | "done"
@@ -695,6 +697,25 @@ fn main() {
         .manage(controller)
         .manage(smoke)
         .setup(move |app| {
+            let award_path = if smoke_mode {
+                let smoke = app.state::<Smoke>();
+                smoke
+                    .settings_dir
+                    .clone()
+                    .or_else(|| {
+                        smoke
+                            .report
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .and_then(|p| p.parent().map(PathBuf::from))
+                    })
+                    .ok_or("smoke output directory unavailable")?
+                    .join("profile/data/awards.json")
+            } else {
+                app.path().app_data_dir()?.join("awards.json")
+            };
+            app.manage(awards::AwardService::open(award_path));
             if args.smoke_compact {
                 app.get_webview_window("main")
                     .unwrap()
@@ -729,6 +750,9 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            awards::lookup_awards,
+            awards::import_adif,
+            awards::import_country_files,
             get_state,
             get_settings,
             apply_settings,
