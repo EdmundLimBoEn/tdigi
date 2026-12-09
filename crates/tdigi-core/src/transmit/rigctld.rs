@@ -1,7 +1,9 @@
 //! Deadline-bounded PTT control over Hamlib's rigctld protocol.
 use crate::{
     Result,
-    radio::interfaces::{PttControl, PttKind, PttPermit},
+    radio::interfaces::{
+        PttControl, PttControllerId, PttKind, PttPermit, allocate_ptt_controller_id,
+    },
 };
 use std::{
     io::{Read, Write},
@@ -16,21 +18,19 @@ use std::{
 
 pub struct RigctldPtt {
     address: SocketAddr,
-    id: u64,
+    id: PttControllerId,
     generation: AtomicU64,
     operation: Mutex<()>,
 }
 
 impl RigctldPtt {
-    pub fn new(address: SocketAddr) -> Self {
-        // The radio-layer shared permit allocator will replace this reserved range.
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1 << 63);
-        Self {
+    pub fn new(address: SocketAddr) -> Result<Self> {
+        Ok(Self {
             address,
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id: allocate_ptt_controller_id()?,
             generation: AtomicU64::new(0),
             operation: Mutex::new(()),
-        }
+        })
     }
 
     fn lock(&self, deadline: Instant) -> Result<MutexGuard<'_, ()>> {
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn key_and_release_reach_rigctld_and_invalidate_old_permits() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ptt = RigctldPtt::new(listener.local_addr().unwrap());
+        let ptt = RigctldPtt::new(listener.local_addr().unwrap()).unwrap();
         let server = thread::spawn(move || {
             let mut commands = Vec::new();
             for _ in 0..2 {
@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn stop_invalidates_key_waiting_for_an_inflight_operation() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ptt = Arc::new(RigctldPtt::new(listener.local_addr().unwrap()));
+        let ptt = Arc::new(RigctldPtt::new(listener.local_addr().unwrap()).unwrap());
         let (arrived, recv) = mpsc::channel();
         let (proceed, wait) = mpsc::channel();
         let server = thread::spawn(move || {
@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn rejection_and_timeout_never_report_success() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ptt = RigctldPtt::new(listener.local_addr().unwrap());
+        let ptt = RigctldPtt::new(listener.local_addr().unwrap()).unwrap();
         let server = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
             let mut line = String::new();
@@ -217,7 +217,7 @@ mod tests {
         let radio = crate::radio::loopback::LoopbackTx::default();
         let foreign = radio.ptt().prepare_key().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ptt = RigctldPtt::new(listener.local_addr().unwrap());
+        let ptt = RigctldPtt::new(listener.local_addr().unwrap()).unwrap();
         assert!(
             ptt.key(foreign, Instant::now() + Duration::from_secs(1))
                 .is_err()
@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn stalled_server_respects_deadline_and_invalidates_prior_key() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ptt = RigctldPtt::new(listener.local_addr().unwrap());
+        let ptt = RigctldPtt::new(listener.local_addr().unwrap()).unwrap();
         let permit = ptt.prepare_key().unwrap();
         let server = thread::spawn(move || {
             let (socket, _) = listener.accept().unwrap();
@@ -249,7 +249,7 @@ mod tests {
     #[test]
     fn release_still_works_after_a_control_operation_panics() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ptt = Arc::new(RigctldPtt::new(listener.local_addr().unwrap()));
+        let ptt = Arc::new(RigctldPtt::new(listener.local_addr().unwrap()).unwrap());
         let poisoned = ptt.clone();
         let _ = thread::spawn(move || {
             let _guard = poisoned.operation.lock().unwrap();
@@ -324,7 +324,7 @@ mod tests {
             line
         };
         assert_eq!(query(b"_\n").trim(), "Nothing much (dummy)");
-        let ptt = RigctldPtt::new(address);
+        let ptt = RigctldPtt::new(address).unwrap();
         ptt.key(
             ptt.prepare_key().unwrap(),
             Instant::now() + Duration::from_secs(2),
