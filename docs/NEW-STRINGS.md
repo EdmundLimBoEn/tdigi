@@ -1,5 +1,22 @@
 # New or changed user-facing strings
 
+## rigctld CAT adapter
+
+These keys need Edmund's wording before the adapter is exposed in the UI.
+
+| Key | Context |
+| --- | --- |
+| `pending:rigctld.option` | Control-adapter name. |
+| `pending:rigctld.timeout` | A connection or command exceeded its deadline. |
+| `pending:rigctld.transport` | The daemon connection failed or closed. |
+| `pending:rigctld.invalid_reply` | The daemon returned malformed or unexpected data. |
+| `pending:rigctld.rejected` | The daemon rejected a command; the Hamlib error code follows the key. |
+| `pending:rigctld.invalid_config` | The endpoint or timeout is invalid. |
+| `pending:rigctld.receiver` | The requested receiver is not the daemon's current VFO. |
+| `pending:rigctld.frequency` | The requested frequency is invalid. |
+| `pending:rigctld.mode` | The mode, data mode, or filter request is unsupported. |
+| `pending:rigctld.power` | The requested power setting cannot be represented as a normalized value. |
+
 ## DXCC logbook
 
 | Pending key | Context |
