@@ -17,6 +17,7 @@ export class ReceiverSettings {
     this.refresh = refresh;
     this.busy = false;
     this.revision = 0;
+    this.sourceManifestKey = null;
     this.preferences = new StationPreferences(invoke, action => this.perform(action), onPreferences);
     this.pollTimer = null;
 
@@ -159,16 +160,28 @@ export class ReceiverSettings {
 
   updateControls(receiving, commandPending) {
     const state = this.getState();
+    if (state?.sourceManifests) {
+      const key = JSON.stringify(state.sourceManifests.map(({ id, label, enabled }) => [id, label, enabled]));
+      if (key !== this.sourceManifestKey) {
+        const picker = el("kind"), selected = picker.value;
+        picker.replaceChildren(...state.sourceManifests.map(manifest => {
+          const option = new Option(manifest.label, manifest.id);
+          option.disabled = !manifest.enabled;
+          return option;
+        }));
+        picker.value = state.sourceManifests.some(manifest => manifest.id === selected && manifest.enabled)
+          ? selected : state.sourceManifests.find(manifest => manifest.enabled)?.id ?? "";
+        this.sourceManifestKey = key;
+      }
+    }
     const blocked = !state || receiving || commandPending || this.busy;
     const kind = el("kind").value;
     const native = state?.enabledSourceTypes.includes("soapy");
     el("settings").disabled = !state || this.busy;
     el("soapy-unavailable").hidden = native;
-    el("kind").querySelector('[value="soapy"]').disabled = !native;
     el("kind").disabled = this.busy;
-    for (const type of ["file", "rtlTcp", "soapy", "webSdr"]) {
-      const fields = el(type + "-fields");
-      fields.hidden = type !== kind;
+    for (const fields of el("source-form").querySelectorAll("[data-source-kind]")) {
+      fields.hidden = fields.dataset.sourceKind !== kind;
       fields.disabled = fields.hidden || this.busy;
     }
     const converter = el("profile").value === "converter";

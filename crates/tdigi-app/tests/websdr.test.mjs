@@ -56,3 +56,44 @@ test("WebSDR consent and password are reset on endpoint changes", async () => {
     delete globalThis.document;
   }
 });
+
+test("source picker follows registry availability and keeps selection across updates", () => {
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, {
+      value: "", checked: false, dataset: {}, querySelectorAll: () => [],
+      addEventListener() {}, append() {},
+      replaceChildren(...children) { this.children = children; this.replacements = (this.replacements ?? 0) + 1; },
+    });
+    return elements.get(id);
+  };
+  globalThis.document = { getElementById: element, createElement: () => ({}) };
+  globalThis.Option = class { constructor(label, value) { this.label = label; this.value = value; } };
+  try {
+    const state = { enabledSourceTypes: ["file", "webSdr"], sourceManifests: [
+      { id: "file", label: "File / receive YAML", enabled: true },
+      { id: "soapy", label: "Local SDR (SoapySDR)", enabled: false },
+      { id: "webSdr", label: "pending:websdr.option", enabled: true },
+    ] };
+    const settings = new ReceiverSettings(() => {}, () => state, () => {}, () => {}, () => {});
+    settings.preferences.updateControls = () => {};
+    settings.updateControls(false, false);
+    const picker = element("kind");
+    assert.deepEqual(picker.children.map(option => [option.value, option.disabled]), [
+      ["file", false], ["soapy", true], ["webSdr", false],
+    ]);
+    assert.equal(picker.value, "file");
+    picker.value = "webSdr";
+    state.sourceManifests = state.sourceManifests.map(manifest => ({ ...manifest }));
+    settings.updateControls(false, false);
+    assert.equal(picker.replacements, 1);
+    assert.equal(picker.value, "webSdr");
+    state.sourceManifests[2].enabled = false;
+    settings.updateControls(false, false);
+    assert.equal(picker.value, "file");
+    assert.equal(picker.children[2].disabled, true);
+  } finally {
+    delete globalThis.document;
+    delete globalThis.Option;
+  }
+});
