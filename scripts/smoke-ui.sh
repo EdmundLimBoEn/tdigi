@@ -327,14 +327,14 @@ rtty = run("rtty.yaml", "rtty-replay.json", capture="tdigi-rtty-replay.png")
 assert rtty["phase"] == "finished" and rtty["error"] is None, rtty
 assert "".join(r["message"] for r in rtty["records"]) == "CQ TEST 73", rtty
 panel, = [p for p in rtty["layout"]["panels"] if p["mode"] == "RTTY"]
-assert panel["active"] == "true" and panel["headers"] == ["UTC", "Freq", "Text"], panel
+assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "Freq", "Text"], panel
 assert panel["rows"][0]["message"] == "CQ TEST 73", panel
 
 psk = run("psk.yaml", "psk-replay.json", capture="tdigi-psk31-replay.png")
 assert psk["phase"] == "finished" and psk["error"] is None, psk
 assert "".join(r["message"] for r in psk["records"]) == "CQ TEST 73", psk
 panel, = [p for p in psk["layout"]["panels"] if p["mode"] == "PSK31"]
-assert panel["active"] == "true" and panel["headers"] == ["UTC", "Freq", "Text"], panel
+assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "Freq", "Text"], panel
 assert panel["rows"][0]["message"] == "CQ TEST 73", panel
 
 for tones in (8, 16):
@@ -342,7 +342,7 @@ for tones in (8, 16):
     assert oli["phase"] == "finished" and oli["error"] is None, oli
     assert "".join(r["message"] for r in oli["records"]) == "CQ TEST 73", oli
     panel, = [p for p in oli["layout"]["panels"] if p["mode"] == "Olivia"]
-    assert panel["active"] == "true" and panel["headers"] == ["UTC", "Freq", "Text"], panel
+    assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "Freq", "Text"], panel
     assert "".join(row["message"] for row in reversed(panel["rows"])) == "CQ TEST 73", panel
     negative = run(f"olivia{tones}-lsb.yaml", f"olivia{tones}-lsb-replay.json")
     assert negative["phase"] == "finished" and not negative["records"], negative
@@ -355,7 +355,7 @@ if (tmp / "examples" / "js8.yaml").exists():
     assert record["message"] == js8_expected and record["mode"] == "JS8Call", record
     assert record["dialHz"] == 14078000 and abs(record["dfHz"] - 1500) <= 5, record
     panel, = [p for p in js8["layout"]["panels"] if p["mode"] == "JS8Call"]
-    assert panel["active"] == "true" and panel["headers"] == ["UTC", "SNR", "Freq", "Call", "Message"], panel
+    assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "SNR", "Freq", "Call", "Message"], panel
     assert panel["rows"][0]["message"] == js8_expected, panel
 
     # One IQ capture drives both JT9 workers, JS8 and five streaming channels.
