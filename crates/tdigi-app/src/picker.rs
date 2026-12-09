@@ -540,6 +540,7 @@ impl Applied {
                         receiver,
                         rate,
                         freq_hz,
+                        secondary: None,
                     };
                     Self::new(receive_plan(source, 0), None)
                 }

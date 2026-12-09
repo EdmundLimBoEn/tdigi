@@ -231,6 +231,24 @@ pub fn validate_driver(source: &Source) -> Result<()> {
 
 #[cfg(feature = "audio-input")]
 fn open_ic7760(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+    if matches!(
+        &source,
+        Source::Ic7760 {
+            secondary: Some(_),
+            ..
+        }
+    ) {
+        return Err("pending:ic7760.multichannel_required".into());
+    }
+    let mut channels = open_ic7760_channels(source, cancel)?;
+    Ok(channels.remove(0).1)
+}
+
+#[cfg(feature = "audio-input")]
+pub fn open_ic7760_channels(
+    source: Source,
+    cancel: &Cancel,
+) -> Result<Vec<(crate::radio::interfaces::ReceiverId, Box<dyn IqSource>)>> {
     let Source::Ic7760 {
         port,
         baud,
@@ -240,45 +258,71 @@ fn open_ic7760(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
         receiver,
         rate,
         freq_hz,
+        secondary,
         ..
     } = source
     else {
         return Err("pending:ic7760.invalid_settings".into());
     };
-    let receiver = crate::radio::interfaces::ReceiverId(receiver);
+    let mut mappings = vec![(
+        crate::radio::interfaces::ReceiverId(receiver),
+        audio_channel,
+        freq_hz,
+    )];
+    if let Some(other) = secondary {
+        mappings.push((
+            crate::radio::interfaces::ReceiverId(other.receiver),
+            other.audio_channel,
+            other.freq_hz,
+        ));
+    }
+    if port.is_empty()
+        || baud == 0
+        || address == 0
+        || address >= 0xfc
+        || audio_device.is_empty()
+        || mappings
+            .iter()
+            .any(|(receiver, _, hz)| !matches!(receiver.0.as_str(), "main" | "sub") || *hz <= 0)
+        || (mappings.len() == 2
+            && (mappings[0].0 == mappings[1].0 || mappings[0].1 == mappings[1].1))
+    {
+        return Err("pending:ic7760.invalid_channels".into());
+    }
     let serial = crate::radio::ic7760::SerialTransport::open(&port, baud)
         .map_err(|_| "pending:ic7760.control_failed")?;
     let mut radio = crate::radio::ic7760::Ic7760::new(serial, address);
-    let observed = radio
-        .frequency(&receiver)
-        .map_err(|_| "pending:ic7760.control_failed")?;
-    if observed != freq_hz as u64 {
-        return Err("pending:ic7760.frequency_changed".into());
-    }
+    crate::radio::ic7760::prepare_audio_receivers(&mut radio, &mappings)?;
     if cancel.is_cancelled() {
         return Err("pending:radio.audio.cancelled".into());
     }
-    let mut audio = crate::radio::audio_input::open_channels(audio_device, vec![audio_channel])
+    let channels = mappings.iter().map(|(_, channel, _)| *channel).collect();
+    let audio = crate::radio::audio_input::open_channels(audio_device, channels)
         .map_err(|_| "pending:radio.audio.input_failed")?;
-    let audio = audio.remove(0);
-    let started_utc = audio.started_utc();
+    let radio = crate::radio::ic7760::SharedRadio::new(radio);
     use crate::radio::interfaces::AudioSource;
-    if audio.rate_hz() != rate {
-        return Err("pending:ic7760.audio_rate_changed".into());
+    let mut result = Vec::with_capacity(mappings.len());
+    for ((receiver, _, freq_hz), audio) in mappings.into_iter().zip(audio) {
+        let started_utc = audio.started_utc();
+        if audio.rate_hz() != rate {
+            return Err("pending:ic7760.audio_rate_changed".into());
+        }
+        let audio = crate::radio::audio::AudioDecodeSource::new(
+            Box::new(audio),
+            freq_hz,
+            started_utc,
+            crate::radio::CentreProvenance::Verified,
+            true,
+        )?;
+        let source = crate::radio::ic7760::RadioAudioSource::new(
+            audio,
+            radio.clone(),
+            receiver.clone(),
+            freq_hz as u64,
+        );
+        result.push((receiver, Box::new(source) as Box<dyn IqSource>));
     }
-    let audio = crate::radio::audio::AudioDecodeSource::new(
-        Box::new(audio),
-        freq_hz,
-        started_utc,
-        crate::radio::CentreProvenance::Verified,
-        true,
-    )?;
-    Ok(Box::new(crate::radio::ic7760::RadioAudioSource::new(
-        audio,
-        crate::radio::ic7760::SharedRadio::new(radio),
-        receiver,
-        observed,
-    )))
+    Ok(result)
 }
 
 #[cfg(not(feature = "audio-input"))]

@@ -95,6 +95,9 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `pending:ic7760.main` | Main receiver option. |
 | `pending:ic7760.sub` | Sub receiver option. |
 | `pending:ic7760.invalid_settings` | Invalid radio connection settings. |
+| `pending:ic7760.invalid_channels` | Two receiver mappings are invalid, duplicate, or outside the capture device. |
+| `pending:ic7760.dual_watch_failed` | The rig did not confirm dual watch. |
+| `pending:ic7760.multichannel_required` | A two-receiver configuration requires a multi-channel session owner. |
 | `pending:ic7760.control_failed` | The serial connection or CI-V command failed. |
 | `pending:ic7760.use_radio_tuning` | Frequency and sample rate are controlled by the radio and input device. |
 | `pending:ic7760.frequency_changed` | The rig's observed dial changed during setup or reception. |

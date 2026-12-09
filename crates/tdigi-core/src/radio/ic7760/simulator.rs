@@ -148,6 +148,7 @@ impl Simulator {
                 self.dual = true;
                 Some(vec![civ::OK])
             }
+            [0x07, 0xc2] => Some(vec![0x07, 0xc2, u8::from(self.dual)]),
             [0x0f] => Some(vec![0x0f, u8::from(self.split)]),
             [0x0f, value] if *value < 2 => {
                 self.split = *value == 1;
