@@ -371,7 +371,22 @@ if (tmp / "examples" / "js8.yaml").exists():
     assert not any(counters["slotsDroppedBySlice"].values()), counters
     assert not any(counters["textEventsDropped"].values()), counters
     assert not any(counters["digitalEventsDropped"].values()), counters
-    assert all(p["active"] == "true" and p["rows"] for p in composite["layout"]["panels"]), composite
+    # Finished sessions show their panes inactive, as in the single-mode checks above;
+    # each visible pane must still list its decoded rows.
+    panels = {p["mode"]: p for p in composite["layout"]["panels"]}
+    assert set(panels) == {"FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"}, composite["layout"]["panels"]
+    assert all(p["active"] == "false" for p in panels.values()), composite["layout"]["panels"]
+    composite_rows = {
+        "FT8": ["CQ K1ABC FN42", "K1ABC W9XYZ -12"],
+        "FT4": ["CQ K2ABC FN31", "K2ABC W1XYZ -09"],
+        "JS8Call": [js8_expected],
+        "Olivia": ["CQ TEST 73", "CQ TEST 73"],
+        "RTTY": ["CQ TEST 73"],
+        "CW": ["CQ TEST"],
+    }
+    for mode, expected_rows in composite_rows.items():
+        actual_rows = sorted(row["message"] for row in panels[mode]["rows"])
+        assert actual_rows == sorted(expected_rows), (mode, actual_rows, expected_rows)
 # A long character is not a long silence: three 8 WPM zeros each exceed
 # the old end-to-end cutoff, but only the four-second pause starts a row.
 slow = run("cw-slow.yaml", "cw-slow-replay.json")

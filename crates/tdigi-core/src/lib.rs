@@ -1,4 +1,5 @@
 pub mod bands;
+pub mod civ;
 pub mod config;
 pub mod cw;
 pub mod decoder;

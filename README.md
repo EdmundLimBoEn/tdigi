@@ -8,8 +8,9 @@ TDIGI is a multi-decoder amateur radio desktop app intended to grow into a conte
 - Current product spec: [`docs/SPEC.md`](docs/SPEC.md)
 - Historical spec: [`docs/SPEC-v1.md`](docs/SPEC-v1.md)
 - Mockup notes: [`docs/NOTES.md`](docs/NOTES.md), drafts in [`docs/mockups/`](docs/mockups/)
+- Radio and SDR interface research: [`docs/RADIOS.md`](docs/RADIOS.md)
 
-M1 provides a Rust core and a terminal FT8 decoder for recorded IQ and RTL-SDR via rtl_tcp. The Linux desktop also supports native receivers through SoapySDR. Windows supports file replay and rtl_tcp. Hardware reception is pending operator testing.
+TDIGI receives recorded IQ, `rtl_tcp`, and KiwiSDR or Web-888 I/Q. Linux desktop builds also support native receivers through SoapySDR. The packaged Windows build does not enable SoapySDR. Hardware reception is pending operator testing. See [WebSDR inputs](docs/WEBSDR.md) for remote receiver constraints.
 
 See [M1 quick start](docs/M1.md) for installation, fixture replay, live configuration and tests, and the [Arch desktop guide](docs/ARCH-TEST.md) for USB receiver setup and live FT8 testing.
 
@@ -35,7 +36,7 @@ separately installed, pinned JS8Call 2.2 WAV decoder and receive text adapter.
 RTTY (US Baudot 45.45/170), BPSK31 and Olivia (8/500 or 16/500) are built in;
 each uses a tuned, independently configured 1500 Hz audio channel.
 
-Dependencies must be free and open source. SDRplay (closed API) and the IC-7760 / Xiegu G90 IQ inputs are out of scope for v1.
+Dependencies must be free and open source. IC-7760 integration is the first planned radio target; its dedicated I/Q driver requires further licence review. SDRplay's closed API and Xiegu G90 I/Q input remain out of scope for v1.
 
 ## License
 
