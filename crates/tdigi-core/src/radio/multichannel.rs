@@ -53,16 +53,22 @@ pub fn run_channels(
             let identity = channel.identity;
             let thread_identity = identity.clone();
             let tx = sender.clone();
+            let channel_cancel = cancel.child();
             let worker = scope.spawn(move || {
                 let result = channel
                     .session
                     .run_events(
-                        cancel,
+                        &channel_cancel,
                         |event| {
-                            let _ = tx.send(ChannelEvent::Event {
-                                identity: thread_identity.clone(),
-                                event,
-                            });
+                            if tx
+                                .send(ChannelEvent::Event {
+                                    identity: thread_identity.clone(),
+                                    event,
+                                })
+                                .is_err()
+                            {
+                                channel_cancel.cancel();
+                            }
                         },
                         None,
                     )
