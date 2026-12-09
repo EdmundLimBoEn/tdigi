@@ -603,6 +603,9 @@ impl Session {
         jt9: &Path,
         depth: Depth,
     ) -> Result<Self> {
+        if source.is_audio() && slices.iter().any(|slice| slice.offset_hz != 0) {
+            return Err("pending:radio.audio.nonzero_offset".into());
+        }
         let progress = Arc::new(SessionProgress::new(slices));
         let slices = Self::build_slices(source.info(), slices, jt9, depth)?;
         Ok(Self {
