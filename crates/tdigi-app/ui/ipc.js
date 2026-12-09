@@ -133,7 +133,7 @@ function render(snapshot) {
   text("rate", plan ? formatRate(plan.rateHz) : "—");
   const gain = formatGain(selectedPlan?.gain);
   text("gain", effective?.gainDb == null ? gain : (selectedPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
-  const sourceNames = { file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR" };
+  const sourceNames = { file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "pending:websdr.name" };
   const label = selectedPlan ? sourceNames[selectedPlan.source] + " · " + selectedPlan.label : "Choose a source in Settings.";
   const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== (state.planRevision ?? state.configRevision)
     ? " · Next: " + sourceNames[requested.source] + " · " + mhz(requested.dialHz) : "";

@@ -93,6 +93,7 @@
         <option value="file">File / receive YAML</option>
         <option value="rtlTcp">rtl_tcp server</option>
         <option value="soapy">Local SDR (SoapySDR)</option>
+        <option value="webSdr">pending:websdr.option</option>
       </select>
       <p id="soapy-unavailable" hidden>This build has no native SoapySDR support. Use file replay or an rtl_tcp server.</p>
       <fieldset id="file-fields">
@@ -112,6 +113,14 @@
           <label for="converter">Converter offset (Hz)</label>
           <input id="converter" type="number" min="1" step="1" value="125000000" required disabled>
         </div>
+      </fieldset>
+      <fieldset id="webSdr-fields" hidden disabled>
+        <label for="websdr-url">pending:websdr.url_label</label>
+        <input id="websdr-url" type="text" placeholder="pending:websdr.url_placeholder" spellcheck="false" required>
+        <label for="websdr-password">pending:websdr.password_label</label>
+        <input id="websdr-password" type="password" autocomplete="off" spellcheck="false">
+        <label for="websdr-opt-in"><input id="websdr-opt-in" type="checkbox"> pending:websdr.opt_in_label</label>
+        <p>pending:websdr.one_slice</p>
       </fieldset>
       <fieldset id="soapy-fields" hidden disabled>
         <button id="scan" type="button">Scan for devices</button>

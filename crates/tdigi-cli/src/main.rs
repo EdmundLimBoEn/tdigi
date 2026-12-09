@@ -190,6 +190,13 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
                 "SoapySDR requested: {driver} serial={serial} RX channel={channel} gain={gain:?} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
+        Source::WebSdr {
+            url, rate, freq_hz, ..
+        } => {
+            eprintln!(
+                "web SDR requested: url={url} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
+            );
+        }
     }
     if source.is_live() {
         eprintln!(

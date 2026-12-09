@@ -484,6 +484,9 @@ impl Settings {
         if !source.is_live() {
             return Err("Band presets require a live source".into());
         }
+        if matches!(source, Source::WebSdr { .. }) {
+            return Err("pending:websdr.one_slice".into());
+        }
         next.source = Some(source);
         next.receive_plan = Some(ReceivePlan::Band { meters });
         next.normalize_validate()?;

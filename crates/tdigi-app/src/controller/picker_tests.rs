@@ -1209,3 +1209,75 @@ fn saved_user_edit_preserves_secondary_slices_when_primary_offset_changes() {
             .is_err()
     );
 }
+
+#[test]
+fn websdr_requires_opt_in_and_keeps_one_slice() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.yaml");
+    let controller = Controller::default().with_settings_smoke(true);
+    controller.configure_startup(path.clone());
+    let fixture_password = "runtime-only-fixture";
+    let Err(denied) = controller.select_source(
+        0,
+        Selection::WebSdr {
+            url: "ws://127.0.0.1:8073".into(),
+            password: None,
+            opted_in: false,
+        },
+    ) else {
+        panic!("web SDR selection without opt-in was accepted");
+    };
+    assert!(denied.message.contains("pending:websdr.opt_in"));
+    let selected = controller
+        .select_source(
+            0,
+            Selection::WebSdr {
+                url: "wss://127.0.0.1:8073/1/SND".into(),
+                password: Some(fixture_password.into()),
+                opted_in: true,
+            },
+        )
+        .unwrap();
+    let requested = selected.requested.as_ref().unwrap();
+    assert_eq!(requested.source, "webSdr");
+    assert_eq!(requested.slices.len(), 1);
+    assert_eq!(requested.offset_hz, 0);
+    assert!(requested.planned_slices.is_empty());
+    assert!(!requested.label.contains(fixture_password));
+    let yaml = fs::read_to_string(&path).unwrap();
+    let view = controller.settings_view();
+    let json = serde_json::to_string(&view).unwrap();
+    let safe = |snapshot: &str| {
+        snapshot.contains("wss://127.0.0.1:8073/1/SND")
+            && !snapshot.contains("password")
+            && !snapshot.contains(fixture_password)
+    };
+    let (yaml_safe, ipc_safe) = (safe(&yaml), safe(&json));
+    assert!(
+        yaml_safe && ipc_safe,
+        "YAML safe: {yaml_safe}, IPC safe: {ipc_safe}"
+    );
+    {
+        let inner = controller.0.lock().unwrap();
+        let source = &inner.applied.as_ref().unwrap().config.source;
+        let kiwi = source.kiwi_config().unwrap();
+        assert!(kiwi.password.is_some());
+        assert!(!format!("{source:?} {kiwi:?}").contains(fixture_password));
+    }
+    let Err(shifted) = controller.set_receiver(
+        selected.config_revision,
+        Receiver {
+            rate_hz: 12_000,
+            center_hz: 14_074_000,
+            offset_hz: 1_000,
+            gain: None,
+        },
+    ) else {
+        panic!("a second dial was accepted on one web SDR connection");
+    };
+    assert!(shifted.message.contains("pending:websdr.one_slice"));
+    let Err(band) = controller.select_band(selected.config_revision, 20) else {
+        panic!("a band preset was accepted on one web SDR connection");
+    };
+    assert!(band.message.contains("pending:websdr.one_slice"));
+}

@@ -500,6 +500,8 @@ impl Inner {
         Ok(())
     }
     fn apply(&mut self, plan: Applied) {
+        use tdigi_core::config::Source::WebSdr;
+
         let plan_key = |plan: &Applied| {
             serde_json::json!([
                 plan.config.source,
@@ -508,11 +510,13 @@ impl Inner {
                 plan.decoder_fallback
             ])
         };
-        if self
-            .applied
-            .as_ref()
-            .is_none_or(|old| plan_key(old) != plan_key(&plan))
-        {
+        if self.applied.as_ref().is_none_or(|old| {
+            let password_changed = matches!(
+                (&old.config.source, &plan.config.source),
+                (WebSdr { password: old, .. }, WebSdr { password: new, .. }) if old != new
+            );
+            password_changed || plan_key(old) != plan_key(&plan)
+        }) {
             self.state.plan_revision += 1;
         }
         self.state.requested = Some(plan.requested());
@@ -618,7 +622,11 @@ fn select_runtime(settings: &Settings, plan: Applied) -> Result<(Applied, Settin
     let mut candidate = settings.clone();
     candidate.imported_config = None;
     let dial = plan.requested().dial_hz;
-    if let Some(meters) = selected_band(&candidate, dial) {
+    if !matches!(
+        plan.config.source,
+        tdigi_core::config::Source::WebSdr { .. }
+    ) && let Some(meters) = selected_band(&candidate, dial)
+    {
         candidate
             .set_band(plan.config.source.clone(), meters)
             .map_err(settings_error)?;

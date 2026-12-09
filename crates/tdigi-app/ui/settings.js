@@ -40,6 +40,19 @@ export class ReceiverSettings {
       el("settings").focus();
     });
     el("kind").onchange = () => this.refresh();
+    this.webSdrEndpoint = el("websdr-url").value.trim();
+    this.webSdrConsent = null;
+    el("websdr-url").oninput = () => {
+      this.syncWebSdrEndpoint();
+      this.refresh();
+    };
+    el("websdr-opt-in").onchange = () => {
+      const checked = el("websdr-opt-in").checked;
+      const endpoint = this.syncWebSdrEndpoint();
+      el("websdr-opt-in").checked = checked;
+      this.webSdrConsent = checked && endpoint ? endpoint : null;
+      this.refresh();
+    };
     el("profile").onchange = () => this.refresh();
     el("gain-mode").onchange = () => this.refresh();
     el("scan").onclick = () => this.scan();
@@ -129,6 +142,21 @@ export class ReceiverSettings {
     el("draft-dial").value = Number.isSafeInteger(hz) && hz > 0 ? (hz / 1e6).toFixed(6) + " MHz" : "—";
   }
 
+  syncWebSdrEndpoint() {
+    const endpoint = el("websdr-url").value.trim();
+    if (endpoint !== this.webSdrEndpoint) {
+      this.webSdrEndpoint = endpoint;
+      this.webSdrConsent = null;
+      el("websdr-opt-in").checked = false;
+      setValue("websdr-password", "");
+    }
+    return endpoint;
+  }
+
+  webSdrConfirmed() {
+    return this.syncWebSdrEndpoint() === this.webSdrConsent && el("websdr-opt-in").checked;
+  }
+
   updateControls(receiving, commandPending) {
     const state = this.getState();
     const blocked = !state || receiving || commandPending || this.busy;
@@ -138,7 +166,7 @@ export class ReceiverSettings {
     el("soapy-unavailable").hidden = native;
     el("kind").querySelector('[value="soapy"]').disabled = !native;
     el("kind").disabled = this.busy;
-    for (const type of ["file", "rtlTcp", "soapy"]) {
+    for (const type of ["file", "rtlTcp", "soapy", "webSdr"]) {
       const fields = el(type + "-fields");
       fields.hidden = type !== kind;
       fields.disabled = fields.hidden || this.busy;
@@ -147,8 +175,13 @@ export class ReceiverSettings {
     el("converter-field").hidden = !converter;
     el("converter").disabled = !converter;
     el("scan").disabled = blocked;
-    el("select-source").disabled = blocked || (kind === "soapy" && !el("device").value);
-    const manual = state?.requested?.source !== "file" && el("gain-mode").value === "manual";
+    el("select-source").disabled = blocked || (kind === "soapy" && !el("device").value)
+      || (kind === "webSdr" && !this.webSdrConfirmed());
+    const webSdr = state?.requested?.source === "webSdr";
+    el("gain-fields").hidden = state?.requested?.source === "file" || webSdr;
+    el("offset-input").disabled = this.busy || webSdr;
+    if (webSdr) setValue("offset-input", 0);
+    const manual = state?.requested?.source !== "file" && !webSdr && el("gain-mode").value === "manual";
     el("gain-input-wrap").hidden = !manual;
     el("gain-input").disabled = !manual;
     el("receiver-fields").disabled = this.busy;
@@ -202,6 +235,10 @@ export class ReceiverSettings {
         const profile = el("profile").value;
         selection = { type, endpoint: el("endpoint").value.trim(), profile,
           converterOffsetHz: profile === "converter" ? number("converter") : 0 };
+      } else if (type === "webSdr") {
+        if (!this.webSdrConfirmed()) return;
+        selection = { type, url: this.webSdrConsent, password: el("websdr-password").value || null,
+          optedIn: true };
       } else {
         selection = { type, id: el("device").value, channel: number("channel") };
       }
