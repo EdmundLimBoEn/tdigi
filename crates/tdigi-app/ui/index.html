@@ -89,18 +89,13 @@
     <summary>Source</summary>
     <form id="source-form">
       <label for="kind">Source type</label>
-      <select id="kind">
-        <option value="file">File / receive YAML</option>
-        <option value="rtlTcp">rtl_tcp server</option>
-        <option value="soapy">Local SDR (SoapySDR)</option>
-        <option value="webSdr">pending:websdr.option</option>
-      </select>
+      <select id="kind"></select>
       <p id="soapy-unavailable" hidden>This build has no native SoapySDR support. Use file replay or an rtl_tcp server.</p>
-      <fieldset id="file-fields">
+      <fieldset id="file-fields" data-source-kind="file">
         <label for="config">Receive YAML path</label>
         <input id="config" type="text" placeholder="/path/to/config.yaml" spellcheck="false" required>
       </fieldset>
-      <fieldset id="rtlTcp-fields" hidden disabled>
+      <fieldset id="rtlTcp-fields" data-source-kind="rtlTcp" hidden disabled>
         <label for="endpoint">rtl_tcp endpoint</label>
         <input id="endpoint" type="text" value="127.0.0.1:1234" spellcheck="false" required>
         <label for="profile">Receiver profile</label>
@@ -114,7 +109,7 @@
           <input id="converter" type="number" min="1" step="1" value="125000000" required disabled>
         </div>
       </fieldset>
-      <fieldset id="webSdr-fields" hidden disabled>
+      <fieldset id="webSdr-fields" data-source-kind="webSdr" hidden disabled>
         <label for="websdr-url">pending:websdr.url_label</label>
         <input id="websdr-url" type="text" placeholder="pending:websdr.url_placeholder" spellcheck="false" required>
         <label for="websdr-password">pending:websdr.password_label</label>
@@ -122,13 +117,21 @@
         <label for="websdr-opt-in"><input id="websdr-opt-in" type="checkbox"> pending:websdr.opt_in_label</label>
         <p>pending:websdr.one_slice</p>
       </fieldset>
-      <fieldset id="soapy-fields" hidden disabled>
+      <fieldset id="soapy-fields" data-source-kind="soapy" hidden disabled>
         <button id="scan" type="button">Scan for devices</button>
         <p id="scan-status" role="status"></p>
         <label for="device">Device</label>
         <select id="device" required><option value="">Scan to find a device</option></select>
         <label for="channel">RX channel (from 0)</label>
         <input id="channel" type="number" min="0" step="1" value="0" required>
+      </fieldset>
+      <fieldset id="driver-fields" data-source-kind="driver" hidden disabled>
+        <label for="driver-rate">pending:radio.driver.rate</label>
+        <input id="driver-rate" type="number" min="12000" step="50" value="48000" required>
+        <label for="driver-center">pending:radio.driver.center</label>
+        <input id="driver-center" type="number" min="1" step="1" value="14074000" required>
+        <label for="driver-settings">pending:radio.driver.settings</label>
+        <textarea id="driver-settings" spellcheck="false" required></textarea>
       </fieldset>
       <button id="select-source" type="submit">Select source</button>
     </form>

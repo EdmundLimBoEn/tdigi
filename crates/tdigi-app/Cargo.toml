@@ -33,6 +33,7 @@ zeroize = "1"
 default = ["audio-output"]
 audio-output = ["dep:cpal", "dep:rubato"]
 soapy = ["tdigi-core/soapy"]
+radio-template = ["tdigi-core/radio-template"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [target.'cfg(windows)'.dependencies]
