@@ -1,3 +1,4 @@
+pub mod adif;
 pub mod awards;
 pub mod bands;
 pub mod config;

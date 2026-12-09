@@ -81,6 +81,19 @@ impl AwardStore {
         Ok(count)
     }
 
+    /// Merge an ADIF import and publish it only after the snapshot is saved.
+    pub fn merge_and_save(
+        &mut self,
+        path: &Path,
+        incoming: impl IntoIterator<Item = Qso>,
+    ) -> crate::Result<usize> {
+        let mut staged = self.clone();
+        let count = staged.merge(incoming)?;
+        staged.save(path)?;
+        *self = staged;
+        Ok(count)
+    }
+
     /// Replace one source only after all records validate and the snapshot is saved.
     /// A failed or interrupted fetch must not call this method with partial records.
     pub fn replace_source_and_save(
