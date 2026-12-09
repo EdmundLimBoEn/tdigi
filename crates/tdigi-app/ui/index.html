@@ -172,6 +172,11 @@
       <select id="iaru-region"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
       <h3>Station Information</h3>
       <label for="station-antenna">Antenna Description</label><input id="station-antenna" type="text" maxlength="128">
+      <label for="adif-file">pending:dxcc.adif_file</label><input id="adif-file" type="file" accept=".adi,.adif,text/plain">
+      <button type="button" id="adif-import">pending:dxcc.import</button><p id="adif-status" role="status"></p>
+      <label for="country-dat">pending:dxcc.country_dat</label><input id="country-dat" type="file" accept=".dat,text/plain">
+      <label for="country-csv">pending:dxcc.country_csv</label><input id="country-csv" type="file" accept=".csv,text/csv,text/plain">
+      <button type="button" id="country-import">pending:dxcc.country_import</button><p id="country-status" role="status"></p>
       <dl class="settings-status"><dt>Clock sync</dt><dd id="clock-sync">Unavailable</dd><dt>Observed</dt><dd id="clock-observed">—</dd></dl>
     </section>
     <section id="panel-audio" role="tabpanel" aria-labelledby="tab-audio" hidden>

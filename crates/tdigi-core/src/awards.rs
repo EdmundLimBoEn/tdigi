@@ -1,0 +1,361 @@
+//! Award status from the operator's own QSOs.
+//!
+//! Merge contacts using [`AwardStore::merge`], then save the store. Callers may
+//! query [`AwardStore::status`] with an ADIF DXCC code and the individual
+//! decode's band and mode. A confirmed duplicate upgrades an unconfirmed QSO.
+
+use serde::{Deserialize, Serialize};
+use std::{collections::HashMap, fs, io::Write, path::Path};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Qso {
+    pub call: String,
+    pub date: String,
+    pub time: String,
+    pub band: String,
+    pub mode: String,
+    pub dxcc: Option<u16>,
+    pub confirmed: bool,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub cq_zone: Option<u8>,
+    #[serde(default)]
+    pub grid: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AwardStatus {
+    pub entity_worked: bool,
+    pub entity_confirmed: bool,
+    pub band_worked: bool,
+    pub band_confirmed: bool,
+    pub mode_worked: bool,
+    pub mode_confirmed: bool,
+    pub band_mode_worked: bool,
+    pub band_mode_confirmed: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AwardStore {
+    sources: HashMap<String, Vec<Qso>>,
+}
+
+pub struct AwardIndex {
+    entities: HashMap<u16, bool>,
+    bands: HashMap<(u16, String), bool>,
+    modes: HashMap<(u16, String), bool>,
+    band_modes: HashMap<(u16, String, String), bool>,
+}
+
+impl AwardStore {
+    /// False until an ADIF import or source replacement has been saved.
+    pub fn is_initialized(&self) -> bool {
+        !self.sources.is_empty()
+    }
+    /// Iterate across all sources. The same QSO can occur in more than one source.
+    pub fn qsos(&self) -> impl Iterator<Item = &Qso> {
+        self.sources.values().flatten()
+    }
+
+    /// Build an index once when looking up a batch of decoded stations.
+    pub fn index(&self) -> AwardIndex {
+        let mut index = AwardIndex {
+            entities: HashMap::new(),
+            bands: HashMap::new(),
+            modes: HashMap::new(),
+            band_modes: HashMap::new(),
+        };
+        for qso in self.qsos() {
+            if let Some(code) = qso.dxcc {
+                *index.entities.entry(code).or_default() |= qso.confirmed;
+                *index.bands.entry((code, qso.band.clone())).or_default() |= qso.confirmed;
+                *index.modes.entry((code, qso.mode.clone())).or_default() |= qso.confirmed;
+                *index
+                    .band_modes
+                    .entry((code, qso.band.clone(), qso.mode.clone()))
+                    .or_default() |= qso.confirmed;
+            }
+        }
+        index
+    }
+    /// Missing files represent an empty store. Other I/O and format errors are returned.
+    pub fn load(path: &Path) -> crate::Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Replace the on-disk snapshot atomically in the same directory.
+    pub fn save(&self, path: &Path) -> crate::Result<()> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(&mut file, self)?;
+        file.flush()?;
+        file.as_file().sync_all()?;
+        file.persist(path)?;
+        Ok(())
+    }
+
+    /// Merge contacts transactionally. A malformed contact leaves the store unchanged.
+    pub fn merge(&mut self, incoming: impl IntoIterator<Item = Qso>) -> crate::Result<usize> {
+        let mut staged = self.clone();
+        let count = staged.merge_source("adif", incoming)?;
+        *self = staged;
+        Ok(count)
+    }
+
+    /// Merge an ADIF import and publish it only after the snapshot is saved.
+    pub fn merge_and_save(
+        &mut self,
+        path: &Path,
+        incoming: impl IntoIterator<Item = Qso>,
+    ) -> crate::Result<usize> {
+        let mut staged = self.clone();
+        let count = staged.merge(incoming)?;
+        staged.save(path)?;
+        *self = staged;
+        Ok(count)
+    }
+
+    /// Replace one source only after all records validate and the snapshot is saved.
+    /// A failed or interrupted fetch must not call this method with partial records.
+    pub fn replace_source_and_save(
+        &mut self,
+        path: &Path,
+        source: &str,
+        incoming: impl IntoIterator<Item = Qso>,
+    ) -> crate::Result<usize> {
+        if source.is_empty()
+            || source == "adif"
+            || source.len() > 32
+            || !source
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        {
+            return Err("invalid award source".into());
+        }
+        let mut staged = self.clone();
+        staged.sources.remove(source);
+        let count = staged.merge_source(source, incoming)?;
+        staged.save(path)?;
+        *self = staged;
+        Ok(count)
+    }
+
+    fn merge_source(
+        &mut self,
+        source: &str,
+        incoming: impl IntoIterator<Item = Qso>,
+    ) -> crate::Result<usize> {
+        let mut incoming: Vec<Qso> = incoming.into_iter().collect();
+        for qso in &mut incoming {
+            qso.normalize()?;
+        }
+        let qsos = self.sources.entry(source.to_string()).or_default();
+        let mut index: HashMap<_, _> = qsos
+            .iter()
+            .enumerate()
+            .map(|(i, qso)| (qso.key(), i))
+            .collect();
+        let count = incoming.len();
+        for qso in incoming {
+            if let Some(&i) = index.get(&qso.key()) {
+                let existing = &mut qsos[i];
+                if existing.dxcc.is_some() && qso.dxcc.is_some() && existing.dxcc != qso.dxcc {
+                    return Err("conflicting DXCC for duplicate QSO".into());
+                }
+                existing.confirmed |= qso.confirmed;
+                existing.dxcc = existing.dxcc.or(qso.dxcc);
+                existing.state = existing.state.take().or(qso.state);
+                existing.cq_zone = existing.cq_zone.or(qso.cq_zone);
+                existing.grid = existing.grid.take().or(qso.grid);
+            } else {
+                index.insert(qso.key(), qsos.len());
+                qsos.push(qso);
+            }
+        }
+        Ok(count)
+    }
+
+    pub fn status(&self, dxcc: u16, band: &str, mode: &str) -> AwardStatus {
+        let mut result = AwardStatus::default();
+        for qso in self.qsos().filter(|qso| qso.dxcc == Some(dxcc)) {
+            result.entity_worked = true;
+            result.entity_confirmed |= qso.confirmed;
+            let same_band = qso.band.eq_ignore_ascii_case(band);
+            let same_mode = qso.mode.eq_ignore_ascii_case(mode);
+            result.band_worked |= same_band;
+            result.band_confirmed |= same_band && qso.confirmed;
+            result.mode_worked |= same_mode;
+            result.mode_confirmed |= same_mode && qso.confirmed;
+            result.band_mode_worked |= same_band && same_mode;
+            result.band_mode_confirmed |= same_band && same_mode && qso.confirmed;
+        }
+        result
+    }
+}
+
+impl AwardIndex {
+    pub fn status(&self, dxcc: u16, band: &str, mode: &str) -> AwardStatus {
+        let band = band.to_ascii_uppercase();
+        let mode = mode.to_ascii_uppercase();
+        let entity = self.entities.get(&dxcc);
+        let band_match = self.bands.get(&(dxcc, band.clone()));
+        let mode_match = self.modes.get(&(dxcc, mode.clone()));
+        let both = self.band_modes.get(&(dxcc, band, mode));
+        AwardStatus {
+            entity_worked: entity.is_some(),
+            entity_confirmed: entity.copied().unwrap_or(false),
+            band_worked: band_match.is_some(),
+            band_confirmed: band_match.copied().unwrap_or(false),
+            mode_worked: mode_match.is_some(),
+            mode_confirmed: mode_match.copied().unwrap_or(false),
+            band_mode_worked: both.is_some(),
+            band_mode_confirmed: both.copied().unwrap_or(false),
+        }
+    }
+}
+
+impl Qso {
+    fn key(&self) -> (String, String, String, String, String) {
+        (
+            self.call.clone(),
+            self.date.clone(),
+            self.time.clone(),
+            self.band.clone(),
+            self.mode.clone(),
+        )
+    }
+
+    fn normalize(&mut self) -> crate::Result<()> {
+        self.call = self.call.trim().to_ascii_uppercase();
+        self.band = self.band.trim().to_ascii_uppercase();
+        self.mode = self.mode.trim().to_ascii_uppercase();
+        self.date = self.date.trim().to_string();
+        self.time = self.time.trim().to_string();
+        self.state = self
+            .state
+            .take()
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty());
+        self.grid = self
+            .grid
+            .take()
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty());
+        if self.call.is_empty()
+            || self.call.len() > 64
+            || !self
+                .call
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'/')
+            || self.band.is_empty()
+            || self.band.len() > 16
+            || !self.band.bytes().all(|c| c.is_ascii_alphanumeric())
+            || self.mode.is_empty()
+            || self.mode.len() > 32
+            || !self
+                .mode
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            || self.date.len() != 8
+            || !self.date.bytes().all(|c| c.is_ascii_digit())
+            || !matches!(self.time.len(), 4 | 6)
+            || !self.time.bytes().all(|c| c.is_ascii_digit())
+            || self.dxcc == Some(0)
+            || self.cq_zone.is_some_and(|n| !(1..=40).contains(&n))
+            || self
+                .state
+                .as_ref()
+                .is_some_and(|s| s.len() > 16 || !s.bytes().all(|c| c.is_ascii_alphanumeric()))
+            || self
+                .grid
+                .as_ref()
+                .is_some_and(|s| s.len() > 12 || !s.bytes().all(|c| c.is_ascii_alphanumeric()))
+        {
+            return Err("invalid QSO".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn qso(call: &str, band: &str, mode: &str, confirmed: bool) -> Qso {
+        Qso {
+            call: call.into(),
+            date: "20261209".into(),
+            time: "1200".into(),
+            band: band.into(),
+            mode: mode.into(),
+            dxcc: Some(381),
+            confirmed,
+            state: None,
+            cq_zone: Some(28),
+            grid: Some("OJ11".into()),
+        }
+    }
+
+    #[test]
+    fn source_replacement_is_atomic_and_preserves_local_contacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let mut store = AwardStore::default();
+        store.merge([qso("9V1AA", "20m", "FT8", false)]).unwrap();
+        store
+            .replace_source_and_save(&path, "qrz", [qso("9V1BB", "40m", "FT4", true)])
+            .unwrap();
+        let status = AwardStore::load(&path).unwrap().status(381, "40m", "FT4");
+        assert!(status.entity_confirmed && status.band_mode_confirmed);
+        let indexed = store.index().status(381, "20m", "FT8");
+        assert!(
+            indexed.entity_confirmed && indexed.band_mode_worked && !indexed.band_mode_confirmed
+        );
+        assert!(!store.index().status(291, "20m", "FT8").entity_worked);
+        assert!(!store.status(381, "20m", "FT8").band_mode_confirmed);
+        let mut invalid = qso("9V1CC", "40m", "FT8", false);
+        invalid.date = "bad".into();
+        assert!(
+            store
+                .replace_source_and_save(&path, "qrz", [invalid])
+                .is_err()
+        );
+        assert!(
+            AwardStore::load(&path)
+                .unwrap()
+                .status(381, "40m", "FT4")
+                .band_mode_confirmed
+        );
+        store.replace_source_and_save(&path, "qrz", []).unwrap();
+        let loaded = AwardStore::load(&path).unwrap();
+        assert!(loaded.status(381, "20m", "FT8").band_mode_worked);
+        assert!(!loaded.status(381, "40m", "FT4").band_worked);
+    }
+
+    #[test]
+    fn invalid_or_conflicting_merge_does_not_partially_change_store() {
+        let mut store = AwardStore::default();
+        let original = qso("9V1AA", "20m", "FT8", false);
+        store.merge([original.clone()]).unwrap();
+        let mut conflicting = original;
+        conflicting.dxcc = Some(291);
+        assert!(
+            store
+                .merge([qso("9V1BB", "40m", "FT4", true), conflicting])
+                .is_err()
+        );
+        assert!(!store.status(381, "40m", "FT4").band_worked);
+    }
+}
