@@ -28,6 +28,26 @@ class TesterPackagingTests(unittest.TestCase):
                 result = subprocess.run(["bash", GUARD, workflow], capture_output=True)
                 self.assertNotEqual(result.returncode, 0, line)
 
+    def test_checksums_cover_nested_files_and_detect_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package = Path(tmp)
+            nested = package / "source packs"
+            nested.mkdir()
+            installer = package / "TDIGI-setup.exe"
+            installer.write_bytes(b"installer")
+            (nested / "source.tar").write_bytes(b"source")
+            script = ROOT / "packaging/tester-checksums.sh"
+            subprocess.run(["bash", script, package], check=True)
+            sums = (package / "SHA256SUMS").read_bytes()
+            self.assertNotIn(b"\r", sums)
+            self.assertIn(b"./source packs/source.tar\n", sums)
+            self.assertEqual(len(sums.splitlines()), 2)
+            installer.write_bytes(b"modified")
+            result = subprocess.run(["sha256sum", "-c", "SHA256SUMS"],
+                                    cwd=package, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            subprocess.run(["bash", script, package], check=True)
+
     def test_version_config_preserves_bundle_and_rejects_invalid_versions(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "config.json"

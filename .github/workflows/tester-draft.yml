@@ -49,8 +49,7 @@ jobs:
           cd dist/tester-linux/product
           mv TDIGI-x86_64.AppImage "TDIGI-${TDIGI_TESTER_VERSION}-x86_64.AppImage"
           printf '%s\n' "$TDIGI_TESTER_VERSION" > tester-version.txt
-          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
-          sha256sum -c SHA256SUMS
+          bash ../../../packaging/tester-checksums.sh .
 
   windows:
     needs: guard
@@ -114,9 +113,6 @@ jobs:
           $installer = @(Get-ChildItem "$out/*-setup.exe")
           if ($installer.Count -ne 1 -or $installer[0].Name -notlike "*$env:TDIGI_TESTER_VERSION*") { throw 'Installer tester version missing' }
           $env:TDIGI_TESTER_VERSION | Set-Content "$out/tester-version.txt" -Encoding ascii
-          Get-ChildItem $out -File -Recurse | Where-Object Name -ne 'SHA256SUMS' | Sort-Object FullName | ForEach-Object {
-            $relative = [IO.Path]::GetRelativePath((Resolve-Path $out).Path, $_.FullName).Replace([char]92, [char]47)
-            "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $relative"
-          } | Set-Content "$out/SHA256SUMS" -Encoding ascii
-          & (Join-Path $env:ProgramFiles 'Git/bin/bash.exe') -c 'cd dist/windows && sha256sum -c SHA256SUMS'
-          if ($LASTEXITCODE -ne 0) { throw 'Checksum verification failed' }
+      - name: Generate and verify portable checksums
+        shell: bash
+        run: bash packaging/tester-checksums.sh dist/windows
