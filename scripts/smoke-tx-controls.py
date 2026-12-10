@@ -38,19 +38,29 @@ def main():
                         break
                     time.sleep(0.1)
                 assert window, "TDIGI window did not appear"
-                time.sleep(2)
-                subprocess.run(["import", "-window", "root", str(output / "stop-idle.png")], check=True, timeout=15)
+                idle = output / "stop-idle.png"
+                deadline = time.monotonic() + 60
+                while time.monotonic() < deadline:
+                    subprocess.run(["import", "-window", "root", str(idle)], check=True, timeout=15)
+                    colors = int(subprocess.check_output(["identify", "-format", "%k", str(idle)], text=True))
+                    if colors > 100:
+                        break
+                    time.sleep(0.5)
+                else:
+                    raise AssertionError("TDIGI webview did not render")
+                time.sleep(3)
+                subprocess.run(["import", "-window", "root", str(idle)], check=True, timeout=15)
                 geometry = subprocess.check_output(["xdotool", "getwindowgeometry", "--shell", window], text=True)
                 values = dict(line.split("=", 1) for line in geometry.splitlines() if "=" in line)
                 subprocess.run(["xdotool", "mousemove", "--window", window, str(int(values["WIDTH"]) - 40), "18", "click", "1"], check=True)
-                time.sleep(1)
+                time.sleep(3)
                 subprocess.run(["import", "-window", "root", str(output / "stop-settings.png")], check=True, timeout=15)
                 subprocess.run(["xdotool", "windowsize", "--sync", window, "1024", "680"], check=True, timeout=5)
                 time.sleep(0.5)
                 subprocess.run(["xdotool", "mousemove", "--window", window, "824", "500",
                                 "click", "--repeat", "8", "--delay", "50", "5"], check=True)
                 time.sleep(0.5)
-                subprocess.run(["import", "-window", "root", str(output / "stop-settings-scroll.png")], check=True, timeout=15)
+                subprocess.run(["import", "-window", window, str(output / "stop-settings-scroll.png")], check=True, timeout=15)
             finally:
                 process.terminate()
                 try:
