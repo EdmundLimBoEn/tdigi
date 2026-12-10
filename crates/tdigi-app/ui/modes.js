@@ -7,7 +7,8 @@ export const modes = [
   { name: "JS8Call", key: "js8", columns: js8 },
   { name: "Olivia", key: "oli", columns: text },
   { name: "RTTY", key: "rtty", columns: text },
-  { name: "CW", key: "cw", columns: text }
+  { name: "CW", key: "cw", columns: text },
+  { name: "PSK31", key: "psk", columns: text }
 ];
 
 export const modeKey = mode => modes.find(item => item.name.toLowerCase() === mode.toLowerCase())?.key ?? "other";
@@ -37,5 +38,7 @@ export function awardQuery(record, bands) {
   const band = typeof ownBand === "string" && /^\d+m$/i.test(ownBand) ? ownBand :
     typeof ownBand === "number" ? ownBand + "m" :
     bands.find(item => record.dialHz + (record.dfHz ?? 0) >= item.lowHz && record.dialHz + (record.dfHz ?? 0) <= item.highHz)?.meters;
-  return {call:record.parsedMessage?.sender ?? record.call, band:typeof band === "number" ? band + "m" : band ?? "", mode:record.mode === "JS8Call" ? "JS8" : record.mode};
+  const hz = record.dialHz + (record.dfHz ?? 0);
+  const vhf = hz >= 50e6 && hz <= 54e6 ? "6m" : hz >= 144e6 && hz <= 148e6 ? "2m" : "";
+  return {call:record.parsedMessage?.sender ?? record.call, band:typeof band === "number" ? band + "m" : band || vhf, mode:record.mode === "JS8Call" ? "JS8" : record.mode, grid:record.parsedMessage?.grid ?? null};
 }

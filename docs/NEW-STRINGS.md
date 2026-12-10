@@ -73,6 +73,38 @@ These keys need Edmund's wording before the adapter is exposed in the UI.
 | `pending:dxcc.country_imported` | The country files were updated. |
 | `pending:dxcc.country_error` | The country files could not be loaded or saved. |
 
+## QRZ Logbook settings (pending Edmund)
+
+| Key | Context |
+| --- | --- |
+| `pending:qrz.heading` | QRZ section in Reporting settings. |
+| `pending:qrz.subscription_required` | QRZ STATUS and FETCH require a subscription. |
+| `pending:qrz.key_label` | Label for the password input holding the logbook API key temporarily. |
+| `pending:qrz.save_key` | Save the entered key to the system credential store. |
+| `pending:qrz.delete_key` | Remove the key and the cached QRZ source. |
+| `pending:qrz.sync` | Fetch the selected logbook. |
+| `pending:qrz.status_label` | Key status label. |
+| `pending:qrz.last_sync_label` | Last successful sync timestamp label. |
+| `pending:qrz.loading` | Status while keychain access is pending. |
+| `pending:qrz.key_saved` | A key is present in the system credential store. |
+| `pending:qrz.no_key` | No key is configured. |
+| `pending:qrz.unavailable` | Unexpected failure without exposing diagnostic details. |
+| `pending:qrz.network_error` | Network, timeout, HTTP or TLS error. |
+| `pending:qrz.auth_error` | QRZ refused authorization. |
+| `pending:qrz.service_error` | QRZ returned a failure. STATUS and FETCH require a subscription. |
+| `pending:qrz.invalid_response` | The server response or ADIF cannot safely be imported. |
+| `pending:qrz.keychain_unavailable` | The operating system credential store could not be accessed. |
+| `pending:qrz.invalid_key` | The entered key is empty, too long or invalid. |
+| `pending:qrz.cache_error` | The local award store or sync timestamp could not be saved. |
+| `pending:qrz.busy` | Another QRZ operation is in progress. |
+| `pending:qrz.rate_limited` | Wait before starting another sync. |
+| `pending:qrz.wazPossible` | CTY-derived CQ zone has not been worked, with complete logged zone data. The zone is an estimate. |
+| `pending:qrz.wazUnconfirmedPossible` | CTY-derived CQ zone has been worked but not confirmed. The zone is an estimate. |
+| `pending:qrz.vuccGridNeeded` | Decoded VHF grid has not been worked on this band, with complete logged grid data for that band. |
+| `pending:qrz.vuccGridUnconfirmed` | Decoded VHF grid has been worked but not confirmed on this band. |
+| `pending:qrz.wasUnconfirmedPossible` | A previously logged call has one known state, and that state has not been confirmed. Its present location is uncertain. |
+| `pending:dxcc.band_mode` | Entity has been worked on the band and mode separately, but not in this combination. |
+
 ## Generic radio driver
 
 These keys need Edmund's wording before a generic driver is shown in the picker.
@@ -129,6 +161,9 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `pending:ic7760.main` | Main receiver option. |
 | `pending:ic7760.sub` | Sub receiver option. |
 | `pending:ic7760.invalid_settings` | Invalid radio connection settings. |
+| `pending:ic7760.invalid_channels` | Two receiver mappings are invalid, duplicate, or outside the capture device. |
+| `pending:ic7760.dual_watch_failed` | The rig did not confirm dual watch. |
+| `pending:ic7760.multichannel_required` | A two-receiver configuration requires a multi-channel session owner. |
 | `pending:ic7760.control_failed` | The serial connection or CI-V command failed. |
 | `pending:ic7760.use_radio_tuning` | Frequency and sample rate are controlled by the radio and input device. |
 | `pending:ic7760.frequency_changed` | The rig's observed dial changed during setup or reception. |
@@ -296,6 +331,38 @@ No new static UI wording. Existing “Requested settings” / “rtl_tcp has no 
 | Core retune | receiver settings differ from retune request |
 | Desktop retune | missing pending receive plan |
 | Desktop config | Invalid config path |
+
+## JS8 receive integration
+
+The JS8 panel uses the mockup's UTC/SNR/Freq/Call/Message headings. Plain data
+has no sender field; its Call cell remains empty.
+
+| Location | Text / format | Purpose |
+| --- | --- | --- |
+| JS8 helper configuration | JS8 frame helper must be version 2.2.0 | Reject a mismatched codec. |
+| JS8 backend | not a JS8 mode; JS8 requires a complete aligned slot | Reject unsupported mode and incomplete UTC slots. |
+| JS8 decoder diagnostics | unexpected JS8 frame; invalid JS8 frame; invalid JS8 flag; duplicate JS8 completion; JS8 completion count mismatch; malformed JS8 text helper response | Report malformed backend output rather than displaying packed tokens. |
+| Shared decoder diagnostics | decoder executable {path} was not found; decoder timed out; decoder exited; decoder output pipes did not close; decoder stdout exceeded its limit | Use mode-independent process errors for JT9 and JS8. |
+
+## Continuous text receivers
+
+| Location | Text / format | Purpose |
+| --- | --- | --- |
+| Core API | text receiver requires contiguous 12 kHz audio; not a streaming text mode | Reject an incorrect audio format or mode. |
+| Core API | streaming mode is not a slotted mode; streaming reception requires the receive-record callback | Generalize existing CW-only errors for text modes. |
+| CLI output | `{utc} {mode} {slice} {dial} {audio} Hz {text}` | Report a received character with nominal audio frequency, without inventing SNR or timing. |
+
+| Location | Text / format | Purpose |
+| --- | --- | --- |
+| Olivia receiver | Olivia receiver initialization failed; Olivia receiver processing failed | Surface a native RX helper error. |
+
+PSK31 reuses the mockup's engine label and uses the streaming Text table.
+Palette follows mockup 1 exactly (Edmund t612u).
+
+| Location | Text / format | Purpose |
+| --- | --- | --- |
+| JS8 tooltip | Incomplete frame sequence | A partial or checksum-rejected message is visually distinguished. |
+| Mode panel metadata | Normal / Fast / Turbo / Slow; 45.45 baud; 31.25 baud; 8/500; 16/500 | Actual configured profiles, never simulated activity. |
 
 ## Palette decision
 

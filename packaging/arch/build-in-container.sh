@@ -10,7 +10,7 @@ pacman -Syu --needed --noconfirm \
     qt5-base qt5-declarative fftw hamlib boost-libs libgcc libgfortran libgomp \
     libstdc++ libusb portaudio qt5-multimedia qt5-serialport readline \
     asciidoc asciidoctor boost cmake gcc-fortran ninja qt5-tools \
-    python python-pip xorg-server-xvfb xorg-xauth dbus imagemagick ttf-dejavu mesa
+    python python-pip python-numpy python-scipy xorg-server-xvfb xorg-xauth dbus imagemagick ttf-dejavu mesa
 
 useradd -m -s /bin/bash builder
 install -d -o builder -g builder "$work"
@@ -82,11 +82,16 @@ pacman -Q >> "$out/build-manifest.txt"
     as_builder bash scripts/smoke-ui.sh --app /usr/bin/tdigi-desktop --out "$work/smoke"
     as_builder bash scripts/verify-pskreporter.sh "$work/smoke/pskreporter" "$work/smoke"
 )
-python3 - "$work/smoke/idle.json" <<'PYTHON'
+python3 - "$work/smoke/idle.json" "$work/smoke/olivia8-replay.json" "$work/smoke/olivia16-replay.json" <<'PYTHON'
 import json, sys
 
 with open(sys.argv[1]) as report:
     sources = json.load(report)["state"]["enabledSourceTypes"]
 if "soapy" not in sources:
     sys.exit(f"Installed tdigi-desktop is missing SoapySDR support: {sources}")
+for path in sys.argv[2:]:
+    with open(path) as report:
+        data = json.load(report)
+    if data["phase"] != "finished" or "".join(r["message"] for r in data["records"]) != "CQ TEST 73":
+        sys.exit(f"Installed tdigi-desktop failed Olivia replay: {path}")
 PYTHON

@@ -728,3 +728,79 @@ fn generate_wide_spectrum_fixture() {
     fs::create_dir_all(&output).unwrap();
     support::wide_spectrum_fixture(root.path(), &output.join("wide.cf32"));
 }
+
+#[cfg(unix)]
+#[test]
+fn js8_checksum_rejection_is_diagnostic_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = |name: &str, body: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    };
+    let decoder = script(
+        "js8",
+        r#"
+if test "$1" = "-h"; then
+    echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats'
+    exit
+fi
+for wav do :; done
+case "$wav" in
+    *_120000.wav) echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   ' ;;
+    *_120015.wav) echo '120015  12  0.0 1500 A  uYuMzodwMXfN         2   ' ;;
+    *) exit 1 ;;
+esac
+echo '<DecodeFinished>   1'
+"#,
+    );
+    let text = script(
+        "tdigi-js8-text",
+        r#"
+case "$1" in
+    --version) echo 'tdigi-js8-text 2.2.0 protocol 2' ;;
+    --verify) exit 0 ;;
+    1) echo '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}' ;;
+    2) echo '{"kind":4,"message":"BAD PAYLOAD CRC","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    fs::File::create(dir.path().join("input.cf32"))
+        .unwrap()
+        .set_len(30 * 24_000 * 8)
+        .unwrap();
+    let config = dir.path().join("test.yaml");
+    fs::write(
+        &config,
+        r#"swl: true
+source:
+  type: file
+  path: input.cf32
+  format: cf32le
+  rate: 24000
+  freq_hz: 14071000
+  start_utc: "2026-12-04T12:00:00Z"
+slices:
+  - {name: js8, mode: JS8Call, offset_hz: 7000, decoder: js8call}
+"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "replay", "--config"])
+        .arg(config)
+        .env("TDIGI_JS8", decoder)
+        .env("TDIGI_JS8_TEXT", text)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        output.stdout.is_empty(),
+        "{:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(stderr.contains("rejected JS8 checksum"), "{stderr}");
+}

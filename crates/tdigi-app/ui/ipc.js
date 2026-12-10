@@ -203,9 +203,9 @@ function render(snapshot) {
   ]) text(id, state.counters?.[counter]?.toLocaleString() ?? "—");
   const cwDrops = Object.entries(state.counters?.cwEventsDropped ?? {}).filter(([, count]) => count > 0);
   const digitalDrops = Object.entries(state.counters?.digitalEventsDropped ?? {}).filter(([, count]) => count > 0);
-  const drops = [...cwDrops, ...digitalDrops];
+  const drops = [...cwDrops, ...digitalDrops, ...Object.entries(state.counters?.audioBlocksDroppedBySlice ?? {}).filter(([, count]) => count > 0).map(([slice, count]) => [slice + " audio blocks", count]), ...Object.entries(state.counters?.textEventsDropped ?? {}).filter(([, count]) => count > 0)];
   el("cw-drops").hidden = !drops.length;
-  text("cw-drops", drops.length ? "Dropped decode events: " + drops.map(([slice, count]) =>
+  text("cw-drops", drops.length ? "Dropped live data: " + drops.map(([slice, count]) =>
     `${slice} ${count.toLocaleString()}`).join("; ") : "");
   updateControls();
   showError(state.lastError);
@@ -340,7 +340,7 @@ function compactNumericCheck() {
   const modes = ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"];
   const sample = modes.map((mode, sequence) => ({
     sessionId: state.sessionId, sequence, mode, slotUtc: "2026-12-04T16:00:15Z",
-    dialHz: 14074000, dfHz: mode === "CW" ? 700 : 2200,
+    dialHz: 14074000, dfHz: mode === "CW" ? 700 : ["RTTY", "Olivia"].includes(mode) ? 1500 : 2200,
     snrDb: mode === "CW" ? null : -24, dtS: mode === "CW" ? null : -0.2, message: "CQ"
   }));
   const plan = { ...state.sessionRequested, source: "file", slices: modes.map(mode => ({
@@ -348,7 +348,7 @@ function compactNumericCheck() {
   })) };
   feed.render(sample, { ...state, sessionRequested: plan }, true);
   try {
-    return { width: innerWidth, panels: [...feed.panels.values()].map(({ pane, body }) => ({
+    return { width: innerWidth, panels: [...feed.panels.values()].filter(({ pane }) => pane.getClientRects().length).map(({ pane, body }) => ({
       mode: pane.dataset.mode,
       cells: [...body.querySelectorAll("td:not(.message):not(.call)")].map(cell => {
         const range = document.createRange();
@@ -370,10 +370,15 @@ function observeLayout() {
       mode: pane.dataset.mode, slices: pane.dataset.slices, active: pane.dataset.active,
       meta: pane.querySelector(".meta").textContent,
       headers: [...pane.querySelectorAll("table thead th[scope=col]")].map(th => th.textContent),
-      rows: [...pane.querySelectorAll(".row")].map(row => ({
-        mode: row.dataset.mode, utc: row.children[0].textContent, sgt: row.children[1].textContent,
-        message: row.querySelector(".message").textContent, cq: row.classList.contains("cq"), dtFits: !row.querySelector(".dt") || row.querySelector(".dt").scrollWidth <= row.querySelector(".dt").clientWidth
-      }))
+      rows: [...pane.querySelectorAll(".row")].map(row => {
+        const dt = row.querySelector(".dt");
+        return {
+          mode: row.dataset.mode, utc: row.children[0].textContent,
+          sgt: row.children.length === 6 ? row.children[1].textContent : "",
+          message: row.querySelector(".message").textContent, cq: row.classList.contains("cq"),
+          dtFits: !dt || dt.scrollWidth <= dt.clientWidth
+        };
+      })
     })),
     markers: [...el("markers").children].filter(visible).map(marker => ({
       name: marker.dataset.slice, mode: marker.dataset.mode, dialHz: Number(marker.dataset.dial),

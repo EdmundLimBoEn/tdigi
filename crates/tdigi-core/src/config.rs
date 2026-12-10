@@ -128,7 +128,17 @@ pub enum Source {
         receiver: String,
         rate: u32,
         freq_hz: i64,
+        #[serde(default)]
+        secondary: Option<Ic7760Secondary>,
     },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ic7760Secondary {
+    pub receiver: String,
+    pub audio_channel: usize,
+    pub freq_hz: i64,
 }
 
 /// Driver configuration is redacted from diagnostic Debug output. Driver
@@ -285,7 +295,9 @@ impl Source {
                 address,
                 ptt_method,
                 audio_device,
+                audio_channel,
                 receiver,
+                secondary,
                 ..
             } => {
                 if port.is_empty()
@@ -298,6 +310,14 @@ impl Source {
                     || !matches!(receiver.as_str(), "main" | "sub")
                 {
                     return Err("pending:ic7760.invalid_settings".into());
+                }
+                if secondary.as_ref().is_some_and(|other| {
+                    !matches!(other.receiver.as_str(), "main" | "sub")
+                        || other.receiver == *receiver
+                        || other.audio_channel == *audio_channel
+                        || other.freq_hz <= 0
+                }) {
+                    return Err("pending:ic7760.invalid_channels".into());
                 }
             }
         }
@@ -596,7 +616,19 @@ pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Resul
     }
     let mut names = HashSet::new();
     for slice in slices {
-        let expected = if slice.mode == Mode::Cw { "cw" } else { "jt9" };
+        let expected = if slice.mode == Mode::Cw {
+            "cw"
+        } else if slice.mode == Mode::Rtty {
+            "rtty"
+        } else if slice.mode == Mode::Psk31 {
+            "psk31"
+        } else if matches!(slice.mode, Mode::Olivia | Mode::Olivia16) {
+            "olivia"
+        } else if slice.mode.js8_speed().is_some() {
+            "js8call"
+        } else {
+            "jt9"
+        };
         if slice.decoder != expected || slice.name.trim().is_empty() || !names.insert(&slice.name) {
             return Err(
                 "receive slices require unique nonempty names and a matching decoder".into(),
@@ -637,6 +669,35 @@ pub fn open_source(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>>
 mod tests {
     use super::*;
     const SOAPY_YAML: &str = include_str!("../../../examples/m2-soapy.yaml");
+
+    #[test]
+    fn ic7760_secondary_requires_distinct_receiver_and_audio_channel() {
+        let base = serde_json::json!({"type":"ic7760", "port":"fixture", "virtual_port":"a", "baud":19200, "address":178, "ptt_method":"cat", "audio_device":"fixture", "audio_channel":0, "receiver":"main", "rate":48000, "freq_hz":14074000});
+        let old: Source = serde_json::from_value(base.clone()).unwrap();
+        assert!(old.validate_settings().is_ok());
+        let mut dual = base.clone();
+        dual["secondary"] =
+            serde_json::json!({"receiver":"sub", "audio_channel":1, "freq_hz":7074000});
+        assert!(
+            serde_json::from_value::<Source>(dual.clone())
+                .unwrap()
+                .validate_settings()
+                .is_ok()
+        );
+        for invalid in [
+            serde_json::json!({"receiver":"main", "audio_channel":1, "freq_hz":7074000}),
+            serde_json::json!({"receiver":"sub", "audio_channel":0, "freq_hz":7074000}),
+            serde_json::json!({"receiver":"sub", "audio_channel":1, "freq_hz":0}),
+        ] {
+            dual["secondary"] = invalid;
+            assert!(
+                serde_json::from_value::<Source>(dual.clone())
+                    .unwrap()
+                    .validate_settings()
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn native_yaml_preserves_identity_and_uses_db() {

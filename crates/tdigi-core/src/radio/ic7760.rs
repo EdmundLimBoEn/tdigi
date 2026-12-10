@@ -244,6 +244,34 @@ pub struct Ic7760<T: Transport> {
     broadcasts: VecDeque<Frame>,
 }
 
+/// Enable dual watch when needed and verify each configured dial before capture.
+#[cfg(feature = "audio-input")]
+pub(crate) fn prepare_audio_receivers<T: Transport>(
+    radio: &mut Ic7760<T>,
+    mappings: &[(ReceiverId, usize, i64)],
+) -> Result<()> {
+    if mappings.len() == 2 {
+        radio
+            .set_dual_watch(true)
+            .map_err(|_| "pending:ic7760.control_failed")?;
+        if !radio
+            .dual_watch()
+            .map_err(|_| "pending:ic7760.control_failed")?
+        {
+            return Err("pending:ic7760.dual_watch_failed".into());
+        }
+    }
+    for (receiver, _, freq_hz) in mappings {
+        let observed = radio
+            .frequency(receiver)
+            .map_err(|_| "pending:ic7760.control_failed")?;
+        if i64::try_from(observed).ok() != Some(*freq_hz) {
+            return Err("pending:ic7760.frequency_changed".into());
+        }
+    }
+    Ok(())
+}
+
 impl<T: Transport> Ic7760<T> {
     pub fn new(transport: T, address: u8) -> Self {
         Self {
@@ -415,6 +443,14 @@ impl<T: Transport> Ic7760<T> {
 
     pub fn set_dual_watch(&mut self, enabled: bool) -> Result<()> {
         self.set(&[0x07, if enabled { 0xc1 } else { 0xc0 }])
+    }
+
+    pub fn dual_watch(&mut self) -> Result<bool> {
+        match self.read(&[0x07, 0xc2])?.as_slice() {
+            [0] => Ok(false),
+            [1] => Ok(true),
+            _ => Err("invalid IC-7760 dual-watch status".into()),
+        }
     }
 
     pub fn select_receiver(&mut self, receiver: &ReceiverId) -> Result<()> {
@@ -789,11 +825,36 @@ mod tests {
     use super::*;
     use simulator::Simulator;
 
+    #[cfg(feature = "audio-input")]
+    #[test]
+    fn dual_audio_preparation_enables_dual_watch_and_verifies_both_dials() {
+        let mut radio = Ic7760::new(Simulator::default(), ADDRESS);
+        let mappings = [
+            (ReceiverId(MAIN.into()), 0, 14_074_000),
+            (ReceiverId(SUB.into()), 1, 7_074_000),
+        ];
+        prepare_audio_receivers(&mut radio, &mappings).unwrap();
+        assert!(radio.dual_watch().unwrap());
+        let bad = [
+            (ReceiverId(MAIN.into()), 0, 14_074_000),
+            (ReceiverId(SUB.into()), 1, 7_075_000),
+        ];
+        assert_eq!(
+            prepare_audio_receivers(&mut radio, &bad)
+                .unwrap_err()
+                .to_string(),
+            "pending:ic7760.frequency_changed"
+        );
+    }
+
     #[test]
     fn frequency_mode_and_power_round_trip_on_two_receivers() {
         let mut radio = Ic7760::new(Simulator::default(), ADDRESS);
         let main = ReceiverId(MAIN.into());
         let sub = ReceiverId(SUB.into());
+        assert!(!radio.dual_watch().unwrap());
+        radio.set_dual_watch(true).unwrap();
+        assert!(radio.dual_watch().unwrap());
         radio.set_frequency_for(&main, 14_074_000).unwrap();
         radio.set_frequency_for(&sub, 7_074_000).unwrap();
         radio.set_mode_for(&main, "USB", 1, 2).unwrap();

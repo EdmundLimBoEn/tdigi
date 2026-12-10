@@ -4,11 +4,11 @@ set -euo pipefail
 case "$ID" in
   ubuntu)
     apt-get update -qq
-    apt-get install -y --no-install-recommends xvfb xauth dbus-daemon dbus-x11 libgl1-mesa-dri libegl1 libgl1 fonts-dejavu-core python3 imagemagick bubblewrap xdg-dbus-proxy
+    apt-get install -y --no-install-recommends xvfb xauth dbus-daemon dbus-x11 libgl1-mesa-dri libegl1 libgl1 fonts-dejavu-core python3 python3-numpy python3-scipy g++ imagemagick bubblewrap xdg-dbus-proxy
     dpkg-query -W > /out/packages.txt
     ;;
   arch)
-    pacman -Syu --noconfirm --needed xorg-server-xvfb xorg-xauth dbus mesa libglvnd ttf-dejavu python imagemagick bubblewrap xdg-dbus-proxy
+    pacman -Syu --noconfirm --needed xorg-server-xvfb xorg-xauth dbus mesa libglvnd ttf-dejavu python python-numpy python-scipy gcc imagemagick bubblewrap xdg-dbus-proxy
     pacman -Q > /out/packages.txt
     ;;
   *) exit 2 ;;

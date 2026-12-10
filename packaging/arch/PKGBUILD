@@ -8,8 +8,8 @@ url='https://github.com/EdmundLimBoEn/tdigi'
 license=('GPL-3.0-or-later')
 # The AUR rtl-sdr-blog driver is an alternative when it provides a compatible rtl-sdr version.
 depends=('gtk3' 'alsa-lib' 'webkit2gtk-4.1' 'xdotool' 'librsvg' 'wsjtx' 'soapysdr' 'soapyrtlsdr' 'rtl-sdr>=1:2.0.3')
-makedepends=('rust' 'pkgconf')
-# GCC LTO objects from ring cannot be linked by rust-lld.
+makedepends=('rust' 'pkgconf' 'gcc')
+# GCC LTO objects (ring, Olivia static archive) cannot be linked by rust-lld.
 options=(!lto)
 source=("tdigi-${pkgver}.tar.gz")
 # The CI source artifact replaces the placeholder with the exact archive's digest.

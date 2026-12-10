@@ -27,6 +27,10 @@ test("award lookups use the decode's own band and award state", () => {
   }
   reducer.setAwards(new Map([[7,{status:{...base,bandModeConfirmed:true}}]]));
   assert.equal(reducer.classify(record,"",rules).rule,"cq");
+  reducer.setAwards(new Map([[7,{status:{...base,bandModeConfirmed:true},extras:{wazPossible:true,wasUnconfirmedPossible:true}}]]));
+  assert.deepEqual(reducer.classify(record,"",rules), {rule:"award_extra",label:"pending:qrz.wazPossible · pending:qrz.wasUnconfirmedPossible"});
+  assert.equal(awardQuery({...record,band:undefined,dialHz:50100000},bands).band,"6m");
+  assert.equal(awardQuery(record,bands).grid,"OJ11");
 });
 
 test("CTY exact exceptions, longest prefix, portable prefixes and WAE-only status", () => {

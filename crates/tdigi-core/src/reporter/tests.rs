@@ -38,6 +38,7 @@ fn decode(msg: &str, time: u32) -> Decode {
         low_confidence: false,
         off_air: None,
         provenance: Provenance::Live,
+        js8: None,
     }
 }
 
