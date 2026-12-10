@@ -773,7 +773,15 @@ impl Controller {
             .ok_or_else(|| {
                 CommandError::new("Transmit", "pending:tx.receiver_unavailable", None)
             })?;
-        let dial = inner.state.effective.as_ref().unwrap().dial_hz;
+        let effective = inner.state.effective.as_ref().unwrap();
+        let dial = effective.dial_hz;
+        if effective.source == "ic7760" && effective.center_hz != dial {
+            return Err(CommandError::new(
+                "Transmit",
+                "pending:tx.band_unavailable",
+                None,
+            ));
+        }
         if !tdigi_core::settings::transmit_band_allowed(
             inner.settings.station.iaru_region,
             dial,

@@ -124,7 +124,7 @@ impl TxSession {
         }
     }
 
-    pub fn arm(&self, settings: &Settings, licensed: bool) -> Result<()> {
+    pub fn arm(&self, settings: &Settings, licensed: bool, expected_epoch: u64) -> Result<()> {
         if !licensed
             || !settings.transmit.enabled
             || settings.station.call.trim().is_empty()
@@ -133,6 +133,9 @@ impl TxSession {
             return Err("pending:tx.arm_required".into());
         }
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if expected_epoch == u64::MAX || self.stop_epoch() != expected_epoch {
+            return Err("pending:tx.stopped".into());
+        }
         if inner.job.is_some() {
             return Err("pending:tx.busy".into());
         }
@@ -574,9 +577,9 @@ mod tests {
         settings.transmit.ptt = Some(TransmitPtt::Rigctld {
             address: "127.0.0.1:4532".into(),
         });
-        assert!(session.arm(&settings, false).is_err());
+        assert!(session.arm(&settings, false, session.stop_epoch()).is_err());
         assert!(!session.status().armed);
-        session.arm(&settings, true).unwrap();
+        session.arm(&settings, true, session.stop_epoch()).unwrap();
         assert!(session.status().armed);
         session.inner.lock().unwrap().arm = Some((Instant::now(), session.stop_epoch()));
         assert!(!session.status().armed);
@@ -588,7 +591,7 @@ mod tests {
         );
         assert_eq!(result.unwrap_err().to_string(), "pending:tx.arm_required");
         assert!(!session.status().active);
-        session.arm(&settings, true).unwrap();
+        session.arm(&settings, true, session.stop_epoch()).unwrap();
         session.stop().unwrap();
         assert!(!session.status().armed);
     }

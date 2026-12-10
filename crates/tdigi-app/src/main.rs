@@ -185,10 +185,11 @@ fn tx_arm(
     #[cfg(feature = "audio-output")]
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
         let _configuration = tx.configuration_guard();
+        let epoch = tx.stop_epoch();
         let context = controller
             .transmit_context(expected_revision, mode)
-            .map_err(|_| "pending:tx.receiver_unavailable".to_owned())?;
-        tx.arm(&context.settings, licensed)
+            .map_err(|error| error.message)?;
+        tx.arm(&context.settings, licensed, epoch)
             .map_err(|error| error.to_string())?;
         return Ok(serde_json::to_value(tx.status()).expect("transmit status is serializable"));
     }
@@ -210,7 +211,7 @@ fn tx_send(
         let epoch = tx.stop_epoch();
         let context = controller
             .transmit_context(expected_revision, mode)
-            .map_err(|_| "pending:tx.receiver_unavailable".to_owned())?;
+            .map_err(|error| error.message)?;
         tx.queue(context, mode, &message, epoch).map_err(|error| {
             let text = error.to_string();
             if text.starts_with("pending:tx.") {
