@@ -719,6 +719,7 @@ fn clock_sync() -> &'static str {
 #[cfg(feature = "audio-output")]
 pub struct TransmitContext {
     pub settings: Settings,
+    pub dial_hz: u64,
     pub provider: Option<Arc<dyn tdigi_core::radio::interfaces::PttProvider>>,
     pub receiver_cancel: Cancel,
     pub encoder: PathBuf,
@@ -795,6 +796,7 @@ impl Controller {
         }
         Ok(TransmitContext {
             settings: inner.settings.clone(),
+            dial_hz: dial as u64,
             provider: inner.ptt_provider.clone(),
             receiver_cancel: cancel,
             encoder,

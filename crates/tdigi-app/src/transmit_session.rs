@@ -52,7 +52,7 @@ struct Request {
 }
 
 enum PttTarget {
-    Rigctld(std::net::SocketAddr),
+    Rigctld(std::net::SocketAddr, u64),
     Ic7760(Arc<dyn PttProvider>),
 }
 
@@ -152,6 +152,7 @@ impl TxSession {
     ) -> Result<()> {
         let TransmitContext {
             mut settings,
+            dial_hz,
             provider,
             receiver_cancel,
             encoder: executable,
@@ -170,7 +171,7 @@ impl TxSession {
             return Err("pending:tx.receiver_unavailable".into());
         }
         let ptt = match &settings.transmit.ptt {
-            Some(TransmitPtt::Rigctld { address }) => PttTarget::Rigctld(address.parse()?),
+            Some(TransmitPtt::Rigctld { address }) => PttTarget::Rigctld(address.parse()?, dial_hz),
             Some(TransmitPtt::Ic7760) => {
                 PttTarget::Ic7760(provider.ok_or("pending:tx.ptt_unavailable")?)
             }
@@ -272,7 +273,7 @@ impl TxSession {
             return Err("pending:tx.receiver_unavailable".into());
         }
         let ptt: Arc<dyn PttControl> = match ptt {
-            PttTarget::Rigctld(address) => Arc::new(RigctldPtt::new(address)?),
+            PttTarget::Rigctld(address, dial) => Arc::new(RigctldPtt::for_dial(address, dial)?),
             PttTarget::Ic7760(provider) => provider.acquire()?,
         };
         {
@@ -524,6 +525,7 @@ mod tests {
     fn context(settings: Settings) -> TransmitContext {
         TransmitContext {
             settings,
+            dial_hz: 14_074_000,
             provider: None,
             receiver_cancel: Cancel::new(),
             encoder: PathBuf::from("missing"),
