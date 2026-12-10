@@ -54,3 +54,30 @@ test("an old status response cannot undo a stop result", async () => {
   assert.equal(state.textContent, "pending:tx.stopped");
   assert.equal(watchdog.textContent, "pending:tx.watchdog_idle");
 });
+
+test("SWL banner reflects the session rather than persisted configuration", () => {
+  const elements = {swl: {}, "swl-dialog": {}, "tx-arm": {}};
+  const prior = globalThis.document;
+  globalThis.document = {getElementById: id => elements[id]};
+  try {
+    const state = {}, watchdog = {};
+    const controls = new TransmitControls(async () => {}, state, watchdog, []);
+    const idle = {active: false, armed: false, hotkeyReady: true, watchdogArmed: false, state: "pending:tx.idle"};
+    controls.render(idle);
+    assert.equal(elements.swl.hidden, false);
+    assert.equal(elements["swl-dialog"].hidden, false);
+    assert.equal(elements["tx-arm"].disabled, false);
+    controls.render({...idle, armed: true});
+    assert.equal(elements.swl.hidden, true);
+    assert.equal(elements["swl-dialog"].hidden, true);
+    assert.equal(elements["tx-arm"].disabled, true);
+    controls.render({...idle, active: true});
+    assert.equal(elements.swl.hidden, true);
+    controls.render(idle);
+    assert.equal(elements.swl.hidden, false);
+    assert.equal(elements["tx-arm"].disabled, false);
+  } finally {
+    if (prior === undefined) delete globalThis.document;
+    else globalThis.document = prior;
+  }
+});
