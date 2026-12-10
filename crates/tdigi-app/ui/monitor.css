@@ -214,6 +214,8 @@ dialog p:empty { display: none; }
 .frequency-row label { font-size: 11px; margin-top: 8px; }
 .frequency-row input[type=text] { font-family: ui-monospace,monospace; }
 #frequency-add,#frequency-reset,#reporting-disable { margin: 12px 4px 0 0; }
+.alert-rule { border-bottom:1px solid var(--line); padding:0 0 14px; }
+.alert-rule button,#alert-add { margin-top:12px; }
 .color-rule { display: grid; grid-template-columns: minmax(0,1fr) 86px 86px; gap: 10px; align-items: center; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
 .color-rule .check-label { margin-top: 28px; }
 .row[data-highlight] { background: var(--highlight-bg); color: var(--highlight-fg); }
@@ -244,3 +246,4 @@ dialog p:empty { display: none; }
 .h-js8 .row[data-partial="true"] .message { text-decoration:underline dotted var(--dim); font-style:italic; }
 
 .h-oli .decode-table td.message,.h-rtty .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }
+.row.alert .message { box-shadow:inset 3px 0 var(--focus); }

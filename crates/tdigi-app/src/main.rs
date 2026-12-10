@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
+use tdigi_core::alerts::{AlertEngine, AwardLookup, Condition};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 #[derive(Parser)]
@@ -501,6 +503,8 @@ fn smoke_settings_checkpoint(
         stage.as_str(),
         "general"
             | "award-settings"
+            | "alerts-editor"
+            | "alert-feed"
             | "external-edit"
             | "rebased"
             | "frequencies"
@@ -663,10 +667,13 @@ impl FrameGate {
     }
 }
 
-fn publish(app: AppHandle, controller: Controller) {
+fn publish(app: AppHandle, controller: Controller, smoke_mode: bool) {
     thread::spawn(move || {
         let mut last_state = None;
         let mut last_record = 0;
+        let mut last_alert_record = 0;
+        let mut alerts = AlertEngine::default();
+        let started = Instant::now();
         let mut gate = FrameGate::default();
         let mut last_frame = None;
         let mut heartbeat_sequence = 0;
@@ -702,6 +709,67 @@ fn publish(app: AppHandle, controller: Controller) {
                 && app.emit_to("main", "tdigi-decode", &records).is_ok()
             {
                 last_record = last.sequence;
+            }
+            if records
+                .last()
+                .is_some_and(|record| record.sequence > last_alert_record)
+            {
+                let settings = controller.alert_settings();
+                let service = app.state::<awards::AwardService>();
+                let data = service.inner.lock().unwrap();
+                let needs_awards = settings.rules.iter().any(|rule| {
+                    rule.enabled
+                        && matches!(
+                            rule.condition,
+                            Condition::NewDxcc
+                                | Condition::NewBandEntity
+                                | Condition::NewModeEntity
+                        )
+                });
+                let index = data
+                    .store
+                    .as_ref()
+                    .filter(|store| needs_awards && store.is_initialized())
+                    .map(|store| store.index());
+                let lookup = AwardLookup {
+                    countries: &data.countries,
+                    awards: index.as_ref(),
+                };
+                let mut fired = Vec::new();
+                for record in records
+                    .iter()
+                    .filter(|record| record.sequence > last_alert_record)
+                {
+                    if let Some(decode) = record.alert_input()
+                        && let Some(alert) =
+                            alerts.evaluate(&settings, &decode, &lookup, started.elapsed())
+                    {
+                        fired.push((record.clone(), alert));
+                    }
+                }
+                last_alert_record = records.last().unwrap().sequence;
+                drop(data);
+                for (record, alert) in fired {
+                    controller.mark_alert(record.session_id, record.sequence);
+                    let event = serde_json::json!({"sessionId":record.session_id,"ordinal":record.ordinal,"sound":alert.sound && !smoke_mode});
+                    let _ = app.emit_to("main", "tdigi-alert", event);
+                    if alert.notification
+                        && (!smoke_mode || std::env::var_os("TDIGI_SMOKE_NOTIFICATIONS").is_some())
+                        && app
+                            .notification()
+                            .builder()
+                            .title("pending:alerts.notification_title")
+                            .body(record.message())
+                            .show()
+                            .is_err()
+                    {
+                        let _ = app.emit_to(
+                            "main",
+                            "tdigi-alert-error",
+                            "pending:alerts.notification_error",
+                        );
+                    }
+                }
             }
             if let Some(frame) = spectrum
                 && gate.accept(Instant::now())
@@ -766,6 +834,7 @@ fn main() {
         settings_source: args.smoke_settings_source.map(|addr| addr.to_string()),
     };
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(controller)
         .manage(smoke)
         .manage(qrz_state::QrzService::default())
@@ -805,6 +874,7 @@ fn main() {
             publish(
                 app.handle().clone(),
                 app.state::<Controller>().inner().clone(),
+                smoke_mode,
             );
             Ok(())
         })

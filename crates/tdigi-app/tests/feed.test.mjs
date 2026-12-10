@@ -122,6 +122,14 @@ feed.render([record, { ...record, mode: "FT4", dialHz: 14080000, sequence: 2 }],
 assert.equal(ft4.body.children[0].dataset.mode, "FT4");
 assert.equal(ft8.body.children[0].dataset.mode, "FT8");
 assert(ft8.body.children[0].classList.has("cq"));
+feed.render([{...record, ordinal: 10, sequence: 10}], state);
+feed.markAlert({sessionId: 9, ordinal: 10});
+assert.equal(ft8.body.children[0].dataset.alert, undefined);
+feed.markAlert({sessionId: 1, ordinal: 10});
+assert.equal(ft8.body.children[0].dataset.alert, "true");
+assert(ft8.body.children[0].classList.has("alert"));
+feed.render([{...record, ordinal: 10, sequence: 10}], {...state, sessionId: 2});
+assert.equal(ft8.body.children[0].dataset.alert, undefined);
 feed.render([{ ...record, sequence: 3, message: "W9XYZ K0EDL R-06" }], state);
 assert(ft8.body.children[0].classList.has("own"));
 feed.render([{ ...record, sequence: 4, message: "K1ABC <W9XYZ> RR73; CQ TEST" }],

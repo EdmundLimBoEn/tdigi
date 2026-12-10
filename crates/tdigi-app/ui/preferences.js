@@ -9,7 +9,7 @@ export const highlightLabels = {
 };
 
 const preferenceControls = [
-  "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "reporting-enabled",
+  "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "reporting-enabled", "alerts-dedupe",
   ...Object.keys(highlightLabels).flatMap(name => ["rule-", "fg-", "bg-"].map(prefix => prefix + name))
 ];
 const controlValue = id => el(id).type === "checkbox" ? el(id).checked : value(id);
@@ -76,6 +76,10 @@ export class StationPreferences {
     el("frequency-band").onchange = () => this.renderRows();
     el("frequency-add").onclick = () => this.addRow();
     el("frequency-reset").onclick = () => this.resetRows();
+    el("alert-add").onclick = () => {
+      this.alertDrafts.push({enabled:true,notification:true,sound:false,condition:{kind:"mode",value:"FT4"}});
+      this.renderAlerts();
+    };
     el("my-call").oninput = el("my-grid").oninput = () => this.updateConsent(true);
     el("reporting-enabled").onchange = () => {
       if (!el("reporting-enabled").checked && (this.snapshot?.reporter?.enabled || this.busy)) this.disable();
@@ -153,6 +157,9 @@ export class StationPreferences {
     // changed rows are persisted as overrides.
     this.frequencyInitial = new Map((snapshot.workingFrequencies ?? []).map(row => [key(row), row]));
     this.renderRows();
+    this.alertDrafts = clone(this.draft.alerts.rules);
+    set("alerts-dedupe", this.draft.alerts.dedupe_seconds);
+    this.renderAlerts();
     for (const name of Object.keys(highlightLabels)) {
       el("rule-" + name).checked = highlights[name].enabled;
       set("fg-" + name, highlights[name].fg);
@@ -163,6 +170,7 @@ export class StationPreferences {
     this.showStatus();
     this.initialControls = new Map(preferenceControls.map(id => [id, controlValue(id)]));
     this.initialOverrides = new Map(this.frequencyDrafts);
+    this.initialAlerts = JSON.stringify(this.alertDrafts);
   }
 
   rebase(snapshot) {
@@ -192,6 +200,10 @@ export class StationPreferences {
     }
     const oldStation = this.draft.station;
     const oldRows = this.frequencyDrafts;
+    const alertEdits = JSON.stringify(this.alertDrafts) !== this.initialAlerts ? clone(this.alertDrafts) : null;
+    if (alertEdits && JSON.stringify(snapshot.settings.alerts.rules) !== this.initialAlerts) {
+      throw new Error("pending:alerts.conflict");
+    }
     const band = value("frequency-band");
     this.load(snapshot);
     for (const [id,val] of edited) {
@@ -200,6 +212,7 @@ export class StationPreferences {
           (oldStation.call !== this.draft.station.call || oldStation.grid !== this.draft.station.grid)) continue;
       setControl(id,val);
     }
+    if (alertEdits) { this.alertDrafts = alertEdits; this.renderAlerts(); }
     for (const [id,patch] of frequencyEdits) {
       if (!patch) this.frequencyDrafts.delete(id);
       else this.frequencyDrafts.set(id, {...(this.frequencyDrafts.get(id) ?? this.frequencyInitial.get(id) ?? oldRows.get(id)), ...patch});
@@ -215,6 +228,51 @@ export class StationPreferences {
     const effective = new Map(this.frequencyDefaults.size ? this.frequencyDefaults : this.frequencyInitial);
     for (const [id,row] of this.frequencyDrafts) effective.set(id, row);
     return [...effective.values()].filter(row => row.region === region && row.meters === meters).sort((a,b) => a.mode.localeCompare(b.mode));
+  }
+
+  renderAlerts() {
+    const container = el("alert-rules");
+    container.replaceChildren();
+    const kinds = ["mode","callsign","entity","grid","new_dxcc","new_band_entity","new_mode_entity","band","channel","radio"];
+    const emptyValue = new Set(["new_dxcc","new_band_entity","new_mode_entity"]);
+    for (const [index, rule] of this.alertDrafts.entries()) {
+      const row = document.createElement("div");
+      row.className = "alert-rule";
+      const kindLabel = document.createElement("label");
+      kindLabel.textContent = "pending:alerts.condition";
+      const kind = document.createElement("select");
+      kind.replaceChildren(...kinds.map(name => new Option("pending:alerts.kind." + name, name)));
+      kind.value = rule.condition.kind;
+      kind.onchange = () => { rule.condition = {kind:kind.value, ...(emptyValue.has(kind.value) ? {} : {value:""})}; this.renderAlerts(); };
+      kindLabel.append(kind);
+      const valueLabel = document.createElement("label");
+      valueLabel.textContent = "pending:alerts.value";
+      valueLabel.hidden = emptyValue.has(rule.condition.kind);
+      const input = document.createElement("input");
+      input.type = "text";
+      input.maxLength = 64;
+      input.value = rule.condition.value ?? "";
+      input.oninput = () => { rule.condition.value = input.value; };
+      valueLabel.append(input);
+      row.append(kindLabel, valueLabel);
+      for (const field of ["enabled","notification","sound"]) {
+        const label = document.createElement("label");
+        label.className = "check-label";
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = rule[field];
+        checkbox.onchange = () => { rule[field] = checkbox.checked; };
+        label.append(checkbox, "pending:alerts." + field);
+        row.append(label);
+      }
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "pending:alerts.remove";
+      remove.onclick = () => { this.alertDrafts.splice(index,1); this.renderAlerts(); };
+      row.append(remove);
+      container.append(row);
+    }
+    el("alert-add").disabled = this.alertDrafts.length >= 128;
   }
 
   renderRows() {
@@ -335,6 +393,16 @@ export class StationPreferences {
     Object.assign(next.station,{call,grid,iaru_region:Number(value("iaru-region")),antenna:value("station-antenna")});
     next.decode.depth = value("decode-depth");
     next.audio.listen_output = value("audio-output");
+    const seconds = Number(value("alerts-dedupe"));
+    if (!Number.isInteger(seconds) || seconds < 0 || seconds > 86400) this.invalid("alerts-dedupe", "pending:alerts.invalid_settings");
+    next.alerts = {dedupe_seconds:seconds, rules:clone(this.alertDrafts)};
+    for (const rule of next.alerts.rules) {
+      if (rule.condition.kind === "entity") {
+        const n = Number(rule.condition.value);
+        if (!Number.isInteger(n) || n < 1 || n > 65535) { this.tab("alerts"); throw new Error("pending:alerts.invalid_rule"); }
+        rule.condition.value = n;
+      }
+    }
     next.working_frequencies = [...this.frequencyDrafts.values()].map(row => {
       const { mhzInput, ...fields } = row;
       if (mhzInput != null) {

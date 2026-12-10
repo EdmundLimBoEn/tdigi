@@ -39,6 +39,10 @@ QRZ Logbook integration uses keyring, reqwest, url and zeroize (MIT or
 Apache-2.0) and rustls (Apache-2.0, ISC or MIT). RUST-NOTICES.html contains
 their license texts and target-specific dependency notices.
 
+Desktop notifications use tauri-plugin-notification 2.8.1, available under
+MIT or Apache-2.0, and its target-specific dependencies. Their license texts
+and attributions are included in the generated RUST-NOTICES.html.
+
 {PROFILES["native"]}
 
 Windows speaker audio uses system WASAPI.

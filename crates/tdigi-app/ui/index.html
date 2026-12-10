@@ -81,6 +81,7 @@
     <button type="button" role="tab" id="tab-frequencies" aria-controls="panel-frequencies" aria-selected="false" tabindex="-1">Frequencies</button>
     <button type="button" role="tab" id="tab-reporting" aria-controls="panel-reporting" aria-selected="false" tabindex="-1">Reporting</button>
     <button type="button" role="tab" id="tab-colors" aria-controls="panel-colors" aria-selected="false" tabindex="-1">Colors</button>
+    <button type="button" role="tab" id="tab-alerts" aria-controls="panel-alerts" aria-selected="false" tabindex="-1">pending:alerts.tab</button>
     <button type="button" role="tab" id="tab-advanced" aria-controls="panel-advanced" aria-selected="false" tabindex="-1">Advanced</button>
   </nav>
   <p id="edit-status" role="status"></p>
@@ -243,6 +244,13 @@
       <h3>Colors</h3>
       <p>New Grid / New DXCC: Heard this session</p>
       <div id="color-rules"></div>
+    </section>
+    <section id="panel-alerts" role="tabpanel" aria-labelledby="tab-alerts" hidden>
+      <h3>pending:alerts.heading</h3>
+      <label for="alerts-dedupe">pending:alerts.dedupe_seconds</label>
+      <input id="alerts-dedupe" type="number" min="0" max="86400" step="1" required>
+      <div id="alert-rules"></div>
+      <button id="alert-add" type="button">pending:alerts.add</button>
     </section>
     <section id="panel-advanced" role="tabpanel" aria-labelledby="tab-advanced" hidden>
       <label for="decode-depth">Decode depth</label>

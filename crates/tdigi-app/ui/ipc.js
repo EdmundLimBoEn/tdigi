@@ -62,6 +62,33 @@ function showError(error) {
   node.textContent = error ? (error.message ?? String(error)) : "";
 }
 
+let alertAudio;
+async function prepareAlertAudio() {
+  alertAudio ??= new AudioContext();
+  if (alertAudio.state !== "running") await alertAudio.resume();
+  return alertAudio;
+}
+async function playAlertTone() {
+  try {
+    const audio = await prepareAlertAudio();
+    const oscillator = audio.createOscillator(), gain = audio.createGain();
+    oscillator.frequency.value = 660;
+    gain.gain.setValueAtTime(0.08, audio.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + 0.15);
+    oscillator.connect(gain).connect(audio.destination);
+    oscillator.start();
+    oscillator.stop(audio.currentTime + 0.15);
+  } catch (_) { showError("pending:alerts.sound_error"); }
+}
+for (const id of ["start", "preferences-apply"]) {
+  el(id).addEventListener("click", () => {
+    if (drawer.preferences.alertDrafts?.some(rule => rule.enabled && rule.sound) ||
+        drawer.preferences.snapshot?.settings.alerts.rules.some(rule => rule.enabled && rule.sound)) {
+      void prepareAlertAudio().catch(() => showError("pending:alerts.sound_error"));
+    }
+  });
+}
+
 const mhz = hz => groupedFreq(hz);
 const formatRate = rate => rate.toLocaleString() + " S/s";
 function formatGain(gain) {
@@ -634,7 +661,7 @@ async function settingsCheckpoint(stage, observation = {}) {
     if (await invoke("smoke_settings_checkpoint", {stage,observation:{
       ...observation, preferences, drawer:el("drawer").open, tab:drawer.preferences.activeTab,
       rows:[...el("panels").querySelectorAll(".row")].map(row => ({
-        message:row.querySelector(".message")?.textContent, mode:row.dataset.mode, highlight:row.dataset.highlight, award:row.dataset.award,
+        message:row.querySelector(".message")?.textContent, mode:row.dataset.mode, highlight:row.dataset.highlight, award:row.dataset.award, alert:row.dataset.alert,
         background:getComputedStyle(row).backgroundColor, color:getComputedStyle(row).color,
         cells:Object.fromEntries([...row.cells].map(cell => [cell.className,getComputedStyle(cell).color]))
       }))
@@ -703,6 +730,11 @@ async function settingsChecks() {
     call:el("my-call").value,grid:el("my-grid").value,clockUi:el("clock-sync").textContent});
   el("adif-file").scrollIntoView({block:"start"});
   await settingsCheckpoint("award-settings");
+  el("tab-alerts").click();
+  el("tab-alerts").scrollIntoView({block:"start"});
+  el("alert-add").click();
+  await settingsCheckpoint("alerts-editor");
+  await settingsApply();
   el("tab-colors").click();
   change("fg-cq","#ffffff");
   await settingsCheckpoint("external-edit");
@@ -749,6 +781,8 @@ async function settingsChecks() {
   el("start").click();
   const ft8 = ["CQ K1ABC FN42","K1ABC W9XYZ -12"], ft4 = ["CQ K2ABC FN31","K2ABC W1XYZ -09"];
   await liveMessages(firstSession,[...ft8,...ft4]);
+  await waitFor(() => [...el("panels").querySelectorAll('.row[data-alert="true"]')].some(row => row.dataset.mode === "FT4"), "FT4 alert visible");
+  await settingsCheckpoint("alert-feed");
   await waitFor(()=>!el("listen-toggle").disabled,"Listen control available");
   el("listen-toggle").click();
   await waitFor(()=>state.listen?.phase==="listening" && state.listen.enabled &&
@@ -856,6 +890,8 @@ try {
   await subscribe("tdigi-status", render);
   await subscribe("tdigi-decode", decodeDelta);
   await subscribe("tdigi-awards-changed", () => { void refreshAwards(); });
+  await subscribe("tdigi-alert", alert => { feed.markAlert(alert); if (alert.sound) void playAlertTone(); });
+  await subscribe("tdigi-alert-error", error => showError(error));
   await subscribe("tdigi-spectrum", receiveSpectrum);
   await listen("tdigi-heartbeat", event => heartbeat(event.payload));
   [smoke, smokeReplay, smokeCloseActive, perfEndpoint, smokeListen, smokeBand, smokeSettings, settingsSource] = await invoke("smoke_enabled");
