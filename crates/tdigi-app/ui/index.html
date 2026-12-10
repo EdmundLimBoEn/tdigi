@@ -20,6 +20,7 @@
   <div class="spacer"></div>
   <span id="phase" class="pill">idle</span>
   <button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button>
+  <button id="channels-toggle" type="button" aria-expanded="false" aria-controls="channel-panel">pending:channel.panel</button>
   <div class="mults" hidden></div>
   <span class="stat"><b id="records">0</b> decodes</span>
   <label for="filter" class="dim">Show</label><select id="filter"><option value="all">All</option><option value="cq">CQ</option></select>
@@ -54,7 +55,26 @@
     <label id="listen-deemphasis-label" hidden>De-emphasis (µs) <select id="listen-deemphasis"><option value="50">50</option><option value="75">75</option></select></label>
   </div>
 </section>
+<section id="channel-panel" class="channel-panel" aria-label="pending:channel.panel" hidden>
+  <form id="channel-form" class="channel-actions">
+    <label for="channel-name">pending:channel.name</label><input id="channel-name" required maxlength="128" autocomplete="off">
+    <span id="channel-source" class="dim"></span>
+    <button id="channel-add" type="submit">pending:channel.add_selected</button>
+    <label for="channel-limit">pending:channel.limit</label><input id="channel-limit" type="number" min="1" max="128" value="4">
+    <span id="channel-warning" role="status" hidden>pending:channel.over_limit</span>
+    <span id="channel-error" role="status" hidden></span>
+  </form>
+  <div id="channel-list" class="channel-list"></div>
+  <label for="channel-filter">pending:channel.filter</label>
+  <select id="channel-filter"><option value="all">pending:channel.all</option></select>
+</section>
 <main class="grid" id="panels" aria-label="Activity"></main>
+<section id="channel-feed" class="channel-feed" aria-label="pending:channel.feed" hidden>
+  <table class="decode-table">
+    <thead><tr><th>pending:channel.utc</th><th>pending:channel.band</th><th>pending:channel.mode</th><th>pending:channel.frequency</th><th>pending:channel.snr</th><th>pending:channel.dt</th><th>pending:channel.message</th></tr></thead>
+    <tbody id="channel-records"></tbody>
+  </table>
+</section>
 <div class="log-bar" hidden></div>
 <footer class="statusbar">
   <div class="status-line">

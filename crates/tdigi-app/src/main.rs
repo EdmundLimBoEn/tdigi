@@ -3,6 +3,7 @@
 #[cfg(feature = "audio-output")]
 mod audio;
 mod awards;
+mod channels;
 mod controller;
 mod discovery;
 mod picker;
@@ -49,6 +50,8 @@ struct Args {
     smoke_settings_endpoint: Option<std::net::SocketAddr>,
     #[arg(long, hide = true, requires = "smoke_settings_dir")]
     smoke_settings_source: Option<std::net::SocketAddr>,
+    #[arg(long, hide = true, requires_all = ["smoke_report", "replay"])]
+    smoke_channels_dir: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -69,6 +72,7 @@ struct Smoke {
     band_dir: Option<PathBuf>,
     settings_dir: Option<PathBuf>,
     settings_source: Option<String>,
+    channels_dir: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -153,6 +157,48 @@ fn resource_dir(app: &AppHandle) -> Result<PathBuf, CommandError> {
     app.path()
         .resource_dir()
         .map_err(|e| CommandError::new("Resource", e, None))
+}
+
+#[tauri::command]
+fn get_channels(channels: State<'_, channels::ChannelManager>) -> channels::ChannelSnapshot {
+    channels.snapshot()
+}
+
+#[tauri::command]
+fn start_channel(
+    app: AppHandle,
+    channels: State<'_, channels::ChannelManager>,
+    request: channels::StartRequest,
+) -> Result<channels::ChannelStatus, CommandError> {
+    channels.start_config(request, resource_dir(&app)?)
+}
+
+#[tauri::command]
+fn start_selected_channel(
+    app: AppHandle,
+    controller: State<'_, Controller>,
+    channels: State<'_, channels::ChannelManager>,
+    id: String,
+) -> Result<channels::ChannelStatus, CommandError> {
+    channels.start_selected(id, controller.channel_plan()?, resource_dir(&app)?)
+}
+
+#[tauri::command]
+fn stop_channel(channels: State<'_, channels::ChannelManager>, id: String) {
+    channels.stop(&id);
+}
+
+#[tauri::command]
+fn restart_channel(
+    channels: State<'_, channels::ChannelManager>,
+    id: String,
+) -> Result<channels::ChannelStatus, CommandError> {
+    channels.restart(&id)
+}
+
+#[tauri::command]
+fn remove_channel(channels: State<'_, channels::ChannelManager>, id: String) {
+    channels.remove(&id);
 }
 
 #[tauri::command]
@@ -345,6 +391,7 @@ fn smoke_enabled(
     bool,
     bool,
     Option<String>,
+    bool,
 ) {
     (
         smoke.report.lock().unwrap().is_some(),
@@ -355,6 +402,7 @@ fn smoke_enabled(
         smoke.band_dir.is_some(),
         smoke.settings_dir.is_some(),
         smoke.settings_source.clone(),
+        smoke.channels_dir.is_some(),
     )
 }
 
@@ -502,6 +550,7 @@ fn smoke_observed(
     app: AppHandle,
     controller: State<'_, Controller>,
     smoke: State<'_, Smoke>,
+    channels: State<'_, channels::ChannelManager>,
     observation: Observation,
 ) -> Result<bool, CommandError> {
     if smoke.settings_dir.is_some() {
@@ -562,6 +611,7 @@ fn smoke_observed(
         "compactNumeric": observation.compact_numeric,
         "records": snapshot.records,
         "state": snapshot,
+        "channels": channels.snapshot(),
     });
     let tmp = report.with_extension("partial");
     std::fs::write(
@@ -615,12 +665,13 @@ impl FrameGate {
     }
 }
 
-fn publish(app: AppHandle, controller: Controller) {
+fn publish(app: AppHandle, controller: Controller, channels: channels::ChannelManager) {
     thread::spawn(move || {
         let mut last_state = None;
         let mut last_record = 0;
         let mut gate = FrameGate::default();
         let mut last_frame = None;
+        let mut last_channels = None;
         let mut heartbeat_sequence = 0;
         let mut next_heartbeat = Instant::now();
         loop {
@@ -630,6 +681,15 @@ fn publish(app: AppHandle, controller: Controller) {
                 spectrum,
                 spectrum_frames,
             } = controller.updates(last_record, last_frame);
+            channels.ingest_primary(&records);
+            let channel_snapshot = channels.snapshot();
+            if last_channels != Some(channel_snapshot.revision)
+                && app
+                    .emit_to("main", "tdigi-channels", &channel_snapshot)
+                    .is_ok()
+            {
+                last_channels = Some(channel_snapshot.revision);
+            }
             if last_state != Some(snapshot.sequence)
                 && app.emit_to("main", "tdigi-status", &snapshot).is_ok()
             {
@@ -716,9 +776,11 @@ fn main() {
         band_dir: args.smoke_band_dir,
         settings_dir: args.smoke_settings_dir,
         settings_source: args.smoke_settings_source.map(|addr| addr.to_string()),
+        channels_dir: args.smoke_channels_dir,
     };
     tauri::Builder::default()
         .manage(controller)
+        .manage(channels::ChannelManager::default())
         .manage(smoke)
         .setup(move |app| {
             let award_path = if smoke_mode {
@@ -746,6 +808,21 @@ fn main() {
                     .set_size(tauri::LogicalSize::new(1024, 680))?;
             }
             let smoke = app.state::<Smoke>();
+            if let Some(dir) = &smoke.channels_dir {
+                let resource = app.path().resource_dir()?;
+                let channels = app.state::<channels::ChannelManager>();
+                for (id, name) in [("40m", "cw-40.yaml"), ("20m", "cw-20.yaml")] {
+                    let plan = picker::Applied::from_path(
+                        dir.join("examples").join(name),
+                        true,
+                        &tdigi_core::Cancel::new(),
+                    )
+                    .map_err(|error| error.message)?;
+                    channels
+                        .start_selected(id.into(), plan, resource.clone())
+                        .map_err(|error| error.message)?;
+                }
+            }
             if let Some(dir) = &smoke.settings_dir {
                 app.state::<Controller>()
                     .configure_startup(dir.join("profile/config.yaml"));
@@ -756,6 +833,7 @@ fn main() {
             publish(
                 app.handle().clone(),
                 app.state::<Controller>().inner().clone(),
+                app.state::<channels::ChannelManager>().inner().clone(),
             );
             Ok(())
         })
@@ -764,8 +842,10 @@ fn main() {
                 api.prevent_close();
                 let app = window.app_handle().clone();
                 let controller = app.state::<Controller>().inner().clone();
+                let channels = app.state::<channels::ChannelManager>().inner().clone();
                 controller.close();
                 thread::spawn(move || {
+                    channels.close();
                     while controller.working() {
                         thread::sleep(Duration::from_millis(50));
                     }
@@ -778,6 +858,12 @@ fn main() {
             awards::import_adif,
             awards::import_country_files,
             get_state,
+            get_channels,
+            start_channel,
+            start_selected_channel,
+            stop_channel,
+            restart_channel,
+            remove_channel,
             get_settings,
             apply_settings,
             revoke_reporting,

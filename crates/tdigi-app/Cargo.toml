@@ -24,6 +24,10 @@ clap = { version = "4.6", features = ["derive"] }
 
 tempfile.workspace = true
 
+[dev-dependencies]
+num-complex.workspace = true
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+
 [features]
 default = ["audio-output"]
 audio-output = ["dep:cpal", "dep:rubato", "tdigi-core/audio-input"]
