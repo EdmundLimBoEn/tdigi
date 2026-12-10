@@ -3,6 +3,7 @@ import { Feed } from "./feed.js";
 import { Scope } from "./spectrum.js";
 import { ListenControls } from "./listen.js";
 import { ReceiverSettings } from "./settings.js";
+import { TransmitControls } from "./transmit.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -19,6 +20,9 @@ let smokeListen = false, smokeListenStarted = false, smokeListenDone = false;
 let smokeSettings = false, settingsSource;
 const feed = new Feed(), scope = new Scope();
 const listener = new ListenControls(scope, invoke, () => state, render);
+const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
+void tx.refresh();
+setInterval(() => { void tx.refresh(); }, 500);
 let awardRequest = 0;
 
 async function refreshAwards() {
@@ -393,6 +397,8 @@ function observeLayout() {
       return { x: r.x + r.width / 2, y: r.y + r.height / 2, disabled: button.disabled };
     })(),
     dial: el("dial").textContent,
+    txState: el("tx-state").textContent,
+    txWatchdog: el("tx-watchdog").textContent,
     status: document.querySelector(".statusbar").innerText,
     gridColumns: getComputedStyle(el("panels")).gridTemplateColumns,
     txControls: txControls().map(node => node.outerHTML)

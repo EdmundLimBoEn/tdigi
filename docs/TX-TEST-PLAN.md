@@ -33,6 +33,8 @@ keyed or the signal is distorted.
    guidance and avoid overdrive. Verify that reducing audio reduces output.
 5. While transmitting, use the stop control and the global stop hotkey in
    separate tests. Confirm that audio stops and PTT releases in each case.
+   On Linux, use an X11 session for the global shortcut. Wayland transmit stays
+   unavailable until a global shortcut backend is available.
 6. Trigger the watchdog and verify that it releases PTT. Verify that no
    transmission resumes without a new operator action.
 7. Separately disconnect the control cable and the audio device during a

@@ -6,6 +6,10 @@ mod awards;
 mod controller;
 mod discovery;
 mod picker;
+#[cfg(feature = "audio-output")]
+pub mod transmit_audio;
+#[cfg(feature = "audio-output")]
+pub mod transmit_session;
 mod qrz;
 mod qrz_state;
 
@@ -152,6 +156,72 @@ fn get_state(controller: State<'_, Controller>) -> Snapshot {
 }
 
 #[tauri::command]
+fn tx_status(_app: AppHandle) -> serde_json::Value {
+    #[cfg(feature = "audio-output")]
+    if let Some(tx) = _app.try_state::<transmit_session::TxSession>() {
+        return serde_json::to_value(tx.status()).expect("transmit status is serializable");
+    }
+    serde_json::json!({"active": false, "hotkeyReady": false, "watchdogArmed": false, "state": "pending:tx.hotkey_unavailable"})
+}
+
+#[tauri::command]
+fn tx_stop(app: AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "audio-output")]
+    if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
+        tx.stop()
+            .map_err(|_| "pending:tx.release_unconfirmed".to_owned())?;
+    }
+    Ok(tx_status(app))
+}
+
+#[tauri::command]
+fn tx_send(
+    app: AppHandle,
+    controller: State<'_, Controller>,
+    expected_revision: u64,
+    mode: tdigi_core::decoder::Mode,
+    message: String,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "audio-output")]
+    if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
+        let _configuration = tx.configuration_guard();
+        let epoch = tx.stop_epoch();
+        let context = controller
+            .transmit_context(expected_revision, mode)
+            .map_err(|_| "pending:tx.receiver_unavailable".to_owned())?;
+        tx.queue(context, mode, &message, epoch).map_err(|error| {
+            let text = error.to_string();
+            if text.starts_with("pending:tx.") {
+                text
+            } else {
+                "pending:tx.failed".into()
+            }
+        })?;
+        return Ok(serde_json::to_value(tx.status()).expect("transmit status is serializable"));
+    }
+    let _ = (app, controller, expected_revision, mode, message);
+    Err("pending:tx.hotkey_unavailable".into())
+}
+
+fn with_tx_quiesced<T>(
+    app: &AppHandle,
+    operation: impl FnOnce() -> Result<T, CommandError>,
+) -> Result<T, CommandError> {
+    #[cfg(feature = "audio-output")]
+    if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
+        let _configuration = tx.configuration_guard();
+        if tx.status().active {
+            tx.stop().map_err(|_| {
+                CommandError::new("Transmit", "pending:tx.release_unconfirmed", None)
+            })?;
+        }
+        return operation();
+    }
+    let _ = app;
+    operation()
+}
+
+#[tauri::command]
 async fn qrz_status(
     app: AppHandle,
     service: State<'_, qrz_state::QrzService>,
@@ -261,13 +331,16 @@ async fn list_audio_inputs() -> Result<Vec<(String, String)>, CommandError> {
 
 #[tauri::command]
 async fn select_source(
+    app: AppHandle,
     controller: State<'_, Controller>,
     expected_revision: u64,
     selection: picker::Selection,
 ) -> Result<Status, CommandError> {
     let controller = controller.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        controller.select_source(expected_revision, selection)
+        with_tx_quiesced(&app, || {
+            controller.select_source(expected_revision, selection)
+        })
     })
     .await
     .map_err(|e| CommandError::new("Worker", e, None))?
@@ -275,12 +348,15 @@ async fn select_source(
 
 #[tauri::command]
 fn set_receiver(
+    app: AppHandle,
     controller: State<'_, Controller>,
     expected_revision: u64,
     receiver: picker::Receiver,
     fallback: Option<PathBuf>,
 ) -> Result<Status, CommandError> {
-    controller.set_receiver_with_fallback(expected_revision, receiver, fallback)
+    with_tx_quiesced(&app, || {
+        controller.set_receiver_with_fallback(expected_revision, receiver, fallback)
+    })
 }
 
 #[tauri::command]
@@ -295,14 +371,17 @@ async fn get_settings(
 
 #[tauri::command]
 async fn apply_settings(
+    app: AppHandle,
     controller: State<'_, Controller>,
     expected_revision: u64,
     settings: tdigi_core::settings::Settings,
 ) -> Result<controller::SettingsView, CommandError> {
     let controller = controller.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        controller.apply_settings(expected_revision, settings)?;
-        Ok(controller.settings_view())
+        with_tx_quiesced(&app, || {
+            controller.apply_settings(expected_revision, settings)?;
+            Ok(controller.settings_view())
+        })
     })
     .await
     .map_err(|e| CommandError::new("Worker", e, None))?
@@ -323,12 +402,15 @@ async fn revoke_reporting(
 
 #[tauri::command]
 async fn reload_settings(
+    app: AppHandle,
     controller: State<'_, Controller>,
 ) -> Result<controller::SettingsView, CommandError> {
     let controller = controller.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        controller.reload_settings()?;
-        Ok(controller.settings_view())
+        with_tx_quiesced(&app, || {
+            controller.reload_settings()?;
+            Ok(controller.settings_view())
+        })
     })
     .await
     .map_err(|e| CommandError::new("Worker", e, None))?
@@ -341,11 +423,12 @@ fn band_presets() -> &'static [tdigi_core::bands::BandPreset] {
 
 #[tauri::command]
 fn select_band(
+    app: AppHandle,
     controller: State<'_, Controller>,
     expected_revision: u64,
     meters: u16,
 ) -> Result<Status, CommandError> {
-    controller.select_band(expected_revision, meters)
+    with_tx_quiesced(&app, || controller.select_band(expected_revision, meters))
 }
 
 #[tauri::command]
@@ -377,8 +460,12 @@ fn set_scope_view(
 }
 
 #[tauri::command]
-fn stop(controller: State<'_, Controller>, session_id: u64) -> Status {
-    controller.stop(session_id)
+fn stop(
+    app: AppHandle,
+    controller: State<'_, Controller>,
+    session_id: u64,
+) -> Result<Status, CommandError> {
+    with_tx_quiesced(&app, || Ok(controller.stop(session_id)))
 }
 
 #[tauri::command]
@@ -732,6 +819,34 @@ fn publish(app: AppHandle, controller: Controller) {
     });
 }
 
+#[cfg(feature = "audio-output")]
+fn install_tx_hotkey(app: &mut tauri::App) {
+    use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut, ShortcutState};
+    let session = app.state::<transmit_session::TxSession>().inner().clone();
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        || std::env::var_os("XDG_SESSION_TYPE").is_some_and(|value| value == "wayland")
+    {
+        session.set_hotkey_ready(false);
+        return;
+    }
+    let shortcut = Shortcut::new(
+        Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT),
+        Code::KeyT,
+    );
+    let handler = session.clone();
+    let plugin = tauri_plugin_global_shortcut::Builder::new()
+        .with_shortcut(shortcut)
+        .expect("static transmit shortcut")
+        .with_handler(move |_, _, event| {
+            if event.state() == ShortcutState::Pressed {
+                let _ = handler.stop();
+            }
+        })
+        .build();
+    session.set_hotkey_ready(app.handle().plugin(plugin).is_ok());
+}
+
 fn main() {
     let args = Args::parse();
     let verify_replay = args.replay.is_some() && args.smoke_report.is_some();
@@ -765,11 +880,13 @@ fn main() {
         settings_dir: args.smoke_settings_dir,
         settings_source: args.smoke_settings_source.map(|addr| addr.to_string()),
     };
-    tauri::Builder::default()
-        .manage(controller)
-        .manage(smoke)
-        .manage(qrz_state::QrzService::default())
+    let builder = tauri::Builder::default().manage(controller).manage(smoke).manage(qrz_state::QrzService::default());
+    #[cfg(feature = "audio-output")]
+    let builder = builder.manage(transmit_session::TxSession::default());
+    builder
         .setup(move |app| {
+            #[cfg(feature = "audio-output")]
+            install_tx_hotkey(app);
             let award_path = if smoke_mode {
                 let smoke = app.state::<Smoke>();
                 smoke
@@ -813,7 +930,14 @@ fn main() {
                 api.prevent_close();
                 let app = window.app_handle().clone();
                 let controller = app.state::<Controller>().inner().clone();
-                controller.close();
+                if with_tx_quiesced(&app, || {
+                    controller.close();
+                    Ok(())
+                })
+                .is_err()
+                {
+                    return;
+                }
                 thread::spawn(move || {
                     while controller.working() {
                         thread::sleep(Duration::from_millis(50));
@@ -827,6 +951,9 @@ fn main() {
             awards::import_adif,
             awards::import_country_files,
             get_state,
+            tx_status,
+            tx_stop,
+            tx_send,
             qrz_status,
             save_qrz_key,
             delete_qrz_key,

@@ -29,9 +29,12 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 url = "2"
 zeroize = "1"
 
+[target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
+tauri-plugin-global-shortcut = { version = "=2.4.1", optional = true }
+
 [features]
 default = ["audio-output"]
-audio-output = ["dep:cpal", "dep:rubato", "tdigi-core/audio-input"]
+audio-output = ["dep:cpal", "dep:rubato", "dep:tauri-plugin-global-shortcut", "tdigi-core/audio-input"]
 soapy = ["tdigi-core/soapy"]
 radio-template = ["tdigi-core/radio-template"]
 custom-protocol = ["tauri/custom-protocol"]

@@ -1,5 +1,34 @@
 # New or changed user-facing strings
 
+## Transmit settings validation
+
+| Pending key | Context |
+| --- | --- |
+| `pending:tx.invalid_settings` | Transmit audio level, offset, watchdog, or device identifier is invalid. |
+| `pending:tx.invalid_ptt_address` | The rigctld PTT address is not a numeric socket address. |
+| `pending:tx.invalid_ptt_port` | The serial PTT port is empty or contains invalid text. |
+| `pending:tx.idle` | No transmission is active. |
+| `pending:tx.hotkey_unavailable` | The global stop hotkey could not be registered, so transmit is unavailable. |
+| `pending:tx.stop_hotkey` | Global stop shortcut, Ctrl+Alt+Shift+T. Linux Wayland does not currently support this shortcut. |
+| `pending:tx.stop` | Always-visible stop button, also shown in the settings dialog. |
+| `pending:tx.watchdog_idle` | Watchdog is not currently armed. |
+| `pending:tx.watchdog_armed` | Watchdog is armed during PTT and audio transmission. |
+| `pending:tx.status_unavailable` | Transmit status cannot be retrieved. |
+| `pending:tx.transmitting` | PTT keying or audio transmission is in progress. |
+| `pending:tx.not_enabled_or_no_call` | Transmit is disabled or the station callsign is empty. |
+| `pending:tx.no_output` | No transmit audio output device has been selected. |
+| `pending:tx.ptt_unavailable` | The selected PTT backend is not available. |
+| `pending:tx.unsupported_mode` | The requested mode has no transmit encoder. |
+| `pending:tx.invalid_message` | The message cannot be encoded as a supported standard message. |
+| `pending:tx.busy` | A transmission is already active. |
+| `pending:tx.preparing` | The application is preparing a transmission. |
+| `pending:tx.scheduled` | A transmission is waiting for its UTC slot. |
+| `pending:tx.complete` | The transmission completed and PTT was released. |
+| `pending:tx.stopped` | The operator stopped the transmission. |
+| `pending:tx.failed` | The transmission failed before completion. |
+| `pending:tx.release_unconfirmed` | PTT release or audio stop could not be confirmed; retry stop. |
+| `pending:tx.receiver_unavailable` | The current receive session is unavailable, stale, or changing. |
+
 ## rigctld CAT adapter
 
 These keys need Edmund's wording before the adapter is exposed in the UI.

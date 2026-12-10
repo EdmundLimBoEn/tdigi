@@ -6,7 +6,7 @@ use crate::{
     civ::{self, Event, ExpectedReply, Frame, Parsed, Parser, Session},
     radio::interfaces::{
         DataMode, MeterControl, Meters, PowerSetting, PttControl, PttControllerId, PttKind,
-        PttPermit, ReceiverControl, ReceiverId, ReceiverState, RigControl, RigState,
+        PttPermit, PttProvider, ReceiverControl, ReceiverId, ReceiverState, RigControl, RigState,
         allocate_ptt_controller_id,
     },
 };
@@ -146,6 +146,7 @@ pub struct RadioAudioSource {
     receiver: ReceiverId,
     frequency_hz: u64,
     next_check: Instant,
+    ptt_kind: PttKind,
 }
 
 #[cfg(feature = "audio-input")]
@@ -155,6 +156,7 @@ impl RadioAudioSource {
         radio: SharedRadio<SerialTransport>,
         receiver: ReceiverId,
         frequency_hz: u64,
+        ptt_kind: PttKind,
     ) -> Self {
         Self {
             audio,
@@ -162,6 +164,7 @@ impl RadioAudioSource {
             receiver,
             frequency_hz,
             next_check: Instant::now() + Duration::from_secs(1),
+            ptt_kind,
         }
     }
 }
@@ -176,6 +179,12 @@ impl crate::source::IqSource for RadioAudioSource {
     }
     fn is_audio(&self) -> bool {
         true
+    }
+    fn ptt_provider(&self) -> Option<Arc<dyn PttProvider>> {
+        Some(Arc::new(Ic7760PttProvider {
+            radio: self.radio.clone(),
+            kind: self.ptt_kind,
+        }))
     }
     fn centre_provenance(&self) -> crate::radio::CentreProvenance {
         crate::radio::CentreProvenance::Verified
@@ -529,6 +538,26 @@ struct PttInner<T: PttTransport> {
 /// A transmit handle is constructed only after the caller explicitly enables TX.
 pub struct PttHandle<T: PttTransport> {
     inner: Arc<PttInner<T>>,
+}
+
+pub struct Ic7760PttProvider<T: PttTransport> {
+    radio: SharedRadio<T>,
+    kind: PttKind,
+}
+
+impl<T: PttTransport> Ic7760PttProvider<T> {
+    pub fn new(radio: SharedRadio<T>, kind: PttKind) -> Self {
+        Self { radio, kind }
+    }
+}
+
+impl<T: PttTransport + 'static> PttProvider for Ic7760PttProvider<T> {
+    fn acquire(&self) -> Result<Arc<dyn PttControl>> {
+        Ok(Arc::new(PttHandle::enable_shared(
+            self.radio.clone(),
+            self.kind,
+        )?))
+    }
 }
 
 impl<T: PttTransport> Clone for PttHandle<T> {

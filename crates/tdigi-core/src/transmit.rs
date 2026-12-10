@@ -1,6 +1,8 @@
 //! Transmit scheduling and signal preparation.
 
 pub mod controller;
+pub mod playback;
+pub mod resample;
 pub mod rigctld;
 pub mod safety;
 

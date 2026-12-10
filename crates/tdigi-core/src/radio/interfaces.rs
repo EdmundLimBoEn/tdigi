@@ -149,6 +149,11 @@ pub trait PttControl: Send + Sync {
     fn release(&self, deadline: Instant) -> Result<()>;
 }
 
+/// Creates a guarded PTT handle for an already-open radio connection.
+pub trait PttProvider: Send + Sync {
+    fn acquire(&self) -> Result<Arc<dyn PttControl>>;
+}
+
 /// A write queues the entire block or returns an error; an error can occur
 /// after partial delivery. Implementations must surface underruns and device
 /// loss via write or finish. Writes and drains must honor cancellation and

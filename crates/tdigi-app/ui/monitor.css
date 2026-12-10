@@ -42,6 +42,7 @@ header { display:flex; align-items:center; gap:8px; }
 .freq-big { font:600 14px/1 var(--mono);letter-spacing:.02em;white-space:nowrap; }
 .band-pill { font-size:11px;color:var(--focus);background:#10261c;border:1px solid #1d4a36;padding:2px 7px;border-radius:4px;white-space:nowrap; }
 #settings { display:flex;align-items:center;gap:5px;height:26px;font-weight:650; }
+#tx-state,#tx-watchdog { color:var(--dim);font-size:11px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .dim,#heartbeat { color:var(--dim); }
 #heartbeat { flex:0 0 7px;height:7px;border-radius:50%;background:var(--mute); }
 #heartbeat.connected { background:var(--good); }
@@ -197,6 +198,7 @@ dialog p:empty { display: none; }
 
 /* Settings drawer */
 #drawer { width: min(510px, 100vw); }
+#drawer > header { position:sticky;top:0;z-index:5;background:var(--bg1);padding-top:4px; }
 #settings-tabs { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 4px; margin-bottom: 14px; }
 #tab-advanced { grid-column: span 2; }
 #settings-tabs button { padding: 5px 3px; }

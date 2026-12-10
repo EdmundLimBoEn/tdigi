@@ -297,6 +297,160 @@ mod tests {
         settings
     }
 
+    fn simulated_ic7760() -> (
+        crate::radio::ic7760::SharedRadio<crate::radio::ic7760::simulator::Simulator>,
+        Arc<dyn PttControl>,
+    ) {
+        use crate::radio::{
+            ic7760::{ADDRESS, Ic7760, Ic7760PttProvider, SharedRadio, simulator::Simulator},
+            interfaces::PttProvider,
+        };
+        let radio = SharedRadio::new(Ic7760::new(Simulator::default(), ADDRESS));
+        let ptt = Ic7760PttProvider::new(radio.clone(), PttKind::Cat)
+            .acquire()
+            .unwrap();
+        (radio, ptt)
+    }
+
+    #[test]
+    fn default_settings_cannot_key_ic7760_simulator() {
+        let (radio, ptt) = simulated_ic7760();
+        let controller = Controller::new(ptt, Duration::from_secs(2)).unwrap();
+        let mut settings = crate::settings::Settings::default();
+        settings.station.call = "K0EDL".into();
+        assert!(controller.enable(&settings).is_err());
+        let loopback = LoopbackTx::default();
+        let mut sink = loopback.audio_sink(12_000).unwrap();
+        assert!(
+            controller
+                .transmit(&mut sink, &[0.2; 120], Instant::now())
+                .is_err()
+        );
+        assert!(!radio.with_radio(|radio| radio.tx_active()).unwrap());
+        assert!(loopback.captured_audio().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ic7760_simulator_keys_and_unkeys_through_the_coordinator() {
+        let (radio, ptt) = simulated_ic7760();
+        let controller = Arc::new(Controller::new(ptt, Duration::from_secs(2)).unwrap());
+        controller.enable(&enabled_settings()).unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let mut sink = BlockingSink {
+            entered: entered_tx,
+            aborted: Arc::new(AtomicBool::new(false)),
+        };
+        let worker = controller.clone();
+        let handle = thread::spawn(move || {
+            worker.transmit(
+                &mut sink,
+                &[0.2; 120],
+                Instant::now() + Duration::from_millis(20),
+            )
+        });
+        entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(radio.with_radio(|radio| radio.tx_active()).unwrap());
+        controller.stop().unwrap();
+        assert!(!radio.with_radio(|radio| radio.tx_active()).unwrap());
+        assert!(handle.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn ic7760_simulator_watchdog_unkeys_the_radio() {
+        let (radio, ptt) = simulated_ic7760();
+        let controller = Controller::new(ptt, Duration::from_millis(350)).unwrap();
+        controller.enable(&enabled_settings()).unwrap();
+        let (entered, _) = mpsc::channel();
+        let mut sink = BlockingSink {
+            entered,
+            aborted: Arc::new(AtomicBool::new(false)),
+        };
+        assert!(
+            controller
+                .transmit(
+                    &mut sink,
+                    &[0.2; 120],
+                    Instant::now() + Duration::from_millis(20)
+                )
+                .is_err()
+        );
+        assert!(!radio.with_radio(|radio| radio.tx_active()).unwrap());
+        assert_eq!(
+            controller.state(),
+            State::Fault {
+                reason: Fault::Watchdog,
+                output_stopped: true
+            }
+        );
+    }
+
+    #[test]
+    fn ic7760_transport_error_after_key_sends_best_effort_off() {
+        use crate::radio::ic7760::{
+            ADDRESS, Ic7760, Ic7760PttProvider, PttTransport, SharedRadio, Transport,
+            simulator::Simulator,
+        };
+        use crate::radio::interfaces::PttProvider;
+        struct LostReply {
+            simulator: Arc<Mutex<Simulator>>,
+            fail_read: bool,
+        }
+        impl Transport for LostReply {
+            fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+                self.simulator
+                    .lock()
+                    .unwrap()
+                    .write_frame(bytes, deadline)?;
+                if bytes.windows(3).any(|window| window == [0x1c, 0x00, 0x01]) {
+                    self.fail_read = true;
+                }
+                Ok(())
+            }
+            fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+                if std::mem::take(&mut self.fail_read) {
+                    return Err("simulated lost reply".into());
+                }
+                self.simulator.lock().unwrap().read_byte(deadline)
+            }
+        }
+        impl PttTransport for LostReply {
+            fn set_line(&mut self, kind: PttKind, enabled: bool) -> Result<()> {
+                self.simulator.lock().unwrap().set_line(kind, enabled)
+            }
+        }
+        let simulator = Arc::new(Mutex::new(Simulator::default()));
+        let transport = LostReply {
+            simulator: simulator.clone(),
+            fail_read: false,
+        };
+        let shared = SharedRadio::new(Ic7760::new(transport, ADDRESS));
+        let ptt = Ic7760PttProvider::new(shared, PttKind::Cat)
+            .acquire()
+            .unwrap();
+        let controller = Controller::new(ptt, Duration::from_secs(2)).unwrap();
+        controller.enable(&enabled_settings()).unwrap();
+        let loopback = LoopbackTx::default();
+        let mut sink = loopback.audio_sink(12_000).unwrap();
+        assert!(
+            controller
+                .transmit(
+                    &mut sink,
+                    &[0.2; 120],
+                    Instant::now() + Duration::from_millis(20)
+                )
+                .is_err()
+        );
+        assert!(!simulator.lock().unwrap().tx());
+        assert!(loopback.captured_audio().unwrap().is_empty());
+        assert!(matches!(
+            controller.state(),
+            State::Fault {
+                output_stopped: false,
+                ..
+            }
+        ));
+    }
+
     struct BlockingSink {
         entered: mpsc::Sender<()>,
         aborted: Arc<AtomicBool>,
