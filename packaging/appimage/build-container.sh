@@ -41,7 +41,14 @@ unset TDIGI_FT8SIM TDIGI_JT9
 bash packaging/generate-notices.sh appimage
 export LDAI_RUNTIME_FILE=/out/runtime-x86_64
 test -x "$LDAI_RUNTIME_FILE"
-(cd crates/tdigi-app && cargo tauri build --ci --bundles appimage --config ../../packaging/tauri-appimage.json -- --locked)
+config=packaging/tauri-appimage.json
+if [[ -n "${TDIGI_TESTER_VERSION:-}" ]]; then
+    python3 packaging/tester-config.py "$config" "$TDIGI_TESTER_VERSION" /work/tester-appimage.json
+    config=/work/tester-appimage.json
+else
+    config="../../$config"
+fi
+(cd crates/tdigi-app && cargo tauri build --ci --bundles appimage --config "$config" -- --locked)
 appdir="$CARGO_TARGET_DIR/release/bundle/appimage/TDIGI.AppDir"
 test -d "$appdir"
 for name in WebKitNetworkProcess WebKitWebProcess libwebkit2gtkinjectedbundle.so libwebkit2gtk-4.1.so.0 libjavascriptcoregtk-4.1.so.0 libgtk-3.so.0; do

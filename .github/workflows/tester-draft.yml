@@ -1,0 +1,122 @@
+name: tester-draft
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+env:
+  RUSTUP_TOOLCHAIN: '1.100.1'
+  CARGO_TERM_COLOR: always
+jobs:
+  guard:
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/tester-draft')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: bash packaging/check-tester-workflow.sh
+      - run: python3 packaging/test_tester_workflow.py
+
+  linux:
+    needs: guard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Set tester version
+        run: |
+          base=$(python3 -c 'import json; print(json.load(open("crates/tdigi-app/tauri.conf.json"))["version"])')
+          version="${base}-$(git rev-parse --short=12 HEAD)-tester"
+          echo "TDIGI_TESTER_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v4
+        id: appimage-inputs
+        with:
+          path: ~/.cache/tdigi-appimage
+          key: tdigi-appimage-${{ hashFiles('packaging/appimage/Dockerfile', 'packaging/appimage/*.lock*', 'packaging/ws/inputs.lock.json', 'Cargo.lock') }}
+      - name: Build AppImage and corresponding source packs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash packaging/appimage/build.sh dist/tester-linux
+      - name: Verify AppImage and bundled decoder
+        run: bash packaging/appimage/smoke.sh ubuntu:24.04 dist/tester-linux dist/tester-linux-smoke
+      - name: Label and verify artifact
+        run: |
+          set -euo pipefail
+          cd dist/tester-linux/product
+          mv TDIGI-x86_64.AppImage "TDIGI-${TDIGI_TESTER_VERSION}-x86_64.AppImage"
+          printf '%s\n' "$TDIGI_TESTER_VERSION" > tester-version.txt
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+  windows:
+    needs: guard
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/tdigi-windows-cache
+          key: tdigi-win-${{ hashFiles('packaging/windows/msys2.lock.json','packaging/ws/inputs.lock.json') }}
+      - name: Build and stage the audited WS decoder
+        shell: pwsh
+        run: ./packaging/windows/stage.ps1
+      - name: Install verified Tauri CLI
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.0/cargo-tauri-x86_64-pc-windows-msvc.zip'
+          $zip = Join-Path $env:RUNNER_TEMP 'tauri-cli.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'tauri-cli'
+          curl.exe -fL --retry 3 -o $zip $url
+          if ($LASTEXITCODE -ne 0) { throw 'Tauri CLI download failed' }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'bc23ef46bd4fa12d8492a7b47c671b3da91aaff1599d127a39782d6fbd87d154') { throw 'Tauri CLI SHA-256 mismatch' }
+          Expand-Archive $zip $dest
+          $cli = Get-ChildItem $dest -Recurse -Filter cargo-tauri.exe | Select-Object -First 1
+          if (-not $cli) { throw 'Tauri CLI archive missing executable' }
+          $cli.DirectoryName >> $env:GITHUB_PATH
+      - name: Generate locked Windows Rust notices
+        shell: bash
+        run: |
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+          bash packaging/generate-notices.sh windows
+      - name: Build unsigned tester installer
+        shell: pwsh
+        run: |
+          $base = (Get-Content crates/tdigi-app/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $sha = git rev-parse --short=12 HEAD
+          $version = "$base-$sha-tester"
+          $config = Join-Path $env:RUNNER_TEMP 'tester-windows.json'
+          python packaging/tester-config.py packaging/tauri-bundled-windows.json $version $config
+          if ($LASTEXITCODE -ne 0) { throw 'Tester configuration failed' }
+          Push-Location crates/tdigi-app
+          try {
+            cargo tauri build --ci --bundles nsis --config $config -- --locked
+            if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
+          } finally { Pop-Location }
+          "TDIGI_TESTER_VERSION=$version" >> $env:GITHUB_ENV
+      - name: Verify installed app and decoder
+        shell: pwsh
+        run: ./packaging/windows/check-installed.ps1
+      - name: Label and verify artifact
+        shell: pwsh
+        run: |
+          $out = 'dist/windows'
+          $installer = @(Get-ChildItem "$out/*-setup.exe")
+          if ($installer.Count -ne 1 -or $installer[0].Name -notlike "*$env:TDIGI_TESTER_VERSION*") { throw 'Installer tester version missing' }
+          $env:TDIGI_TESTER_VERSION | Set-Content "$out/tester-version.txt" -Encoding ascii
+          Get-ChildItem $out -File -Recurse | Where-Object Name -ne 'SHA256SUMS' | Sort-Object FullName | ForEach-Object {
+            $relative = [IO.Path]::GetRelativePath((Resolve-Path $out).Path, $_.FullName).Replace([char]92, [char]47)
+            "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant())  $relative"
+          } | Set-Content "$out/SHA256SUMS" -Encoding ascii
+          & (Join-Path $env:ProgramFiles 'Git/bin/bash.exe') -c 'cd dist/windows && sha256sum -c SHA256SUMS'
+          if ($LASTEXITCODE -ne 0) { throw 'Checksum verification failed' }
