@@ -334,10 +334,30 @@ impl LiveDelivery {
                     return;
                 }
             }
-            DeliveryItem::Event(SessionEvent::Decode(ReceiveRecord::Text(record))) => {
-                if pending.iter().filter(|entry|
-                    matches!(entry, DeliveryItem::Event(SessionEvent::Decode(ReceiveRecord::Text(old))) if old.slice == record.slice)
-                ).count() >= EVENT_CAPACITY {
+            DeliveryItem::Event(
+                SessionEvent::Decode(ReceiveRecord::Text(record))
+                | SessionEvent::DecodeInEpoch {
+                    record: ReceiveRecord::Text(record),
+                    ..
+                },
+            ) => {
+                if pending
+                    .iter()
+                    .filter(|entry| {
+                        matches!(
+                            entry,
+                            DeliveryItem::Event(
+                                SessionEvent::Decode(ReceiveRecord::Text(old))
+                                    | SessionEvent::DecodeInEpoch {
+                                        record: ReceiveRecord::Text(old),
+                                        ..
+                                    }
+                            ) if old.slice == record.slice
+                        )
+                    })
+                    .count()
+                    >= EVENT_CAPACITY
+                {
                     SessionProgress::count(&progress.text_events_dropped, &record.slice, 1);
                     return;
                 }
@@ -1548,6 +1568,56 @@ mod delivery_tests {
             BTreeMap::from([("psk".into(), 0), ("rtty".into(), EVENT_CAPACITY as u64)])
         );
         assert_eq!(delivery.pending.lock().unwrap().len(), EVENT_CAPACITY + 1);
+    }
+
+    #[test]
+    fn live_text_allowance_covers_monitored_epoch_records() {
+        let slices = [Slice {
+            name: "rtty".into(),
+            mode: Mode::Rtty,
+            decoder: "rtty".into(),
+            offset_hz: 0,
+        }];
+        let progress = SessionProgress::new(&slices);
+        let delivery = LiveDelivery::default();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let tx = EventSender {
+            tx,
+            live: Some(&delivery),
+            progress: &progress,
+        };
+        let send = |fragment_index: u64| {
+            tx.send(SessionEvent::DecodeInEpoch {
+                context: RfContext {
+                    receiver_id: "default".into(),
+                    session_id: 1,
+                    rf_epoch: 0,
+                    slice_id: "rtty".into(),
+                },
+                record: ReceiveRecord::Text(TextRecord {
+                    mode: Mode::Rtty,
+                    slice: "rtty".into(),
+                    dial_hz: 14_083_000,
+                    provenance: Provenance::Live,
+                    segment: 0,
+                    event: TextEvent {
+                        utc: OffsetDateTime::UNIX_EPOCH,
+                        audio_hz: 1500,
+                        fragment_index,
+                        text: "E".into(),
+                    },
+                }),
+            })
+            .unwrap();
+        };
+        for i in 0..(EVENT_CAPACITY + 1) {
+            send(i as u64);
+        }
+        assert_eq!(
+            progress.snapshot().text_events_dropped,
+            BTreeMap::from([("rtty".into(), 1)])
+        );
+        assert_eq!(delivery.pending.lock().unwrap().len(), EVENT_CAPACITY);
     }
 
     #[test]
