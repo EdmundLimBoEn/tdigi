@@ -139,7 +139,7 @@ impl TxSession {
         if inner.job.is_some() {
             return Err("pending:tx.busy".into());
         }
-        inner.arm = Some((Instant::now() + Duration::from_secs(60), self.stop_epoch()));
+        inner.arm = Some((Instant::now() + Duration::from_secs(60), expected_epoch));
         Ok(())
     }
 
