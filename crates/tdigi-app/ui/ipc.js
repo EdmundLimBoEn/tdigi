@@ -313,10 +313,24 @@ function observe() {
         replayClickIgnored = snapshot.configRevision === revision && snapshot.sessionId === session &&
           snapshot.effective?.dialHz === state.effective?.dialHz;
       }
+      let channelLayout = null;
+      if (smokeChannels) {
+        const filter = el("channel-filter");
+        const rows = () => [...el("channel-records").rows].map(row => [...row.cells].map(cell => cell.textContent));
+        const all = rows();
+        filter.value = "40m";
+        filter.dispatchEvent(new Event("change"));
+        const filtered = rows();
+        filter.value = "all";
+        filter.dispatchEvent(new Event("change"));
+        const rect = filter.getBoundingClientRect();
+        channelLayout = {all, filtered, filterCenter: [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)]};
+        await paint();
+      }
       smokeSent = await invoke("smoke_observed", { observation: {
         heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
         error: el("error").hidden ? null : el("error").textContent,
-        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: { ...observeLayout(), replayClickIgnored },
+        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: { ...observeLayout(), replayClickIgnored, channelLayout },
         compactNumeric: innerWidth === 1024 ? compactNumericCheck() : null
       }});
     } catch (error) { showError(error); smokeSent = false; }

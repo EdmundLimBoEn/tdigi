@@ -45,9 +45,17 @@ with tempfile.TemporaryDirectory(prefix="tdigi-multichannel-") as scratch:
                 assert "".join(record["message"] for record in records) == "CQ TEST", records
                 assert all(record["dialHz"] == dial for record in records), records
             assert all(a["sequence"] < b["sequence"] for a, b in zip(channels["records"], channels["records"][1:]))
+            layout = data["layout"]["channelLayout"]
+            assert len(layout["all"]) == 3 and all(row[-1] == "CQ TEST" for row in layout["all"]), layout
+            assert len(layout["filtered"]) == 1 and layout["filtered"][0][1] == "40m · 40 m", layout
             subprocess.run(["import", "-window", "root", str(output)], check=True, timeout=15)
             dimensions, colors = subprocess.check_output(["identify", "-format", "%wx%h %k", str(output)], text=True).split()
             assert dimensions == "1440x900" and int(colors) > 10, (dimensions, colors)
+            x, y = layout["filterCenter"]
+            subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1", "key", "Home", "Down", "Down", "Return"], check=True)
+            time.sleep(.4)
+            filtered = output.with_name("filtered-40m.png")
+            subprocess.run(["import", "-window", "root", str(filtered)], check=True, timeout=15)
             ready.touch()
             assert process.wait(timeout=20) == 0
         finally:

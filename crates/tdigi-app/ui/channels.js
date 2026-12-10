@@ -102,20 +102,43 @@ export class ChannelsView {
     el("channel-add").disabled = !plan;
     el("channel-source").textContent = plan ? [plan.label, groupedFreq(plan.dialHz), plan.slices.map(slice => slice.mode).join(" / ")].join(" · ") : "pending:channel.select_source";
     this.renderWarning();
+    const signature = JSON.stringify(this.snapshot.channels);
+    if (signature !== this.channelSignature) {
+      this.channelSignature = signature;
+      this.renderChannels();
+    }
+    const filter = el("channel-filter"), selected = filter.value;
+    const ids = new Set([...this.snapshot.channels.map(channel => channel.id), ...this.snapshot.records.map(record => record.channelId)]);
+    const filterSignature = JSON.stringify([...ids].sort());
+    if (filterSignature !== this.filterSignature) {
+      this.filterSignature = filterSignature;
+      const options = [new Option("pending:channel.all", "all"), ...[...ids].sort().map(id => new Option(id === "primary" ? "pending:channel.primary" : id, id))];
+      filter.replaceChildren(...options);
+      filter.value = ids.has(selected) ? selected : "all";
+    }
+    this.renderRecords();
+  }
+
+  renderChannels() {
     const list = document.createDocumentFragment();
     for (const channel of this.snapshot.channels) {
       const entry = document.createElement("div");
       entry.className = "channel-entry";
       const name = document.createElement("strong");
       name.textContent = channel.id;
+      name.title = channel.id;
       const detail = document.createElement("span");
       detail.className = "channel-detail";
       detail.textContent = [channel.radioId, channel.receiverId, groupedFreq(channel.dialHz), channel.modes.join(" / ")].join(" · ");
+      detail.title = detail.textContent;
       const phase = document.createElement("output");
       phase.textContent = "pending:channel.phase." + channel.phase;
+      phase.className = "channel-phase";
+      phase.setAttribute("data-phase", channel.phase);
       const error = document.createElement("span");
       error.textContent = channel.error ?? "";
-      error.className = "channel-detail";
+      error.className = "channel-error-detail";
+      error.hidden = !channel.error;
       const start = document.createElement("button");
       start.type = "button";
       start.textContent = "pending:channel.start";
@@ -131,16 +154,10 @@ export class ChannelsView {
       remove.textContent = "pending:channel.remove";
       remove.disabled = channel.phase === "stopping";
       remove.onclick = () => void this.command("remove_channel", {id: channel.id});
-      entry.append(name, detail, phase, error, start, stop, remove);
+      entry.append(name, detail, phase, start, stop, remove, error);
       list.append(entry);
     }
     el("channel-list").replaceChildren(list);
-    const filter = el("channel-filter"), selected = filter.value;
-    const ids = new Set([...this.snapshot.channels.map(channel => channel.id), ...this.snapshot.records.map(record => record.channelId)]);
-    const options = [new Option("pending:channel.all", "all"), ...[...ids].sort().map(id => new Option(id === "primary" ? "pending:channel.primary" : id, id))];
-    filter.replaceChildren(...options);
-    filter.value = ids.has(selected) ? selected : "all";
-    this.renderRecords();
   }
 
   renderRecords() {
@@ -152,6 +169,7 @@ export class ChannelsView {
       if (cqOnly && !/^CQ(?:\s|$)/.test(record.message)) continue;
       const row = document.createElement("tr");
       row.className = "row";
+      row.title = [record.radioId, record.receiverId].join(" · ");
       const status = this.awards.get(record.sequence)?.status;
       const needed = status && (!status.entityWorked ? "entity" : !status.bandWorked ? "band" : !status.modeWorked ? "mode" : !status.entityConfirmed || (status.bandModeWorked && !status.bandModeConfirmed) ? "unconfirmed" : null);
       if (needed) row.classList.add("award_" + needed);

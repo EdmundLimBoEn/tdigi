@@ -289,6 +289,7 @@ impl ChannelManager {
             web_server,
         } = spec;
         if id == "primary"
+            || id == "all"
             || [&id, &radio_id, &receiver_id].iter().any(|value| {
                 value.is_empty() || value.len() > 128 || value.chars().any(char::is_control)
             })
@@ -428,6 +429,19 @@ impl ChannelManager {
                     None,
                     record.message.clone(),
                     parse_message(&record.message),
+                ),
+                ReceiveRecord::Text(record) => (
+                    record.event.utc,
+                    None,
+                    record.slice,
+                    record.mode.to_string(),
+                    record.dial_hz,
+                    record.event.audio_hz,
+                    None,
+                    None,
+                    None,
+                    record.event.text,
+                    None,
                 ),
                 ReceiveRecord::Cw(record) => (
                     record.event.utc,

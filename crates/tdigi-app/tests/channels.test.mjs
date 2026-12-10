@@ -49,4 +49,17 @@ test("merged feed filters channels, groups CW by receiver, and queries each deco
   rows = nodes["channel-records"].children;
   assert.equal(rows.length, 2);
   assert(rows.every(row => row.children[1].textContent === "a · 40 m"));
+  const channels = [{id:"a",radioId:"r",receiverId:"left",dialHz:7059300,modes:["CW"],phase:"running"}];
+  view.update({...view.snapshot, revision:2, channels});
+  const entry = nodes["channel-list"].children[0];
+  assert.equal(entry.children[3].disabled, true);
+  assert.equal(entry.children[4].disabled, false);
+  view.update({...view.snapshot, revision:3});
+  assert.equal(nodes["channel-list"].children[0], entry, "decode updates must not replace focused channel controls");
+  assert.equal(nodes["channel-filter"].value, "a");
+  view.update({...view.snapshot, revision:4, channels:[{...channels[0],phase:"failed",error:"pending:channel.worker_failed"}]});
+  const failed = nodes["channel-list"].children[0];
+  assert.equal(failed.children[3].disabled, false);
+  assert.equal(failed.children[4].disabled, true);
+  assert.equal(failed.children[6].textContent, "pending:channel.worker_failed");
 });

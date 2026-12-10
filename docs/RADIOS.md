@@ -92,7 +92,8 @@ For SDRplay, a user-installed SDK behind a separately installed Soapy module is 
 - The IC-7760 has independent Main and Sub receivers that can tune different bands. Its headphone jack can separate them, but USB and LAN Main/Sub audio mapping needs radio-specific proof. The dedicated USB I/Q stream selects one receiver and covers only its 1.66 MHz span.
 - Hermes-Lite 2 supports multiple tuned DDCs. Flex 6000 models offer independently tunable slices and DAX channels, with model-dependent limits. IC-7610, IC-9700 and TS-990S have two receivers, but the exact separate host paths must be verified for each interface.
 - An SDR's single contiguous I/Q span can be sliced at several frequencies inside that span. Distant bands require a wider supported capture or independent receiver channels. ADC bandwidth is not proof of a continuous host stream, and TDIGI currently caps each IQ source at 3.2 Msample/s.
-- KiwiSDR and Web-888 servers have multiple receiver slots, but TDIGI's current WebSDR session uses one socket and one slice. Several radios or remote slots require separate capture paths and application support; do not assume TDIGI already runs them simultaneously. Respect each remote server's slot policy.
+- KiwiSDR and Web-888 servers have multiple receiver slots, but TDIGI's current WebSDR session uses one socket and one slice. The desktop channel panel can start independent sessions from the current receiver plan and merge their records with the primary session. Each remote slot uses its own socket. Capacity rejection stops the affected channel and applies a retry cooldown; respect each remote server's slot policy. The channel-count setting is a local warning threshold, not a server capacity guarantee.
+- Additional channels reuse existing in-span slice plans. Separate IC-7760 Main/Sub audio routing depends on the selected driver and capture device; simultaneous physical-device operation is not verified by the replay smoke.
 
 ## TX safety notes
 
