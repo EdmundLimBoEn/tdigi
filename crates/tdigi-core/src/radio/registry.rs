@@ -8,6 +8,7 @@ use serde::Serialize;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 mod loopback;
+pub mod soapy;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,18 +105,7 @@ const DRIVERS: &[Driver] = &[
         open: open_rtl,
         validate: None,
     },
-    Driver {
-        manifest: receive_manifest(
-            "soapy",
-            "Local SDR (SoapySDR)",
-            cfg!(feature = "soapy"),
-            true,
-            SampleRates::DeviceDependent,
-            VendorDriver::DeviceDependent,
-        ),
-        open: open_soapy,
-        validate: None,
-    },
+    soapy::DRIVER,
     Driver {
         manifest: receive_manifest(
             "webSdr",
@@ -357,30 +347,6 @@ fn open_file(source: Source, _: &Cancel) -> Result<Box<dyn IqSource>> {
 
 fn open_rtl(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
     Ok(Box::new(RtlSource::connect(source.rtl_config()?, cancel)?))
-}
-
-#[cfg(feature = "soapy")]
-fn open_soapy(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
-    let Source::Soapy {
-        driver,
-        serial,
-        channel,
-        rate,
-        freq_hz,
-        gain,
-    } = source
-    else {
-        return Err("expected Soapy source".into());
-    };
-    let device = crate::source::soapy::resolve(&driver, &serial, cancel)?;
-    Ok(Box::new(crate::source::soapy::SoapySource::open(
-        &device, channel, rate, freq_hz, gain, cancel,
-    )?))
-}
-
-#[cfg(not(feature = "soapy"))]
-fn open_soapy(_: Source, _: &Cancel) -> Result<Box<dyn IqSource>> {
-    Err(crate::config::NO_SOAPY.into())
 }
 
 fn open_web_sdr(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
