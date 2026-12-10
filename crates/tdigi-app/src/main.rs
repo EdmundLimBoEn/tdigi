@@ -6,12 +6,12 @@ mod awards;
 mod controller;
 mod discovery;
 mod picker;
+mod qrz;
+mod qrz_state;
 #[cfg(feature = "audio-output")]
 pub mod transmit_audio;
 #[cfg(feature = "audio-output")]
 pub mod transmit_session;
-mod qrz;
-mod qrz_state;
 
 use clap::Parser;
 use controller::{CommandError, Controller, Snapshot, Status};
@@ -175,6 +175,28 @@ fn tx_stop(app: AppHandle) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
+fn tx_arm(
+    app: AppHandle,
+    controller: State<'_, Controller>,
+    expected_revision: u64,
+    mode: tdigi_core::decoder::Mode,
+    licensed: bool,
+) -> Result<serde_json::Value, String> {
+    #[cfg(feature = "audio-output")]
+    if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
+        let _configuration = tx.configuration_guard();
+        let context = controller
+            .transmit_context(expected_revision, mode)
+            .map_err(|_| "pending:tx.receiver_unavailable".to_owned())?;
+        tx.arm(&context.settings, licensed)
+            .map_err(|error| error.to_string())?;
+        return Ok(serde_json::to_value(tx.status()).expect("transmit status is serializable"));
+    }
+    let _ = (app, controller, expected_revision, mode, licensed);
+    Err("pending:tx.hotkey_unavailable".into())
+}
+
+#[tauri::command]
 fn tx_send(
     app: AppHandle,
     controller: State<'_, Controller>,
@@ -210,7 +232,7 @@ fn with_tx_quiesced<T>(
     #[cfg(feature = "audio-output")]
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
         let _configuration = tx.configuration_guard();
-        if tx.status().active {
+        if tx.status().active || tx.status().armed {
             tx.stop().map_err(|_| {
                 CommandError::new("Transmit", "pending:tx.release_unconfirmed", None)
             })?;
@@ -880,7 +902,10 @@ fn main() {
         settings_dir: args.smoke_settings_dir,
         settings_source: args.smoke_settings_source.map(|addr| addr.to_string()),
     };
-    let builder = tauri::Builder::default().manage(controller).manage(smoke).manage(qrz_state::QrzService::default());
+    let builder = tauri::Builder::default()
+        .manage(controller)
+        .manage(smoke)
+        .manage(qrz_state::QrzService::default());
     #[cfg(feature = "audio-output")]
     let builder = builder.manage(transmit_session::TxSession::default());
     builder
@@ -954,6 +979,7 @@ fn main() {
             tx_status,
             tx_stop,
             tx_send,
+            tx_arm,
             qrz_status,
             save_qrz_key,
             delete_qrz_key,

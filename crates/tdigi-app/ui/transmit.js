@@ -10,8 +10,16 @@ export class TransmitControls {
   }
 
   render(status) {
+    if (typeof document !== "undefined") {
+      for (const id of ["swl", "swl-dialog"]) {
+        const banner = document.getElementById(id);
+        if (banner) banner.hidden = Boolean(status.armed || status.active);
+      }
+      const arm = document.getElementById("tx-arm");
+      if (arm) arm.disabled = !status.hotkeyReady || status.active || status.armed;
+    }
     this.state.textContent = this.stopError ? "pending:tx.release_unconfirmed"
-      : !status.hotkeyReady && !status.active ? "pending:tx.hotkey_unavailable" : status.state;
+      : !status.hotkeyReady && !status.active ? "pending:tx.hotkey_unavailable" : status.armed ? "pending:tx.armed" : status.state;
     this.watchdog.textContent = status.watchdogArmed
       ? "pending:tx.watchdog_armed" : "pending:tx.watchdog_idle";
   }

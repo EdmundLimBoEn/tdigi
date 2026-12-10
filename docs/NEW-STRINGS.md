@@ -508,3 +508,9 @@ failure report.
 | `packaging/ws/patches/jt9.f90:104` | `Invalid decoder option` | Reject invalid decoder options | Pending |
 | `packaging/ws/patches/jt9.f90:112` | `FFTW thread initialization failed` | FFTW initialization diagnostic | Pending |
 | `packaging/ws/patches/jt9.f90:121` | `Expected mono PCM16 12 kHz WAV` | Reject unsupported audio format | Pending |
+
+- `pending:tx.arm` — explicit manual TX arm button.
+- `pending:tx.armed` — single-use arm is valid until expiry.
+- `pending:tx.arm_required` — arm unavailable or expired.
+- `pending:tx.licence_confirmation` — operator attests licence and current frequency/mode privileges before arming.
+- `pending:tx.band_unavailable` — requested transmit passband is outside supported band boundaries.

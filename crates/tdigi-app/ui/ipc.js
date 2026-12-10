@@ -21,6 +21,17 @@ let smokeSettings = false, settingsSource;
 const feed = new Feed(), scope = new Scope();
 const listener = new ListenControls(scope, invoke, () => state, render);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
+el("tx-arm").onclick = async () => {
+  if (!state || !window.confirm("pending:tx.licence_confirmation")) return;
+  const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
+  if (!mode) return;
+  try {
+    tx.render(await invoke("tx_arm", {expectedRevision: state.configRevision, mode, licensed: true}));
+  } catch (_) {
+    el("tx-state").textContent = "pending:tx.arm_required";
+  }
+};
+
 void tx.refresh();
 setInterval(() => { void tx.refresh(); }, 500);
 let awardRequest = 0;

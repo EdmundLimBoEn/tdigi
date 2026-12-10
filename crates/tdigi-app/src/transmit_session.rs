@@ -27,6 +27,7 @@ use time::OffsetDateTime;
 #[serde(rename_all = "camelCase")]
 pub struct TxStatus {
     pub active: bool,
+    pub armed: bool,
     pub hotkey_ready: bool,
     pub watchdog_armed: bool,
     pub state: &'static str,
@@ -58,6 +59,7 @@ enum PttTarget {
 #[derive(Default)]
 struct Inner {
     next_id: u64,
+    arm: Option<(Instant, u64)>,
     job: Option<Job>,
     state: &'static str,
 }
@@ -113,10 +115,29 @@ impl TxSession {
         };
         TxStatus {
             active: inner.job.is_some(),
+            armed: inner.arm.is_some_and(|(expiry, epoch)| {
+                expiry > Instant::now() && epoch == self.stop_epoch()
+            }),
             hotkey_ready: self.hotkey_ready.load(Ordering::Acquire),
             watchdog_armed,
             state,
         }
+    }
+
+    pub fn arm(&self, settings: &Settings, licensed: bool) -> Result<()> {
+        if !licensed
+            || !settings.transmit.enabled
+            || settings.station.call.trim().is_empty()
+            || !self.hotkey_ready.load(Ordering::Acquire)
+        {
+            return Err("pending:tx.arm_required".into());
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if inner.job.is_some() {
+            return Err("pending:tx.busy".into());
+        }
+        inner.arm = Some((Instant::now() + Duration::from_secs(60), self.stop_epoch()));
+        Ok(())
     }
 
     pub fn queue(
@@ -156,28 +177,34 @@ impl TxSession {
             return Err("pending:tx.unsupported_mode".into());
         }
         let message = StandardMessage::parse(text).map_err(|_| "pending:tx.invalid_message")?;
-        let (id, cancel) = {
-            let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-            if expected_epoch == u64::MAX || self.stop_epoch() != expected_epoch {
-                return Err("pending:tx.stopped".into());
-            }
-            if inner.job.is_some() {
-                return Err("pending:tx.busy".into());
-            }
-            inner.next_id = inner.next_id.checked_add(1).ok_or("pending:tx.busy")?;
-            let id = inner.next_id;
-            let cancel = Cancel::new();
-            inner.job = Some(Job {
-                id,
-                cancel: cancel.clone(),
-                controller: None,
-                ptt: None,
-                ptt_unconfirmed: false,
-                running: true,
-            });
-            inner.state = "pending:tx.preparing";
-            (id, cancel)
-        };
+        let (id, cancel) =
+            {
+                let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+                if expected_epoch == u64::MAX || self.stop_epoch() != expected_epoch {
+                    return Err("pending:tx.stopped".into());
+                }
+                if inner.job.is_some() {
+                    return Err("pending:tx.busy".into());
+                }
+                if !inner.arm.take().is_some_and(|(expiry, epoch)| {
+                    expiry > Instant::now() && epoch == expected_epoch
+                }) {
+                    return Err("pending:tx.arm_required".into());
+                }
+                inner.next_id = inner.next_id.checked_add(1).ok_or("pending:tx.busy")?;
+                let id = inner.next_id;
+                let cancel = Cancel::new();
+                inner.job = Some(Job {
+                    id,
+                    cancel: cancel.clone(),
+                    controller: None,
+                    ptt: None,
+                    ptt_unconfirmed: false,
+                    running: true,
+                });
+                inner.state = "pending:tx.preparing";
+                (id, cancel)
+            };
         let session = self.clone();
         let request = Request {
             settings,
@@ -301,6 +328,9 @@ impl TxSession {
         }
         let controller = {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+            if id.is_none() {
+                inner.arm = None;
+            }
             let Some(job) = inner.job.as_ref() else {
                 if id.is_none() {
                     inner.state = "pending:tx.stopped";
@@ -531,6 +561,36 @@ mod tests {
                 .is_err()
         );
         assert!(!session.status().active);
+    }
+
+    #[test]
+    fn arm_requires_consent_and_expires_without_starting_a_job() {
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let mut settings = Settings::default();
+        settings.station.call = "K0EDL".into();
+        settings.transmit.enabled = true;
+        settings.transmit.output_device = "default".into();
+        settings.transmit.ptt = Some(TransmitPtt::Rigctld {
+            address: "127.0.0.1:4532".into(),
+        });
+        assert!(session.arm(&settings, false).is_err());
+        assert!(!session.status().armed);
+        session.arm(&settings, true).unwrap();
+        assert!(session.status().armed);
+        session.inner.lock().unwrap().arm = Some((Instant::now(), session.stop_epoch()));
+        assert!(!session.status().armed);
+        let result = session.queue(
+            context(settings.clone()),
+            Mode::Ft8,
+            "CQ K0EDL OJ11",
+            session.stop_epoch(),
+        );
+        assert_eq!(result.unwrap_err().to_string(), "pending:tx.arm_required");
+        assert!(!session.status().active);
+        session.arm(&settings, true).unwrap();
+        session.stop().unwrap();
+        assert!(!session.status().armed);
     }
 
     #[test]

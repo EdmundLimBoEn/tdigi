@@ -773,6 +773,18 @@ impl Controller {
             .ok_or_else(|| {
                 CommandError::new("Transmit", "pending:tx.receiver_unavailable", None)
             })?;
+        let dial = inner.state.effective.as_ref().unwrap().dial_hz;
+        if !tdigi_core::settings::transmit_band_allowed(
+            inner.settings.station.iaru_region,
+            dial,
+            inner.settings.transmit.offset_hz,
+        ) {
+            return Err(CommandError::new(
+                "Transmit",
+                "pending:tx.band_unavailable",
+                None,
+            ));
+        }
         Ok(TransmitContext {
             settings: inner.settings.clone(),
             provider: inner.ptt_provider.clone(),
