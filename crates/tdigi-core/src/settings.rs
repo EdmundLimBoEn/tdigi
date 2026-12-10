@@ -357,13 +357,15 @@ fn band_bounds(region: u8, meters: u16) -> Option<(i64, i64)> {
 
 pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
     // Reserve the entire digital passband, including all waveform tones.
-    let Some(high) = dial_hz.checked_add(i64::from(offset_hz) + 200) else {
+    let margin = i64::from(offset_hz) + 200;
+    let (Some(low_edge), Some(high)) = (dial_hz.checked_sub(margin), dial_hz.checked_add(margin))
+    else {
         return false;
     };
     bands::PRESETS.iter().any(|band| {
         band.meters != 60
             && band_bounds(region, band.meters)
-                .is_some_and(|(low, upper)| dial_hz >= low && high <= upper)
+                .is_some_and(|(low, upper)| low_edge >= low && high <= upper)
     })
 }
 
@@ -981,6 +983,7 @@ mod tests {
     fn tx_passband_and_watchdog_are_bounded() {
         assert!(transmit_band_allowed(3, 14_074_000, 1500));
         assert!(!transmit_band_allowed(3, 14_349_000, 1500));
+        assert!(!transmit_band_allowed(3, 14_001_000, 1500));
         assert!(!transmit_band_allowed(3, 6_000_000, 1500));
         assert!(!transmit_band_allowed(0, 14_074_000, 1500));
         let mut settings = Settings::default();
