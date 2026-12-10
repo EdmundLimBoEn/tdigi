@@ -255,7 +255,7 @@ pub struct Ic7760<T: Transport> {
 }
 
 /// Enable dual watch when needed and verify each configured dial before capture.
-#[cfg(feature = "audio-input")]
+#[cfg(any(feature = "audio-input", test))]
 pub(crate) fn prepare_audio_receivers<T: Transport>(
     radio: &mut Ic7760<T>,
     mappings: &[(ReceiverId, usize, i64)],
