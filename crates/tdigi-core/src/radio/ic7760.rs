@@ -880,7 +880,6 @@ mod tests {
     use super::*;
     use simulator::Simulator;
 
-    #[cfg(feature = "audio-input")]
     #[test]
     fn guarded_ptt_rejects_split_or_changed_dial() {
         let shared = SharedRadio::new(Ic7760::new(Simulator::default(), ADDRESS));
