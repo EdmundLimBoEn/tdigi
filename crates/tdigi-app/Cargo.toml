@@ -29,6 +29,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 url = "2"
 zeroize = "1"
 
+[dev-dependencies]
+num-complex.workspace = true
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+
 [features]
 default = ["audio-output"]
 audio-output = ["dep:cpal", "dep:rubato", "tdigi-core/audio-input"]

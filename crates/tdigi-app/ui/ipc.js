@@ -3,6 +3,7 @@ import { Feed } from "./feed.js";
 import { Scope } from "./spectrum.js";
 import { ListenControls } from "./listen.js";
 import { ReceiverSettings } from "./settings.js";
+import { ChannelsView } from "./channels.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -17,7 +18,9 @@ let historyFetches = 0;
 let observationRunning = false, recovering = false, perfEndpoint, perfStart, perfResult;
 let smokeListen = false, smokeListenStarted = false, smokeListenDone = false;
 let smokeSettings = false, settingsSource;
+let smokeChannels = false;
 const feed = new Feed(), scope = new Scope();
+const channels = new ChannelsView(invoke, () => state, () => bands);
 const listener = new ListenControls(scope, invoke, () => state, render);
 let awardRequest = 0;
 
@@ -141,6 +144,7 @@ function render(snapshot) {
   }
   const previousRevision = state?.configRevision;
   state = snapshot;
+  channels.render();
   if (el("drawer").open && previousRevision !== state.configRevision && drawer.preferences.activeTab !== "receiver") drawer.loadReceiver(state);
   scope.update(state);
   listener.update(state);
@@ -270,6 +274,7 @@ function observe() {
     }
   }
   if (perfEndpoint && !perfResult) return;
+  if (smokeChannels && (channels.snapshot.channels.length !== 2 || channels.snapshot.channels.some(channel => active(channel)) || channels.snapshot.records.length < 12)) return;
   if (smokeListen && !smokeListenDone) {
     if (!smokeListenStarted) {
       smokeListenStarted = true;
@@ -308,10 +313,24 @@ function observe() {
         replayClickIgnored = snapshot.configRevision === revision && snapshot.sessionId === session &&
           snapshot.effective?.dialHz === state.effective?.dialHz;
       }
+      let channelLayout = null;
+      if (smokeChannels) {
+        const filter = el("channel-filter");
+        const rows = () => [...el("channel-records").rows].map(row => [...row.cells].map(cell => cell.textContent));
+        const all = rows();
+        filter.value = "40m";
+        filter.dispatchEvent(new Event("change"));
+        const filtered = rows();
+        filter.value = "all";
+        filter.dispatchEvent(new Event("change"));
+        const rect = filter.getBoundingClientRect();
+        channelLayout = {all, filtered, filterCenter: [Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2)]};
+        await paint();
+      }
       smokeSent = await invoke("smoke_observed", { observation: {
         heartbeats: [...heartbeats], phase: el("phase").textContent, banner: el("swl").textContent,
         error: el("error").hidden ? null : el("error").textContent,
-        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: { ...observeLayout(), replayClickIgnored },
+        rows: feed.observe(), spectrum, flatSpectrum, regression, heightResize, performance: perfResult ?? null, layout: { ...observeLayout(), replayClickIgnored, channelLayout },
         compactNumeric: innerWidth === 1024 ? compactNumericCheck() : null
       }});
     } catch (error) { showError(error); smokeSent = false; }
@@ -855,12 +874,15 @@ function subscribe(name, handler) {
 try {
   await subscribe("tdigi-status", render);
   await subscribe("tdigi-decode", decodeDelta);
-  await subscribe("tdigi-awards-changed", () => { void refreshAwards(); });
+  await subscribe("tdigi-channels", snapshot => { channels.update(snapshot); observe(); });
+  await subscribe("tdigi-awards-changed", () => { void refreshAwards(); void channels.refreshAwards(); });
   await subscribe("tdigi-spectrum", receiveSpectrum);
   await listen("tdigi-heartbeat", event => heartbeat(event.payload));
-  [smoke, smokeReplay, smokeCloseActive, perfEndpoint, smokeListen, smokeBand, smokeSettings, settingsSource] = await invoke("smoke_enabled");
+  [smoke, smokeReplay, smokeCloseActive, perfEndpoint, smokeListen, smokeBand, smokeSettings, settingsSource, smokeChannels] = await invoke("smoke_enabled");
   installBands(await invoke("band_presets"));
   applySnapshot(await invoke("get_state"));
+  channels.update(await invoke("get_channels"));
+  if (smokeChannels) el("channels-toggle").click();
   await drawer.preferences.refresh();
   const initialEvents = pending;
   pending = [];

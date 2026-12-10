@@ -7,7 +7,11 @@ use std::{
     collections::VecDeque,
     io::{self, ErrorKind},
     net::{Shutdown, TcpStream, ToSocketAddrs},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -897,10 +901,22 @@ pub fn prepare_url(raw: &str) -> Result<String> {
             None => format!("{scheme}://{path}"),
         });
     }
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "pending:websdr.url")?
+            .as_millis(),
+    )
+    .map_err(|_| "pending:websdr.url")?;
+    static LAST_SOCKET_ID: AtomicU64 = AtomicU64::new(0);
+    let millis = LAST_SOCKET_ID
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+            last.checked_add(1).map(|next| next.max(now))
+        })
         .map_err(|_| "pending:websdr.url")?
-        .as_millis();
+        .checked_add(1)
+        .ok_or("pending:websdr.url")?
+        .max(now);
     Ok(match query {
         Some(query) => format!("{scheme}://{path}/{millis}/SND?{query}"),
         None => format!("{scheme}://{path}/{millis}/SND"),
@@ -1070,6 +1086,32 @@ mod tests {
         thread,
     };
     use tungstenite::{Message, accept};
+
+    #[test]
+    fn concurrent_kiwi_connections_get_distinct_generated_paths() {
+        let barrier = Arc::new(std::sync::Barrier::new(32));
+        let urls = thread::scope(|scope| {
+            let workers: Vec<_> = (0..32)
+                .map(|_| {
+                    let barrier = barrier.clone();
+                    scope.spawn(move || {
+                        barrier.wait();
+                        (0..16)
+                            .map(|_| prepare_url("ws://127.0.0.1:8073").unwrap())
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            urls.iter().collect::<std::collections::HashSet<_>>().len(),
+            urls.len()
+        );
+    }
 
     fn near(sample: Complex32, i: i16, q: i16) -> bool {
         let expect = Complex32::new(f32::from(i) / 32768.0, f32::from(q) / 32768.0);

@@ -1,5 +1,39 @@
 # New or changed user-facing strings
 
+## Multi-channel desktop
+
+| Key | Context |
+| --- | --- |
+| `pending:channel.panel` | Toggle and label for the channel controls. |
+| `pending:channel.name` | Operator-supplied channel identifier. |
+| `pending:channel.add_selected` | Add a channel using the selected source and receive plan. |
+| `pending:channel.select_source` | No source is selected for a new channel. |
+| `pending:channel.limit` | Channel-count warning threshold. |
+| `pending:channel.over_limit` | The active channel count exceeds the operator's threshold. |
+| `pending:channel.filter` | Filter the merged feed by channel. |
+| `pending:channel.all` | Show all channels in the merged feed. |
+| `pending:channel.primary` | Label for the existing primary receiver. |
+| `pending:channel.feed` | Accessible label for the merged decode feed. |
+| `pending:channel.utc` | UTC column heading. |
+| `pending:channel.band` | Channel and band column heading. |
+| `pending:channel.mode` | Decode mode column heading. |
+| `pending:channel.frequency` | Decode frequency column heading. |
+| `pending:channel.snr` | Signal-to-noise column heading. |
+| `pending:channel.dt` | Decode time offset column heading. |
+| `pending:channel.message` | Decode message column heading. |
+| `pending:channel.start` | Restart an individual channel. |
+| `pending:channel.stop` | Stop an individual channel. |
+| `pending:channel.remove` | Remove an individual channel. |
+| `pending:channel.phase.starting` | Channel opening its source. |
+| `pending:channel.phase.running` | Channel capturing and decoding. |
+| `pending:channel.phase.stopping` | Channel releasing its resources. |
+| `pending:channel.phase.idle` | Channel stopped by its operator. |
+| `pending:channel.phase.finished` | Channel reached the end of its input. |
+| `pending:channel.phase.failed` | Channel failed; the error is available on the status. |
+| `pending:channel.invalid` | A channel identifier or saved plan is invalid. |
+| `pending:channel.busy` | A channel identifier is in use or the application is closing. |
+| `pending:channel.worker_failed` | A channel worker panicked. |
+
 ## rigctld CAT adapter
 
 These keys need Edmund's wording before the adapter is exposed in the UI.

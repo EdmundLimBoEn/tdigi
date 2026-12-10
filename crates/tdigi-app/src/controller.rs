@@ -111,6 +111,25 @@ pub struct Record {
     provenance: &'static str,
 }
 impl Record {
+    pub(crate) fn as_channel_record(&self, sequence: u64) -> crate::channels::ChannelRecord {
+        crate::channels::ChannelRecord {
+            sequence,
+            channel_id: "primary".into(),
+            radio_id: "primary".into(),
+            receiver_id: "default".into(),
+            slot_utc: self.slot_utc.clone(),
+            mark_start_utc: self.mark_start_utc.clone(),
+            slice: self.slice.clone(),
+            mode: self.mode.clone(),
+            dial_hz: self.dial_hz,
+            df_hz: self.df_hz,
+            snr_db: self.snr_db,
+            dt_s: self.dt_s,
+            wpm: self.wpm,
+            message: self.message.clone(),
+            parsed_message: self.parsed_message.clone(),
+        }
+    }
     fn new(
         session_id: u64,
         sequence: u64,
@@ -421,7 +440,7 @@ impl Default for Status {
     }
 }
 
-fn decoder_for_slices(
+pub(crate) fn decoder_for_slices(
     slices: &[tdigi_core::config::Slice],
     resource: &Path,
     fallback: Option<&Path>,
@@ -716,6 +735,13 @@ fn clock_sync() -> &'static str {
 }
 
 impl Controller {
+    pub fn channel_plan(&self) -> Result<Applied, CommandError> {
+        let inner = self.0.lock().unwrap();
+        if inner.closing {
+            return Err(CommandError::new("Closing", "pending:channel.busy", None));
+        }
+        inner.applied.clone().ok_or_else(no_selection)
+    }
     pub fn new(pending_replay: Option<PathBuf>) -> Self {
         Self(
             Arc::new(Mutex::new(Inner {

@@ -69,6 +69,7 @@ pub struct CaptureChannel {
     started_utc: time::OffsetDateTime,
     received: mpsc::Receiver<AudioBlock>,
     failed: Arc<AtomicBool>,
+    channel_failed: Arc<AtomicBool>,
     _owner: Arc<CaptureOwner>,
 }
 
@@ -144,7 +145,7 @@ impl AudioSource for CaptureChannel {
             if cancel.is_cancelled() {
                 return Ok(None);
             }
-            if self.failed.load(Ordering::Acquire) {
+            if self.failed.load(Ordering::Acquire) || self.channel_failed.load(Ordering::Acquire) {
                 return Err("pending:radio.audio.input_failed".into());
             }
             match self.received.recv_timeout(Duration::from_millis(50)) {
@@ -174,12 +175,23 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
     }
     let failed = Arc::new(AtomicBool::new(false));
     let worker_failed = failed.clone();
+    let channel_failures: Vec<_> = channels
+        .iter()
+        .map(|_| Arc::new(AtomicBool::new(false)))
+        .collect();
+    let worker_channel_failures = channel_failures.clone();
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     let (stop_tx, stop_rx) = mpsc::channel();
     let worker = thread::Builder::new()
         .name("receiver-audio-input".into())
-        .spawn(
-            move || match start_input(&device_id, channels, senders, worker_failed) {
+        .spawn(move || {
+            match start_input(
+                &device_id,
+                channels,
+                senders,
+                worker_failed,
+                worker_channel_failures,
+            ) {
                 Ok((rate, started_utc, stream)) => {
                     if ready_tx.send(Ok((rate, started_utc))).is_ok() {
                         let _ = stop_rx.recv();
@@ -189,8 +201,8 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
                 Err(error) => {
                     let _ = ready_tx.send(Err(error));
                 }
-            },
-        )?;
+            }
+        })?;
     let (rate, started_utc) = ready_rx.recv_timeout(Duration::from_secs(5))??;
     let owner = Arc::new(CaptureOwner {
         stop: stop_tx,
@@ -198,11 +210,13 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
     });
     Ok(receivers
         .into_iter()
-        .map(|received| CaptureChannel {
+        .zip(channel_failures)
+        .map(|(received, channel_failed)| CaptureChannel {
             rate,
             started_utc,
             received,
             failed: failed.clone(),
+            channel_failed,
             _owner: owner.clone(),
         })
         .collect())
@@ -213,6 +227,7 @@ fn start_input(
     channels: Vec<usize>,
     senders: Vec<mpsc::SyncSender<AudioBlock>>,
     failed: Arc<AtomicBool>,
+    channel_failures: Vec<Arc<AtomicBool>>,
 ) -> Result<(u32, time::OffsetDateTime, cpal::Stream)> {
     let device = input_device(device_id)?;
     let config = device.default_input_config()?;
@@ -223,9 +238,30 @@ fn start_input(
     let rate = config.sample_rate();
     let stream_config = config.config();
     let stream = match config.sample_format() {
-        SampleFormat::F32 => build::<f32>(&device, &stream_config, channels, senders, failed)?,
-        SampleFormat::I16 => build::<i16>(&device, &stream_config, channels, senders, failed)?,
-        SampleFormat::U16 => build::<u16>(&device, &stream_config, channels, senders, failed)?,
+        SampleFormat::F32 => build::<f32>(
+            &device,
+            &stream_config,
+            channels,
+            senders,
+            failed,
+            channel_failures,
+        )?,
+        SampleFormat::I16 => build::<i16>(
+            &device,
+            &stream_config,
+            channels,
+            senders,
+            failed,
+            channel_failures,
+        )?,
+        SampleFormat::U16 => build::<u16>(
+            &device,
+            &stream_config,
+            channels,
+            senders,
+            failed,
+            channel_failures,
+        )?,
         _ => return Err("pending:radio.audio.unsupported_format".into()),
     };
     let started_utc = time::OffsetDateTime::now_utc();
@@ -239,6 +275,7 @@ fn build<T: SizedSample + Copy>(
     channels: Vec<usize>,
     senders: Vec<mpsc::SyncSender<AudioBlock>>,
     failed: Arc<AtomicBool>,
+    channel_failures: Vec<Arc<AtomicBool>>,
 ) -> Result<cpal::Stream>
 where
     f32: FromSample<T>,
@@ -249,7 +286,16 @@ where
     Ok(device.build_input_stream(
         *config,
         move |data: &[T], _| {
-            if dispatch(data, count, &channels, &senders, &mut first).is_err() {
+            if dispatch(
+                data,
+                count,
+                &channels,
+                &senders,
+                &channel_failures,
+                &mut first,
+            )
+            .is_err()
+            {
                 callback_failed.store(true, Ordering::Release);
             }
         },
@@ -265,6 +311,7 @@ fn dispatch<T: Copy>(
     count: usize,
     channels: &[usize],
     senders: &[mpsc::SyncSender<AudioBlock>],
+    channel_failures: &[Arc<AtomicBool>],
     first: &mut u64,
 ) -> Result<()>
 where
@@ -276,7 +323,10 @@ where
     if data.is_empty() {
         return Ok(());
     }
-    for (&channel, sender) in channels.iter().zip(senders) {
+    for ((&channel, sender), failed) in channels.iter().zip(senders).zip(channel_failures) {
+        if failed.load(Ordering::Acquire) {
+            continue;
+        }
         let samples = data
             .chunks_exact(count)
             .map(|frame| f32::from_sample(frame[channel]))
@@ -287,7 +337,7 @@ where
         }) {
             Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => {}
             Err(mpsc::TrySendError::Full(_)) => {
-                return Err("pending:radio.audio.input_failed".into());
+                failed.store(true, Ordering::Release);
             }
         }
     }
@@ -301,18 +351,52 @@ where
 mod tests {
     use super::*;
     #[test]
-    fn split_channels_keep_one_timeline_and_detect_overflow() {
+    fn split_channels_keep_one_timeline_and_isolate_overflow() {
         let (left, lrx) = mpsc::sync_channel(1);
         let (right, rrx) = mpsc::sync_channel(1);
+        let (stop, _stop_rx) = mpsc::channel();
+        let owner = Arc::new(CaptureOwner { stop, thread: None });
+        let device_failed = Arc::new(AtomicBool::new(false));
         let mut first = 0;
         let senders = [left, right];
-        dispatch(&[0.1f32, 0.8, 0.2, 0.9], 2, &[0, 1], &senders, &mut first).unwrap();
-        let l = lrx.try_recv().unwrap();
-        let r = rrx.try_recv().unwrap();
+        let failed = [
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        ];
+        let make_channel = |received, channel_failed| CaptureChannel {
+            rate: 48_000,
+            started_utc: time::OffsetDateTime::UNIX_EPOCH,
+            received,
+            failed: device_failed.clone(),
+            channel_failed,
+            _owner: owner.clone(),
+        };
+        let mut left = make_channel(lrx, failed[0].clone());
+        let mut right = make_channel(rrx, failed[1].clone());
+        let cancel = Cancel::new();
+        dispatch(
+            &[0.1f32, 0.8, 0.2, 0.9],
+            2,
+            &[0, 1],
+            &senders,
+            &failed,
+            &mut first,
+        )
+        .unwrap();
+        let l = left.read_audio(&cancel).unwrap().unwrap();
+        let r = right.read_audio(&cancel).unwrap().unwrap();
         assert_eq!((l.first_index, l.samples), (0, vec![0.1, 0.2]));
         assert_eq!((r.first_index, r.samples), (0, vec![0.8, 0.9]));
-        dispatch(&[0.3f32, 0.7], 2, &[0, 1], &senders, &mut first).unwrap();
-        assert_eq!(lrx.try_recv().unwrap().first_index, 2);
-        assert!(dispatch(&[0.4f32, 0.6], 2, &[0, 1], &senders, &mut first).is_err());
+        dispatch(&[0.3f32, 0.7], 2, &[0, 1], &senders, &failed, &mut first).unwrap();
+        assert_eq!(left.read_audio(&cancel).unwrap().unwrap().first_index, 2);
+        dispatch(&[0.4f32, 0.6], 2, &[0, 1], &senders, &failed, &mut first).unwrap();
+        assert!(failed[1].load(Ordering::Acquire));
+        assert!(!failed[0].load(Ordering::Acquire));
+        assert!(right.read_audio(&cancel).is_err());
+        let block = left.read_audio(&cancel).unwrap().unwrap();
+        assert_eq!((block.first_index, block.samples), (3, vec![0.4]));
+        dispatch(&[0.5f32, 0.9], 2, &[0, 1], &senders, &failed, &mut first).unwrap();
+        let block = left.read_audio(&cancel).unwrap().unwrap();
+        assert_eq!((block.first_index, block.samples), (4, vec![0.5]));
     }
 }
