@@ -69,9 +69,17 @@ export class ReceiverSettings {
     el("kind").onchange = () => this.refresh();
     this.webSdrEndpoint = el("websdr-url").value.trim();
     this.webSdrConsent = null;
+    this.webSdrLayout = "";
     el("websdr-url").oninput = () => {
       this.syncWebSdrEndpoint();
       this.refresh();
+    };
+    for (const id of ["websdr-url-2", "websdr-url-3", "websdr-mode-2", "websdr-mode-3", "websdr-shared"]) {
+      el(id).oninput = () => { this.syncWebSdrEndpoint(); this.refresh(); };
+    }
+    el("websdr-add-slice").onclick = () => {
+      if (el("websdr-extra-2").hidden) el("websdr-extra-2").hidden = false;
+      else { el("websdr-extra-3").hidden = false; el("websdr-add-slice").disabled = true; }
     };
     el("websdr-opt-in").onchange = () => {
       const checked = el("websdr-opt-in").checked;
@@ -181,12 +189,14 @@ export class ReceiverSettings {
 
   syncWebSdrEndpoint() {
     const endpoint = el("websdr-url").value.trim();
-    if (endpoint !== this.webSdrEndpoint) {
+    const layout = JSON.stringify([2, 3].map(id => [el(`websdr-url-${id}`).value.trim(), el(`websdr-mode-${id}`).value]).concat(el("websdr-shared").checked));
+    if (endpoint !== this.webSdrEndpoint || (this.webSdrLayout && layout !== this.webSdrLayout)) {
       this.webSdrEndpoint = endpoint;
       this.webSdrConsent = null;
       el("websdr-opt-in").checked = false;
       setValue("websdr-password", "");
     }
+    this.webSdrLayout = layout;
     return endpoint;
   }
 
@@ -303,6 +313,13 @@ export class ReceiverSettings {
         if (!this.webSdrConfirmed()) return;
         selection = { type, url: receiverUrl(this.webSdrConsent, el("websdr-password").value), password: el("websdr-password").value || null,
           optedIn: true };
+        const extraSlices = [2, 3].filter(id => el(`websdr-url-${id}`).value.trim()).map(id => ({
+          url: receiverUrl(el(`websdr-url-${id}`).value, ""), mode: el(`websdr-mode-${id}`).value,
+        }));
+        if (extraSlices.length) {
+          selection.extraSlices = extraSlices;
+          selection.allowSharedReceiver = el("websdr-shared").checked;
+        }
       } else if (this.sourceManifests.some(manifest => manifest.id === type && manifest.genericSettings)) {
         let settings;
         try { settings = JSON.parse(el("driver-settings").value); }

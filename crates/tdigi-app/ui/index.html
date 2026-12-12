@@ -54,6 +54,7 @@
     <label id="listen-deemphasis-label" hidden>De-emphasis (µs) <select id="listen-deemphasis"><option value="50">50</option><option value="75">75</option></select></label>
   </div>
 </section>
+<section id="kiwi-slices" aria-label="Receiver slices" hidden></section>
 <main class="grid" id="panels" aria-label="Activity"></main>
 <div class="log-bar" hidden></div>
 <footer class="statusbar">
@@ -114,7 +115,19 @@
         <input id="websdr-url" type="text" placeholder="host:8073 or https://host" spellcheck="false" required>
         <label for="websdr-password">Password (optional, HTTPS or WSS only)</label>
         <input id="websdr-password" type="password" autocomplete="off" spellcheck="false">
-        <label for="websdr-opt-in"><input id="websdr-opt-in" type="checkbox"> Connect to this receiver and share my station callsign if set</label>
+        <p>For public receivers, use a different receiver address for each slice.</p>
+        <button type="button" id="websdr-add-slice">Add slice</button>
+        <div id="websdr-extra-2" hidden>
+          <label for="websdr-url-2">Slice 2 receiver address</label><input id="websdr-url-2" type="text" spellcheck="false" placeholder="host:8073 or https://host">
+          <label for="websdr-mode-2">Slice 2 mode</label><select id="websdr-mode-2"><option value="CW">CW</option><option value="OLIVIA">Olivia</option><option value="RTTY">RTTY</option><option value="PSK31">PSK31</option><option value="FT8">FT8 / FT4 / JS8Call</option></select>
+        </div>
+        <div id="websdr-extra-3" hidden>
+          <label for="websdr-url-3">Slice 3 receiver address</label><input id="websdr-url-3" type="text" spellcheck="false" placeholder="host:8073 or https://host">
+          <label for="websdr-mode-3">Slice 3 mode</label><select id="websdr-mode-3"><option value="RTTY">RTTY</option><option value="CW">CW</option><option value="OLIVIA">Olivia</option><option value="PSK31">PSK31</option><option value="FT8">FT8 / FT4 / JS8Call</option></select>
+        </div>
+        <label><input id="websdr-shared" type="checkbox"> Allow multiple slots on the same receiver</label>
+        <p>Leave an extra address empty to remove that slice. Stop receiving before changing the slice layout or band.</p>
+        <label for="websdr-opt-in"><input id="websdr-opt-in" type="checkbox"> Connect to these receivers and share my station callsign if set</label>
         <p>One connection can decode several modes. Choose Listen on an inactive mode to move the receiver.</p>
       </fieldset>
       <fieldset id="ic7760-fields" data-source-kind="ic7760" hidden disabled>

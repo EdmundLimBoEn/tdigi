@@ -8,7 +8,7 @@ The pipeline rate comes from `MSG audio_rate`. The measured rate in `MSG sample_
 
 Paste a browser URL or type a hostname, IPv4 address or bracketed IPv6 address. Bare addresses use port 8073. HTTP and WS default to 80, HTTPS and WSS to 443. Explicit ports and proxy paths are preserved. Browser queries and fragments are discarded. Camping and wideband paths are unsupported.
 
-One regular IQ connection feeds several local decoders. At 12,000 S/s the 20 m center is 14.078500 MHz. The IQ span is 14.072500–14.084500 MHz. The requested filter cuts are ±5 kHz, with another 500 Hz reserved inside each edge. FT8 and FT4 use 3 kHz above their dials and the JS8 plan reserves 2 kHz. [JS8 requires optional helpers](../helpers/js8/README.md). Higher negotiated rates expand the default filter and trigger replanning. Select **Tune** to move to an inactive mode. RTTY, PSK31 and Olivia dials are receive starting points. Working Frequencies overrides take precedence.
+One regular IQ connection feeds several local decoders. At 12,000 S/s the 20 m center is 14.078500 MHz. The IQ span is 14.072500–14.084500 MHz. The requested filter cuts are ±5 kHz, with another 500 Hz reserved inside each edge. FT8 and FT4 use 3 kHz above their dials and the JS8 plan reserves 2 kHz. [JS8 requires optional helpers](../helpers/js8/README.md). Higher negotiated rates expand the default filter and trigger replanning. Select **Listen** to move to an inactive mode. RTTY, PSK31 and Olivia dials are receive starting points. Working Frequencies overrides take precedence.
 
 For a manual 85-second check on an authorized receiver, run `cargo run --release -p tdigi-core --example kiwi-live -- HOST:8073 /path/to/jt9`. Automated tests use loopback receivers.
 
@@ -188,8 +188,8 @@ v1: Kiwi-compatible IQ only (KiwiSDR and Web-888), user-typed URL, `mod=iq`, `co
 
 - The user opts in and types the URL. No directory, no scraper, no default public host.
 - `ident_user` is the user's callsign.
-- One `SND` socket. No waterfall socket and no camp socket in v1.
-- On `too_busy`, `down`, `redirect`, `badp`, `backoff`, inactivity, or a close: stop. A later manual retry may wait (cap the wait, no loop).
+- One `SND` socket per configured slice. No waterfall or camp sockets. Multiple slots on one receiver require explicit opt-in.
+- A single socket stops on a refusal or close. Multi-slice sessions retry each failed socket with the bounded backoff described below; other slices continue. Redirects are never followed.
 - Password is optional and user-supplied, for a private receiver. Send it only on that socket.
 - Receive only. There is no TX command in this design.
 
@@ -232,3 +232,75 @@ Mock server, localhost only:
 3. SND IQ frame, compression off, big-endian samples, seq starting at 1: `SND` | `0x08` | `seq` u32 LE | S-meter `0x04 0xF6` (1270 → 0 dBm) | gps byte `0` | dummy `0` | `gpssec` u32 LE | `gpsnsec` u32 LE | I `0x00 0x64` | Q `0xFF 0x9C` (100, −100). Expect `Complex32` near `100/32768` and `-100/32768`, `rate_hz == 12000`, and a following seq gap reported as `GapKind::Discontinuity`.
 4. A second test sends `MSG too_busy=4` and asserts the source returns `End` and does not open another socket.
 5. Do not point the test at a host that is not `127.0.0.1`.
+
+## Multiple simultaneous IQ slices
+
+The single-socket `KiwiIqSource` still stops on a refusal or disconnect. The
+additive `source::multi_kiwi::MultiKiwiSource` owns one to three `SlicePlan`s and
+runs a separate `Session` for each socket. It fans their decode events into one
+band session ID, with independent receiver IDs and reconnect epochs. Sample
+clocks and IQ blocks are never mixed. Each decoder's dial is its socket centre
+plus the configured offset; record audio offsets retain the absolute RF mapping.
+
+In Settings, choose **Add slice**, enter a second (optionally third) address and
+choose a mode. Public receivers should use one slot per receiver. Repeating a
+receiver hostname requires **Allow multiple slots on the same receiver**. This
+check compares normalized, case-insensitive hostnames across schemes and ports;
+DNS aliases for one physical receiver cannot be detected. Confirm consent after
+editing addresses or modes. The primary password is used only for the exact same
+normalized endpoint; extra public receivers receive no password. Core SlicePlan
+callers can supply independent passwords. All URLs use the existing smart parser.
+
+The primary digital slice reuses smart centering (20 m: 14.078500 MHz for FT8,
+FT4 and, when helpers are installed, JS8Call). Extra CW/Olivia/RTTY/PSK31 slices
+reuse the selected band's working frequencies. Up to three separate waterfalls
+show receiver, centre, connection state and retry delay, above one decode view.
+Stop receiving before changing the multi-slice band/layout. Audio monitoring and
+interactive retuning remain available in single-socket mode only.
+
+A failed slot retries after 2, 4, 8, 16, 32, then at most 60 seconds. A connection
+that runs at least 30 seconds resets its backoff. Full/per-IP refusals reported
+as `too_busy` or `backoff` appear as **Too busy**. Other kicks/errors appear as
+**Dropped**, preserving the reason. Retrying never follows a server redirect.
+Twenty seconds without IQ also times out. Stop cancels all sockets and waits,
+including retry waits. A failed primary behaves exactly like a failed extra:
+other slices continue. If all slices are unavailable, the band session stays
+open, showing the failures and retrying until stopped.
+
+Decode delivery has a bounded shared queue; spectrum and connection status are
+latest-wins per socket. Existing bounded per-session decoder queues isolate
+capture from a slow consumer. Cross-socket duplicate detection stores at most
+4096 records and compares mode, decoded text, absolute RF (25 Hz tolerance), and
+UTC (1 second for digital slots, 150 ms for streaming characters). A match is
+suppressed once per contributing socket; repeated characters on a single socket
+and digital messages in later slots are retained. Host-arrival clocks are not
+phase synchronized, so receivers with larger timing/frequency errors may still
+produce duplicate records. Source identity and epochs remain on retained events.
+
+Explicit receive YAML can include additional independent slices:
+
+```yaml
+swl: true
+source:
+  type: web_sdr
+  url: http://receiver-one.example:8073
+  rate: 12000
+  freq_hz: 14078500
+  opted_in: true
+  allow_shared_receiver: false
+  extra_slices:
+    - url: https://receiver-two.example
+      center_hz: 14030000
+      slices:
+        - {name: cw, mode: CW, decoder: cw, offset_hz: 0}
+slices:
+  - {name: ft8, mode: FT8, decoder: jt9, offset_hz: -4500}
+  - {name: ft4, mode: FT4, decoder: jt9, offset_hz: 1500}
+```
+
+The CLI routes this configuration through the same multi-slice runner; the
+single-IQ registry entry rejects multi-socket plans instead of silently dropping
+extra slices. The `kiwi-live` example accepts comma-separated URLs, choosing
+digital, CW and RTTY in order. Repeated endpoints additionally need
+`--allow-shared`. Its duration remains 85 seconds. Live use is manual only;
+`source::multi_kiwi::tests` uses local WebSocket servers and generated Morse IQ.

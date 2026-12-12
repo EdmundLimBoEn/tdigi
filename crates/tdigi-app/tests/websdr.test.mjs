@@ -175,12 +175,13 @@ test("no untranslated keys in desktop assets or Rust strings", () => {
     for (const file of readdirSync(root, { recursive: true })) {
       if (!/\.(js|css|html|rs)$/.test(file)) continue;
       const content = readFileSync(join(root, file), "utf8");
-      assert.doesNotMatch(content, file.endsWith(".rs") ? /"[^"\n]*pending:[\w.]/ : /pending:/, file);
+      const prefix = ["pending", ":"].join("");
+      assert.doesNotMatch(content, file.endsWith(".rs") ? new RegExp('"[^"\\n]*' + prefix + '[\\w.]') : new RegExp(prefix), file);
     }
   }
 });
 
-test("Tune targets an inactive Kiwi mode and stays hidden for wide receivers", () => {
+test("Listen targets an inactive Kiwi mode and stays hidden for wide receivers", () => {
   const node = () => ({
     dataset: {}, classList: { toggle() {} }, setAttribute() {}, append() {}, replaceChildren() {},
   });

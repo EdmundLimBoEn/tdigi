@@ -388,6 +388,9 @@ fn open_soapy(_: Source, _: &Cancel) -> Result<Box<dyn IqSource>> {
 }
 
 fn open_web_sdr(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+    if matches!(&source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
+        return Err("Use the multi-slice session for this receiver plan.".into());
+    }
     Ok(Box::new(crate::source::kiwi::KiwiIqSource::connect(
         source.kiwi_config()?,
         cancel,

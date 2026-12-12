@@ -8,7 +8,7 @@ function classic(v) {
   const t = (v - 0.82) / 0.18;
   return [218 + t*37, 224 + t*31, 44 + t*200];
 }
-const palette = Array.from({length: 256}, (_, i) => Uint8ClampedArray.from(classic(i / 255)));
+export const palette = Array.from({length: 256}, (_, i) => Uint8ClampedArray.from(classic(i / 255)));
 const el = id => document.getElementById(id);
 export function rfViewport(frame) {
   if (!frame) return null;

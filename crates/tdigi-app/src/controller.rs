@@ -314,6 +314,8 @@ pub struct Status {
     counters: Option<Counters>,
     decoded_records: u64,
     slice_states: BTreeMap<String, SliceState>,
+    kiwi_slices: BTreeMap<usize, tdigi_core::source::multi_kiwi::KiwiSliceStatus>,
+    kiwi_spectra: BTreeMap<usize, Vec<u8>>,
     spectrum_produced: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     listen: Option<VfoState>,
@@ -411,6 +413,8 @@ impl Default for Status {
             counters: None,
             decoded_records: 0,
             slice_states: BTreeMap::new(),
+            kiwi_slices: BTreeMap::new(),
+            kiwi_spectra: BTreeMap::new(),
             spectrum_produced: 0,
             listen: None,
             listen_request_id: None,
@@ -1427,6 +1431,8 @@ impl Controller {
             state.decoding_paused = false;
             state.records.clear();
             state.slice_states.clear();
+            state.kiwi_slices.clear();
+            state.kiwi_spectra.clear();
             state.spectrum = None;
             state.listen = None;
             state.scope_view = None;
@@ -1498,6 +1504,10 @@ impl Controller {
                     state.last_error = Some(error);
                 }
             }
+            for status in inner.state.kiwi_slices.values_mut() {
+                status.phase = tdigi_core::source::multi_kiwi::ConnectionPhase::Stopped;
+                status.retry_in_ms = None;
+            }
             inner.reporter.clear_session();
             inner.monitor = None;
             if let Some(listen) = &mut inner.state.listen {
@@ -1535,6 +1545,10 @@ impl Controller {
                 plan
             }
         };
+        if matches!(&plan.config.source, tdigi_core::config::Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty())
+        {
+            return self.run_multi_kiwi(generation, plan, fallback, resource, cancel);
+        }
         let fallback = fallback.or(plan.decoder_fallback.as_deref());
         let decoder_path = decoder_for_slices(&plan.config.slices, resource, fallback)?;
         if cancel.is_cancelled() {
@@ -1842,6 +1856,113 @@ impl Controller {
                     None,
                 )
             })
+    }
+
+    fn run_multi_kiwi(
+        &self,
+        generation: u64,
+        plan: Applied,
+        fallback: Option<&Path>,
+        resource: &Path,
+        cancel: &Cancel,
+    ) -> Result<SessionStats, CommandError> {
+        use tdigi_core::source::multi_kiwi::{ConnectionPhase, MultiKiwiEvent, MultiKiwiSource};
+        let mut config_source = plan.config.source.clone();
+        if let tdigi_core::config::Source::WebSdr { callsign, .. } = &mut config_source
+            && let Some(call) = plan.config.station_call().filter(|call| !call.is_empty())
+        {
+            *callsign = call.to_owned();
+        }
+        let source = MultiKiwiSource::from_config(&config_source, &plan.config.slices)
+            .map_err(settings_error)?;
+        let slices: Vec<_> = source
+            .plans()
+            .iter()
+            .flat_map(|plan| plan.slices.clone())
+            .collect();
+        let decoder = decoder_for_slices(
+            &slices,
+            resource,
+            fallback.or(plan.decoder_fallback.as_deref()),
+        )?;
+        let requested = plan.requested();
+        {
+            let mut inner = self.0.lock().unwrap();
+            if cancel.is_cancelled() || inner.state.session_id != generation {
+                return Ok(SessionStats::default());
+            }
+            inner.state.session_requested = Some(requested.clone());
+            inner.state.effective = Some(Effective {
+                source: "webSdr",
+                config_path: plan.path.clone(),
+                timing_source: "hostArrivalUtc",
+                readback: "requested",
+                gain_db: None,
+                rate_hz: requested.rate_hz,
+                center_hz: requested.center_hz,
+                offset_hz: requested.offset_hz,
+                dial_hz: requested.dial_hz,
+                decoder_path: decoder.clone(),
+            });
+            inner.state.listen = None;
+            inner.state.phase = Phase::Running;
+            inner.state.sequence += 1;
+            inner.reporter.set_session_live(true);
+        }
+        source
+            .run(cancel, generation, &decoder, plan.config.depth, |event| {
+                let mut inner = self.0.lock().unwrap();
+                if inner.state.session_id != generation || inner.state.phase != Phase::Running {
+                    return;
+                }
+                match event {
+                    MultiKiwiEvent::Status(status) => {
+                        let prefix = format!("kiwi{}-", status.id + 1);
+                        if let Some(plan) = &mut inner.state.session_requested {
+                            for slice in &mut plan.slices {
+                                if slice.name.starts_with(&prefix) {
+                                    slice.decoder_available =
+                                        status.phase == ConnectionPhase::Connected;
+                                }
+                            }
+                        }
+                        if status.phase != ConnectionPhase::Connected {
+                            inner.state.kiwi_spectra.remove(&status.id);
+                        }
+                        inner.state.kiwi_slices.insert(status.id, status);
+                        inner.state.sequence += 1;
+                    }
+                    MultiKiwiEvent::Session(event) => {
+                        let event = *event;
+                        let parsed = match &event {
+                            SessionEvent::DecodeInEpoch {
+                                record: ReceiveRecord::Digital(decode),
+                                ..
+                            } => parse_message(&decode.message),
+                            _ => None,
+                        };
+                        inner.reporter.on_event_parsed(&event, parsed.as_ref());
+                        match event {
+                            SessionEvent::DecodeInEpoch { context, record } => inner
+                                .state
+                                .record_received_at(record, Some(context), parsed),
+                            SessionEvent::SliceState(slice) => {
+                                inner.state.slice_states.insert(slice.slice.clone(), slice);
+                                inner.state.sequence += 1;
+                            }
+                            SessionEvent::Diagnostic(diagnostic) => {
+                                eprintln!("warning: {diagnostic}")
+                            }
+                            _ => {}
+                        }
+                    }
+                    MultiKiwiEvent::Spectrum { id, bins, .. } => {
+                        inner.state.kiwi_spectra.insert(id, bins.to_vec());
+                        inner.state.sequence += 1;
+                    }
+                }
+            })
+            .map_err(|error| CommandError::new("Session", error, None))
     }
 
     pub fn set_listen(&self, request: ListenRequest) -> Result<Status, CommandError> {
