@@ -21,9 +21,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(feature = "audio-input")]
+#[cfg(any(feature = "audio-input", test))]
 const CONTROL_ERROR: &str = "Radio control failed. Check the CI-V port and address.";
-#[cfg(feature = "audio-input")]
+#[cfg(any(feature = "audio-input", test))]
 const FREQUENCY_CHANGED: &str = "Radio frequency changed. Select the receiver again.";
 
 pub mod scope;
