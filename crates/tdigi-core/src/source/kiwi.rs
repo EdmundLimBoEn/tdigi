@@ -12,6 +12,13 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+const DISCONNECTED: &str = "Receiver disconnected. Try connecting again.";
+const RATE_ERROR: &str = "Unsupported receiver sample rate. Try another receiver.";
+const DIAL_ERROR: &str =
+    "Frequency outside the receiver range. Check the band and receiver offset.";
+const FRAME_ERROR: &str = "Invalid IQ frame. Reconnect to the receiver.";
+const TIMEOUT_ERROR: &str = "Receiver timed out. Check the address and try again.";
+
 use num_complex::Complex32;
 use time::OffsetDateTime;
 use tungstenite::{
@@ -50,7 +57,7 @@ struct PeerDown;
 
 impl std::fmt::Display for PeerDown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("pending:websdr.closed")
+        f.write_str(DISCONNECTED)
     }
 }
 
@@ -71,12 +78,26 @@ pub enum KiwiKick {
 impl std::fmt::Display for KiwiKick {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::TooBusy(value) => write!(f, "pending:websdr.too_busy {value}"),
-            Self::Down(value) => write!(f, "pending:websdr.down {value}"),
-            Self::Redirect(value) => write!(f, "pending:websdr.redirect {value}"),
-            Self::Badp(value) => write!(f, "pending:websdr.badp {value}"),
-            Self::Backoff(value) => write!(f, "pending:websdr.backoff {value}"),
-            Self::Inactivity(value) => write!(f, "pending:websdr.inactivity {value}"),
+            Self::TooBusy(value) => write!(
+                f,
+                "Receiver full. Try later or choose another receiver. Code {value}"
+            ),
+            Self::Down(value) => write!(f, "Receiver offline. Try another receiver. Code {value}"),
+            Self::Redirect(value) => write!(
+                f,
+                "Receiver redirected the connection. Check the new address before connecting to {value}"
+            ),
+            Self::Badp(value) => write!(
+                f,
+                "Access denied. Check your password and receiver permissions. Code {value}"
+            ),
+            Self::Backoff(value) => {
+                write!(f, "Receiver requested a pause. Try later. Reason {value}")
+            }
+            Self::Inactivity(value) => write!(
+                f,
+                "Receiver disconnected after inactivity. Reconnect. Code {value}"
+            ),
         }
     }
 }
@@ -109,21 +130,27 @@ pub struct KiwiIqConfig {
     pub opted_in: bool,
 }
 
+pub fn filter_edge(rate: u32) -> i64 {
+    (crate::radio::usable_half_width(rate) - 400).min(i64::from(rate) / 2 - 1000)
+}
+
 impl KiwiIqConfig {
     pub fn validate(&self) -> Result<()> {
         if !self.opted_in {
-            return Err("pending:websdr.opt_in".into());
+            return Err("Confirm permission to connect to this receiver.".into());
         }
-        let url = prepare_url(&self.url)?;
+        let url = receiver_url(&self.url)?;
         let password = self.password();
         if password.is_some() && !url.starts_with("wss://") {
-            return Err("pending:websdr.password_tls".into());
+            return Err(
+                "A receiver password needs a secure connection. Use https:// or wss://.".into(),
+            );
         }
         auth_line(password)?;
         ident_line(&self.callsign)?;
         tune_line(self.dial_hz, self.low_cut_hz, self.high_cut_hz)?;
         if self.low_cut_hz >= self.high_cut_hz {
-            return Err("pending:websdr.dial".into());
+            return Err(DIAL_ERROR.into());
         }
         Ok(())
     }
@@ -149,6 +176,7 @@ pub struct KiwiIqSource {
     kick: Option<KiwiKick>,
     last_keepalive: Instant,
     keepalive_every: Duration,
+    offset_hz: i64,
     tuned: bool,
     measured_rate: Option<f64>,
     awaiting_boundary: bool,
@@ -178,7 +206,7 @@ impl Clock {
 
     fn set_input(&mut self, hz: f64) -> Result<()> {
         if !(0.5..=2.0).contains(&(hz / self.output_hz)) {
-            return Err("pending:websdr.rate".into());
+            return Err(RATE_ERROR.into());
         }
         self.input_hz = hz;
         Ok(())
@@ -294,6 +322,7 @@ impl KiwiIqSource {
             kick: None,
             last_keepalive: Instant::now(),
             keepalive_every,
+            offset_hz: 0,
             tuned: false,
             measured_rate: None,
             awaiting_boundary: true,
@@ -309,7 +338,9 @@ impl KiwiIqSource {
         while self.ready.is_empty() {
             match self.poll(cancel, Some(deadline)) {
                 Ok(Incoming::Cancel) => return Err(Cancelled.into()),
-                Ok(Incoming::Closed) => return Err("pending:websdr.closed".into()),
+                Ok(Incoming::Closed) => {
+                    return Err(DISCONNECTED.into());
+                }
                 Ok(Incoming::Message(message)) => {
                     self.ingest(message, cancel, deadline)
                         .map_err(closed_error)?;
@@ -382,10 +413,23 @@ impl KiwiIqSource {
         if let Some(kick) = kick_from(text) {
             return self.stop(kick);
         }
-        if pairs(text).any(|(key, value)| key == "freq_offset" && value.parse::<f64>() != Ok(0.0)) {
-            return Err("pending:websdr.freq_offset".into());
+        for (key, value) in pairs(text) {
+            // Kiwi reports the RF offset in kHz but SET mod expects baseband.
+            if key == "freq_offset" {
+                let offset = value.parse::<f64>().unwrap_or(f64::NAN) * 1000.0;
+                if !offset.is_finite()
+                    || offset.abs() > 1e12
+                    || (self.tuned && self.offset_hz != offset.round() as i64)
+                {
+                    return Err("Receiver frequency offset changed or is invalid. Reconnect to check tuning.".into());
+                }
+                self.offset_hz = offset.round() as i64;
+            }
         }
         let (audio, sample) = rates(text)?;
+        if self.tuned && audio.is_some_and(|rate| rate != self.info.rate_hz) {
+            return Err("Receiver sample rate changed. Reconnect to update the bandwidth.".into());
+        }
         if let Some(sample) = sample {
             self.measured_rate = Some(sample);
             if self.tuned {
@@ -395,14 +439,19 @@ impl KiwiIqSource {
         if let Some(audio) = audio
             && !self.tuned
         {
-            validate_rate(audio).map_err(|_| "pending:websdr.rate")?;
+            validate_rate(audio).map_err(|_| RATE_ERROR)?;
             self.clock = Clock::new(f64::from(audio), audio);
             if let Some(sample) = self.measured_rate {
                 self.clock.set_input(sample)?;
             }
             self.info.rate_hz = audio;
+            if (self.config.low_cut_hz, self.config.high_cut_hz) == (-5000, 5000) {
+                let edge = filter_edge(audio) as i32;
+                self.config.low_cut_hz = -edge;
+                self.config.high_cut_hz = edge;
+            }
             let line = tune_line(
-                self.config.dial_hz,
+                self.config.dial_hz - self.offset_hz,
                 self.config.low_cut_hz,
                 self.config.high_cut_hz,
             )?;
@@ -501,8 +550,8 @@ impl IqSource for KiwiIqSource {
 
     fn tuning_capability(&self) -> TuningCapability {
         TuningCapability::Verified(vec![TuningRange {
-            minimum_hz: 1,
-            maximum_hz: HF_MAX_HZ,
+            minimum_hz: (1 + self.offset_hz).max(1),
+            maximum_hz: HF_MAX_HZ + self.offset_hz,
             step_hz: 0,
         }])
     }
@@ -523,7 +572,7 @@ impl IqSource for KiwiIqSource {
             return Err(kick.into());
         }
         if !self.tuning_capability().can_tune(hz) {
-            return Err("pending:websdr.dial".into());
+            return Err(DIAL_ERROR.into());
         }
         self.discarded = (self.ready.len() + self.after_gap.len()) as u64
             + self.clock.output_count(self.clock.buffered() as u64);
@@ -535,7 +584,11 @@ impl IqSource for KiwiIqSource {
         self.next_index = 0;
         let deadline = Instant::now() + SETUP_BUDGET;
         if hz != self.info.rf_center_hz {
-            let line = tune_line(hz, self.config.low_cut_hz, self.config.high_cut_hz)?;
+            let line = tune_line(
+                hz - self.offset_hz,
+                self.config.low_cut_hz,
+                self.config.high_cut_hz,
+            )?;
             self.awaiting_boundary = true;
             self.provenance = CentreProvenance::Requested;
             if let Err(error) = send_text(&mut self.socket, &line, cancel, deadline) {
@@ -604,7 +657,7 @@ fn check_budget(cancel: &Cancel, deadline: Instant) -> Result<()> {
         return Err(Cancelled.into());
     }
     if Instant::now() >= deadline {
-        return Err("pending:websdr.timeout".into());
+        return Err(TIMEOUT_ERROR.into());
     }
     Ok(())
 }
@@ -623,7 +676,7 @@ fn connect_tcp(host: String, port: u16, cancel: &Cancel, deadline: Instant) -> R
                 let budget = deadline.saturating_duration_since(Instant::now())
                     / u32::try_from(addresses.len() - i).unwrap_or(u32::MAX);
                 if budget.is_zero() {
-                    return Err("pending:websdr.timeout".into());
+                    return Err(TIMEOUT_ERROR.into());
                 }
                 match TcpStream::connect_timeout(addr, budget) {
                     Ok(tcp) => return Ok(tcp),
@@ -649,14 +702,9 @@ fn dial(
     deadline: Instant,
     tls: Option<Arc<rustls::ClientConfig>>,
 ) -> Result<Socket> {
-    let request = url
-        .into_client_request()
-        .map_err(|_| "pending:websdr.url")?;
+    let request = url.into_client_request().map_err(|_| ADDRESS_ERROR)?;
     let uri = request.uri();
-    let host = uri
-        .host()
-        .ok_or("pending:websdr.url")?
-        .trim_matches(['[', ']']);
+    let host = uri.host().ok_or(ADDRESS_ERROR)?.trim_matches(['[', ']']);
     let secure = uri.scheme_str() == Some("wss");
     let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
     let tcp = connect_tcp(host.to_owned(), port, cancel, deadline)?;
@@ -671,13 +719,15 @@ fn dial(
                 let mut roots = rustls::RootCertStore::empty();
                 roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
                 if roots.is_empty() {
-                    return Err("pending:websdr.tls".into());
+                    return Err(
+                        "Secure connection failed. Check the hostname and certificate.".into(),
+                    );
                 }
                 Arc::new(client_tls_config(roots))
             }
         };
-        let name = rustls::pki_types::ServerName::try_from(host.to_owned())
-            .map_err(|_| "pending:websdr.url")?;
+        let name =
+            rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|_| ADDRESS_ERROR)?;
         let mut tls = rustls::StreamOwned::new(rustls::ClientConnection::new(config, name)?, tcp);
         while tls.conn.is_handshaking() {
             check_budget(cancel, deadline)?;
@@ -707,7 +757,9 @@ fn dial(
             Err(HandshakeError::Failure(tungstenite::Error::Http(response)))
                 if response.status().is_redirection() =>
             {
-                return Err("pending:websdr.http_redirect".into());
+                return Err(
+                    "Receiver redirected the connection. Enter the final address directly.".into(),
+                );
             }
             Err(HandshakeError::Failure(error)) => return Err(error.into()),
         }
@@ -778,7 +830,7 @@ fn peer_down(error: &crate::Error) -> bool {
 
 fn closed_error(error: crate::Error) -> crate::Error {
     if peer_down(&error) {
-        "pending:websdr.closed".into()
+        DISCONNECTED.into()
     } else {
         error
     }
@@ -845,66 +897,66 @@ impl Drop for KiwiIqSource {
     }
 }
 
-pub fn prepare_url(raw: &str) -> Result<String> {
-    let url = raw.trim();
-    if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c == '\0') || url.contains('@') {
-        return Err("pending:websdr.url".into());
-    }
-    let Some(rest) = url
-        .strip_prefix("ws://")
-        .or_else(|| url.strip_prefix("wss://"))
-    else {
-        return Err("pending:websdr.url".into());
-    };
-    if rest.is_empty() || rest.starts_with('/') || rest.starts_with('?') {
-        return Err("pending:websdr.url".into());
-    }
-    let authority: tungstenite::http::uri::Authority = rest
-        .split(['/', '?'])
-        .next()
-        .and_then(|value| value.parse().ok())
-        .ok_or("pending:websdr.url")?;
-    if authority.host().is_empty()
-        || (authority.as_str() != authority.host()
-            && authority.port_u16().is_none_or(|port| port == 0))
+const ADDRESS_ERROR: &str =
+    "Couldn't read that receiver address. Try host:8073 or http://host:8073.";
+
+/// Bare receivers use Kiwi's port. Explicit schemes retain browser port defaults.
+pub fn receiver_url(raw: &str) -> Result<String> {
+    let raw = raw.trim().split('#').next().unwrap_or_default();
+    let (address, query) = raw.split_once('?').unwrap_or((raw, ""));
+    if query
+        .split('&')
+        .any(|part| part.split('=').next() == Some("camp"))
     {
-        return Err("pending:websdr.url".into());
+        return Err("Camp mode is unsupported. Open the regular receiver address.".into());
     }
-    let (path, query) = match rest.split_once('?') {
-        Some((path, query)) => (path, Some(query)),
-        None => (rest, None),
+    let (scheme, rest, bare) = match address.split_once("://") {
+        Some((scheme, rest)) => match scheme.to_ascii_lowercase().as_str() {
+            "http" | "ws" => ("ws", rest, false),
+            "https" | "wss" => ("wss", rest, false),
+            _ => return Err(ADDRESS_ERROR.into()),
+        },
+        None => ("ws", address, true),
     };
-    if query.is_some_and(|query| {
-        query.split('&').any(|part| {
-            let key = part.split('=').next().unwrap_or("");
-            key == "camp"
-        })
-    }) {
-        return Err("pending:websdr.camp".into());
-    }
-    if path.contains("/wb/") || path.ends_with("/wb") {
-        return Err("pending:websdr.wideband".into());
-    }
-    let path = path.trim_end_matches('/');
-    let scheme = if url.starts_with("wss://") {
-        "wss"
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let authority: tungstenite::http::uri::Authority = host.parse().map_err(|_| ADDRESS_ERROR)?;
+    let name = authority.host();
+    let valid = if name.starts_with('[') {
+        name.trim_matches(['[', ']'])
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok()
     } else {
-        "ws"
+        name.trim_end_matches('.').split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
     };
-    if path.ends_with("/SND") {
-        return Ok(match query {
-            Some(query) => format!("{scheme}://{path}?{query}"),
-            None => format!("{scheme}://{path}"),
-        });
+    if !valid
+        || host.contains('@')
+        || (host != name && authority.port_u16().is_none_or(|port| port == 0))
+    {
+        return Err(ADDRESS_ERROR.into());
     }
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| "pending:websdr.url")?
-        .as_millis();
-    Ok(match query {
-        Some(query) => format!("{scheme}://{path}/{millis}/SND?{query}"),
-        None => format!("{scheme}://{path}/{millis}/SND"),
-    })
+    if path.split('/').any(|part| part == "wb") {
+        return Err("Wideband mode is unsupported. Use the regular receiver address.".into());
+    }
+    let port = if bare && host == name { ":8073" } else { "" };
+    let url = format!("{scheme}://{host}{port}{}", path.trim_end_matches('/'));
+    url.as_str()
+        .into_client_request()
+        .map_err(|_| ADDRESS_ERROR)?;
+    Ok(url)
+}
+
+pub fn prepare_url(raw: &str) -> Result<String> {
+    let url = receiver_url(raw)?;
+    if url.ends_with("/SND") {
+        return Ok(url);
+    }
+    let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+    Ok(format!("{url}/{millis}/SND"))
 }
 
 fn auth_line(password: Option<&str>) -> Result<String> {
@@ -918,7 +970,7 @@ fn auth_line(password: Option<&str>) -> Result<String> {
                 .chars()
                 .any(|c| c.is_whitespace() || c == '#' || c == '\0') =>
         {
-            Err("pending:websdr.password".into())
+            Err("Invalid receiver password. Check for spaces or control characters.".into())
         }
         Some(password) => Ok(format!("SET auth t=prot p={password}")),
     }
@@ -931,14 +983,14 @@ fn ident_line(callsign: &str) -> Result<String> {
             .chars()
             .any(|c| !c.is_ascii_alphanumeric() && c != '/')
     {
-        return Err("pending:websdr.callsign".into());
+        return Err("Invalid station callsign. Check your station settings.".into());
     }
     Ok(format!("SET ident_user={callsign}"))
 }
 
 fn tune_line(dial_hz: i64, low_cut_hz: i32, high_cut_hz: i32) -> Result<String> {
     if !(1..=HF_MAX_HZ).contains(&dial_hz) {
-        return Err("pending:websdr.dial".into());
+        return Err(DIAL_ERROR.into());
     }
     let hz = dial_hz.unsigned_abs();
     Ok(format!(
@@ -957,9 +1009,9 @@ fn rates(text: &str) -> Result<(Option<u32>, Option<f64>)> {
     let mut sample = None;
     for (key, value) in pairs(text) {
         if key == "audio_rate" {
-            audio = Some(value.parse().map_err(|_| "pending:websdr.rate")?);
+            audio = Some(value.parse().map_err(|_| RATE_ERROR)?);
         } else if key == "sample_rate" {
-            sample = Some(value.parse().map_err(|_| "pending:websdr.rate")?);
+            sample = Some(value.parse().map_err(|_| RATE_ERROR)?);
         }
     }
     Ok((audio, sample))
@@ -1015,19 +1067,19 @@ struct Snd {
 
 fn decode_snd(bytes: &[u8]) -> Result<Snd> {
     if bytes.len() < 20 || &bytes[..3] != b"SND" {
-        return Err("pending:websdr.frame".into());
+        return Err(FRAME_ERROR.into());
     }
     let flags = bytes[3];
     if flags & 0x10 != 0 {
-        return Err("pending:websdr.compressed".into());
+        return Err("Compressed IQ is unsupported. Choose a regular KiwiSDR channel.".into());
     }
     if flags & 0x08 == 0 {
-        return Err("pending:websdr.not_iq".into());
+        return Err("Expected IQ samples. Choose a regular KiwiSDR channel.".into());
     }
-    let seq = u32::from_le_bytes(bytes[4..8].try_into().map_err(|_| "pending:websdr.frame")?);
+    let seq = u32::from_le_bytes(bytes[4..8].try_into().map_err(|_| FRAME_ERROR)?);
     let body = &bytes[20..];
     if !body.len().is_multiple_of(4) {
-        return Err("pending:websdr.frame".into());
+        return Err(FRAME_ERROR.into());
     }
     let little = flags & 0x80 != 0;
     let mut samples = Vec::with_capacity(body.len() / 4);
@@ -1045,7 +1097,7 @@ fn decode_snd(bytes: &[u8]) -> Result<Snd> {
         };
         let sample = Complex32::new(f32::from(i) / 32768.0, f32::from(q) / 32768.0);
         if !sample.re.is_finite() || !sample.im.is_finite() {
-            return Err("pending:websdr.sample".into());
+            return Err("Invalid IQ sample. Reconnect to the receiver.".into());
         }
         samples.push(sample);
     }
@@ -1329,11 +1381,16 @@ mod tests {
         let slot = analytic::analytic_audio(&simulator, &work.path().join("ft8"), message, "1200");
         let iq: Vec<_> = slot
             .iter()
-            .map(|z| ((z.re * 16000.) as i16, (z.im * 16000.) as i16))
+            .enumerate()
+            .map(|(n, z)| {
+                let z =
+                    *z * Complex32::from_polar(1., -std::f32::consts::TAU * 0.375 * (n % 8) as f32);
+                ((z.re * 16000.) as i16, (z.im * 16000.) as i16)
+            })
             .collect();
         let done = report.clone();
         let mock = serve_with_timeout(Duration::from_secs(30), move |socket| {
-            expect_handshake(socket, "SET auth t=kiwi p=", "SET ident_user=", "14074.000")?;
+            expect_handshake(socket, "SET auth t=kiwi p=", "SET ident_user=", "14078.500")?;
             eprintln!("Kiwi IQ handshake completed");
             // Kiwi timestamps the end of the first frame on arrival. Repeat the
             // fixture on UTC slot boundaries so even a partial first slot is safe.
@@ -1428,6 +1485,99 @@ mod tests {
     }
 
     #[test]
+    fn browser_addresses_keep_the_proxy_and_drop_browser_controls() {
+        for (address, expected) in [
+            (
+                " http://sdr.autreradioautreculture.com:8073/ ",
+                "ws://sdr.autreradioautreculture.com:8073",
+            ),
+            (
+                "sdr.autreradioautreculture.com:8073",
+                "ws://sdr.autreradioautreculture.com:8073",
+            ),
+            ("https://host/", "wss://host"),
+            ("host", "ws://host:8073"),
+            ("http://host:8073/?f=14074usb", "ws://host:8073"),
+            (
+                "wss://host:443/kiwi/a/?f=14074usb#x",
+                "wss://host:443/kiwi/a",
+            ),
+            ("host/proxy/", "ws://host:8073/proxy"),
+            ("[::1]:8073", "ws://[::1]:8073"),
+            ("[::1]", "ws://[::1]:8073"),
+            ("ws://host", "ws://host"),
+            ("HTTP://host/", "ws://host"),
+        ] {
+            assert_eq!(receiver_url(address).unwrap(), expected);
+            let url = prepare_url(address).unwrap();
+            let token = url
+                .strip_prefix(expected)
+                .unwrap()
+                .strip_prefix('/')
+                .unwrap()
+                .strip_suffix("/SND")
+                .unwrap();
+            assert!(token.parse::<u128>().is_ok());
+        }
+        for invalid in [
+            "",
+            "http://",
+            "not an address",
+            "ftp://host",
+            "http:///path",
+            "@host",
+            "user:pw@host",
+            "host:65536",
+            "[junk]:80",
+            "host/wb/?x=1",
+            "host?f=1&camp=1",
+        ] {
+            assert!(receiver_url(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn negotiated_rate_and_offset_apply_to_initial_and_subsequent_tunes() {
+        let mock = serve(|socket| {
+            read_text(socket)?;
+            read_text(socket)?;
+            send_msg(
+                socket,
+                "freq_offset=1000.250 sample_rate=20249.99 audio_rate=20250",
+            )?;
+            assert_eq!(read_text(socket)?, "SET AR OK in=20250 out=48000");
+            assert_eq!(
+                read_text(socket)?,
+                "SET mod=iq low_cut=-8712 high_cut=8712 freq=13073.750"
+            );
+            for _ in 0..5 {
+                read_text(socket)?;
+            }
+            push(socket, Message::binary(snd(0x8c, 1, &[(10, 20); 512])))?;
+            assert_eq!(
+                read_text(socket)?,
+                "SET mod=iq low_cut=-8712 high_cut=8712 freq=6073.750"
+            );
+            push(socket, Message::binary(snd(0x8c, 2, &[(10, 20); 512])))?;
+            Ok(())
+        });
+        let cancel = Cancel::new();
+        let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+        assert_eq!(source.info().rate_hz, 20250);
+        assert_eq!(source.info().rf_center_hz, 14_074_000);
+        assert_eq!(
+            source
+                .set_rx_center(7_074_000, &cancel)
+                .unwrap()
+                .info
+                .rf_center_hz,
+            7_074_000
+        );
+        drop(source);
+        assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
     fn websdr_url_stays_on_the_typed_host_and_rejects_wideband() {
         let url = prepare_url("ws://127.0.0.1:9").unwrap();
         assert!(url.starts_with("ws://127.0.0.1:9/"), "{url}");
@@ -1436,7 +1586,7 @@ mod tests {
             prepare_url("ws://127.0.0.1:9/1/SND").unwrap(),
             "ws://127.0.0.1:9/1/SND"
         );
-        assert!(prepare_url("http://127.0.0.1:9").is_err());
+        assert!(prepare_url("http://127.0.0.1:9").is_ok());
         assert!(prepare_url("ws://127.0.0.1:9/wb/1/SND").is_err());
         assert!(prepare_url("ws://127.0.0.1:9/1/SND?camp=1").is_err());
         for port in ["", "0", "65536", "http"] {
@@ -1635,8 +1785,14 @@ mod tests {
     }
 
     #[test]
-    fn websdr_rejects_bad_midstream_rates() {
-        for update in ["sample_rate=1e-320", "sample_rate=100000000"] {
+    fn websdr_stops_on_invalid_clock_or_changed_tuning() {
+        for update in [
+            "sample_rate=1e-320",
+            "sample_rate=100000000",
+            "audio_rate=20250",
+            "freq_offset=0.001",
+            "freq_offset=NaN",
+        ] {
             let mock = serve(move |socket| {
                 expect_handshake(
                     socket,
@@ -1651,17 +1807,20 @@ mod tests {
             let cancel = Cancel::default();
             let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
             assert!(source.read_block(&cancel).unwrap().is_some());
-            assert_eq!(
-                source.read_next(&cancel).unwrap_err().to_string(),
-                "pending:websdr.rate"
-            );
+            let error = source.read_next(&cancel).unwrap_err();
+            assert!(!error.is::<KiwiKick>(), "{update}");
+            assert!(error.to_string().contains(if update.starts_with("freq") {
+                "offset"
+            } else {
+                "rate"
+            }));
             drop(source);
             assert_eq!(finish(mock), 1);
         }
     }
 
     #[test]
-    fn websdr_rejects_offset_receiver_before_tuning() {
+    fn websdr_rejects_rf_below_converter_range_before_tuning() {
         let mock = serve(|socket| {
             read_text(socket)?;
             read_text(socket)?;
@@ -1678,7 +1837,10 @@ mod tests {
         let Err(error) = KiwiIqSource::connect(config(mock.port), &Cancel::default()) else {
             panic!("offset receiver was accepted");
         };
-        assert_eq!(error.to_string(), "pending:websdr.freq_offset");
+        assert_eq!(
+            error.to_string(),
+            "Frequency outside the receiver range. Check the band and receiver offset."
+        );
         assert_eq!(finish(mock), 1);
     }
 
@@ -1686,12 +1848,15 @@ mod tests {
     fn websdr_rejects_password_on_plain_websocket() {
         let mut cfg = config(8073);
         cfg.password = Some(ReceiverPassword::from("fixture-only".to_owned()));
-        assert_eq!(
-            cfg.validate().unwrap_err().to_string(),
-            "pending:websdr.password_tls"
-        );
-        cfg.url = cfg.url.replacen("ws://", "wss://", 1);
-        assert!(cfg.validate().is_ok());
+        for address in ["ws://host", "http://host", "host:8073"] {
+            cfg.url = address.into();
+            let error = cfg.validate().unwrap_err().to_string();
+            assert!(error.contains("https://") && !error.contains("fixture-only"));
+        }
+        for address in ["wss://host", "https://host"] {
+            cfg.url = address.into();
+            assert!(cfg.validate().is_ok());
+        }
     }
 
     #[test]
@@ -1742,7 +1907,10 @@ mod tests {
         let Err(error) = result else {
             panic!("HTTP redirect was accepted");
         };
-        assert_eq!(error.to_string(), "pending:websdr.http_redirect");
+        assert_eq!(
+            error.to_string(),
+            "Receiver redirected the connection. Enter the final address directly."
+        );
     }
 
     #[test]
@@ -1784,7 +1952,10 @@ mod tests {
         ) else {
             panic!("unconfigured stream was accepted");
         };
-        assert_eq!(error.to_string(), "pending:websdr.timeout");
+        assert_eq!(
+            error.to_string(),
+            "Receiver timed out. Check the address and try again."
+        );
         assert_eq!(finish(mock), 1);
     }
 
@@ -1857,21 +2028,18 @@ mod tests {
         let side = TcpListener::bind("127.0.0.1:0").unwrap();
         side.set_nonblocking(true).unwrap();
         let target = format!("ws://{}/nope", side.local_addr().unwrap());
-        for (body, display) in [
-            (
-                "too_busy=4".to_owned(),
-                "pending:websdr.too_busy 4".to_owned(),
-            ),
-            ("down=1".into(), "pending:websdr.down 1".into()),
+        for (body, reason) in [
+            ("too_busy=4".to_owned(), KiwiKick::TooBusy("4".into())),
+            ("down=1".into(), KiwiKick::Down("1".into())),
             (
                 format!("redirect={target}"),
-                format!("pending:websdr.redirect {target}"),
+                KiwiKick::Redirect(target.clone()),
             ),
-            ("badp=1".into(), "pending:websdr.badp 1".into()),
-            ("backoff=busy".into(), "pending:websdr.backoff busy".into()),
+            ("badp=1".into(), KiwiKick::Badp("1".into())),
+            ("backoff=busy".into(), KiwiKick::Backoff("busy".into())),
             (
                 "inactivity_timeout=5".into(),
-                "pending:websdr.inactivity 5".into(),
+                KiwiKick::Inactivity("5".into()),
             ),
         ] {
             let mock = serve({
@@ -1892,10 +2060,9 @@ mod tests {
             let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
             assert!(source.read_block(&cancel).unwrap().is_some());
             let error = source.read_next(&cancel).unwrap_err();
-            assert_eq!(error.to_string(), display, "{body}");
-            assert!(error.downcast_ref::<KiwiKick>().is_some(), "{body}");
+            assert_eq!(error.downcast_ref::<KiwiKick>(), Some(&reason), "{body}");
             let again = source.read_next(&cancel).unwrap_err();
-            assert_eq!(again.to_string(), display, "{body}");
+            assert_eq!(again.downcast_ref::<KiwiKick>(), Some(&reason), "{body}");
             drop(source);
             assert_eq!(finish(mock), 1, "{body}");
             assert!(side.accept().is_err(), "{body}");

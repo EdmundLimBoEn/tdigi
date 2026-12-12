@@ -1,14 +1,20 @@
 # WebSDR receive inputs
 
-## v1 status
+## Connecting and tuning
 
-`KiwiIqSource` in `crates/tdigi-core` receives KiwiSDR and Web-888 IQ on one `SND` socket. It never follows HTTP upgrade redirects. A receiver password requires `wss://` and lives only in memory. `badp=0` means authentication succeeded. Nonzero `badp`, `too_busy`, `down`, `redirect`, `backoff`, and inactivity stop the socket. There is no reconnect.
+`KiwiIqSource` in `crates/tdigi-core` receives KiwiSDR and Web-888 IQ on one `SND` socket. It never follows HTTP upgrade redirects. A receiver password requires `https://` or `wss://` and lives only in memory. `badp=0` means authentication succeeded. Nonzero `badp`, `too_busy`, `down`, `redirect`, `backoff`, and inactivity stop the socket. There is no reconnect.
 
-The pipeline rate comes from `MSG audio_rate`. The measured rate in `MSG sample_rate` must be within 0.5× to 2× the pipeline rate. Startup and retune wait for the `SND` new-frequency flag and timestamp the first retained IQ frame before handing it to the decoder. An advertised nonzero `freq_offset` is unsupported and stops the connection.
+The pipeline rate comes from `MSG audio_rate`. The measured rate in `MSG sample_rate` must be within 0.5× to 2× the pipeline rate. Startup and retune wait for the `SND` new-frequency flag and timestamp the first retained IQ frame before handing it to the decoder. Following [kiwiclient](https://github.com/jks-prv/kiwiclient/blob/master/kiwi/client.py), TDIGI subtracts the advertised `freq_offset` in kHz before tuning. Displayed frequencies remain RF frequencies. An invalid or changing offset stops reception.
+
+Paste a browser URL or type a hostname, IPv4 address or bracketed IPv6 address. Bare addresses use port 8073. HTTP and WS default to 80, HTTPS and WSS to 443. Explicit ports and proxy paths are preserved. Browser queries and fragments are discarded. Camping and wideband paths are unsupported.
+
+One regular IQ connection feeds several local decoders. At 12,000 S/s the 20 m center is 14.078500 MHz. The IQ span is 14.072500–14.084500 MHz. The requested filter cuts are ±5 kHz, with another 500 Hz reserved inside each edge. FT8 and FT4 use 3 kHz above their dials and the JS8 plan reserves 2 kHz. [JS8 requires optional helpers](../helpers/js8/README.md). Higher negotiated rates expand the default filter and trigger replanning. Select **Tune** to move to an inactive mode. RTTY, PSK31 and Olivia dials are receive starting points. Working Frequencies overrides take precedence.
+
+For a manual 85-second check on an authorized receiver, run `cargo run --release -p tdigi-core --example kiwi-live -- HOST:8073 /path/to/jt9`. Automated tests use loopback receivers.
 
 OpenWebRX remains deferred. Its socket carries demodulated audio and needs a path outside `UsbSlice`. OpenWebRX+ `mod=iq` is also deferred.
 
-The rest of this file is the protocol reference. Sources were read from GitHub; no public receiver was connected. Do not copy GPL or AGPL sources.
+The protocol references below describe the upstream implementations. Do not copy GPL or AGPL sources.
 
 Citations are `commit:path:lines` on the default branch of each repo unless noted.
 
@@ -166,15 +172,15 @@ Session limit: `max_clients` default 20 (`owrx/config/defaults.py:6`). Over the 
 
 | Source | What the socket carries | How TDIGI would decode |
 | --- | --- | --- |
-| Kiwi / Web-888 `mod=iq`, `compression=0` | Complex int16 at 12 kHz (or 20250/24000, or Web-888 12–48 kHz). One passband. | `IqSource`. `rf_center_hz` = dial. `UsbSlice` offset 0. |
+| Kiwi / Web-888 `mod=iq`, `compression=0` | Complex int16 at 12 kHz (or 20250/24000, or Web-888 12–48 kHz). One passband. | `IqSource`. Each `UsbSlice` offset is its dial minus the IQ center. |
 | Kiwi `mod=usb` | Mono int16 at the same rate, already demodulated. Default compression on. | Not `UsbSlice`. Emit `AudioBlock` at 12 kHz. |
 | OpenWebRX `0x02` | Mono int16 USB (often ADPCM) at 8–12 kHz. Dial = center + `offset_freq`. | Same audio path. No IQ. |
 | OpenWebRX+ `0x06` `mod=iq` | ~48 kHz complex int16, possibly ADPCM. | Later. Not v1. |
 | Kiwi `/wb/` | 72–300 kHz IQ | Out of v1. One wide channel, different URL. |
 
-`IqSource` (`crates/tdigi-core/src/source.rs:53-81`) wants `rate_hz`, `rf_center_hz`, `start_utc`, and `Complex32` blocks. `validate_rate` (`:103-111`) allows 12000..=3_200_000 in steps of 50 Hz. `UsbSlice` (`crates/tdigi-core/src/slice.rs:13`, `:24-31`) makes 12 kHz USB and rejects an offset that cannot fit a 3.5 kHz passband inside Nyquist. At 12 kHz that is a single USB dial within 2.5 kHz of `rf_center`. A second FT8 dial does not fit. One connection, one dial.
+`IqSource` (`crates/tdigi-core/src/source.rs:53-81`) wants `rate_hz`, `rf_center_hz`, `start_utc`, and `Complex32` blocks. `validate_rate` (`:103-111`) allows 12000..=3_200_000 in steps of 50 Hz. `UsbSlice` (`crates/tdigi-core/src/slice.rs:13`, `:24-31`) makes 12 kHz USB and rejects an offset that cannot fit a 3.5 kHz passband inside Nyquist. At 12 kHz the converter accepts dial offsets from −6 to +2.5 kHz before receiver filter margins.
 
-FT8/FT4 need about 3 kHz of USB audio above a known dial (upstream bandpass 0..3000). CW wants a few hundred Hz; JS8/RTTY/PSK/Olivia are the same USB audio at 12 kHz with their own tone placement. The decoder never sees RF. Either the Kiwi IQ center is the dial and `UsbSlice` does the USB filter, or the remote already did USB and we must not filter again.
+FT8/FT4 need about 3 kHz of USB audio above a known dial (upstream bandpass 0..3000). CW wants a few hundred Hz; JS8/RTTY/PSK/Olivia are the same USB audio at 12 kHz with their own tone placement. The decoder never sees RF. For Kiwi IQ, each `UsbSlice` mixes and filters its own channel.
 
 v1: Kiwi-compatible IQ only (KiwiSDR and Web-888), user-typed URL, `mod=iq`, `compression=0`, `SET little-endian`, rate taken from `MSG audio_rate` after checking `validate_rate`. OpenWebRX stays documented until an audio-only feed exists that does not enter `UsbSlice`.
 
@@ -202,7 +208,7 @@ Sketch only. Fits `IqSource` and `set_rx_center` (`source.rs:75-79`): success re
 
 ```rust
 struct KiwiIqConfig {
-    url: String,           // user-entered ws:// or wss://
+    url: String,           // receiver address or URL
     password: Option<String>,
     callsign: String,
     dial_hz: i64,

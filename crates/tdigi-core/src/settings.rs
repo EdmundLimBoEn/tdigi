@@ -94,6 +94,7 @@ impl Default for StationSettings {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ReceivePlan {
+    Kiwi { meters: u16, focus: Option<Mode> },
     Band { meters: u16 },
     Explicit { slices: Vec<Slice> },
 }
@@ -496,18 +497,111 @@ impl Settings {
         if !source.is_live() {
             return Err("Band presets require a live source".into());
         }
-        if matches!(source, Source::WebSdr { .. }) {
-            return Err("pending:websdr.one_slice".into());
-        }
+        next.receive_plan = Some(if matches!(source, Source::WebSdr { .. }) {
+            ReceivePlan::Kiwi {
+                meters,
+                focus: None,
+            }
+        } else {
+            ReceivePlan::Band { meters }
+        });
         next.source = Some(source);
-        next.receive_plan = Some(ReceivePlan::Band { meters });
         next.normalize_validate()?;
         *self = next;
         Ok(())
     }
 
+    pub fn kiwi_slices(
+        &self,
+        meters: u16,
+        focus: Option<Mode>,
+        rate: u32,
+        js8: bool,
+    ) -> Result<(i64, Vec<Slice>)> {
+        let band = bands::preset(meters).ok_or("Unknown band preset")?;
+        let rows = self.effective_rows(self.station.iaru_region, meters);
+        let dial = |mode, fallback| match rows.iter().find(|row| row.mode == mode) {
+            Some(row) => row.enabled.then_some(row.dial_hz),
+            None => fallback,
+        };
+        let ft8 = dial(Mode::Ft8, None);
+        let ft4 = dial(Mode::Ft4, None);
+        let js = dial(Mode::Js8, band.js8_hz);
+        let focus = focus
+            .or_else(|| ft8.map(|_| Mode::Ft8))
+            .unwrap_or(Mode::Ft4);
+        let digital = [
+            (Mode::Ft8, ft8, "ft8", "jt9"),
+            (Mode::Ft4, ft4, "ft4", "jt9"),
+            (Mode::Js8, js, "js8", "js8call"),
+        ];
+        let unavailable =
+            "No enabled frequency for this mode. Check Working Frequencies or choose another band.";
+        if focus == Mode::Js8 && !js8 {
+            return Err(
+                "JS8Call needs the js8 and tdigi-js8-text helpers. Install both and restart TDIGI."
+                    .into(),
+            );
+        }
+        if !digital.iter().any(|entry| entry.0 == focus) {
+            let (name, fallback) = match focus {
+                Mode::Cw => ("cw", band.cw_hz - bands::CW_AUDIO_HZ),
+                Mode::Rtty => ("rtty", band.text_dials().0),
+                Mode::Olivia => ("olivia", band.text_dials().1),
+                Mode::Psk31 => ("psk31", band.text_dials().2),
+                _ => return Err(unavailable.into()),
+            };
+            let center = dial(focus, Some(fallback)).ok_or(unavailable)?;
+            return Ok((
+                center,
+                vec![Slice {
+                    name: name.into(),
+                    mode: focus,
+                    decoder: name.into(),
+                    offset_hz: 0,
+                }],
+            ));
+        }
+        let primary = digital
+            .iter()
+            .find(|entry| entry.0 == focus)
+            .and_then(|entry| entry.1)
+            .ok_or(unavailable)?;
+        // Reserve 500 Hz inside each Kiwi filter edge. The USB converter
+        // also needs 500 Hz above the 3 kHz audio band for its transition.
+        let half = crate::source::kiwi::filter_edge(rate) - 500;
+        let mut low = primary;
+        let width = |mode| if mode == Mode::Js8 { 2000 } else { 3000 };
+        let mut high = primary + width(focus);
+        let mut slices = Vec::new();
+        for (mode, freq, name, decoder) in digital {
+            let Some(freq) = freq else { continue };
+            let next_low = low.min(freq);
+            let next_high = high.max(freq + width(mode));
+            if next_high - next_low > 2 * half {
+                continue;
+            }
+            low = next_low;
+            high = next_high;
+            if mode != Mode::Js8 || js8 {
+                slices.push(Slice {
+                    name: name.into(),
+                    mode,
+                    decoder: decoder.into(),
+                    offset_hz: freq,
+                });
+            }
+        }
+        let center = (low + high) / 2;
+        for slice in &mut slices {
+            slice.offset_hz -= center;
+        }
+        slices.sort_by_key(|slice| slice.mode != focus);
+        Ok((center, slices))
+    }
+
     pub fn runtime(&self) -> Result<Config> {
-        let source = self.source.clone().ok_or("expected a receive source")?;
+        let mut source = self.source.clone().ok_or("expected a receive source")?;
         let (_, center) = source.rate_and_center();
         self.validate_rows()?;
         let slices = match self
@@ -516,6 +610,15 @@ impl Settings {
             .ok_or("expected a receive plan")?
         {
             ReceivePlan::Explicit { slices } => slices.clone(),
+            ReceivePlan::Kiwi { meters, focus } => {
+                let Source::WebSdr { rate, freq_hz, .. } = &mut source else {
+                    return Err("Choose a KiwiSDR source for this plan.".into());
+                };
+                let (center, slices) =
+                    self.kiwi_slices(*meters, *focus, *rate, crate::js8::available())?;
+                *freq_hz = center;
+                slices
+            }
             ReceivePlan::Band { meters } => {
                 if !source.is_live() {
                     return Err("Band presets require a live source".into());
@@ -606,7 +709,10 @@ impl Settings {
                 self.validate_rows()?;
             }
             (Some(_), Some(_)) => {
-                self.runtime()?;
+                let config = self.runtime()?;
+                if matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
+                    self.source = Some(config.source);
+                }
             }
             _ => return Err("receive source and plan must both be present or absent".into()),
         }
@@ -720,6 +826,27 @@ impl SettingsFile {
             Some(input) => Settings::parse(input)?,
             None => Settings::default(),
         };
+        // Upgrade only the old picker default in the owned desktop profile.
+        if settings.imported_config.is_none()
+            && let Some(Source::WebSdr {
+                freq_hz: 14_074_000,
+                low_cut_hz: -5000,
+                high_cut_hz: 5000,
+                ..
+            }) = &settings.source
+            && let Some(ReceivePlan::Explicit { slices }) = &settings.receive_plan
+            && matches!(slices.as_slice(), [slice] if slice.mode == Mode::Ft8 && slice.offset_hz == 0 && slice.name == "ft8")
+            && settings
+                .effective_rows(settings.station.iaru_region, 20)
+                .iter()
+                .any(|row| row.mode == Mode::Ft8 && row.enabled && row.dial_hz == 14_074_000)
+        {
+            settings.receive_plan = Some(ReceivePlan::Kiwi {
+                meters: 20,
+                focus: None,
+            });
+            settings.normalize_validate()?;
+        }
         settings.rebase_path(path)?;
         Ok(Self {
             settings,
@@ -1086,6 +1213,97 @@ mod tests {
             std::path::absolute(input_dir.join("../demo-iq/sample.cf32")).unwrap()
         );
         assert!(path.is_absolute());
+    }
+
+    #[test]
+    fn only_owned_legacy_kiwi_defaults_gain_automatic_slices() {
+        let path = tempfile::tempdir().unwrap();
+        let file = path.path().join("config.yaml");
+        let document = r#"version: 1
+swl: true
+source: {type: web_sdr, url: "ws://localhost:8073", rate: 12000, freq_hz: 14074000, opted_in: true}
+receive_plan:
+  kind: explicit
+  slices:
+    - {name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}
+"#;
+        std::fs::write(&file, document).unwrap();
+        let imported = Settings::load(&file, false).unwrap().runtime().unwrap();
+        assert_eq!(imported.slices.len(), 1);
+        let upgraded = SettingsFile::load(&file)
+            .unwrap()
+            .settings
+            .runtime()
+            .unwrap();
+        assert_eq!(upgraded.source.rate_and_center(), (12000, 14_078_500));
+        assert!(upgraded.slices.iter().any(|slice| slice.mode == Mode::Ft4));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), document);
+        std::fs::write(&file, document.replace("14074000", "14076000")).unwrap();
+        let custom = SettingsFile::load(&file)
+            .unwrap()
+            .settings
+            .runtime()
+            .unwrap();
+        assert_eq!(custom.source.rate_and_center(), (12000, 14_076_000));
+        assert_eq!(custom.slices.len(), 1);
+    }
+
+    #[test]
+    fn kiwi_passbands_follow_the_receiver_rate_and_working_frequencies() {
+        let mut settings = Settings::default();
+        let (center, slices) = settings.kiwi_slices(20, None, 12000, true).unwrap();
+        assert_eq!(center, 14_078_500);
+        assert_eq!(
+            slices
+                .iter()
+                .map(|s| (s.mode, s.offset_hz))
+                .collect::<Vec<_>>(),
+            [(Mode::Ft8, -4500), (Mode::Ft4, 1500), (Mode::Js8, -500)]
+        );
+        for (meters, count) in [(12, 3), (17, 3), (15, 2), (10, 2), (40, 2), (30, 2)] {
+            let (center, slices) = settings.kiwi_slices(meters, None, 12000, true).unwrap();
+            assert_eq!(slices.len(), count, "{meters}m");
+            for s in slices {
+                assert!(
+                    s.offset_hz >= -4500
+                        && s.offset_hz + if s.mode == Mode::Js8 { 2000 } else { 3000 } <= 4500
+                );
+                crate::slice::validate_channel(12000, s.offset_hz).unwrap();
+                assert!(center + s.offset_hz >= bands::preset(meters).unwrap().low_hz);
+            }
+        }
+        let (_, wide) = settings.kiwi_slices(30, None, 20250, true).unwrap();
+        assert_eq!(wide.len(), 3);
+        for (mode, expected) in [
+            (Mode::Cw, 14_059_300),
+            (Mode::Olivia, 14_107_000),
+            (Mode::Rtty, 14_083_000),
+        ] {
+            let (center, slices) = settings.kiwi_slices(20, Some(mode), 12000, false).unwrap();
+            assert_eq!(center, expected);
+            assert_eq!(slices[0].mode, mode);
+        }
+        assert!(
+            settings
+                .kiwi_slices(20, Some(Mode::Js8), 12000, false)
+                .is_err()
+        );
+        let region = settings.station.iaru_region;
+        settings.working_frequencies.push(WorkingFrequency {
+            region,
+            meters: 20,
+            mode: Mode::Ft4,
+            dial_hz: 14_080_000,
+            enabled: false,
+        });
+        let (_, slices) = settings.kiwi_slices(20, None, 12000, false).unwrap();
+        assert_eq!(slices.len(), 1);
+        assert_eq!(slices[0].mode, Mode::Ft8);
+        assert!(
+            settings
+                .kiwi_slices(20, Some(Mode::Ft4), 12000, true)
+                .is_err()
+        );
     }
 
     #[test]

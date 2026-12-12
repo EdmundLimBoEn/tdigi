@@ -46,7 +46,7 @@ function element(tag, className, content) {
 }
 
 export class Feed {
-  constructor() {
+  constructor(tuneMode) {
     this.grid = document.getElementById("panels");
     this.filter = document.getElementById("filter");
     this.filter.onchange = () => this.render(this.records ?? [], this.state, true);
@@ -59,7 +59,12 @@ export class Feed {
       const header = element("header", "ph");
       const meta = element("span", "meta");
       const engine = element("span", "engine");
-      header.append(element("span", "m " + mode.key, mode.name), meta, engine);
+      const tune = element("button", "tune-mode", "Tune");
+      tune.type = "button";
+      tune.hidden = true;
+      tune.setAttribute("aria-label", "Tune " + mode.name);
+      tune.onclick = () => tuneMode?.(mode.name);
+      header.append(element("span", "m " + mode.key, mode.name), meta, engine, tune);
       const cols = element("tr", "cols");
       for (const [name, key] of mode.columns) {
         const th = element("th", key, name);
@@ -80,7 +85,7 @@ export class Feed {
       pane.append(header);
       pane.append(rows);
       this.grid.append(pane);
-      this.panels.set(mode.key, { pane, meta, engine, rows, body, empty, columns: mode.columns });
+      this.panels.set(mode.key, { pane, meta, engine, tune, rows, body, empty, columns: mode.columns });
     }
   }
 
@@ -101,7 +106,7 @@ export class Feed {
     const call = this.preferences && this.preferences.revision === state.configRevision ? this.preferences.settings.station.call : sessionPlan(state)?.stationCall;
     const rules = this.preferences?.settings.highlights;
     this.highlights.ingest(records, state.sessionId);
-    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.sliceStates, state.effective?.decoderPath, state.decodingPaused, state.sessionId, state.phase, state.configRevision, state.sessionRevision, this.preferences?.revision]);
+    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.sliceStates, state.effective?.decoderPath, state.decodingPaused, state.retuning, state.sessionId, state.phase, state.configRevision, state.sessionRevision, this.preferences?.revision]);
     if (!force && key === this.key) return;
     this.key = key;
     this.records = records;
@@ -120,6 +125,8 @@ export class Feed {
       const paused = configured.filter(slice => pauseLabels[slice.phase]);
       const available = state.phase === "running" && !state.decodingPaused && configured.some(slice => slice.decoderAvailable && slice.phase === "capturing");
       const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);
+      panel.tune.hidden = sessionPlan(state)?.source !== "webSdr" || (configured.length > 0 && !paused.length);
+      panel.tune.disabled = state.retuning || ["starting","stopping"].includes(state.phase);
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);
       const latestCw = mode === "cw" ? retained.at(-1) : null;

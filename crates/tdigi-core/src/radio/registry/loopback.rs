@@ -13,7 +13,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 pub(super) const DRIVER: Driver = Driver {
     manifest: Manifest {
         id: "loopback",
-        label: "pending:radio.loopback.option",
+        label: "Loopback receiver",
         enabled: true,
         visible: cfg!(feature = "radio-template"),
         live: false,
@@ -48,26 +48,26 @@ fn settings(source: &Source) -> Result<(SourceInfo, Settings)> {
         settings,
     } = source
     else {
-        return Err("pending:radio.driver.invalid".into());
+        return Err(super::INVALID_DRIVER.into());
     };
     if driver != DRIVER.manifest.id {
-        return Err("pending:radio.driver.invalid".into());
+        return Err(super::INVALID_DRIVER.into());
     }
     validate_rate(*rate)?;
     let settings: Settings =
-        serde_json::from_value(settings.0.clone()).map_err(|_| "pending:radio.driver.invalid")?;
+        serde_json::from_value(settings.0.clone()).map_err(|_| super::INVALID_DRIVER)?;
     if *freq_hz <= 0
         || settings.samples > 1_000_000
         || !settings.i.is_finite()
         || !settings.q.is_finite()
     {
-        return Err("pending:radio.driver.invalid".into());
+        return Err(super::INVALID_DRIVER.into());
     }
     let info = SourceInfo {
         rate_hz: *rate,
         rf_center_hz: *freq_hz,
         start_utc: OffsetDateTime::parse(&settings.start_utc, &Rfc3339)
-            .map_err(|_| "pending:radio.driver.invalid")?,
+            .map_err(|_| super::INVALID_DRIVER)?,
     };
     Ok((info, settings))
 }

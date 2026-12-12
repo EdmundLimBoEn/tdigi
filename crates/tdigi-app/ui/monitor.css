@@ -55,7 +55,7 @@ header { display:flex; align-items:center; gap:8px; }
 .seg button:not(:disabled):hover { background:var(--bg2);color:var(--text); }
 .seg button.on { background:#10261c;color:var(--focus);font-weight:600;box-shadow:inset 0 -2px 0 var(--focus); }
 .seg button.on:not(:disabled):hover { background:#134e36;color:var(--focus); }
-.seg button.pending:not(.on) { box-shadow:inset 0 -2px 0 var(--dim); }
+.seg button:not(.on).pending { box-shadow:inset 0 -2px 0 var(--dim); }
 .seg button:focus-visible { outline-offset:-2px; }
 #bands { position:relative;z-index:1; }
 .stat,.pill { color:var(--dim);font-size:11.5px;padding:2px 5px;white-space:nowrap; }
@@ -90,6 +90,7 @@ button:not(.seg button):not(:disabled):hover { border-color:var(--focus); }
 .ph .m { color:var(--mode);font-weight:700;letter-spacing:.04em;font-size:12px;white-space:nowrap; }
 .ph .meta { color:var(--dim);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
 .ph .engine { margin-left:auto;color:var(--mute);font-size:10.5px;white-space:nowrap; }
+.ph .tune-mode { color:var(--mode);font-size:11px;padding:1px 8px; }
 .rows { flex:1;min-height:0;overflow:auto; }
 .decode-table { width:100%;table-layout:fixed;border-collapse:collapse;font:11.5px/1.25 var(--mono);font-variant-numeric:tabular-nums; }
 .decode-table thead { position:sticky;top:0;z-index:1;background:var(--bg0); }
@@ -116,7 +117,7 @@ button:not(.seg button):not(:disabled):hover { border-color:var(--focus); }
 .row.award_mode .message { border-inline-start:3px dotted var(--js8); }
 .row.award_unconfirmed .message { border-inline-start:3px double var(--cw); }
 .row.award_band_mode .message,.row.award_extra .message { border-inline-start:3px solid var(--js8); }
-.pane.inactive:not(:has(.row)) { opacity:.35; }
+.pane.inactive:not(:has(.row, .tune-mode:not([hidden]))) { opacity:.35; }
 .pane.inactive:has(.row) .ph { opacity:.65; }
 .empty { color:var(--dim);margin:6px 8px;font-size:11px; }
 .legend { color:var(--mute);white-space:nowrap; }
@@ -204,7 +205,8 @@ dialog p:empty { display: none; }
 #preferences-form { min-width: 0; }
 #preferences-apply { margin-top: 22px; }
 #preferences-apply:not(:disabled) { background:#134e36;color:#ecfdf5;border-color:#1d6b4a; }
-#preferences-form input[type=checkbox] { width: auto; margin: 0; accent-color: var(--focus); }
+label[for=websdr-opt-in] { display:flex;align-items:center;gap:8px; }
+#source-form input[type=checkbox], #preferences-form input[type=checkbox] { width: auto; margin: 0; accent-color: var(--focus); }
 #preferences-form input[type=color] { padding: 2px; width: 100%; height: 32px; }
 #preferences-form .check-label { display: flex; gap: 8px; align-items: center; }
 .settings-status { display: grid; grid-template-columns: minmax(120px,auto) minmax(0,1fr); gap: 9px 12px; font-size: 12px; }

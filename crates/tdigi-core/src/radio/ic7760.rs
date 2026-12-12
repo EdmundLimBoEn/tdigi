@@ -21,6 +21,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+const CONTROL_ERROR: &str = "Radio control failed. Check the CI-V port and address.";
+const FREQUENCY_CHANGED: &str = "Radio frequency changed. Select the receiver again.";
+
 pub mod scope;
 pub mod simulator;
 
@@ -197,10 +200,10 @@ impl crate::source::IqSource for RadioAudioSource {
             if self
                 .radio
                 .with_radio(|radio| radio.frequency(&self.receiver))
-                .map_err(|_| "pending:ic7760.control_failed")?
+                .map_err(|_| CONTROL_ERROR)?
                 != self.frequency_hz
             {
-                return Err("pending:ic7760.frequency_changed".into());
+                return Err(FREQUENCY_CHANGED.into());
             }
             self.next_check = Instant::now() + Duration::from_secs(1);
         }
@@ -260,22 +263,15 @@ pub(crate) fn prepare_audio_receivers<T: Transport>(
     mappings: &[(ReceiverId, usize, i64)],
 ) -> Result<()> {
     if mappings.len() == 2 {
-        radio
-            .set_dual_watch(true)
-            .map_err(|_| "pending:ic7760.control_failed")?;
-        if !radio
-            .dual_watch()
-            .map_err(|_| "pending:ic7760.control_failed")?
-        {
-            return Err("pending:ic7760.dual_watch_failed".into());
+        radio.set_dual_watch(true).map_err(|_| CONTROL_ERROR)?;
+        if !radio.dual_watch().map_err(|_| CONTROL_ERROR)? {
+            return Err("Dual Watch failed. Check both receivers.".into());
         }
     }
     for (receiver, _, freq_hz) in mappings {
-        let observed = radio
-            .frequency(receiver)
-            .map_err(|_| "pending:ic7760.control_failed")?;
+        let observed = radio.frequency(receiver).map_err(|_| CONTROL_ERROR)?;
         if i64::try_from(observed).ok() != Some(*freq_hz) {
-            return Err("pending:ic7760.frequency_changed".into());
+            return Err(FREQUENCY_CHANGED.into());
         }
     }
     Ok(())
@@ -852,7 +848,7 @@ mod tests {
             prepare_audio_receivers(&mut radio, &bad)
                 .unwrap_err()
                 .to_string(),
-            "pending:ic7760.frequency_changed"
+            "Radio frequency changed. Select the receiver again."
         );
     }
 

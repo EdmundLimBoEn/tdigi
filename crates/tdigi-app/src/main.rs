@@ -21,6 +21,8 @@ use std::{
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+const QRZ_UNAVAILABLE: &str = "QRZ unavailable. Try again later.";
+
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW desktop")]
 struct Args {
@@ -162,7 +164,7 @@ async fn qrz_status(
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || service.status(&app))
         .await
-        .map_err(|_| "pending:qrz.unavailable")?
+        .map_err(|_| QRZ_UNAVAILABLE)?
 }
 
 #[tauri::command]
@@ -175,7 +177,7 @@ async fn save_qrz_key(
     let key = zeroize::Zeroizing::new(key);
     tauri::async_runtime::spawn_blocking(move || service.save(&app, key))
         .await
-        .map_err(|_| "pending:qrz.unavailable")?
+        .map_err(|_| QRZ_UNAVAILABLE)?
 }
 
 #[tauri::command]
@@ -186,7 +188,7 @@ async fn delete_qrz_key(
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || service.delete(&app))
         .await
-        .map_err(|_| "pending:qrz.unavailable")?
+        .map_err(|_| QRZ_UNAVAILABLE)?
 }
 
 #[tauri::command]
@@ -197,7 +199,7 @@ async fn sync_qrz(
     let service = service.inner().clone();
     tauri::async_runtime::spawn_blocking(move || service.sync(&app))
         .await
-        .map_err(|_| "pending:qrz.unavailable")?
+        .map_err(|_| QRZ_UNAVAILABLE)?
 }
 
 fn resource_dir(app: &AppHandle) -> Result<PathBuf, CommandError> {
@@ -365,8 +367,9 @@ fn select_band(
     controller: State<'_, Controller>,
     expected_revision: u64,
     meters: u16,
+    focus: Option<tdigi_core::decoder::Mode>,
 ) -> Result<Status, CommandError> {
-    controller.select_band(expected_revision, meters)
+    controller.select_band_mode(expected_revision, meters, focus)
 }
 
 #[tauri::command]

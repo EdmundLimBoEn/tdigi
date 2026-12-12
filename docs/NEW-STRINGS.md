@@ -439,17 +439,17 @@ Placeholder tokens only. Do not treat them as final copy.
 | `crates/tdigi-app/ui/index.html` | pending:websdr.url_placeholder | Empty-URL hint. |
 | `crates/tdigi-app/ui/index.html` | pending:websdr.password_label | Optional private-receiver password. |
 | `crates/tdigi-app/ui/index.html` | pending:websdr.opt_in_label | Per-server opt-in checkbox. |
-| `crates/tdigi-app/ui/index.html` | pending:websdr.one_slice | One connection is one slice. |
+| `crates/tdigi-app/ui/index.html` | pending:websdr.one_slice | One connection supports several modes. |
 | `crates/tdigi-app/ui/ipc.js` | pending:websdr.name | Toolbar and status name for this source. |
 | `crates/tdigi-app/src/picker.rs` | pending:websdr.opt_in | Reject selection without the checkbox. |
-| `crates/tdigi-core` | pending:websdr.url | Reject a URL that is not `ws://` or `wss://`. |
+| `crates/tdigi-core` | pending:websdr.url | Reject a malformed receiver address. |
 | `crates/tdigi-core` | pending:websdr.password | Reject a password that would break the auth line. |
 | `crates/tdigi-core` | pending:websdr.password_tls | A receiver password requires `wss://`. |
 | `crates/tdigi-core` | pending:websdr.http_redirect | The server redirected the WebSocket upgrade. The client did not follow it. |
 | `crates/tdigi-core` | pending:websdr.timeout | The receiver did not finish connecting or confirm the tune before the deadline. |
-| `crates/tdigi-core` | pending:websdr.freq_offset | The receiver advertises a frequency offset that this input does not support. |
+| `crates/tdigi-core` | pending:websdr.freq_offset | Invalid or changing receiver offset. |
 | `crates/tdigi-core` | pending:websdr.callsign | Reject an ident that is not a short callsign. |
-| `crates/tdigi-core` | pending:websdr.one_slice | Reject a second slice, a non-zero offset, or a band preset. |
+| `crates/tdigi-core` | pending:websdr.one_slice | Retired single-slice restriction. |
 | `crates/tdigi-core` | pending:websdr.rate | Reject a server rate the pipeline cannot use. |
 | `crates/tdigi-core` | pending:websdr.wideband | Reject a `/wb/` URL. |
 | `crates/tdigi-core` | pending:websdr.camp | Reject a camp query. |
@@ -486,3 +486,151 @@ failure report.
 | `packaging/ws/patches/jt9.f90:104` | `Invalid decoder option` | Reject invalid decoder options | Pending |
 | `packaging/ws/patches/jt9.f90:112` | `FFTW thread initialization failed` | FFTW initialization diagnostic | Pending |
 | `packaging/ws/patches/jt9.f90:121` | `Expected mono PCM16 12 kHz WAV` | Reject unsupported audio format | Pending |
+
+## Working English placeholders for Edmund to revise
+
+These replace the earlier raw keys. The receiver now supports multiple slices per connection.
+
+| Key | Placeholder |
+| --- | --- |
+| `dxcc.adif_file` | ADIF log |
+| `dxcc.band` | New band |
+| `dxcc.band_mode` | New band and mode |
+| `dxcc.country_csv` | Country list (CSV) |
+| `dxcc.country_dat` | Country prefixes (DAT) |
+| `dxcc.country_error` | Import failed. Check both country files and the 5 MB limit. |
+| `dxcc.country_import` | Import countries |
+| `dxcc.country_imported` | Country list updated. |
+| `dxcc.empty_import` | No contacts found. Check the ADIF file. |
+| `dxcc.entity` | New entity |
+| `dxcc.import` | Import log |
+| `dxcc.import_error` | Import failed. Check the ADIF file and storage permissions. |
+| `dxcc.imported` | Log imported. |
+| `dxcc.invalid_file` | Choose an ADIF file up to 64 MB. |
+| `dxcc.mode` | New mode |
+| `dxcc.store_error` | Logbook unavailable. Check storage permissions. |
+| `dxcc.too_many_queries` | Too many lookups. Request fewer contacts. |
+| `dxcc.unconfirmed` | Unconfirmed |
+| `example.option` | Example receiver |
+| `ic7760.address` | CI-V address |
+| `ic7760.audio_channel` | Input channel |
+| `ic7760.audio_default` | System default |
+| `ic7760.audio_device` | Audio input |
+| `ic7760.audio_rate_changed` | Audio rate changed. Select the input again. |
+| `ic7760.audio_scan` | Refresh inputs |
+| `ic7760.audio_unavailable` | Audio input unavailable. Use a build with audio support. |
+| `ic7760.baud` | Baud rate |
+| `ic7760.cli` | IC-7760 receiver |
+| `ic7760.control_failed` | Radio control failed. Check the CI-V port and address. |
+| `ic7760.dual_watch_failed` | Dual Watch failed. Check both receivers. |
+| `ic7760.frequency_changed` | Radio frequency changed. Select the receiver again. |
+| `ic7760.invalid_channels` | Invalid input channels. Choose separate channels for each receiver. |
+| `ic7760.invalid_settings` | Invalid radio settings. Check the port, address and baud rate. |
+| `ic7760.main` | Main |
+| `ic7760.multichannel_required` | Dual Watch needs a multichannel input. Select another device. |
+| `ic7760.no_iq_controls` | IQ controls unavailable. Tune on the radio. |
+| `ic7760.option` | Icom IC-7760 |
+| `ic7760.port` | Serial port |
+| `ic7760.receiver` | Receiver |
+| `ic7760.sub` | Sub |
+| `ic7760.usb_a` | USB A |
+| `ic7760.usb_b` | USB B |
+| `ic7760.usb_send_off` | Set USB SEND to OFF on the radio before connecting. |
+| `ic7760.use_radio_tuning` | Change frequency on the radio, then select the source again. |
+| `ic7760.virtual_port` | Virtual port |
+| `qrz.auth_error` | QRZ denied access. Check your API key. |
+| `qrz.busy` | Sync in progress. Try again shortly. |
+| `qrz.cache_error` | QRZ cache unavailable. Check storage permissions. |
+| `qrz.delete_key` | Delete key |
+| `qrz.heading` | QRZ Logbook |
+| `qrz.invalid_key` | Invalid QRZ key. Check the key and try again. |
+| `qrz.invalid_response` | Unexpected QRZ response. Try again later. |
+| `qrz.key_label` | Logbook API key |
+| `qrz.key_saved` | Key saved |
+| `qrz.keychain_unavailable` | Keychain unavailable. Unlock it and try again. |
+| `qrz.last_sync_label` | Last sync |
+| `qrz.loading` | Loading… |
+| `qrz.network_error` | QRZ connection failed. Check your network. |
+| `qrz.no_key` | No key saved. Enter a QRZ API key. |
+| `qrz.rate_limited` | QRZ request limit reached. Try again later. |
+| `qrz.save_key` | Save key |
+| `qrz.service_error` | QRZ service error. Try again later. |
+| `qrz.status_label` | Status |
+| `qrz.subscription_required` | A QRZ subscription with Logbook API access is required. |
+| `qrz.sync` | Sync logbook |
+| `qrz.unavailable` | QRZ unavailable. Try again later. |
+| `qrz.vuccGridNeeded` | New grid |
+| `qrz.vuccGridUnconfirmed` | Unconfirmed grid |
+| `qrz.wasUnconfirmedPossible` | Possible unconfirmed state |
+| `qrz.wazPossible` | Possible new zone |
+| `qrz.wazUnconfirmedPossible` | Possible unconfirmed zone |
+| `radio.audio.cancelled` | Audio capture cancelled. Start again to resume. |
+| `radio.audio.discontinuous_block` | Audio interrupted. Restart capture. |
+| `radio.audio.input_failed` | Audio capture failed. Check the input and permissions. |
+| `radio.audio.input_missing` | Audio input missing. Select an available input. |
+| `radio.audio.invalid_channels` | Invalid audio channel. Choose a channel on this input. |
+| `radio.audio.invalid_dial` | Invalid audio dial. Check the receiver frequency. |
+| `radio.audio.no_iq` | This input provides audio only. Select an IQ source for spectrum controls. |
+| `radio.audio.nonfinite_sample` | Invalid audio sample. Restart capture. |
+| `radio.audio.nonzero_offset` | Audio input requires zero offset. Tune on the radio. |
+| `radio.audio.receiver_unavailable` | Receiver unavailable. Check the audio input. |
+| `radio.audio.timeline_overflow` | Audio timeline exceeded its limit. Restart capture. |
+| `radio.audio.unsupported_format` | Unsupported audio format. Choose another input. |
+| `radio.driver.center` | Center frequency (Hz) |
+| `radio.driver.invalid` | Invalid driver settings. Check the receiver configuration. |
+| `radio.driver.invalid_json` | Invalid driver settings. Enter valid JSON. |
+| `radio.driver.no_gain` | Driver gain is fixed. Remove the gain setting. |
+| `radio.driver.rate` | Sample rate (S/s) |
+| `radio.driver.readback` | Receiver settings differ from the request. Check rate and center. |
+| `radio.driver.settings` | Driver settings (JSON) |
+| `radio.driver.summary` | Receiver driver |
+| `radio.driver.unavailable` | Driver unavailable. Select another source. |
+| `radio.loopback.option` | Loopback receiver |
+| `rigctld.frequency` | Invalid frequency. Check the radio range. |
+| `rigctld.invalid_config` | Invalid rigctld settings. Check the endpoint and timeout. |
+| `rigctld.invalid_reply` | Invalid rigctld response. Check the daemon version. |
+| `rigctld.mode` | Unsupported mode or filter. Check the radio settings. |
+| `rigctld.option` | Hamlib rigctld |
+| `rigctld.power` | Invalid power level. Check the radio settings. |
+| `rigctld.receiver` | Wrong receiver. Select the active VFO. |
+| `rigctld.rejected` | Radio rejected the command. Check Hamlib error |
+| `rigctld.timeout` | Radio timed out. Check the rigctld connection. |
+| `rigctld.transport` | Connection failed. Check the rigctld address and port. |
+| `websdr.backoff` | Receiver requested a pause. Try later. Reason |
+| `websdr.badp` | Access denied. Check your password and receiver permissions. Code |
+| `websdr.callsign` | Invalid station callsign. Check your station settings. |
+| `websdr.closed` | Receiver disconnected. Try connecting again. |
+| `websdr.compressed` | Compressed IQ is unsupported. Choose a regular KiwiSDR channel. |
+| `websdr.dial` | Frequency outside the receiver range. Check the band and receiver offset. |
+| `websdr.down` | Receiver offline. Try another receiver. Code |
+| `websdr.frame` | Invalid IQ frame. Reconnect to the receiver. |
+| `websdr.http_redirect` | Receiver redirected the connection. Enter the final address directly. |
+| `websdr.inactivity` | Receiver disconnected after inactivity. Reconnect. Code |
+| `websdr.name` | KiwiSDR / Web-888 |
+| `websdr.not_iq` | Expected IQ samples. Choose a regular KiwiSDR channel. |
+| `websdr.one_slice` | One connection can decode several modes. Choose Tune on an inactive mode to move the receiver. |
+| `websdr.opt_in` | Confirm permission to connect to this receiver. |
+| `websdr.opt_in_label` | Connect to this receiver and share my station callsign if set |
+| `websdr.option` | KiwiSDR / Web-888 |
+| `websdr.password` | Invalid receiver password. Check for spaces or control characters. |
+| `websdr.password_label` | Password (optional, HTTPS or WSS only) |
+| `websdr.password_tls` | A receiver password needs a secure connection. Use https:// or wss://. |
+| `websdr.rate` | Unsupported receiver sample rate. Try another receiver. |
+| `websdr.redirect` | Receiver redirected the connection. Check the new address before connecting to |
+| `websdr.sample` | Invalid IQ sample. Reconnect to the receiver. |
+| `websdr.timeout` | Receiver timed out. Check the address and try again. |
+| `websdr.tls` | Secure connection failed. Check the hostname and certificate. |
+| `websdr.too_busy` | Receiver full. Try later or choose another receiver. Code |
+| `websdr.url_label` | Receiver address |
+| `websdr.url_placeholder` | host:8073 or https://host |
+| websdr.url | Couldn't read that receiver address. Try host:8073 or http://host:8073. |
+| websdr.camp | Camp mode is unsupported. Open the regular receiver address. |
+| websdr.wideband | Wideband mode is unsupported. Use the regular receiver address. |
+| websdr.freq_offset | Receiver frequency offset changed or is invalid. Reconnect to check tuning. |
+| websdr.tune | Tune / Tune {mode} |
+| websdr.mode | No enabled frequency for this mode. Check Working Frequencies or choose another band. |
+| websdr.js8 | JS8Call needs the js8 and tdigi-js8-text helpers. Install both and restart TDIGI. |
+| websdr.controls | Use a band or mode button to tune this receiver. |
+| websdr.source | Choose a KiwiSDR source for this plan. |
+| websdr.mode_source | Mode tuning requires a KiwiSDR source. |
+| websdr.rate_change | Receiver sample rate changed. Reconnect to update the bandwidth. |

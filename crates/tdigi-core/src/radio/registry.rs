@@ -7,6 +7,8 @@ use crate::{
 use serde::Serialize;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+const INVALID_DRIVER: &str = "Invalid driver settings. Check the receiver configuration.";
+
 mod loopback;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -119,7 +121,7 @@ const DRIVERS: &[Driver] = &[
     Driver {
         manifest: receive_manifest(
             "webSdr",
-            "pending:websdr.option",
+            "KiwiSDR / Web-888",
             true,
             true,
             SampleRates::DeviceDependent,
@@ -132,7 +134,7 @@ const DRIVERS: &[Driver] = &[
     Driver {
         manifest: Manifest {
             id: "ic7760",
-            label: "pending:ic7760.option",
+            label: "Icom IC-7760",
             enabled: cfg!(feature = "audio-input"),
             visible: true,
             live: true,
@@ -191,7 +193,7 @@ pub fn open(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
     if let Some((rate, center, live)) = expected {
         let info = opened.info();
         if info.rate_hz != rate || info.rf_center_hz != center || opened.is_live() != live {
-            return Err("pending:radio.driver.readback".into());
+            return Err("Receiver settings differ from the request. Check rate and center.".into());
         }
     }
     Ok(opened)
@@ -211,22 +213,24 @@ pub fn validate_driver(source: &Source) -> Result<()> {
         ..
     } = source
     else {
-        return Err("pending:radio.driver.invalid".into());
+        return Err(INVALID_DRIVER.into());
     };
     if serde_json::to_vec(&settings.0)
-        .map_err(|_| "pending:radio.driver.invalid")?
+        .map_err(|_| INVALID_DRIVER)?
         .len()
         > 16_384
     {
-        return Err("pending:radio.driver.invalid".into());
+        return Err(INVALID_DRIVER.into());
     }
     let driver = DRIVERS
         .iter()
         .find(|driver| {
             driver.manifest.id == id && driver.validate.is_some() && driver.manifest.enabled
         })
-        .ok_or("pending:radio.driver.unavailable")?;
-    (driver.validate.ok_or("pending:radio.driver.unavailable")?)(source)
+        .ok_or("Driver unavailable. Select another source.")?;
+    (driver
+        .validate
+        .ok_or("Driver unavailable. Select another source.")?)(source)
 }
 
 #[cfg(feature = "audio-input")]
@@ -238,7 +242,7 @@ fn open_ic7760(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
             ..
         }
     ) {
-        return Err("pending:ic7760.multichannel_required".into());
+        return Err("Dual Watch needs a multichannel input. Select another device.".into());
     }
     let mut channels = open_ic7760_channels(source, cancel)?;
     Ok(channels.remove(0).1)
@@ -262,7 +266,7 @@ pub fn open_ic7760_channels(
         ..
     } = source
     else {
-        return Err("pending:ic7760.invalid_settings".into());
+        return Err("Invalid radio settings. Check the port, address and baud rate.".into());
     };
     let mut mappings = vec![(
         crate::radio::interfaces::ReceiverId(receiver),
@@ -287,25 +291,25 @@ pub fn open_ic7760_channels(
         || (mappings.len() == 2
             && (mappings[0].0 == mappings[1].0 || mappings[0].1 == mappings[1].1))
     {
-        return Err("pending:ic7760.invalid_channels".into());
+        return Err("Invalid input channels. Choose separate channels for each receiver.".into());
     }
     let serial = crate::radio::ic7760::SerialTransport::open(&port, baud)
-        .map_err(|_| "pending:ic7760.control_failed")?;
+        .map_err(|_| "Radio control failed. Check the CI-V port and address.")?;
     let mut radio = crate::radio::ic7760::Ic7760::new(serial, address);
     crate::radio::ic7760::prepare_audio_receivers(&mut radio, &mappings)?;
     if cancel.is_cancelled() {
-        return Err("pending:radio.audio.cancelled".into());
+        return Err("Audio capture cancelled. Start again to resume.".into());
     }
     let channels = mappings.iter().map(|(_, channel, _)| *channel).collect();
     let audio = crate::radio::audio_input::open_channels(audio_device, channels)
-        .map_err(|_| "pending:radio.audio.input_failed")?;
+        .map_err(|_| "Audio capture failed. Check the input and permissions.")?;
     let radio = crate::radio::ic7760::SharedRadio::new(radio);
     use crate::radio::interfaces::AudioSource;
     let mut result = Vec::with_capacity(mappings.len());
     for ((receiver, _, freq_hz), audio) in mappings.into_iter().zip(audio) {
         let started_utc = audio.started_utc();
         if audio.rate_hz() != rate {
-            return Err("pending:ic7760.audio_rate_changed".into());
+            return Err("Audio rate changed. Select the input again.".into());
         }
         let audio = crate::radio::audio::AudioDecodeSource::new(
             Box::new(audio),
@@ -327,7 +331,7 @@ pub fn open_ic7760_channels(
 
 #[cfg(not(feature = "audio-input"))]
 fn open_ic7760(_: Source, _: &Cancel) -> Result<Box<dyn IqSource>> {
-    Err("pending:ic7760.audio_unavailable".into())
+    Err("Audio input unavailable. Use a build with audio support.".into())
 }
 
 fn open_file(source: Source, _: &Cancel) -> Result<Box<dyn IqSource>> {
@@ -493,7 +497,10 @@ slices:
         let candidate = source("loopback", settings);
         assert!(!format!("{candidate:?}").contains("must-not-appear"));
         let error = validate_driver(&candidate).unwrap_err().to_string();
-        assert_eq!(error, "pending:radio.driver.invalid");
+        assert_eq!(
+            error,
+            "Invalid driver settings. Check the receiver configuration."
+        );
         for malformed in [
             serde_json::Value::Null,
             serde_json::json!([]),
