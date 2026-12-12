@@ -59,6 +59,9 @@ impl Mock {
                 let barrier = barrier.clone();
                 let disconnected = disconnected.clone();
                 peers.push(thread::spawn(move || {
+                    // macOS and Windows hand accepted sockets the listener's non-blocking
+                    // mode (Linux does not), so blocking reads would return WouldBlock.
+                    tcp.set_nonblocking(false).unwrap();
                     tcp.set_nodelay(true).unwrap();
                     tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
                     tcp.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -120,7 +123,11 @@ impl Mock {
 impl Drop for Mock {
     fn drop(&mut self) {
         self.stop.cancel();
-        self.worker.take().unwrap().join().unwrap();
+        let joined = self.worker.take().unwrap().join();
+        // A second panic while a failing test unwinds aborts the whole test binary.
+        if !thread::panicking() {
+            joined.unwrap();
+        }
     }
 }
 fn read(socket: &mut WebSocket<TcpStream>) -> String {
