@@ -645,7 +645,13 @@ fn smoke_observed(
     .map_err(|e| CommandError::new("Report", e, None))?;
     *path = None;
     drop(path);
-    if close_active || smoke.perf_endpoint.is_some() || smoke.kiwi_port.is_some() {
+    if smoke.kiwi_port.is_some() {
+        eprintln!(
+            "Kiwi smoke report saved with {} rows",
+            observation.rows.len()
+        );
+        close_after_receive(app, controller.inner().clone());
+    } else if close_active || smoke.perf_endpoint.is_some() {
         app.get_webview_window("main")
             .ok_or_else(|| CommandError::new("Window", "Main window missing", None))?
             .close()
@@ -757,6 +763,16 @@ fn publish(app: AppHandle, controller: Controller) {
     });
 }
 
+fn close_after_receive(app: AppHandle, controller: Controller) {
+    controller.close();
+    thread::spawn(move || {
+        while controller.working() {
+            thread::sleep(Duration::from_millis(50));
+        }
+        app.exit(0);
+    });
+}
+
 fn main() {
     let args = Args::parse();
     let verify_replay = args.replay.is_some() && args.smoke_report.is_some();
@@ -837,15 +853,10 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let app = window.app_handle().clone();
-                let controller = app.state::<Controller>().inner().clone();
-                controller.close();
-                thread::spawn(move || {
-                    while controller.working() {
-                        thread::sleep(Duration::from_millis(50));
-                    }
-                    app.exit(0);
-                });
+                close_after_receive(
+                    window.app_handle().clone(),
+                    window.state::<Controller>().inner().clone(),
+                );
             }
         })
         .invoke_handler(tauri::generate_handler![

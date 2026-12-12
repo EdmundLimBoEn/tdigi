@@ -1334,6 +1334,7 @@ mod tests {
         let done = report.clone();
         let mock = serve_with_timeout(Duration::from_secs(30), move |socket| {
             expect_handshake(socket, "SET auth t=kiwi p=", "SET ident_user=", "14074.000")?;
+            eprintln!("Kiwi IQ handshake completed");
             // Kiwi timestamps the end of the first frame on arrival. Repeat the
             // fixture on UTC slot boundaries so even a partial first slot is safe.
             let phase = (OffsetDateTime::now_utc().unix_timestamp_nanos() % 15_000_000_000 * 12000
@@ -1349,7 +1350,13 @@ mod tests {
                 }
                 let block: Vec<_> = samples.by_ref().take(512).collect();
                 let flags = if seq == 1 { 0x8c } else { 0x88 };
-                push(socket, Message::binary(snd(flags, seq, &block)))?;
+                if let Err(error) = push(socket, Message::binary(snd(flags, seq, &block))) {
+                    // The receiver can close between the report check and this write.
+                    if done.exists() {
+                        return Ok(());
+                    }
+                    return Err(format!("Kiwi frame {seq} before report: {error}"));
+                }
                 thread::sleep(Duration::from_millis(20));
             }
             Err("no desktop decode after two complete FT8 slots".into())
@@ -1369,6 +1376,12 @@ mod tests {
             if start.elapsed() > Duration::from_secs(60)
                 || (mock.thread.is_finished() && !report.exists())
             {
+                eprintln!(
+                    "Stopping desktop after {:?}, report present: {}, mock finished: {}",
+                    start.elapsed(),
+                    report.exists(),
+                    mock.thread.is_finished()
+                );
                 let _ = child.kill();
                 break child.wait().unwrap();
             }
