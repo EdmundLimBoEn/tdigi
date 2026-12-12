@@ -1,5 +1,12 @@
 # New or changed user-facing strings
 
+## macOS
+
+| Key | Context |
+| --- | --- |
+| `pending:macos.microphone` | Working placeholder in `Info.plist` for the microphone permission prompt. Edmund will rewrite it. |
+| `pending:macos.local_network` | Working placeholder in `Info.plist` for local receiver access on macOS 15 and later. Edmund will rewrite it. |
+
 ## rigctld CAT adapter
 
 These keys need Edmund's wording before the adapter is exposed in the UI.

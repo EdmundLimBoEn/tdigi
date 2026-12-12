@@ -1,6 +1,12 @@
 import { StationPreferences } from "./preferences.js";
 import { QrzSettings } from "./qrz.js";
 
+export function settingsShortcut(event, platform) {
+  const mac = platform.startsWith("Mac");
+  return event.key === "," && !event.altKey && !event.shiftKey && !event.isComposing &&
+    (mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey);
+}
+
 const el = id => document.getElementById(id);
 const number = id => el(id).valueAsNumber;
 const setValue = (id, value) => { el(id).value = value ?? ""; };
@@ -60,6 +66,10 @@ export class ReceiverSettings {
     el("profile").onchange = () => this.refresh();
     el("gain-mode").onchange = () => this.refresh();
     el("scan").onclick = () => this.scan();
+    el("ic7760-port").onfocus = async () => {
+      const ports = await this.invoke("list_serial_ports");
+      el("serial-ports").replaceChildren(...ports.map(port => new Option(port, port)));
+    };
     el("ic7760-audio-scan").onclick = () => this.scanAudio();
     el("source-form").onsubmit = event => {
       event.preventDefault();
