@@ -11,7 +11,7 @@
 <header class="titlebar">
   <div class="brand"><span class="logo" aria-hidden="true">TDG</span><strong>TDIGI</strong><span class="dim">Total Digital</span><span class="dim">·</span><span class="layout-tag">Contest</span></div>
   <div class="title-mid"><span id="dial" class="freq-big">—</span><span id="band" class="band-pill" hidden></span></div>
-  <div class="title-right"><span id="tx-state" role="status">pending:tx.idle</span><span id="tx-watchdog">pending:tx.watchdog_idle</span><button type="button" id="tx-arm">pending:tx.arm</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="pending:tx.stop_hotkey">pending:tx.stop</button><button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button></div>
+  <div class="title-right"><span id="tx-state" role="status">Not transmitting</span><span id="tx-watchdog">Watchdog off</span><button type="button" id="tx-arm">Arm TX</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button></div>
 </header>
 <div class="banner" id="swl">SWL MODE — RX ONLY, TX DISABLED</div>
 <div class="toolbar">
@@ -73,7 +73,7 @@
   </div>
 </footer>
 <dialog id="drawer" aria-labelledby="settings-title">
-  <div class="banner" id="swl-dialog">SWL MODE — RX ONLY, TX DISABLED</div><header><h2 id="settings-title">Receive settings</h2><button type="button" id="tx-stop-dialog" aria-keyshortcuts="Control+Alt+Shift+T" title="pending:tx.stop_hotkey">pending:tx.stop</button><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
+  <div class="banner" id="swl-dialog">SWL MODE — RX ONLY, TX DISABLED</div><header><h2 id="settings-title">Receive settings</h2><button type="button" id="tx-stop-dialog" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
   <nav id="settings-tabs" role="tablist" aria-label="Settings">
     <button type="button" role="tab" id="tab-general" aria-controls="panel-general" aria-selected="true">General</button>
     <button type="button" role="tab" id="tab-receiver" aria-controls="panel-receiver" aria-selected="false" tabindex="-1">Receiver</button>

@@ -755,7 +755,7 @@ impl Controller {
         {
             return Err(CommandError::new(
                 "Transmit",
-                "pending:tx.receiver_unavailable",
+                tdigi_core::transmit::text::RECEIVER_UNAVAILABLE,
                 None,
             ));
         }
@@ -764,7 +764,11 @@ impl Controller {
             .clone()
             .filter(|cancel| !cancel.is_cancelled())
             .ok_or_else(|| {
-                CommandError::new("Transmit", "pending:tx.receiver_unavailable", None)
+                CommandError::new(
+                    "Transmit",
+                    tdigi_core::transmit::text::RECEIVER_UNAVAILABLE,
+                    None,
+                )
             })?;
         let encoder = inner
             .state
@@ -772,14 +776,18 @@ impl Controller {
             .as_ref()
             .map(|effective| effective.decoder_path.clone())
             .ok_or_else(|| {
-                CommandError::new("Transmit", "pending:tx.receiver_unavailable", None)
+                CommandError::new(
+                    "Transmit",
+                    tdigi_core::transmit::text::RECEIVER_UNAVAILABLE,
+                    None,
+                )
             })?;
         let effective = inner.state.effective.as_ref().unwrap();
         let dial = effective.dial_hz;
         if effective.source == "ic7760" && effective.center_hz != dial {
             return Err(CommandError::new(
                 "Transmit",
-                "pending:tx.band_unavailable",
+                tdigi_core::transmit::text::BAND_UNAVAILABLE,
                 None,
             ));
         }
@@ -790,7 +798,7 @@ impl Controller {
         ) {
             return Err(CommandError::new(
                 "Transmit",
-                "pending:tx.band_unavailable",
+                tdigi_core::transmit::text::BAND_UNAVAILABLE,
                 None,
             ));
         }

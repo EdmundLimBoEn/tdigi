@@ -164,7 +164,7 @@ fn tx_status(_app: AppHandle) -> serde_json::Value {
     if let Some(tx) = _app.try_state::<transmit_session::TxSession>() {
         return serde_json::to_value(tx.status()).expect("transmit status is serializable");
     }
-    serde_json::json!({"active": false, "hotkeyReady": false, "watchdogArmed": false, "state": "pending:tx.hotkey_unavailable"})
+    serde_json::json!({"active": false, "hotkeyReady": false, "watchdogArmed": false, "state": tdigi_core::transmit::text::HOTKEY_UNAVAILABLE})
 }
 
 #[tauri::command]
@@ -172,7 +172,7 @@ fn tx_stop(app: AppHandle) -> Result<serde_json::Value, String> {
     #[cfg(feature = "audio-output")]
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
         tx.stop()
-            .map_err(|_| "pending:tx.release_unconfirmed".to_owned())?;
+            .map_err(|_| tdigi_core::transmit::text::RELEASE_UNCONFIRMED.to_owned())?;
     }
     Ok(tx_status(app))
 }
@@ -197,7 +197,7 @@ fn tx_arm(
         return Ok(serde_json::to_value(tx.status()).expect("transmit status is serializable"));
     }
     let _ = (app, controller, expected_revision, mode, licensed);
-    Err("pending:tx.hotkey_unavailable".into())
+    Err(tdigi_core::transmit::text::HOTKEY_UNAVAILABLE.into())
 }
 
 #[tauri::command]
@@ -217,16 +217,16 @@ fn tx_send(
             .map_err(|error| error.message)?;
         tx.queue(context, mode, &message, epoch).map_err(|error| {
             let text = error.to_string();
-            if text.starts_with("pending:tx.") {
+            if tdigi_core::transmit::text::is_transmit_message(&text) {
                 text
             } else {
-                "pending:tx.failed".into()
+                tdigi_core::transmit::text::FAILED.into()
             }
         })?;
         return Ok(serde_json::to_value(tx.status()).expect("transmit status is serializable"));
     }
     let _ = (app, controller, expected_revision, mode, message);
-    Err("pending:tx.hotkey_unavailable".into())
+    Err(tdigi_core::transmit::text::HOTKEY_UNAVAILABLE.into())
 }
 
 fn with_tx_quiesced<T>(
@@ -238,7 +238,11 @@ fn with_tx_quiesced<T>(
         let _configuration = tx.configuration_guard();
         if tx.status().active || tx.status().armed {
             tx.stop().map_err(|_| {
-                CommandError::new("Transmit", "pending:tx.release_unconfirmed", None)
+                CommandError::new(
+                    "Transmit",
+                    tdigi_core::transmit::text::RELEASE_UNCONFIRMED,
+                    None,
+                )
             })?;
         }
         return operation();

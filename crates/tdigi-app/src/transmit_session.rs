@@ -106,10 +106,10 @@ impl TxSession {
             .and_then(|job| job.controller.as_ref())
             .map(|controller| controller.state());
         let watchdog_armed = matches!(controller_state, Some(State::Keying | State::Transmitting));
-        let state = if inner.state == "pending:tx.scheduled" && watchdog_armed {
-            "pending:tx.transmitting"
+        let state = if inner.state == tdigi_core::transmit::text::SCHEDULED && watchdog_armed {
+            tdigi_core::transmit::text::TRANSMITTING
         } else if inner.state.is_empty() {
-            "pending:tx.idle"
+            tdigi_core::transmit::text::IDLE
         } else {
             inner.state
         };
@@ -130,14 +130,14 @@ impl TxSession {
             || settings.station.call.trim().is_empty()
             || !self.hotkey_ready.load(Ordering::Acquire)
         {
-            return Err("pending:tx.arm_required".into());
+            return Err(tdigi_core::transmit::text::ARM_REQUIRED.into());
         }
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         if expected_epoch == u64::MAX || self.stop_epoch() != expected_epoch {
-            return Err("pending:tx.stopped".into());
+            return Err(tdigi_core::transmit::text::STOPPED.into());
         }
         if inner.job.is_some() {
-            return Err("pending:tx.busy".into());
+            return Err(tdigi_core::transmit::text::BUSY.into());
         }
         inner.arm = Some((Instant::now() + Duration::from_secs(60), expected_epoch));
         Ok(())
@@ -159,43 +159,47 @@ impl TxSession {
         } = context;
         settings.normalize_validate()?;
         if !self.hotkey_ready.load(Ordering::Acquire) {
-            return Err("pending:tx.hotkey_unavailable".into());
+            return Err(tdigi_core::transmit::text::HOTKEY_UNAVAILABLE.into());
         }
         if !settings.transmit.enabled || settings.station.call.trim().is_empty() {
-            return Err("pending:tx.not_enabled_or_no_call".into());
+            return Err(tdigi_core::transmit::text::NOT_ENABLED_OR_NO_CALL.into());
         }
         if settings.transmit.output_device.is_empty() {
-            return Err("pending:tx.no_output".into());
+            return Err(tdigi_core::transmit::text::NO_OUTPUT.into());
         }
         if receiver_cancel.is_cancelled() {
-            return Err("pending:tx.receiver_unavailable".into());
+            return Err(tdigi_core::transmit::text::RECEIVER_UNAVAILABLE.into());
         }
         let ptt = match &settings.transmit.ptt {
             Some(TransmitPtt::Rigctld { address }) => PttTarget::Rigctld(address.parse()?, dial_hz),
             Some(TransmitPtt::Ic7760) => {
-                PttTarget::Ic7760(provider.ok_or("pending:tx.ptt_unavailable")?)
+                PttTarget::Ic7760(provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?)
             }
-            _ => return Err("pending:tx.ptt_unavailable".into()),
+            _ => return Err(tdigi_core::transmit::text::PTT_UNAVAILABLE.into()),
         };
         if !matches!(mode, Mode::Ft8 | Mode::Ft4) {
-            return Err("pending:tx.unsupported_mode".into());
+            return Err(tdigi_core::transmit::text::UNSUPPORTED_MODE.into());
         }
-        let message = StandardMessage::parse(text).map_err(|_| "pending:tx.invalid_message")?;
+        let message = StandardMessage::parse(text)
+            .map_err(|_| tdigi_core::transmit::text::INVALID_MESSAGE)?;
         let (id, cancel) =
             {
                 let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
                 if expected_epoch == u64::MAX || self.stop_epoch() != expected_epoch {
-                    return Err("pending:tx.stopped".into());
+                    return Err(tdigi_core::transmit::text::STOPPED.into());
                 }
                 if inner.job.is_some() {
-                    return Err("pending:tx.busy".into());
+                    return Err(tdigi_core::transmit::text::BUSY.into());
                 }
                 if !inner.arm.take().is_some_and(|(expiry, epoch)| {
                     expiry > Instant::now() && epoch == expected_epoch
                 }) {
-                    return Err("pending:tx.arm_required".into());
+                    return Err(tdigi_core::transmit::text::ARM_REQUIRED.into());
                 }
-                inner.next_id = inner.next_id.checked_add(1).ok_or("pending:tx.busy")?;
+                inner.next_id = inner
+                    .next_id
+                    .checked_add(1)
+                    .ok_or(tdigi_core::transmit::text::BUSY)?;
                 let id = inner.next_id;
                 let cancel = Cancel::new();
                 inner.job = Some(Job {
@@ -206,7 +210,7 @@ impl TxSession {
                     ptt_unconfirmed: false,
                     running: true,
                 });
-                inner.state = "pending:tx.preparing";
+                inner.state = tdigi_core::transmit::text::PREPARING;
                 (id, cancel)
             };
         let session = self.clone();
@@ -232,15 +236,15 @@ impl TxSession {
                 let result = session.run(id, cancel, request);
                 let _ = finished.send(());
                 if result.is_err() {
-                    session.set_state(id, "pending:tx.failed");
+                    session.set_state(id, tdigi_core::transmit::text::FAILED);
                 }
                 session.finish(id);
                 drop(guard);
             });
         if spawn.is_err() {
-            self.set_state(id, "pending:tx.failed");
+            self.set_state(id, tdigi_core::transmit::text::FAILED);
             self.finish(id);
-            return Err("pending:tx.failed".into());
+            return Err(tdigi_core::transmit::text::FAILED.into());
         }
         Ok(())
     }
@@ -263,14 +267,14 @@ impl TxSession {
             &cancel,
         )?;
         if cancel.is_cancelled() {
-            return Err("pending:tx.stopped".into());
+            return Err(tdigi_core::transmit::text::STOPPED.into());
         }
         let mut sink = CpalTxSink::open(settings.transmit.output_device.clone(), samples.clone())?;
         if cancel.is_cancelled() {
-            return Err("pending:tx.stopped".into());
+            return Err(tdigi_core::transmit::text::STOPPED.into());
         }
         if receiver_cancel.is_cancelled() {
-            return Err("pending:tx.receiver_unavailable".into());
+            return Err(tdigi_core::transmit::text::RECEIVER_UNAVAILABLE.into());
         }
         let ptt: Arc<dyn PttControl> = match ptt {
             PttTarget::Rigctld(address, dial) => Arc::new(RigctldPtt::for_dial(address, dial)?),
@@ -282,9 +286,9 @@ impl TxSession {
                 .job
                 .as_mut()
                 .filter(|job| job.id == id)
-                .ok_or("pending:tx.stopped")?;
+                .ok_or(tdigi_core::transmit::text::STOPPED)?;
             if job.cancel.is_cancelled() || receiver_cancel.is_cancelled() {
-                return Err("pending:tx.stopped".into());
+                return Err(tdigi_core::transmit::text::STOPPED.into());
             }
             job.ptt = Some(ptt.clone());
             job.ptt_unconfirmed = true;
@@ -300,16 +304,16 @@ impl TxSession {
                 .job
                 .as_mut()
                 .filter(|job| job.id == id)
-                .ok_or("pending:tx.stopped")?;
+                .ok_or(tdigi_core::transmit::text::STOPPED)?;
             if job.cancel.is_cancelled()
                 || receiver_cancel.is_cancelled()
                 || !self.hotkey_ready.load(Ordering::Acquire)
             {
-                return Err("pending:tx.stopped".into());
+                return Err(tdigi_core::transmit::text::STOPPED.into());
             }
             job.ptt_unconfirmed = false;
             job.controller = Some(controller.clone());
-            inner.state = "pending:tx.scheduled";
+            inner.state = tdigi_core::transmit::text::SCHEDULED;
         }
         let parity = match settings.transmit.parity {
             TransmitParity::Even => Parity::Even,
@@ -318,7 +322,7 @@ impl TxSession {
         let now = OffsetDateTime::now_utc();
         let schedule = schedule_slot(mode, parity, now, Instant::now())?;
         controller.transmit(&mut sink, &samples, schedule.audio_start)?;
-        self.set_state(id, "pending:tx.complete");
+        self.set_state(id, tdigi_core::transmit::text::COMPLETE);
         Ok(())
     }
 
@@ -337,7 +341,7 @@ impl TxSession {
             }
             let Some(job) = inner.job.as_ref() else {
                 if id.is_none() {
-                    inner.state = "pending:tx.stopped";
+                    inner.state = tdigi_core::transmit::text::STOPPED;
                 }
                 return Ok(());
             };
@@ -352,7 +356,7 @@ impl TxSession {
             let controller = job.controller.clone();
             let ptt = job.ptt.clone();
             let running = job.running;
-            inner.state = "pending:tx.stopped";
+            inner.state = tdigi_core::transmit::text::STOPPED;
             (job_id, controller, running, ptt)
         };
         let result = if let Some(control) = controller.1 {
@@ -366,10 +370,10 @@ impl TxSession {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
             if let Some(job) = inner.job.as_mut().filter(|job| job.id == controller.0) {
                 job.ptt_unconfirmed = true;
-                inner.state = "pending:tx.release_unconfirmed";
+                inner.state = tdigi_core::transmit::text::RELEASE_UNCONFIRMED;
             }
             let _ = error;
-            return Err("pending:tx.release_unconfirmed".into());
+            return Err(tdigi_core::transmit::text::RELEASE_UNCONFIRMED.into());
         }
         {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
@@ -388,7 +392,8 @@ impl TxSession {
         if inner.job.as_ref().is_some_and(|job| job.id == id)
             && !matches!(
                 inner.state,
-                "pending:tx.stopped" | "pending:tx.release_unconfirmed"
+                tdigi_core::transmit::text::STOPPED
+                    | tdigi_core::transmit::text::RELEASE_UNCONFIRMED
             )
         {
             inner.state = state;
@@ -411,7 +416,7 @@ impl TxSession {
                 });
             if unknown {
                 job.running = false;
-                inner.state = "pending:tx.release_unconfirmed";
+                inner.state = tdigi_core::transmit::text::RELEASE_UNCONFIRMED;
             } else {
                 removed = inner.job.take();
             }
@@ -591,7 +596,10 @@ mod tests {
             "CQ K0EDL OJ11",
             session.stop_epoch(),
         );
-        assert_eq!(result.unwrap_err().to_string(), "pending:tx.arm_required");
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            tdigi_core::transmit::text::ARM_REQUIRED
+        );
         assert!(!session.status().active);
         session.arm(&settings, true, session.stop_epoch()).unwrap();
         session.stop().unwrap();
@@ -634,7 +642,10 @@ mod tests {
         active.running = false;
         session.inner.lock().unwrap().job = Some(active);
         assert!(session.stop().is_err());
-        assert_eq!(session.status().state, "pending:tx.release_unconfirmed");
+        assert_eq!(
+            session.status().state,
+            tdigi_core::transmit::text::RELEASE_UNCONFIRMED
+        );
         assert!(session.status().active);
         ptt.fail.store(false, Ordering::SeqCst);
         session.stop().unwrap();
@@ -663,8 +674,8 @@ mod tests {
         session.inner.lock().unwrap().job = Some(active);
         session.stop().unwrap();
         assert!(cancel.is_cancelled());
-        session.set_state(7, "pending:tx.failed");
-        assert_eq!(session.status().state, "pending:tx.stopped");
+        session.set_state(7, tdigi_core::transmit::text::FAILED);
+        assert_eq!(session.status().state, tdigi_core::transmit::text::STOPPED);
         session.finish(7);
         assert!(!session.status().active);
     }
@@ -687,7 +698,7 @@ mod tests {
     fn stop_without_a_job_is_acknowledged() {
         let session = TxSession::default();
         session.stop().unwrap();
-        assert_eq!(session.status().state, "pending:tx.stopped");
+        assert_eq!(session.status().state, tdigi_core::transmit::text::STOPPED);
         assert!(!session.status().active);
     }
 

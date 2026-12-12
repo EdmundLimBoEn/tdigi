@@ -120,7 +120,7 @@ impl PttControl for RigctldPtt {
             let split = self.reply(b"s\n", deadline)?;
             let frequency = self.reply(b"f\n", deadline)?;
             if split != b"0" || std::str::from_utf8(&frequency)?.parse::<u64>()? != expected {
-                return Err("pending:tx.band_unavailable".into());
+                return Err(crate::transmit::text::BAND_UNAVAILABLE.into());
             }
         }
         if permit.generation != self.generation.load(Ordering::Acquire) {

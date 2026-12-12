@@ -707,7 +707,7 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
             if split.body.as_slice() != [0x0f, 0]
                 || civ::decode_frequency(&frequency.body[1..])? != expected
             {
-                return Err("pending:tx.band_unavailable".into());
+                return Err(crate::transmit::text::BAND_UNAVAILABLE.into());
             }
         }
         // Three minutes is the shortest documented CI-V timeout. It does not

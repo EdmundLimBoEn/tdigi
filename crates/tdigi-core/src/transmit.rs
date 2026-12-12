@@ -5,6 +5,7 @@ pub mod playback;
 pub mod resample;
 pub mod rigctld;
 pub mod safety;
+pub mod text;
 
 use crate::{Cancel, Result, decoder::Mode, decoder_process::ProcessTree};
 use std::{

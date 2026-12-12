@@ -324,7 +324,11 @@ pub fn open_ic7760_channels(
                 "cat" => crate::radio::interfaces::PttKind::Cat,
                 "rts" => crate::radio::interfaces::PttKind::SerialRts,
                 "dtr" => crate::radio::interfaces::PttKind::SerialDtr,
-                _ => return Err("pending:ic7760.invalid_settings".into()),
+                _ => {
+                    return Err(
+                        "Invalid radio settings. Check the port, address and baud rate.".into(),
+                    );
+                }
             },
         );
         result.push((receiver, Box::new(source) as Box<dyn IqSource>));

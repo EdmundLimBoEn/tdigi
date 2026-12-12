@@ -645,7 +645,7 @@ impl Settings {
             || self.transmit.level == 0.0
             || !(15..=60).contains(&self.transmit.watchdog_seconds)
         {
-            return Err("pending:tx.invalid_settings".into());
+            return Err(crate::transmit::text::INVALID_SETTINGS.into());
         }
         match &self.transmit.ptt {
             Some(TransmitPtt::Rigctld { address })
@@ -654,15 +654,15 @@ impl Settings {
                     .ok()
                     .is_none_or(|address| address.port() == 0 || address.ip().is_unspecified()) =>
             {
-                return Err("pending:tx.invalid_ptt_address".into());
+                return Err(crate::transmit::text::INVALID_PTT_ADDRESS.into());
             }
             Some(TransmitPtt::Serial { port, .. })
                 if port.is_empty() || !text_field(port, 1024) =>
             {
-                return Err("pending:tx.invalid_ptt_port".into());
+                return Err(crate::transmit::text::INVALID_PTT_PORT.into());
             }
             Some(TransmitPtt::Serial { .. } | TransmitPtt::Vox) if self.transmit.enabled => {
-                return Err("pending:tx.ptt_unavailable".into());
+                return Err(crate::transmit::text::PTT_UNAVAILABLE.into());
             }
             _ => {}
         }

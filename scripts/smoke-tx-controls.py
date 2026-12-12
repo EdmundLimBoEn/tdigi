@@ -111,7 +111,7 @@ def main():
                     time.sleep(0.1)
                 assert report.is_file(), "TDIGI did not write its smoke report"
                 observation = json.loads(report.read_text())
-                assert observation["layout"]["txState"] == "pending:tx.stopped", observation["layout"]
+                assert observation["layout"]["txState"] == "Stopped", observation["layout"]
                 assert process.wait(timeout=10) == 0
             finally:
                 if display:

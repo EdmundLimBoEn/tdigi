@@ -3,7 +3,7 @@ import { Feed } from "./feed.js";
 import { Scope } from "./spectrum.js";
 import { ListenControls } from "./listen.js";
 import { ReceiverSettings, settingsShortcut } from "./settings.js";
-import { TransmitControls } from "./transmit.js";
+import { TransmitControls, TX_TEXT } from "./transmit.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -22,13 +22,13 @@ const feed = new Feed(), scope = new Scope();
 const listener = new ListenControls(scope, invoke, () => state, render);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
 el("tx-arm").onclick = async () => {
-  if (!state || !window.confirm("pending:tx.licence_confirmation")) return;
+  if (!state || !window.confirm(TX_TEXT.licenceConfirmation)) return;
   const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
   if (!mode) return;
   try {
     tx.render(await invoke("tx_arm", {expectedRevision: state.configRevision, mode, licensed: true}));
   } catch (_) {
-    el("tx-state").textContent = "pending:tx.arm_required";
+    el("tx-state").textContent = TX_TEXT.armRequired;
   }
 };
 
