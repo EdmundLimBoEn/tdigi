@@ -34,6 +34,8 @@ jobs:
         run: |
           brew install gcc fftw boost ninja dylibbundler
           bash packaging/macos/stage-decoder.sh
+          echo "TDIGI_FT8SIM=$PWD/packaging/generated/macos/ft8sim" >> "$GITHUB_ENV"
+          echo "TDIGI_JT9=$PWD/packaging/generated/macos/decoders/ws/jt9" >> "$GITHUB_ENV"
       - run: cargo test --locked --release --workspace
       - name: Exercise native Keychain with a disposable service
         run: |

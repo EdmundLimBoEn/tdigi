@@ -11,13 +11,14 @@ if [[ ! -x "$FC" ]]; then
   compilers=("$(brew --prefix gcc)"/bin/gfortran-*)
   export FC="${compilers[0]}"
 fi
-cmake -S "$source_dir" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+cmake -S "$source_dir" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DTDIGI_BUILD_SIMULATORS=ON \
   -DCMAKE_PREFIX_PATH="$(brew --prefix fftw);$(brew --prefix boost)"
 cmake --build "$work/build" --parallel 3
 ctest --test-dir "$work/build" --output-on-failure
 
 dest="$PWD/packaging/generated/macos/decoders/ws"
 mkdir -p "$dest"
+cp "$work/build/ft8sim" packaging/generated/macos/
 cp "$work/build/jt9" "$source_dir"/{COPYING,COPYING.outer,AUTHORS,README.md} "$dest/"
 dylibbundler -od -b -x "$dest/jt9" -d "$dest/lib" -p @executable_path/lib/ \
   -s "$(dirname "$("$FC" -print-file-name=libgfortran.dylib)")" -s "$(brew --prefix fftw)/lib"
