@@ -464,7 +464,7 @@ fn pcm_supported(config: &SupportedStreamConfig) -> bool {
         )
 }
 
-fn select_config(
+pub(crate) fn select_config(
     default: SupportedStreamConfig,
     ranges: impl IntoIterator<Item = SupportedStreamConfigRange>,
 ) -> Result<SupportedStreamConfig> {

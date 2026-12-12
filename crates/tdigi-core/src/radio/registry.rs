@@ -257,6 +257,7 @@ pub fn open_ic7760_channels(
         port,
         baud,
         address,
+        ptt_method,
         audio_device,
         audio_channel,
         receiver,
@@ -323,6 +324,16 @@ pub fn open_ic7760_channels(
             radio.clone(),
             receiver.clone(),
             freq_hz as u64,
+            match ptt_method.as_str() {
+                "cat" => crate::radio::interfaces::PttKind::Cat,
+                "rts" => crate::radio::interfaces::PttKind::SerialRts,
+                "dtr" => crate::radio::interfaces::PttKind::SerialDtr,
+                _ => {
+                    return Err(
+                        "Invalid radio settings. Check the port, address and baud rate.".into(),
+                    );
+                }
+            },
         );
         result.push((receiver, Box::new(source) as Box<dyn IqSource>));
     }

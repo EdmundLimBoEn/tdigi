@@ -8,6 +8,7 @@ use std::{
     io::{self, BufReader, Read, Write},
     net::{TcpStream, ToSocketAddrs},
     path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use time::OffsetDateTime;
@@ -71,6 +72,9 @@ pub trait IqSource: Send {
     /// Real-valued AF adapted for decoding has no independently tunable IQ span.
     fn is_audio(&self) -> bool {
         false
+    }
+    fn ptt_provider(&self) -> Option<Arc<dyn crate::radio::interfaces::PttProvider>> {
+        None
     }
     fn tuning_capability(&self) -> TuningCapability {
         TuningCapability::Fixed

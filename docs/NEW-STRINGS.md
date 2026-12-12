@@ -1,5 +1,41 @@
 # New or changed user-facing strings
 
+## Transmit controls
+
+Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core/src/transmit/text.rs` and `TX_TEXT` in `crates/tdigi-app/ui/transmit.js`.
+
+| Key | Placeholder | Context |
+| --- | --- | --- |
+| `tx.idle` | Not transmitting | No transmission is active. |
+| `tx.watchdog_idle` | Watchdog off | Watchdog is not currently armed. |
+| `tx.watchdog_armed` | Watchdog on | Watchdog is armed during PTT and audio transmission. |
+| `tx.arm` | Arm TX | Arm button for one transmission. |
+| `tx.armed` | Armed for one transmission | Arm is active for one transmission. |
+| `tx.stop` | Stop TX | Always-visible stop button, also shown in the settings dialog. |
+| `tx.stop_hotkey` | Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland. | Global stop shortcut, Ctrl+Alt+Shift+T. Linux Wayland does not currently support this shortcut. |
+| `tx.licence_confirmation` | Confirm you hold an amateur licence that covers this band and mode. Arm one transmission? | Licence attestation shown before arming. |
+| `tx.arm_required` | Arm TX before sending. | Send attempted without a valid arm. |
+| `tx.status_unavailable` | Transmit status unavailable. | Transmit status cannot be retrieved. |
+| `tx.hotkey_unavailable` | Transmit unavailable: the stop shortcut could not be registered. | The global stop hotkey could not be registered, so transmit is unavailable. |
+| `tx.release_unconfirmed` | PTT release not confirmed. Press Stop again. | PTT release or audio stop could not be confirmed; retry stop. |
+| `tx.transmitting` | Transmitting | PTT keying or audio transmission is in progress. |
+| `tx.stopped` | Stopped | The operator stopped the transmission. |
+| `tx.busy` | A transmission is already active. | A transmission is already active. |
+| `tx.not_enabled_or_no_call` | Transmit is off or no callsign is set. | Transmit is disabled or the station callsign is empty. |
+| `tx.no_output` | Choose a transmit audio output. | No transmit audio output device has been selected. |
+| `tx.receiver_unavailable` | Receiver unavailable. Start receiving and try again. | The current receive session is unavailable, stale, or changing. |
+| `tx.ptt_unavailable` | PTT unavailable. Check the PTT settings. | The selected PTT backend is not available. |
+| `tx.unsupported_mode` | This mode cannot transmit. | The requested mode has no transmit encoder. |
+| `tx.invalid_message` | This message cannot be sent in this mode. | The message cannot be encoded as a supported standard message. |
+| `tx.preparing` | Preparing transmission | The application is preparing a transmission. |
+| `tx.failed` | Transmission failed. | The transmission failed before completion. |
+| `tx.scheduled` | Waiting for the next slot | A transmission is waiting for its UTC slot. |
+| `tx.complete` | Transmission complete | The transmission completed and PTT was released. |
+| `tx.band_unavailable` | Transmit is not allowed on this frequency. | Dial or offset is outside the allowed transmit band, or the IC-7760 dial moved. |
+| `tx.invalid_settings` | Invalid transmit settings. Check level, offset, watchdog and device. | Transmit audio level, offset, watchdog, or device identifier is invalid. |
+| `tx.invalid_ptt_address` | Invalid rigctld address. Use a numeric IP and port. | The rigctld PTT address is not a numeric socket address. |
+| `tx.invalid_ptt_port` | Invalid PTT serial port. | The serial PTT port is empty or contains invalid text. |
+
 ## macOS
 
 | Key | Context |

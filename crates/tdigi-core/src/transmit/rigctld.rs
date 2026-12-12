@@ -21,6 +21,7 @@ pub struct RigctldPtt {
     id: PttControllerId,
     generation: AtomicU64,
     operation: Mutex<()>,
+    expected_dial: Option<u64>,
 }
 
 impl RigctldPtt {
@@ -30,7 +31,14 @@ impl RigctldPtt {
             id: allocate_ptt_controller_id()?,
             generation: AtomicU64::new(0),
             operation: Mutex::new(()),
+            expected_dial: None,
         })
+    }
+
+    pub fn for_dial(address: SocketAddr, dial: u64) -> Result<Self> {
+        let mut ptt = Self::new(address)?;
+        ptt.expected_dial = Some(dial);
+        Ok(ptt)
     }
 
     fn lock(&self, deadline: Instant) -> Result<MutexGuard<'_, ()>> {
@@ -46,7 +54,7 @@ impl RigctldPtt {
         }
     }
 
-    fn command(&self, key: bool, deadline: Instant) -> Result<()> {
+    fn reply(&self, request: &[u8], deadline: Instant) -> Result<Vec<u8>> {
         let remaining = || {
             deadline
                 .checked_duration_since(Instant::now())
@@ -54,7 +62,6 @@ impl RigctldPtt {
                 .ok_or("PTT control timed out")
         };
         let mut socket = TcpStream::connect_timeout(&self.address, remaining()?)?;
-        let request = if key { b"T 1\n" } else { b"T 0\n" };
         let mut written = 0;
         while written < request.len() {
             socket.set_write_timeout(Some(remaining()?))?;
@@ -72,19 +79,23 @@ impl RigctldPtt {
                 return Err("PTT control closed during reply".into());
             }
             if byte[0] == b'\n' {
-                return if reply == b"RPRT 0" || reply == b"RPRT 0\r" {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "PTT control rejected command: {:?}",
-                        String::from_utf8_lossy(&reply)
-                    )
-                    .into())
-                };
+                if reply.last() == Some(&b'\r') {
+                    reply.pop();
+                }
+                return Ok(reply);
             }
             reply.push(byte[0]);
         }
         Err("PTT control reply too long".into())
+    }
+
+    fn command(&self, key: bool, deadline: Instant) -> Result<()> {
+        let request = if key { b"T 1\n" } else { b"T 0\n" };
+        if self.reply(request, deadline)? == b"RPRT 0" {
+            Ok(())
+        } else {
+            Err("PTT control rejected command".into())
+        }
     }
 }
 
@@ -103,6 +114,16 @@ impl PttControl for RigctldPtt {
         if permit.controller_id != self.id
             || permit.generation != self.generation.load(Ordering::Acquire)
         {
+            return Err("PTT key superseded".into());
+        }
+        if let Some(expected) = self.expected_dial {
+            let split = self.reply(b"s\n", deadline)?;
+            let frequency = self.reply(b"f\n", deadline)?;
+            if split != b"0" || std::str::from_utf8(&frequency)?.parse::<u64>()? != expected {
+                return Err(crate::transmit::text::BAND_UNAVAILABLE.into());
+            }
+        }
+        if permit.generation != self.generation.load(Ordering::Acquire) {
             return Err("PTT key superseded".into());
         }
         self.command(true, deadline)?;
@@ -126,6 +147,60 @@ mod tests {
         net::TcpListener,
         sync::{Arc, mpsc},
     };
+
+    #[test]
+    fn mismatched_rig_dial_cannot_key() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ptt = RigctldPtt::for_dial(listener.local_addr().unwrap(), 14_074_000).unwrap();
+        let server = thread::spawn(move || {
+            for (expected, response) in
+                [("s\n", b"0\n".as_slice()), ("f\n", b"7000000\n".as_slice())]
+            {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                assert_eq!(line, expected);
+                socket.write_all(response).unwrap();
+            }
+            listener.set_nonblocking(true).unwrap();
+            listener
+        });
+        let result = ptt.key(
+            ptt.prepare_key().unwrap(),
+            Instant::now() + Duration::from_secs(2),
+        );
+        assert!(result.is_err());
+        let listener = server.join().unwrap();
+        assert!(listener.accept().is_err());
+    }
+
+    #[test]
+    fn matching_rig_dial_can_key_and_release() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ptt = RigctldPtt::for_dial(listener.local_addr().unwrap(), 14_074_000).unwrap();
+        let server = thread::spawn(move || {
+            for (expected, response) in [
+                ("s\n", b"0\n".as_slice()),
+                ("f\n", b"14074000\n".as_slice()),
+                ("T 1\n", b"RPRT 0\n".as_slice()),
+                ("T 0\n", b"RPRT 0\n".as_slice()),
+            ] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&socket).read_line(&mut line).unwrap();
+                assert_eq!(line, expected);
+                socket.write_all(response).unwrap();
+            }
+        });
+        ptt.key(
+            ptt.prepare_key().unwrap(),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+        ptt.release(Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        server.join().unwrap();
+    }
 
     #[test]
     fn key_and_release_reach_rigctld_and_invalidate_old_permits() {

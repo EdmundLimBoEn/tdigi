@@ -4,6 +4,7 @@ import { Feed } from "./feed.js";
 import { Scope } from "./spectrum.js";
 import { ListenControls } from "./listen.js";
 import { ReceiverSettings, settingsShortcut } from "./settings.js";
+import { TransmitControls, TX_TEXT } from "./transmit.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -26,6 +27,20 @@ const feed = new Feed(mode => {
 }), scope = new Scope();
 const kiwiSlices = new KiwiSlices(el("kiwi-slices"));
 const listener = new ListenControls(scope, invoke, () => state, render);
+const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
+el("tx-arm").onclick = async () => {
+  if (!state || !window.confirm(TX_TEXT.licenceConfirmation)) return;
+  const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
+  if (!mode) return;
+  try {
+    tx.render(await invoke("tx_arm", {expectedRevision: state.configRevision, mode, licensed: true}));
+  } catch (_) {
+    el("tx-state").textContent = TX_TEXT.armRequired;
+  }
+};
+
+void tx.refresh();
+setInterval(() => { void tx.refresh(); }, 500);
 let awardRequest = 0;
 
 async function refreshAwards() {
@@ -407,6 +422,8 @@ function observeLayout() {
       return { x: r.x + r.width / 2, y: r.y + r.height / 2, disabled: button.disabled };
     })(),
     dial: el("dial").textContent,
+    txState: el("tx-state").textContent,
+    txWatchdog: el("tx-watchdog").textContent,
     status: document.querySelector(".statusbar").innerText,
     gridColumns: getComputedStyle(el("panels")).gridTemplateColumns,
     txControls: txControls().map(node => node.outerHTML)

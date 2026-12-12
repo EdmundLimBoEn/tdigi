@@ -156,7 +156,9 @@ def assert_layout(data, expected_slices, expected_band):
         if not panel["slices"]:
             assert panel["meta"] == "Inactive" and not panel["rows"], panel
     assert "UTC" in layout["status"] and "SGT" in layout["status"] and "Center" in layout["status"], layout
-    assert not layout["txControls"], layout["txControls"]
+    controls = layout["txControls"]
+    assert len(controls) == 3 and all(any(f'id="{name}"' in control for control in controls)
+                                      for name in ("tx-arm", "tx-stop", "tx-stop-dialog")), controls
 
 idle = run(None, "idle.json")
 assert idle["phase"] == "idle" and not idle["rows"], idle

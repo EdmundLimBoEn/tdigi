@@ -6,7 +6,7 @@ use crate::{
     civ::{self, Event, ExpectedReply, Frame, Parsed, Parser, Session},
     radio::interfaces::{
         DataMode, MeterControl, Meters, PowerSetting, PttControl, PttControllerId, PttKind,
-        PttPermit, ReceiverControl, ReceiverId, ReceiverState, RigControl, RigState,
+        PttPermit, PttProvider, ReceiverControl, ReceiverId, ReceiverState, RigControl, RigState,
         allocate_ptt_controller_id,
     },
 };
@@ -21,9 +21,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(feature = "audio-input")]
+#[cfg(any(feature = "audio-input", test))]
 const CONTROL_ERROR: &str = "Radio control failed. Check the CI-V port and address.";
-#[cfg(feature = "audio-input")]
+#[cfg(any(feature = "audio-input", test))]
 const FREQUENCY_CHANGED: &str = "Radio frequency changed. Select the receiver again.";
 
 pub mod scope;
@@ -160,6 +160,7 @@ pub struct RadioAudioSource {
     receiver: ReceiverId,
     frequency_hz: u64,
     next_check: Instant,
+    ptt_kind: PttKind,
 }
 
 #[cfg(feature = "audio-input")]
@@ -169,6 +170,7 @@ impl RadioAudioSource {
         radio: SharedRadio<SerialTransport>,
         receiver: ReceiverId,
         frequency_hz: u64,
+        ptt_kind: PttKind,
     ) -> Self {
         Self {
             audio,
@@ -176,6 +178,7 @@ impl RadioAudioSource {
             receiver,
             frequency_hz,
             next_check: Instant::now() + Duration::from_secs(1),
+            ptt_kind,
         }
     }
 }
@@ -190,6 +193,13 @@ impl crate::source::IqSource for RadioAudioSource {
     }
     fn is_audio(&self) -> bool {
         true
+    }
+    fn ptt_provider(&self) -> Option<Arc<dyn PttProvider>> {
+        Some(Arc::new(Ic7760PttProvider {
+            radio: self.radio.clone(),
+            kind: self.ptt_kind,
+            expected_dial: Some(self.frequency_hz),
+        }))
     }
     fn centre_provenance(&self) -> crate::radio::CentreProvenance {
         crate::radio::CentreProvenance::Verified
@@ -259,7 +269,7 @@ pub struct Ic7760<T: Transport> {
 }
 
 /// Enable dual watch when needed and verify each configured dial before capture.
-#[cfg(feature = "audio-input")]
+#[cfg(any(feature = "audio-input", test))]
 pub(crate) fn prepare_audio_receivers<T: Transport>(
     radio: &mut Ic7760<T>,
     mappings: &[(ReceiverId, usize, i64)],
@@ -531,11 +541,38 @@ struct PttInner<T: PttTransport> {
     generation: AtomicU64,
     known_released: AtomicBool,
     kind: PttKind,
+    expected_dial: Option<u64>,
 }
 
 /// A transmit handle is constructed only after the caller explicitly enables TX.
 pub struct PttHandle<T: PttTransport> {
     inner: Arc<PttInner<T>>,
+}
+
+pub struct Ic7760PttProvider<T: PttTransport> {
+    radio: SharedRadio<T>,
+    kind: PttKind,
+    expected_dial: Option<u64>,
+}
+
+impl<T: PttTransport> Ic7760PttProvider<T> {
+    pub fn new(radio: SharedRadio<T>, kind: PttKind) -> Self {
+        Self {
+            radio,
+            kind,
+            expected_dial: None,
+        }
+    }
+}
+
+impl<T: PttTransport + 'static> PttProvider for Ic7760PttProvider<T> {
+    fn acquire(&self) -> Result<Arc<dyn PttControl>> {
+        Ok(Arc::new(PttHandle::enable_shared_at_dial(
+            self.radio.clone(),
+            self.kind,
+            self.expected_dial,
+        )?))
+    }
 }
 
 impl<T: PttTransport> Clone for PttHandle<T> {
@@ -552,6 +589,14 @@ impl<T: PttTransport> PttHandle<T> {
     }
 
     pub fn enable_shared(shared: SharedRadio<T>, kind: PttKind) -> Result<Self> {
+        Self::enable_shared_at_dial(shared, kind, None)
+    }
+
+    fn enable_shared_at_dial(
+        shared: SharedRadio<T>,
+        kind: PttKind,
+        expected_dial: Option<u64>,
+    ) -> Result<Self> {
         if !matches!(kind, PttKind::Cat | PttKind::SerialRts | PttKind::SerialDtr) {
             return Err("unsupported IC-7760 PTT method".into());
         }
@@ -586,6 +631,7 @@ impl<T: PttTransport> PttHandle<T> {
                 generation: AtomicU64::new(0),
                 known_released: AtomicBool::new(true),
                 kind,
+                expected_dial,
             }),
         })
     }
@@ -652,6 +698,15 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
             || permit.generation != self.inner.generation.load(Ordering::SeqCst)
         {
             return Err("PTT permit invalidated".into());
+        }
+        if let Some(expected) = self.inner.expected_dial {
+            let split = radio.exchange(&[0x0f], ExpectedReply::Data(vec![0x0f]), deadline)?;
+            let frequency = radio.exchange(&[0x03], ExpectedReply::Data(vec![0x03]), deadline)?;
+            if split.body.as_slice() != [0x0f, 0]
+                || civ::decode_frequency(&frequency.body[1..])? != expected
+            {
+                return Err(crate::transmit::text::BAND_UNAVAILABLE.into());
+            }
         }
         // Three minutes is the shortest documented CI-V timeout. It does not
         // apply to USB SEND, so RTS/DTR still needs an independent timeout.
@@ -832,7 +887,36 @@ mod tests {
     use super::*;
     use simulator::Simulator;
 
-    #[cfg(feature = "audio-input")]
+    #[test]
+    fn guarded_ptt_rejects_split_or_changed_dial() {
+        let shared = SharedRadio::new(Ic7760::new(Simulator::default(), ADDRESS));
+        let ptt = PttHandle::enable_shared_at_dial(shared.clone(), PttKind::Cat, Some(14_074_000))
+            .unwrap();
+        shared.with_radio(|radio| radio.set_split(true)).unwrap();
+        assert!(
+            ptt.key(
+                ptt.prepare_key().unwrap(),
+                Instant::now() + Duration::from_secs(1)
+            )
+            .is_err()
+        );
+        assert!(!shared.with_radio(|radio| radio.tx_active()).unwrap());
+        shared
+            .with_radio(|radio| {
+                radio.set_split(false)?;
+                radio.set_frequency(14_075_000)
+            })
+            .unwrap();
+        assert!(
+            ptt.key(
+                ptt.prepare_key().unwrap(),
+                Instant::now() + Duration::from_secs(1)
+            )
+            .is_err()
+        );
+        assert!(!shared.with_radio(|radio| radio.tx_active()).unwrap());
+    }
+
     #[test]
     fn dual_audio_preparation_enables_dual_watch_and_verifies_both_dials() {
         let mut radio = Ic7760::new(Simulator::default(), ADDRESS);
