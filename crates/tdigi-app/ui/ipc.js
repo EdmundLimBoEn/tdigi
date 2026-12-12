@@ -2,7 +2,7 @@ import { awardQuery, bandFor, sessionPlan, displayPlan, groupedFreq } from "./mo
 import { Feed } from "./feed.js";
 import { Scope } from "./spectrum.js";
 import { ListenControls } from "./listen.js";
-import { ReceiverSettings } from "./settings.js";
+import { ReceiverSettings, settingsShortcut } from "./settings.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -77,6 +77,11 @@ const drawer = new ReceiverSettings(invoke, () => state, render, updateControls,
   }
   feed.setPreferences(snapshot);
   updateStation();
+});
+document.addEventListener("keydown", event => {
+  if (event.defaultPrevented || !settingsShortcut(event, navigator.platform)) return;
+  event.preventDefault();
+  if (!event.repeat && !document.querySelector("dialog[open]")) el("settings").click();
 });
 function updateStation() {
   const settings = drawer.preferences.snapshot?.settings;

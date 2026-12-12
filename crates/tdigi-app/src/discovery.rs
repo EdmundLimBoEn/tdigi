@@ -8,10 +8,15 @@ fn executable(path: &Path) -> Option<PathBuf> {
 
 #[cfg(not(windows))]
 fn standard_locations() -> Vec<PathBuf> {
-    ["/usr/local/bin", "/usr/bin"]
-        .into_iter()
-        .map(PathBuf::from)
-        .collect()
+    [
+        #[cfg(target_os = "macos")]
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect()
 }
 
 #[cfg(windows)]
@@ -159,6 +164,19 @@ fn discover_with_locations(
 pub(crate) mod tests {
     use super::*;
     use std::fs;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn packaged_decoder() {
+        let Some(root) = std::env::var_os("TDIGI_TEST_RESOURCES") else {
+            return;
+        };
+        let root = Path::new(&root);
+        assert_eq!(
+            discover_with_locations(root, [], Vec::new, None).unwrap(),
+            root.join("decoders/ws/jt9").canonicalize().unwrap()
+        );
+    }
+
     pub(crate) fn create(path: &Path) -> PathBuf {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         #[cfg(windows)]

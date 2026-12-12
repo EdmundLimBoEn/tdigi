@@ -1,5 +1,11 @@
 # New or changed user-facing strings
 
+## macOS
+
+| Key | Context |
+| --- | --- |
+| `pending:macos.microphone` | macOS microphone permission prompt for receiving audio from the selected input, including USB radio audio. |
+
 ## rigctld CAT adapter
 
 These keys need Edmund's wording before the adapter is exposed in the UI.

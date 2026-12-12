@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../../packaging/generated/macos/decoders/ws/": "decoders/ws/",
+      "../../LICENSE": "LICENSE"
+    }
+  }
+}

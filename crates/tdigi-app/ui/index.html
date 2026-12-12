@@ -120,7 +120,8 @@
       <fieldset id="ic7760-fields" data-source-kind="ic7760" hidden disabled>
         <p>pending:ic7760.usb_send_off</p>
         <label for="ic7760-port">pending:ic7760.port</label>
-        <input id="ic7760-port" type="text" spellcheck="false" required>
+        <datalist id="serial-ports"></datalist>
+        <input id="ic7760-port" list="serial-ports" type="text" spellcheck="false" required>
         <label for="ic7760-virtual-port">pending:ic7760.virtual_port</label>
         <select id="ic7760-virtual-port"><option value="a">pending:ic7760.usb_a</option><option value="b">pending:ic7760.usb_b</option></select>
         <label for="ic7760-address">pending:ic7760.address</label>

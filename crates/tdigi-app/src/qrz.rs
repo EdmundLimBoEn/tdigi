@@ -522,9 +522,9 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    #[ignore = "run scripts/smoke-qrz-keychain.py in an isolated D-Bus session"]
+    #[ignore = "requires an isolated test service and an unlocked credential store"]
     fn isolated_secret_service_roundtrip() {
         let service = std::env::var("TDIGI_QRZ_TEST_SERVICE").unwrap();
         assert!(service.starts_with("systems.edmundlim.tdigi.qrz.test."));
@@ -535,6 +535,7 @@ mod tests {
                 .unwrap()
                 .is_some_and(|value| value.as_str() == secret)
         );
+        #[cfg(target_os = "linux")]
         assert_no_plaintext(&secret);
         assert!(delete_key().is_ok());
         assert!(load_key().unwrap().is_none());

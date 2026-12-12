@@ -244,6 +244,24 @@ async fn list_sources(controller: State<'_, Controller>) -> Result<picker::Scan,
 }
 
 #[tauri::command]
+fn list_serial_ports() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut ports: Vec<_> = std::fs::read_dir("/dev")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.path().into_os_string().into_string().ok())
+            .filter(|path| path.starts_with("/dev/cu."))
+            .collect();
+        ports.sort();
+        ports
+    }
+    #[cfg(not(target_os = "macos"))]
+    Vec::new()
+}
+
+#[tauri::command]
 async fn list_audio_inputs() -> Result<Vec<(String, String)>, CommandError> {
     tauri::async_runtime::spawn_blocking(|| {
         #[cfg(feature = "audio-output")]
@@ -838,6 +856,7 @@ fn main() {
             view_ready,
             radio_manifests,
             list_sources,
+            list_serial_ports,
             list_audio_inputs,
             select_source,
             set_receiver,
@@ -860,6 +879,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(all(target_os = "macos", feature = "audio-output"))]
+    fn macos_audio_host() {
+        assert_eq!(cpal::default_host().id(), cpal::HostId::CoreAudio);
+        let _ = tdigi_core::radio::audio_input::devices();
+    }
 
     #[test]
     fn accelerated_replay_cannot_publish_over_eight_frames_per_second() {
