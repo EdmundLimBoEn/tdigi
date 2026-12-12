@@ -83,13 +83,17 @@ pub struct KiwiSliceStatus {
 type SpectrumUpdate = (SourceInfo, Box<[u8; BINS]>);
 
 struct Latest {
-    statuses: Vec<Option<KiwiSliceStatus>>,
+    /// Every phase change in order. A worker can pass through Dropped and on
+    /// to Reconnecting before the fan-in loop wakes, and the retry countdown
+    /// must still reach the UI, so status changes are queued, not coalesced.
+    /// They are rare (a few per connection attempt), unlike spectrum frames.
+    statuses: Vec<KiwiSliceStatus>,
     spectra: Vec<Option<SpectrumUpdate>>,
 }
 
 impl Latest {
     fn take_statuses(&mut self) -> Vec<KiwiSliceStatus> {
-        self.statuses.iter_mut().filter_map(Option::take).collect()
+        std::mem::take(&mut self.statuses)
     }
 }
 
@@ -180,7 +184,7 @@ impl MultiKiwiSource {
     ) -> Result<SessionStats> {
         let (tx, rx) = mpsc::sync_channel(128);
         let latest = Arc::new(Mutex::new(Latest {
-            statuses: vec![None; self.plans.len()],
+            statuses: Vec::new(),
             spectra: (0..self.plans.len()).map(|_| None).collect(),
         }));
         thread::scope(|scope| {
@@ -210,7 +214,7 @@ impl MultiKiwiSource {
                             ConnectionPhase::Reconnecting
                         };
                         status.retry_in_ms = None;
-                        latest.lock().unwrap().statuses[id] = Some(status.clone());
+                        latest.lock().unwrap().statuses.push(status.clone());
                         let attempt = cancel.child();
                         let started = Instant::now();
                         let result = (|| -> Result<()> {
@@ -225,7 +229,7 @@ impl MultiKiwiSource {
                             )?;
                             status.phase = ConnectionPhase::Connected;
                             status.error = None;
-                            latest.lock().unwrap().statuses[id] = Some(status.clone());
+                            latest.lock().unwrap().statuses.push(status.clone());
                             let progress = session.progress();
                             let mut observer = |info, bins| {
                                 if let Some(bins) = bins {
@@ -300,7 +304,7 @@ impl MultiKiwiSource {
                         };
                         status.error = result.err().map(|error| error.to_string());
                         status.retry_in_ms = Some(delay.as_millis() as u64);
-                        latest.lock().unwrap().statuses[id] = Some(status.clone());
+                        latest.lock().unwrap().statuses.push(status.clone());
                         let until = Instant::now() + delay;
                         while !cancel.is_cancelled() && Instant::now() < until {
                             thread::sleep(Duration::from_millis(20));
@@ -309,7 +313,7 @@ impl MultiKiwiSource {
                     }
                     status.phase = ConnectionPhase::Stopped;
                     status.retry_in_ms = None;
-                    latest.lock().unwrap().statuses[id] = Some(status);
+                    latest.lock().unwrap().statuses.push(status);
                     total
                 }));
             }

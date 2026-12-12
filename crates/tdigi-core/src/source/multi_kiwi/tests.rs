@@ -354,7 +354,8 @@ fn dropped_slice_reconnects_without_stopping_sibling_and_has_new_epoch() {
     assert!(
         states.iter().any(|s| s.id == 1
             && s.phase == ConnectionPhase::Dropped
-            && s.retry_in_ms == Some(150))
+            && s.retry_in_ms == Some(150)),
+        "{states:?}"
     );
     assert!(
         records
@@ -383,6 +384,44 @@ fn dropped_slice_reconnects_without_stopping_sibling_and_has_new_epoch() {
     assert!(
         attempts[1].1.duration_since(mock.drops.lock().unwrap()[0]) >= Duration::from_millis(145)
     );
+}
+
+#[test]
+fn retry_countdown_reaches_a_consumer_that_was_busy_during_the_drop() {
+    let mock = Mock::new(Behavior::DropOnce(14_090_000), None, 0);
+    let mut stalled = false;
+    let (states, _, _) = run(
+        vec![plan(mock.url(), 14_090_000, 0)],
+        true,
+        |states, records| {
+            // Hold the fan-in loop across the drop (about 1 s of IQ after
+            // connecting) and the whole 150 ms retry delay.
+            if !stalled && states.iter().any(|s| s.phase == ConnectionPhase::Connected) {
+                stalled = true;
+                thread::sleep(Duration::from_millis(1_800));
+            }
+            records.iter().any(|(ctx, _)| ctx.rf_epoch == 2)
+        },
+    );
+    let phases: Vec<_> = states
+        .iter()
+        .map(|s| (s.attempt, s.phase.clone()))
+        .collect();
+    assert!(
+        states
+            .iter()
+            .any(|s| s.phase == ConnectionPhase::Dropped && s.retry_in_ms == Some(150)),
+        "{phases:?}"
+    );
+    let dropped = phases
+        .iter()
+        .position(|p| *p == (1, ConnectionPhase::Dropped))
+        .unwrap();
+    let reconnecting = phases
+        .iter()
+        .position(|p| *p == (2, ConnectionPhase::Reconnecting))
+        .unwrap();
+    assert!(dropped < reconnecting, "{phases:?}");
 }
 
 #[test]
