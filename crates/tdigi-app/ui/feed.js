@@ -126,7 +126,7 @@ export class Feed {
       const available = state.phase === "running" && !state.decodingPaused && configured.some(slice => slice.decoderAvailable && slice.phase === "capturing");
       const displayed = configured.length ? configured : planned.filter(slice => slice.key === mode);
       panel.tune.hidden = sessionPlan(state)?.source !== "webSdr" || (configured.length > 0 && !paused.length);
-      panel.tune.disabled = state.retuning || ["starting","stopping"].includes(state.phase);
+      panel.tune.disabled = state.retuning || ["starting","stopping"].includes(state.phase) || (state.phase === "running" && Object.keys(state.kiwiSlices ?? {}).length > 0);
       panel.pane.dataset.active = String(available);
       panel.pane.classList.toggle("inactive", !available);
       const latestCw = mode === "cw" ? retained.at(-1) : null;

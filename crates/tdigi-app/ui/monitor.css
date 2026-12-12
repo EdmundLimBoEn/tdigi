@@ -248,3 +248,9 @@ label[for=websdr-opt-in] { display:flex;align-items:center;gap:8px; }
 .h-js8 .row[data-partial="true"] .message { text-decoration:underline dotted var(--dim); font-style:italic; }
 
 .h-oli .decode-table td.message,.h-rtty .decode-table td.message { white-space:pre-wrap;overflow-wrap:anywhere; }
+
+#kiwi-slices { display: flex; gap: 12px; padding: 8px 12px; }
+#kiwi-slices[hidden] { display: none; }
+#kiwi-slices > div { flex: 1; min-width: 0; }
+#kiwi-slices p { overflow-wrap: anywhere; font-size: 12px; }
+#kiwi-slices canvas { width: 100%; height: 64px; background: var(--bg); }

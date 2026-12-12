@@ -301,6 +301,24 @@ fn run(cli: Cli) -> Result<()> {
             );
         }
     }
+    if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
+        use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
+        let source = MultiKiwiSource::from_config(&config.source, &config.slices)?;
+        let stats = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
+            MultiKiwiEvent::Status(status) => eprintln!(
+                "{} {} Hz: {:?} {:?}",
+                status.receiver, status.center_hz, status.phase, status.error
+            ),
+            MultiKiwiEvent::Session(event) => {
+                if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
+                    println!("{record:?}");
+                }
+            }
+            _ => {}
+        })?;
+        eprintln!("{stats:?}");
+        return Ok(());
+    }
     let stats = match open_source(config.source, &cancel) {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),

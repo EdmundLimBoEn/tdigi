@@ -98,6 +98,10 @@ pub enum Source {
     },
     WebSdr {
         url: String,
+        #[serde(default)]
+        extra_slices: Vec<crate::source::multi_kiwi::KiwiSliceConfig>,
+        #[serde(default)]
+        allow_shared_receiver: bool,
         #[serde(skip)]
         password: Option<ReceiverPassword>,
         #[serde(default)]
@@ -284,8 +288,17 @@ impl Source {
                 }
                 OffsetDateTime::parse(start_utc, &Rfc3339)?;
             }
-            Self::WebSdr { .. } => {
+            Self::WebSdr { extra_slices, .. } => {
                 self.kiwi_config()?;
+                if !extra_slices.is_empty() {
+                    let primary = Slice {
+                        name: "validation".into(),
+                        mode: Mode::Cw,
+                        decoder: "cw".into(),
+                        offset_hz: 0,
+                    };
+                    crate::source::multi_kiwi::MultiKiwiSource::from_config(self, &[primary])?;
+                }
             }
             Self::Driver { .. } => crate::radio::registry::validate_driver(self)?,
             Self::Ic7760 {

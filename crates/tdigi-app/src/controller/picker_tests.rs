@@ -1268,6 +1268,8 @@ fn websdr_requires_opt_in_and_groups_modes() {
     let Err(denied) = controller.select_source(
         0,
         Selection::WebSdr {
+            extra_slices: Vec::new(),
+            allow_shared_receiver: false,
             url: "ws://127.0.0.1:8073".into(),
             password: None,
             opted_in: false,
@@ -1281,6 +1283,8 @@ fn websdr_requires_opt_in_and_groups_modes() {
         .select_source(
             0,
             Selection::WebSdr {
+                extra_slices: Vec::new(),
+                allow_shared_receiver: false,
                 url: "https://127.0.0.1:8073/1/SND?f=14074usb".into(),
                 password: Some(fixture_password.into()),
                 opted_in: true,
@@ -1335,4 +1339,54 @@ fn websdr_requires_opt_in_and_groups_modes() {
     assert_eq!(plan.dial_hz, 7_047_500);
     assert_eq!(plan.slices[0].mode, "FT4");
     assert!(!plan.slices.iter().any(|s| s.mode == "FT8"));
+}
+
+#[test]
+fn multi_kiwi_picker_preserves_one_band_and_requires_shared_slot_opt_in() {
+    use crate::picker::ExtraKiwiSelection;
+    let controller = Controller::default();
+    let select = |shared, url: &str| Selection::WebSdr {
+        url: "http://first.example:8073".into(),
+        password: None,
+        opted_in: true,
+        allow_shared_receiver: shared,
+        extra_slices: vec![ExtraKiwiSelection {
+            url: url.into(),
+            mode: tdigi_core::decoder::Mode::Cw,
+        }],
+    };
+    assert!(
+        controller
+            .select_source(0, select(false, "ws://FIRST.example:8073/"))
+            .is_err()
+    );
+    let status = controller
+        .select_source(0, select(false, "https://second.example/"))
+        .unwrap();
+    let plan = status.requested.unwrap();
+    assert_eq!(plan.center_hz, 14_078_500);
+    assert!(
+        plan.slices
+            .iter()
+            .any(|slice| slice.name == "kiwi1-ft8" && slice.dial_hz == 14_074_000)
+    );
+    assert!(
+        plan.slices
+            .iter()
+            .any(|slice| slice.name == "kiwi2-cw" && slice.dial_hz < 14_060_000)
+    );
+    let status = controller.select_band(status.config_revision, 40).unwrap();
+    let plan = status.requested.unwrap();
+    assert!(
+        plan.slices
+            .iter()
+            .all(|slice| (7_000_000..7_300_000).contains(&slice.dial_hz))
+    );
+    let status = controller
+        .select_source(
+            status.config_revision,
+            select(true, "ws://first.example:8073/"),
+        )
+        .unwrap();
+    assert_eq!(status.requested.unwrap().source, "webSdr");
 }

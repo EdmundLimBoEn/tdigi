@@ -1,3 +1,4 @@
+import { KiwiSlices } from "./kiwi-slices.js";
 import { awardQuery, bandFor, sessionPlan, displayPlan, groupedFreq } from "./modes.js";
 import { Feed } from "./feed.js";
 import { Scope } from "./spectrum.js";
@@ -24,6 +25,7 @@ const feed = new Feed(mode => {
   const focus = mode === "JS8Call" ? mode : mode.toUpperCase();
   void runCommand("select_band", { meters: band.meters, focus, expectedRevision: state.configRevision });
 }), scope = new Scope();
+const kiwiSlices = new KiwiSlices(el("kiwi-slices"));
 const listener = new ListenControls(scope, invoke, () => state, render);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
 el("tx-arm").onclick = async () => {
@@ -150,7 +152,7 @@ function updateControls() {
   el("stop").disabled = !receiving || state.phase === "stopping" || commandPending;
   drawer.updateControls(Boolean(receiving), commandPending);
   for (const button of el("bands").children) {
-    button.disabled = !state?.requested || state.requested.source === "file" || state.requested.live === false || drawer.busy;
+    button.disabled = !state?.requested || state.requested.source === "file" || state.requested.live === false || drawer.busy || (active(state) && Object.keys(state.kiwiSlices ?? {}).length > 0);
     const pending = Number(button.dataset.meters) === (queuedBand ?? inFlightBand);
     button.classList.toggle("pending", pending);
     button.setAttribute("aria-busy", String(pending));
@@ -167,6 +169,8 @@ function render(snapshot) {
   const previousRevision = state?.configRevision;
   state = snapshot;
   if (el("drawer").open && previousRevision !== state.configRevision && drawer.preferences.activeTab !== "receiver") drawer.loadReceiver(state);
+  kiwiSlices.update(state);
+  document.querySelector("section.scope").hidden = !el("kiwi-slices").hidden;
   scope.update(state);
   listener.update(state);
   feed.render(records, state);

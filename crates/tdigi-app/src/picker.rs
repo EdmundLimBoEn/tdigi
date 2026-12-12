@@ -69,6 +69,10 @@ pub enum Selection {
     },
     WebSdr {
         url: String,
+        #[serde(default)]
+        extra_slices: Vec<ExtraKiwiSelection>,
+        #[serde(default)]
+        allow_shared_receiver: bool,
         password: Option<String>,
         opted_in: bool,
     },
@@ -88,6 +92,13 @@ pub enum Selection {
         audio_channel: usize,
         receiver: String,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtraKiwiSelection {
+    pub url: String,
+    pub mode: tdigi_core::decoder::Mode,
 }
 
 #[derive(Deserialize)]
@@ -450,6 +461,8 @@ impl Applied {
             }
             Selection::WebSdr {
                 url,
+                extra_slices,
+                allow_shared_receiver,
                 password,
                 opted_in,
             } => {
@@ -460,7 +473,23 @@ impl Applied {
                         Some("optedIn"),
                     ));
                 }
+                let extra_slices = extra_slices
+                    .into_iter()
+                    .map(|extra| {
+                        let (center_hz, slices) = Settings::default()
+                            .kiwi_slices(20, Some(extra.mode), 12_000, tdigi_core::js8::available())
+                            .map_err(config_error)?;
+                        Ok(tdigi_core::source::multi_kiwi::KiwiSliceConfig {
+                            url: tdigi_core::source::kiwi::receiver_url(&extra.url)
+                                .map_err(config_error)?,
+                            center_hz,
+                            slices,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, CommandError>>()?;
                 let source = Source::WebSdr {
+                    extra_slices,
+                    allow_shared_receiver,
                     url: tdigi_core::source::kiwi::receiver_url(&url).map_err(config_error)?,
                     password: password
                         .filter(|password| !password.trim().is_empty())
@@ -754,6 +783,25 @@ impl Applied {
                 profile: slice.mode.profile(),
             })
             .collect();
+        let mut slices = slices;
+        if let Source::WebSdr { extra_slices, .. } = &self.config.source
+            && !extra_slices.is_empty()
+        {
+            for slice in &mut slices {
+                slice.name = format!("kiwi1-{}", slice.name);
+            }
+            for (id, extra) in extra_slices.iter().enumerate() {
+                slices.extend(extra.slices.iter().map(|slice| RequestedSlice {
+                    name: format!("kiwi{}-{}", id + 2, slice.name),
+                    mode: slice.mode.to_string(),
+                    offset_hz: slice.offset_hz,
+                    dial_hz: extra.center_hz + slice.offset_hz,
+                    decoder: slice.decoder.clone(),
+                    decoder_available: false,
+                    profile: slice.mode.profile(),
+                }));
+            }
+        }
         let planned_slices = if self.config.source.is_live()
             && !matches!(
                 self.config.source,

@@ -40,8 +40,8 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core
 
 | Key | Context |
 | --- | --- |
-| `pending:macos.microphone` | Working placeholder in `Info.plist` for the microphone permission prompt. Edmund will rewrite it. |
-| `pending:macos.local_network` | Working placeholder in `Info.plist` for local receiver access on macOS 15 and later. Edmund will rewrite it. |
+| `macos.microphone` | Working placeholder in `Info.plist` for the microphone permission prompt. Edmund will rewrite it. |
+| `macos.local_network` | Working placeholder in `Info.plist` for local receiver access on macOS 15 and later. Edmund will rewrite it. |
 
 ## rigctld CAT adapter
 
@@ -49,70 +49,70 @@ These keys need Edmund's wording before the adapter is exposed in the UI.
 
 | Key | Context |
 | --- | --- |
-| `pending:rigctld.option` | Control-adapter name. |
-| `pending:rigctld.timeout` | A connection or command exceeded its deadline. |
-| `pending:rigctld.transport` | The daemon connection failed or closed. |
-| `pending:rigctld.invalid_reply` | The daemon returned malformed or unexpected data. |
-| `pending:rigctld.rejected` | The daemon rejected a command; the Hamlib error code follows the key. |
-| `pending:rigctld.invalid_config` | The endpoint or timeout is invalid. |
-| `pending:rigctld.receiver` | The requested receiver is not the daemon's current VFO. |
-| `pending:rigctld.frequency` | The requested frequency is invalid. |
-| `pending:rigctld.mode` | The mode, data mode, or filter request is unsupported. |
-| `pending:rigctld.power` | The requested power setting cannot be represented as a normalized value. |
+| `rigctld.option` | Control-adapter name. |
+| `rigctld.timeout` | A connection or command exceeded its deadline. |
+| `rigctld.transport` | The daemon connection failed or closed. |
+| `rigctld.invalid_reply` | The daemon returned malformed or unexpected data. |
+| `rigctld.rejected` | The daemon rejected a command; the Hamlib error code follows the key. |
+| `rigctld.invalid_config` | The endpoint or timeout is invalid. |
+| `rigctld.receiver` | The requested receiver is not the daemon's current VFO. |
+| `rigctld.frequency` | The requested frequency is invalid. |
+| `rigctld.mode` | The mode, data mode, or filter request is unsupported. |
+| `rigctld.power` | The requested power setting cannot be represented as a normalized value. |
 
 ## DXCC logbook
 
 | Pending key | Context |
 | --- | --- |
-| `pending:dxcc.adif_file` | Label for the operator's ADIF file selector. |
-| `pending:dxcc.import` | Button to import the selected log. |
-| `pending:dxcc.invalid_file` | No file selected or file exceeds the import size limit. |
-| `pending:dxcc.imported` | The log import completed. |
-| `pending:dxcc.import_error` | An ADIF import could not be parsed or saved. |
-| `pending:dxcc.empty_import` | The selected log contains no QSO records. |
-| `pending:dxcc.store_error` | The local award store could not be opened or written. |
-| `pending:dxcc.too_many_queries` | An award lookup exceeds the per-request limit. |
-| `pending:dxcc.entity` | Decode is an unworked DXCC entity. |
-| `pending:dxcc.band` | Decode is an unworked entity on this band. |
-| `pending:dxcc.mode` | Decode is an unworked entity in this mode. |
-| `pending:dxcc.unconfirmed` | The entity or the worked band-and-mode combination is not confirmed. |
-| `pending:dxcc.country_dat` | Select an updated Big CTY DAT file. |
-| `pending:dxcc.country_csv` | Select the matching Big CTY CSV file. |
-| `pending:dxcc.country_import` | Load the selected country files. |
-| `pending:dxcc.country_imported` | The country files were updated. |
-| `pending:dxcc.country_error` | The country files could not be loaded or saved. |
+| `dxcc.adif_file` | Label for the operator's ADIF file selector. |
+| `dxcc.import` | Button to import the selected log. |
+| `dxcc.invalid_file` | No file selected or file exceeds the import size limit. |
+| `dxcc.imported` | The log import completed. |
+| `dxcc.import_error` | An ADIF import could not be parsed or saved. |
+| `dxcc.empty_import` | The selected log contains no QSO records. |
+| `dxcc.store_error` | The local award store could not be opened or written. |
+| `dxcc.too_many_queries` | An award lookup exceeds the per-request limit. |
+| `dxcc.entity` | Decode is an unworked DXCC entity. |
+| `dxcc.band` | Decode is an unworked entity on this band. |
+| `dxcc.mode` | Decode is an unworked entity in this mode. |
+| `dxcc.unconfirmed` | The entity or the worked band-and-mode combination is not confirmed. |
+| `dxcc.country_dat` | Select an updated Big CTY DAT file. |
+| `dxcc.country_csv` | Select the matching Big CTY CSV file. |
+| `dxcc.country_import` | Load the selected country files. |
+| `dxcc.country_imported` | The country files were updated. |
+| `dxcc.country_error` | The country files could not be loaded or saved. |
 
 ## QRZ Logbook settings (pending Edmund)
 
 | Key | Context |
 | --- | --- |
-| `pending:qrz.heading` | QRZ section in Reporting settings. |
-| `pending:qrz.subscription_required` | QRZ STATUS and FETCH require a subscription. |
-| `pending:qrz.key_label` | Label for the password input holding the logbook API key temporarily. |
-| `pending:qrz.save_key` | Save the entered key to the system credential store. |
-| `pending:qrz.delete_key` | Remove the key and the cached QRZ source. |
-| `pending:qrz.sync` | Fetch the selected logbook. |
-| `pending:qrz.status_label` | Key status label. |
-| `pending:qrz.last_sync_label` | Last successful sync timestamp label. |
-| `pending:qrz.loading` | Status while keychain access is pending. |
-| `pending:qrz.key_saved` | A key is present in the system credential store. |
-| `pending:qrz.no_key` | No key is configured. |
-| `pending:qrz.unavailable` | Unexpected failure without exposing diagnostic details. |
-| `pending:qrz.network_error` | Network, timeout, HTTP or TLS error. |
-| `pending:qrz.auth_error` | QRZ refused authorization. |
-| `pending:qrz.service_error` | QRZ returned a failure. STATUS and FETCH require a subscription. |
-| `pending:qrz.invalid_response` | The server response or ADIF cannot safely be imported. |
-| `pending:qrz.keychain_unavailable` | The operating system credential store could not be accessed. |
-| `pending:qrz.invalid_key` | The entered key is empty, too long or invalid. |
-| `pending:qrz.cache_error` | The local award store or sync timestamp could not be saved. |
-| `pending:qrz.busy` | Another QRZ operation is in progress. |
-| `pending:qrz.rate_limited` | Wait before starting another sync. |
-| `pending:qrz.wazPossible` | CTY-derived CQ zone has not been worked, with complete logged zone data. The zone is an estimate. |
-| `pending:qrz.wazUnconfirmedPossible` | CTY-derived CQ zone has been worked but not confirmed. The zone is an estimate. |
-| `pending:qrz.vuccGridNeeded` | Decoded VHF grid has not been worked on this band, with complete logged grid data for that band. |
-| `pending:qrz.vuccGridUnconfirmed` | Decoded VHF grid has been worked but not confirmed on this band. |
-| `pending:qrz.wasUnconfirmedPossible` | A previously logged call has one known state, and that state has not been confirmed. Its present location is uncertain. |
-| `pending:dxcc.band_mode` | Entity has been worked on the band and mode separately, but not in this combination. |
+| `qrz.heading` | QRZ section in Reporting settings. |
+| `qrz.subscription_required` | QRZ STATUS and FETCH require a subscription. |
+| `qrz.key_label` | Label for the password input holding the logbook API key temporarily. |
+| `qrz.save_key` | Save the entered key to the system credential store. |
+| `qrz.delete_key` | Remove the key and the cached QRZ source. |
+| `qrz.sync` | Fetch the selected logbook. |
+| `qrz.status_label` | Key status label. |
+| `qrz.last_sync_label` | Last successful sync timestamp label. |
+| `qrz.loading` | Status while keychain access is pending. |
+| `qrz.key_saved` | A key is present in the system credential store. |
+| `qrz.no_key` | No key is configured. |
+| `qrz.unavailable` | Unexpected failure without exposing diagnostic details. |
+| `qrz.network_error` | Network, timeout, HTTP or TLS error. |
+| `qrz.auth_error` | QRZ refused authorization. |
+| `qrz.service_error` | QRZ returned a failure. STATUS and FETCH require a subscription. |
+| `qrz.invalid_response` | The server response or ADIF cannot safely be imported. |
+| `qrz.keychain_unavailable` | The operating system credential store could not be accessed. |
+| `qrz.invalid_key` | The entered key is empty, too long or invalid. |
+| `qrz.cache_error` | The local award store or sync timestamp could not be saved. |
+| `qrz.busy` | Another QRZ operation is in progress. |
+| `qrz.rate_limited` | Wait before starting another sync. |
+| `qrz.wazPossible` | CTY-derived CQ zone has not been worked, with complete logged zone data. The zone is an estimate. |
+| `qrz.wazUnconfirmedPossible` | CTY-derived CQ zone has been worked but not confirmed. The zone is an estimate. |
+| `qrz.vuccGridNeeded` | Decoded VHF grid has not been worked on this band, with complete logged grid data for that band. |
+| `qrz.vuccGridUnconfirmed` | Decoded VHF grid has been worked but not confirmed on this band. |
+| `qrz.wasUnconfirmedPossible` | A previously logged call has one known state, and that state has not been confirmed. Its present location is uncertain. |
+| `dxcc.band_mode` | Entity has been worked on the band and mode separately, but not in this combination. |
 
 ## Generic radio driver
 
@@ -120,16 +120,16 @@ These keys need Edmund's wording before a generic driver is shown in the picker.
 
 | Key | Context |
 | --- | --- |
-| `pending:radio.driver.rate` | Sample rate field for a generic receive driver. |
-| `pending:radio.driver.center` | RF centre field for a generic receive driver. |
-| `pending:radio.driver.settings` | Non-secret JSON settings for a generic receive driver. |
-| `pending:radio.driver.invalid_json` | The settings field does not contain valid JSON. |
-| `pending:radio.driver.invalid` | The selected driver's settings fail validation. |
-| `pending:radio.driver.unavailable` | The requested driver is unavailable or cannot be selected. |
-| `pending:radio.driver.no_gain` | Generic receiver gain cannot be set in the common receiver controls. |
-| `pending:radio.driver.readback` | The opened driver's sample rate, RF centre, or live status differs from the request. |
-| `pending:radio.driver.summary` | CLI summary of a generic source. |
-| `pending:radio.loopback.option` | Test-only loopback driver option when the `radio-template` feature is enabled. |
+| `radio.driver.rate` | Sample rate field for a generic receive driver. |
+| `radio.driver.center` | RF centre field for a generic receive driver. |
+| `radio.driver.settings` | Non-secret JSON settings for a generic receive driver. |
+| `radio.driver.invalid_json` | The settings field does not contain valid JSON. |
+| `radio.driver.invalid` | The selected driver's settings fail validation. |
+| `radio.driver.unavailable` | The requested driver is unavailable or cannot be selected. |
+| `radio.driver.no_gain` | Generic receiver gain cannot be set in the common receiver controls. |
+| `radio.driver.readback` | The opened driver's sample rate, RF centre, or live status differs from the request. |
+| `radio.driver.summary` | CLI summary of a generic source. |
+| `radio.loopback.option` | Test-only loopback driver option when the `radio-template` feature is enabled. |
 
 ## Radio audio receive errors
 
@@ -137,49 +137,49 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 
 | Key | Context |
 | --- | --- |
-| `pending:radio.audio.invalid_dial` | The audio source has no positive radio dial frequency. |
-| `pending:radio.audio.discontinuous_block` | The audio stream returns an empty block or a gap in sample indices. |
-| `pending:radio.audio.nonfinite_sample` | The audio stream contains a non-finite sample. |
-| `pending:radio.audio.timeline_overflow` | The audio sample counter exceeds its supported range. |
-| `pending:radio.audio.nonzero_offset` | An audio receive slice specifies an RF offset instead of the radio dial. |
-| `pending:radio.audio.input_failed` | The input stream failed, overflowed, or delivered malformed frames. |
-| `pending:radio.audio.invalid_channels` | The selected input channels are missing, duplicated, or out of range. |
-| `pending:radio.audio.input_missing` | The selected audio input device cannot be found. |
-| `pending:radio.audio.unsupported_format` | The input device's default sample format is unsupported. |
-| `pending:radio.audio.no_iq` | An IQ stream was requested from an audio-only input. |
-| `pending:radio.audio.cancelled` | Audio capture was cancelled before a receiver opened. |
-| `pending:radio.audio.receiver_unavailable` | The selected audio channel is missing or already open. |
+| `radio.audio.invalid_dial` | The audio source has no positive radio dial frequency. |
+| `radio.audio.discontinuous_block` | The audio stream returns an empty block or a gap in sample indices. |
+| `radio.audio.nonfinite_sample` | The audio stream contains a non-finite sample. |
+| `radio.audio.timeline_overflow` | The audio sample counter exceeds its supported range. |
+| `radio.audio.nonzero_offset` | An audio receive slice specifies an RF offset instead of the radio dial. |
+| `radio.audio.input_failed` | The input stream failed, overflowed, or delivered malformed frames. |
+| `radio.audio.invalid_channels` | The selected input channels are missing, duplicated, or out of range. |
+| `radio.audio.input_missing` | The selected audio input device cannot be found. |
+| `radio.audio.unsupported_format` | The input device's default sample format is unsupported. |
+| `radio.audio.no_iq` | An IQ stream was requested from an audio-only input. |
+| `radio.audio.cancelled` | Audio capture was cancelled before a receiver opened. |
+| `radio.audio.receiver_unavailable` | The selected audio channel is missing or already open. |
 
 ## IC-7760 receiver settings
 
 | Key | Context |
 | --- | --- |
-| `pending:ic7760.option` | Radio source label in the source picker. |
-| `pending:ic7760.port` | Controller USB serial device path. |
-| `pending:ic7760.virtual_port` | Controller virtual USB port selection. |
-| `pending:ic7760.usb_a` | Virtual port A option. |
-| `pending:ic7760.usb_b` | Virtual port B option. |
-| `pending:ic7760.address` | CI-V address entered in hexadecimal. |
-| `pending:ic7760.baud` | Serial port baud rate. |
-| `pending:ic7760.usb_send_off` | Keep USB SEND disabled while opening/configuring the port because Linux can pulse DTR. |
-| `pending:ic7760.audio_device` | Receive audio input device. |
-| `pending:ic7760.audio_default` | System default input device. |
-| `pending:ic7760.audio_scan` | Refresh input devices. |
-| `pending:ic7760.audio_channel` | Explicit input channel index. |
-| `pending:ic7760.receiver` | Main or Sub receiver selection. |
-| `pending:ic7760.main` | Main receiver option. |
-| `pending:ic7760.sub` | Sub receiver option. |
-| `pending:ic7760.invalid_settings` | Invalid radio connection settings. |
-| `pending:ic7760.invalid_channels` | Two receiver mappings are invalid, duplicate, or outside the capture device. |
-| `pending:ic7760.dual_watch_failed` | The rig did not confirm dual watch. |
-| `pending:ic7760.multichannel_required` | A two-receiver configuration requires a multi-channel session owner. |
-| `pending:ic7760.control_failed` | The serial connection or CI-V command failed. |
-| `pending:ic7760.use_radio_tuning` | Frequency and sample rate are controlled by the radio and input device. |
-| `pending:ic7760.frequency_changed` | The rig's observed dial changed during setup or reception. |
-| `pending:ic7760.audio_rate_changed` | Input device sample rate differs from the selected setting. |
-| `pending:ic7760.audio_unavailable` | Audio input is not compiled into this build. |
-| `pending:ic7760.no_iq_controls` | IQ listening and viewport controls are unavailable for AF capture. |
-| `pending:ic7760.cli` | CLI source diagnostic prefix. |
+| `ic7760.option` | Radio source label in the source picker. |
+| `ic7760.port` | Controller USB serial device path. |
+| `ic7760.virtual_port` | Controller virtual USB port selection. |
+| `ic7760.usb_a` | Virtual port A option. |
+| `ic7760.usb_b` | Virtual port B option. |
+| `ic7760.address` | CI-V address entered in hexadecimal. |
+| `ic7760.baud` | Serial port baud rate. |
+| `ic7760.usb_send_off` | Keep USB SEND disabled while opening/configuring the port because Linux can pulse DTR. |
+| `ic7760.audio_device` | Receive audio input device. |
+| `ic7760.audio_default` | System default input device. |
+| `ic7760.audio_scan` | Refresh input devices. |
+| `ic7760.audio_channel` | Explicit input channel index. |
+| `ic7760.receiver` | Main or Sub receiver selection. |
+| `ic7760.main` | Main receiver option. |
+| `ic7760.sub` | Sub receiver option. |
+| `ic7760.invalid_settings` | Invalid radio connection settings. |
+| `ic7760.invalid_channels` | Two receiver mappings are invalid, duplicate, or outside the capture device. |
+| `ic7760.dual_watch_failed` | The rig did not confirm dual watch. |
+| `ic7760.multichannel_required` | A two-receiver configuration requires a multi-channel session owner. |
+| `ic7760.control_failed` | The serial connection or CI-V command failed. |
+| `ic7760.use_radio_tuning` | Frequency and sample rate are controlled by the radio and input device. |
+| `ic7760.frequency_changed` | The rig's observed dial changed during setup or reception. |
+| `ic7760.audio_rate_changed` | Input device sample rate differs from the selected setting. |
+| `ic7760.audio_unavailable` | Audio input is not compiled into this build. |
+| `ic7760.no_iq_controls` | IQ listening and viewport controls are unavailable for AF capture. |
+| `ic7760.cli` | CLI source diagnostic prefix. |
 
 FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existing Mode column.
 
@@ -470,38 +470,38 @@ Placeholder tokens only. Do not treat them as final copy.
 
 | Origin | Exact text | Purpose |
 | --- | --- | --- |
-| `crates/tdigi-app/ui/index.html` | pending:websdr.option | Source picker entry for a KiwiSDR or Web-888 URL. |
-| `crates/tdigi-app/ui/index.html` | pending:websdr.url_label | Label for the typed WebSocket URL. |
-| `crates/tdigi-app/ui/index.html` | pending:websdr.url_placeholder | Empty-URL hint. |
-| `crates/tdigi-app/ui/index.html` | pending:websdr.password_label | Optional private-receiver password. |
-| `crates/tdigi-app/ui/index.html` | pending:websdr.opt_in_label | Per-server opt-in checkbox. |
-| `crates/tdigi-app/ui/index.html` | pending:websdr.one_slice | One connection supports several modes. |
-| `crates/tdigi-app/ui/ipc.js` | pending:websdr.name | Toolbar and status name for this source. |
-| `crates/tdigi-app/src/picker.rs` | pending:websdr.opt_in | Reject selection without the checkbox. |
-| `crates/tdigi-core` | pending:websdr.url | Reject a malformed receiver address. |
-| `crates/tdigi-core` | pending:websdr.password | Reject a password that would break the auth line. |
-| `crates/tdigi-core` | pending:websdr.password_tls | A receiver password requires `wss://`. |
-| `crates/tdigi-core` | pending:websdr.http_redirect | The server redirected the WebSocket upgrade. The client did not follow it. |
-| `crates/tdigi-core` | pending:websdr.timeout | The receiver did not finish connecting or confirm the tune before the deadline. |
-| `crates/tdigi-core` | pending:websdr.freq_offset | Invalid or changing receiver offset. |
-| `crates/tdigi-core` | pending:websdr.callsign | Reject an ident that is not a short callsign. |
-| `crates/tdigi-core` | pending:websdr.one_slice | Retired single-slice restriction. |
-| `crates/tdigi-core` | pending:websdr.rate | Reject a server rate the pipeline cannot use. |
-| `crates/tdigi-core` | pending:websdr.wideband | Reject a `/wb/` URL. |
-| `crates/tdigi-core` | pending:websdr.camp | Reject a camp query. |
-| `crates/tdigi-core` | pending:websdr.dial | Reject a dial outside the tuning range. |
-| `crates/tdigi-core` | pending:websdr.frame | Reject a short or partial `SND` frame. |
-| `crates/tdigi-core` | pending:websdr.compressed | Reject ADPCM `SND`. |
-| `crates/tdigi-core` | pending:websdr.not_iq | Reject a `SND` frame that is not IQ. |
-| `crates/tdigi-core` | pending:websdr.sample | Reject a non-finite sample. |
-| `crates/tdigi-core` | pending:websdr.closed | The socket closed before the stream was armed. |
-| `crates/tdigi-core` | pending:websdr.tls | The system did not provide any usable TLS root certificates. |
-| `crates/tdigi-core` | pending:websdr.too_busy {value} | Server has no free channel. Stop. |
-| `crates/tdigi-core` | pending:websdr.down {value} | Receiver disabled. Stop. |
-| `crates/tdigi-core` | pending:websdr.redirect {value} | Overflow redirect. Do not follow it. |
-| `crates/tdigi-core` | pending:websdr.badp {value} | Password or access kick. Stop. |
-| `crates/tdigi-core` | pending:websdr.backoff {value} | Busy backoff. Stop. Do not loop. |
-| `crates/tdigi-core` | pending:websdr.inactivity {value} | Inactivity kick. Stop. |
+| `crates/tdigi-app/ui/index.html` | websdr.option | Source picker entry for a KiwiSDR or Web-888 URL. |
+| `crates/tdigi-app/ui/index.html` | websdr.url_label | Label for the typed WebSocket URL. |
+| `crates/tdigi-app/ui/index.html` | websdr.url_placeholder | Empty-URL hint. |
+| `crates/tdigi-app/ui/index.html` | websdr.password_label | Optional private-receiver password. |
+| `crates/tdigi-app/ui/index.html` | websdr.opt_in_label | Per-server opt-in checkbox. |
+| `crates/tdigi-app/ui/index.html` | websdr.one_slice | One connection supports several modes. |
+| `crates/tdigi-app/ui/ipc.js` | websdr.name | Toolbar and status name for this source. |
+| `crates/tdigi-app/src/picker.rs` | websdr.opt_in | Reject selection without the checkbox. |
+| `crates/tdigi-core` | websdr.url | Reject a malformed receiver address. |
+| `crates/tdigi-core` | websdr.password | Reject a password that would break the auth line. |
+| `crates/tdigi-core` | websdr.password_tls | A receiver password requires `wss://`. |
+| `crates/tdigi-core` | websdr.http_redirect | The server redirected the WebSocket upgrade. The client did not follow it. |
+| `crates/tdigi-core` | websdr.timeout | The receiver did not finish connecting or confirm the tune before the deadline. |
+| `crates/tdigi-core` | websdr.freq_offset | Invalid or changing receiver offset. |
+| `crates/tdigi-core` | websdr.callsign | Reject an ident that is not a short callsign. |
+| `crates/tdigi-core` | websdr.one_slice | Retired single-slice restriction. |
+| `crates/tdigi-core` | websdr.rate | Reject a server rate the pipeline cannot use. |
+| `crates/tdigi-core` | websdr.wideband | Reject a `/wb/` URL. |
+| `crates/tdigi-core` | websdr.camp | Reject a camp query. |
+| `crates/tdigi-core` | websdr.dial | Reject a dial outside the tuning range. |
+| `crates/tdigi-core` | websdr.frame | Reject a short or partial `SND` frame. |
+| `crates/tdigi-core` | websdr.compressed | Reject ADPCM `SND`. |
+| `crates/tdigi-core` | websdr.not_iq | Reject a `SND` frame that is not IQ. |
+| `crates/tdigi-core` | websdr.sample | Reject a non-finite sample. |
+| `crates/tdigi-core` | websdr.closed | The socket closed before the stream was armed. |
+| `crates/tdigi-core` | websdr.tls | The system did not provide any usable TLS root certificates. |
+| `crates/tdigi-core` | websdr.too_busy {value} | Server has no free channel. Stop. |
+| `crates/tdigi-core` | websdr.down {value} | Receiver disabled. Stop. |
+| `crates/tdigi-core` | websdr.redirect {value} | Overflow redirect. Do not follow it. |
+| `crates/tdigi-core` | websdr.badp {value} | Password or access kick. Stop. |
+| `crates/tdigi-core` | websdr.backoff {value} | Busy backoff. Stop. Do not loop. |
+| `crates/tdigi-core` | websdr.inactivity {value} | Inactivity kick. Stop. |
 | `crates/tdigi-core` | web SDR discontinuity: {kind:?} | `read_block` saw a sequence gap. `read_next` reports the gap instead. |
 
 ## Bundled decoder diagnostics (bundle/jt9, PR #8)
@@ -525,7 +525,7 @@ failure report.
 
 ## Working English placeholders for Edmund to revise
 
-These replace the earlier raw keys. The receiver now supports multiple slices per connection.
+These replace the earlier raw keys. One connection supports multiple decoder modes; multi-slice mode opens independent connections.
 
 | Key | Placeholder |
 | --- | --- |
@@ -670,3 +670,35 @@ These replace the earlier raw keys. The receiver now supports multiple slices pe
 | websdr.source | Choose a KiwiSDR source for this plan. |
 | websdr.mode_source | Mode tuning requires a KiwiSDR source. |
 | websdr.rate_change | Receiver sample rate changed. Reconnect to update the bandwidth. |
+
+## Multi-slice KiwiSDR — working English for owner review
+
+| Origin | Exact text / format |
+| --- | --- |
+| `ui/index.html` | For public receivers, use a different receiver address for each slice. |
+| `ui/index.html` | Add slice |
+| `ui/index.html` | Slice 2 receiver address; Slice 3 receiver address |
+| `ui/index.html` | Slice 2 mode; Slice 3 mode |
+| `ui/index.html` | FT8 / FT4 / JS8Call |
+| `ui/index.html` | Allow multiple slots on the same receiver |
+| `ui/index.html` | Leave an extra address empty to remove that slice. Stop receiving before changing the slice layout or band. |
+| `ui/index.html` | Connect to these receivers and share my station callsign if set |
+| `ui/index.html` | Receiver slices |
+| `ui/kiwi-slices.js` | Connecting; Connected; Too busy; Dropped; Reconnecting; Stopped |
+| `ui/kiwi-slices.js` | Slice {number} · {receiver address} · {center, six decimals} MHz · {state} |
+| `ui/kiwi-slices.js` | · Retrying in up to {seconds} s; · {receiver error} |
+| `ui/kiwi-slices.js` | Slice {number} waterfall |
+| `source/multi_kiwi.rs` | Choose one to three receiver slices. |
+| `source/multi_kiwi.rs` | Allow multiple slots on the same receiver, or choose a different receiver address. |
+| `source/multi_kiwi.rs` | Receiver disconnected. Retrying this slice. |
+| `source/multi_kiwi.rs` | Receiver worker failed. |
+| `settings.rs` | Choose a mode for each receiver slice. |
+| `radio/registry.rs` | Use the multi-slice session for this receiver plan. |
+| `examples/kiwi-live.rs` | usage: kiwi-live RECEIVER[,RECEIVER[,RECEIVER]] [JT9] [--allow-shared] |
+| `tdigi-cli/src/main.rs` | {receiver} {center} Hz: {connection state} {error} |
+
+Existing mode names, address hints, MHz/Hz units, smart-parser errors, and Kiwi
+connection diagnostics are reused. CLI/example debug output also includes the
+slice ID, attempt number, retry delay, sample rate, receiver address, RF context,
+records and session counters. These are diagnostics, not receive controls.
+Historical key tables above now omit the obsolete untranslated-key prefix.

@@ -175,6 +175,7 @@ pub struct KiwiIqSource {
     last_frame: Option<(u32, usize, f64)>,
     kick: Option<KiwiKick>,
     last_keepalive: Instant,
+    last_iq: Instant,
     keepalive_every: Duration,
     offset_hz: i64,
     tuned: bool,
@@ -321,6 +322,7 @@ impl KiwiIqSource {
             last_frame: None,
             kick: None,
             last_keepalive: Instant::now(),
+            last_iq: Instant::now(),
             keepalive_every,
             offset_hz: 0,
             tuned: false,
@@ -355,6 +357,9 @@ impl KiwiIqSource {
         loop {
             if cancel.is_cancelled() {
                 return Ok(Incoming::Cancel);
+            }
+            if deadline.is_none() && self.last_iq.elapsed() > Duration::from_secs(20) {
+                return Err(TIMEOUT_ERROR.into());
             }
             let write_deadline = deadline.unwrap_or_else(|| Instant::now() + WRITE_BUDGET);
             check_budget(cancel, write_deadline)?;
@@ -477,6 +482,7 @@ impl KiwiIqSource {
             return Ok(());
         }
         let frame = decode_snd(bytes)?;
+        self.last_iq = Instant::now();
         if self.awaiting_boundary {
             if frame.flags & NEW_FREQ == 0 {
                 self.discarded += self.clock.output_count(frame.samples.len() as u64);
@@ -955,8 +961,17 @@ pub fn prepare_url(raw: &str) -> Result<String> {
     if url.ends_with("/SND") {
         return Ok(url);
     }
-    let millis = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
-    Ok(format!("{url}/{millis}/SND"))
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+    let previous = NEXT
+        .try_update(
+            std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed,
+            |old| Some(now.max(old + 1)),
+        )
+        .unwrap();
+    let id = now.max(previous + 1);
+    Ok(format!("{url}/{id}/SND"))
 }
 
 fn auth_line(password: Option<&str>) -> Result<String> {

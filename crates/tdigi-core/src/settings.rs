@@ -669,12 +669,29 @@ impl Settings {
         {
             ReceivePlan::Explicit { slices } => slices.clone(),
             ReceivePlan::Kiwi { meters, focus } => {
-                let Source::WebSdr { rate, freq_hz, .. } = &mut source else {
+                let Source::WebSdr {
+                    rate,
+                    freq_hz,
+                    extra_slices,
+                    ..
+                } = &mut source
+                else {
                     return Err("Choose a KiwiSDR source for this plan.".into());
                 };
                 let (center, slices) =
                     self.kiwi_slices(*meters, *focus, *rate, crate::js8::available())?;
                 *freq_hz = center;
+                for extra in extra_slices {
+                    let focus = extra
+                        .slices
+                        .first()
+                        .ok_or("Choose a mode for each receiver slice.")?
+                        .mode;
+                    let (center, slices) =
+                        self.kiwi_slices(*meters, Some(focus), 12_000, crate::js8::available())?;
+                    extra.center_hz = center;
+                    extra.slices = slices;
+                }
                 slices
             }
             ReceivePlan::Band { meters } => {
