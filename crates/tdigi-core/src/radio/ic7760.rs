@@ -126,7 +126,9 @@ impl SerialTransport {
         if !is_pty(path) {
             return Err("expected a pseudo-terminal".into());
         }
-        let port = serialport::new(path, baud)
+        // Darwin PTYs reject IOSSIOSPEED. Zero tells serialport to skip that ioctl.
+        let pty_baud = if cfg!(target_os = "macos") { 0 } else { baud };
+        let port = serialport::new(path, pty_baud)
             .timeout(Duration::from_millis(50))
             .exclusive(false)
             .preserve_dtr_on_open()
