@@ -59,7 +59,7 @@ jobs:
           done
           codesign --verify --deep --strict "$app"
           codesign -dvvv "$app" 2>&1 | grep 'flags=.*runtime'
-          codesign -d --entitlements - "$app" > "$RUNNER_TEMP/signed.plist"
+          codesign --display --entitlements - --xml "$app" > "$RUNNER_TEMP/signed.plist"
           python3 - "$RUNNER_TEMP/signed.plist" crates/tdigi-app/Entitlements.plist <<'PY'
           import plistlib, sys
           for path in sys.argv[1:]:
