@@ -1430,7 +1430,9 @@ mod tests {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
             }
-            if start.elapsed() > Duration::from_secs(60)
+            // The hosted macOS runner needed 47 s for one FT8 decode with a single
+            // slice; FT8 + FT4 (+ JS8) on one Kiwi stream needs more headroom there.
+            if start.elapsed() > Duration::from_secs(150)
                 || (mock.thread.is_finished() && !report.exists())
             {
                 eprintln!(
