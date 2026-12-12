@@ -1259,7 +1259,7 @@ fn saved_user_edit_preserves_secondary_slices_when_primary_offset_changes() {
 }
 
 #[test]
-fn websdr_requires_opt_in_and_keeps_one_slice() {
+fn websdr_requires_opt_in_and_groups_modes() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("settings.yaml");
     let controller = Controller::default().with_settings_smoke(true);
@@ -1275,12 +1275,13 @@ fn websdr_requires_opt_in_and_keeps_one_slice() {
     ) else {
         panic!("web SDR selection without opt-in was accepted");
     };
-    assert!(denied.message.contains("pending:websdr.opt_in"));
+    assert_eq!(denied.field, Some("optedIn"));
+    assert!(!path.exists());
     let selected = controller
         .select_source(
             0,
             Selection::WebSdr {
-                url: "wss://127.0.0.1:8073/1/SND".into(),
+                url: "https://127.0.0.1:8073/1/SND?f=14074usb".into(),
                 password: Some(fixture_password.into()),
                 opted_in: true,
             },
@@ -1288,9 +1289,14 @@ fn websdr_requires_opt_in_and_keeps_one_slice() {
         .unwrap();
     let requested = selected.requested.as_ref().unwrap();
     assert_eq!(requested.source, "webSdr");
-    assert_eq!(requested.slices.len(), 1);
-    assert_eq!(requested.offset_hz, 0);
-    assert!(requested.planned_slices.is_empty());
+    assert_eq!(requested.center_hz, 14_078_500);
+    assert_eq!(requested.offset_hz, -4500);
+    assert!(
+        requested
+            .slices
+            .iter()
+            .any(|s| s.mode == "FT4" && s.dial_hz == 14_080_000)
+    );
     assert!(!requested.label.contains(fixture_password));
     let yaml = fs::read_to_string(&path).unwrap();
     let view = controller.settings_view();
@@ -1312,20 +1318,21 @@ fn websdr_requires_opt_in_and_keeps_one_slice() {
         assert!(kiwi.password.is_some());
         assert!(!format!("{source:?} {kiwi:?}").contains(fixture_password));
     }
-    let Err(shifted) = controller.set_receiver(
-        selected.config_revision,
-        Receiver {
-            rate_hz: 12_000,
-            center_hz: 14_074_000,
-            offset_hz: 1_000,
-            gain: None,
-        },
-    ) else {
-        panic!("a second dial was accepted on one web SDR connection");
-    };
-    assert!(shifted.message.contains("pending:websdr.one_slice"));
-    let Err(band) = controller.select_band(selected.config_revision, 20) else {
-        panic!("a band preset was accepted on one web SDR connection");
-    };
-    assert!(band.message.contains("pending:websdr.one_slice"));
+    let forty = controller
+        .select_band(selected.config_revision, 40)
+        .unwrap();
+    let plan = forty.requested.unwrap();
+    assert_eq!(plan.dial_hz, 7_074_000);
+    assert!(!plan.slices.iter().any(|s| s.mode == "FT4"));
+    let tuned = controller
+        .select_band_mode(
+            forty.config_revision,
+            40,
+            Some(tdigi_core::decoder::Mode::Ft4),
+        )
+        .unwrap();
+    let plan = tuned.requested.unwrap();
+    assert_eq!(plan.dial_hz, 7_047_500);
+    assert_eq!(plan.slices[0].mode, "FT4");
+    assert!(!plan.slices.iter().any(|s| s.mode == "FT8"));
 }

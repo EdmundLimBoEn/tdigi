@@ -110,31 +110,31 @@
         </div>
       </fieldset>
       <fieldset id="webSdr-fields" data-source-kind="webSdr" hidden disabled>
-        <label for="websdr-url">pending:websdr.url_label</label>
-        <input id="websdr-url" type="text" placeholder="pending:websdr.url_placeholder" spellcheck="false" required>
-        <label for="websdr-password">pending:websdr.password_label</label>
+        <label for="websdr-url">Receiver address</label>
+        <input id="websdr-url" type="text" placeholder="host:8073 or https://host" spellcheck="false" required>
+        <label for="websdr-password">Password (optional, HTTPS or WSS only)</label>
         <input id="websdr-password" type="password" autocomplete="off" spellcheck="false">
-        <label for="websdr-opt-in"><input id="websdr-opt-in" type="checkbox"> pending:websdr.opt_in_label</label>
-        <p>pending:websdr.one_slice</p>
+        <label for="websdr-opt-in"><input id="websdr-opt-in" type="checkbox"> Connect to this receiver and share my station callsign if set</label>
+        <p>One connection can decode several modes. Choose Listen on an inactive mode to move the receiver.</p>
       </fieldset>
       <fieldset id="ic7760-fields" data-source-kind="ic7760" hidden disabled>
-        <p>pending:ic7760.usb_send_off</p>
-        <label for="ic7760-port">pending:ic7760.port</label>
+        <p>Set USB SEND to OFF on the radio before connecting.</p>
+        <label for="ic7760-port">Serial port</label>
         <datalist id="serial-ports"></datalist>
         <input id="ic7760-port" list="serial-ports" type="text" spellcheck="false" required>
-        <label for="ic7760-virtual-port">pending:ic7760.virtual_port</label>
-        <select id="ic7760-virtual-port"><option value="a">pending:ic7760.usb_a</option><option value="b">pending:ic7760.usb_b</option></select>
-        <label for="ic7760-address">pending:ic7760.address</label>
+        <label for="ic7760-virtual-port">Virtual port</label>
+        <select id="ic7760-virtual-port"><option value="a">USB A</option><option value="b">USB B</option></select>
+        <label for="ic7760-address">CI-V address</label>
         <input id="ic7760-address" type="text" value="B2" pattern="[0-9A-Fa-f]{1,2}" required>
-        <label for="ic7760-baud">pending:ic7760.baud</label>
+        <label for="ic7760-baud">Baud rate</label>
         <input id="ic7760-baud" type="number" value="19200" min="1" required>
-        <label for="ic7760-audio">pending:ic7760.audio_device</label>
-        <select id="ic7760-audio"><option value="default">pending:ic7760.audio_default</option></select>
-        <button id="ic7760-audio-scan" type="button">pending:ic7760.audio_scan</button>
-        <label for="ic7760-channel">pending:ic7760.audio_channel</label>
+        <label for="ic7760-audio">Audio input</label>
+        <select id="ic7760-audio"><option value="default">System default</option></select>
+        <button id="ic7760-audio-scan" type="button">Refresh inputs</button>
+        <label for="ic7760-channel">Input channel</label>
         <input id="ic7760-channel" type="number" min="0" value="0" required>
-        <label for="ic7760-receiver">pending:ic7760.receiver</label>
-        <select id="ic7760-receiver"><option value="main">pending:ic7760.main</option><option value="sub">pending:ic7760.sub</option></select>
+        <label for="ic7760-receiver">Receiver</label>
+        <select id="ic7760-receiver"><option value="main">Main</option><option value="sub">Sub</option></select>
       </fieldset>
       <fieldset id="soapy-fields" data-source-kind="soapy" hidden disabled>
         <button id="scan" type="button">Scan for devices</button>
@@ -145,11 +145,11 @@
         <input id="channel" type="number" min="0" step="1" value="0" required>
       </fieldset>
       <fieldset id="driver-fields" data-source-kind="driver" hidden disabled>
-        <label for="driver-rate">pending:radio.driver.rate</label>
+        <label for="driver-rate">Sample rate (S/s)</label>
         <input id="driver-rate" type="number" min="12000" step="50" value="48000" required>
-        <label for="driver-center">pending:radio.driver.center</label>
+        <label for="driver-center">Center frequency (Hz)</label>
         <input id="driver-center" type="number" min="1" step="1" value="14074000" required>
-        <label for="driver-settings">pending:radio.driver.settings</label>
+        <label for="driver-settings">Driver settings (JSON)</label>
         <textarea id="driver-settings" spellcheck="false" required></textarea>
       </fieldset>
       <button id="select-source" type="submit">Select source</button>
@@ -191,11 +191,11 @@
       <select id="iaru-region"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
       <h3>Station Information</h3>
       <label for="station-antenna">Antenna Description</label><input id="station-antenna" type="text" maxlength="128">
-      <label for="adif-file">pending:dxcc.adif_file</label><input id="adif-file" type="file" accept=".adi,.adif,text/plain">
-      <button type="button" id="adif-import">pending:dxcc.import</button><p id="adif-status" role="status"></p>
-      <label for="country-dat">pending:dxcc.country_dat</label><input id="country-dat" type="file" accept=".dat,text/plain">
-      <label for="country-csv">pending:dxcc.country_csv</label><input id="country-csv" type="file" accept=".csv,text/csv,text/plain">
-      <button type="button" id="country-import">pending:dxcc.country_import</button><p id="country-status" role="status"></p>
+      <label for="adif-file">ADIF log</label><input id="adif-file" type="file" accept=".adi,.adif,text/plain">
+      <button type="button" id="adif-import">Import log</button><p id="adif-status" role="status"></p>
+      <label for="country-dat">Country prefixes (DAT)</label><input id="country-dat" type="file" accept=".dat,text/plain">
+      <label for="country-csv">Country list (CSV)</label><input id="country-csv" type="file" accept=".csv,text/csv,text/plain">
+      <button type="button" id="country-import">Import countries</button><p id="country-status" role="status"></p>
       <dl class="settings-status"><dt>Clock sync</dt><dd id="clock-sync">Unavailable</dd><dt>Observed</dt><dd id="clock-observed">—</dd></dl>
     </section>
     <section id="panel-audio" role="tabpanel" aria-labelledby="tab-audio" hidden>
@@ -227,16 +227,16 @@
         <dt>Last send (UTC)</dt><dd id="reporting-last-send">—</dd>
         <dt>Last error</dt><dd id="reporting-error">—</dd>
       </dl>
-      <h3>pending:qrz.heading</h3>
-      <p>pending:qrz.subscription_required</p>
-      <label for="qrz-key">pending:qrz.key_label</label>
+      <h3>QRZ Logbook</h3>
+      <p>A QRZ subscription with Logbook API access is required.</p>
+      <label for="qrz-key">Logbook API key</label>
       <input id="qrz-key" type="password" autocomplete="off" spellcheck="false" maxlength="256">
-      <button type="button" id="qrz-save">pending:qrz.save_key</button>
-      <button type="button" id="qrz-delete">pending:qrz.delete_key</button>
-      <button type="button" id="qrz-sync">pending:qrz.sync</button>
+      <button type="button" id="qrz-save">Save key</button>
+      <button type="button" id="qrz-delete">Delete key</button>
+      <button type="button" id="qrz-sync">Sync logbook</button>
       <dl class="settings-status">
-        <dt>pending:qrz.status_label</dt><dd id="qrz-status">pending:qrz.loading</dd>
-        <dt>pending:qrz.last_sync_label</dt><dd id="qrz-last-sync">—</dd>
+        <dt>Status</dt><dd id="qrz-status">Loading…</dd>
+        <dt>Last sync</dt><dd id="qrz-last-sync">—</dd>
       </dl>
       <p id="qrz-error" role="status" hidden></p>
     </section>

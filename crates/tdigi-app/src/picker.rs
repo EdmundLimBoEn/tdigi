@@ -456,12 +456,12 @@ impl Applied {
                 if !opted_in {
                     return Err(CommandError::new(
                         "Config",
-                        "pending:websdr.opt_in",
+                        "Confirm permission to connect to this receiver.",
                         Some("optedIn"),
                     ));
                 }
                 let source = Source::WebSdr {
-                    url,
+                    url: tdigi_core::source::kiwi::receiver_url(&url).map_err(config_error)?,
                     password: password
                         .filter(|password| !password.trim().is_empty())
                         .map(Into::into),
@@ -482,9 +482,11 @@ impl Applied {
             } => {
                 let manifest = tdigi_core::radio::registry::driver_manifest(&driver)
                     .filter(|manifest| manifest.enabled && manifest.visible)
-                    .ok_or_else(|| config_error("pending:radio.driver.unavailable"))?;
+                    .ok_or_else(|| config_error("Driver unavailable. Select another source."))?;
                 if !manifest.generic_settings {
-                    return Err(config_error("pending:radio.driver.invalid"));
+                    return Err(config_error(
+                        "Invalid driver settings. Check the receiver configuration.",
+                    ));
                 }
                 let source = Source::Driver {
                     driver,
@@ -514,21 +516,31 @@ impl Applied {
                         || !matches!(ptt_method.as_str(), "cat" | "rts" | "dtr")
                         || !matches!(receiver.as_str(), "main" | "sub")
                     {
-                        return Err(config_error("pending:ic7760.invalid_settings"));
+                        return Err(config_error(
+                            "Invalid radio settings. Check the port, address and baud rate.",
+                        ));
                     }
                     let (rate, channels) =
                         tdigi_core::radio::audio_input::input_info(&audio_device)
                             .map_err(config_error)?;
                     if audio_channel >= channels {
-                        return Err(config_error("pending:radio.audio.invalid_channels"));
+                        return Err(config_error(
+                            "Invalid audio channel. Choose a channel on this input.",
+                        ));
                     }
                     let serial = tdigi_core::radio::ic7760::SerialTransport::open(&port, baud)
-                        .map_err(|_| config_error("pending:ic7760.control_failed"))?;
+                        .map_err(|_| {
+                            config_error("Radio control failed. Check the CI-V port and address.")
+                        })?;
                     let mut radio = tdigi_core::radio::ic7760::Ic7760::new(serial, address);
                     let freq_hz = i64::try_from(
                         radio
                             .frequency(&tdigi_core::radio::interfaces::ReceiverId(receiver.clone()))
-                            .map_err(|_| config_error("pending:ic7760.control_failed"))?,
+                            .map_err(|_| {
+                                config_error(
+                                    "Radio control failed. Check the CI-V port and address.",
+                                )
+                            })?,
                     )
                     .map_err(config_error)?;
                     let source = Source::Ic7760 {
@@ -558,7 +570,9 @@ impl Applied {
                         audio_channel,
                         receiver,
                     );
-                    return Err(config_error("pending:ic7760.audio_unavailable"));
+                    return Err(config_error(
+                        "Audio input unavailable. Use a build with audio support.",
+                    ));
                 }
             }
         };
@@ -602,6 +616,9 @@ impl Applied {
     }
 
     pub fn idle_band_rate(&self) -> u32 {
+        if let Source::WebSdr { rate, .. } = self.config.source {
+            return rate;
+        }
         let rate = tdigi_core::bands::PRESET_RATE;
         #[cfg(feature = "soapy")]
         if self.capabilities.as_ref().is_some_and(|caps| {
@@ -692,7 +709,7 @@ impl Applied {
                 ..
             } => (
                 "ic7760",
-                format!("pending:ic7760.option {port}"),
+                format!("Icom IC-7760 {port}"),
                 *rate,
                 *freq_hz,
                 None,

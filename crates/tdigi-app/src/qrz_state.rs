@@ -9,6 +9,9 @@ use tauri::{AppHandle, Emitter, Manager};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use zeroize::Zeroizing;
 
+const INVALID_RESPONSE: &str = "Unexpected QRZ response. Try again later.";
+const CACHE_ERROR: &str = "QRZ cache unavailable. Check storage permissions.";
+
 #[derive(Clone, Default)]
 pub struct QrzService(Arc<Mutex<Runtime>>);
 
@@ -23,7 +26,7 @@ impl Runtime {
             now.checked_duration_since(last)
                 .is_none_or(|elapsed| elapsed < Duration::from_secs(60))
         }) {
-            return Err("pending:qrz.rate_limited");
+            return Err("QRZ request limit reached. Try again later.");
         }
         self.last_attempt = Some(now);
         Ok(())
@@ -39,12 +42,12 @@ pub struct Status {
 
 fn map_error(error: qrz::Error) -> &'static str {
     match error {
-        qrz::Error::Network => "pending:qrz.network_error",
-        qrz::Error::Authentication => "pending:qrz.auth_error",
-        qrz::Error::Service => "pending:qrz.service_error",
-        qrz::Error::Malformed => "pending:qrz.invalid_response",
-        qrz::Error::Keychain => "pending:qrz.keychain_unavailable",
-        qrz::Error::InvalidKey => "pending:qrz.invalid_key",
+        qrz::Error::Network => "QRZ connection failed. Check your network.",
+        qrz::Error::Authentication => "QRZ denied access. Check your API key.",
+        qrz::Error::Service => "QRZ service error. Try again later.",
+        qrz::Error::Malformed => INVALID_RESPONSE,
+        qrz::Error::Keychain => "Keychain unavailable. Unlock it and try again.",
+        qrz::Error::InvalidKey => "Invalid QRZ key. Check the key and try again.",
     }
 }
 
@@ -52,7 +55,7 @@ fn cache_path(app: &AppHandle) -> Result<PathBuf, &'static str> {
     Ok(app
         .path()
         .app_data_dir()
-        .map_err(|_| "pending:qrz.cache_error")?
+        .map_err(|_| CACHE_ERROR)?
         .join("qrz-last-sync"))
 }
 
@@ -67,12 +70,12 @@ fn status(app: &AppHandle) -> Result<Status, &'static str> {
 fn clear_cache(app: &AppHandle) -> Result<(), &'static str> {
     app.state::<AwardService>()
         .clear_qrz()
-        .map_err(|_| "pending:qrz.cache_error")?;
+        .map_err(|_| CACHE_ERROR)?;
     let _ = app.emit_to("main", "tdigi-awards-changed", ());
     match std::fs::remove_file(cache_path(app)?) {
         Ok(()) => (),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-        Err(_) => return Err("pending:qrz.cache_error"),
+        Err(_) => return Err(CACHE_ERROR),
     }
     Ok(())
 }
@@ -82,14 +85,14 @@ pub(crate) fn records_to_qsos(
     parse: impl FnOnce(&str) -> Result<Vec<tdigi_core::adif::AdifRecord>, &'static str>,
 ) -> Result<Vec<tdigi_core::awards::Qso>, &'static str> {
     let input: String = records.iter().map(|record| record.adif.as_str()).collect();
-    let parsed = parse(&input).map_err(|_| "pending:qrz.invalid_response")?;
+    let parsed = parse(&input).map_err(|_| INVALID_RESPONSE)?;
     if parsed.len() != records.len() {
-        return Err("pending:qrz.invalid_response");
+        return Err(INVALID_RESPONSE);
     }
     let mut qsos = Vec::with_capacity(records.len());
     for (record, parsed) in records.into_iter().zip(parsed) {
         if parsed.qrz_log_id != Some(record.logid) {
-            return Err("pending:qrz.invalid_response");
+            return Err(INVALID_RESPONSE);
         }
         let mut qso = parsed.qso;
         qso.confirmed = record.confirmed;
@@ -100,7 +103,9 @@ pub(crate) fn records_to_qsos(
 
 impl QrzService {
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Runtime>, &'static str> {
-        self.0.try_lock().map_err(|_| "pending:qrz.busy")
+        self.0
+            .try_lock()
+            .map_err(|_| "Sync in progress. Try again shortly.")
     }
 
     pub fn status(&self, app: &AppHandle) -> Result<Status, &'static str> {
@@ -131,37 +136,34 @@ impl QrzService {
         let mut guard = self.lock()?;
         let key = qrz::load_key()
             .map_err(map_error)?
-            .ok_or("pending:qrz.no_key")?;
+            .ok_or("No key saved. Enter a QRZ API key.")?;
         guard.begin_sync(Instant::now())?;
         let mut client = qrz::Client::new().map_err(map_error)?;
         let records = client.fetch(&key).map_err(map_error)?;
         let awards = app.state::<AwardService>();
         {
-            let mut data = awards.inner.lock().map_err(|_| "pending:qrz.cache_error")?;
+            let mut data = awards.inner.lock().map_err(|_| CACHE_ERROR)?;
             let qsos = records_to_qsos(records, |adif| {
-                tdigi_core::adif::parse_records(adif, &data.countries)
-                    .map_err(|_| "pending:qrz.invalid_response")
+                tdigi_core::adif::parse_records(adif, &data.countries).map_err(|_| INVALID_RESPONSE)
             })?;
             let path = data.path.clone();
             data.store
                 .as_mut()
-                .ok_or("pending:qrz.cache_error")?
+                .ok_or(CACHE_ERROR)?
                 .replace_source_and_save(&path, "qrz", qsos)
-                .map_err(|_| "pending:qrz.cache_error")?;
+                .map_err(|_| CACHE_ERROR)?;
         }
         let _ = app.emit_to("main", "tdigi-awards-changed", ());
         let path = cache_path(app)?;
-        let parent = path.parent().ok_or("pending:qrz.cache_error")?;
-        std::fs::create_dir_all(parent).map_err(|_| "pending:qrz.cache_error")?;
-        let mut file =
-            tempfile::NamedTempFile::new_in(parent).map_err(|_| "pending:qrz.cache_error")?;
+        let parent = path.parent().ok_or(CACHE_ERROR)?;
+        std::fs::create_dir_all(parent).map_err(|_| CACHE_ERROR)?;
+        let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| CACHE_ERROR)?;
         use std::io::Write;
         let now = OffsetDateTime::now_utc()
             .format(&Rfc3339)
-            .map_err(|_| "pending:qrz.cache_error")?;
-        file.write_all(now.as_bytes())
-            .map_err(|_| "pending:qrz.cache_error")?;
-        file.persist(path).map_err(|_| "pending:qrz.cache_error")?;
+            .map_err(|_| CACHE_ERROR)?;
+        file.write_all(now.as_bytes()).map_err(|_| CACHE_ERROR)?;
+        file.persist(path).map_err(|_| CACHE_ERROR)?;
         status(app)
     }
 }

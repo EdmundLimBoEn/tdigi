@@ -309,7 +309,9 @@ impl Source {
                     || audio_device.is_empty()
                     || !matches!(receiver.as_str(), "main" | "sub")
                 {
-                    return Err("pending:ic7760.invalid_settings".into());
+                    return Err(
+                        "Invalid radio settings. Check the port, address and baud rate.".into(),
+                    );
                 }
                 if secondary.as_ref().is_some_and(|other| {
                     !matches!(other.receiver.as_str(), "main" | "sub")
@@ -317,7 +319,10 @@ impl Source {
                         || other.audio_channel == *audio_channel
                         || other.freq_hz <= 0
                 }) {
-                    return Err("pending:ic7760.invalid_channels".into());
+                    return Err(
+                        "Invalid input channels. Choose separate channels for each receiver."
+                            .into(),
+                    );
                 }
             }
         }
@@ -480,7 +485,7 @@ impl Config {
                 ..
             } => {
                 if gain.is_some() {
-                    return Err("pending:radio.driver.no_gain".into());
+                    return Err("Driver gain is fixed. Remove the gain setting.".into());
                 }
                 *new_rate = rate;
                 *new_center = freq_hz;
@@ -491,10 +496,12 @@ impl Config {
                 ..
             } => {
                 if offset_hz != 0 || gain.is_some() {
-                    return Err("pending:radio.audio.nonzero_offset".into());
+                    return Err("Audio input requires zero offset. Tune on the radio.".into());
                 }
                 if rate != *new_rate || freq_hz != *new_center {
-                    return Err("pending:ic7760.use_radio_tuning".into());
+                    return Err(
+                        "Change frequency on the radio, then select the source again.".into(),
+                    );
                 }
             }
         }
@@ -596,15 +603,10 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
         return Err("source type does not match replay/live command".into());
     }
     config.source.validate_settings()?;
-    if matches!(config.source, Source::WebSdr { .. })
-        && (config.slices.len() != 1 || config.slices[0].offset_hz != 0)
-    {
-        return Err("pending:websdr.one_slice".into());
-    }
     if matches!(config.source, Source::Ic7760 { .. })
         && config.slices.iter().any(|slice| slice.offset_hz != 0)
     {
-        return Err("pending:radio.audio.nonzero_offset".into());
+        return Err("Audio input requires zero offset. Tune on the radio.".into());
     }
     let (rate, center) = config.source.rate_and_center();
     validate_slices(&config.slices, rate, center)

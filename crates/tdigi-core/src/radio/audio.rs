@@ -28,7 +28,7 @@ impl AudioDecodeSource {
     ) -> Result<Self> {
         validate_rate(audio.rate_hz())?;
         if dial_hz <= 0 {
-            return Err("pending:radio.audio.invalid_dial".into());
+            return Err("Invalid audio dial. Check the receiver frequency.".into());
         }
         Ok(Self {
             info: SourceInfo {
@@ -66,15 +66,15 @@ impl IqSource for AudioDecodeSource {
             return Ok(None);
         };
         if block.first_index != self.next_index || block.samples.is_empty() {
-            return Err("pending:radio.audio.discontinuous_block".into());
+            return Err("Audio interrupted. Restart capture.".into());
         }
         if block.samples.iter().any(|sample| !sample.is_finite()) {
-            return Err("pending:radio.audio.nonfinite_sample".into());
+            return Err("Invalid audio sample. Restart capture.".into());
         }
         self.next_index = self
             .next_index
             .checked_add(block.samples.len() as u64)
-            .ok_or("pending:radio.audio.timeline_overflow")?;
+            .ok_or("Audio timeline exceeded its limit. Restart capture.")?;
         Ok(Some(IqBlock {
             first_index: block.first_index,
             samples: block
@@ -164,6 +164,9 @@ mod tests {
             crate::Session::new_multi(Box::new(source), &[slice], std::path::Path::new("jt9"))
                 .err()
                 .unwrap();
-        assert_eq!(error.to_string(), "pending:radio.audio.nonzero_offset");
+        assert_eq!(
+            error.to_string(),
+            "Audio input requires zero offset. Tune on the radio."
+        );
     }
 }

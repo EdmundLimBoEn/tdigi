@@ -1,8 +1,8 @@
 const el = id => document.getElementById(id);
 const errors = new Set([
-  "pending:qrz.network_error", "pending:qrz.auth_error", "pending:qrz.service_error",
-  "pending:qrz.invalid_response", "pending:qrz.keychain_unavailable", "pending:qrz.invalid_key",
-  "pending:qrz.cache_error", "pending:qrz.busy", "pending:qrz.rate_limited", "pending:qrz.no_key",
+  "QRZ connection failed. Check your network.", "QRZ denied access. Check your API key.", "QRZ service error. Try again later.",
+  "Unexpected QRZ response. Try again later.", "Keychain unavailable. Unlock it and try again.", "Invalid QRZ key. Check the key and try again.",
+  "QRZ cache unavailable. Check storage permissions.", "Sync in progress. Try again shortly.", "QRZ request limit reached. Try again later.", "No key saved. Enter a QRZ API key.",
 ]);
 
 export class QrzSettings {
@@ -28,7 +28,7 @@ export class QrzSettings {
       const status = await action();
       this.show(status);
     } catch (error) {
-      el("qrz-error").textContent = errors.has(error) ? error : "pending:qrz.unavailable";
+      el("qrz-error").textContent = errors.has(error) ? error : "QRZ unavailable. Try again later.";
       el("qrz-error").hidden = false;
       el("qrz-status").textContent = el("qrz-error").textContent;
     } finally {
@@ -42,7 +42,7 @@ export class QrzSettings {
   }
 
   show(status) {
-    el("qrz-status").textContent = status.hasKey ? "pending:qrz.key_saved" : "pending:qrz.no_key";
+    el("qrz-status").textContent = status.hasKey ? "Key saved" : "No key saved. Enter a QRZ API key.";
     el("qrz-last-sync").textContent = status.lastSync ?? "—";
   }
 

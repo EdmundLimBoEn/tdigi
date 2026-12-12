@@ -19,6 +19,9 @@ use std::{
     time::Duration,
 };
 
+const CHANNEL_ERROR: &str = "Invalid audio channel. Choose a channel on this input.";
+const CAPTURE_ERROR: &str = "Audio capture failed. Check the input and permissions.";
+
 pub fn devices() -> Vec<(String, String)> {
     cpal::default_host()
         .input_devices()
@@ -47,7 +50,7 @@ fn input_device(device_id: &str) -> Result<cpal::Device> {
     } else {
         host.device_by_id(&device_id.parse()?)
     };
-    device.ok_or_else(|| "pending:radio.audio.input_missing".into())
+    device.ok_or_else(|| "Audio input missing. Select an available input.".into())
 }
 
 struct CaptureOwner {
@@ -94,7 +97,7 @@ impl AudioBank {
                 .len()
                 != mapping.len()
         {
-            return Err("pending:radio.audio.invalid_channels".into());
+            return Err(CHANNEL_ERROR.into());
         }
         let inputs = mapping.iter().map(|(_, index)| *index).collect();
         let streams = open_channels(device_id, inputs)?;
@@ -117,7 +120,7 @@ impl ReceiverBank for AudioBank {
             .collect()
     }
     fn open_iq(&mut self, _: &ReceiverId, _: &Cancel) -> Result<Box<dyn IqSource>> {
-        Err("pending:radio.audio.no_iq".into())
+        Err("This input provides audio only. Select an IQ source for spectrum controls.".into())
     }
     fn open_audio(
         &mut self,
@@ -125,12 +128,12 @@ impl ReceiverBank for AudioBank {
         cancel: &Cancel,
     ) -> Result<Box<dyn AudioSource>> {
         if cancel.is_cancelled() {
-            return Err("pending:radio.audio.cancelled".into());
+            return Err("Audio capture cancelled. Start again to resume.".into());
         }
         Ok(Box::new(
             self.channels
                 .remove(receiver)
-                .ok_or("pending:radio.audio.receiver_unavailable")?,
+                .ok_or("Receiver unavailable. Check the audio input.")?,
         ))
     }
 }
@@ -145,13 +148,13 @@ impl AudioSource for CaptureChannel {
                 return Ok(None);
             }
             if self.failed.load(Ordering::Acquire) {
-                return Err("pending:radio.audio.input_failed".into());
+                return Err(CAPTURE_ERROR.into());
             }
             match self.received.recv_timeout(Duration::from_millis(50)) {
                 Ok(block) => return Ok(Some(block)),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err("pending:radio.audio.input_failed".into());
+                    return Err(CAPTURE_ERROR.into());
                 }
             }
         }
@@ -163,7 +166,7 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
     if channels.is_empty()
         || channels.iter().copied().collect::<HashSet<_>>().len() != channels.len()
     {
-        return Err("pending:radio.audio.invalid_channels".into());
+        return Err(CHANNEL_ERROR.into());
     }
     let mut senders = Vec::with_capacity(channels.len());
     let mut receivers = Vec::with_capacity(channels.len());
@@ -218,7 +221,7 @@ fn start_input(
     let config = device.default_input_config()?;
     let count = usize::from(config.channels());
     if channels.iter().any(|&channel| channel >= count) {
-        return Err("pending:radio.audio.invalid_channels".into());
+        return Err(CHANNEL_ERROR.into());
     }
     let rate = config.sample_rate();
     let stream_config = config.config();
@@ -226,7 +229,7 @@ fn start_input(
         SampleFormat::F32 => build::<f32>(&device, &stream_config, channels, senders, failed)?,
         SampleFormat::I16 => build::<i16>(&device, &stream_config, channels, senders, failed)?,
         SampleFormat::U16 => build::<u16>(&device, &stream_config, channels, senders, failed)?,
-        _ => return Err("pending:radio.audio.unsupported_format".into()),
+        _ => return Err("Unsupported audio format. Choose another input.".into()),
     };
     let started_utc = time::OffsetDateTime::now_utc();
     stream.play()?;
@@ -271,7 +274,7 @@ where
     f32: FromSample<T>,
 {
     if count == 0 || !data.len().is_multiple_of(count) {
-        return Err("pending:radio.audio.input_failed".into());
+        return Err(CAPTURE_ERROR.into());
     }
     if data.is_empty() {
         return Ok(());
@@ -287,13 +290,13 @@ where
         }) {
             Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => {}
             Err(mpsc::TrySendError::Full(_)) => {
-                return Err("pending:radio.audio.input_failed".into());
+                return Err(CAPTURE_ERROR.into());
             }
         }
     }
     *first = first
         .checked_add((data.len() / count) as u64)
-        .ok_or("pending:radio.audio.input_failed")?;
+        .ok_or(CAPTURE_ERROR)?;
     Ok(())
 }
 

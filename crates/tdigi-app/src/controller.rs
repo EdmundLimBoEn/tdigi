@@ -671,10 +671,6 @@ fn select_runtime(settings: &Settings, plan: Applied) -> Result<(Applied, Settin
     candidate.imported_config = None;
     let dial = plan.requested().dial_hz;
     if plan.config.source.is_live()
-        && !matches!(
-            plan.config.source,
-            tdigi_core::config::Source::WebSdr { .. }
-        )
         && let Some(meters) = selected_band(&candidate, dial)
     {
         candidate
@@ -1245,7 +1241,17 @@ impl Controller {
             None
         };
         candidate.decode.fallback_path = fallback;
-        let applied = if let Some(meters) = band {
+        let applied = if matches!(candidate.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
+            if receiver.center_hz != old.requested().center_hz
+                || receiver.offset_hz != old.requested().offset_hz
+                || receiver.rate_hz != old.requested().rate_hz
+            {
+                return Err(settings_error(
+                    "Use a band or mode button to tune this receiver.",
+                ));
+            }
+            old.with_settings(&candidate)?
+        } else if let Some(meters) = band {
             let source = old.source_at(
                 receiver.rate_hz,
                 receiver.center_hz,
@@ -1269,7 +1275,17 @@ impl Controller {
         Ok(inner.state.status.clone())
     }
 
+    #[cfg(test)]
     pub fn select_band(&self, revision: u64, meters: u16) -> Result<Status, CommandError> {
+        self.select_band_mode(revision, meters, None)
+    }
+
+    pub fn select_band_mode(
+        &self,
+        revision: u64,
+        meters: u16,
+        focus: Option<tdigi_core::decoder::Mode>,
+    ) -> Result<Status, CommandError> {
         let band = tdigi_core::bands::preset(meters)
             .ok_or_else(|| CommandError::new("Config", "Unknown band preset", Some("band")))?;
         let mut inner = self.0.lock().unwrap();
@@ -1293,7 +1309,7 @@ impl Controller {
                 ));
             }
             let rate = inner.state.effective.as_ref().unwrap().rate_hz;
-            let (applied, candidate) = Self::band_candidate(&inner, band, rate)?;
+            let (applied, candidate) = Self::band_candidate(&inner, band, rate, focus)?;
             let requested = applied.requested();
             if inner.state.effective.as_ref().unwrap().center_hz == requested.center_hz
                 && inner
@@ -1336,7 +1352,7 @@ impl Controller {
             .as_ref()
             .ok_or_else(no_selection)?
             .idle_band_rate();
-        let (applied, candidate) = Self::band_candidate(&inner, band, rate)?;
+        let (applied, candidate) = Self::band_candidate(&inner, band, rate, focus)?;
         inner.save_apply(applied, candidate)?;
         Ok(inner.state.status.clone())
     }
@@ -1345,6 +1361,7 @@ impl Controller {
         inner: &Inner,
         band: tdigi_core::bands::BandPreset,
         rate: u32,
+        focus: Option<tdigi_core::decoder::Mode>,
     ) -> Result<(Applied, Settings), CommandError> {
         let old = inner.applied.as_ref().ok_or_else(no_selection)?;
         if !old.config.source.is_live() {
@@ -1355,6 +1372,12 @@ impl Controller {
         candidate
             .set_band(source, band.meters)
             .map_err(settings_error)?;
+        if let Some(mode) = focus {
+            let Some(ReceivePlan::Kiwi { focus, .. }) = &mut candidate.receive_plan else {
+                return Err(settings_error("Mode tuning requires a KiwiSDR source."));
+            };
+            *focus = Some(mode);
+        }
         let applied = old.with_settings(&candidate)?;
         Ok((applied, candidate))
     }
@@ -1595,7 +1618,7 @@ impl Controller {
         resource: &Path,
         cancel: &Cancel,
     ) -> Result<SessionStats, CommandError> {
-        let plan = match input {
+        let mut plan = match input {
             Input::Selected(plan) => *plan,
             Input::Path { path, replay_only } => {
                 let plan = Applied::from_path(path, replay_only, cancel)?;
@@ -1611,16 +1634,30 @@ impl Controller {
                 plan
             }
         };
-        let requested = plan.requested();
         let fallback = fallback.or(plan.decoder_fallback.as_deref());
         let decoder_path = decoder_for_slices(&plan.config.slices, resource, fallback)?;
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
-        let source = plan
+        let mut source = plan
             .open(cancel)
             .map_err(|e| CommandError::new("Open", e, None))?;
+        if let tdigi_core::config::Source::WebSdr { rate, .. } = &mut plan.config.source {
+            *rate = source.info().rate_hz;
+            let mut settings = self.0.lock().unwrap().settings.clone();
+            if matches!(settings.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
+                settings.source = Some(plan.config.source.clone());
+                plan.config = settings.runtime().map_err(settings_error)?;
+                let center = plan.config.source.rate_and_center().1;
+                if center != source.info().rf_center_hz {
+                    source
+                        .set_rx_center(center, cancel)
+                        .map_err(|e| CommandError::new("Open", e, None))?;
+                }
+            }
+        }
         let ptt_provider = source.ptt_provider();
+        let requested = plan.requested();
         let info = source.info();
         let slice = &plan.config.slices[0];
         let effective = Effective {
@@ -1672,6 +1709,7 @@ impl Controller {
             if state.session_id != generation || state.phase == Phase::Stopping {
                 return Ok(SessionStats::default());
             }
+            state.session_requested = Some(requested.clone());
             if let Some(plan) = &mut state.session_requested {
                 for slice in &mut plan.slices {
                     slice.decoder_available = true;
@@ -1928,7 +1966,7 @@ impl Controller {
         {
             return Err(CommandError::new(
                 "Listen",
-                "pending:ic7760.no_iq_controls",
+                "IQ controls unavailable. Tune on the radio.",
                 None,
             ));
         }
@@ -2019,7 +2057,7 @@ impl Controller {
         {
             return Err(CommandError::new(
                 "Scope",
-                "pending:ic7760.no_iq_controls",
+                "IQ controls unavailable. Tune on the radio.",
                 None,
             ));
         }

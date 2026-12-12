@@ -1,6 +1,23 @@
 import { StationPreferences } from "./preferences.js";
 import { QrzSettings } from "./qrz.js";
 
+// Keep consent tied to the exact input. Rust validates the final authority
+// and constructs the per-connection SND URL.
+export function receiverUrl(input, password = "") {
+  const [address, query] = input.trim().split("#", 1)[0].split("?", 2);
+  const match = /^(?:(https?|wss?):\/\/)?([^/]+)(.*)$/i.exec(address);
+  const invalid = "Couldn't read that receiver address. Try host:8073 or http://host:8073.";
+  if (!match || /[\s@\\]/.test(match[2]) || (!match[1] && address.includes("://"))) throw new Error(invalid);
+  const [, scheme, authority, path] = match;
+  const host = /^(\[[\da-f:.]+\]|[\w.-]+)(?::(\d+))?$/i.exec(authority);
+  if (!host || (host[2] && (+host[2] < 1 || +host[2] > 65535))) throw new Error(invalid);
+  if (query?.split("&").some(part => part.split("=")[0] === "camp")) throw new Error("Camp mode is unsupported. Open the regular receiver address.");
+  if (path.split("/").includes("wb")) throw new Error("Wideband mode is unsupported. Use the regular receiver address.");
+  const secure = /^(https|wss)$/i.test(scheme);
+  if (password.trim() && !secure) throw new Error("A receiver password needs a secure connection. Use https:// or wss://.");
+  return (secure ? "wss://" : "ws://") + authority + (!scheme && !host[2] ? ":8073" : "") + path.replace(/\/+$/, "");
+}
+
 export function settingsShortcut(event, platform) {
   const mac = platform.startsWith("Mac");
   return event.key === "," && !event.altKey && !event.shiftKey && !event.isComposing &&
@@ -111,7 +128,7 @@ export class ReceiverSettings {
 
   loadReceiver(state) {
     this.revision = state.configRevision;
-    const plan = state.requested;
+    const plan = state.phase === "running" && state.sessionRequested?.source === "webSdr" ? state.sessionRequested : state.requested;
     setValue("fallback", plan?.decoderFallback);
     el("settings-form").hidden = !plan;
     if (!plan) return;
@@ -122,8 +139,8 @@ export class ReceiverSettings {
     this.updateDial();
     const isFile = plan.source === "file";
     const radioAudio = plan.source === "ic7760";
-    el("center-input").readOnly = isFile || radioAudio;
-    el("rate-input").readOnly = isFile || radioAudio;
+    el("center-input").readOnly = isFile || radioAudio || plan.source === "webSdr";
+    el("rate-input").readOnly = isFile || radioAudio || plan.source === "webSdr";
     el("gain-fields").hidden = isFile || radioAudio;
     const caps = state.capabilities;
     const hints = [];
@@ -217,7 +234,7 @@ export class ReceiverSettings {
     const radioAudio = state?.requested?.source === "ic7760";
     el("gain-fields").hidden = state?.requested?.source === "file" || webSdr || driver || radioAudio;
     el("offset-input").disabled = this.busy || webSdr || radioAudio;
-    if (webSdr || radioAudio) setValue("offset-input", 0);
+    if (radioAudio) setValue("offset-input", 0);
     const manual = state?.requested?.source !== "file" && !webSdr && !driver && !radioAudio && el("gain-mode").value === "manual";
     el("gain-input-wrap").hidden = !manual;
     el("gain-input").disabled = !manual;
@@ -267,7 +284,7 @@ export class ReceiverSettings {
     this.perform(async () => {
       const selected = el("ic7760-audio").value;
       const devices = await this.invoke("list_audio_inputs");
-      el("ic7760-audio").replaceChildren(new Option("pending:ic7760.audio_default", "default"),
+      el("ic7760-audio").replaceChildren(new Option("System default", "default"),
         ...devices.map(([id, label]) => new Option(label, id)));
       el("ic7760-audio").value = devices.some(([id]) => id === selected) ? selected : "default";
     });
@@ -284,12 +301,12 @@ export class ReceiverSettings {
           converterOffsetHz: profile === "converter" ? number("converter") : 0 };
       } else if (type === "webSdr") {
         if (!this.webSdrConfirmed()) return;
-        selection = { type, url: this.webSdrConsent, password: el("websdr-password").value || null,
+        selection = { type, url: receiverUrl(this.webSdrConsent, el("websdr-password").value), password: el("websdr-password").value || null,
           optedIn: true };
       } else if (this.sourceManifests.some(manifest => manifest.id === type && manifest.genericSettings)) {
         let settings;
         try { settings = JSON.parse(el("driver-settings").value); }
-        catch { throw new Error("pending:radio.driver.invalid_json"); }
+        catch { throw new Error("Invalid driver settings. Enter valid JSON."); }
         selection = { type: "driver", driver: type, settings, rateHz: number("driver-rate"), centerHz: number("driver-center") };
       } else if (type === "ic7760") {
         selection = { type, port: el("ic7760-port").value.trim(), virtualPort: el("ic7760-virtual-port").value,

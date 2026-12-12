@@ -1,6 +1,19 @@
 import entities from "./cty-data.js";
 import { highlightLabels } from "./preferences.js";
 
+const awardLabels = {
+  "mode": "New mode",
+  "wasUnconfirmedPossible": "Possible unconfirmed state",
+  "wazPossible": "Possible new zone",
+  "wazUnconfirmedPossible": "Possible unconfirmed zone",
+  "vuccGridNeeded": "New grid",
+  "vuccGridUnconfirmed": "Unconfirmed grid",
+  "entity": "New entity",
+  "band": "New band",
+  "unconfirmed": "Unconfirmed",
+  "band_mode": "New band and mode"
+};
+
 const exact = new Map(), prefixes = new Map();
 for (const [entity, tokens] of entities) {
   for (const token of tokens.split(",")) {
@@ -89,7 +102,7 @@ export class HighlightReducer {
     const needed = award && (!award.entityWorked ? "entity" : !award.bandWorked ? "band" : !award.modeWorked ? "mode" : !award.entityConfirmed ? "unconfirmed" : !award.bandModeWorked ? "band_mode" : !award.bandModeConfirmed ? "unconfirmed" : null);
     const extra = match?.extras;
     const extras = ["wazPossible","wazUnconfirmedPossible","vuccGridNeeded","vuccGridUnconfirmed","wasUnconfirmedPossible"].filter(key => extra?.[key]);
-    const labels = [...(needed ? ["pending:dxcc." + needed] : []), ...extras.map(key => "pending:qrz." + key)];
+    const labels = [...(needed ? [awardLabels[needed]] : []), ...extras.map(key => awardLabels[key])];
     if (!(flags.own_call && (rules ? rules.own_call?.enabled : true)) && labels.length) return {rule:needed ? "award_" + needed : "award_extra",label:labels.join(" · ")};
     const rule = ["own_call","cq","new_dxcc","new_grid"].find(rule => flags[rule] && (rules ? rules[rule]?.enabled : ["own_call","cq"].includes(rule)));
     return rule ? {rule,label:highlightLabels[rule],...rules?.[rule]} : null;

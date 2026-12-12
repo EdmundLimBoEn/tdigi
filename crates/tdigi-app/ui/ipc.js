@@ -18,7 +18,12 @@ let historyFetches = 0;
 let observationRunning = false, recovering = false, perfEndpoint, perfStart, perfResult;
 let smokeListen = false, smokeListenStarted = false, smokeListenDone = false;
 let smokeSettings = false, settingsSource, kiwiPort;
-const feed = new Feed(), scope = new Scope();
+const feed = new Feed(mode => {
+  const band = bandFor(bands, sessionPlan(state)?.dialHz);
+  if (!band || state.retuning || drawer.busy) return;
+  const focus = mode === "JS8Call" ? mode : mode.toUpperCase();
+  void runCommand("select_band", { meters: band.meters, focus, expectedRevision: state.configRevision });
+}), scope = new Scope();
 const listener = new ListenControls(scope, invoke, () => state, render);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
 el("tx-arm").onclick = async () => {
@@ -50,24 +55,24 @@ async function refreshAwards() {
 
 el("adif-import").onclick = async () => {
   const file = el("adif-file").files[0];
-  if (!file || file.size > 64 * 1024 * 1024) { text("adif-status", "pending:dxcc.invalid_file"); return; }
+  if (!file || file.size > 64 * 1024 * 1024) { text("adif-status", "Choose an ADIF file up to 64 MB."); return; }
   el("adif-import").disabled = true;
   try {
     await invoke("import_adif", {input: await file.text()});
-    text("adif-status", "pending:dxcc.imported");
+    text("adif-status", "Log imported.");
     await refreshAwards();
-  } catch (_) { text("adif-status", "pending:dxcc.import_error"); }
+  } catch (_) { text("adif-status", "Import failed. Check the ADIF file and storage permissions."); }
   finally { el("adif-import").disabled = false; }
 };
 el("country-import").onclick = async () => {
   const dat = el("country-dat").files[0], csv = el("country-csv").files[0];
-  if (!dat || !csv || dat.size > 5000000 || csv.size > 5000000) { text("country-status", "pending:dxcc.country_error"); return; }
+  if (!dat || !csv || dat.size > 5000000 || csv.size > 5000000) { text("country-status", "Import failed. Check both country files and the 5 MB limit."); return; }
   el("country-import").disabled = true;
   try {
     await invoke("import_country_files", {dat:await dat.text(), csv:await csv.text()});
-    text("country-status", "pending:dxcc.country_imported");
+    text("country-status", "Country list updated.");
     await refreshAwards();
-  } catch (_) { text("country-status", "pending:dxcc.country_error"); }
+  } catch (_) { text("country-status", "Import failed. Check both country files and the 5 MB limit."); }
   finally { el("country-import").disabled = false; }
 };
 
@@ -189,7 +194,7 @@ function render(snapshot) {
   text("rate", plan ? formatRate(plan.rateHz) : "—");
   const gain = formatGain(selectedPlan?.gain);
   text("gain", effective?.gainDb == null ? gain : (selectedPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
-  const sourceNames = { file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "pending:websdr.name", ic7760: "pending:ic7760.option" };
+  const sourceNames = { file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760" };
   const sourceName = plan => plan?.source === "driver" ? plan.label : sourceNames[plan?.source];
   const label = selectedPlan ? sourceName(selectedPlan) + (selectedPlan.source === "driver" ? "" : " · " + selectedPlan.label) : "Choose a source in Settings.";
   const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== (state.planRevision ?? state.configRevision)
@@ -895,7 +900,7 @@ try {
     drawer.preferences.tab("receiver");
     el("kind").value = "webSdr";
     el("kind").dispatchEvent(new Event("change"));
-    el("websdr-url").value = `ws://127.0.0.1:${kiwiPort}`;
+    el("websdr-url").value = `http://127.0.0.1:${kiwiPort}/?f=14074usb`;
     el("websdr-url").dispatchEvent(new Event("input"));
     if (!el("select-source").disabled) throw new Error("WebSDR consent was not required");
     el("websdr-opt-in").click();
