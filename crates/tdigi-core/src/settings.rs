@@ -62,11 +62,55 @@ impl Default for Settings {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TransmitSettings {
     pub enabled: bool,
     pub auto_sequence: bool,
+    pub output_device: String,
+    pub ptt: Option<TransmitPtt>,
+    pub offset_hz: u16,
+    pub level: f32,
+    pub parity: TransmitParity,
+    pub watchdog_seconds: u8,
+}
+
+impl Default for TransmitSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto_sequence: false,
+            output_device: String::new(),
+            ptt: None,
+            offset_hz: 1500,
+            level: 0.15,
+            parity: TransmitParity::Even,
+            watchdog_seconds: 20,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TransmitPtt {
+    Rigctld { address: String },
+    Ic7760,
+    Serial { port: String, line: SerialPttLine },
+    Vox,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SerialPttLine {
+    Rts,
+    Dtr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransmitParity {
+    Even,
+    Odd,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,6 +354,20 @@ fn band_bounds(region: u8, meters: u16) -> Option<(i64, i64)> {
         (1 | 2, 10) => Some((28_000_000, 29_700_000)),
         _ => None,
     }
+}
+
+pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
+    // Reserve the entire digital passband, including all waveform tones.
+    let margin = i64::from(offset_hz) + 200;
+    let (Some(low_edge), Some(high)) = (dial_hz.checked_sub(margin), dial_hz.checked_add(margin))
+    else {
+        return false;
+    };
+    bands::PRESETS.iter().any(|band| {
+        band.meters != 60
+            && band_bounds(region, band.meters)
+                .is_some_and(|(low, upper)| low_edge >= low && high <= upper)
+    })
 }
 
 impl Settings {
@@ -683,6 +741,34 @@ impl Settings {
         if !text_field(&self.audio.listen_output, 1024) || self.audio.listen_output.is_empty() {
             return Err("Output: expected a device identifier".into());
         }
+        if !text_field(&self.transmit.output_device, 1024)
+            || !(100..=3000).contains(&self.transmit.offset_hz)
+            || !self.transmit.level.is_finite()
+            || !(0.0..=1.0).contains(&self.transmit.level)
+            || self.transmit.level == 0.0
+            || !(15..=60).contains(&self.transmit.watchdog_seconds)
+        {
+            return Err(crate::transmit::text::INVALID_SETTINGS.into());
+        }
+        match &self.transmit.ptt {
+            Some(TransmitPtt::Rigctld { address })
+                if address
+                    .parse::<std::net::SocketAddr>()
+                    .ok()
+                    .is_none_or(|address| address.port() == 0 || address.ip().is_unspecified()) =>
+            {
+                return Err(crate::transmit::text::INVALID_PTT_ADDRESS.into());
+            }
+            Some(TransmitPtt::Serial { port, .. })
+                if port.is_empty() || !text_field(port, 1024) =>
+            {
+                return Err(crate::transmit::text::INVALID_PTT_PORT.into());
+            }
+            Some(TransmitPtt::Serial { .. } | TransmitPtt::Vox) if self.transmit.enabled => {
+                return Err(crate::transmit::text::PTT_UNAVAILABLE.into());
+            }
+            _ => {}
+        }
         for rule in [
             &self.highlights.cq,
             &self.highlights.own_call,
@@ -1018,6 +1104,63 @@ mod tests {
         assert!(!configured.transmit.auto_sequence);
         let roundtrip = Settings::parse(&encoded(&configured)).unwrap();
         assert_eq!(roundtrip.transmit, configured.transmit);
+    }
+
+    #[test]
+    fn tx_passband_and_watchdog_are_bounded() {
+        assert!(transmit_band_allowed(3, 14_074_000, 1500));
+        assert!(!transmit_band_allowed(3, 14_349_000, 1500));
+        assert!(!transmit_band_allowed(3, 14_001_000, 1500));
+        assert!(!transmit_band_allowed(3, 6_000_000, 1500));
+        assert!(!transmit_band_allowed(0, 14_074_000, 1500));
+        let mut settings = Settings::default();
+        settings.transmit.watchdog_seconds = 14;
+        assert!(settings.normalize_validate().is_err());
+        settings.transmit.watchdog_seconds = 15;
+        assert!(settings.normalize_validate().is_ok());
+        settings.transmit.enabled = true;
+        settings.transmit.ptt = Some(TransmitPtt::Vox);
+        assert!(settings.normalize_validate().is_err());
+        settings.transmit.ptt = Some(TransmitPtt::Serial {
+            port: "test".into(),
+            line: SerialPttLine::Rts,
+        });
+        assert!(settings.normalize_validate().is_err());
+    }
+
+    #[test]
+    fn transmit_device_settings_are_validated_and_round_trip() {
+        let mut settings = Settings::default();
+        assert!(settings.transmit.output_device.is_empty());
+        assert!(settings.transmit.ptt.is_none());
+        settings.transmit.output_device = "usb-audio-id".into();
+        settings.transmit.ptt = Some(TransmitPtt::Rigctld {
+            address: "127.0.0.1:4532".into(),
+        });
+        settings.transmit.parity = TransmitParity::Odd;
+        settings.normalize_validate().unwrap();
+        assert_eq!(
+            Settings::parse(&encoded(&settings)).unwrap().transmit,
+            settings.transmit
+        );
+        for invalid in [0.0, -0.1, 1.1, f32::NAN, f32::INFINITY] {
+            let mut copy = settings.clone();
+            copy.transmit.level = invalid;
+            assert!(copy.normalize_validate().is_err());
+        }
+        settings.transmit.ptt = Some(TransmitPtt::Rigctld {
+            address: "not-an-address".into(),
+        });
+        assert!(settings.normalize_validate().is_err());
+        settings.transmit.ptt = Some(TransmitPtt::Rigctld {
+            address: "127.0.0.1:0".into(),
+        });
+        assert!(settings.normalize_validate().is_err());
+        settings.transmit.ptt = Some(TransmitPtt::Serial {
+            port: "".into(),
+            line: SerialPttLine::Rts,
+        });
+        assert!(settings.normalize_validate().is_err());
     }
 
     #[test]

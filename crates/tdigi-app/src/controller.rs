@@ -451,6 +451,7 @@ struct Inner {
     monitor: Option<MonitorControl>,
     next_progress: Option<Instant>,
     cancel: Option<Cancel>,
+    ptt_provider: Option<Arc<dyn tdigi_core::radio::interfaces::PttProvider>>,
     closing: bool,
     null_audio: bool,
     settings_smoke: bool,
@@ -711,7 +712,101 @@ fn clock_sync() -> &'static str {
     "unavailable"
 }
 
+#[cfg(feature = "audio-output")]
+pub struct TransmitContext {
+    pub settings: Settings,
+    pub dial_hz: u64,
+    pub provider: Option<Arc<dyn tdigi_core::radio::interfaces::PttProvider>>,
+    pub receiver_cancel: Cancel,
+    pub encoder: PathBuf,
+}
+
 impl Controller {
+    #[cfg(feature = "audio-output")]
+    pub fn transmit_context(
+        &self,
+        revision: u64,
+        mode: tdigi_core::decoder::Mode,
+    ) -> Result<TransmitContext, CommandError> {
+        let inner = self.0.lock().unwrap();
+        if inner.closing
+            || inner.state.config_revision != revision
+            || inner.state.phase != Phase::Running
+            || inner.state.retuning
+            || inner.state.decoding_paused
+            || inner.state.session_revision != Some(inner.state.plan_revision)
+            || !inner
+                .state
+                .session_requested
+                .as_ref()
+                .is_some_and(|request| {
+                    request.live
+                        && request
+                            .slices
+                            .iter()
+                            .any(|slice| slice.mode == mode.to_string() && slice.decoder_available)
+                })
+            || inner.writing_settings
+            || inner.probe.is_some()
+        {
+            return Err(CommandError::new(
+                "Transmit",
+                tdigi_core::transmit::text::RECEIVER_UNAVAILABLE,
+                None,
+            ));
+        }
+        let cancel = inner
+            .cancel
+            .clone()
+            .filter(|cancel| !cancel.is_cancelled())
+            .ok_or_else(|| {
+                CommandError::new(
+                    "Transmit",
+                    tdigi_core::transmit::text::RECEIVER_UNAVAILABLE,
+                    None,
+                )
+            })?;
+        let encoder = inner
+            .state
+            .effective
+            .as_ref()
+            .map(|effective| effective.decoder_path.clone())
+            .ok_or_else(|| {
+                CommandError::new(
+                    "Transmit",
+                    tdigi_core::transmit::text::RECEIVER_UNAVAILABLE,
+                    None,
+                )
+            })?;
+        let effective = inner.state.effective.as_ref().unwrap();
+        let dial = effective.dial_hz;
+        if effective.source == "ic7760" && effective.center_hz != dial {
+            return Err(CommandError::new(
+                "Transmit",
+                tdigi_core::transmit::text::BAND_UNAVAILABLE,
+                None,
+            ));
+        }
+        if !tdigi_core::settings::transmit_band_allowed(
+            inner.settings.station.iaru_region,
+            dial,
+            inner.settings.transmit.offset_hz,
+        ) {
+            return Err(CommandError::new(
+                "Transmit",
+                tdigi_core::transmit::text::BAND_UNAVAILABLE,
+                None,
+            ));
+        }
+        Ok(TransmitContext {
+            settings: inner.settings.clone(),
+            dial_hz: dial as u64,
+            provider: inner.ptt_provider.clone(),
+            receiver_cancel: cancel,
+            encoder,
+        })
+    }
+
     pub fn new(pending_replay: Option<PathBuf>) -> Self {
         Self(
             Arc::new(Mutex::new(Inner {
@@ -1417,6 +1512,7 @@ impl Controller {
             };
             let cancel = Cancel::new();
             inner.cancel = Some(cancel.clone());
+            inner.ptt_provider = None;
             inner.reporter.clear_session();
             inner.state.listen_request_id = None;
             let state = &mut inner.state;
@@ -1504,7 +1600,10 @@ impl Controller {
                 listen.enabled = false;
                 listen.phase = "disabled";
             }
-            inner.cancel = None;
+            if let Some(cancel) = inner.cancel.take() {
+                cancel.cancel();
+            }
+            inner.ptt_provider = None;
             inner.pending_band = None;
             inner.state.retuning = false;
         });
@@ -1557,6 +1656,7 @@ impl Controller {
                 }
             }
         }
+        let ptt_provider = source.ptt_provider();
         let requested = plan.requested();
         let info = source.info();
         let slice = &plan.config.slices[0];
@@ -1623,6 +1723,7 @@ impl Controller {
             inner.reporter.set_session_live(requested.source != "file");
             inner.progress = Some(session.progress());
             inner.monitor = Some(control.clone());
+            inner.ptt_provider = ptt_provider;
             inner.decoder_resource = resource.to_owned();
             inner.decoder_fallback = fallback.map(Path::to_owned);
         }
@@ -2176,6 +2277,65 @@ mod tests {
         assert_eq!(json["mode"], "FT4");
         assert_eq!(json["slice"], "ft4-custom");
         assert_eq!(json["dialHz"], 14_080_000);
+    }
+
+    #[cfg(feature = "audio-output")]
+    #[test]
+    fn transmit_context_requires_current_live_receiver_and_mode() {
+        use tdigi_core::decoder::Mode;
+        let controller = Controller::default();
+        assert!(controller.transmit_context(0, Mode::Ft8).is_err());
+        let cancel = Cancel::new();
+        {
+            let mut inner = controller.0.lock().unwrap();
+            inner.cancel = Some(cancel.clone());
+            inner.state.phase = Phase::Running;
+            inner.state.config_revision = 7;
+            inner.state.plan_revision = 2;
+            inner.state.session_revision = Some(2);
+            inner.state.session_requested = Some(Requested {
+                source: "ic7760",
+                live: true,
+                direct_sampling: false,
+                label: "test".into(),
+                rate_hz: 12_000,
+                center_hz: 14_074_000,
+                offset_hz: 0,
+                dial_hz: 14_074_000,
+                gain: None,
+                slices: vec![crate::picker::RequestedSlice {
+                    name: "ft8".into(),
+                    mode: "FT8".into(),
+                    offset_hz: 0,
+                    dial_hz: 14_074_000,
+                    decoder: "jt9".into(),
+                    decoder_available: true,
+                    profile: None,
+                }],
+                planned_slices: Vec::new(),
+                station_call: None,
+                decoder_fallback: None,
+            });
+            inner.state.effective = Some(Effective {
+                source: "ic7760",
+                config_path: None,
+                readback: "driver",
+                timing_source: "hostArrivalUtc",
+                gain_db: None,
+                rate_hz: 12_000,
+                center_hz: 14_074_000,
+                offset_hz: 0,
+                dial_hz: 14_074_000,
+                decoder_path: PathBuf::from("jt9"),
+            });
+        }
+        assert!(controller.transmit_context(6, Mode::Ft8).is_err());
+        assert!(controller.transmit_context(7, Mode::Ft4).is_err());
+        let context = controller.transmit_context(7, Mode::Ft8).unwrap();
+        assert!(!context.receiver_cancel.is_cancelled());
+        cancel.cancel();
+        assert!(context.receiver_cancel.is_cancelled());
+        assert!(controller.transmit_context(7, Mode::Ft8).is_err());
     }
 
     #[test]

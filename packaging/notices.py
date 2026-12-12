@@ -32,6 +32,9 @@ Cargo.lock and build scripts) is provided alongside each CI artifact.
 RUST-NOTICES.html lists the target-specific locked Rust dependencies,
 selected license terms and available crate license/copyright texts.
 The source archive contains the pinned cargo-about recipe and allowlist.
+The desktop global stop shortcut uses tauri-plugin-global-shortcut and
+global-hotkey (Apache-2.0 OR MIT); their selected terms and transitive
+dependency notices appear in RUST-NOTICES.html.
 Serial control uses serialport 4.10.1 under MPL-2.0. Its source and license
 are included in the Cargo dependency notices and corresponding-source pack.
 
