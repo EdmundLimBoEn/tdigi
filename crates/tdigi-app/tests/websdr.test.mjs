@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ReceiverSettings } from "../ui/settings.js";
+import { Feed } from "../ui/feed.js";
+import { ReceiverSettings, receiverUrl } from "../ui/settings.js";
+import { readFileSync, readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 
 test("WebSDR consent and password are reset on endpoint changes", async () => {
   const elements = new Map();
@@ -52,6 +56,18 @@ test("WebSDR consent and password are reset on endpoint changes", async () => {
     await settings.selectSource();
     assert.equal(sent.length, 1);
     assert.equal(password.value, "");
+
+    url.value = "http://host:8073/?f=14074usb";
+    url.oninput();
+    consent.checked = true;
+    consent.onchange();
+    password.value = "secret";
+    await settings.selectSource();
+    assert.equal(sent.length, 1);
+    assert.match(element("settings-error").textContent, /https/);
+    password.value = "";
+    await settings.selectSource();
+    assert.deepEqual(sent.at(-1), { type: "webSdr", url: "ws://host:8073", password: null, optedIn: true });
   } finally {
     delete globalThis.document;
   }
@@ -73,7 +89,7 @@ test("source picker follows registry availability and keeps selection across upd
     const state = { enabledSourceTypes: ["file", "webSdr"], sourceManifests: [
       { id: "file", label: "File / receive YAML", enabled: true },
       { id: "soapy", label: "Local SDR (SoapySDR)", enabled: false },
-      { id: "webSdr", label: "pending:websdr.option", enabled: true },
+      { id: "webSdr", label: "KiwiSDR / Web-888", enabled: true },
     ] };
     const settings = new ReceiverSettings(() => {}, () => state, () => {}, () => {}, () => {});
     settings.preferences.updateControls = () => {};
@@ -121,18 +137,75 @@ test("generic radio selections validate JSON and preserve driver settings", asyn
       return state;
     }, () => state, () => {}, () => {}, () => {});
     settings.preferences.refresh = async () => {};
-    settings.setSourceManifests([{ id: "testDriver", label: "pending:test.radio", enabled: true, genericSettings: true }]);
+    settings.setSourceManifests([{ id: "testDriver", label: "Test receiver", enabled: true, genericSettings: true }]);
     element("driver-rate").valueAsNumber = 48000;
     element("driver-center").valueAsNumber = 14074000;
     element("driver-settings").value = "not-json";
     await settings.selectSource();
     assert.deepEqual(sent, []);
-    assert.equal(element("settings-error").textContent, "pending:radio.driver.invalid_json");
+    assert.match(element("settings-error").textContent, /JSON/);
     element("driver-settings").value = '{"serial":"abc"}';
     await settings.selectSource();
     assert.deepEqual(sent, [{ type: "driver", driver: "testDriver", settings: { serial: "abc" }, rateHz: 48000, centerHz: 14074000 }]);
   } finally {
     delete globalThis.document;
     delete globalThis.Option;
+  }
+});
+
+test("browser and bare receiver addresses retain proxy paths and TLS", () => {
+  for (const [address, expected] of [
+    [" http://sdr.autreradioautreculture.com:8073/ ", "ws://sdr.autreradioautreculture.com:8073"],
+    ["sdr.autreradioautreculture.com:8073", "ws://sdr.autreradioautreculture.com:8073"],
+    ["https://host/", "wss://host"], ["host", "ws://host:8073"],
+    ["http://host:8073/?f=14074usb", "ws://host:8073"],
+    ["wss://host/proxy/kiwi/?x#f", "wss://host/proxy/kiwi"],
+    ["[::1]:8073", "ws://[::1]:8073"], ["[::1]/proxy", "ws://[::1]:8073/proxy"],
+  ]) assert.equal(receiverUrl(address), expected);
+  for (const invalid of ["", "bad address", "http://", "ftp://host", "host/wb", "host?camp=1", "host:65536", "x@host"]) {
+    assert.throws(() => receiverUrl(invalid), Error, invalid);
+  }
+  assert.throws(() => receiverUrl("host", "secret"), /secure/);
+  assert.equal(receiverUrl("https://host", "secret"), "wss://host");
+});
+
+test("no untranslated keys in desktop assets or Rust strings", () => {
+  for (const folder of ["../ui", "../src", "../../tdigi-core/src", "../../tdigi-cli/src"]) {
+    const root = fileURLToPath(new URL(folder, import.meta.url));
+    for (const file of readdirSync(root, { recursive: true })) {
+      if (!/\.(js|css|html|rs)$/.test(file)) continue;
+      const content = readFileSync(join(root, file), "utf8");
+      assert.doesNotMatch(content, file.endsWith(".rs") ? /"[^"\n]*pending:[\w.]/ : /pending:/, file);
+    }
+  }
+});
+
+test("Tune targets an inactive Kiwi mode and stays hidden for wide receivers", () => {
+  const node = () => ({
+    dataset: {}, classList: { toggle() {} }, setAttribute() {}, append() {}, replaceChildren() {},
+  });
+  globalThis.document = { getElementById: node, createElement: node, createDocumentFragment: node };
+  try {
+    const clicks = [];
+    const feed = new Feed(mode => clicks.push(mode));
+    const ft4 = feed.panels.get("ft4");
+    const ft8 = feed.panels.get("ft8");
+    const plan = { source: "webSdr", slices: [
+      { mode: "FT8", name: "ft8", dialHz: 7074000, decoder: "jt9", decoderAvailable: true },
+    ] };
+    const state = { phase: "running", sessionId: 1, sessionRequested: plan, sliceStates: { ft8: { phase: "capturing" } } };
+    feed.render([], state);
+    assert.equal(ft8.tune.hidden, true);
+    assert.equal(ft4.tune.hidden, false);
+    // Receive-only rule: pane retune buttons must never read as transmit/tuner controls.
+    assert.doesNotMatch(ft4.tune.textContent, /\b(?:TX|Tune|PTT|Transmit)\b/i);
+    ft4.tune.onclick();
+    assert.deepEqual(clicks, ["FT4"]);
+    feed.render([], { ...state, retuning: true });
+    assert.equal(ft4.tune.disabled, true);
+    feed.render([], { ...state, sessionId: 2, sessionRequested: { ...plan, source: "soapy" } });
+    assert.equal(ft4.tune.hidden, true);
+  } finally {
+    delete globalThis.document;
   }
 });

@@ -16,7 +16,7 @@ use std::{
 
 pub const MANIFEST: Manifest = Manifest {
     id: "rigctld",
-    label: "pending:rigctld.option",
+    label: "Hamlib rigctld",
     enabled: true,
     visible: false,
     live: true,
@@ -42,10 +42,14 @@ enum ProtocolError {
 impl std::fmt::Display for ProtocolError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Timeout => f.write_str("pending:rigctld.timeout"),
-            Self::Transport => f.write_str("pending:rigctld.transport"),
-            Self::Invalid => f.write_str("pending:rigctld.invalid_reply"),
-            Self::Rejected(code) => write!(f, "pending:rigctld.rejected {code}"),
+            Self::Timeout => f.write_str("Radio timed out. Check the rigctld connection."),
+            Self::Transport => {
+                f.write_str("Connection failed. Check the rigctld address and port.")
+            }
+            Self::Invalid => f.write_str("Invalid rigctld response. Check the daemon version."),
+            Self::Rejected(code) => {
+                write!(f, "Radio rejected the command. Check Hamlib error {code}")
+            }
         }
     }
 }
@@ -116,7 +120,7 @@ pub struct Rigctld {
 impl Rigctld {
     pub fn new(address: SocketAddr, timeout: Duration) -> Result<Self> {
         if address.port() == 0 || timeout.is_zero() || timeout > Duration::from_secs(30) {
-            return Err("pending:rigctld.invalid_config".into());
+            return Err("Invalid rigctld settings. Check the endpoint and timeout.".into());
         }
         Ok(Self {
             address,
@@ -260,7 +264,7 @@ fn current(receiver: &ReceiverId) -> Result<()> {
     if receiver.0 == "current" {
         Ok(())
     } else {
-        Err("pending:rigctld.receiver".into())
+        Err("Wrong receiver. Select the active VFO.".into())
     }
 }
 
@@ -303,7 +307,7 @@ impl RigControl for Rigctld {
 
     fn set_frequency(&mut self, hz: u64) -> Result<()> {
         if hz == 0 || hz > i64::MAX as u64 {
-            return Err("pending:rigctld.frequency".into());
+            return Err("Invalid frequency. Check the radio range.".into());
         }
         self.request(&format!("F {hz}\n"), 0)?;
         Ok(())
@@ -311,7 +315,7 @@ impl RigControl for Rigctld {
 
     fn set_mode(&mut self, mode: &str) -> Result<()> {
         if !valid_token(mode) {
-            return Err("pending:rigctld.mode".into());
+            return Err("Unsupported mode or filter. Check the radio settings.".into());
         }
         self.request(&format!("M {mode} 0\n"), 0)?;
         Ok(())
@@ -325,10 +329,10 @@ impl RigControl for Rigctld {
 
     fn set_power(&mut self, power: PowerSetting) -> Result<()> {
         let PowerSetting::Native { value, maximum } = power else {
-            return Err("pending:rigctld.power".into());
+            return Err("Invalid power level. Check the radio settings.".into());
         };
         if maximum == 0 || value > maximum {
-            return Err("pending:rigctld.power".into());
+            return Err("Invalid power level. Check the radio settings.".into());
         }
         self.request(
             &format!("L RFPOWER {:.6}\n", f64::from(value) / f64::from(maximum)),
@@ -357,7 +361,7 @@ impl ReceiverControl for Rigctld {
     fn set_receiver_mode(&mut self, receiver: &ReceiverId, state: &ReceiverState) -> Result<()> {
         current(receiver)?;
         if state.filter.is_some() || state.data_mode.is_some() {
-            return Err("pending:rigctld.mode".into());
+            return Err("Unsupported mode or filter. Check the radio settings.".into());
         }
         self.set_mode(&state.mode)
     }
@@ -550,10 +554,10 @@ mod tests {
         });
         let mut rig = Rigctld::new(address, Duration::from_millis(50)).unwrap();
         let started = Instant::now();
-        assert_eq!(
-            rig.frequency().unwrap_err().to_string(),
-            "pending:rigctld.timeout"
-        );
+        assert!(matches!(
+            rig.frequency().unwrap_err().downcast_ref::<ProtocolError>(),
+            Some(ProtocolError::Timeout)
+        ));
         assert!(started.elapsed() < Duration::from_secs(2));
         server.join().unwrap();
     }
@@ -575,10 +579,10 @@ mod tests {
         });
         let mut rig = Rigctld::new(address, Duration::from_millis(65)).unwrap();
         let started = Instant::now();
-        assert_eq!(
-            rig.frequency().unwrap_err().to_string(),
-            "pending:rigctld.timeout"
-        );
+        assert!(matches!(
+            rig.frequency().unwrap_err().downcast_ref::<ProtocolError>(),
+            Some(ProtocolError::Timeout)
+        ));
         assert!(started.elapsed() < Duration::from_secs(2));
         server.join().unwrap();
     }

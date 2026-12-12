@@ -12,6 +12,10 @@ use tdigi_core::{
     dxcc::{CountryFile, Entity},
 };
 
+const STORE_ERROR: &str = "Logbook unavailable. Check storage permissions.";
+const ADIF_ERROR: &str = "Import failed. Check the ADIF file and storage permissions.";
+const COUNTRY_ERROR: &str = "Import failed. Check both country files and the 5 MB limit.";
+
 pub struct AwardService {
     pub inner: Mutex<AwardData>,
 }
@@ -51,29 +55,29 @@ impl AwardService {
     /// Replace QRZ data after all pages and confirmations have been fetched.
     #[allow(dead_code)]
     pub fn replace_qrz(&self, qsos: Vec<Qso>) -> Result<usize, &'static str> {
-        let mut data = self.inner.lock().map_err(|_| "pending:dxcc.store_error")?;
+        let mut data = self.inner.lock().map_err(|_| STORE_ERROR)?;
         let path = data.path.clone();
         data.store
             .as_mut()
-            .ok_or("pending:dxcc.store_error")?
+            .ok_or(STORE_ERROR)?
             .replace_source_and_save(&path, "qrz", qsos)
-            .map_err(|_| "pending:dxcc.store_error")
+            .map_err(|_| STORE_ERROR)
     }
 
     pub fn clear_qrz(&self) -> Result<(), &'static str> {
-        let mut data = self.inner.lock().map_err(|_| "pending:dxcc.store_error")?;
+        let mut data = self.inner.lock().map_err(|_| STORE_ERROR)?;
         let path = data.path.clone();
         data.store
             .as_mut()
-            .ok_or("pending:dxcc.store_error")?
+            .ok_or(STORE_ERROR)?
             .remove_source_and_save(&path, "qrz")
-            .map_err(|_| "pending:dxcc.store_error")
+            .map_err(|_| STORE_ERROR)
     }
 
     #[allow(dead_code)]
     pub fn parse_records(&self, input: &str) -> Result<Vec<adif::AdifRecord>, &'static str> {
-        let data = self.inner.lock().map_err(|_| "pending:dxcc.store_error")?;
-        adif::parse_records(input, &data.countries).map_err(|_| "pending:dxcc.import_error")
+        let data = self.inner.lock().map_err(|_| STORE_ERROR)?;
+        adif::parse_records(input, &data.countries).map_err(|_| ADIF_ERROR)
     }
 }
 
@@ -84,31 +88,22 @@ pub fn import_country_files(
     csv: String,
 ) -> Result<(), &'static str> {
     if dat.len() > 5_000_000 || csv.len() > 5_000_000 {
-        return Err("pending:dxcc.country_error");
+        return Err(COUNTRY_ERROR);
     }
-    let countries =
-        CountryFile::parse_with_csv(&dat, &csv).map_err(|_| "pending:dxcc.country_error")?;
+    let countries = CountryFile::parse_with_csv(&dat, &csv).map_err(|_| COUNTRY_ERROR)?;
     if countries.entity_count() < 300 {
-        return Err("pending:dxcc.country_error");
+        return Err(COUNTRY_ERROR);
     }
-    let mut data = service
-        .inner
-        .lock()
-        .map_err(|_| "pending:dxcc.store_error")?;
-    let parent = data
-        .country_path
-        .parent()
-        .ok_or("pending:dxcc.country_error")?;
-    fs::create_dir_all(parent).map_err(|_| "pending:dxcc.country_error")?;
-    let mut file =
-        tempfile::NamedTempFile::new_in(parent).map_err(|_| "pending:dxcc.country_error")?;
-    serde_json::to_writer(&mut file, &CountryFiles { dat, csv })
-        .map_err(|_| "pending:dxcc.country_error")?;
+    let mut data = service.inner.lock().map_err(|_| STORE_ERROR)?;
+    let parent = data.country_path.parent().ok_or(COUNTRY_ERROR)?;
+    fs::create_dir_all(parent).map_err(|_| COUNTRY_ERROR)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| COUNTRY_ERROR)?;
+    serde_json::to_writer(&mut file, &CountryFiles { dat, csv }).map_err(|_| COUNTRY_ERROR)?;
     file.flush()
         .and_then(|_| file.as_file().sync_all())
-        .map_err(|_| "pending:dxcc.country_error")?;
+        .map_err(|_| COUNTRY_ERROR)?;
     file.persist(&data.country_path)
-        .map_err(|_| "pending:dxcc.country_error")?;
+        .map_err(|_| COUNTRY_ERROR)?;
     data.countries = countries;
     Ok(())
 }
@@ -245,13 +240,10 @@ pub fn lookup_awards(
     queries: Vec<AwardQuery>,
 ) -> Result<Vec<AwardMatch>, &'static str> {
     if queries.len() > 500 {
-        return Err("pending:dxcc.too_many_queries");
+        return Err("Too many lookups. Request fewer contacts.");
     }
-    let data = service
-        .inner
-        .lock()
-        .map_err(|_| "pending:dxcc.store_error")?;
-    let store = data.store.as_ref().ok_or("pending:dxcc.store_error")?;
+    let data = service.inner.lock().map_err(|_| STORE_ERROR)?;
+    let store = data.store.as_ref().ok_or(STORE_ERROR)?;
     let index = store.index();
     let extras = extra_awards(store, &queries, &data.countries);
     Ok(queries
@@ -278,19 +270,14 @@ pub fn import_adif(
     service: tauri::State<'_, AwardService>,
     input: String,
 ) -> Result<usize, &'static str> {
-    let mut data = service
-        .inner
-        .lock()
-        .map_err(|_| "pending:dxcc.store_error")?;
-    let qsos = adif::parse(&input, &data.countries).map_err(|_| "pending:dxcc.import_error")?;
+    let mut data = service.inner.lock().map_err(|_| STORE_ERROR)?;
+    let qsos = adif::parse(&input, &data.countries).map_err(|_| ADIF_ERROR)?;
     if qsos.is_empty() {
-        return Err("pending:dxcc.empty_import");
+        return Err("No contacts found. Check the ADIF file.");
     }
     let path = data.path.clone();
-    let store = data.store.as_mut().ok_or("pending:dxcc.store_error")?;
-    store
-        .merge_and_save(&path, qsos)
-        .map_err(|_| "pending:dxcc.import_error")
+    let store = data.store.as_mut().ok_or(STORE_ERROR)?;
+    store.merge_and_save(&path, qsos).map_err(|_| ADIF_ERROR)
 }
 
 #[cfg(test)]

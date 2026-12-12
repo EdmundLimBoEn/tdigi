@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 
 const MANIFEST: Manifest = Manifest {
     id: "example",
-    label: "pending:example.option",
+    label: "Example receiver",
     enabled: true,
     visible: false,
     live: false,

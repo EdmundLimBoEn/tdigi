@@ -16,9 +16,10 @@ test("key input is cleared before a failed save and server errors are not shown"
     element("qrz-save").onclick();
     assert.equal(element("qrz-key").value, "");
     assert.equal(element("qrz-sync").disabled, true);
-    reject("pending:qrz.fixture-secret from remote");
+    reject("private test value from remote");
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(element("qrz-error").textContent, "pending:qrz.unavailable");
+    assert.match(element("qrz-error").textContent, /QRZ/);
+    assert.doesNotMatch(element("qrz-error").textContent, /private test value|fixture-secret/);
     assert.equal(element("qrz-sync").disabled, false);
     assert.equal(settings.busy, false);
   } finally {
