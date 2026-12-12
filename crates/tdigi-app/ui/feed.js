@@ -59,10 +59,10 @@ export class Feed {
       const header = element("header", "ph");
       const meta = element("span", "meta");
       const engine = element("span", "engine");
-      const tune = element("button", "tune-mode", "Tune");
+      const tune = element("button", "tune-mode", "Listen");
       tune.type = "button";
       tune.hidden = true;
-      tune.setAttribute("aria-label", "Tune " + mode.name);
+      tune.setAttribute("aria-label", "Listen on " + mode.name);
       tune.onclick = () => tuneMode?.(mode.name);
       header.append(element("span", "m " + mode.key, mode.name), meta, engine, tune);
       const cols = element("tr", "cols");

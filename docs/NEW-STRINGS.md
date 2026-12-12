@@ -608,7 +608,7 @@ These replace the earlier raw keys. The receiver now supports multiple slices pe
 | `websdr.inactivity` | Receiver disconnected after inactivity. Reconnect. Code |
 | `websdr.name` | KiwiSDR / Web-888 |
 | `websdr.not_iq` | Expected IQ samples. Choose a regular KiwiSDR channel. |
-| `websdr.one_slice` | One connection can decode several modes. Choose Tune on an inactive mode to move the receiver. |
+| `websdr.one_slice` | One connection can decode several modes. Choose Listen on an inactive mode to move the receiver. |
 | `websdr.opt_in` | Confirm permission to connect to this receiver. |
 | `websdr.opt_in_label` | Connect to this receiver and share my station callsign if set |
 | `websdr.option` | KiwiSDR / Web-888 |
@@ -627,7 +627,7 @@ These replace the earlier raw keys. The receiver now supports multiple slices pe
 | websdr.camp | Camp mode is unsupported. Open the regular receiver address. |
 | websdr.wideband | Wideband mode is unsupported. Use the regular receiver address. |
 | websdr.freq_offset | Receiver frequency offset changed or is invalid. Reconnect to check tuning. |
-| websdr.tune | Tune / Tune {mode} |
+| websdr.tune | Listen / Listen on {mode} (not "Tune": the SWL rule bans TX/Tune/PTT controls and the smoke test treats them as transmit controls) |
 | websdr.mode | No enabled frequency for this mode. Check Working Frequencies or choose another band. |
 | websdr.js8 | JS8Call needs the js8 and tdigi-js8-text helpers. Install both and restart TDIGI. |
 | websdr.controls | Use a band or mode button to tune this receiver. |

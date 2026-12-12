@@ -197,6 +197,8 @@ test("Tune targets an inactive Kiwi mode and stays hidden for wide receivers", (
     feed.render([], state);
     assert.equal(ft8.tune.hidden, true);
     assert.equal(ft4.tune.hidden, false);
+    // Receive-only rule: pane retune buttons must never read as transmit/tuner controls.
+    assert.doesNotMatch(ft4.tune.textContent, /\b(?:TX|Tune|PTT|Transmit)\b/i);
     ft4.tune.onclick();
     assert.deepEqual(clicks, ["FT4"]);
     feed.render([], { ...state, retuning: true });
