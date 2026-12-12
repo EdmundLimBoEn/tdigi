@@ -41,6 +41,8 @@ struct Args {
         conflicts_with = "replay"
     )]
     smoke_perf_endpoint: Option<String>,
+    #[arg(long, hide = true, requires = "smoke_report", conflicts_with_all = ["replay", "smoke_perf_endpoint", "smoke_band_dir", "smoke_settings_dir"])]
+    smoke_kiwi_port: Option<u16>,
     #[arg(long, hide = true, requires = "smoke_perf_endpoint")]
     smoke_listen_dir: Option<PathBuf>,
     #[arg(long, hide = true, requires = "smoke_report", conflicts_with_all = ["replay", "smoke_perf_endpoint"])]
@@ -67,6 +69,7 @@ struct Smoke {
     close_ready: Option<PathBuf>,
     capture_ready: Option<PathBuf>,
     perf_endpoint: Option<String>,
+    kiwi_port: Option<u16>,
     listen_dir: Option<PathBuf>,
     band_dir: Option<PathBuf>,
     settings_dir: Option<PathBuf>,
@@ -399,29 +402,33 @@ fn stop(controller: State<'_, Controller>, session_id: u64) -> Status {
     controller.stop(session_id)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SmokeOptions {
+    smoke: bool,
+    smoke_replay: bool,
+    smoke_close_active: bool,
+    perf_endpoint: Option<String>,
+    smoke_listen: bool,
+    smoke_band: bool,
+    smoke_settings: bool,
+    settings_source: Option<String>,
+    kiwi_port: Option<u16>,
+}
+
 #[tauri::command]
-fn smoke_enabled(
-    smoke: State<'_, Smoke>,
-) -> (
-    bool,
-    bool,
-    bool,
-    Option<String>,
-    bool,
-    bool,
-    bool,
-    Option<String>,
-) {
-    (
-        smoke.report.lock().unwrap().is_some(),
-        smoke.replay,
-        smoke.close_ready.is_some(),
-        smoke.perf_endpoint.clone(),
-        smoke.listen_dir.is_some(),
-        smoke.band_dir.is_some(),
-        smoke.settings_dir.is_some(),
-        smoke.settings_source.clone(),
-    )
+fn smoke_enabled(smoke: State<'_, Smoke>) -> SmokeOptions {
+    SmokeOptions {
+        smoke: smoke.report.lock().unwrap().is_some(),
+        smoke_replay: smoke.replay,
+        smoke_close_active: smoke.close_ready.is_some(),
+        perf_endpoint: smoke.perf_endpoint.clone(),
+        smoke_listen: smoke.listen_dir.is_some(),
+        smoke_band: smoke.band_dir.is_some(),
+        smoke_settings: smoke.settings_dir.is_some(),
+        settings_source: smoke.settings_source.clone(),
+        kiwi_port: smoke.kiwi_port,
+    }
 }
 
 #[tauri::command]
@@ -638,7 +645,7 @@ fn smoke_observed(
     .map_err(|e| CommandError::new("Report", e, None))?;
     *path = None;
     drop(path);
-    if close_active || smoke.perf_endpoint.is_some() {
+    if close_active || smoke.perf_endpoint.is_some() || smoke.kiwi_port.is_some() {
         app.get_webview_window("main")
             .ok_or_else(|| CommandError::new("Window", "Main window missing", None))?
             .close()
@@ -778,6 +785,7 @@ fn main() {
             .or_else(|| args.smoke_band_dir.as_ref().map(|dir| dir.join("ready"))),
         capture_ready: args.smoke_capture_ready,
         perf_endpoint: args.smoke_perf_endpoint,
+        kiwi_port: args.smoke_kiwi_port,
         listen_dir: args.smoke_listen_dir,
         band_dir: args.smoke_band_dir,
         settings_dir: args.smoke_settings_dir,

@@ -52,14 +52,32 @@ jobs:
           app="$bundle/macos/TDIGI.app"
           export TDIGI_TEST_RESOURCES="$app/Contents/Resources"
           export TDIGI_JT9_EXE="$TDIGI_TEST_RESOURCES/decoders/ws/jt9"
-          plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist"
+          set -o pipefail
+          for key in NSMicrophoneUsageDescription NSLocalNetworkUsageDescription; do
+            value=$(plutil -extract "$key" raw "$app/Contents/Info.plist")
+            [[ "$value" =~ [^[:space:]] && "$value" != pending:* ]] || exit 1
+          done
           codesign --verify --deep --strict "$app"
+          codesign -dvvv "$app" 2>&1 | grep 'flags=.*runtime'
+          codesign -d --entitlements - "$app" > "$RUNNER_TEMP/signed.plist"
+          python3 - "$RUNNER_TEMP/signed.plist" crates/tdigi-app/Entitlements.plist <<'PY'
+          import plistlib, sys
+          for path in sys.argv[1:]:
+              with open(path, "rb") as file:
+                  entitlements = plistlib.load(file)
+              print(path, entitlements)
+              assert entitlements["com.apple.security.device.audio-input"] is True
+              assert "com.apple.security.app-sandbox" not in entitlements
+              assert "com.apple.security.network.client" not in entitlements
+          PY
           for binary in "$TDIGI_JT9_EXE" "$TDIGI_TEST_RESOURCES"/decoders/ws/lib/*.dylib; do
             lipo "$binary" -verify_arch arm64
             otool -L "$binary" | awk 'NR>1 && $1 !~ /^(\/usr\/lib\/|\/System\/Library\/|@executable_path\/lib\/)/ {print; exit 1}'
           done
           cargo test --locked --release -p tdigi-app discovery::tests::packaged_decoder -- --exact
           python3 packaging/ws/test_tx_wave.py
+          export TDIGI_TEST_APP="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
+          cargo test --locked --release -p tdigi-core --lib source::kiwi::tests::packaged_kiwi_ft8 -- --ignored --exact --nocapture
           ditto -c -k --keepParent "$app" dist/macos/TDIGI.app.zip
           cp "$bundle"/dmg/*.dmg dist/macos/
           hdiutil verify dist/macos/*.dmg

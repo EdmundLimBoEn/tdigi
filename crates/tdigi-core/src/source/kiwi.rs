@@ -1057,6 +1057,10 @@ fn decode_snd(bytes: &[u8]) -> Result<Snd> {
 }
 
 #[cfg(test)]
+#[path = "../../../test-support/analytic.rs"]
+mod analytic;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::{
@@ -1245,6 +1249,15 @@ mod tests {
         + Send
         + 'static,
     ) -> Mock {
+        serve_with_timeout(Duration::from_secs(2), script)
+    }
+
+    fn serve_with_timeout(
+        connect_timeout: Duration,
+        script: impl FnOnce(&mut tungstenite::WebSocket<TcpStream>) -> std::result::Result<(), String>
+        + Send
+        + 'static,
+    ) -> Mock {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let accepts = Arc::new(AtomicUsize::new(0));
@@ -1259,7 +1272,7 @@ mod tests {
                 match listener.accept() {
                     Ok((tcp, _)) => break tcp,
                     Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                        if started.elapsed() > Duration::from_secs(2) {
+                        if started.elapsed() > connect_timeout {
                             return Err("client did not connect to 127.0.0.1".into());
                         }
                         thread::sleep(Duration::from_millis(10));
@@ -1298,6 +1311,95 @@ mod tests {
         let result = mock.thread.join().unwrap();
         result.unwrap();
         mock.accepts.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    #[ignore = "requires the packaged desktop app, jt9 and ft8sim"]
+    fn packaged_kiwi_ft8() {
+        use std::{env, fs, path::PathBuf, process::Command};
+
+        let app = env::var_os("TDIGI_TEST_APP").unwrap();
+        let decoder = PathBuf::from(env::var_os("TDIGI_JT9_EXE").unwrap())
+            .canonicalize()
+            .unwrap();
+        let simulator = PathBuf::from(env::var_os("TDIGI_FT8SIM").unwrap());
+        let work = tempfile::tempdir().unwrap();
+        let report = work.path().join("report.json");
+        let message = "CQ K1ABC FN42";
+        let slot = analytic::analytic_audio(&simulator, &work.path().join("ft8"), message, "1200");
+        let iq: Vec<_> = slot
+            .iter()
+            .map(|z| ((z.re * 16000.) as i16, (z.im * 16000.) as i16))
+            .collect();
+        let done = report.clone();
+        let mock = serve_with_timeout(Duration::from_secs(30), move |socket| {
+            expect_handshake(socket, "SET auth t=kiwi p=", "SET ident_user=", "14074.000")?;
+            // Kiwi timestamps the end of the first frame on arrival. Repeat the
+            // fixture on UTC slot boundaries so even a partial first slot is safe.
+            let phase = (OffsetDateTime::now_utc().unix_timestamp_nanos() % 15_000_000_000 * 12000
+                / 1_000_000_000) as usize;
+            let mut samples = iq
+                .iter()
+                .copied()
+                .cycle()
+                .skip((phase + iq.len() - 512) % iq.len());
+            for seq in 1..=1100 {
+                if done.exists() {
+                    return Ok(());
+                }
+                let block: Vec<_> = samples.by_ref().take(512).collect();
+                let flags = if seq == 1 { 0x8c } else { 0x88 };
+                push(socket, Message::binary(snd(flags, seq, &block)))?;
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err("no desktop decode after two complete FT8 slots".into())
+        });
+        let mut child = Command::new(app)
+            .arg("--smoke-report")
+            .arg(&report)
+            .arg("--smoke-kiwi-port")
+            .arg(mock.port.to_string())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if start.elapsed() > Duration::from_secs(60)
+                || (mock.thread.is_finished() && !report.exists())
+            {
+                let _ = child.kill();
+                break child.wait().unwrap();
+            }
+            thread::sleep(Duration::from_millis(50));
+        };
+        assert_eq!(finish(mock), 1);
+        assert!(status.success(), "{status}");
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+        let effective = &data["state"]["effective"];
+        assert_eq!(effective["source"], "webSdr");
+        assert_eq!(effective["decoderPath"], decoder.to_str().unwrap());
+        assert!(
+            data["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["cells"][7] == message),
+            "missing FT8 message in the webview: {}",
+            data["rows"]
+        );
+        assert!(
+            data["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["provenance"] == "live"
+                    && r["message"] == message
+                    && r["dialHz"] == 14_074_000),
+            "unexpected records: {}",
+            data["records"]
+        );
     }
 
     fn config(port: u16) -> KiwiIqConfig {

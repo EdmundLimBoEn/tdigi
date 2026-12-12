@@ -3,6 +3,8 @@
 <plist version="1.0">
 <dict>
   <key>NSMicrophoneUsageDescription</key>
-  <string>pending:macos.microphone</string>
+  <string>TDIGI uses your audio input to receive and decode amateur radio signals.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>TDIGI connects to the radio receiver you select on your local network.</string>
 </dict>
 </plist>

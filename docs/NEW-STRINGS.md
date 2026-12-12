@@ -4,7 +4,8 @@
 
 | Key | Context |
 | --- | --- |
-| `pending:macos.microphone` | macOS microphone permission prompt for receiving audio from the selected input, including USB radio audio. |
+| `pending:macos.microphone` | Working placeholder in `Info.plist` for the microphone permission prompt. Edmund will rewrite it. |
+| `pending:macos.local_network` | Working placeholder in `Info.plist` for local receiver access on macOS 15 and later. Edmund will rewrite it. |
 
 ## rigctld CAT adapter
 

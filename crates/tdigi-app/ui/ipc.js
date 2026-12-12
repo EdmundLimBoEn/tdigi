@@ -16,7 +16,7 @@ let bandStages = new Set();
 let historyFetches = 0;
 let observationRunning = false, recovering = false, perfEndpoint, perfStart, perfResult;
 let smokeListen = false, smokeListenStarted = false, smokeListenDone = false;
-let smokeSettings = false, settingsSource;
+let smokeSettings = false, settingsSource, kiwiPort;
 const feed = new Feed(), scope = new Scope();
 const listener = new ListenControls(scope, invoke, () => state, render);
 let awardRequest = 0;
@@ -285,8 +285,8 @@ function observe() {
     }
     return;
   }
-  if (smokeSettings) return;
-  if (!smoke || smokeSent || heartbeats.length < 2 || !state || (smokeBand ? state.phase !== "idle" || !bandStages.has("stopped") : (smokeCloseActive || perfEndpoint) ? state.phase !== "running" : active(state)) || (smokeReplay && state.sessionId === 0)) return;
+  if (smokeSettings || (kiwiPort && !records.length)) return;
+  if (!smoke || smokeSent || heartbeats.length < 2 || !state || (smokeBand ? state.phase !== "idle" || !bandStages.has("stopped") : (smokeCloseActive || perfEndpoint || kiwiPort) ? state.phase !== "running" : active(state)) || (smokeReplay && state.sessionId === 0)) return;
   if (observationRunning || records.length !== Math.min(state.decodedRecords, 500)
       || (state.spectrumSequence && scope.needsRecovery(state))) return;
   smokeSent = true;
@@ -863,7 +863,7 @@ try {
   await subscribe("tdigi-awards-changed", () => { void refreshAwards(); });
   await subscribe("tdigi-spectrum", receiveSpectrum);
   await listen("tdigi-heartbeat", event => heartbeat(event.payload));
-  [smoke, smokeReplay, smokeCloseActive, perfEndpoint, smokeListen, smokeBand, smokeSettings, settingsSource] = await invoke("smoke_enabled");
+  ({ smoke, smokeReplay, smokeCloseActive, perfEndpoint, smokeListen, smokeBand, smokeSettings, settingsSource, kiwiPort } = await invoke("smoke_enabled"));
   installBands(await invoke("band_presets"));
   applySnapshot(await invoke("get_state"));
   await drawer.preferences.refresh();
@@ -873,6 +873,21 @@ try {
   render(await invoke("view_ready"));
   await drawer.preferences.refresh();
   if (smokeSettings) await settingsChecks();
+  if (kiwiPort) {
+    await drawer.open();
+    drawer.preferences.tab("receiver");
+    el("kind").value = "webSdr";
+    el("kind").dispatchEvent(new Event("change"));
+    el("websdr-url").value = `ws://127.0.0.1:${kiwiPort}`;
+    el("websdr-url").dispatchEvent(new Event("input"));
+    if (!el("select-source").disabled) throw new Error("WebSDR consent was not required");
+    el("websdr-opt-in").click();
+    if (el("select-source").disabled) throw new Error("WebSDR selection unavailable");
+    await drawer.selectSource();
+    el("drawer").close();
+    if (state.requested?.source !== "webSdr") throw new Error("WebSDR selection failed");
+    await runCommand("start", { expectedRevision: state.configRevision, fallback: null });
+  }
   if (perfEndpoint) {
     render(await invoke("select_source", { selection: {type: "rtlTcp", endpoint: perfEndpoint, profile: "tuner"}, expectedRevision: state.configRevision }));
     render(await invoke("set_receiver", { receiver: {rateHz: 240000, centerHz: 14050000, offsetHz: 24000, gain: "auto"}, expectedRevision: state.configRevision }));
