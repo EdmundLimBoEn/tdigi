@@ -37,6 +37,10 @@ impl ProcessTree {
 
     /// Report exit without reaping, so the group ID stays reserved until `terminate`.
     pub fn has_exited(&mut self, _child: &mut Child) -> io::Result<bool> {
+        self.leader_exited()
+    }
+
+    fn leader_exited(&mut self) -> io::Result<bool> {
         // SAFETY: an all-zero siginfo_t is valid; waitid only writes into it.
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
         // SAFETY: self.pid is our unreaped child; WNOWAIT leaves it waitable.
@@ -63,6 +67,24 @@ impl ProcessTree {
         self.reaped
     }
 
+    #[cfg(target_os = "macos")]
+    fn only_exited_leader(mut self) -> bool {
+        if !matches!(self.leader_exited(), Ok(true)) {
+            return false;
+        }
+        let mut members = [0 as libc::pid_t; 2];
+        // SAFETY: libproc gets a writable buffer for two PIDs. A second PID
+        // suffices to reject the group, even when the result is truncated.
+        let count = unsafe {
+            libc::proc_listpgrppids(
+                self.pid as libc::pid_t,
+                members.as_mut_ptr().cast(),
+                std::mem::size_of_val(&members) as libc::c_int,
+            )
+        };
+        count == 1 && members[0] == self.pid as libc::pid_t
+    }
+
     pub fn terminate(self) -> io::Result<()> {
         if self.reaped {
             return Ok(());
@@ -72,6 +94,12 @@ impl ProcessTree {
             return Ok(());
         }
         let error = io::Error::last_os_error();
+        // Darwin excludes zombies from group signals and can return EPERM
+        // when the unreaped leader is the only remaining group member.
+        #[cfg(target_os = "macos")]
+        if error.raw_os_error() == Some(libc::EPERM) && self.only_exited_leader() {
+            return Ok(());
+        }
         if error.raw_os_error() == Some(libc::ESRCH) {
             Ok(())
         } else {
@@ -177,6 +205,18 @@ mod windows {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normal_exit_preserves_status_through_group_cleanup() {
+        let (mut child, mut tree) = ProcessTree::spawn(&mut Command::new("/usr/bin/true")).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !tree.has_exited(&mut child).unwrap() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        tree.terminate().unwrap();
+        assert!(child.wait().unwrap().success());
+    }
 
     const IGNORED_CHILD: &str = "decoder_process::tests::rejects_spawn_when_sigchld_ignored";
     /// Distinguishes a passing helper from a harness run that matched no test.

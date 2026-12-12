@@ -29,6 +29,13 @@
 | `pending:tx.release_unconfirmed` | PTT release or audio stop could not be confirmed; retry stop. |
 | `pending:tx.receiver_unavailable` | The current receive session is unavailable, stale, or changing. |
 
+## macOS
+
+| Key | Context |
+| --- | --- |
+| `pending:macos.microphone` | Working placeholder in `Info.plist` for the microphone permission prompt. Edmund will rewrite it. |
+| `pending:macos.local_network` | Working placeholder in `Info.plist` for local receiver access on macOS 15 and later. Edmund will rewrite it. |
+
 ## rigctld CAT adapter
 
 These keys need Edmund's wording before the adapter is exposed in the UI.

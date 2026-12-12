@@ -92,12 +92,22 @@ impl PttTransport for TcpTransport {
     }
 }
 
+#[cfg(unix)]
+fn is_pty(path: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    let prefix = "/dev/ttys";
+    #[cfg(not(target_os = "macos"))]
+    let prefix = "/dev/pts/";
+    path.strip_prefix(prefix)
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 impl SerialTransport {
     /// `path` is the OS port for controller USB virtual port A or B.
     /// USB B must be configured for CI-V if virtual port B is selected.
     pub fn open(path: &str, baud: u32) -> Result<Self> {
         #[cfg(unix)]
-        if path.starts_with("/dev/pts/") {
+        if is_pty(path) {
             return Self::open_pty(path, baud);
         }
         let mut port = serialport::new(path, baud)
@@ -113,13 +123,12 @@ impl SerialTransport {
     /// Open a Unix pseudo-terminal for simulator tests without modem ioctls.
     #[cfg(unix)]
     pub fn open_pty(path: &str, baud: u32) -> Result<Self> {
-        let number = path
-            .strip_prefix("/dev/pts/")
-            .ok_or("expected a pseudo-terminal")?;
-        if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        if !is_pty(path) {
             return Err("expected a pseudo-terminal".into());
         }
-        let port = serialport::new(path, baud)
+        // Darwin PTYs reject IOSSIOSPEED. Zero tells serialport to skip that ioctl.
+        let pty_baud = if cfg!(target_os = "macos") { 0 } else { baud };
+        let port = serialport::new(path, pty_baud)
             .timeout(Duration::from_millis(50))
             .exclusive(false)
             .preserve_dtr_on_open()

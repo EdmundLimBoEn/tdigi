@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ReceiverSettings } from "../ui/settings.js";
+import { ReceiverSettings, settingsShortcut } from "../ui/settings.js";
 
 test("IC-7760 selection sends the configured port and audio mapping", async () => {
   const elements = new Map();
@@ -31,4 +31,31 @@ test("IC-7760 selection sends the configured port and audio mapping", async () =
     assert.deepEqual(sent, [{ type: "ic7760", port: "/dev/ttyUSB1", virtualPort: "b", baud: 19200,
       address: 0xb2, pttMethod: "cat", audioDevice: "test-input", audioChannel: 1, receiver: "sub" }]);
   } finally { delete globalThis.document; }
+});
+
+test("port suggestions leave a manually configured port untouched", async () => {
+  const nodes = {};
+  const element = id => nodes[id] ??= { value: "", querySelectorAll: () => [], querySelector: () => ({}), addEventListener() {}, append() {}, replaceChildren(...options) { this.options = options; } };
+  globalThis.document = { getElementById: element, createElement: () => ({}) };
+  globalThis.Option = class { constructor(label, value) { this.value = value; } };
+  try {
+    new ReceiverSettings(async command => {
+      assert.equal(command, "list_serial_ports");
+      return ["/dev/cu.usbserial-A"];
+    });
+    element("ic7760-port").value = "/dev/cu.usbserial-B";
+    await element("ic7760-port").onfocus();
+    assert.equal(element("serial-ports").options[0].value, "/dev/cu.usbserial-A");
+    assert.equal(element("ic7760-port").value, "/dev/cu.usbserial-B");
+  } finally { delete globalThis.document; delete globalThis.Option; }
+});
+
+test("settings uses Command on Mac and Control elsewhere", () => {
+  const command = { key: ",", metaKey: true, ctrlKey: false };
+  const control = { key: ",", metaKey: false, ctrlKey: true };
+  for (const platform of ["MacIntel", "Linux x86_64", "Win32"]) {
+    assert.equal(settingsShortcut(command, platform), platform === "MacIntel");
+    assert.equal(settingsShortcut(control, platform), platform !== "MacIntel");
+    assert.equal(settingsShortcut({ ...command, ctrlKey: true }, platform), false);
+  }
 });
