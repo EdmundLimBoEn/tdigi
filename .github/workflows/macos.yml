@@ -55,7 +55,7 @@ jobs:
           plutil -extract NSMicrophoneUsageDescription raw "$app/Contents/Info.plist"
           codesign --verify --deep --strict "$app"
           for binary in "$TDIGI_JT9_EXE" "$TDIGI_TEST_RESOURCES"/decoders/ws/lib/*.dylib; do
-            lipo -verify_arch arm64 "$binary"
+            lipo "$binary" -verify_arch arm64
             otool -L "$binary" | awk 'NR>1 && $1 !~ /^(\/usr\/lib\/|\/System\/Library\/|@executable_path\/lib\/)/ {print; exit 1}'
           done
           cargo test --locked --release -p tdigi-app discovery::tests::packaged_decoder -- --exact
