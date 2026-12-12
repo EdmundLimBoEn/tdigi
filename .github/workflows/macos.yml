@@ -55,7 +55,7 @@ jobs:
           set -o pipefail
           for key in NSMicrophoneUsageDescription NSLocalNetworkUsageDescription; do
             value=$(plutil -extract "$key" raw "$app/Contents/Info.plist")
-            [[ "$value" =~ [^[:space:]] && "$value" != pending:* ]] || exit 1
+            [[ "$value" =~ [^[:space:]] && "$value" != pending":"* ]] || exit 1
           done
           codesign --verify --deep --strict "$app"
           codesign -dvvv "$app" 2>&1 | grep 'flags=.*runtime'

@@ -17,7 +17,7 @@ Start with `crates/tdigi-core/examples/radio-template.rs`. Build and run it with
 
 The built-in registry lives in `crates/tdigi-core/src/radio/registry.rs`. Add a driver module with a manifest, a validator, and an open function. Register the module's driver constant in `DRIVERS`. The `Source::Driver` configuration variant carries the driver ID, sample rate, RF centre, and driver-specific JSON settings, so a new generic driver does not need a new source enum variant.
 
-The `registry/loopback.rs` module is a complete non-hardware example. It is hidden from the normal picker but can be opened from a receive configuration. The `radio-template` feature exposes it in the picker for development. The generic picker displays the manifest label and accepts the driver's JSON settings when `visible` and `generic_settings` are true. All new picker text must use `pending:` keys listed in `docs/NEW-STRINGS.md`.
+The `registry/loopback.rs` module is a complete non-hardware example. It is hidden from the normal picker but can be opened from a receive configuration. The `radio-template` feature exposes it in the picker for development. The generic picker displays the manifest label and accepts the driver's JSON settings when `visible` and `generic_settings` are true. All new picker text must use plain English and be listed in `docs/NEW-STRINGS.md` for owner review.
 
 Driver settings are stored in the user's configuration file. Do not use them for passwords, tokens, or other secrets. Reject unknown fields and avoid including the raw settings in errors or logs.
 
