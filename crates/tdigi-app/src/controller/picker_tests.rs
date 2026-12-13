@@ -570,7 +570,10 @@ mod native {
             assert_eq!(state.phase, Phase::Running, "{:?}", state.last_error);
             assert_eq!(state.session_id, id);
             if !state.retuning && state.effective.as_ref().unwrap().dial_hz == 14_074_000 {
-                assert_eq!(state.effective.as_ref().unwrap().decoder_path, decoder);
+                assert_eq!(
+                    state.effective.as_ref().unwrap().decoder_path,
+                    decoder.canonicalize().unwrap()
+                );
                 assert!(!state.decoding_paused);
                 break;
             }
