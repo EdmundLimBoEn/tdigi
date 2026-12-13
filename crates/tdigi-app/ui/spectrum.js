@@ -51,6 +51,8 @@ export class Scope {
     if (this.sessionId !== state.sessionId || this.receiverId !== state.listen?.receiverId) {
       this.sessionId = state.sessionId;
       this.frame = null;
+      this.geometry = null;
+      this.preview = null;
       this.processedSequence = 0;
       this.pendingFrames = [];
       this.renderEpoch = null;
@@ -64,14 +66,21 @@ export class Scope {
     this.viewRevision = state.scopeView?.revision;
     const center = displayPlan(state)?.centerHz;
     this.superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== (state.planRevision ?? state.configRevision);
+    if (this.frame) this.keepGeometry(this.frame);
+    const viewAhead = this.frame && (this.viewRevision ?? 0) > (this.frame.viewRevision ?? 0);
     if (this.frame && (this.superseded || (center != null && center !== this.frame.centerHz)
-        || (this.rfEpoch ?? 0) > (this.frame.rfEpoch ?? this.frame.epoch ?? 0)
-        || (this.viewRevision ?? 0) > (this.frame.viewRevision ?? 0))) {
+        || (this.rfEpoch ?? 0) > (this.frame.rfEpoch ?? this.frame.epoch ?? 0))) {
       this.frame = null;
+      this.geometry = null;
       this.pendingFrames = [];
       this.renderEpoch = null;
       this.clear();
       this.schedule();
+    } else if (viewAhead) {
+      // The backend accepted a new viewport. Old-viewport rows still in flight are
+      // obsolete, but the painted history stays: it is reprojected when the first
+      // frame of the new viewport arrives, and the local preview already shows it.
+      this.pendingFrames = [];
     }
     if (this.superseded) {
       this.processedSequence = Math.max(this.processedSequence ?? 0, state.spectrumSequence);
@@ -125,7 +134,54 @@ export class Scope {
     this.traceContext.clearRect(0, 0, this.trace.width, this.trace.height);
     this.rows = 0;
     this.drawn = null;
+    this.paintedView = null;
     delete this.canvas.dataset.frameId;
+  }
+  keepGeometry(frame) {
+    this.geometry = {centerHz: frame.centerHz, rateHz: frame.rateHz, sessionId: frame.sessionId,
+      receiverId: frame.receiverId, rfEpoch: frame.rfEpoch ?? frame.epoch};
+  }
+  /** Source geometry for zoom math, available even while a viewport change is in flight. */
+  sourceGeometry() {
+    return this.frame ?? this.geometry ?? null;
+  }
+  differs(a, b) {
+    return !a || !b || Math.abs(a.low - b.low) > 1e-6 || Math.abs(a.span - b.span) > 1e-6;
+  }
+  viewOf(frame) {
+    const v = rfViewport(frame);
+    return v ? {low: v.low, span: v.span} : null;
+  }
+  /**
+   * Show a locally computed viewport immediately (before the backend answers), so
+   * wheel and pinch zoom track the input instead of waiting for a round trip.
+   */
+  previewView(view) {
+    this.preview = view ? {low: view.centerHz - view.spanHz / 2, span: view.spanHz} : null;
+    this.schedule();
+  }
+  /** Frequency range the waterfall pixels and axis currently show. */
+  shownView() {
+    return this.preview ?? this.paintedView ?? this.viewOf(this.frame ?? this.plan);
+  }
+  /**
+   * Move already painted history from one frequency range to another so old rows,
+   * the axis and markers stay aligned. Zooming in stretches the overlapping part;
+   * zooming out leaves the newly revealed edges empty until new rows arrive.
+   */
+  reproject(from, to) {
+    if (!from || !to || !(from.span > 0) || !(to.span > 0) || !this.rows) return;
+    if (Math.abs(from.low - to.low) < 1e-6 && Math.abs(from.span - to.span) < 1e-6) return;
+    const {width, height} = this.canvas;
+    const copy = document.createElement("canvas");
+    copy.width = width; copy.height = height;
+    copy.getContext("2d").drawImage(this.canvas, 0, 0);
+    this.context.clearRect(0, 0, width, height);
+    const x0 = (from.low - to.low) / to.span * width;
+    const w = from.span / to.span * width;
+    this.context.imageSmoothingEnabled = true;
+    this.context.drawImage(copy, x0, 0, w, height);
+    this.row = null;
   }
   schedule() {
     if (this.pending) return;
@@ -157,8 +213,10 @@ export class Scope {
   renderScale() {
     const plan = this.plan;
     const width = el("bandmap").clientWidth;
-    const viewport = rfViewport(plan);
-    const key = JSON.stringify([viewport, this.sliceKey, width, this.frame?.viewRevision, this.frame?.rfEpoch ?? this.frame?.epoch]);
+    let viewport = rfViewport(plan);
+    const shown = this.preview;
+    if (viewport && shown) viewport = {...viewport, low: shown.low, high: shown.low + shown.span, span: shown.span};
+    const key = JSON.stringify([viewport, this.sliceKey, width, this.frame?.viewRevision, this.frame?.rfEpoch ?? this.frame?.epoch, !!shown]);
     if (this.axisKey === key) return;
     this.axisKey = key;
     el("axis").replaceChildren();
@@ -227,9 +285,24 @@ export class Scope {
   }
   paintFrame(frame) {
     const mappingKey = this.mappingKey(frame);
+    const frameView = this.viewOf(frame);
+    // While a newer local preview is shown, rows from an older viewport would be
+    // painted at the wrong scale; drop them and keep the reprojected history.
+    if (this.preview && frame.bins.length && this.differs(this.preview, frameView)) {
+      this.drawn = frame.sequence;
+      return;
+    }
     if (this.renderEpoch !== mappingKey) {
-      this.clear();
+      const epoch = mappingKey.split(":")[0];
+      if (this.renderEpoch != null && this.renderEpoch.split(":")[0] === epoch && this.paintedView) {
+        this.reproject(this.paintedView, frameView);
+      } else {
+        this.clear();
+      }
       this.renderEpoch = mappingKey;
+      this.paintedView = frameView;
+    } else if (!this.paintedView) {
+      this.paintedView = frameView;
     }
     if (!frame.bins.length) return;
     const {width, height} = this.canvas;
@@ -258,12 +331,23 @@ export class Scope {
     const resized = this.resize(this.canvas);
     this.resize(this.trace);
     if (resized) this.row = null;
-    this.renderScale();
-    this.onDraw?.();
-    this.trimPending();
     const frames = this.pendingFrames;
     this.pendingFrames = [];
     for (const frame of frames) this.paintFrame(frame);
+    if (this.preview && this.paintedView) {
+      this.reproject(this.paintedView, this.preview);
+      this.paintedView = this.preview;
+    } else if (!this.preview && this.paintedView && this.frame) {
+      // Preview ended (backend caught up or was reset): settle on the frame's range.
+      const target = this.viewOf(this.frame);
+      if ((this.frame.viewRevision ?? 0) >= (this.viewRevision ?? 0)) {
+        this.reproject(this.paintedView, target);
+        this.paintedView = target;
+      }
+    }
+    this.renderScale();
+    this.onDraw?.();
+    this.trimPending();
     const bins = this.frame?.bins;
     if (!bins?.length) {
       el("scope-status").textContent = "Waiting for contiguous IQ";

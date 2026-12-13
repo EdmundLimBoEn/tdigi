@@ -23,6 +23,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+mod pinch;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
@@ -981,6 +982,10 @@ fn main() {
         .setup(move |app| {
             #[cfg(feature = "audio-output")]
             install_tx_hotkey(app);
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                pinch::install(&window);
+            }
             let award_path = if smoke_mode {
                 let smoke = app.state::<Smoke>();
                 smoke

@@ -19,11 +19,50 @@ export function parseMhz(value) {
   return Number.isSafeInteger(hz) && hz > 0 ? hz : null;
 }
 
-export function zoomViewport(view, source, fraction, deltaY, deltaMode) {
-  const detents = deltaY / (deltaMode === 1 ? 3 : deltaMode === 2 ? 1 : 100);
-  const spanHz = clamp(view.span * 2 ** clamp(detents, -3, 3), 1000, source.rateHz);
+/** Wheel deltas in CSS pixels, whatever unit the device reports. */
+export function wheelPixels(delta, deltaMode) {
+  if (!Number.isFinite(delta)) return 0;
+  // DOM_DELTA_LINE: 3 lines per mouse detent, matched to 100 px per detent.
+  // DOM_DELTA_PAGE: one page per detent.
+  return delta * (deltaMode === 1 ? 100 / 3 : deltaMode === 2 ? 100 : 1);
+}
+
+/** Largest zoom change one input event may apply (8x), so a fling cannot jump wildly. */
+export const MAX_ZOOM_PIXELS = 300;
+/** Trackpad pinch reports ctrl+wheel with small deltas; scale them up to feel direct. */
+export const PINCH_GAIN = 2.5;
+
+/**
+ * Decide what a wheel event over the waterfall means.
+ * - ctrl/meta + wheel is a trackpad pinch (or Ctrl+wheel): always zoom, with pinch gain.
+ * - Shift + wheel, or a mostly horizontal two-finger swipe: pan.
+ * - otherwise vertical scroll zooms.
+ */
+export function wheelIntent(event) {
+  const mode = event.deltaMode ?? 0;
+  const dx = wheelPixels(event.deltaX ?? 0, mode), dy = wheelPixels(event.deltaY ?? 0, mode);
+  if (event.ctrlKey || event.metaKey) return {kind: "zoom", pixels: clamp(dy * PINCH_GAIN, -MAX_ZOOM_PIXELS, MAX_ZOOM_PIXELS), pinch: true};
+  if (event.shiftKey) return {kind: "pan", pixels: dx !== 0 && dy === 0 ? dx : dy};
+  if (Math.abs(dx) > Math.abs(dy)) return {kind: "pan", pixels: dx};
+  return {kind: "zoom", pixels: clamp(dy, -MAX_ZOOM_PIXELS, MAX_ZOOM_PIXELS), pinch: false};
+}
+
+/** Continuous exponential zoom: 100 px (one detent) halves or doubles the span. */
+export function zoomByPixels(view, source, fraction, pixels) {
+  const spanHz = clamp(view.span * 2 ** (pixels / 100), Math.min(1000, source.rateHz), source.rateHz);
   const centerHz = view.low + fraction * view.span + (.5 - fraction) * spanHz;
   return clampView(centerHz, spanHz, source);
+}
+
+export function zoomViewport(view, source, fraction, deltaY, deltaMode) {
+  const pixels = clamp(wheelPixels(deltaY, deltaMode), -MAX_ZOOM_PIXELS, MAX_ZOOM_PIXELS);
+  return zoomByPixels(view, source, fraction, pixels);
+}
+
+/** Move the view by a horizontal pixel distance, keeping the span. */
+export function panByPixels(view, source, pixels, widthPx) {
+  const shift = pixels / Math.max(1, widthPx) * view.span;
+  return clampView(view.low + view.span / 2 + shift, view.span, source);
 }
 
 export function clampView(centerHz, spanHz, {centerHz: sourceCenter, rateHz}) {
@@ -116,13 +155,26 @@ export class ListenControls {
     this.getState = getState;
     this.render = render;
     this.plot = document.querySelector(".scope-plot");
-    this.viewCommands = new LatestCommand(change => this.sendView(change), () => { this.viewTarget = null; });
+    this.viewCommands = new LatestCommand(change => this.sendView(change), () => {
+      this.viewTarget = null;
+      this.settlePreview();
+    });
     this.listenCommands = new LatestCommand(change => this.sendListen(change), () => {
       this.listenTarget = null;
       this.update(this.getState());
     });
     scope.onDraw = () => this.overlay();
     this.plot.addEventListener("wheel", event => this.wheel(event), {passive: false});
+    // Trackpad pinch must never zoom the whole app, even outside the waterfall.
+    for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
+      document.addEventListener(type, event => event.preventDefault(), {passive: false});
+    }
+    document.addEventListener("wheel", event => {
+      if (event.ctrlKey || event.metaKey) event.preventDefault();
+    }, {passive: false});
+    // Linux WebKitGTK delivers touchpad pinch as native GTK events, which never
+    // reach page script; the desktop shell forwards them here (see main.rs).
+    globalThis.__tdigiNativePinch = (phase, scale, x, y) => this.nativePinch(phase, scale, x, y);
     this.plot.addEventListener("pointerdown", event => this.down(event));
     this.plot.addEventListener("pointermove", event => this.move(event));
     this.plot.addEventListener("pointerup", event => this.up(event));
@@ -205,6 +257,8 @@ export class ListenControls {
       this.preview = null;
       this.listenTarget = null;
       this.viewTarget = null;
+      this.pinch = null;
+      this.scope.previewView?.(null);
       this.viewCommands.clear();
       this.listenCommands.clear();
       this.commandError = null;
@@ -319,12 +373,45 @@ export class ListenControls {
     } catch (error) { await this.recoverCommand(error, this.listenCommands); }
   }
 
-  setView(view, source = this.scope.frame) {
+  /** The viewport the user is working from: latest local request, else what is shown. */
+  currentView(source) {
+    if (this.viewTarget) return {low: this.viewTarget.centerHz - this.viewTarget.spanHz / 2, span: this.viewTarget.spanHz};
+    if (this.scope.preview) return {...this.scope.preview};
+    const requested = this.getState().scopeView;
+    if (requested) return {low: requested.centerHz - requested.spanHz / 2, span: requested.spanHz};
+    const rendered = rfViewport(source);
+    return rendered ? {low: rendered.low, span: rendered.span} : null;
+  }
+
+  applyView(view, source) {
+    this.setView(view, source);
+  }
+
+  settlePreview() {
+    // Once the backend has applied the last request, frames carry the new range.
+    // Keep the preview until such a frame is drawn so nothing snaps back.
+    const deadline = performance.now() + 3000;
+    const check = () => {
+      const frame = this.scope.frame, state = this.getState();
+      if (this.viewTarget || this.viewCommands.busy) return;
+      if (!frame || (frame.viewRevision ?? 0) >= (state?.scopeView?.revision ?? 0)) {
+        this.scope.previewView?.(null);
+      } else if (performance.now() < deadline) {
+        requestAnimationFrame(check);
+      } else {
+        this.scope.previewView?.(null);
+      }
+    };
+    requestAnimationFrame(check);
+  }
+
+  setView(view, source = this.scope.sourceGeometry?.() ?? this.scope.frame) {
     if (!source || !this.live) return;
     const rfEpoch = source.rfEpoch ?? source.epoch;
     if (rfEpoch !== this.radio.rfEpoch || source.sessionId !== this.radio.sessionId
         || (source.receiverId != null && source.receiverId !== this.radio.receiverId)) return;
     this.viewTarget = view;
+    this.scope.previewView?.(view);
     this.viewCommands.submit({...view, receiverId: this.radio.receiverId, sessionId: this.radio.sessionId, rfEpoch});
   }
 
@@ -339,7 +426,9 @@ export class ListenControls {
   }
 
   overlay() {
-    const view = rfViewport(this.scope.frame ?? this.scope.plan), plan = this.plan;
+    const shown = this.scope.preview;
+    const base = rfViewport(this.scope.frame ?? this.scope.plan);
+    const view = shown && base ? {...base, low: shown.low, high: shown.low + shown.span, span: shown.span} : base, plan = this.plan;
     const overlay = el("listen-overlay");
     overlay.hidden = !this.live || !view || !plan;
     if (overlay.hidden) return;
@@ -367,16 +456,46 @@ export class ListenControls {
   }
 
   wheel(event) {
-    if (!this.live || !this.scope.frame) return;
+    // Always stop the browser from scrolling or ctrl+wheel page-zooming over the plot.
     event.preventDefault();
-    const source = this.scope.frame;
-    const requested = this.viewTarget ?? this.getState().scopeView;
-    const rendered = rfViewport(source);
-    const view = requested ? {
-      low: requested.centerHz - requested.spanHz / 2,
-      span: requested.spanHz
-    } : rendered;
-    this.setView(zoomViewport(view, source, this.fraction(event), event.deltaY, event.deltaMode));
+    const source = this.scope.sourceGeometry?.() ?? this.scope.frame;
+    if (!this.live || !source) return;
+    const view = this.currentView(source);
+    if (!view) return;
+    const intent = wheelIntent(event);
+    if (!intent.pixels) return;
+    if (intent.kind === "pan") {
+      this.applyView(panByPixels(view, source, intent.pixels, this.plot.getBoundingClientRect().width), source);
+    } else {
+      this.applyView(zoomByPixels(view, source, this.fraction(event), intent.pixels), source);
+    }
+  }
+
+  /**
+   * Touchpad pinch forwarded by the Linux shell. `scale` is relative to the
+   * gesture start; the waterfall zooms around the frequency under the pointer.
+   * phase: 0 begin, 1 update, 2 end, 3 cancel.
+   */
+  nativePinch(phase, scale, x, y) {
+    const source = this.scope.sourceGeometry?.() ?? this.scope.frame;
+    if (phase === 0) {
+      const bounds = this.plot.getBoundingClientRect();
+      const over = x >= bounds.left && x <= bounds.left + bounds.width && y >= bounds.top && y <= bounds.top + bounds.height;
+      if (!this.live || !source || !over) { this.pinch = null; return; }
+      const view = this.currentView(source);
+      if (!view) { this.pinch = null; return; }
+      this.pinch = {view, source, fraction: clamp((x - bounds.left) / bounds.width, 0, 1)};
+      return;
+    }
+    const pinch = this.pinch;
+    if (!pinch) return;
+    if (phase === 1 && scale > 0 && Number.isFinite(scale)) {
+      const spanHz = clamp(pinch.view.span / scale, Math.min(1000, pinch.source.rateHz), pinch.source.rateHz);
+      const centerHz = pinch.view.low + pinch.fraction * pinch.view.span + (.5 - pinch.fraction) * spanHz;
+      this.applyView(clampView(centerHz, spanHz, pinch.source), pinch.source);
+    } else if (phase >= 2) {
+      this.pinch = null;
+    }
   }
 
   down(event) {
