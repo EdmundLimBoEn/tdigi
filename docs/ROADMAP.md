@@ -42,7 +42,7 @@ transmit stubs exist in v1.
 | 3. Logging | Event subscribers and persistent QSO/log-entry model; ADIF import/export, LoTW and QRZ adapters. |
 | 4. Contest engine | A rules module consuming logged QSO events; dupes, multipliers, scoring, Cabrillo export and N1MM integration. |
 | 5. SO2R | Explicit radio IDs, independent source and control instances, and radio-aware events and UI. |
-| Local monitoring output | One-way WSJT-X UDP (schema 2) with per-slice identities, ordered status and decode records, and independent fixtures. |
+| Local monitoring output | Implemented: one-way WSJT-X UDP (schema 2) with per-slice identities, ordered status and decode records, logged-QSO output and loopback fixtures (see SETTINGS.md). |
 | DX cluster / RBN | Independent, explicitly enabled receive-event subscribers; no implementation in v1. |
 
 Each milestone needs its own specification, validation and operator controls;

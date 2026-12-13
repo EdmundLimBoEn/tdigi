@@ -1,0 +1,294 @@
+//! One logged contact, rendered as WSJT-X QSO Logged (type 5) and as the
+//! single-record ADIF text carried by Logged ADIF (type 12).
+
+use super::encode::{Message, QsoLogged};
+use crate::{adif, decoder::Mode};
+use time::{OffsetDateTime, UtcOffset, macros::format_description};
+
+const MAX_TEXT: usize = 256;
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoggedQso {
+    pub dx_call: String,
+    #[serde(default)]
+    pub dx_grid: String,
+    pub mode: Mode,
+    pub tx_frequency_hz: u64,
+    #[serde(default)]
+    pub report_sent: String,
+    #[serde(default)]
+    pub report_received: String,
+    #[serde(default)]
+    pub tx_power: String,
+    #[serde(default)]
+    pub comments: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(with = "rfc3339")]
+    pub time_on: OffsetDateTime,
+    #[serde(with = "rfc3339")]
+    pub time_off: OffsetDateTime,
+    #[serde(default)]
+    pub operator_call: String,
+    #[serde(default)]
+    pub my_call: String,
+    #[serde(default)]
+    pub my_grid: String,
+    #[serde(default)]
+    pub exchange_sent: String,
+    #[serde(default)]
+    pub exchange_received: String,
+    #[serde(default)]
+    pub propagation_mode: String,
+}
+
+mod rfc3339 {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+    pub fn serialize<S: Serializer>(value: &OffsetDateTime, out: S) -> Result<S::Ok, S::Error> {
+        out.serialize_str(&value.format(&Rfc3339).map_err(serde::ser::Error::custom)?)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<OffsetDateTime, D::Error> {
+        let text = String::deserialize(input)?;
+        OffsetDateTime::parse(&text, &Rfc3339).map_err(D::Error::custom)
+    }
+}
+
+/// (WSJT-X/ADIF MODE, ADIF SUBMODE) for a TDIGI mode.
+pub fn adif_mode(mode: Mode) -> (&'static str, Option<&'static str>) {
+    match mode {
+        Mode::Ft8 => ("FT8", None),
+        Mode::Ft4 => ("MFSK", Some("FT4")),
+        Mode::Cw => ("CW", None),
+        Mode::Rtty => ("RTTY", None),
+        Mode::Psk31 => ("PSK", Some("PSK31")),
+        Mode::Olivia | Mode::Olivia16 => ("OLIVIA", None),
+        Mode::Js8 | Mode::Js8Fast | Mode::Js8Turbo | Mode::Js8Slow => ("MFSK", Some("JS8")),
+    }
+}
+
+/// Mode name as WSJT-X writes it in Status and QSO Logged.
+pub fn wsjtx_mode(mode: Mode) -> &'static str {
+    match adif_mode(mode) {
+        (_, Some(sub)) => sub,
+        (main, None) => main,
+    }
+}
+
+impl LoggedQso {
+    pub fn validate(&self) -> crate::Result<()> {
+        let texts = [
+            &self.dx_call,
+            &self.dx_grid,
+            &self.report_sent,
+            &self.report_received,
+            &self.tx_power,
+            &self.comments,
+            &self.name,
+            &self.operator_call,
+            &self.my_call,
+            &self.my_grid,
+            &self.exchange_sent,
+            &self.exchange_received,
+            &self.propagation_mode,
+        ];
+        if texts
+            .iter()
+            .any(|text| text.len() > MAX_TEXT || text.chars().any(char::is_control))
+        {
+            return Err("Logged QSO: invalid text field".into());
+        }
+        if !crate::reporter::valid_call(&self.dx_call) {
+            return Err("Logged QSO: invalid DX call".into());
+        }
+        for grid in [&self.dx_grid, &self.my_grid] {
+            if !grid.is_empty() && !crate::settings::valid_grid(grid) {
+                return Err("Logged QSO: invalid grid".into());
+            }
+        }
+        if self.tx_frequency_hz == 0 {
+            return Err("Logged QSO: invalid frequency".into());
+        }
+        if self.time_off < self.time_on {
+            return Err("Logged QSO: time off is before time on".into());
+        }
+        Ok(())
+    }
+
+    pub fn message(&self) -> Message {
+        Message::QsoLogged(QsoLogged {
+            time_off: self.time_off,
+            dx_call: self.dx_call.clone(),
+            dx_grid: self.dx_grid.clone(),
+            tx_frequency_hz: self.tx_frequency_hz,
+            mode: wsjtx_mode(self.mode).into(),
+            report_sent: self.report_sent.clone(),
+            report_received: self.report_received.clone(),
+            tx_power: self.tx_power.clone(),
+            comments: self.comments.clone(),
+            name: self.name.clone(),
+            time_on: self.time_on,
+            operator_call: self.operator_call.clone(),
+            my_call: self.my_call.clone(),
+            my_grid: self.my_grid.clone(),
+            exchange_sent: self.exchange_sent.clone(),
+            exchange_received: self.exchange_received.clone(),
+            propagation_mode: self.propagation_mode.clone(),
+        })
+    }
+
+    /// ADIF header plus one record, in WSJT-X's Logged ADIF field order.
+    pub fn adif(&self, program_version: &str) -> String {
+        let date = format_description!("[year][month][day]");
+        let clock = format_description!("[hour][minute][second]");
+        let on = self.time_on.to_offset(UtcOffset::UTC);
+        let off = self.time_off.to_offset(UtcOffset::UTC);
+        let stamp = |value: OffsetDateTime, format| value.format(format).unwrap_or_default();
+        let (mode, submode) = adif_mode(self.mode);
+        let freq = format!(
+            "{}.{:06}",
+            self.tx_frequency_hz / 1_000_000,
+            self.tx_frequency_hz % 1_000_000
+        );
+        let band = adif::band_from_hz(self.tx_frequency_hz).unwrap_or("");
+        let mut out = adif::header("TDIGI", program_version);
+        for (name, value) in [
+            ("call", self.dx_call.as_str()),
+            ("gridsquare", &self.dx_grid),
+            ("mode", mode),
+            ("submode", submode.unwrap_or("")),
+            ("rst_sent", &self.report_sent),
+            ("rst_rcvd", &self.report_received),
+            ("qso_date", &stamp(on, date)),
+            ("time_on", &stamp(on, clock)),
+            ("qso_date_off", &stamp(off, date)),
+            ("time_off", &stamp(off, clock)),
+            ("band", band),
+            ("freq", &freq),
+            ("station_callsign", &self.my_call),
+            ("my_gridsquare", &self.my_grid),
+            ("tx_pwr", &self.tx_power),
+            ("comment", &self.comments),
+            ("name", &self.name),
+            ("operator", &self.operator_call),
+            ("stx_string", &self.exchange_sent),
+            ("srx_string", &self.exchange_received),
+            ("prop_mode", &self.propagation_mode),
+        ] {
+            adif::write_field(&mut out, name, value);
+        }
+        out.push_str("<eor>");
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{dxcc::CountryFile, wsjt_udp::encode::encode};
+    use time::macros::datetime;
+
+    fn qso(mode: Mode) -> LoggedQso {
+        LoggedQso {
+            dx_call: "JA1ABC".into(),
+            dx_grid: "PM95".into(),
+            mode,
+            tx_frequency_hz: 14_075_512,
+            report_sent: "-08".into(),
+            report_received: "-12".into(),
+            tx_power: "100".into(),
+            comments: "Zoë".into(),
+            name: "".into(),
+            time_on: datetime!(2026-12-13 12:00:00 +08:00),
+            time_off: datetime!(2026-12-13 04:01:30 UTC),
+            operator_call: "".into(),
+            my_call: "K0EDL".into(),
+            my_grid: "OJ11xi".into(),
+            exchange_sent: "".into(),
+            exchange_received: "".into(),
+            propagation_mode: "".into(),
+        }
+    }
+
+    #[test]
+    fn adif_record_is_exact_and_skips_empty_fields() {
+        let text = qso(Mode::Ft8).adif("0.1.0");
+        assert_eq!(
+            text,
+            "\n<adif_ver:5>3.1.0\n<programid:5>TDIGI\n<programversion:5>0.1.0\n<EOH>\n\
+             <call:6>JA1ABC <gridsquare:4>PM95 <mode:3>FT8 <rst_sent:3>-08 <rst_rcvd:3>-12 \
+             <qso_date:8>20261213 <time_on:6>040000 <qso_date_off:8>20261213 <time_off:6>040130 \
+             <band:3>20m <freq:9>14.075512 <station_callsign:5>K0EDL <my_gridsquare:6>OJ11xi \
+             <tx_pwr:3>100 <comment:4>Zoë <eor>"
+        );
+    }
+
+    #[test]
+    fn adif_round_trips_through_the_importer() {
+        let countries = CountryFile::bundled();
+        for (mode, expected) in [(Mode::Ft8, "FT8"), (Mode::Ft4, "FT4")] {
+            let rows = adif::parse_records(&qso(mode).adif("0.1.0"), &countries).unwrap();
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0].qso;
+            assert_eq!(row.call, "JA1ABC");
+            assert_eq!(row.date, "20261213");
+            assert_eq!(row.time, "040000");
+            assert_eq!(row.band, "20m");
+            assert_eq!(row.mode, expected);
+            assert_eq!(row.grid.as_deref(), Some("PM95"));
+            assert_eq!(row.dxcc, Some(339));
+        }
+    }
+
+    #[test]
+    fn type5_uses_wsjtx_mode_names() {
+        let bytes = encode("TDIGI", &qso(Mode::Ft4).message()).unwrap();
+        let mode_at = bytes
+            .windows(7)
+            .position(|w| w == [0, 0, 0, 3, b'F', b'T', b'4'])
+            .expect("FT4 mode field");
+        // Mode follows the 8-byte TX frequency, which follows DX call and grid.
+        assert_eq!(&bytes[mode_at - 8..mode_at], &14_075_512u64.to_be_bytes());
+    }
+
+    #[test]
+    fn validation_rejects_bad_contacts() {
+        assert!(qso(Mode::Ft8).validate().is_ok());
+        let bad = [
+            LoggedQso {
+                dx_call: "".into(),
+                ..qso(Mode::Ft8)
+            },
+            LoggedQso {
+                dx_call: "NOTACALL".into(),
+                ..qso(Mode::Ft8)
+            },
+            LoggedQso {
+                dx_grid: "ZZ99".into(),
+                ..qso(Mode::Ft8)
+            },
+            LoggedQso {
+                comments: "line\nbreak".into(),
+                ..qso(Mode::Ft8)
+            },
+            LoggedQso {
+                comments: "x".repeat(257),
+                ..qso(Mode::Ft8)
+            },
+            LoggedQso {
+                tx_frequency_hz: 0,
+                ..qso(Mode::Ft8)
+            },
+            LoggedQso {
+                time_off: datetime!(2026-12-13 03:59:59 UTC),
+                ..qso(Mode::Ft8)
+            },
+        ];
+        for qso in bad {
+            assert!(qso.validate().is_err(), "{qso:?}");
+        }
+    }
+}

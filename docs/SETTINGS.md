@@ -38,6 +38,36 @@ The wire format is independently tested on loopback; public collector
 acceptance is a separate field qualification. The reference fixture was captured
 from WS 3.2.0, not from the TDIGI encoder.
 
+## WSJT-X UDP output
+
+Reporting > WSJT-X UDP sends the WSJT-X network protocol (NetworkMessage.hpp,
+schema 2 header, schema 3 advertised) so GridTracker, WRL Logger, JTAlert,
+MacLoggerDX, Log4OM, Wavelog/Cloudlog bridges and N1MM's WSJT-X listener can
+follow TDIGI live. It is off by default and imported files cannot turn it on.
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| `reporting.wsjtx_udp.enabled` | `false` | |
+| `host` | `127.0.0.1` | Numeric IPv4/IPv6 unicast, or an IPv4 multicast group such as `224.0.0.1` or `239.255.0.1`. No DNS lookups. |
+| `port` | `2237` | |
+| `client_id` | `TDIGI` | 1–32 characters. |
+| `multicast_ttl` | `1` | IPv4 multicast only; 1 stays on the local network. |
+
+Messages sent: Heartbeat (0) every 15 s and on enable, Status (1) before a
+client's first decode, on dial/mode change and with every heartbeat, Decode (2)
+for every FT8/FT4 decode (`~` / `+`; replays are flagged off-air), Close (6)
+when output is turned off, reconfigured or a session ends, and QSO Logged (5)
+plus Logged ADIF (12) when a contact is logged through the `wsjtx_log_qso`
+command. Each FT8/FT4 slice is its own client: the first slice in a session uses
+the client ID and later ones add `-2`, `-3`… so listeners keep per-band state.
+CW, RTTY, PSK31, Olivia and JS8 decodes are not sent; WSJT-X listeners cannot
+parse them. TDIGI never reads datagrams sent back (Reply, Halt Tx, Free Text,
+Location…), so click-to-call from GridTracker does nothing. Status TX fields are
+always "not transmitting".
+
+Counters show datagrams accepted by the local socket, queue drops and the last
+socket error; they do not confirm delivery.
+
 ## Scope gaps
 
 - No editable AP flag: the WAV CLI sets its FT8 AP behavior internally
@@ -50,8 +80,6 @@ from WS 3.2.0, not from the TDIGI encoder.
   existing novelty color pair. Highlight novelty means heard in this session and is not a logged contact,
   worked-before, or award determination.
 - No TX audio, rig/CAT/PTT/Hamlib, macros or automatic QSO sequences; no log
-  uploads, registry lookups, public TCP reporting, ADIF or QSO output.
-- Local WSJT-X UDP monitoring is deferred until the independent status /
-  heartbeat and multi-slice ordering fixtures are complete.
+  uploads, registry lookups, public TCP reporting or ADIF file export (logged contacts go only to WSJT-X UDP listeners).
 
 Written by gpt-6.2-sol in Codex on behalf of Edmund.

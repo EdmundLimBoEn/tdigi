@@ -36,6 +36,43 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core
 | `tx.invalid_ptt_address` | Invalid rigctld address. Use a numeric IP and port. | The rigctld PTT address is not a numeric socket address. |
 | `tx.invalid_ptt_port` | Invalid PTT serial port. | The serial PTT port is empty or contains invalid text. |
 
+## WSJT-X UDP output
+
+Working English placeholders for Edmund to revise. Defined in `crates/tdigi-app/ui/index.html`, `crates/tdigi-app/ui/preferences.js` and `WsjtxUdpSettings` / `LoggedQso::validate` in `crates/tdigi-core`.
+
+| Key | Placeholder | Context |
+| --- | --- | --- |
+| `wsjtx.heading` | WSJT-X UDP | Reporting tab section heading. |
+| `wsjtx.description` | Sends FT8 and FT4 decodes, status and logged contacts to GridTracker, WRL Logger and other apps that accept WSJT-X UDP. Requests sent back are ignored. | Section description. |
+| `wsjtx.enable` | Send WSJT-X UDP messages | Enable checkbox. |
+| `wsjtx.host` | Server address | Host field label. |
+| `wsjtx.port` | Port | Port field label. |
+| `wsjtx.client_id` | Client ID | Client ID field label. |
+| `wsjtx.ttl` | Multicast TTL | Multicast TTL field label. |
+| `wsjtx.target` | Sending to | Status row; value is the address, or "Off". |
+| `wsjtx.off` | Off | Status value when output is disabled. |
+| `wsjtx.clients` | Client IDs | Status row listing active client IDs. |
+| `wsjtx.sent` | Sent (UDP) | Datagrams accepted by the socket. |
+| `wsjtx.dropped` | Dropped | Datagrams dropped because the send queue was full. |
+| `wsjtx.last_send` | Last send (UTC) | Timestamp of the last datagram. |
+| `wsjtx.last_error` | Last error | Last socket or encoding error. |
+| `wsjtx.form_host` | Enter a numeric IP address | Client-side check: empty host. |
+| `wsjtx.form_port` | Port must be 1 to 65535 | Client-side port check. |
+| `wsjtx.form_client_id` | Client ID must be 1 to 32 characters | Client-side client ID check. |
+| `wsjtx.form_ttl` | Multicast TTL must be 1 to 255 | Client-side TTL check. |
+| `wsjtx.invalid_host` | WSJT-X UDP host: enter a numeric IP address | Backend: host is not an IP literal. |
+| `wsjtx.unsupported_host` | WSJT-X UDP host: use a unicast address or an IPv4 multicast group | Backend: 0.0.0.0, :: or IPv6 multicast. |
+| `wsjtx.invalid_port` | WSJT-X UDP port: expected 1 to 65535 | Backend port check. |
+| `wsjtx.invalid_client_id` | WSJT-X UDP client ID: expected 1 to 32 characters | Backend client ID check. |
+| `wsjtx.invalid_ttl` | WSJT-X UDP multicast TTL: expected 1 to 255 | Backend TTL check. |
+| `wsjtx.output_off` | WSJT-X UDP output is off | `wsjtx_log_qso` called while output is disabled. |
+| `wsjtx.start_failed` | WSJT-X UDP output could not start | Worker thread could not be created. |
+| `wsjtx.qso_invalid_text` | Logged QSO: invalid text field | Logged contact has an over-long or control-character field. |
+| `wsjtx.qso_invalid_call` | Logged QSO: invalid DX call | Logged contact DX call is not a callsign. |
+| `wsjtx.qso_invalid_grid` | Logged QSO: invalid grid | DX or My grid is not a Maidenhead locator. |
+| `wsjtx.qso_invalid_frequency` | Logged QSO: invalid frequency | TX frequency is zero. |
+| `wsjtx.qso_time_order` | Logged QSO: time off is before time on | Time off precedes time on. |
+
 ## macOS
 
 | Key | Context |

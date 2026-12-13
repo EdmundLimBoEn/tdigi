@@ -1,9 +1,13 @@
-//! Receive-only WSJT-X type-2 protocol parser. No socket is created here.
+//! WSJT-X UDP protocol: a type-2 Decode parser and, in [encode], the
+//! outgoing message encoders. No socket is created here.
+
+pub mod encode;
+pub mod logged;
 
 use crate::decoder::Mode;
 use std::{error::Error, fmt};
 
-const MAGIC: u32 = 0xADBC_CBDA;
+pub const MAGIC: u32 = 0xADBC_CBDA;
 const DECODE_TYPE: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +132,7 @@ pub fn parse_decode(datagram: &[u8]) -> Parsed<Option<WsjtDecode>> {
     let df_hz = input.u32()?;
     let mode = match input.required_string("mode")?.as_str() {
         "~" | "FT8" => Mode::Ft8,
+        "+" | "FT4" => Mode::Ft4,
         _ => return Err(ParseError::InvalidField("mode")),
     };
     let message = input.required_string("message")?;
