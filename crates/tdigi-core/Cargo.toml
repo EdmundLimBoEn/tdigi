@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 soapysdr = { version = "=0.5.1", optional = true, default-features = false }
+soapysdr-sys = { version = "=0.8.1", optional = true }
 num-complex.workspace = true
 rubato.workspace = true
 rustfft = "=6.4.1"
@@ -22,7 +23,7 @@ serde-saphyr = { version = "=2.2.0", default-features = false, features = ["dese
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake", "rustls-tls-native-roots"] }
 
 [features]
-soapy = ["dep:soapysdr"]
+soapy = ["dep:soapysdr", "dep:soapysdr-sys"]
 radio-template = []
 audio-input = ["dep:cpal"]
 

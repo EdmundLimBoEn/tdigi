@@ -215,6 +215,7 @@ public:
 
 SoapySDR::KwargsList findDevices(const SoapySDR::Kwargs &args) {
     SoapySDR::KwargsList found;
+    if (std::getenv("TDIGI_TEST_SOAPY_DIR") && std::ifstream(root() + "/enumerate-none")) return found;
     for (const auto &serial : serials) {
         if (args.count("serial") && args.at("serial") != serial) continue;
         found.push_back({{"driver", driver}, {"serial", serial}, {"label", "Test " + serial},
@@ -228,7 +229,7 @@ SoapySDR::Device *makeDevice(const SoapySDR::Kwargs &args) {
 }
 SoapySDR::KwargsList findBlog(const SoapySDR::Kwargs &args) {
     SoapySDR::KwargsList found;
-    if (std::getenv("TDIGI_TEST_SOAPY_DIR") && std::ifstream(root() + "/autostart-none")) return found;
+    if (std::getenv("TDIGI_TEST_SOAPY_DIR") && (std::ifstream(root() + "/autostart-none") || std::ifstream(root() + "/enumerate-none"))) return found;
     for (const auto &serial : {"v4l", "shared", "shared", "retune-ok", "retune-bad", "retune-stall"}) {
         if (args.count("serial") && args.at("serial") != serial) continue;
         found.push_back({{"driver", "rtlsdr"}, {"serial", serial}, {"manufacturer", "RTLSDRBlog"},

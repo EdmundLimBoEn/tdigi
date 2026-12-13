@@ -1,5 +1,5 @@
 //! Exercise the dynamically loaded Soapy ABI and the production RX path without USB hardware.
-#![cfg(all(target_os = "linux", feature = "soapy"))]
+#![cfg(all(any(target_os = "linux", target_os = "macos"), feature = "soapy"))]
 
 #[path = "soapy/harness.rs"]
 mod harness;
@@ -520,6 +520,42 @@ fn native_receiver_contract() {
     let dir = tempfile::tempdir().unwrap();
     support::fixture(dir.path());
     harness::run_isolated(dir.path(), "native_receiver_contract");
+}
+
+// A plugin the loader rejects (macOS library validation, a missing dependency)
+// must show up in the report instead of vanishing from the device list.
+#[test]
+fn diagnostics_report_plugins_the_loader_rejects() {
+    let Some(dir) = env::var_os("TDIGI_TEST_SOAPY_DIR").map(PathBuf::from) else {
+        let dir = tempfile::tempdir().unwrap();
+        harness::run_isolated(dir.path(), "diagnostics_report_plugins_the_loader_rejects");
+        return;
+    };
+    fs::write(dir.join("brokenSupport.so"), b"not a shared library").unwrap();
+    let report = soapy::diagnostics();
+    assert!(report.runtime);
+    let status = |suffix: &str| {
+        report
+            .modules
+            .iter()
+            .find(|m| m.path.ends_with(suffix))
+            .unwrap_or_else(|| panic!("{suffix} missing from {:?}", report.modules))
+    };
+    assert!(status("brokenSupport.so").error.is_some());
+    assert_eq!(status("fixtureSupport.so").error, None);
+    assert!(
+        report
+            .devices
+            .iter()
+            .any(|d| d.contains("driver=tdigi_fixture")),
+        "the good plugin still enumerates its devices: {:?}",
+        report.devices
+    );
+    assert!(!report.healthy());
+    assert!(report.render().contains("brokenSupport.so: FAILED"));
+    let reason = soapy::explain_empty_scan().expect("a rejected plugin explains an empty scan");
+    assert!(reason.contains("brokenSupport.so"), "{reason}");
+    assert!(!reason.contains("fixtureSupport.so"), "{reason}");
 }
 
 #[test]

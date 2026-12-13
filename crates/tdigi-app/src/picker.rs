@@ -180,6 +180,12 @@ impl Catalog {
             self.generation += 1;
             self.devices.clear();
             self.devices = soapy::enumerate(cancel).map_err(probe_error)?;
+            if self.devices.is_empty() {
+                // No devices because the setup is wrong, not because nothing is plugged in.
+                if let Some(reason) = soapy::explain_empty_scan() {
+                    return Err(probe_error(reason));
+                }
+            }
             let devices = self
                 .devices
                 .iter()
@@ -225,6 +231,20 @@ impl Catalog {
 
 fn config_error(error: impl ToString) -> CommandError {
     CommandError::new("Config", error, Some("receiver"))
+}
+
+/// Plain-text SoapySDR report for the hidden --soapy-diagnostics flag.
+/// The flag is true when the library loaded and every plugin was accepted.
+pub fn soapy_report() -> (String, bool) {
+    #[cfg(feature = "soapy")]
+    {
+        let report = soapy::diagnostics();
+        (report.render(), report.healthy())
+    }
+    #[cfg(not(feature = "soapy"))]
+    {
+        ("This build has no native SoapySDR support.\n".into(), false)
+    }
 }
 
 #[cfg(feature = "soapy")]

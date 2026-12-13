@@ -32,6 +32,9 @@ const QRZ_UNAVAILABLE: &str = "QRZ unavailable. Try again later.";
 struct Args {
     #[arg(long)]
     replay: Option<PathBuf>,
+    /// Print which SoapySDR library, plugins and receivers this app can see, then exit.
+    #[arg(long, hide = true)]
+    soapy_diagnostics: bool,
     #[arg(long, hide = true)]
     smoke_report: Option<PathBuf>,
     #[arg(long, hide = true, requires = "smoke_report")]
@@ -922,6 +925,11 @@ fn close_after_receive(app: AppHandle, controller: Controller) {
 
 fn main() {
     let args = Args::parse();
+    if args.soapy_diagnostics {
+        let (report, healthy) = picker::soapy_report();
+        print!("{report}");
+        std::process::exit(i32::from(!healthy));
+    }
     let verify_replay = args.replay.is_some() && args.smoke_report.is_some();
     let null_audio = args.smoke_listen_dir.is_some();
     let smoke_mode = args.smoke_report.is_some() || args.smoke_settings_dir.is_some();

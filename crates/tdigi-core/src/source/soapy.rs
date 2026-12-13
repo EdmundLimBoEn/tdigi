@@ -106,6 +106,7 @@ impl DeviceDescriptor {
 
     fn device(&self, cancel: &Cancel) -> Result<Device> {
         check_cancel(cancel)?;
+        ensure_runtime()?;
         // SoapyRTLSDR opens by serial even when enumeration supplied a USB index.
         // Recheck at both probe and stream open in case the attached devices changed.
         if self.driver == "rtlsdr" {
@@ -125,8 +126,223 @@ impl DeviceDescriptor {
     }
 }
 
+/// Shown on macOS when the TDIGI app was built with SoapySDR but the Mac has no
+/// SoapySDR library. The app links the library weakly, so it still launches.
+pub const MISSING_RUNTIME: &str = "SoapySDR isn't installed on this Mac. In Terminal, run \"brew install soapysdr soapyrtlsdr\" (use your receiver's own module if it isn't an RTL-SDR), then restart TDIGI.";
+
+const NO_MODULES: &str = "SoapySDR has no receiver modules installed. Install the module for your receiver (for example soapyrtlsdr for an RTL-SDR), then scan again.";
+
+/// True when libSoapySDR is loaded in this process.
+///
+/// macOS builds link libSoapySDR weakly so TDIGI still starts on a Mac that
+/// has no Homebrew SoapySDR; every entry point checks this before it touches
+/// the library. Other platforms link the library strongly and cannot start
+/// without it.
+pub fn runtime_available() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: dlsym only reads the process's loaded-image table.
+        unsafe { !libc::dlsym(libc::RTLD_DEFAULT, c"SoapySDR_getABIVersion".as_ptr()).is_null() }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        true
+    }
+}
+
+fn ensure_runtime() -> Result<()> {
+    if runtime_available() {
+        Ok(())
+    } else {
+        Err(MISSING_RUNTIME.into())
+    }
+}
+
+/// One SoapySDR plugin file and whether the dynamic loader accepted it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModuleStatus {
+    pub path: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnostics {
+    pub runtime: bool,
+    pub abi_version: String,
+    pub lib_version: String,
+    pub root_path: String,
+    pub plugin_path_env: Option<String>,
+    pub search_paths: Vec<String>,
+    pub modules: Vec<ModuleStatus>,
+    pub devices: Vec<String>,
+}
+
+fn c_text(ptr: *const std::os::raw::c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    // SAFETY: SoapySDR returns NUL-terminated strings that outlive this call.
+    unsafe { std::ffi::CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn string_list(mut list: *mut *mut std::os::raw::c_char, len: usize) -> Vec<String> {
+    let out = (0..len)
+        // SAFETY: SoapySDR returned len valid entries.
+        .map(|i| c_text(unsafe { *list.add(i) }))
+        .collect();
+    // SAFETY: the list and its strings were allocated by SoapySDR for this caller.
+    unsafe { soapysdr_sys::SoapySDRStrings_clear(&mut list, len) };
+    out
+}
+
+/// Try every plugin file on the search path and report what the loader said.
+///
+/// A plugin the loader rejects (a missing dependency, a wrong architecture or
+/// macOS library validation) leaves no trace in the device list, so this is
+/// the only way to tell it apart from "no receiver plugged in".
+fn module_statuses() -> Vec<ModuleStatus> {
+    let mut len = 0usize;
+    // SAFETY: plain FFI query; len receives the entry count.
+    let paths = string_list(unsafe { soapysdr_sys::SoapySDR_listModules(&mut len) }, len);
+    paths
+        .into_iter()
+        .map(|path| {
+            let error = std::ffi::CString::new(path.as_str()).ok().and_then(|c| {
+                // SAFETY: c is NUL-terminated; the result is freed below.
+                let raw = unsafe { soapysdr_sys::SoapySDR_loadModule(c.as_ptr()) };
+                let text = c_text(raw);
+                // SAFETY: SoapySDR allocated raw for the caller.
+                unsafe { soapysdr_sys::SoapySDR_free(raw.cast()) };
+                load_error(&text)
+            });
+            ModuleStatus { path, error }
+        })
+        .collect()
+}
+
+/// SoapySDR answers an empty string, or "<path> already loaded", on success.
+fn load_error(answer: &str) -> Option<String> {
+    (!answer.is_empty() && !answer.ends_with("already loaded")).then(|| answer.to_owned())
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Explain an empty scan, or return None when the scan simply found no hardware.
+fn no_receivers_message(modules: &[ModuleStatus]) -> Option<String> {
+    if modules.is_empty() {
+        return Some(NO_MODULES.into());
+    }
+    let failed: Vec<String> = modules
+        .iter()
+        .filter_map(|m| Some(format!("{} ({})", file_name(&m.path), m.error.as_ref()?)))
+        .collect();
+    (!failed.is_empty()).then(|| {
+        format!(
+            "SoapySDR found no receivers, and it could not load: {}",
+            failed.join("; ")
+        )
+    })
+}
+
+/// Why a scan that found no devices came up empty, if the cause is the setup.
+pub fn explain_empty_scan() -> Option<String> {
+    no_receivers_message(&module_statuses())
+}
+
+pub fn diagnostics() -> Diagnostics {
+    if !runtime_available() {
+        return Diagnostics {
+            runtime: false,
+            abi_version: String::new(),
+            lib_version: String::new(),
+            root_path: String::new(),
+            plugin_path_env: std::env::var("SOAPY_SDR_PLUGIN_PATH").ok(),
+            search_paths: Vec::new(),
+            modules: Vec::new(),
+            devices: Vec::new(),
+        };
+    }
+    let mut args = Args::new();
+    args.set("soapy_remote_no_deeper", "");
+    // Enumerating makes SoapySDR load its plugins before they are inspected.
+    let devices = soapysdr::enumerate(args)
+        .unwrap_or_default()
+        .iter()
+        .map(|d| {
+            format!(
+                "driver={} serial={} label={}",
+                d.get("driver").unwrap_or("?"),
+                d.get("serial").unwrap_or(""),
+                d.get("label").unwrap_or("")
+            )
+        })
+        .collect();
+    let mut len = 0usize;
+    // SAFETY: plain FFI query; len receives the entry count.
+    let search_paths = string_list(
+        unsafe { soapysdr_sys::SoapySDR_listSearchPaths(&mut len) },
+        len,
+    );
+    Diagnostics {
+        runtime: true,
+        // SAFETY: these return static NUL-terminated strings.
+        abi_version: c_text(unsafe { soapysdr_sys::SoapySDR_getABIVersion() }),
+        lib_version: c_text(unsafe { soapysdr_sys::SoapySDR_getLibVersion() }),
+        root_path: c_text(unsafe { soapysdr_sys::SoapySDR_getRootPath() }),
+        plugin_path_env: std::env::var("SOAPY_SDR_PLUGIN_PATH").ok(),
+        search_paths,
+        modules: module_statuses(),
+        devices,
+    }
+}
+
+impl Diagnostics {
+    pub fn render(&self) -> String {
+        if !self.runtime {
+            return format!("SoapySDR library: not found\n{MISSING_RUNTIME}\n");
+        }
+        let mut out = format!(
+            "SoapySDR library: {} (ABI {})\nroot: {}\nSOAPY_SDR_PLUGIN_PATH: {}\n",
+            self.lib_version,
+            self.abi_version,
+            self.root_path,
+            self.plugin_path_env.as_deref().unwrap_or("(unset)")
+        );
+        for path in &self.search_paths {
+            out += &format!("search path: {path}\n");
+        }
+        for module in &self.modules {
+            match &module.error {
+                None => out += &format!("module: {}: loaded\n", module.path),
+                Some(error) => out += &format!("module: {}: FAILED {error}\n", module.path),
+            }
+        }
+        if self.modules.is_empty() {
+            out += "no modules found\n";
+        }
+        for device in &self.devices {
+            out += &format!("device: {device}\n");
+        }
+        if self.devices.is_empty() {
+            out += "no devices found\n";
+        }
+        out
+    }
+
+    /// True when the library loaded and every plugin the loader tried was accepted.
+    pub fn healthy(&self) -> bool {
+        self.runtime && self.modules.iter().all(|m| m.error.is_none())
+    }
+}
+
 fn scan(mut args: Args, cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
     check_cancel(cancel)?;
+    ensure_runtime()?;
     args.set("soapy_remote_no_deeper", "");
     let devices = soapysdr::enumerate(args)?;
     check_cancel(cancel)?;
@@ -818,6 +1034,87 @@ impl IqSource for SoapySource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn status(path: &str, error: Option<&str>) -> ModuleStatus {
+        ModuleStatus {
+            path: path.into(),
+            error: error.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn loader_answers_map_to_module_errors() {
+        assert_eq!(load_error(""), None);
+        assert_eq!(load_error("/m/libx.so already loaded"), None);
+        assert_eq!(
+            load_error("dlopen() failed: library load disallowed by system policy").as_deref(),
+            Some("dlopen() failed: library load disallowed by system policy")
+        );
+    }
+
+    #[test]
+    fn empty_scan_is_explained_only_when_the_setup_is_at_fault() {
+        assert_eq!(no_receivers_message(&[]).as_deref(), Some(NO_MODULES));
+        assert_eq!(
+            no_receivers_message(&[status(
+                "/opt/homebrew/lib/SoapySDR/modules0.9/librtlsdrSupport.so",
+                None
+            )]),
+            None,
+            "a loaded module with no dongle attached is not a setup problem"
+        );
+        let message = no_receivers_message(&[
+            status("/m/libairspySupport.so", None),
+            status(
+                "/m/librtlsdrSupport.so",
+                Some("dlopen() failed: Library not loaded: librtlsdr.0.dylib"),
+            ),
+        ])
+        .unwrap();
+        assert!(message.contains("librtlsdrSupport.so (dlopen() failed: Library not loaded"));
+        assert!(
+            !message.contains("airspy"),
+            "healthy modules stay out of the message"
+        );
+        assert!(!message.contains("/m/"), "only file names are shown");
+    }
+
+    #[test]
+    fn rendered_report_names_every_failure_and_device() {
+        let report = Diagnostics {
+            runtime: true,
+            abi_version: "0.9".into(),
+            lib_version: "0.9.0".into(),
+            root_path: "/opt/homebrew".into(),
+            plugin_path_env: None,
+            search_paths: vec!["/opt/homebrew/lib/SoapySDR/modules0.9".into()],
+            modules: vec![status("/m/a.so", None), status("/m/b.so", Some("denied"))],
+            devices: vec!["driver=rtlsdr serial=1 label=Dongle".into()],
+        };
+        let text = report.render();
+        for expected in [
+            "SoapySDR library: 0.9.0 (ABI 0.9)",
+            "SOAPY_SDR_PLUGIN_PATH: (unset)",
+            "search path: /opt/homebrew/lib/SoapySDR/modules0.9",
+            "module: /m/a.so: loaded",
+            "module: /m/b.so: FAILED denied",
+            "device: driver=rtlsdr serial=1 label=Dongle",
+        ] {
+            assert!(
+                text.contains(expected),
+                "{expected:?} missing from:\n{text}"
+            );
+        }
+        assert!(!report.healthy());
+        let missing = Diagnostics {
+            runtime: false,
+            modules: Vec::new(),
+            devices: Vec::new(),
+            ..report
+        };
+        assert!(missing.render().contains(MISSING_RUNTIME));
+        assert!(!missing.healthy());
+    }
 
     #[test]
     fn blog_upconverter_extends_stale_driver_range_only_for_matching_usb_identity() {
