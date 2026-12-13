@@ -1,12 +1,22 @@
 use super::*;
 use std::{
     net::{TcpListener, TcpStream},
-    sync::Barrier,
+    sync::{
+        Barrier,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tungstenite::{Message, WebSocket};
 
 type Accepts = Arc<Mutex<Vec<(i64, Instant, String)>>>;
 type Records = Vec<(RfContext, ReceiveRecord)>;
+
+/// Every scenario ends when its condition holds, which takes about a second on
+/// an idle machine. The mock streams IQ ten times faster than real time and
+/// each slice runs a CW decoder, so how long that takes is set by the CPU the
+/// runner can spare (a busy three-core macOS runner needs several times
+/// longer). This bound is only there to turn a genuine hang into a failure.
+const HANG_GUARD: Duration = Duration::from_secs(60);
 
 struct Mock {
     port: u16,
@@ -59,49 +69,17 @@ impl Mock {
                 let barrier = barrier.clone();
                 let disconnected = disconnected.clone();
                 peers.push(thread::spawn(move || {
-                    // macOS and Windows hand accepted sockets the listener's non-blocking
-                    // mode (Linux does not), so blocking reads would return WouldBlock.
-                    tcp.set_nonblocking(false).unwrap();
-                    tcp.set_nodelay(true).unwrap();
-                    tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-                    tcp.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
-                    let mut path = String::new();
-                    let Ok(mut socket) = tungstenite::accept_hdr(tcp, |request: &tungstenite::handshake::server::Request, response| {
-                        path = request.uri().path().to_string(); Ok(response)
-                    }) else { return; };
-                    assert!(path.ends_with("/SND"));
-                    assert!(read(&mut socket).starts_with("SET auth "));
-                    assert!(read(&mut socket).starts_with("SET ident_user="));
-                    socket.send(Message::text("MSG badp=0 audio_rate=12000 sample_rate=12000")).unwrap();
-                    assert_eq!(read(&mut socket), "SET AR OK in=12000 out=48000");
-                    let command = read(&mut socket);
-                    let center = (command.split("freq=").nth(1).unwrap().parse::<f64>().unwrap() * 1000.0).round() as i64;
-                    for _ in 0..5 { read(&mut socket); }
-                    let attempt = {
-                        let mut seen = seen.lock().unwrap();
-                        let attempt = seen.iter().filter(|(hz, _, _)| *hz == center).count();
-                        seen.push((center, Instant::now(), path)); attempt
-                    };
-                    if matches!(behavior, Behavior::Busy(hz) if hz == center) {
-                        socket.send(Message::text("MSG too_busy=4")).unwrap();
-                        return;
-                    }
-                    if let Some(barrier) = barrier { barrier.wait(); }
-                    let iq = morse_iq(offset as f32 + 700.0, tail);
-                    let mut seq = 0u32;
-                    while !stop.is_cancelled() {
-                        for samples in iq.chunks(1200) {
-                            if stop.is_cancelled() { return; }
-                            seq += 1;
-                            if matches!(behavior, Behavior::DropOnce(hz) if hz == center && attempt == 0) && seq == 100 { disconnected.lock().unwrap().push(Instant::now()); return; }
-                            let mut bytes = b"SND".to_vec();
-                            bytes.push(if seq == 1 { 0x8c } else { 0x88 });
-                            bytes.extend(seq.to_le_bytes()); bytes.extend([0; 12]);
-                            for (i, q) in samples { bytes.extend(i.to_le_bytes()); bytes.extend(q.to_le_bytes()); }
-                            if socket.send(Message::binary(bytes)).is_err() { return; }
-                            thread::sleep(Duration::from_millis(10));
-                        }
-                    }
+                    // None means the client went away mid-script (see 'read').
+                    let _ = serve_peer(
+                        tcp,
+                        behavior,
+                        barrier,
+                        offset,
+                        tail,
+                        &stop,
+                        &seen,
+                        &disconnected,
+                    );
                 }));
             }
             for peer in peers {
@@ -130,8 +108,130 @@ impl Drop for Mock {
         }
     }
 }
-fn read(socket: &mut WebSocket<TcpStream>) -> String {
-    socket.read().unwrap().into_text().unwrap().to_string()
+/// One mock Kiwi connection. A client that is cancelled (or retires an attempt)
+/// while this script is still talking closes its socket without a WebSocket
+/// close frame, which is how a real client leaves; that ends the script quietly
+/// instead of failing the test.
+#[allow(clippy::too_many_arguments)]
+fn serve_peer(
+    tcp: TcpStream,
+    behavior: Behavior,
+    barrier: Option<Arc<Barrier>>,
+    offset: i64,
+    tail: &str,
+    stop: &Cancel,
+    seen: &Accepts,
+    disconnected: &Arc<Mutex<Vec<Instant>>>,
+) -> Option<()> {
+    // macOS and Windows hand accepted sockets the listener's non-blocking
+    // mode (Linux does not), so blocking reads would return WouldBlock.
+    tcp.set_nonblocking(false).unwrap();
+    tcp.set_nodelay(true).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    tcp.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut path = String::new();
+    let Ok(mut socket) = tungstenite::accept_hdr(
+        tcp,
+        |request: &tungstenite::handshake::server::Request, response| {
+            path = request.uri().path().to_string();
+            Ok(response)
+        },
+    ) else {
+        return None;
+    };
+    assert!(path.ends_with("/SND"));
+    assert!(read(&mut socket)?.starts_with("SET auth "));
+    assert!(read(&mut socket)?.starts_with("SET ident_user="));
+    send(
+        &mut socket,
+        Message::text("MSG badp=0 audio_rate=12000 sample_rate=12000"),
+    )?;
+    assert_eq!(read(&mut socket)?, "SET AR OK in=12000 out=48000");
+    let command = read(&mut socket)?;
+    let center = (command
+        .split("freq=")
+        .nth(1)
+        .unwrap()
+        .parse::<f64>()
+        .unwrap()
+        * 1000.0)
+        .round() as i64;
+    for _ in 0..5 {
+        read(&mut socket)?;
+    }
+    let attempt = {
+        let mut seen = seen.lock().unwrap();
+        let attempt = seen.iter().filter(|(hz, _, _)| *hz == center).count();
+        seen.push((center, Instant::now(), path));
+        attempt
+    };
+    if matches!(behavior, Behavior::Busy(hz) if hz == center) {
+        send(&mut socket, Message::text("MSG too_busy=4"))?;
+        return Some(());
+    }
+    if let Some(barrier) = barrier {
+        barrier.wait();
+    }
+    let iq = morse_iq(offset as f32 + 700.0, tail);
+    let mut seq = 0u32;
+    while !stop.is_cancelled() {
+        for samples in iq.chunks(1200) {
+            if stop.is_cancelled() {
+                return Some(());
+            }
+            seq += 1;
+            if matches!(behavior, Behavior::DropOnce(hz) if hz == center && attempt == 0)
+                && seq == 100
+            {
+                disconnected.lock().unwrap().push(Instant::now());
+                return Some(());
+            }
+            let mut bytes = b"SND".to_vec();
+            bytes.push(if seq == 1 { 0x8c } else { 0x88 });
+            bytes.extend(seq.to_le_bytes());
+            bytes.extend([0; 12]);
+            for (i, q) in samples {
+                bytes.extend(i.to_le_bytes());
+                bytes.extend(q.to_le_bytes());
+            }
+            send(&mut socket, Message::binary(bytes))?;
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    Some(())
+}
+
+fn client_gone(error: &tungstenite::Error) -> bool {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    match error {
+        tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed => true,
+        tungstenite::Error::Protocol(protocol) => {
+            *protocol == tungstenite::error::ProtocolError::ResetWithoutClosingHandshake
+        }
+        tungstenite::Error::Io(io) => matches!(
+            io.kind(),
+            BrokenPipe | ConnectionAborted | ConnectionReset | UnexpectedEof
+        ),
+        _ => false,
+    }
+}
+
+/// None when the client has gone away; any other failure (a stalled client
+/// hitting the socket timeout, bad framing) still fails the test.
+fn send(socket: &mut WebSocket<TcpStream>, message: Message) -> Option<()> {
+    match socket.send(message) {
+        Ok(()) => Some(()),
+        Err(error) if client_gone(&error) => None,
+        Err(error) => panic!("mock send failed: {error}"),
+    }
+}
+
+fn read(socket: &mut WebSocket<TcpStream>) -> Option<String> {
+    match socket.read() {
+        Ok(message) => Some(message.into_text().unwrap().to_string()),
+        Err(error) if client_gone(&error) => None,
+        Err(error) => panic!("mock read failed: {error}"),
+    }
 }
 
 // Independent Morse encoder: SOS at 20 WPM, with a complex 700 Hz tone.
@@ -197,6 +297,21 @@ fn run(
     let mut statuses = Vec::new();
     let mut records = Vec::new();
     let started = Instant::now();
+    // Events can stop arriving altogether when something hangs, so the guard
+    // cannot live in the event callback.
+    let finished = Arc::new(AtomicBool::new(false));
+    let watchdog = {
+        let (cancel, finished) = (cancel.clone(), finished.clone());
+        thread::spawn(move || {
+            while !finished.load(Ordering::Relaxed) {
+                if started.elapsed() >= HANG_GUARD {
+                    cancel.cancel();
+                    return;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+        })
+    };
     let stats = source
         .run(
             &cancel,
@@ -213,14 +328,16 @@ fn run(
                     }
                     _ => {}
                 }
-                if done(&statuses, &records) || started.elapsed() > Duration::from_secs(8) {
+                if done(&statuses, &records) {
                     cancel.cancel();
                 }
             },
         )
         .unwrap();
+    finished.store(true, Ordering::Relaxed);
+    watchdog.join().unwrap();
     assert!(
-        started.elapsed() < Duration::from_secs(8),
+        started.elapsed() < HANG_GUARD,
         "timed out: {statuses:?} {records:?}"
     );
     (statuses, records, stats)
@@ -577,4 +694,17 @@ fn stop_interrupts_a_busy_slots_backoff() {
     assert!(stopped);
     assert!(stopped_at.unwrap().elapsed() < Duration::from_secs(1));
     assert_eq!(mock.accepts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn mock_ends_quietly_when_a_client_leaves_mid_script() {
+    // Cancelling a slice that is still connecting closes its socket without a
+    // WebSocket close frame. The mock used to panic on that, failing whichever
+    // test happened to stop while a reconnect was in flight.
+    let mock = Mock::new(Behavior::Healthy, None, 0);
+    let (mut client, _) =
+        tungstenite::connect(format!("ws://127.0.0.1:{}/1/SND", mock.port)).unwrap();
+    client.send(Message::text("SET auth t=kiwi p=#")).unwrap();
+    drop(client);
+    drop(mock);
 }

@@ -6,7 +6,7 @@ use std::{
     f64::consts::TAU,
     fs,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
@@ -19,7 +19,9 @@ use tdigi_core::{
     decoder::{Mode, Provenance},
     listen::{ListenMode, NullSink, VfoPlan},
     radio::{CentreProvenance, RetuneOutcome, TuningCapability, TuningRange},
-    session::{Monitor, MonitorControl, ReceiveRecord, SessionEvent, SlicePhase, VfoState},
+    session::{
+        Monitor, MonitorControl, ReceiveRecord, SessionEvent, SessionProgress, SlicePhase, VfoState,
+    },
     source::{IqBlock, IqSource, SourceInfo},
     spectrum::ScopeView,
 };
@@ -31,6 +33,8 @@ const EXPECTED_DIGITAL: [usize; 5] = [4, 4, 2, 0, 4];
 const PREFIX: usize = RATE as usize / 4;
 const CW_OFFSET: i64 = 40_000;
 const CW_TEXT: &str = "CQ TEST 123";
+/// Half of the session's eight-block continuous audio queue.
+const MAX_PENDING_AUDIO: u64 = 4;
 
 fn add_cw(fixture: &mut [Complex32]) {
     const DIT: usize = RATE as usize * 60 / 1000;
@@ -76,6 +80,7 @@ struct FakeRadio {
     decoded: Arc<AtomicUsize>,
     gate: bool,
     retunes: Arc<AtomicUsize>,
+    progress: Arc<OnceLock<Arc<SessionProgress>>>,
 }
 
 impl FakeRadio {
@@ -85,6 +90,7 @@ impl FakeRadio {
         control: MonitorControl,
         decoded: Arc<AtomicUsize>,
         retunes: Arc<AtomicUsize>,
+        progress: Arc<OnceLock<Arc<SessionProgress>>>,
     ) -> Self {
         let base = OffsetDateTime::parse(START, &Rfc3339).unwrap();
         let mut radio = Self {
@@ -103,6 +109,7 @@ impl FakeRadio {
             decoded,
             gate: false,
             retunes,
+            progress,
         };
         radio.shift();
         radio
@@ -147,6 +154,25 @@ impl FakeRadio {
         // allowing an old worker to deliver a finished slot after the fence.
         let expected: usize = EXPECTED_DIGITAL[..self.stage].iter().sum();
         self.wait_count(expected, cancel)
+    }
+
+    /// A live session never waits for a decoder: when a continuous (CW) decoder
+    /// falls eight blocks behind it drops the oldest audio. Real radios are paced
+    /// by the clock, but this fake runs far faster than real time, so on a loaded
+    /// machine it would drop CW audio and garble the text. Hold each block back
+    /// until the decoder has caught up, as the clock would.
+    fn wait_continuous_decoders(&self, cancel: &Cancel) -> Result<()> {
+        let Some(progress) = self.progress.get() else {
+            return Ok(());
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while progress.audio_blocks_pending() > MAX_PENDING_AUDIO && !cancel.is_cancelled() {
+            if Instant::now() >= deadline {
+                return Err("continuous decoder did not catch up".into());
+            }
+            thread::yield_now();
+        }
+        Ok(())
     }
 
     fn wait_count(&self, expected: usize, cancel: &Cancel) -> Result<()> {
@@ -212,6 +238,7 @@ impl IqSource for FakeRadio {
     }
     fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>> {
         self.wait_prior_records(cancel)?;
+        self.wait_continuous_decoders(cancel)?;
         if cancel.is_cancelled() {
             return Ok(None);
         }
@@ -262,6 +289,7 @@ impl IqSource for FakeRadio {
 fn exercise(fixture: Arc<Vec<Complex32>>, requested_only: bool) {
     let retunes = Arc::new(AtomicUsize::new(0));
     let decoded = Arc::new(AtomicUsize::new(0));
+    let progress = Arc::new(OnceLock::new());
     let control = MonitorControl::default();
     let source = FakeRadio::new(
         fixture,
@@ -269,6 +297,7 @@ fn exercise(fixture: Arc<Vec<Complex32>>, requested_only: bool) {
         control.clone(),
         Arc::clone(&decoded),
         Arc::clone(&retunes),
+        Arc::clone(&progress),
     );
     let state = VfoState::initial(&source, 17, CENTER + OFFSET);
     let monitor = Monitor {
@@ -306,6 +335,7 @@ fn exercise(fixture: Arc<Vec<Complex32>>, requested_only: bool) {
         &support::executable("TDIGI_JT9", "jt9"),
     )
     .unwrap();
+    progress.set(session.progress()).unwrap();
     let cancel = Cancel::new();
     let mut rows = Vec::new();
     let mut cw_rows = Vec::new();
@@ -341,6 +371,12 @@ fn exercise(fixture: Arc<Vec<Complex32>>, requested_only: bool) {
     );
     assert_eq!(stats.slots_dropped, 0);
     assert_eq!(stats.dropped_samples, 0);
+    assert_eq!(
+        stats.audio_blocks_dropped_by_slice.values().sum::<u64>(),
+        0,
+        "{:?}",
+        stats.audio_blocks_dropped_by_slice
+    );
     assert_eq!(stats.slots_decoded, if requested_only { 3 } else { 11 });
     assert_eq!(rows.len(), if requested_only { 4 } else { 14 }, "{rows:?}");
     let base = OffsetDateTime::parse(START, &Rfc3339).unwrap();

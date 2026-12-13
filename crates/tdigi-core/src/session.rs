@@ -58,6 +58,11 @@ pub struct SessionProgress {
     audio_blocks_dropped_by_slice: Mutex<BTreeMap<String, u64>>,
     text_events_dropped: Mutex<BTreeMap<String, u64>>,
     digital_events_dropped: Mutex<BTreeMap<String, u64>>,
+    /// Continuous-mode (CW, text) audio blocks queued for their decoder and
+    /// not yet picked up. A live source never waits on a decoder, so a source
+    /// that can outrun real time (a test fixture) polls this to avoid
+    /// overflowing the bounded queue and having its oldest audio dropped.
+    audio_blocks_pending: AtomicU64,
 }
 
 impl SessionProgress {
@@ -100,6 +105,11 @@ impl SessionProgress {
             .unwrap()
             .get_mut(slice)
             .expect("registered slice") += count;
+    }
+
+    /// Audio blocks waiting for a continuous decoder, across all such slices.
+    pub fn audio_blocks_pending(&self) -> u64 {
+        self.audio_blocks_pending.load(Relaxed)
     }
 
     pub fn snapshot(&self) -> SessionStats {
@@ -581,6 +591,7 @@ fn continuous_worker(
             let Some(work) = state.audio.pop_front() else {
                 break;
             };
+            tx.progress.audio_blocks_pending.fetch_sub(1, Relaxed);
             queue.1.notify_all();
             work
         };
@@ -720,8 +731,10 @@ impl SliceCapture {
                 }
                 if state.audio.len() == AUDIO_QUEUE_CAPACITY {
                     state.audio.pop_front();
+                    progress.audio_blocks_pending.fetch_sub(1, Relaxed);
                     SessionProgress::count(&progress.audio_blocks_dropped_by_slice, &self.name, 1);
                 }
+                progress.audio_blocks_pending.fetch_add(1, Relaxed);
                 state.audio.push_back(AudioWork {
                     block: audio,
                     anchor: self.anchor,
@@ -1113,6 +1126,8 @@ impl Session {
         #[cfg(test)] continuous_gate: &mut Option<mpsc::Receiver<()>>,
     ) -> Result<Option<PreparedBand>> {
         let progress = capture_tx.progress;
+        // Earlier epochs' workers have been joined; whatever they left queued is gone.
+        progress.audio_blocks_pending.store(0, Relaxed);
         let live = source.is_live();
         let (mut slices, decoders): (Vec<_>, Vec<_>) = slices.into_iter().unzip();
         let identities: Vec<_> = slices
