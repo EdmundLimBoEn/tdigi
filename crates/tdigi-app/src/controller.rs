@@ -467,6 +467,7 @@ struct Inner {
     settings_error: Option<String>,
     reporter: Reporter,
     reporter_revocation: u64,
+    wsjtx: crate::wsjtx_udp::Broadcaster,
     writing_settings: bool,
     startup_done: bool,
     pending_band: Option<(Applied, Settings, PathBuf)>,
@@ -530,6 +531,11 @@ impl Inner {
     }
 
     fn configure_reporter(&mut self) -> Result<(), CommandError> {
+        self.wsjtx.configure(if self.closing {
+            None
+        } else {
+            crate::wsjtx_udp::Config::from_settings(&self.settings)
+        });
         let station = &self.settings.station;
         let consent = &self.settings.reporting.psk_reporter;
         let enabled = !self.closing && consent.eligible(station);
@@ -624,6 +630,7 @@ pub struct SettingsView {
     clock_observed_utc: String,
     audio_devices: Vec<AudioDevice>,
     reporter: ReporterStatus,
+    wsjtx: crate::wsjtx_udp::WsjtxStatus,
     error: Option<String>,
 }
 
@@ -635,18 +642,20 @@ struct AudioDevice {
 
 fn settings_error(error: impl ToString) -> CommandError {
     let message = error.to_string();
-    let field =
-        if message.to_lowercase().contains("grid") || message.to_lowercase().contains("locator") {
-            "grid"
-        } else if message.to_lowercase().contains("call") {
-            "call"
-        } else if message.to_lowercase().contains("frequency")
-            || message.to_lowercase().contains("dial")
-        {
-            "working_frequencies"
-        } else {
-            "settings"
-        };
+    let field = if message.starts_with("WSJT-X UDP") {
+        "wsjtx_udp"
+    } else if message.to_lowercase().contains("grid") || message.to_lowercase().contains("locator")
+    {
+        "grid"
+    } else if message.to_lowercase().contains("call") {
+        "call"
+    } else if message.to_lowercase().contains("frequency")
+        || message.to_lowercase().contains("dial")
+    {
+        "working_frequencies"
+    } else {
+        "settings"
+    };
     CommandError::new("Config", message, Some(field))
 }
 
@@ -899,8 +908,31 @@ impl Controller {
                 .expect("UTC timestamp"),
             audio_devices,
             reporter: inner.reporter.status(),
+            wsjtx: inner.wsjtx.status(),
             error: inner.settings_error.clone(),
         }
+    }
+
+    /// Announce a logged contact to WSJT-X UDP listeners (types 5 and 12).
+    /// Blank My Call / My Grid are filled from Station Details.
+    pub fn log_qso(
+        &self,
+        mut qso: tdigi_core::wsjt_udp::logged::LoggedQso,
+    ) -> Result<(), CommandError> {
+        let inner = self.0.lock().unwrap();
+        if qso.my_call.trim().is_empty() {
+            qso.my_call = inner.settings.station.call.clone();
+        }
+        if qso.my_grid.trim().is_empty() {
+            qso.my_grid = inner.settings.station.grid.clone();
+        }
+        qso.dx_call = qso.dx_call.trim().to_ascii_uppercase();
+        qso.validate()
+            .map_err(|e| CommandError::new("Config", e, Some("qso")))?;
+        inner
+            .wsjtx
+            .log_qso(qso)
+            .map_err(|e| CommandError::new("Config", e, Some("wsjtx_udp")))
     }
 
     pub fn revoke_reporting(&self) -> Result<(), CommandError> {
@@ -1518,6 +1550,7 @@ impl Controller {
             inner.cancel = Some(cancel.clone());
             inner.ptt_provider = None;
             inner.reporter.clear_session();
+            inner.wsjtx.end_session();
             inner.state.listen_request_id = None;
             let state = &mut inner.state;
             state.session_id += 1;
@@ -1605,6 +1638,7 @@ impl Controller {
                 status.retry_in_ms = None;
             }
             inner.reporter.clear_session();
+            inner.wsjtx.end_session();
             inner.monitor = None;
             if let Some(listen) = &mut inner.state.listen {
                 listen.enabled = false;
@@ -1735,6 +1769,7 @@ impl Controller {
             state.phase = Phase::Running;
             state.sequence += 1;
             inner.reporter.set_session_live(requested.source != "file");
+            inner.wsjtx.begin_session(requested.source != "file");
             inner.progress = Some(session.progress());
             inner.monitor = Some(control.clone());
             inner.ptt_provider = ptt_provider;
@@ -1809,6 +1844,7 @@ impl Controller {
                     };
                     if inner.state.phase == Phase::Running {
                         inner.reporter.on_event_parsed(&event, parsed.as_ref());
+                        inner.wsjtx.on_event(&event);
                     }
                     if let SessionEvent::BandRetuned(outcome) = &event {
                         if inner.state.phase != Phase::Running {
@@ -2009,6 +2045,7 @@ impl Controller {
             inner.state.phase = Phase::Running;
             inner.state.sequence += 1;
             inner.reporter.set_session_live(true);
+            inner.wsjtx.begin_session(true);
         }
         source
             .run(cancel, generation, &decoder, plan.config.depth, |event| {
@@ -2043,6 +2080,7 @@ impl Controller {
                             _ => None,
                         };
                         inner.reporter.on_event_parsed(&event, parsed.as_ref());
+                        inner.wsjtx.on_event(&event);
                         match event {
                             SessionEvent::DecodeInEpoch { context, record } => inner
                                 .state
@@ -2239,6 +2277,7 @@ impl Controller {
         let mut inner = self.0.lock().unwrap();
         inner.closing = true;
         let _ = inner.reporter.configure(None);
+        inner.wsjtx.configure(None);
         if let Some(cancel) = &inner.probe {
             cancel.cancel();
         }

@@ -240,6 +240,23 @@
         <dt>Last send (UTC)</dt><dd id="reporting-last-send">—</dd>
         <dt>Last error</dt><dd id="reporting-error">—</dd>
       </dl>
+      <h3>WSJT-X UDP</h3>
+      <p>Sends FT8 and FT4 decodes, status and logged contacts to GridTracker, WRL Logger and other apps that accept WSJT-X UDP. Requests sent back are ignored.</p>
+      <label class="check-label"><input id="wsjtx-enabled" type="checkbox"> Send WSJT-X UDP messages</label>
+      <div class="fields">
+        <div><label for="wsjtx-host">Server address</label><input id="wsjtx-host" type="text" maxlength="45" spellcheck="false" autocomplete="off"></div>
+        <div><label for="wsjtx-port">Port</label><input id="wsjtx-port" type="number" min="1" max="65535" step="1"></div>
+        <div><label for="wsjtx-client-id">Client ID</label><input id="wsjtx-client-id" type="text" maxlength="32" spellcheck="false" autocomplete="off"></div>
+        <div><label for="wsjtx-ttl">Multicast TTL</label><input id="wsjtx-ttl" type="number" min="1" max="255" step="1"></div>
+      </div>
+      <dl class="settings-status">
+        <dt>Sending to</dt><dd id="wsjtx-target">—</dd>
+        <dt>Client IDs</dt><dd id="wsjtx-clients">—</dd>
+        <dt>Sent (UDP)</dt><dd id="wsjtx-sent">0</dd>
+        <dt>Dropped</dt><dd id="wsjtx-dropped">0</dd>
+        <dt>Last send (UTC)</dt><dd id="wsjtx-last-send">—</dd>
+        <dt>Last error</dt><dd id="wsjtx-error">—</dd>
+      </dl>
       <h3>QRZ Logbook</h3>
       <p>A QRZ subscription with Logbook API access is required.</p>
       <label for="qrz-key">Logbook API key</label>

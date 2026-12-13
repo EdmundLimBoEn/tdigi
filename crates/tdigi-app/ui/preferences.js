@@ -10,6 +10,7 @@ export const highlightLabels = {
 
 const preferenceControls = [
   "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "reporting-enabled",
+  "wsjtx-enabled", "wsjtx-host", "wsjtx-port", "wsjtx-client-id", "wsjtx-ttl",
   ...Object.keys(highlightLabels).flatMap(name => ["rule-", "fg-", "bg-"].map(prefix => prefix + name))
 ];
 const controlValue = id => el(id).type === "checkbox" ? el(id).checked : value(id);
@@ -39,6 +40,26 @@ function validCall(call) {
 }
 function validGrid(grid) {
   return /^[A-R]{2}\d{2}(?:[A-X]{2})?$/i.test(grid);
+}
+
+export const WSJTX_DEFAULTS = Object.freeze({ enabled:false, host:"127.0.0.1", port:2237, client_id:"TDIGI", multicast_ttl:1 });
+
+// Returns [settings, null] or [null, [controlId, message]] for the WSJT-X UDP form.
+export function wsjtxCandidate({ enabled, host, port, clientId, ttl }) {
+  const portNumber = Number(port), ttlNumber = Number(ttl);
+  host = host.trim();
+  clientId = clientId.trim();
+  if (!host) return [null, ["wsjtx-host", "Enter a numeric IP address"]];
+  if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) return [null, ["wsjtx-port", "Port must be 1 to 65535"]];
+  if (!clientId || clientId.length > 32) return [null, ["wsjtx-client-id", "Client ID must be 1 to 32 characters"]];
+  if (!Number.isInteger(ttlNumber) || ttlNumber < 1 || ttlNumber > 255) return [null, ["wsjtx-ttl", "Multicast TTL must be 1 to 255"]];
+  return [{ enabled: Boolean(enabled), host, port: portNumber, client_id: clientId, multicast_ttl: ttlNumber }, null];
+}
+
+export function wsjtxErrorControl(message) {
+  const text = String(message);
+  return text.includes("port") ? "wsjtx-port" : text.includes("client ID") ? "wsjtx-client-id" :
+    text.includes("TTL") ? "wsjtx-ttl" : "wsjtx-host";
 }
 
 export function clockStatus(snapshot, now = Date.now()) {
@@ -159,6 +180,12 @@ export class StationPreferences {
       set("bg-" + name, highlights[name].bg);
     }
     el("reporting-enabled").checked = reporting.psk_reporter.enabled;
+    const udp = { ...WSJTX_DEFAULTS, ...(reporting.wsjtx_udp ?? {}) };
+    el("wsjtx-enabled").checked = udp.enabled;
+    set("wsjtx-host", udp.host);
+    set("wsjtx-port", udp.port);
+    set("wsjtx-client-id", udp.client_id);
+    set("wsjtx-ttl", udp.multicast_ttl);
     this.updateConsent();
     this.showStatus();
     this.initialControls = new Map(preferenceControls.map(id => [id, controlValue(id)]));
@@ -302,6 +329,13 @@ export class StationPreferences {
     el("reporting-last-send").textContent = reporter?.lastSendUtc == null ? "—" : new Date(reporter.lastSendUtc*1000).toISOString();
     el("reporting-error").textContent = reporter?.lastError ?? "—";
     el("reporting-disable").hidden = !reporter?.enabled && !el("reporting-enabled").checked;
+    const udp = snapshot.wsjtx;
+    el("wsjtx-target").textContent = udp?.enabled ? udp.target ?? "—" : "Off";
+    el("wsjtx-clients").textContent = udp?.enabled && udp.clients?.length ? udp.clients.join(", ") : "—";
+    el("wsjtx-sent").textContent = udp?.sent ?? 0;
+    el("wsjtx-dropped").textContent = udp?.dropped ?? 0;
+    el("wsjtx-last-send").textContent = udp?.lastSendUtc == null ? "—" : new Date(udp.lastSendUtc*1000).toISOString();
+    el("wsjtx-error").textContent = udp?.lastError ?? "—";
   }
 
   updateControls(receiving, busy) {
@@ -354,6 +388,10 @@ export class StationPreferences {
       next.highlights[name] = {enabled:el("rule-"+name).checked,fg:value("fg-"+name),bg:value("bg-"+name)};
     }
     next.reporting.psk_reporter = el("reporting-enabled").checked ? { enabled:true, confirmed_call:call, confirmed_grid:grid } : { enabled:false };
+    const [udp, udpError] = wsjtxCandidate({ enabled: el("wsjtx-enabled").checked, host: value("wsjtx-host"),
+      port: value("wsjtx-port"), clientId: value("wsjtx-client-id"), ttl: value("wsjtx-ttl") });
+    if (udpError) this.invalid(...udpError);
+    next.reporting.wsjtx_udp = udp;
     return next;
   }
 
@@ -364,6 +402,7 @@ export class StationPreferences {
         this.accept(await this.invoke("apply_settings",{expectedRevision:this.revision,settings}),true);
       } catch (error) {
         const field = String(error.field ?? "");
+        if (field === "wsjtx_udp") this.invalid(wsjtxErrorControl(error.message), error.message);
         const input = field.includes("grid") ? "my-grid" : field.includes("call") ? "my-call" :
           field.includes("antenna") ? "station-antenna" : null;
         if (input) this.invalid(input,error.message ?? String(error));

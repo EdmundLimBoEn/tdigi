@@ -12,6 +12,7 @@ mod qrz_state;
 pub mod transmit_audio;
 #[cfg(feature = "audio-output")]
 pub mod transmit_session;
+mod wsjtx_udp;
 
 use clap::Parser;
 use controller::{CommandError, Controller, Snapshot, Status};
@@ -451,6 +452,14 @@ async fn revoke_reporting(
     })
     .await
     .map_err(|e| CommandError::new("Worker", e, None))?
+}
+
+#[tauri::command]
+fn wsjtx_log_qso(
+    controller: State<'_, Controller>,
+    qso: tdigi_core::wsjt_udp::logged::LoggedQso,
+) -> Result<(), CommandError> {
+    controller.log_qso(qso)
 }
 
 #[tauri::command]
@@ -1037,6 +1046,7 @@ fn main() {
             get_settings,
             apply_settings,
             revoke_reporting,
+            wsjtx_log_qso,
             reload_settings,
             view_ready,
             radio_manifests,

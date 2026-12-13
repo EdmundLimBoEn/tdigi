@@ -214,6 +214,67 @@ impl Default for HighlightSettings {
 #[serde(default, deny_unknown_fields)]
 pub struct ReportingSettings {
     pub psk_reporter: PskReporterSettings,
+    pub wsjtx_udp: WsjtxUdpSettings,
+}
+
+/// Local WSJT-X UDP output for GridTracker, loggers and similar tools.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WsjtxUdpSettings {
+    pub enabled: bool,
+    /// Numeric IPv4 or IPv6 unicast address, or an IPv4 multicast group.
+    pub host: String,
+    pub port: u16,
+    pub client_id: String,
+    /// IPv4 multicast time-to-live; 1 keeps datagrams on the local network.
+    pub multicast_ttl: u8,
+}
+
+impl Default for WsjtxUdpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: "127.0.0.1".into(),
+            port: 2237,
+            client_id: "TDIGI".into(),
+            multicast_ttl: 1,
+        }
+    }
+}
+
+impl WsjtxUdpSettings {
+    pub const MAX_CLIENT_ID: usize = 32;
+
+    pub fn target(&self) -> Result<std::net::SocketAddr> {
+        let ip: std::net::IpAddr = self
+            .host
+            .trim()
+            .parse()
+            .map_err(|_| "WSJT-X UDP host: enter a numeric IP address")?;
+        if ip.is_unspecified() || (ip.is_ipv6() && ip.is_multicast()) {
+            return Err("WSJT-X UDP host: use a unicast address or an IPv4 multicast group".into());
+        }
+        if self.port == 0 {
+            return Err("WSJT-X UDP port: expected 1 to 65535".into());
+        }
+        Ok(std::net::SocketAddr::new(ip, self.port))
+    }
+
+    fn normalize_validate(&mut self) -> Result<()> {
+        self.host = self.host.trim().to_owned();
+        self.client_id = self.client_id.trim().to_owned();
+        self.target()?;
+        if self.client_id.is_empty()
+            || self.client_id.len() > Self::MAX_CLIENT_ID
+            || self.client_id.chars().any(char::is_control)
+        {
+            return Err("WSJT-X UDP client ID: expected 1 to 32 characters".into());
+        }
+        if self.multicast_ttl == 0 {
+            return Err("WSJT-X UDP multicast TTL: expected 1 to 255".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -386,6 +447,7 @@ impl Settings {
         settings.rebase_path(path)?;
         if !owned {
             settings.reporting.psk_reporter.revoke();
+            settings.reporting.wsjtx_udp.enabled = false;
             settings.transmit = TransmitSettings::default();
             settings.decode.fallback_path = None;
             settings.imported_config = Some(std::path::absolute(path)?);
@@ -755,6 +817,7 @@ impl Settings {
         {
             return Err("imported config path must be absolute".into());
         }
+        self.reporting.wsjtx_udp.normalize_validate()?;
         if !text_field(&self.audio.listen_output, 1024) || self.audio.listen_output.is_empty() {
             return Err("Output: expected a device identifier".into());
         }
@@ -1805,5 +1868,69 @@ receive_plan:
         drop(reader);
         active.save(candidate).unwrap();
         assert_eq!(active.settings.station.call, "K1ABC");
+    }
+
+    #[test]
+    fn wsjtx_udp_defaults_validation_and_import() {
+        let defaults = Settings::parse(REPLAY_YAML).unwrap();
+        let udp = &defaults.reporting.wsjtx_udp;
+        assert!(!udp.enabled);
+        assert_eq!(udp.target().unwrap(), "127.0.0.1:2237".parse().unwrap());
+        assert_eq!((udp.client_id.as_str(), udp.multicast_ttl), ("TDIGI", 1));
+
+        let mut settings = defaults.clone();
+        settings.reporting.wsjtx_udp = WsjtxUdpSettings {
+            enabled: true,
+            host: " 239.255.0.1 ".into(),
+            port: 2238,
+            client_id: " TDIGI shack ".into(),
+            multicast_ttl: 4,
+        };
+        settings.normalize_validate().unwrap();
+        assert_eq!(settings.reporting.wsjtx_udp.host, "239.255.0.1");
+        assert_eq!(settings.reporting.wsjtx_udp.client_id, "TDIGI shack");
+        let reparsed = Settings::parse(&encoded(&settings)).unwrap();
+        assert_eq!(reparsed.reporting.wsjtx_udp, settings.reporting.wsjtx_udp);
+
+        for (host, port, id, ttl) in [
+            ("localhost", 2237, "TDIGI", 1),
+            ("0.0.0.0", 2237, "TDIGI", 1),
+            ("ff02::1", 2237, "TDIGI", 1),
+            ("127.0.0.1", 0, "TDIGI", 1),
+            ("127.0.0.1", 2237, "", 1),
+            ("127.0.0.1", 2237, "a\tb", 1),
+            ("127.0.0.1", 2237, &"x".repeat(33), 1),
+            ("127.0.0.1", 2237, "TDIGI", 0),
+        ] {
+            let mut bad = defaults.clone();
+            bad.reporting.wsjtx_udp = WsjtxUdpSettings {
+                enabled: true,
+                host: host.into(),
+                port,
+                client_id: id.into(),
+                multicast_ttl: ttl,
+            };
+            assert!(
+                bad.normalize_validate().is_err(),
+                "{host} {port} {id:?} {ttl}"
+            );
+        }
+        let mut v6 = defaults.clone();
+        v6.reporting.wsjtx_udp.host = "::1".into();
+        v6.normalize_validate().unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("shared.yaml");
+        fs::write(&input, encoded(&settings)).unwrap();
+        let imported = Settings::load(&input, false).unwrap();
+        assert!(!imported.reporting.wsjtx_udp.enabled);
+        assert_eq!(imported.reporting.wsjtx_udp.host, "239.255.0.1");
+        assert!(
+            Settings::load(&input, true)
+                .unwrap()
+                .reporting
+                .wsjtx_udp
+                .enabled
+        );
     }
 }
