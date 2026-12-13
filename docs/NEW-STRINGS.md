@@ -43,6 +43,17 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core
 | `macos.microphone` | Working placeholder in `Info.plist` for the microphone permission prompt. Edmund will rewrite it. |
 | `macos.local_network` | Working placeholder in `Info.plist` for local receiver access on macOS 15 and later. Edmund will rewrite it. |
 
+## macOS SoapySDR
+
+Working placeholders; Edmund will rewrite them.
+
+| Key | Context |
+| --- | --- |
+| `soapy.missing_runtime` | `tdigi-core/src/source/soapy.rs` `MISSING_RUNTIME`: shown when the Mac has no SoapySDR library. Currently: SoapySDR isn't installed on this Mac. In Terminal, run "brew install soapysdr soapyrtlsdr" (use your receiver's own module if it isn't an RTL-SDR), then restart TDIGI. |
+| `soapy.no_modules` | `NO_MODULES`: a scan found nothing and no receiver plugins are installed. Currently: SoapySDR has no receiver modules installed. Install the module for your receiver (for example soapyrtlsdr for an RTL-SDR), then scan again. |
+| `soapy.modules_rejected` | `no_receivers_message`: a scan found nothing and some plugins could not load. Currently: SoapySDR found no receivers, and it could not load: {file} ({loader error}). |
+| `soapy.diagnostics` | Hidden `--soapy-diagnostics` command-line report (library version, search paths, plugin load results, devices). Developer output, not shown in the UI. |
+
 ## rigctld CAT adapter
 
 These keys need Edmund's wording before the adapter is exposed in the UI.

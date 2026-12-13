@@ -32,11 +32,11 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - name: Build and test WS decoder
         run: |
-          brew install gcc fftw boost ninja dylibbundler
+          brew install gcc fftw boost ninja dylibbundler pkgconf soapysdr soapyrtlsdr
           bash packaging/macos/stage-decoder.sh
           echo "TDIGI_FT8SIM=$PWD/packaging/generated/macos/ft8sim" >> "$GITHUB_ENV"
           echo "TDIGI_JT9=$PWD/packaging/generated/macos/decoders/ws/jt9" >> "$GITHUB_ENV"
-      - run: cargo test --locked --release --workspace
+      - run: cargo test --locked --release --workspace --features soapy
       - name: Exercise native Keychain with a disposable service
         run: |
           export TDIGI_QRZ_TEST_SERVICE="systems.edmundlim.tdigi.qrz.test.$(uuidgen)"
@@ -45,7 +45,7 @@ jobs:
       - name: Bundle app and disk image
         working-directory: crates/tdigi-app
         run: |
-          bunx --bun --package @tauri-apps/cli@2.13.0 tauri build --ci --bundles app,dmg --config ../../packaging/tauri-bundled-macos.json -- --locked
+          bunx --bun --package @tauri-apps/cli@2.13.0 tauri build --ci --bundles app,dmg --features soapy --config ../../packaging/tauri-bundled-macos.json -- --locked
       - name: Verify packaged helper and preserve app permissions
         run: |
           bundle="$CARGO_TARGET_DIR/release/bundle"
@@ -69,6 +69,8 @@ jobs:
               assert entitlements["com.apple.security.device.audio-input"] is True
               assert "com.apple.security.app-sandbox" not in entitlements
               assert "com.apple.security.network.client" not in entitlements
+              # SoapySDR plugins are separately signed Homebrew files loaded at run time.
+              assert entitlements["com.apple.security.cs.disable-library-validation"] is True
           PY
           for binary in "$TDIGI_JT9_EXE" "$TDIGI_TEST_RESOURCES"/decoders/ws/lib/*.dylib; do
             lipo "$binary" -verify_arch arm64
@@ -81,6 +83,50 @@ jobs:
           ditto -c -k --keepParent "$app" dist/macos/TDIGI.app.zip
           cp "$bundle"/dmg/*.dmg dist/macos/
           hdiutil verify dist/macos/*.dmg
+      - name: Packaged app loads SoapySDR plugins under Hardened Runtime
+        run: |
+          app="$CARGO_TARGET_DIR/release/bundle/macos/TDIGI.app"
+          exe="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
+          python3 - "$exe" <<'PY'
+          import subprocess, sys
+          blocks = subprocess.run(["otool", "-l", sys.argv[1]], check=True, capture_output=True, text=True).stdout.split("Load command")
+          soapy = [b for b in blocks if "libSoapySDR" in b]
+          assert soapy, "the app does not reference libSoapySDR"
+          for block in soapy:
+              assert "LC_LOAD_WEAK_DYLIB" in block, "libSoapySDR must be weak-linked so the app opens without Homebrew SoapySDR:\n" + block
+          PY
+          plugins="$RUNNER_TEMP/soapy-plugins"
+          mkdir -p "$plugins"
+          c++ -std=c++17 -O2 -fPIC -shared crates/tdigi-cli/tests/soapy/fixture.cpp -o "$plugins/fixtureSupport.so" $(pkg-config --cflags --libs SoapySDR)
+          export SOAPY_SDR_PLUGIN_PATH="$plugins" TDIGI_TEST_SOAPY_DIR="$plugins"
+          "$exe" --soapy-diagnostics | tee "$RUNNER_TEMP/soapy-report.txt"
+          grep -F 'fixtureSupport.so: loaded' "$RUNNER_TEMP/soapy-report.txt"
+          grep -F 'librtlsdrSupport.so: loaded' "$RUNNER_TEMP/soapy-report.txt"
+          grep -F 'device: driver=tdigi_fixture' "$RUNNER_TEMP/soapy-report.txt"
+          # Without the entitlement macOS should refuse separately signed plugins. Informational only.
+          probe="$RUNNER_TEMP/TDIGI-no-lv.app"
+          ditto "$app" "$probe"
+          printf '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>' > "$RUNNER_TEMP/no-lv.plist"
+          codesign --force --deep --options runtime --entitlements "$RUNNER_TEMP/no-lv.plist" --sign - "$probe"
+          if "$probe/Contents/MacOS/$(basename "$exe")" --soapy-diagnostics | grep -F 'fixtureSupport.so: FAILED'; then
+            echo "::notice::library validation rejects SoapySDR plugins without the entitlement"
+          else
+            echo "::notice::library validation did not reject the plugin; the entitlement may be unnecessary"
+          fi
+      - name: Packaged app still opens without SoapySDR installed
+        run: |
+          app="$CARGO_TARGET_DIR/release/bundle/macos/TDIGI.app"
+          exe="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")"
+          lib=$(otool -L "$exe" | awk '/libSoapySDR/ {print $1; exit}')
+          real=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$lib")
+          mv "$real" "$real.hidden"
+          trap 'mv "$real.hidden" "$real"' EXIT
+          "$exe" --version
+          status=0
+          "$exe" --soapy-diagnostics > "$RUNNER_TEMP/soapy-missing.txt" || status=$?
+          cat "$RUNNER_TEMP/soapy-missing.txt"
+          test "$status" = 1
+          grep -F "SoapySDR isn't installed on this Mac" "$RUNNER_TEMP/soapy-missing.txt"
       - uses: actions/upload-artifact@v4
         with:
           name: TDIGI-macos-arm64

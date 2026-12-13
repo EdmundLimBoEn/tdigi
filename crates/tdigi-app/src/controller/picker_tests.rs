@@ -296,7 +296,7 @@ fn native_unavailable_keeps_file_and_network_sources_usable() {
     assert_eq!(network.requested.unwrap().source, "rtlTcp");
 }
 
-#[cfg(all(target_os = "linux", feature = "soapy"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "soapy"))]
 mod native {
     use super::*;
     use std::{
@@ -570,7 +570,10 @@ mod native {
             assert_eq!(state.phase, Phase::Running, "{:?}", state.last_error);
             assert_eq!(state.session_id, id);
             if !state.retuning && state.effective.as_ref().unwrap().dial_hz == 14_074_000 {
-                assert_eq!(state.effective.as_ref().unwrap().decoder_path, decoder);
+                assert_eq!(
+                    state.effective.as_ref().unwrap().decoder_path,
+                    decoder.canonicalize().unwrap()
+                );
                 assert!(!state.decoding_paused);
                 break;
             }
@@ -643,6 +646,44 @@ mod native {
         assert_eq!(
             busy.auto_start(dir.into()).unwrap().sequence,
             failed.sequence
+        );
+    }
+
+    #[test]
+    fn empty_scan_names_rejected_plugins_but_not_missing_hardware() {
+        let Some(dir) = env::var_os("TDIGI_TEST_SOAPY_DIR") else {
+            let temp = tempfile::tempdir().unwrap();
+            fixture::run_isolated(
+                temp.path(),
+                "controller::picker_tests::native::empty_scan_names_rejected_plugins_but_not_missing_hardware",
+            );
+            return;
+        };
+        let dir = Path::new(&dir);
+        fs::write(dir.join("enumerate-none"), []).unwrap();
+        let controller = Controller::default();
+        let scan = serde_json::to_value(controller.list_sources().unwrap()).unwrap();
+        assert_eq!(scan["devices"].as_array().unwrap().len(), 0);
+
+        fs::write(dir.join("brokenSupport.so"), b"not a shared library").unwrap();
+        let error = controller.list_sources().err().unwrap();
+        assert_eq!(error.code, "Probe");
+        assert!(
+            error.message.contains("brokenSupport.so"),
+            "{}",
+            error.message
+        );
+        assert!(
+            !error.message.contains("fixtureSupport.so"),
+            "{}",
+            error.message
+        );
+
+        fs::remove_file(dir.join("enumerate-none")).unwrap();
+        let scan = serde_json::to_value(controller.list_sources().unwrap()).unwrap();
+        assert!(
+            !scan["devices"].as_array().unwrap().is_empty(),
+            "a rejected plugin must not hide devices from the working ones"
         );
     }
 

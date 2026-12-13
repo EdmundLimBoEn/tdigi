@@ -4,5 +4,9 @@
 <dict>
   <key>com.apple.security.device.audio-input</key>
   <true/>
+  <!-- SoapySDR loads its receiver plugins (Homebrew .so files signed by someone else)
+       at run time. Hardened Runtime refuses those unless library validation is off. -->
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
 </dict>
 </plist>
