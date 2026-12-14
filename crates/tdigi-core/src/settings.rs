@@ -202,10 +202,10 @@ impl Default for HighlightSettings {
             bg: bg.into(),
         };
         Self {
-            cq: rule(true, "#123326", "#86efac"),
-            own_call: rule(true, "#3f1320", "#fda4af"),
-            new_grid: rule(false, "#3a2710", "#fdba74"),
-            new_dxcc: rule(false, "#3a2710", "#fdba74"),
+            cq: rule(true, "#102e36", "#90e5df"),
+            own_call: rule(true, "#22354f", "#e0f4ff"),
+            new_grid: rule(false, "#272741", "#c8c2ff"),
+            new_dxcc: rule(false, "#272741", "#c8c2ff"),
         }
     }
 }
@@ -1137,10 +1137,10 @@ fn read_optional(path: &Path) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn highlight_defaults_match_mockup_dark_palette() {
-        let mockup = include_str!("../../../docs/mockups/tdigi-1-contest.html");
-        let root = mockup
-            .split(":root{")
+    fn highlight_defaults_match_sounding_palette() {
+        let monitor = include_str!("../../tdigi-app/ui/monitor.css");
+        let root = monitor
+            .split(":root {")
             .nth(1)
             .unwrap()
             .split('}')

@@ -99,7 +99,7 @@ from pathlib import Path
 import sys
 data = json.loads(Path("/out/fallback/replay.json").read_text())
 assert data["phase"] == "finished" and data["error"] is None, data
-assert data["banner"] == "SWL MODE — RX ONLY, TX DISABLED", data
+assert data["banner"] == "SWL mode · Receive only, TX disabled", data
 assert Path(data["state"]["effective"]["decoderPath"]).samefile(sys.argv[1]), data
 assert data["state"]["counters"]["slotsDecoded"] == 1, data
 expected = [line.split("\t") for line in Path("/build/fixture/expected.tsv").read_text().splitlines()

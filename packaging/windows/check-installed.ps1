@@ -77,7 +77,7 @@ try {
         throw "Expected bundled decoder $expectedPath but application selected $observedPath"
     }
     if ($observed.phase -ne 'finished') { throw "Unexpected final state $($observed.phase)" }
-    if ($observed.banner -ne 'SWL MODE — RX ONLY, TX DISABLED') { throw 'RX-only banner missing' }
+    if ($observed.banner -ne 'SWL mode · Receive only, TX disabled') { throw 'RX-only banner missing' }
     $expected = @(Import-Csv "$repo/crates/tdigi-cli/tests/data/expected.tsv" -Delimiter "`t" | Where-Object { $_.sideband -eq 'usb' })
     if ($observed.state.decodedRecords -ne 2 -or $observed.state.counters.slotsDecoded -ne 1) { throw "Incorrect final counters" }
     if (-not $observed.spectrum.nonempty -or $observed.spectrum.rows -lt 1) { throw "No rendered spectrum" }

@@ -9,21 +9,46 @@
 </head>
 <body>
 <header class="titlebar">
-  <div class="brand"><span class="logo" aria-hidden="true">TDG</span><strong>TDIGI</strong><span class="dim">Total Digital</span><span class="dim">·</span><span class="layout-tag">Contest</span></div>
-  <div class="title-mid"><span id="dial" class="freq-big">—</span><span id="band" class="band-pill" hidden></span></div>
+  <div class="brand"><svg class="logo" aria-hidden="true" viewBox="0 0 26 20" width="26" height="20" stroke="currentColor" stroke-width="2"><path d="M1 8v4m4-8v12m4-9v6m4-13v20m4-15v10m4-8v6m4-5v4"/></svg><strong>TDIGI</strong><span class="dim">Total Digital</span><span class="dim">·</span><span class="layout-tag">Contest</span></div>
+  <div class="banner" id="swl">SWL mode · Receive only, TX disabled</div>
   <div class="title-right"><span id="tx-state" role="status">Not transmitting</span><span id="tx-watchdog">Watchdog off</span><button type="button" id="tx-arm">Arm TX</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button></div>
 </header>
-<div class="banner" id="swl">SWL MODE — RX ONLY, TX DISABLED</div>
-<div class="toolbar">
-  <span id="source" title="Source">Choose a source in Settings.</span>
-  <div class="seg" id="bands" aria-label="Band"></div>
-  <div class="spacer"></div>
-  <span id="phase" class="pill">idle</span>
-  <button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button>
-  <div class="mults" hidden></div>
-  <span class="stat"><b id="records">0</b> decodes</span>
-  <label for="filter" class="dim">Show</label><select id="filter"><option value="all">All</option><option value="cq">CQ</option></select>
-</div>
+<div class="workspace">
+<aside class="rail">
+  <section>
+    <h2>Receiver <span id="phase" class="pill">idle</span></h2>
+    <div class="dial-line"><span id="dial" class="freq-big">—</span><span>MHz</span></div>
+    <span id="source" title="Source">Choose a source in Settings.</span>
+    <div class="actions"><button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button></div>
+  </section>
+  <section>
+    <h2>Band <span id="band" hidden></span></h2>
+    <div class="seg" id="bands" aria-label="Band"></div>
+  </section>
+  <section>
+    <h2>Activity <span class="stat"><b id="records">0</b> decodes</span></h2>
+    <label class="filter-line">Show <select id="filter"><option value="all">All</option><option value="cq">CQ</option></select></label>
+    <div class="mults" hidden></div>
+  </section>
+  <section class="monitor">
+    <h2>Audio</h2>
+    <div class="audio-line"><button type="button" id="listen-toggle" aria-pressed="false" disabled>Listen</button><output id="listen-status" role="status"></output><button type="button" id="listen-settings" aria-controls="listen-controls" aria-expanded="false" disabled>Audio ▾</button></div>
+    <div id="listen-controls" hidden>
+      <label>Mode <select id="listen-mode"><option>AM</option><option>NFM</option><option>WFM</option><option>USB</option><option>LSB</option><option>CW</option></select></label>
+      <label>Freq (MHz) <input id="listen-frequency" type="text" inputmode="decimal" spellcheck="false"></label>
+      <button type="button" id="listen-down" aria-label="Decrease frequency">−</button><button type="button" id="listen-up" aria-label="Increase frequency">+</button>
+      <label><input id="listen-fine" type="checkbox"> Fine step</label>
+      <label>Volume <input id="listen-volume" type="range" min="0" max="1" step=".01"></label>
+      <label><input id="listen-agc" type="checkbox"> AGC</label>
+      <label>Squelch (dBFS) <input id="listen-squelch" type="number" min="-160" max="0" step="1" placeholder="Off"></label>
+      <label>Filter low (Hz) <input id="listen-low" type="number" step="10"></label>
+      <label>Filter high (Hz) <input id="listen-high" type="number" step="10"></label>
+      <label id="listen-bfo-label" hidden>BFO (Hz) <input id="listen-bfo" type="number" min="400" max="900" step="10"></label>
+      <label id="listen-deemphasis-label" hidden>De-emphasis (µs) <select id="listen-deemphasis"><option value="50">50</option><option value="75">75</option></select></label>
+    </div>
+  </section>
+</aside>
+<div class="display">
 <p id="error" class="error" role="alert" hidden></p>
 <section class="scope" aria-label="Shared spectrum">
   <div class="bandmap" id="bandmap"></div>
@@ -39,24 +64,13 @@
     </div>
   </div>
   <div class="axis" id="axis"></div>
-  <div class="scale"><span id="scale-floor">— dBFS</span><div class="gradient"></div><span id="scale-ceiling">— dBFS</span><span id="scope-info" class="dim">Relative dBFS / FFT bin</span><span class="spacer"></span><span id="scope-status">Waiting for IQ</span><button type="button" id="scope-full" disabled>Full IQ span</button><button type="button" id="listen-toggle" aria-pressed="false" disabled>Listen</button><output id="listen-status" role="status"></output><button type="button" id="listen-settings" aria-controls="listen-controls" aria-expanded="false" disabled>Audio ▾</button></div>
-  <div id="listen-controls" hidden>
-    <label>Mode <select id="listen-mode"><option>AM</option><option>NFM</option><option>WFM</option><option>USB</option><option>LSB</option><option>CW</option></select></label>
-    <label>Freq (MHz) <input id="listen-frequency" type="text" inputmode="decimal" spellcheck="false"></label>
-    <button type="button" id="listen-down" aria-label="Decrease frequency">−</button><button type="button" id="listen-up" aria-label="Increase frequency">+</button>
-    <label><input id="listen-fine" type="checkbox"> Fine step</label>
-    <label>Volume <input id="listen-volume" type="range" min="0" max="1" step=".01"></label>
-    <label><input id="listen-agc" type="checkbox"> AGC</label>
-    <label>Squelch (dBFS) <input id="listen-squelch" type="number" min="-160" max="0" step="1" placeholder="Off"></label>
-    <label>Filter low (Hz) <input id="listen-low" type="number" step="10"></label>
-    <label>Filter high (Hz) <input id="listen-high" type="number" step="10"></label>
-    <label id="listen-bfo-label" hidden>BFO (Hz) <input id="listen-bfo" type="number" min="400" max="900" step="10"></label>
-    <label id="listen-deemphasis-label" hidden>De-emphasis (µs) <select id="listen-deemphasis"><option value="50">50</option><option value="75">75</option></select></label>
-  </div>
+  <div class="scale"><span id="scale-floor">— dBFS</span><div class="gradient"></div><span id="scale-ceiling">— dBFS</span><span id="scope-info" class="dim">Relative dBFS / FFT bin</span><span class="spacer"></span><span id="scope-status">Waiting for IQ</span><button type="button" id="scope-full" disabled>Full IQ span</button></div>
 </section>
 <section id="kiwi-slices" aria-label="Receiver slices" hidden></section>
 <main class="grid" id="panels" aria-label="Activity"></main>
 <div class="log-bar" hidden></div>
+</div>
+</div>
 <footer class="statusbar">
   <div class="status-line">
     <span id="heartbeat" role="status" title="Waiting for backend" aria-label="Waiting for backend"></span>
@@ -74,7 +88,7 @@
   </div>
 </footer>
 <dialog id="drawer" aria-labelledby="settings-title">
-  <div class="banner" id="swl-dialog">SWL MODE — RX ONLY, TX DISABLED</div><header><h2 id="settings-title">Receive settings</h2><button type="button" id="tx-stop-dialog" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
+  <div class="banner" id="swl-dialog">SWL mode · Receive only, TX disabled</div><header><h2 id="settings-title">Receive settings</h2><button type="button" id="tx-stop-dialog" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button type="button" id="dismiss" aria-label="Close settings">×</button></header>
   <nav id="settings-tabs" role="tablist" aria-label="Settings">
     <button type="button" role="tab" id="tab-general" aria-controls="panel-general" aria-selected="true">General</button>
     <button type="button" role="tab" id="tab-receiver" aria-controls="panel-receiver" aria-selected="false" tabindex="-1">Receiver</button>

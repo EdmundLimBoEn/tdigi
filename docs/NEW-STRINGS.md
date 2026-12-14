@@ -750,3 +750,17 @@ connection diagnostics are reused. CLI/example debug output also includes the
 slice ID, attempt number, retry delay, sample rate, receiver address, RF context,
 records and session counters. These are diagnostics, not receive controls.
 Historical key tables above now omit the obsolete untranslated-key prefix.
+
+## Sounding prototype
+
+| Key | Placeholder | Context |
+| --- | --- | --- |
+| `swl`, `swl-dialog` | SWL mode · Receive only, TX disabled | Receive-only notice in the title bar and Settings. |
+| `rail.receiver` | Receiver | Source, receive state and transport controls. |
+| `rail.dial.unit` | MHz | Unit beside the grouped dial reading. |
+| `rail.band` | Band | Presets and current selection. |
+| `rail.activity` | Activity | Decode count and message filter. |
+| `rail.audio` | Audio | Listening and filter controls. |
+| `brand.logo` | TDG (removed) | A decorative signal mark replaces the initials beside TDIGI. |
+
+Contest, Freq, Message, Call and Text now keep their source capitalization.
