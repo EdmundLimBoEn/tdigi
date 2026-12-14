@@ -750,3 +750,11 @@ connection diagnostics are reused. CLI/example debug output also includes the
 slice ID, attempt number, retry delay, sample rate, receiver address, RF context,
 records and session counters. These are diagnostics, not receive controls.
 Historical key tables above now omit the obsolete untranslated-key prefix.
+
+## Folio prototype
+
+| Key | Placeholder | Context |
+| --- | --- | --- |
+| `swl`, `swl-dialog` | SWL mode · Receive only · TX disabled | Receive-only notice in the main window and Settings. |
+| `layout-tag` | Contest | Existing layout name, now shown in title case. |
+| `decode.columns` | dB, Freq, Message, Call, Text | Existing mode column labels, now shown with their original capitalization. |

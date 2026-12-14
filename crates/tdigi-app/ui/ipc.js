@@ -392,6 +392,7 @@ function observeLayout() {
   return {
     panels: [...el("panels").children].filter(visible).map(pane => ({
       mode: pane.dataset.mode, slices: pane.dataset.slices, active: pane.dataset.active,
+      bounds: pane.getBoundingClientRect().toJSON(),
       meta: pane.querySelector(".meta").textContent,
       headers: [...pane.querySelectorAll("table thead th[scope=col]")].map(th => th.textContent),
       rows: [...pane.querySelectorAll(".row")].map(row => {
@@ -425,7 +426,7 @@ function observeLayout() {
     txState: el("tx-state").textContent,
     txWatchdog: el("tx-watchdog").textContent,
     status: document.querySelector(".statusbar").innerText,
-    gridColumns: getComputedStyle(el("panels")).gridTemplateColumns,
+    ledger: el("panels").getBoundingClientRect().toJSON(),
     txControls: txControls().map(node => node.outerHTML)
   };
 }

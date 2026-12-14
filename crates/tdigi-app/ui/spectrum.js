@@ -1,14 +1,11 @@
 import { configuredSlices, freq, displayPlan } from "./modes.js";
-// Mockup 1's classic (blue–cyan–yellow) palette applied to actual FFT power.
-function classic(v) {
-  if (v < 0.22) { const t = v / 0.22; return [4 + t*8, 6 + t*18, 14 + t*50]; }
-  if (v < 0.45) { const t = (v - 0.22) / 0.23; return [8 + t*10, 24 + t*70, 64 + t*110]; }
-  if (v < 0.65) { const t = (v - 0.45) / 0.20; return [18 + t*20, 94 + t*90, 174 - t*40]; }
-  if (v < 0.82) { const t = (v - 0.65) / 0.17; return [38 + t*180, 184 + t*40, 134 - t*90]; }
-  const t = (v - 0.82) / 0.18;
-  return [218 + t*37, 224 + t*31, 44 + t*200];
-}
-export const palette = Array.from({length: 256}, (_, i) => Uint8ClampedArray.from(classic(i / 255)));
+const silver = [[0,6], [.22,32], [.45,88], [.65,152], [.82,212], [1,255]];
+export const palette = Array.from({length:256}, (_, i) => {
+  const v = i / 255;
+  const end = silver.findIndex(([level], index) => index > 0 && level >= v);
+  const [low, a] = silver[end - 1], [high, b] = silver[end];
+  return new Uint8ClampedArray(3).fill(a + (b - a) * (v - low) / (high - low));
+});
 const el = id => document.getElementById(id);
 export function rfViewport(frame) {
   if (!frame) return null;
@@ -295,12 +292,9 @@ export class Scope {
     ctx.lineTo(levels.length - 1, this.trace.height);
     ctx.lineTo(0, this.trace.height);
     ctx.closePath();
-    const fill = ctx.createLinearGradient(0, 0, 0, this.trace.height);
-    fill.addColorStop(0, "rgba(110, 231, 183, 0.45)");
-    fill.addColorStop(1, "rgba(110, 231, 183, 0.02)");
-    ctx.fillStyle = fill;
+    ctx.fillStyle = "rgba(198,181,255,0.14)";
     ctx.fill();
-    ctx.strokeStyle = "rgba(167,243,208,0.85)";
+    ctx.strokeStyle = "rgba(226,218,255,0.90)";
     tracePath();
     ctx.stroke();
     el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;

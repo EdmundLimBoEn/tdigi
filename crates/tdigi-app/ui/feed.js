@@ -151,7 +151,7 @@ export class Feed {
           if (highlight.rule.startsWith("award_")) row.dataset.award = highlight.rule;
           if (highlight.fg && highlight.bg) {
             row.dataset.highlight = highlight.rule;
-            const defaults = {cq:["#86efac","#123326"],own_call:["#fda4af","#3f1320"],new_grid:["#fdba74","#3a2710"],new_dxcc:["#fdba74","#3a2710"]};
+            const defaults = {cq:["#aae5d7","#142928"],own_call:["#ded1ff","#312747"],new_grid:["#accfff","#1a2a42"],new_dxcc:["#accfff","#1a2a42"]};
             const [fg,bg] = defaults[highlight.rule];
             if (highlight.fg.toLowerCase() !== fg || highlight.bg.toLowerCase() !== bg) row.dataset.customHighlight = "true";
             row.style.setProperty("--highlight-fg",highlight.fg);

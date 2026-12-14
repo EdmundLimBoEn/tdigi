@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { runInNewContext } from "node:vm";
-import { waterfallStep } from "../ui/spectrum.js";
+import { palette, waterfallStep } from "../ui/spectrum.js";
 import { Feed } from "../ui/feed.js";
 import { bandFor, configuredSlices, displayPlan } from "../ui/modes.js";
 
@@ -9,9 +8,15 @@ const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const paletteTokens = source => Object.fromEntries(
   [...source.match(/:root\s*\{([^}]+)\}/)[1].matchAll(/--([\w-]+):\s*(#[\da-f]{6})\s*;/gi)].map(([, name, value]) => [name, value])
 );
-const mockup = read("../../../docs/mockups/tdigi-1-contest.html");
 const monitor = read("../ui/monitor.css");
-assert.deepEqual(paletteTokens(monitor), paletteTokens(mockup));
+const folio = {
+  bg:"#0b0d12", bg0:"#0e1016", bg1:"#151821", bg2:"#1b1f2a", bg3:"#232836",
+  line:"#2c3342", line2:"#3a4254", text:"#e7e9ef", dim:"#a8acba", mute:"#8c91a2",
+  ft8:"#93dacc", ft4:"#9abbfa", js8:"#cfbdf9", oli:"#a8d8ed", rtty:"#b3c8df", cw:"#bee4cc", psk:"#b7bafa",
+  cqbg:"#142928", cqfg:"#aae5d7", ownbg:"#312747", ownfg:"#ded1ff", dxbg:"#1a2a42", dxfg:"#accfff",
+  good:"#93dacc", warn:"#c6b5ff", bad:"#e2daff", focus:"#c6b5ff"
+};
+assert.deepEqual(paletteTokens(monitor), folio);
 // Canonicalize equivalent spellings, including alpha and shorthand hex.
 // Reject colour forms that this palette checker cannot canonicalize.
 const namedColors = new Set(`aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen accentcolor accentcolortext activetext buttonborder buttonface buttontext canvas canvastext field fieldtext graytext highlight highlighttext linktext mark marktext selecteditem selecteditemtext visitedtext activeborder activecaption appworkspace background buttonhighlight buttonshadow captiontext inactiveborder inactivecaption inactivecaptiontext infobackground infotext menu menutext scrollbar threeddarkshadow threedface threedhighlight threedlightshadow threedshadow window windowframe windowtext`.split(" "));
@@ -56,18 +61,19 @@ for (const replacement of ["rebeccapurple", "hsl(270 50% 40%)", "color-mix(in sr
   assert.throws(() => colors(declarations(`body { color: ${replacement}; }`)), /Unsupported/);
   assert.throws(() => jsColors(`ctx.fillStyle = "${replacement}";`), /Unsupported/);
 }
-const allowed = new Set(colors(declarations(styles(mockup))).concat(jsColors(scripts(mockup))));
-const rgb = channels => [...Uint8ClampedArray.from(channels), 1].join(",");
-const mockupCmap = mockup.match(/function cmap\(v\)\{[\s\S]*?\n  \}/)[0];
-const appCmap = read("../ui/spectrum.js").match(/function classic\(v\) \{[\s\S]*?\n\}/)[0];
-for (const mode of ["classic", "gray", "viridis"]) {
-  const cmap = runInNewContext(`(${mockupCmap})`, { document: { body: { getAttribute: () => mode } } });
-  const stops = [0, 1, ...[...mockupCmap.matchAll(/v\s*<\s*([\d.]+)/g)].map(m => Number(m[1]))];
-  for (const stop of stops) allowed.add(rgb(cmap(stop)));
-  if (mode === "classic") {
-    const classic = runInNewContext(`(${appCmap})`);
-    for (let i = 0; i < 256; i++) assert.equal(rgb(classic(i / 255)), rgb(cmap(i / 255)), `Waterfall colour at ${i}`);
-  }
+const legend = "linear-gradient(to right,#060606,#202020 22%,#585858 45%,#989898 65%,#d4d4d4 82%,#ffffff)";
+assert.deepEqual(monitor.match(/linear-gradient\([^)]+\)/g), [legend]);
+const allowed = new Set(colors([...Object.values(folio), legend,
+  "#28233b #494061 #393154 #07080c #cbd5e1 #10131a #ffffff #86efac transparent",
+  "rgba(255,255,255,.18) rgba(44,51,66,.45) rgba(255,255,255,.03) rgba(0,0,0,.45)",
+  "rgba(198,181,255,0.14) rgba(226,218,255,0.90)"
+].join(" ")));
+assert.equal(palette.length, 256);
+for (let i = 0; i < 256; i++) {
+  const v = i / 255;
+  const gray = v < .22 ? 6 + 26*v/.22 : v < .45 ? 32 + 56*(v-.22)/.23 :
+    v < .65 ? 88 + 64*(v-.45)/.20 : v < .82 ? 152 + 60*(v-.65)/.17 : 212 + 43*(v-.82)/.18;
+  assert.deepEqual([...palette[i]], Array(3).fill(Math.round(gray)), `Waterfall colour at ${i}`);
 }
 for (const file of readdirSync(new URL("../ui/", import.meta.url), { recursive: true })) {
   if (!/\.(?:css|js|html)$/.test(file)) continue;
@@ -75,7 +81,7 @@ for (const file of readdirSync(new URL("../ui/", import.meta.url), { recursive: 
   const literals = file.endsWith(".css") ? colors(declarations(source)) :
     file.endsWith(".js") ? jsColors(source) :
     file.endsWith(".html") ? colors(declarations(styles(source))).concat(jsColors(scripts(source))) : [];
-  for (const color of literals) assert(allowed.has(color), `Non-mockup colour in ${file}: ${color}`);
+  for (const color of literals) assert(allowed.has(color), `Non-Folio colour in ${file}: ${color}`);
 }
 
 const record = {
@@ -229,12 +235,11 @@ const callbacks = [];
 globalThis.requestAnimationFrame = callback => (callbacks.push(callback), callbacks.length);
 globalThis.ResizeObserver = class { observe() {} };
 const noop = () => {};
-const strokeStyles = [], gradientStops = [];
+const strokeStyles = [], fillStyles = [];
 const ctx = {
   clearRect: noop, drawImage: noop, putImageData: noop, beginPath: noop,
-  moveTo: noop, lineTo: noop, stroke() { strokeStyles.push(this.strokeStyle); }, closePath: noop, fill: noop,
+  moveTo: noop, lineTo: noop, stroke() { strokeStyles.push(this.strokeStyle); }, closePath: noop, fill() { fillStyles.push(this.fillStyle); },
   createImageData: (width, height) => ({ height, data: new Uint8ClampedArray(width * height * 4) }),
-  createLinearGradient: () => ({ addColorStop: (...stop) => gradientStops.push(stop) })
 };
 for (const id of ["waterfall", "trace"]) {
   nodes[id] = { dataset: {}, clientWidth: 4, clientHeight: 3, width: 8, height: 6, getContext: () => ctx };
@@ -257,8 +262,8 @@ callbacks.shift()();
 assert.equal(scope.drawn, 1102);
 assert.equal(scope.rows, 6);
 assert.equal(scope.totalDrawn, 3);
-assert.equal(strokeStyles.at(-1), "rgba(167,243,208,0.85)");
-assert.deepEqual(gradientStops, [[0, "rgba(110, 231, 183, 0.45)"], [1, "rgba(110, 231, 183, 0.02)"]]);
+assert.equal(strokeStyles.at(-1), "rgba(226,218,255,0.90)");
+assert.deepEqual(fillStyles, ["rgba(198,181,255,0.14)"]);
 assert.equal(scope.pendingFrames.length, 0);
 scope.receive(frame(1103, 2, []));
 callbacks.shift()();

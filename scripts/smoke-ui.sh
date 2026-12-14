@@ -123,14 +123,16 @@ def run(config, filename, capture=False, compact=False, env=None):
         subprocess.run(args, cwd=tmp, env=env, check=True, timeout=120)
     data = json.loads(report.read_text())
     assert len(data["heartbeats"]) == 2 and data["heartbeats"][0] < data["heartbeats"][1], data
-    assert data["banner"] == "SWL MODE — RX ONLY, TX DISABLED", data
+    assert data["banner"] == "SWL mode · Receive only · TX disabled", data
     print("Webview observation:", report)
     return data
 
 def assert_layout(data, expected_slices, expected_band):
     layout = data["layout"]
     assert [p["mode"] for p in layout["panels"]] == ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"], layout
-    assert len(layout["gridColumns"].split()) == 3, layout
+    bounds = [panel["bounds"] for panel in layout["panels"]]
+    assert all(b["left"] == layout["ledger"]["left"] and b["width"] == layout["ledger"]["width"] and b["height"] > 0 for b in bounds), bounds
+    assert all(a["bottom"] == b["top"] for a, b in zip(bounds, bounds[1:])), bounds
     assert [b["name"] for b in layout["bands"]] == ["160 m", "80 m", "60 m", "40 m", "30 m", "20 m", "17 m", "15 m", "12 m", "10 m"], layout
     plan = data["state"]["sessionRequested"]
     assert {m["name"] for m in layout["markers"]} == set(expected_slices), layout
@@ -191,26 +193,26 @@ assert "14.074.000" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14
 if bundled:
     print("Bundled decoder verified:", data["state"]["effective"]["decoderPath"])
     sys.exit(0)
-# Independent pixel oracle: compare every max-pooled column to the median-ranged mockup classic palette.
+# Independent pixel oracle: compare every max-pooled column to the median-ranged Folio silver palette.
 # The fixture peaks are on the positive-frequency side of the FFT.
 def palette(level):
     v = level / 255
     if v < .22:
         t = v/.22
-        rgb = (4+8*t, 6+18*t, 14+50*t)
+        gray = 6 + 26*t
     elif v < .45:
         t = (v-.22)/.23
-        rgb = (8+10*t, 24+70*t, 64+110*t)
+        gray = 32 + 56*t
     elif v < .65:
         t = (v-.45)/.20
-        rgb = (18+20*t, 94+90*t, 174-40*t)
+        gray = 88 + 64*t
     elif v < .82:
         t = (v-.65)/.17
-        rgb = (38+180*t, 184+40*t, 134-90*t)
+        gray = 152 + 60*t
     else:
         t = (v-.82)/.18
-        rgb = (218+37*t, 224+31*t, 44+200*t)
-    return [round(c) for c in rgb] + [255]
+        gray = 212 + 43*t
+    return [round(gray)] * 3 + [255]
 
 def check_pixels(spectrum, bins):
     width = spectrum["pixelWidth"]
@@ -269,7 +271,7 @@ def assert_mixed(combined):
         slice_name, dial, utc, mode, df = oracle[record["message"]]
         assert (record["slice"], record["dialHz"], record["slotUtc"], record["mode"]) == (slice_name, int(dial), utc, mode), record
         assert abs(record["dfHz"] - int(df)) <= 4, record
-    # Both mode panels have room for their two golden rows at 1440×900.
+    # Both mode panels have room for their two golden rows at 1440×900 and 1024×680.
     assert Counter((row["cells"][2], row["cells"][-1]) for row in combined["rows"]) == Counter(
         (mode, message) for _, _, _, mode, _, message in expected_combined), combined
     for row in combined["rows"]:
@@ -282,6 +284,7 @@ def assert_mixed(combined):
 assert_mixed(combined)
 compact = run("m3-ft8-ft4-file.yaml", "compact-replay.json", capture=True, compact=True)
 assert compact["phase"] == "finished", compact
+assert_mixed(compact)
 numeric = compact["compactNumeric"]
 assert numeric["width"] == 1024 and len(numeric["panels"]) == 6, numeric
 for panel in numeric["panels"]:
@@ -718,8 +721,8 @@ with subprocess.Popen([app, "--smoke-report", str(report), "--smoke-band-dir", s
             y = int(geometry["Y"]) + math.ceil(chip["bottom"]) - 1
             return subprocess.check_output(["convert", str(png), "-crop", f"1x1+{x}+{y}",
                                             "+repage", "-depth", "8", "rgb:-"])
-        assert underline("40 m") == bytes((110, 231, 183)), "40 m selected underline not painted"
-        assert underline("20 m") != bytes((110, 231, 183)), "Stale 20 m underline still painted"
+        assert underline("40 m") == bytes((198, 181, 255)), "40 m selected underline not painted"
+        assert underline("20 m") != bytes((198, 181, 255)), "Stale 20 m underline still painted"
         stop = switched["layout"]["stop"]
         next_band, = [b for b in switched["layout"]["bands"] if b["name"] == "20 m"]
         subprocess.run(["xdotool", "mousemove", "--window", window, str(round(stop["x"])), str(round(stop["y"])),
