@@ -2,7 +2,7 @@
 
 Read this before changing the TDIGI UI or how it responds to input. It records how the app should look and feel, which references to compare against, and the project rules that apply to UI work.
 
-**Draft for Edmund to mark up.** Lines marked **To decide** are open questions for Edmund. Lines marked **To confirm** are claims nobody has checked yet.
+**Draft for Edmund to mark up.** Lines marked **Pending** wait on the redesign prototypes. Lines marked **To confirm** are claims nobody has checked yet.
 
 ## Contents
 

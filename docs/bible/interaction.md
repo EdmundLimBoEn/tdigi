@@ -8,7 +8,8 @@ Edmund on his Arch Linux ThinkPad, 13 Dec 2026: "trackpad pinch zooms into the a
 
 | Input | Expected behaviour |
 | --- | --- |
-| Wheel or two-finger vertical scroll over the scope | Zooms the waterfall. The frequency under the pointer stays under the pointer. |
+| Wheel or two-finger vertical scroll over the spectrum or waterfall | Zooms the waterfall. The frequency under the pointer stays under the pointer. |
+| Wheel while hovering the frequency scale (the numbers below the waterfall) | Tunes. Decided by Edmund, 14 Dec 2026. |
 | Trackpad pinch over the scope | Zooms the waterfall around the pointer. Never zooms the whole page. |
 | Trackpad pinch anywhere else | Does nothing. The page never zooms. |
 | Horizontal two-finger swipe, or Shift + scroll | Pans the view sideways. Does not zoom. |
@@ -72,7 +73,8 @@ From KiwiSDR source at commit `3b57060` (1 Sep 2026), [`web/openwebrx/openwebrx.
 
 KiwiSDR is the closer model for TDIGI: wheel and pinch zoom, click to tune, drag to pan. Two KiwiSDR choices differ from TDIGI's target: pinch zooms to the passband rather than the cursor, and zoom moves in discrete levels.
 
-## To decide
+## Decisions (Edmund, 14 Dec 2026)
 
-- Pinch anchor: cursor (TDIGI target above) or passband (KiwiSDR)?
-- Should the wheel ever tune, as SDR++ does and KiwiSDR can be set to do?
+- **Pinch zoom anchors at the cursor**, not the passband.
+- **The wheel tunes only while hovering the frequency scale**, the frequency numbers below the waterfall. Everywhere else on the spectrum or waterfall, the wheel zooms, anchored at the cursor.
+- Still open: the tune step size while hovering the scale, and whether Shift or another modifier changes it.
