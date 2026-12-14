@@ -38,6 +38,12 @@ jobs:
       - run: node --experimental-default-type=module --test crates/tdigi-app/tests/*.test.mjs
       - run: python3 packaging/notices.py --check
       - run: python3 -B packaging/ws/test_fetch.py
+      - name: Keep decoder resolution in tdigi-core
+        run: |
+          if sed '/^#\[cfg(test)\]/,$d' crates/tdigi-app/src/discovery.rs | grep -E 'canonicalize[[:space:]]*\('; then
+            echo 'Pass the original candidate to tdigi_core::decoder::probe_executable. It already resolves the path.'
+            exit 1
+          fi
       - run: cargo fmt --all --check
       - run: cargo clippy --locked -p tdigi-app --all-targets -- -D warnings
       - run: cargo clippy --locked -p tdigi-app --all-targets --features custom-protocol -- -D warnings
