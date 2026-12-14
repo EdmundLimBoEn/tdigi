@@ -123,7 +123,7 @@ def run(config, filename, capture=False, compact=False, env=None):
         subprocess.run(args, cwd=tmp, env=env, check=True, timeout=120)
     data = json.loads(report.read_text())
     assert len(data["heartbeats"]) == 2 and data["heartbeats"][0] < data["heartbeats"][1], data
-    assert data["banner"] == "SWL MODE — RX ONLY, TX DISABLED", data
+    assert data["banner"] == "SWL mode · Receive only, TX disabled", data
     print("Webview observation:", report)
     return data
 
@@ -191,25 +191,25 @@ assert "14.074.000" == spectrum["dial"] and "13.930" in spectrum["axis"] and "14
 if bundled:
     print("Bundled decoder verified:", data["state"]["effective"]["decoderPath"])
     sys.exit(0)
-# Independent pixel oracle: compare every max-pooled column to the median-ranged mockup classic palette.
+# Independent pixel oracle: compare every max-pooled column to the median-ranged Grove palette.
 # The fixture peaks are on the positive-frequency side of the FFT.
 def palette(level):
     v = level / 255
     if v < .22:
         t = v/.22
-        rgb = (4+8*t, 6+18*t, 14+50*t)
+        rgb = (5+5*t, 12+29*t, 9+19*t)
     elif v < .45:
         t = (v-.22)/.23
-        rgb = (8+10*t, 24+70*t, 64+110*t)
+        rgb = (10+10*t, 41+57*t, 28+31*t)
     elif v < .65:
         t = (v-.45)/.20
-        rgb = (18+20*t, 94+90*t, 174-40*t)
+        rgb = (20+34*t, 98+87*t, 59+42*t)
     elif v < .82:
         t = (v-.65)/.17
-        rgb = (38+180*t, 184+40*t, 134-90*t)
+        rgb = (54+106*t, 185+54*t, 101+43*t)
     else:
         t = (v-.82)/.18
-        rgb = (218+37*t, 224+31*t, 44+200*t)
+        rgb = (160+95*t, 239+16*t, 144+111*t)
     return [round(c) for c in rgb] + [255]
 
 def check_pixels(spectrum, bins):
@@ -718,8 +718,8 @@ with subprocess.Popen([app, "--smoke-report", str(report), "--smoke-band-dir", s
             y = int(geometry["Y"]) + math.ceil(chip["bottom"]) - 1
             return subprocess.check_output(["convert", str(png), "-crop", f"1x1+{x}+{y}",
                                             "+repage", "-depth", "8", "rgb:-"])
-        assert underline("40 m") == bytes((110, 231, 183)), "40 m selected underline not painted"
-        assert underline("20 m") != bytes((110, 231, 183)), "Stale 20 m underline still painted"
+        assert underline("40 m") == bytes((189, 228, 155)), "40 m selected underline not painted"
+        assert underline("20 m") != bytes((189, 228, 155)), "Stale 20 m underline still painted"
         stop = switched["layout"]["stop"]
         next_band, = [b for b in switched["layout"]["bands"] if b["name"] == "20 m"]
         subprocess.run(["xdotool", "mousemove", "--window", window, str(round(stop["x"])), str(round(stop["y"])),

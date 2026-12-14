@@ -750,3 +750,10 @@ connection diagnostics are reused. CLI/example debug output also includes the
 slice ID, attempt number, retry delay, sample rate, receiver address, RF context,
 records and session counters. These are diagnostics, not receive controls.
 Historical key tables above now omit the obsolete untranslated-key prefix.
+
+### Grove prototype
+
+| Key | Placeholder | Context |
+| --- | --- | --- |
+| `swl` | SWL mode · Receive only, TX disabled | Main window receive-only indicator |
+| `swl-dialog` | SWL mode · Receive only, TX disabled | Settings drawer receive-only indicator |

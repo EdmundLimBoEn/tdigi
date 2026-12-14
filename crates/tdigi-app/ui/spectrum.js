@@ -1,14 +1,15 @@
 import { configuredSlices, freq, displayPlan } from "./modes.js";
-// Mockup 1's classic (blue–cyan–yellow) palette applied to actual FFT power.
-function classic(v) {
-  if (v < 0.22) { const t = v / 0.22; return [4 + t*8, 6 + t*18, 14 + t*50]; }
-  if (v < 0.45) { const t = (v - 0.22) / 0.23; return [8 + t*10, 24 + t*70, 64 + t*110]; }
-  if (v < 0.65) { const t = (v - 0.45) / 0.20; return [18 + t*20, 94 + t*90, 174 - t*40]; }
-  if (v < 0.82) { const t = (v - 0.65) / 0.17; return [38 + t*180, 184 + t*40, 134 - t*90]; }
-  const t = (v - 0.82) / 0.18;
-  return [218 + t*37, 224 + t*31, 44 + t*200];
-}
-export const palette = Array.from({length: 256}, (_, i) => Uint8ClampedArray.from(classic(i / 255)));
+const groveStops = [
+  [0, 5, 12, 9], [0.22, 10, 41, 28], [0.45, 20, 98, 59],
+  [0.65, 54, 185, 101], [0.82, 160, 239, 144], [1, 255, 255, 255]
+];
+export const palette = Array.from({length: 256}, (_, i) => {
+  const level = i / 255;
+  const end = groveStops.findIndex(([stop], index) => index > 0 && level <= stop);
+  const a = groveStops[end - 1], b = groveStops[end];
+  const fraction = (level - a[0]) / (b[0] - a[0]);
+  return Uint8ClampedArray.from([1, 2, 3], c => a[c] + fraction * (b[c] - a[c]));
+});
 const el = id => document.getElementById(id);
 export function rfViewport(frame) {
   if (!frame) return null;
@@ -276,7 +277,7 @@ export class Scope {
     el("scale-ceiling").textContent = db(range.high);
     const ctx = this.traceContext;
     ctx.clearRect(0, 0, this.trace.width, this.trace.height);
-    ctx.strokeStyle = "#2c3342";
+    ctx.strokeStyle = "#24332c";
     for (let i = 1; i < 4; i++) {
       ctx.beginPath();
       ctx.moveTo(0, i * this.trace.height / 4);
@@ -295,12 +296,9 @@ export class Scope {
     ctx.lineTo(levels.length - 1, this.trace.height);
     ctx.lineTo(0, this.trace.height);
     ctx.closePath();
-    const fill = ctx.createLinearGradient(0, 0, 0, this.trace.height);
-    fill.addColorStop(0, "rgba(110, 231, 183, 0.45)");
-    fill.addColorStop(1, "rgba(110, 231, 183, 0.02)");
-    ctx.fillStyle = fill;
+    ctx.fillStyle = "rgba(153,223,173,0.12)";
     ctx.fill();
-    ctx.strokeStyle = "rgba(167,243,208,0.85)";
+    ctx.strokeStyle = "#bde49b";
     tracePath();
     ctx.stroke();
     el("scope-status").textContent = `${this.rows} drawn rows · ≤ 8 Hz`;
