@@ -2,6 +2,9 @@ const el = id => document.getElementById(id);
 const value = id => el(id).value;
 const set = (id, val) => { el(id).value = val ?? ""; };
 const clone = val => JSON.parse(JSON.stringify(val));
+const modeChoices = ["FT8", "FT4", "JS8Call", "OLIVIA", "RTTY", "CW", "PSK31"];
+const columnChoices = {call:"Call", entity:"DXCC country", prefix:"DXCC prefix", distance:"Distance (km)", bearing:"Bearing (°)"};
+const defaultColumns = {call:true, entity:true, prefix:false, distance:true, bearing:false};
 
 export const highlightLabels = {
   cq: "CQ in message", own_call: "My Call in message",
@@ -11,7 +14,9 @@ export const highlightLabels = {
 const preferenceControls = [
   "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "reporting-enabled",
   "wsjtx-enabled", "wsjtx-host", "wsjtx-port", "wsjtx-client-id", "wsjtx-ttl",
-  ...Object.keys(highlightLabels).flatMap(name => ["rule-", "fg-", "bg-"].map(prefix => prefix + name))
+  ...Object.keys(highlightLabels).flatMap(name => ["rule-", "fg-", "bg-"].map(prefix => prefix + name)),
+  ...modeChoices.map((_, index) => "mode-visible-" + index),
+  ...Object.keys(columnChoices).map(name => "column-" + name)
 ];
 const controlValue = id => el(id).type === "checkbox" ? el(id).checked : value(id);
 const setControl = (id, val) => {
@@ -115,6 +120,18 @@ export class StationPreferences {
         '<label>Background<input id="bg-' + rule + '" type="color" aria-label="' + label + ' background"></label>';
       el("color-rules").append(node);
     }
+    for (const [index, mode] of modeChoices.entries()) {
+      const label = document.createElement("label");
+      label.className = "check-label";
+      label.innerHTML = '<input type="checkbox" id="mode-visible-' + index + '"> ' + (mode === "OLIVIA" ? "Olivia" : mode);
+      el("mode-visibility").append(label);
+    }
+    for (const [key, labelText] of Object.entries(columnChoices)) {
+      const label = document.createElement("label");
+      label.className = "check-label";
+      label.innerHTML = '<input type="checkbox" id="column-' + key + '"> ' + labelText;
+      el("decode-columns").append(label);
+    }
   }
 
   tab(name) {
@@ -156,6 +173,8 @@ export class StationPreferences {
     set("iaru-region", station.iaru_region);
     set("station-antenna", station.antenna);
     set("decode-depth", decode.depth);
+    for (const [index, mode] of modeChoices.entries()) el("mode-visible-" + index).checked = !(decode.hidden_modes ?? []).includes(mode);
+    for (const name of Object.keys(columnChoices)) el("column-" + name).checked = decode.columns?.[name] ?? defaultColumns[name];
     const select = el("audio-output");
     const devices = snapshot.audioDevices ?? [];
     select.replaceChildren(...devices.map(device => new Option(device.label, device.id)));
@@ -342,6 +361,7 @@ export class StationPreferences {
     this.receiving = receiving;
     this.busy = busy;
     for (const id of ["iaru-region","decode-depth","frequency-reset","audio-output"]) el(id).disabled = receiving || busy;
+    for (const [index] of modeChoices.entries()) el("mode-visible-" + index).disabled = receiving || busy;
     for (const node of el("frequency-rows").querySelectorAll("input,button")) node.disabled = receiving || busy;
     el("frequency-add").disabled = receiving || busy || this.rowsIfReady().length >= 3;
     el("preferences-apply").disabled = busy || !this.draft;
@@ -368,6 +388,9 @@ export class StationPreferences {
     if (grid && !validGrid(grid)) this.invalid("my-grid","Invalid locator");
     Object.assign(next.station,{call,grid,iaru_region:Number(value("iaru-region")),antenna:value("station-antenna")});
     next.decode.depth = value("decode-depth");
+    next.decode.hidden_modes = modeChoices.filter((_, index) => !el("mode-visible-" + index).checked);
+    if (next.decode.hidden_modes.length === modeChoices.length) this.invalid("mode-visible-0", "Keep at least one decoder mode visible");
+    next.decode.columns = Object.fromEntries(Object.keys(columnChoices).map(name => [name, el("column-" + name).checked]));
     next.audio.listen_output = value("audio-output");
     next.working_frequencies = [...this.frequencyDrafts.values()].map(row => {
       const { mhzInput, ...fields } = row;

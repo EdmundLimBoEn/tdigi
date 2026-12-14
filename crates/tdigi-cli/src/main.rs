@@ -4,6 +4,9 @@ use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
     decoder::Mode,
+    dx_info,
+    dxcc::CountryFile,
+    reporter::parse_message,
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
@@ -30,6 +33,12 @@ enum M1 {
 
 #[derive(Args)]
 struct Common {
+    #[arg(long = "disable-mode", value_enum)]
+    disable_modes: Vec<ModeArg>,
+    #[arg(long)]
+    dx_info: bool,
+    #[arg(long, default_value = "")]
+    own_grid: String,
     #[arg(long)]
     config: Option<PathBuf>,
     #[arg(long)]
@@ -104,6 +113,67 @@ enum ProfileArg {
 #[value(rename_all = "snake_case")]
 enum LiveSource {
     RtlTcp,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ModeArg {
+    Ft8,
+    Ft4,
+    Js8call,
+    Olivia,
+    Rtty,
+    Cw,
+    Psk31,
+}
+
+impl ModeArg {
+    fn matches(self, mode: Mode) -> bool {
+        match self {
+            Self::Ft8 => mode == Mode::Ft8,
+            Self::Ft4 => mode == Mode::Ft4,
+            Self::Js8call => matches!(
+                mode,
+                Mode::Js8 | Mode::Js8Fast | Mode::Js8Turbo | Mode::Js8Slow
+            ),
+            Self::Olivia => matches!(mode, Mode::Olivia | Mode::Olivia16),
+            Self::Rtty => mode == Mode::Rtty,
+            Self::Cw => mode == Mode::Cw,
+            Self::Psk31 => mode == Mode::Psk31,
+        }
+    }
+}
+
+fn dx_suffix(
+    message: &str,
+    sender: Option<&str>,
+    own_grid: &str,
+    countries: &CountryFile,
+) -> String {
+    let parsed = parse_message(message);
+    let info = parsed
+        .as_ref()
+        .map(|m| m.sender.as_str())
+        .or(sender)
+        .and_then(|call| {
+            dx_info::for_call(
+                countries,
+                call,
+                parsed.as_ref().and_then(|m| m.grid.as_deref()),
+                own_grid,
+            )
+        });
+    match info {
+        Some(info) => format!(
+            " call={} dxcc={} prefix={} distance_km={} bearing_deg={} approx={}",
+            info.call,
+            info.entity.replace(' ', "_"),
+            info.prefix,
+            info.distance_km.map(|n| n.to_string()).unwrap_or_default(),
+            info.bearing_deg.map(|n| n.to_string()).unwrap_or_default(),
+            info.approximate
+        ),
+        None => " call= dxcc= prefix= distance_km= bearing_deg= approx=false".into(),
+    }
 }
 
 impl From<FormatArg> for Format {
@@ -225,7 +295,23 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (config, jt9, live) = match command {
+    let (disabled, dx_enabled, own_grid) = match &command {
+        M1::Replay(args) => (
+            &args.common.disable_modes,
+            args.common.dx_info,
+            args.common.own_grid.clone(),
+        ),
+        M1::Live(args) => (
+            &args.common.disable_modes,
+            args.common.dx_info,
+            args.common.own_grid.clone(),
+        ),
+    };
+    let disabled = disabled.clone();
+    if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
+        return Err("--own-grid must be a four or six character Maidenhead locator".into());
+    }
+    let (mut config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
             let jt9 = common.jt9.clone();
@@ -287,7 +373,22 @@ fn run(cli: Cli) -> Result<()> {
             (config, jt9, true)
         }
     };
+    config
+        .slices
+        .retain(|slice| !disabled.iter().any(|mode| mode.matches(slice.mode)));
+    if let Source::WebSdr { extra_slices, .. } = &mut config.source {
+        for extra in extra_slices.iter_mut() {
+            extra
+                .slices
+                .retain(|slice| !disabled.iter().any(|mode| mode.matches(slice.mode)));
+        }
+        extra_slices.retain(|extra| !extra.slices.is_empty());
+    }
+    if config.slices.is_empty() {
+        return Err("No enabled decoder slices remain".into());
+    }
     validate(&config, live)?;
+    let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
@@ -311,7 +412,21 @@ fn run(cli: Cli) -> Result<()> {
             ),
             MultiKiwiEvent::Session(event) => {
                 if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
-                    println!("{record:?}");
+                    if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
+                        (&countries, &record)
+                    {
+                        println!(
+                            "{record:?}{}",
+                            dx_suffix(
+                                &decode.message,
+                                decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
+                                &own_grid,
+                                countries
+                            )
+                        );
+                    } else {
+                        println!("{record:?}");
+                    }
                 }
             }
             _ => {}
@@ -329,7 +444,21 @@ fn run(cli: Cli) -> Result<()> {
             let result = session.run_received(
                 &cancel,
                 |record| match record {
-                    tdigi_core::session::ReceiveRecord::Digital(decode) => println!("{decode}"),
+                    tdigi_core::session::ReceiveRecord::Digital(decode) => {
+                        if let Some(countries) = &countries {
+                            println!(
+                                "{decode}{}",
+                                dx_suffix(
+                                    &decode.message,
+                                    decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
+                                    &own_grid,
+                                    countries
+                                )
+                            );
+                        } else {
+                            println!("{decode}");
+                        }
+                    }
                     tdigi_core::session::ReceiveRecord::Text(record) => println!(
                         "{} {} {} {} {} Hz {}",
                         record.event.utc,
@@ -420,5 +549,34 @@ mod tests {
             receiver_log(&config, 24_000).unwrap(),
             "rtl_tcp: gain=19.7 dB receiver_profile=converter rate=2048000 Hz rf_center=14050000 Hz tune=139050000 Hz offset=+24000 Hz ppm=13 bias_tee=true converter_offset=125000000 Hz invert=true"
         );
+    }
+    #[test]
+    fn dx_flags_keep_default_output_opt_in_and_resolve_portable_call() {
+        let parsed = Cli::try_parse_from([
+            "tdigi",
+            "m1",
+            "replay",
+            "--config",
+            "test.yaml",
+            "--disable-mode",
+            "js8call",
+            "--dx-info",
+            "--own-grid",
+            "OJ11",
+        ])
+        .unwrap();
+        let Command::M1 {
+            command: M1::Replay(replay),
+        } = parsed.command
+        else {
+            panic!("expected replay")
+        };
+        assert!(replay.common.disable_modes[0].matches(Mode::Js8Fast));
+        assert!(replay.common.dx_info);
+        let countries = CountryFile::bundled();
+        let suffix = dx_suffix("CQ 9V1/K0EDL OJ11", None, "OJ11", &countries);
+        assert!(suffix.contains("dxcc=Singapore"), "{suffix}");
+        assert!(suffix.contains("approx=false"), "{suffix}");
+        assert!(suffix.contains("distance_km=0"), "{suffix}");
     }
 }

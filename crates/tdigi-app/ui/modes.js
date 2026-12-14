@@ -1,14 +1,15 @@
 const slots = [["UTC", "utc"], ["SGT", "sgt"], ["dB", "db"], ["DT", "dt"], ["Freq", "fr"], ["Message", "message"]];
 const text = [["UTC", "utc"], ["SGT", "sgt"], ["Freq", "fr"], ["Text", "message"]];
 const js8 = [["UTC", "utc"], ["SGT", "sgt"], ["SNR", "db"], ["Freq", "fr"], ["Call", "call"], ["Message", "message"]];
+const dx = [["Call", "call"], ["DXCC", "entity"], ["Prefix", "prefix"], ["km", "distance"], ["Bearing", "bearing"]];
 export const modes = [
-  { name: "FT8", key: "ft8", columns: slots },
-  { name: "FT4", key: "ft4", columns: slots },
-  { name: "JS8Call", key: "js8", columns: js8 },
-  { name: "Olivia", key: "oli", columns: text },
-  { name: "RTTY", key: "rtty", columns: text },
-  { name: "CW", key: "cw", columns: text },
-  { name: "PSK31", key: "psk", columns: text }
+  { name: "FT8", key: "ft8", columns: [...slots.slice(0,-1), ...dx, slots.at(-1)] },
+  { name: "FT4", key: "ft4", columns: [...slots.slice(0,-1), ...dx, slots.at(-1)] },
+  { name: "JS8Call", key: "js8", columns: [...js8.slice(0,-1), ...dx.slice(1), js8.at(-1)] },
+  { name: "Olivia", key: "oli", columns: [...text.slice(0,-1), ...dx, text.at(-1)] },
+  { name: "RTTY", key: "rtty", columns: [...text.slice(0,-1), ...dx, text.at(-1)] },
+  { name: "CW", key: "cw", columns: [...text.slice(0,-1), ...dx, text.at(-1)] },
+  { name: "PSK31", key: "psk", columns: [...text.slice(0,-1), ...dx, text.at(-1)] }
 ];
 
 export const modeKey = mode => modes.find(item => item.name.toLowerCase() === mode.toLowerCase())?.key ?? "other";

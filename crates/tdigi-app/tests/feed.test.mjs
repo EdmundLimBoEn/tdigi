@@ -143,9 +143,9 @@ feed.render([{ ...record, sessionId: 2, mode: "CW", slice: "cw", dialHz: 1405930
   snrDb: null, dtS: null, message: "CQ K0EDL", sequence: 4 }], cwState);
 const cw = feed.panels.get("cw");
 assert.equal(cw.pane.dataset.active, "true");
-assert.equal(cw.body.children[0].children.length, 4);
+assert.equal(cw.body.children[0].children.length, 9);
 assert.equal(cw.body.children[0].children[2].textContent, "14.060.000");
-assert.equal(cw.body.children[0].children[3].textContent, "CQ K0EDL");
+assert.equal(cw.body.children[0].children[8].textContent, "CQ K0EDL");
 feed.render([], { ...cwState, sessionRequested: { ...cwState.sessionRequested,
   plannedSlices: [{ ...cwState.sessionRequested.slices[0], decoderAvailable: false }], slices: []
 } });
@@ -163,17 +163,17 @@ const cwRecords = [..."CQ TEST"].map((message, i) => ({
 }));
 feed.render([{ ...record, sessionId: 2, sequence: 10 }, ...cwRecords], mixed);
 assert.equal(cw.body.children.length, 1);
-assert.equal(cw.body.children[0].children.length, 4);
-assert.equal(cw.body.children[0].children[3].textContent, "CQ TEST");
+assert.equal(cw.body.children[0].children.length, 9);
+assert.equal(cw.body.children[0].children[8].textContent, "CQ TEST");
 nodes.filter.value = "cq";
 nodes.filter.onchange();
 assert.equal(cw.body.children.length, 1);
-assert.equal(cw.body.children[0].children[3].textContent, "CQ TEST");
+assert.equal(cw.body.children[0].children[8].textContent, "CQ TEST");
 assert.equal(cw.empty.hidden, true);
 assert.equal(ft8.body.children[0].children[3].textContent, "-0.2");
 const later = { ...cwRecords[0], slotUtc: "2026-12-04T16:00:25Z", sequence: 18, message: "TEST" };
 feed.render([...cwRecords, later], mixed);
-assert.deepEqual(cw.body.children.map(row => row.children[3].textContent), ["TEST", "CQ TEST"]);
+assert.deepEqual(cw.body.children.map(row => row.children[8].textContent), ["TEST", "CQ TEST"]);
 feed.render(cwRecords, { ...mixed, sliceStates: {} });
 assert.equal(cw.pane.dataset.active, "false");
 
@@ -191,7 +191,7 @@ feed.render([pausedRecord], {...cwState, effective: {centerHz:10000000,decoderPa
 }});
 assert.equal(cw.pane.dataset.active, "false");
 assert(cw.meta.textContent.includes("Outside usable span"));
-assert.equal(cw.body.children[0].children[3].textContent, "C");
+assert.equal(cw.body.children[0].children[8].textContent, "C");
 assert.equal(configuredSlices({...cwState, effective:{centerHz:10000000}})[0].dialHz,14059300);
 
 for (const [phase, slicePhase] of [["running", "gap"], ["running", "captureEnded"], ["failed", "capturing"], ["stopping", "capturing"], ["finished", "captureEnded"]]) {
@@ -291,3 +291,19 @@ assert.equal(scope.frame, null);
 const stopped = {...idleState, requested: livePlan, planRevision: 1, configRevision: 3};
 feed.render([record], stopped);
 assert.equal(ft8.body.children.length, 1);
+
+feed.setPreferences({ revision: 1, settings: { station: { call: "K0EDL", grid: "OJ11" }, decode: {
+  hidden_modes: ["JS8Call", "OLIVIA", "RTTY"], columns: { call: true, entity: true, prefix: false, distance: true, bearing: false }
+} } });
+feed.render([{ ...record, sessionId: 1, sequence: 99, parsedMessage: { sender: "JA1ABC", grid: "PM95" },
+  dxInfo: { call: "JA1ABC", entity: "Japan", prefix: "JA", distanceKm: 5300, bearingDeg: 40, approximate: false } }], state, true);
+assert.equal(feed.panels.get("js8").pane.hidden, true);
+assert.equal(feed.panels.get("oli").pane.hidden, true);
+assert.equal(feed.panels.get("rtty").pane.hidden, true);
+assert.equal(feed.panels.get("ft8").pane.hidden, false);
+assert.equal(feed.panels.get("ft8").body.children[0].children.find(cell => cell.className === "entity").textContent, "Japan");
+assert.equal(feed.panels.get("ft8").body.children[0].children.find(cell => cell.className === "prefix").hidden, true);
+assert.equal(feed.panels.get("ft8").body.children[0].children.find(cell => cell.className === "distance").textContent, "5300");
+feed.render([{ ...record, sessionId: 1, sequence: 100, dxInfo: { call: "JA1ABC", entity: "Japan", prefix: "JA",
+  distanceKm: null, bearingDeg: null, approximate: true } }], state, true);
+assert.equal(feed.panels.get("ft8").body.children[0].children.find(cell => cell.className === "distance").textContent, "");

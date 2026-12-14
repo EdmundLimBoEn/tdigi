@@ -159,6 +159,39 @@ pub struct DecodeSettings {
     pub depth: Depth,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_path: Option<PathBuf>,
+    pub hidden_modes: Vec<Mode>,
+    pub columns: DecodeColumns,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DecodeColumns {
+    pub call: bool,
+    pub entity: bool,
+    pub prefix: bool,
+    pub distance: bool,
+    pub bearing: bool,
+}
+
+impl Default for DecodeColumns {
+    fn default() -> Self {
+        Self {
+            call: true,
+            entity: true,
+            prefix: false,
+            distance: true,
+            bearing: false,
+        }
+    }
+}
+
+impl DecodeSettings {
+    pub fn visible(&self, mode: Mode) -> bool {
+        !self.hidden_modes.contains(&mode)
+            && !(matches!(mode, Mode::Js8Fast | Mode::Js8Turbo | Mode::Js8Slow)
+                && self.hidden_modes.contains(&Mode::Js8))
+            && !(mode == Mode::Olivia16 && self.hidden_modes.contains(&Mode::Olivia))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -743,7 +776,7 @@ impl Settings {
                 let (center, slices) =
                     self.kiwi_slices(*meters, *focus, *rate, crate::js8::available())?;
                 *freq_hz = center;
-                for extra in extra_slices {
+                for extra in extra_slices.iter_mut() {
                     let focus = extra
                         .slices
                         .first()
@@ -777,6 +810,19 @@ impl Settings {
                     .collect::<Result<Vec<_>>>()?
             }
         };
+        let slices: Vec<Slice> = slices
+            .into_iter()
+            .filter(|slice| self.decode.visible(slice.mode))
+            .collect();
+        if let Source::WebSdr { extra_slices, .. } = &mut source {
+            for extra in extra_slices.iter_mut() {
+                extra.slices.retain(|slice| self.decode.visible(slice.mode));
+            }
+            extra_slices.retain(|extra| !extra.slices.is_empty());
+        }
+        if slices.is_empty() {
+            return Err("Enable at least one decoder mode used by this receive plan".into());
+        }
         let mut runtime = Config::new(source, slices);
         runtime.depth = self.decode.depth;
         runtime._station = Some(Station {
@@ -790,6 +836,20 @@ impl Settings {
     pub fn normalize_validate(&mut self) -> Result<()> {
         if self.version != VERSION || !self.swl {
             return Err("unsupported settings version or non-SWL configuration".into());
+        }
+        if [
+            Mode::Ft8,
+            Mode::Ft4,
+            Mode::Js8,
+            Mode::Olivia,
+            Mode::Rtty,
+            Mode::Cw,
+            Mode::Psk31,
+        ]
+        .iter()
+        .all(|mode| !self.decode.visible(*mode))
+        {
+            return Err("Keep at least one decoder mode visible".into());
         }
         if !text_field(&self.station.call, 32) {
             return Err("My Call: invalid station text".into());
@@ -1932,5 +1992,65 @@ receive_plan:
                 .wsjtx_udp
                 .enabled
         );
+    }
+    #[test]
+    fn decode_preferences_round_trip_and_old_files_load() {
+        let old = r#"{"version":1,"swl":true,"decode":{"depth":"normal"}}"#;
+        let old: Settings = serde_json::from_str(old).unwrap();
+        assert!(old.decode.hidden_modes.is_empty());
+        assert!(old.decode.columns.distance);
+        let mut changed = old.clone();
+        changed.decode.hidden_modes = vec![Mode::Js8, Mode::Rtty];
+        changed.decode.columns.bearing = true;
+        changed.decode.columns.distance = false;
+        let saved = serde_json::to_string(&changed).unwrap();
+        let restored: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(restored.decode, changed.decode);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.yaml");
+        let mut file = SettingsFile::load(&path).unwrap();
+        file.save(changed.clone()).unwrap();
+        assert_eq!(
+            SettingsFile::load(&path).unwrap().settings.decode,
+            changed.decode
+        );
+        assert!(!restored.decode.visible(Mode::Js8Fast));
+        assert!(restored.decode.visible(Mode::Ft8));
+        changed.decode.hidden_modes = vec![
+            Mode::Ft8,
+            Mode::Ft4,
+            Mode::Js8,
+            Mode::Olivia,
+            Mode::Rtty,
+            Mode::Cw,
+            Mode::Psk31,
+        ];
+        assert!(changed.normalize_validate().is_err());
+    }
+
+    #[test]
+    fn hidden_mode_is_removed_before_decoder_session() {
+        let mut config = config::parse_config(RTL_YAML).unwrap();
+        config.slices.push(Slice {
+            name: "ft4".into(),
+            mode: Mode::Ft4,
+            offset_hz: 30_000,
+            decoder: "jt9".into(),
+        });
+        let mut settings = Settings {
+            source: Some(config.source),
+            receive_plan: Some(ReceivePlan::Explicit {
+                slices: config.slices,
+            }),
+            ..Settings::default()
+        };
+        let original = settings.runtime().unwrap();
+        assert_eq!(original.slices.len(), 2);
+        settings.decode.hidden_modes.push(Mode::Ft4);
+        let filtered = settings.runtime().unwrap();
+        assert_eq!(filtered.slices.len(), 1);
+        assert_eq!(filtered.slices[0].mode, Mode::Ft8);
+        settings.decode.hidden_modes.push(Mode::Ft8);
+        assert!(settings.runtime().is_err());
     }
 }
