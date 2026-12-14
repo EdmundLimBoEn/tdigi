@@ -1,0 +1,30 @@
+{
+  "rateHz": 2048000,
+  "seconds": 45.00162203796208,
+  "cpuPercent": {
+    "Rust desktop": 22.13253555971389,
+    "WebKitNetworkPr": 0.0,
+    "WebKitWebProces": 9.377439765260304
+  },
+  "capturedSamples": 124125184,
+  "spectrumPayloadBytes": 8418,
+  "performance": {
+    "delivered": 480,
+    "drawn": 480,
+    "events": {
+      "decode": 0,
+      "decodeBytes": 0,
+      "drawCalls": 480,
+      "feedCalls": 120,
+      "feedDomRenders": 0,
+      "feedRowsBuilt": 0,
+      "spectrum": 480,
+      "spectrumBytes": 4036702,
+      "status": 120,
+      "statusBytes": 402243,
+      "txStatus": 30
+    },
+    "produced": 480,
+    "seconds": 60.09
+  }
+}

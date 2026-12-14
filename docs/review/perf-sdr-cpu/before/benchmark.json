@@ -1,0 +1,17 @@
+{
+  "rateHz": 2048000,
+  "seconds": 45.00986445881426,
+  "cpuPercent": {
+    "Rust desktop": 43.079445435216954,
+    "WebKitNetworkPr": 0.0,
+    "WebKitWebProces": 24.12804422003384
+  },
+  "capturedSamples": 123207680,
+  "spectrumPayloadBytes": 8418,
+  "performance": {
+    "delivered": 472,
+    "drawn": 472,
+    "produced": 481,
+    "seconds": 60.118
+  }
+}

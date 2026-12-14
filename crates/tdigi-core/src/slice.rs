@@ -35,6 +35,8 @@ pub struct UsbSlice {
     rate_hz: u32,
     mixer_step: i64,
     phase: i64,
+    oscillator: Complex32,
+    oscillator_step: Complex32,
     resampler: FftFixedInOut<f32>,
     input: Vec<Vec<f32>>,
     output: Vec<Vec<f32>>,
@@ -65,6 +67,11 @@ impl UsbSlice {
             rate_hz,
             mixer_step: (-offset_hz).rem_euclid(fs),
             phase: 0,
+            oscillator: Complex32::new(1.0, 0.0),
+            oscillator_step: Complex32::from_polar(
+                1.0,
+                (TAU * (-offset_hz).rem_euclid(fs) as f64 / fs as f64) as f32,
+            ),
             resampler,
             input,
             output,
@@ -96,21 +103,40 @@ impl UsbSlice {
         }
         let first_index = self.next_audio;
         let mut mono = Vec::new();
-        for &iq in &block.samples {
-            let mixed = iq
-                * Complex32::from_polar(
-                    1.0,
-                    (TAU * self.phase as f64 / f64::from(self.rate_hz)) as f32,
-                );
-            self.phase = (self.phase + self.mixer_step) % i64::from(self.rate_hz);
-            self.input[0][self.filled] = mixed.re;
-            self.input[1][self.filled] = mixed.im;
-            self.filled += 1;
-            self.next_input = self
-                .next_input
-                .checked_add(1)
-                .ok_or("IQ timeline overflow")?;
-            if self.filled == self.resampler.input_frames_next() {
+        self.next_input
+            .checked_add(block.samples.len() as u64)
+            .ok_or("IQ timeline overflow")?;
+        let rate = i64::from(self.rate_hz);
+        let frame_size = self.resampler.input_frames_next();
+        let mut remaining = block.samples.as_slice();
+        while !remaining.is_empty() {
+            // Reanchor at an absolute sample boundary, independent of the
+            // source's IQ block partition, without a branch per sample.
+            let count = (1024 - (self.next_input as usize & 1023))
+                .min(frame_size - self.filled)
+                .min(remaining.len());
+            let (real, imaginary) = self.input.split_at_mut(1);
+            let mut oscillator = self.oscillator;
+            for ((&iq, real), imaginary) in remaining[..count]
+                .iter()
+                .zip(&mut real[0][self.filled..self.filled + count])
+                .zip(&mut imaginary[0][self.filled..self.filled + count])
+            {
+                let mixed = iq * oscillator;
+                oscillator *= self.oscillator_step;
+                *real = mixed.re;
+                *imaginary = mixed.im;
+            }
+            self.oscillator = oscillator;
+            self.filled += count;
+            self.next_input += count as u64;
+            self.phase = (self.phase + self.mixer_step * count as i64) % rate;
+            if self.next_input.is_multiple_of(1024) {
+                self.oscillator =
+                    Complex32::from_polar(1.0, (TAU * self.phase as f64 / rate as f64) as f32);
+            }
+            remaining = &remaining[count..];
+            if self.filled == frame_size {
                 self.convert_block(&mut mono)?;
             }
         }

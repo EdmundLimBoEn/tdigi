@@ -40,12 +40,15 @@ export class Scope {
   constructor() {
     this.canvas = el("waterfall");
     this.trace = el("trace");
-    this.context = this.canvas.getContext("2d", { willReadFrequently: true });
+    this.context = this.canvas.getContext("2d");
     this.traceContext = this.trace.getContext("2d");
     this.rows = 0;
     this.lineHeight = 1;
     this.pendingFrames = [];
     new ResizeObserver(() => this.schedule()).observe(this.canvas);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") this.schedule();
+    });
   }
   update(state) {
     if (this.sessionId !== state.sessionId || this.receiverId !== state.listen?.receiverId) {
@@ -128,6 +131,7 @@ export class Scope {
     delete this.canvas.dataset.frameId;
   }
   schedule() {
+    if (document.visibilityState === "hidden") return;
     if (this.pending) return;
     this.pending = requestAnimationFrame(() => {
       this.pending = null;
@@ -254,6 +258,8 @@ export class Scope {
     this.totalDrawn++;
   }
   draw() {
+    if (document.visibilityState === "hidden") return;
+    this.drawCalls = (this.drawCalls ?? 0) + 1;
     this.lineHeight = waterfallStep(devicePixelRatio);
     const resized = this.resize(this.canvas);
     this.resize(this.trace);

@@ -228,6 +228,9 @@ globalThis.devicePixelRatio = 2;
 const callbacks = [];
 globalThis.requestAnimationFrame = callback => (callbacks.push(callback), callbacks.length);
 globalThis.ResizeObserver = class { observe() {} };
+let visibilityChanged;
+document.visibilityState = "visible";
+document.addEventListener = (name, callback) => { if (name === "visibilitychange") visibilityChanged = callback; };
 const noop = () => {};
 const strokeStyles = [], gradientStops = [];
 const ctx = {
@@ -267,6 +270,17 @@ assert.equal(scope.drawn, null);
 scope.receive(frame(1104, 2));
 callbacks.shift()();
 assert.equal(scope.drawn, 1104);
+scope.receive(frame(1105, 2));
+document.visibilityState = "hidden";
+callbacks.shift()();
+assert.equal(scope.drawn, 1104);
+scope.receive(frame(1106, 2));
+assert.equal(callbacks.length, 0);
+document.visibilityState = "visible";
+visibilityChanged();
+assert.equal(callbacks.length, 1);
+callbacks.shift()();
+assert.equal(scope.drawn, 1106);
 
 // A loaded replay source must never relabel retained live rows.
 const livePlan = { ...state.sessionRequested, source: "soapy" };
