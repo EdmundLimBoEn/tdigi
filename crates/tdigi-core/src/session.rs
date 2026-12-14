@@ -284,9 +284,20 @@ struct LiveDelivery {
     pending: Mutex<VecDeque<DeliveryItem>>,
 }
 
+#[deny(
+    clippy::unreachable,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::wildcard_enum_match_arm,
+    reason = "Handle each live event explicitly and propagate queue errors with ?"
+)]
 impl LiveDelivery {
-    fn push(&self, item: DeliveryItem, progress: &SessionProgress) {
-        let mut pending = self.pending.lock().unwrap();
+    fn push(&self, item: DeliveryItem, progress: &SessionProgress) -> Result<()> {
+        let mut pending = self
+            .pending
+            .lock()
+            .map_err(|_| "live delivery queue poisoned")?;
         match &item {
             DeliveryItem::Event(SessionEvent::SliceState(state)) => {
                 pending.retain(|entry| {
@@ -299,7 +310,7 @@ impl LiveDelivery {
                     old.receiver_id == state.receiver_id && old.vfo_id == state.vfo_id
                 };
                 if pending.iter().any(|item| matches!(item, DeliveryItem::Event(SessionEvent::VfoState(old)) if same_vfo(old) && (old.rf_epoch, old.revision) > (state.rf_epoch, state.revision))) {
-                    return;
+                    return Ok(());
                 }
                 pending.retain(|item| !matches!(item, DeliveryItem::Event(SessionEvent::VfoState(old)) if same_vfo(old)));
             }
@@ -331,7 +342,7 @@ impl LiveDelivery {
                     >= EVENT_CAPACITY
                 {
                     SessionProgress::count(&progress.cw_events_dropped, &record.slice, 1);
-                    return;
+                    return Ok(());
                 }
             }
             DeliveryItem::Event(
@@ -359,12 +370,12 @@ impl LiveDelivery {
                     >= EVENT_CAPACITY
                 {
                     SessionProgress::count(&progress.text_events_dropped, &record.slice, 1);
-                    return;
+                    return Ok(());
                 }
             }
             DeliveryItem::Digital { slice, records, .. } => {
                 if records.is_empty() {
-                    return;
+                    return Ok(());
                 }
                 if pending
                     .iter()
@@ -380,7 +391,7 @@ impl LiveDelivery {
                         slice,
                         records.len() as u64,
                     );
-                    return;
+                    return Ok(());
                 }
             }
             DeliveryItem::Event(SessionEvent::Diagnostic(_)) => {
@@ -392,16 +403,28 @@ impl LiveDelivery {
                     .count()
                     >= EVENT_CAPACITY
                 {
-                    return;
+                    return Ok(());
                 }
             }
-            _ => unreachable!("only live events and slot batches enter the live queue"),
+            DeliveryItem::Wake => return Err("wake belongs on the notification channel".into()),
+            DeliveryItem::Event(
+                SessionEvent::Decode(ReceiveRecord::Digital(_))
+                | SessionEvent::DecodeInEpoch {
+                    record: ReceiveRecord::Digital(_),
+                    ..
+                },
+            ) => return Err("send live digital records through EventSender::digital".into()),
         }
         pending.push_back(item);
+        Ok(())
     }
 
-    fn pop(&self) -> Option<DeliveryItem> {
-        self.pending.lock().unwrap().pop_front()
+    fn pop(&self) -> Result<Option<DeliveryItem>> {
+        Ok(self
+            .pending
+            .lock()
+            .map_err(|_| "live delivery queue poisoned")?
+            .pop_front())
     }
 }
 
@@ -415,7 +438,7 @@ struct EventSender<'a> {
 impl EventSender<'_> {
     fn publish(&self, item: DeliveryItem) -> Result<()> {
         if let Some(live) = self.live {
-            live.push(item, self.progress);
+            live.push(item, self.progress)?;
             // A single outstanding wake is enough: the receiver drains the
             // queue before waiting again, and a full wake channel never blocks.
             match self.tx.try_send(DeliveryItem::Wake) {
@@ -1109,7 +1132,7 @@ impl Session {
             drop(tx);
             for event in rx {
                 if let Some(delivery) = &live_delivery {
-                    while let Some(item) = delivery.pop() {
+                    while let Some(item) = delivery.pop()? {
                         dispatch(item, &mut consume);
                     }
                 } else {
@@ -1510,7 +1533,7 @@ mod delivery_tests {
             DIGITAL_BATCH_CAPACITY + 1 + slices.len()
         );
         let mut events = Vec::new();
-        while let Some(item) = delivery.pop() {
+        while let Some(item) = delivery.pop().unwrap() {
             dispatch(item, &mut |event| events.push(event));
         }
         assert_eq!(events.iter().filter(|event| matches!(event,
@@ -1679,7 +1702,7 @@ mod delivery_tests {
         }
         assert_eq!(delivery.pending.lock().unwrap().len(), EVENT_CAPACITY + 1);
         assert!(matches!(
-            delivery.pop(),
+            delivery.pop().unwrap(),
             Some(DeliveryItem::Event(SessionEvent::Decode(
                 ReceiveRecord::Cw(_)
             )))
