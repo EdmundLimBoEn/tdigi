@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TDIGI · Receiver studies</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;background:#090b0e;color:#ecf0f4;font:15px/1.5 system-ui,sans-serif;--line:#2b3036;--accent:#accee8}
+body{margin:0 auto;padding:2vw;max-width:2300px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(24px,2vw,40px);font-weight:550;letter-spacing:-.035em}
+h2{font-size:16px;font-weight:500;margin:26px 0 10px}
+p,small{color:#a8b1bc}
+a{color:var(--accent);text-underline-offset:4px}
+main{overflow:auto}
+table{width:100%;min-width:880px;border-collapse:collapse;table-layout:fixed;text-align:left}
+th,td{padding:0 8px;vertical-align:top}
+thead th{padding-block:18px;border-bottom:1px solid var(--line);font-size:18px;font-weight:550;background:#090b0e}
+small{display:block;font-size:14px;font-weight:400}
+img{width:100%;display:block}
+td a{display:block;cursor:zoom-in}
+a:hover img,:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+dialog{padding:0;border:none;background:#101319;color:inherit;max-width:98vw;max-height:98vh}
+dialog::backdrop{background:#060709ed}
+dialog img{width:auto;max-width:97vw;max-height:80vh;margin:auto}
+nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px}
+strong{flex:auto;font-weight:500}
+button{font:inherit;padding:5px 12px;border:1px solid #49525b;background:transparent;color:inherit;border-radius:4px;cursor:pointer}
+button:hover{color:var(--accent)}
+</style>
+<header>
+<h1>TDIGI · Receiver studies</h1>
+<p>Native WebKitGTK captures at 1440 × 900. Select a screen to enlarge it. Use ← and → to switch designs, ↑ and ↓ to switch views, and Esc to close.</p>
+</header>
+<main>
+<table aria-label="Receiver designs by operating state">
+<thead><tr>
+<th scope="col">Current main<small>0a7e7bf · Baseline</small></th>
+<th scope="col"><a href="sounding/NOTES.md">Sounding</a><small>Left control rail</small></th>
+<th scope="col"><a href="folio/NOTES.md">Folio</a><small>Wide decode ledger</small></th>
+<th scope="col"><a href="grove/NOTES.md">Grove</a><small>Panoramic scope</small></th>
+</tr></thead>
+<tbody><tr><th colspan="4" scope="rowgroup"><h2>File replay</h2></th></tr><tr>
+<td><a href="main/tdigi-replay.png"><img src="main/tdigi-replay.png" alt="Current main · File replay"></a></td>
+<td><a href="sounding/tdigi-replay.png"><img src="sounding/tdigi-replay.png" alt="Sounding · File replay"></a></td>
+<td><a href="folio/tdigi-replay.png"><img src="folio/tdigi-replay.png" alt="Folio · File replay"></a></td>
+<td><a href="grove/tdigi-replay.png"><img src="grove/tdigi-replay.png" alt="Grove · File replay"></a></td>
+</tr></tbody>
+<tbody><tr><th colspan="4" scope="rowgroup"><h2>Listening at full span</h2></th></tr><tr>
+<td><a href="main/listen-full.png"><img src="main/listen-full.png" alt="Current main · Listening at full span"></a></td>
+<td><a href="sounding/listen-full.png"><img src="sounding/listen-full.png" alt="Sounding · Listening at full span"></a></td>
+<td><a href="folio/listen-full.png"><img src="folio/listen-full.png" alt="Folio · Listening at full span"></a></td>
+<td><a href="grove/listen-full.png"><img src="grove/listen-full.png" alt="Grove · Listening at full span"></a></td>
+</tr></tbody>
+<tbody><tr><th colspan="4" scope="rowgroup"><h2>Listening after zoom and pan</h2></th></tr><tr>
+<td><a href="main/listen-zoom.png"><img src="main/listen-zoom.png" alt="Current main · Listening after zoom and pan"></a></td>
+<td><a href="sounding/listen-zoom.png"><img src="sounding/listen-zoom.png" alt="Sounding · Listening after zoom and pan"></a></td>
+<td><a href="folio/listen-zoom.png"><img src="folio/listen-zoom.png" alt="Folio · Listening after zoom and pan"></a></td>
+<td><a href="grove/listen-zoom.png"><img src="grove/listen-zoom.png" alt="Grove · Listening after zoom and pan"></a></td>
+</tr></tbody>
+<tbody><tr><th colspan="4" scope="rowgroup"><h2>Settings</h2></th></tr><tr>
+<td><a href="main/settings-general.png"><img src="main/settings-general.png" alt="Current main · Settings"></a></td>
+<td><a href="sounding/settings-general.png"><img src="sounding/settings-general.png" alt="Sounding · Settings"></a></td>
+<td><a href="folio/settings-general.png"><img src="folio/settings-general.png" alt="Folio · Settings"></a></td>
+<td><a href="grove/settings-general.png"><img src="grove/settings-general.png" alt="Grove · Settings"></a></td>
+</tr></tbody>
+<tbody><tr><th colspan="4" scope="rowgroup"><h2>FT8 decode detail</h2></th></tr><tr>
+<td><a href="main/decode.png"><img src="main/decode.png" alt="Current main · FT8 decode detail"></a></td>
+<td><a href="sounding/decode.png"><img src="sounding/decode.png" alt="Sounding · FT8 decode detail"></a></td>
+<td><a href="folio/decode.png"><img src="folio/decode.png" alt="Folio · FT8 decode detail"></a></td>
+<td><a href="grove/decode.png"><img src="grove/decode.png" alt="Grove · FT8 decode detail"></a></td>
+</tr></tbody>
+</table>
+</main>
+<dialog aria-labelledby="caption">
+<nav>
+<strong id="caption"></strong>
+<button id="prev">← Previous</button>
+<button id="next">Next →</button>
+<button id="closeView">Close</button>
+</nav>
+<img id="detail" alt="">
+</dialog>
+<script>
+const viewer = document.querySelector('dialog');
+const frames = [...document.querySelectorAll('td img')];
+const detail = viewer.querySelector('img');
+let index = 0;
+function show(i) {
+  index = (i + frames.length) % frames.length;
+  detail.src = frames[index].src;
+  detail.alt = frames[index].alt;
+  document.querySelector('#caption').textContent = detail.alt;
+  if (!viewer.open) viewer.showModal();
+}
+function changeLook(step) {
+  const col = index % 4;
+  show(index - col + (col + step + 4) % 4);
+}
+frames.forEach((frame, i) => {
+  frame.parentElement.onclick = event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    show(i);
+  };
+});
+document.querySelector('#prev').onclick = () => changeLook(-1);
+document.querySelector('#next').onclick = () => changeLook(1);
+document.querySelector('#closeView').onclick = () => viewer.close();
+viewer.onkeydown = event => {
+  switch (event.key) {
+    case 'ArrowLeft': changeLook(-1); break;
+    case 'ArrowRight': changeLook(1); break;
+    case 'ArrowUp': show(index - 4); break;
+    case 'ArrowDown': show(index + 4); break;
+    default: return;
+  }
+  event.preventDefault();
+};
+</script>
+</html>
