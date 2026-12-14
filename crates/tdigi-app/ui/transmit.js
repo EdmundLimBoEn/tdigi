@@ -42,6 +42,10 @@ export class TransmitControls {
   }
 
   render(status) {
+    this.pollFast = Boolean(status.armed || status.active || status.watchdogArmed);
+    const key = JSON.stringify([status, this.stopError]);
+    if (key === this.renderKey) return;
+    this.renderKey = key;
     if (typeof document !== "undefined") {
       for (const id of ["swl", "swl-dialog"]) {
         const banner = document.getElementById(id);

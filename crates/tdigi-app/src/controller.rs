@@ -1792,7 +1792,6 @@ impl Controller {
                 return;
             }
             state.scope_view = Some(view);
-            state.sequence += 1;
             state.spectrum_sequence += 1;
             state.spectrum_produced += u64::from(!bins.is_empty());
             let frame = Arc::new(SpectrumFrame {

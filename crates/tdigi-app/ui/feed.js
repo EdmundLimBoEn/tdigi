@@ -101,6 +101,7 @@ export class Feed {
 
   render(records, state, force = false) {
     if (!state) return;
+    this.renderCalls = (this.renderCalls ?? 0) + 1;
     const slices = configuredSlices(state);
     const planned = plannedSlices(state);
     const call = this.preferences && this.preferences.revision === state.configRevision ? this.preferences.settings.station.call : sessionPlan(state)?.stationCall;
@@ -108,6 +109,7 @@ export class Feed {
     this.highlights.ingest(records, state.sessionId);
     const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.sliceStates, state.effective?.decoderPath, state.decodingPaused, state.retuning, state.sessionId, state.phase, state.configRevision, state.sessionRevision, this.preferences?.revision]);
     if (!force && key === this.key) return;
+    this.domRenders = (this.domRenders ?? 0) + 1;
     this.key = key;
     this.records = records;
     this.state = state;
@@ -142,6 +144,7 @@ export class Feed {
       panel.engine.title = configured.length && ["ft8", "ft4"].includes(mode) ? state.effective?.decoderPath ?? "" : "";
       const fragment = document.createDocumentFragment();
       for (const record of [...visible].reverse()) {
+        this.rowsBuilt = (this.rowsBuilt ?? 0) + 1;
         const row = element("tr", "row");
         row.dataset.session = record.sessionId;
         row.dataset.mode = record.mode;

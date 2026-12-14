@@ -9,14 +9,21 @@ import { TransmitControls, TX_TEXT } from "./transmit.js";
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const el = id => document.getElementById(id);
-const text = (id, value) => { el(id).textContent = value; };
+const text = (id, value) => {
+  const node = el(id);
+  if (node.textContent !== String(value)) node.textContent = value;
+};
 const active = state => ["starting", "running", "stopping"].includes(state.phase);
 let state = null, commandPending = false, pending = [], smoke = false, smokeReplay = false, smokeCloseActive = false, smokeSent = false;
 let heartbeats = [], records = [], recordWatermark = 0;
 let smokeBand = false;
 let bandStages = new Set();
 let historyFetches = 0;
-let observationRunning = false, recovering = false, perfEndpoint, perfStart, perfResult;
+let observationRunning = false, recovering = false, perfEndpoint, perfSeconds, perfRate, perfStart, perfResult;
+const perfEvents = { status: 0, statusBytes: 0, spectrum: 0, spectrumBytes: 0,
+  decode: 0, decodeBytes: 0, txStatus: 0 };
+const perfCounts = () => ({...perfEvents, feedCalls: feed.renderCalls ?? 0, feedDomRenders: feed.domRenders ?? 0,
+  feedRowsBuilt: feed.rowsBuilt ?? 0, drawCalls: scope.drawCalls ?? 0});
 let smokeListen = false, smokeListenStarted = false, smokeListenDone = false;
 let smokeSettings = false, settingsSource, kiwiPort;
 const feed = new Feed(mode => {
@@ -39,8 +46,12 @@ el("tx-arm").onclick = async () => {
   }
 };
 
-void tx.refresh();
-setInterval(() => { void tx.refresh(); }, 500);
+async function pollTx() {
+  if (perfEndpoint) perfEvents.txStatus++;
+  await tx.refresh();
+  setTimeout(pollTx, tx.pollFast ? 500 : 2000);
+}
+void pollTx();
 let awardRequest = 0;
 
 async function refreshAwards() {
@@ -160,6 +171,10 @@ function updateControls() {
 }
 
 function render(snapshot) {
+  if (perfEndpoint) {
+    perfEvents.status++;
+    perfEvents.statusBytes += JSON.stringify(snapshot).length;
+  }
   if (state && snapshot.sequence < state.sequence) return;
   if (state?.sessionId !== snapshot.sessionId) {
     records = [];
@@ -256,6 +271,10 @@ function applySnapshot(snapshot) {
 }
 
 function decodeDelta(delta) {
+  if (perfEndpoint) {
+    perfEvents.decode++;
+    perfEvents.decodeBytes += JSON.stringify(delta).length;
+  }
   const fresh = delta.filter(record => record.sessionId === state.sessionId && record.sequence > recordWatermark);
   if (!fresh.length) return;
   if (fresh[0].ordinal !== (records.at(-1)?.ordinal ?? 0) + 1) {
@@ -284,18 +303,23 @@ async function recoverHistory() {
 }
 
 function receiveSpectrum(frame) {
+  if (perfEndpoint) {
+    perfEvents.spectrum++;
+    perfEvents.spectrumBytes += JSON.stringify(frame).length;
+  }
   scope.receive(frame);
   observe();
 }
 
 function observe() {
-  if (perfEndpoint && state?.phase === "running" && scope.delivered > 0 && scope.frame?.sequence === state.spectrumSequence && scope.drawn === scope.frame.sequence) {
+  if (perfEndpoint && state?.phase === "running" && scope.delivered > 0 && scope.drawn === scope.frame?.sequence) {
     const now = performance.now();
-    if (!perfStart) perfStart = { now, produced: state.spectrumProduced, delivered: scope.delivered, drawn: scope.totalDrawn };
+    if (!perfStart) perfStart = { now, produced: state.spectrumProduced, delivered: scope.delivered, drawn: scope.totalDrawn, counts: perfCounts() };
     const seconds = (now - perfStart.now) / 1000;
-    if (seconds >= 5 && !perfResult) {
+    if (seconds >= perfSeconds && !perfResult) {
       perfResult = { seconds, produced: state.spectrumProduced - perfStart.produced,
-        delivered: scope.delivered - perfStart.delivered, drawn: scope.totalDrawn - perfStart.drawn };
+        delivered: scope.delivered - perfStart.delivered, drawn: scope.totalDrawn - perfStart.drawn,
+        events: Object.fromEntries(Object.entries(perfCounts()).map(([key, value]) => [key, value - perfStart.counts[key]])) };
     }
   }
   if (perfEndpoint && !perfResult) return;
@@ -889,7 +913,7 @@ try {
   await subscribe("tdigi-awards-changed", () => { void refreshAwards(); });
   await subscribe("tdigi-spectrum", receiveSpectrum);
   await listen("tdigi-heartbeat", event => heartbeat(event.payload));
-  ({ smoke, smokeReplay, smokeCloseActive, perfEndpoint, smokeListen, smokeBand, smokeSettings, settingsSource, kiwiPort } = await invoke("smoke_enabled"));
+  ({ smoke, smokeReplay, smokeCloseActive, perfEndpoint, perfSeconds, perfRate, smokeListen, smokeBand, smokeSettings, settingsSource, kiwiPort } = await invoke("smoke_enabled"));
   installBands(await invoke("band_presets"));
   applySnapshot(await invoke("get_state"));
   await drawer.preferences.refresh();
@@ -916,7 +940,7 @@ try {
   }
   if (perfEndpoint) {
     render(await invoke("select_source", { selection: {type: "rtlTcp", endpoint: perfEndpoint, profile: "tuner"}, expectedRevision: state.configRevision }));
-    render(await invoke("set_receiver", { receiver: {rateHz: 240000, centerHz: 14050000, offsetHz: 24000, gain: "auto"}, expectedRevision: state.configRevision }));
+    render(await invoke("set_receiver", { receiver: {rateHz: perfRate, centerHz: 14050000, offsetHz: 24000, gain: "auto"}, expectedRevision: state.configRevision }));
     await runCommand("start", { expectedRevision: state.configRevision, fallback: null });
   }
 } catch (error) {

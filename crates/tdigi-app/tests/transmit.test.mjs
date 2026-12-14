@@ -58,6 +58,20 @@ test("an old status response cannot undo a stop result", async () => {
   assert.equal(watchdog.textContent, TX_TEXT.watchdogIdle);
 });
 
+test("unchanged idle TX status skips DOM writes while active status stays current", () => {
+  let writes = 0;
+  const state = { set textContent(value) { writes++; this.value = value; } };
+  const controls = new TransmitControls(async () => {}, state, {}, []);
+  const idle = {active:false, armed:false, hotkeyReady:true, watchdogArmed:false, state:TX_TEXT.idle};
+  controls.render(idle);
+  controls.render({...idle});
+  assert.equal(writes, 1);
+  assert.equal(controls.pollFast, false);
+  controls.render({...idle, active:true, state:TX_TEXT.transmitting});
+  assert.equal(writes, 2);
+  assert.equal(controls.pollFast, true);
+});
+
 test("SWL banner reflects the session rather than persisted configuration", () => {
   const elements = {swl: {}, "swl-dialog": {}, "tx-arm": {}};
   const prior = globalThis.document;
