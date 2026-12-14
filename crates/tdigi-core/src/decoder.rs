@@ -1056,6 +1056,7 @@ mod tests {
         assert!(observed, "descendant did not become ready: {result:?}");
         assert!(result.unwrap_err().to_string().contains("cancelled"));
         assert!(cancelled_at.elapsed() < Duration::from_secs(1));
+        assert!(!decoder.workdir.path().join("261204_120000.wav").exists());
     }
 
     #[cfg(unix)]
@@ -1075,24 +1076,12 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn timeout_and_cancel_reap_and_remove_wav() {
+    fn timeout_reaps_and_removes_wav() {
         let dir = tempfile::tempdir().unwrap();
         let mut decoder = fake_decoder(dir.path(), "exec sleep 10");
         decoder.timeout = Duration::from_millis(50);
         let result = decoder.decode_slot(silent_slot(), &Cancel::new());
         assert!(result.unwrap_err().to_string().contains("timed out"));
-        assert!(!decoder.workdir.path().join("261204_120000.wav").exists());
-
-        decoder.timeout = Duration::from_secs(5);
-        let cancel = Cancel::new();
-        let signal = cancel.clone();
-        let trigger = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(50));
-            signal.cancel();
-        });
-        let result = decoder.decode_slot(silent_slot(), &cancel);
-        trigger.join().unwrap();
-        assert!(result.unwrap_err().to_string().contains("cancelled"));
         assert!(!decoder.workdir.path().join("261204_120000.wav").exists());
     }
 }
