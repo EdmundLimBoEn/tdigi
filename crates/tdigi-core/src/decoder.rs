@@ -1058,6 +1058,62 @@ mod tests {
         assert!(cancelled_at.elapsed() < Duration::from_secs(1));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn concurrent_decoders_do_not_keep_each_others_pipes_open() {
+        use std::{os::fd::AsRawFd, sync::Barrier};
+
+        let timeout_ms = PIPE_DRAIN_GRACE.as_millis() as libc::c_int;
+        for _ in 0..32 {
+            let start = Barrier::new(8);
+            let children = thread::scope(|scope| {
+                let workers: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            let mut cmd = Command::new("/bin/cat");
+                            cmd.stdin(Stdio::piped())
+                                .stdout(Stdio::piped())
+                                .stderr(Stdio::piped());
+                            start.wait();
+                            ProcessTree::spawn(&mut cmd).unwrap()
+                        })
+                    })
+                    .collect();
+                workers
+                    .into_iter()
+                    .map(|w| w.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            // Keep the other cats alive on stdin while checking each empty pipe for EOF.
+            let mut held = 0;
+            for (mut child, tree) in children {
+                tree.terminate().unwrap();
+                child.wait().unwrap();
+                for fd in [
+                    child.stdout.as_ref().unwrap().as_raw_fd(),
+                    child.stderr.as_ref().unwrap().as_raw_fd(),
+                ] {
+                    let mut poll = libc::pollfd {
+                        fd,
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    // SAFETY: poll gets one live descriptor and a writable pollfd.
+                    let ready = unsafe { libc::poll(&mut poll, 1, timeout_ms) };
+                    assert!(
+                        ready >= 0,
+                        "poll failed: {}",
+                        std::io::Error::last_os_error()
+                    );
+                    if poll.revents & libc::POLLHUP == 0 {
+                        held += 1;
+                    }
+                }
+            }
+            assert_eq!(held, 0, "a sibling still holds a decoder pipe open");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn wrapper_exit_closes_inherited_pipes() {

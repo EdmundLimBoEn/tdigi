@@ -27,6 +27,15 @@ impl ProcessTree {
                 "SIGCHLD is ignored by the launching process; restore its default disposition",
             ));
         }
+        // On macOS std uses pipe() then sets FD_CLOEXEC. A concurrent spawn
+        // can inherit a sibling's writer in between and delay EOF until it exits.
+        // Serialize only pipe setup and spawn, so decoders still run in parallel.
+        #[cfg(target_os = "macos")]
+        static SPAWN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        #[cfg(target_os = "macos")]
+        let _guard = SPAWN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let child = command.process_group(0).spawn()?;
         let tree = Self {
             pid: child.id(),
