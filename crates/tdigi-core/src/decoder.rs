@@ -335,6 +335,12 @@ pub(crate) fn run_decoder(
     // Drain both pipes concurrently: waiting on a full child pipe would deadlock.
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
+    #[cfg(unix)]
+    let pipes = {
+        use std::os::fd::AsFd;
+        // Keep the read ends valid for the deadline check even if a reader exits.
+        [stdout.as_fd(), stderr.as_fd()].map(|fd| fd.try_clone_to_owned())
+    };
     let stdout_reader = thread::spawn(move || read_bounded(stdout, STDOUT_LIMIT));
     let stderr_reader = thread::spawn(move || read_bounded(stderr, STDERR_LIMIT));
     let start = Instant::now();
@@ -372,7 +378,23 @@ pub(crate) fn run_decoder(
     }
     completion?;
     terminated?;
-    if !(stdout_reader.is_finished() && stderr_reader.is_finished()) {
+    let drained = stdout_reader.is_finished() && stderr_reader.is_finished();
+    // An unscheduled reader can still have buffered output to collect. Once both
+    // writers are gone, joining cannot block on a surviving descendant.
+    #[cfg(unix)]
+    let drained = drained
+        || pipes.iter().all(|pipe| {
+            use std::os::fd::AsRawFd;
+            let Ok(pipe) = pipe else { return false };
+            let mut poll = libc::pollfd {
+                fd: pipe.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: the owned descriptor and pollfd are live for the call.
+            unsafe { libc::poll(&mut poll, 1, 0) == 1 && poll.revents & libc::POLLHUP != 0 }
+        });
+    if !drained {
         return Err("decoder output pipes did not close after process tree termination".into());
     }
     let stdout = stdout_reader
