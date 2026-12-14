@@ -1349,6 +1349,14 @@ mod tests {
             };
             seen.fetch_add(1, Ordering::SeqCst);
             tcp.set_nodelay(true).map_err(|error| error.to_string())?;
+            // BSD-derived systems (macOS) hand an accepted socket the listener's
+            // non-blocking mode and Linux does not. The handshake below needs a
+            // blocking socket, or it gives up whenever the request has not
+            // arrived yet; only the script runs non-blocking, and sets it itself.
+            tcp.set_nonblocking(false)
+                .map_err(|error| error.to_string())?;
+            tcp.set_read_timeout(Some(Duration::from_secs(2)))
+                .map_err(|error| error.to_string())?;
             let mut socket = accept(tcp).map_err(|error| error.to_string())?;
             socket
                 .get_ref()
