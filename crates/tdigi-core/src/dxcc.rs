@@ -4,7 +4,7 @@ use std::{collections::HashMap, fmt};
 const BUNDLED_CTY: &str = include_str!("cty.dat");
 const BUNDLED_CODES: &str = include_str!("cty-codes.txt");
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entity {
     pub name: String,
@@ -14,6 +14,8 @@ pub struct Entity {
     pub itu_zone: u8,
     pub continent: String,
     pub dxcc: bool,
+    pub latitude: f64,
+    pub longitude: f64,
 }
 
 #[derive(Debug)]
@@ -80,7 +82,22 @@ impl CountryFile {
                     cq_zone: zone(fields[1], 40)?,
                     itu_zone: zone(fields[2], 90)?,
                     continent: continent(fields[3])?,
+                    latitude: fields[4]
+                        .parse()
+                        .map_err(|_| ParseError("invalid CTY latitude"))?,
+                    // CTY stores west longitude as positive.
+                    longitude: -fields[5]
+                        .parse::<f64>()
+                        .map_err(|_| ParseError("invalid CTY longitude"))?,
                 });
+                if current.as_ref().is_some_and(|entity| {
+                    !entity.latitude.is_finite()
+                        || !entity.longitude.is_finite()
+                        || entity.latitude.abs() > 90.0
+                        || entity.longitude.abs() > 180.0
+                }) {
+                    return Err(ParseError("invalid CTY coordinates"));
+                }
             } else {
                 let (aliases, done) = match line.strip_suffix(';') {
                     Some(aliases) => (aliases, true),

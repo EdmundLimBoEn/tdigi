@@ -750,3 +750,26 @@ connection diagnostics are reused. CLI/example debug output also includes the
 slice ID, attempt number, retry delay, sample rate, receiver address, RF context,
 records and session counters. These are diagnostics, not receive controls.
 Historical key tables above now omit the obsolete untranslated-key prefix.
+
+## Decode visibility and DX information
+
+Working English placeholders for the new advanced settings, decode headings, tooltip, CLI flags, and validation.
+
+| Key / where | Placeholder | Context |
+| --- | --- | --- |
+| `settings.decoder_modes` | Decoder modes | Advanced settings heading. |
+| `settings.decoder_modes_help` | Hidden modes stop decoding when the receiver starts. Keep a mode used by your receive plan enabled. | Explains the mode toggles. |
+| `settings.mode.*` | FT8; FT4; JS8Call; Olivia; RTTY; CW; PSK31 | Individual visibility toggles. |
+| `settings.decode_columns` | Decode columns | Advanced settings heading. |
+| `settings.decode_columns_help` | Distance uses the decoded grid when available. A ~ value is estimated from the DXCC country centre. | Explains approximate distances. |
+| `settings.column.*` | Call; DXCC country; DXCC prefix; Distance (km); Bearing (°) | Individual column toggles. |
+| `feed.column.*` | Call; DXCC; Prefix; km; Bearing | Decode table headings. |
+| `feed.approximate` | Approximate: DXCC country centre | Tooltip on estimated distance and bearing. |
+| `settings.mode_required` | Keep at least one decoder mode visible | Validation when every mode is hidden. |
+| `settings.plan_mode_required` | Enable at least one decoder mode used by this receive plan | Validation when the plan has no remaining decoder slices. |
+| `cli.no_slices` | No enabled decoder slices remain | CLI error after `--disable-mode` removes all slices. |
+| `cli.own_grid_invalid` | --own-grid must be a four or six character Maidenhead locator | CLI grid validation. |
+| `cli.disable_mode` | --disable-mode | CLI option to skip configured decoder slices. |
+| `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
+| `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
+| `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |

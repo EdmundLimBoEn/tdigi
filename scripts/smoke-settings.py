@@ -147,7 +147,7 @@ def settings_run(stages,first):
     return observed
 
 try:
-    settings_obs=settings_run(["general","award-settings","external-edit","rebased","mixed","reporting","revoked","default-colors","dxcc","grid","colors-feed","stopped-colors","frequencies","feed-ft4-only","award-feed","done"],True)
+    settings_obs=settings_run(["general","award-settings","external-edit","rebased","dx-settings","dx-all-feed","mixed","reporting","revoked","default-colors","dxcc","grid","colors-feed","stopped-colors","dx-hidden-settings","dx-hidden-feed","frequencies","feed-ft4-only","award-feed","done"],True)
     general=settings_obs["general"]["observation"]
     assert all(general[key] for key in ["keyboardTab","invalidFocus","invalidUntouched","cancelDiscarded"]),general
     assert general["call"]=="N1DQ" and general["grid"]=="FN42hn",general
@@ -166,6 +166,12 @@ try:
     assert mixed["observation"]["observedFrames"]>=4800
     assert mixed["state"]["listen"]["phase"]=="listening" and mixed["state"]["listen"]["enabled"]
     assert mixed["state"]["listen"]["audioStats"]["observedFrames"]>=4800
+    all_feed=settings_obs["dx-all-feed"]["observation"]
+    hidden_feed=settings_obs["dx-hidden-feed"]["observation"]
+    assert not all_feed["panes"]["JS8Call"]["hidden"] and all_feed["panes"]["FT8"]["width"]>0
+    assert all(hidden_feed["panes"][mode]["hidden"] for mode in ("JS8Call","Olivia","RTTY"))
+    assert hidden_feed["panes"]["FT8"]["height"]>all_feed["panes"]["FT8"]["height"]
+    assert settings_obs["dx-hidden-settings"]["observation"]["preferences"]["settings"]["decode"]["hidden_modes"]==["JS8Call","OLIVIA","RTTY"]
     reporting=settings_obs["reporting"]["observation"]["preferences"]["reporter"]
     assert reporting["enabled"] and reporting["sent"]>0 and datagrams,reporting
     revoked=settings_obs["revoked"]["observation"]["preferences"]["reporter"]

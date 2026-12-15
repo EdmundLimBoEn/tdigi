@@ -278,6 +278,12 @@
     <section id="panel-advanced" role="tabpanel" aria-labelledby="tab-advanced" hidden>
       <label for="decode-depth">Decode depth</label>
       <select id="decode-depth"><option value="fast">Fast</option><option value="normal">Normal</option><option value="deep">Deep</option></select>
+      <h3>Decoder modes</h3>
+      <p>Hidden modes stop decoding when the receiver starts. Keep a mode used by your receive plan enabled.</p>
+      <div id="mode-visibility" class="toggle-list"></div>
+      <h3>Decode columns</h3>
+      <p>Distance uses the decoded grid when available. A ~ value is estimated from the DXCC country centre.</p>
+      <div id="decode-columns" class="toggle-list"></div>
     </section>
     <button type="button" id="settings-reload">Reload settings</button>
     <button id="preferences-apply" type="submit">Apply settings</button>

@@ -398,7 +398,7 @@ function compactNumericCheck() {
   try {
     return { width: innerWidth, panels: [...feed.panels.values()].filter(({ pane }) => pane.getClientRects().length).map(({ pane, body }) => ({
       mode: pane.dataset.mode,
-      cells: [...body.querySelectorAll("td:not(.message):not(.call)")].map(cell => {
+      cells: [...body.querySelectorAll("td.utc, td.sgt, td.db, td.dt, td.fr")].filter(cell => cell.getClientRects().length).map(cell => {
         const range = document.createRange();
         range.selectNodeContents(cell);
         const style = getComputedStyle(cell);
@@ -417,12 +417,12 @@ function observeLayout() {
     panels: [...el("panels").children].filter(visible).map(pane => ({
       mode: pane.dataset.mode, slices: pane.dataset.slices, active: pane.dataset.active,
       meta: pane.querySelector(".meta").textContent,
-      headers: [...pane.querySelectorAll("table thead th[scope=col]")].map(th => th.textContent),
+      headers: [...pane.querySelectorAll("table thead th[scope=col]")].filter(visible).map(th => th.textContent),
       rows: [...pane.querySelectorAll(".row")].map(row => {
         const dt = row.querySelector(".dt");
         return {
           mode: row.dataset.mode, utc: row.children[0].textContent,
-          sgt: row.children.length === 6 ? row.children[1].textContent : "",
+          sgt: row.querySelector(".sgt")?.textContent ?? "",
           message: row.querySelector(".message").textContent, cq: row.classList.contains("cq"),
           dtFits: !dt || dt.scrollWidth <= dt.clientWidth
         };
@@ -688,6 +688,7 @@ async function settingsCheckpoint(stage, observation = {}) {
   while (performance.now() < deadline) {
     if (await invoke("smoke_settings_checkpoint", {stage,observation:{
       ...observation, preferences, drawer:el("drawer").open, tab:drawer.preferences.activeTab,
+      panes:Object.fromEntries([...el("panels").querySelectorAll(".pane")].map(pane => [pane.dataset.mode,{hidden:pane.hidden,width:Math.round(pane.getBoundingClientRect().width),height:Math.round(pane.getBoundingClientRect().height)}])),
       rows:[...el("panels").querySelectorAll(".row")].map(row => ({
         message:row.querySelector(".message")?.textContent, mode:row.dataset.mode, highlight:row.dataset.highlight, award:row.dataset.award,
         background:getComputedStyle(row).backgroundColor, color:getComputedStyle(row).color,
@@ -796,6 +797,7 @@ async function settingsChecks() {
   el("tab-advanced").click();
   change("decode-depth","deep");
   await settingsApply();
+  await settingsCheckpoint("dx-settings");
   el("tab-reporting").click();
   el("reporting-enabled").click();
   await settingsApply();
@@ -804,6 +806,7 @@ async function settingsChecks() {
   el("start").click();
   const ft8 = ["CQ K1ABC FN42","K1ABC W9XYZ -12"], ft4 = ["CQ K2ABC FN31","K2ABC W1XYZ -09"];
   await liveMessages(firstSession,[...ft8,...ft4]);
+  await settingsCheckpoint("dx-all-feed");
   await waitFor(()=>!el("listen-toggle").disabled,"Listen control available");
   el("listen-toggle").click();
   await waitFor(()=>state.listen?.phase==="listening" && state.listen.enabled &&
@@ -863,6 +866,13 @@ async function settingsChecks() {
   await settingsApply();
   el("dismiss").click();
   await settingsCheckpoint("stopped-colors");
+  await drawer.open();
+  el("tab-advanced").click();
+  for (const id of ["mode-visible-2","mode-visible-3","mode-visible-4"]) el(id).click();
+  await settingsApply();
+  await settingsCheckpoint("dx-hidden-settings");
+  el("dismiss").click();
+  await settingsCheckpoint("dx-hidden-feed");
   await drawer.open();
   el("tab-frequencies").click();
   change("frequency-band","20");

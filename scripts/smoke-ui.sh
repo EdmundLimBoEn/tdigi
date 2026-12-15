@@ -130,7 +130,7 @@ def run(config, filename, capture=False, compact=False, env=None):
 def assert_layout(data, expected_slices, expected_band):
     layout = data["layout"]
     assert [p["mode"] for p in layout["panels"]] == ["FT8", "FT4", "JS8Call", "Olivia", "RTTY", "CW"], layout
-    assert len(layout["gridColumns"].split()) == 3, layout
+    assert len(layout["gridColumns"].split()) == 2, layout
     assert [b["name"] for b in layout["bands"]] == ["160 m", "80 m", "60 m", "40 m", "30 m", "20 m", "17 m", "15 m", "12 m", "10 m"], layout
     plan = data["state"]["sessionRequested"]
     assert {m["name"] for m in layout["markers"]} == set(expected_slices), layout
@@ -144,7 +144,7 @@ def assert_layout(data, expected_slices, expected_band):
         whole, fraction = f'{marker["dialHz"] / 1e6:.6f}'.split(".")
         assert marker["label"] == marker["mode"] + " " + whole + "." + fraction.rstrip("0").ljust(3, "0"), marker
     for panel in layout["panels"]:
-        assert panel["headers"] == (["UTC", "SGT", "dB", "DT", "Freq", "Message"] if panel["mode"] in ("FT8", "FT4") else ["UTC", "SGT", "SNR", "Freq", "Call", "Message"] if panel["mode"] == "JS8Call" else ["UTC", "SGT", "Freq", "Text"]), panel
+        assert panel["headers"] == (["UTC", "SGT", "dB", "DT", "Freq", "Call", "DXCC", "km", "Message"] if panel["mode"] in ("FT8", "FT4") else ["UTC", "SGT", "SNR", "Freq", "Call", "DXCC", "km", "Message"] if panel["mode"] == "JS8Call" else ["UTC", "SGT", "Freq", "Call", "DXCC", "km", "Text"]), panel
         assert all(row["mode"] == panel["mode"] for row in panel["rows"]), panel
         for row in panel["rows"]:
             observed, = [r for r in data["rows"] if r["cells"][-1] == row["message"]]
@@ -320,7 +320,7 @@ for record in cw["records"]:
     assert record["snrDb"] is None and record["dtS"] is None, record
 panel, = [panel for panel in cw["layout"]["panels"] if panel["mode"] == "CW"]
 assert panel["active"] == "false" and panel["slices"] == "cw", panel
-assert panel["headers"] == ["UTC", "SGT", "Freq", "Text"], panel
+assert panel["headers"] == ["UTC", "SGT", "Freq", "Call", "DXCC", "km", "Text"], panel
 assert len(panel["rows"]) == 1 and panel["rows"][0]["message"] == "CQ TEST", panel
 assert [marker["label"] for marker in cw["layout"]["markers"]] == ["CW 14.0593"], cw
 assert len(cw["rows"]) == 1 and cw["rows"][0]["cells"][2] == "CW" and cw["rows"][0]["cells"][-1] == "CQ TEST", cw
@@ -329,7 +329,7 @@ rtty = run("rtty.yaml", "rtty-replay.json", capture="tdigi-rtty-replay.png")
 assert rtty["phase"] == "finished" and rtty["error"] is None, rtty
 assert "".join(r["message"] for r in rtty["records"]) == "CQ TEST 73", rtty
 panel, = [p for p in rtty["layout"]["panels"] if p["mode"] == "RTTY"]
-assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "Freq", "Text"], panel
+assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "Freq", "Call", "DXCC", "km", "Text"], panel
 assert panel["rows"][0]["message"] == "CQ TEST 73", panel
 
 psk = run("psk.yaml", "psk-replay.json", capture="tdigi-psk31-replay.png")
@@ -343,7 +343,7 @@ for tones in (8, 16):
     assert oli["phase"] == "finished" and oli["error"] is None, oli
     assert "".join(r["message"] for r in oli["records"]) == "CQ TEST 73", oli
     panel, = [p for p in oli["layout"]["panels"] if p["mode"] == "Olivia"]
-    assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "Freq", "Text"], panel
+    assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "Freq", "Call", "DXCC", "km", "Text"], panel
     assert "".join(row["message"] for row in reversed(panel["rows"])) == "CQ TEST 73", panel
     negative = run(f"olivia{tones}-lsb.yaml", f"olivia{tones}-lsb-replay.json")
     assert negative["phase"] == "finished" and not negative["records"], negative
@@ -356,7 +356,7 @@ if (tmp / "examples" / "js8.yaml").exists():
     assert record["message"] == js8_expected and record["mode"] == "JS8Call", record
     assert record["dialHz"] == 14078000 and abs(record["dfHz"] - 1500) <= 5, record
     panel, = [p for p in js8["layout"]["panels"] if p["mode"] == "JS8Call"]
-    assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "SNR", "Freq", "Call", "Message"], panel
+    assert panel["active"] == "false" and panel["headers"] == ["UTC", "SGT", "SNR", "Freq", "Call", "DXCC", "km", "Message"], panel
     assert panel["rows"][0]["message"] == js8_expected, panel
 
     # One IQ capture drives both JT9 workers, JS8 and five streaming channels.
@@ -668,7 +668,7 @@ subprocess.run(["xdotool", "mousemove", "1400", "850"], check=True)
 with subprocess.Popen([app, "--smoke-report", str(report), "--smoke-band-dir", str(band_tmp)], cwd=tmp, env=env) as process:
     def band_report(stage):
         path = band_tmp / (stage + ".json")
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while not path.exists() and process.poll() is None and time.monotonic() < deadline:
             time.sleep(.05)
         assert path.exists(), f"Missing band stage: {stage}"

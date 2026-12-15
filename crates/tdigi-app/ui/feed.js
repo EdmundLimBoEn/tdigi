@@ -85,7 +85,7 @@ export class Feed {
       pane.append(header);
       pane.append(rows);
       this.grid.append(pane);
-      this.panels.set(mode.key, { pane, meta, engine, tune, rows, body, empty, columns: mode.columns });
+      this.panels.set(mode.key, { pane, meta, engine, tune, rows, body, empty, columns: mode.columns, head: cols });
     }
   }
 
@@ -114,7 +114,13 @@ export class Feed {
     this.records = records;
     this.state = state;
 
+    const hiddenModes = new Set(this.preferences?.settings.decode?.hidden_modes ?? []);
+    const columns = this.preferences?.settings.decode?.columns ?? {call:true,entity:true,prefix:false,distance:true,bearing:false};
+    const hidden = mode => hiddenModes.has(mode === "oli" ? "OLIVIA" : modes.find(item => item.key === mode)?.name);
     for (const [mode, panel] of this.panels) {
+      panel.pane.hidden = hidden(mode);
+      for (const cell of panel.head.children ?? []) if (cell.className in columns) cell.hidden = !columns[cell.className];
+      if (panel.pane.hidden) { panel.body.replaceChildren(document.createDocumentFragment()); continue; }
       const configured = slices.filter(slice => slice.key === mode);
       const superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== (state.planRevision ?? state.configRevision);
       const retained = superseded ? [] : records.filter(record => modeKey(record.mode) === mode &&
@@ -180,13 +186,21 @@ export class Feed {
           } else if (key === "dt") {
             cell = element("td", key, record.dtS == null ? "—" : record.dtS.toFixed(1));
           } else if (key === "call") {
-            cell = element("td", key, record.call ?? record.js8?.sender ?? "—");
+            cell = element("td", key, record.dxInfo?.call ?? record.parsedMessage?.sender ?? record.call ?? record.js8?.sender ?? "—");
+          } else if (key === "entity" || key === "prefix") {
+            cell = element("td", key, record.dxInfo?.[key] ?? "—");
+            if (record.dxInfo?.[key]) cell.title = record.dxInfo[key];
+          } else if (key === "distance" || key === "bearing") {
+            const value = key === "distance" ? record.dxInfo?.distanceKm : record.dxInfo?.bearingDeg;
+            cell = element("td", key, value == null ? "" : (record.dxInfo.approximate ? "~" : "") + value + (key === "bearing" ? "°" : ""));
+            if (record.dxInfo?.approximate && value != null) cell.title = "Approximate: DXCC country centre";
           } else {
             cell = element("td", key, record.message);
             cell.title = highlight ? highlight.label + " · " + record.message : record.message;
             if (record.js8?.complete === false) cell.title += " (Incomplete frame sequence)";
             if (highlight) cell.setAttribute("aria-label", cell.title);
           }
+          if (key in columns) cell.hidden = !columns[key];
           row.append(cell);
         }
         if (record.mode === "CW" && record.confidence != null && record.confidence < .5) row.classList.add("low-confidence");
@@ -196,6 +210,13 @@ export class Feed {
       if (!panel.empty.hidden) panel.empty.textContent = retained.length ? "No CQ messages in retained activity" : "No decoded messages yet.";
       panel.body.replaceChildren(fragment);
     }
+    const shown = modes.filter(mode => !hidden(mode.key) && (mode.key !== "psk" || this.panels.get("psk")?.pane.dataset.active === "true"));
+    const count = Math.max(1, shown.length);
+    const columnCount = count === 1 ? 1 : 2;
+    this.grid.style?.setProperty("--visible-columns", columnCount);
+    this.grid.style?.setProperty("--visible-rows", Math.ceil(count / columnCount));
+    for (const panel of this.panels.values()) panel.pane.style?.setProperty("grid-column", "auto");
+    if (count > 1 && count % 2) this.panels.get(shown.at(-1).key).pane.style?.setProperty("grid-column", "span 2");
   }
 
   observe() {

@@ -106,6 +106,8 @@ pub struct Record {
     #[serde(skip_serializing_if = "Option::is_none")]
     parsed_message: Option<ParsedMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    dx_info: Option<tdigi_core::dx_info::DxInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     low_confidence: Option<bool>,
     off_air: Option<bool>,
     provenance: &'static str,
@@ -135,6 +137,7 @@ impl Record {
             confidence: None,
             tone_hz: None,
             parsed_message,
+            dx_info: None,
             segment: None,
             fragment_index: None,
             js8: decode.js8,
@@ -169,6 +172,7 @@ impl Record {
             fragment_index: Some(record.event.fragment_index),
             message: record.event.text,
             parsed_message: None,
+            dx_info: None,
             low_confidence: None,
             off_air: None,
             provenance: match record.provenance {
@@ -196,6 +200,7 @@ impl Record {
             confidence: Some(record.event.confidence),
             tone_hz: Some(record.event.tone_hz),
             parsed_message: None,
+            dx_info: None,
             segment: Some(record.segment),
             fragment_index: None,
             js8: None,
@@ -360,7 +365,7 @@ impl Snapshot {
             ReceiveRecord::Digital(decode) => parse_message(&decode.message),
             _ => None,
         };
-        self.record_received_at(record, None, parsed);
+        self.record_received_at(record, None, parsed, "");
     }
 
     fn record_received_at(
@@ -368,6 +373,7 @@ impl Snapshot {
         record: ReceiveRecord,
         context: Option<RfContext>,
         parsed: Option<ParsedMessage>,
+        own_grid: &str,
     ) {
         self.sequence += 1;
         self.decoded_records += 1;
@@ -390,6 +396,25 @@ impl Snapshot {
             }
         };
         record.rf_context = context;
+        if let Some(call) = record
+            .parsed_message
+            .as_ref()
+            .map(|m| m.sender.as_str())
+            .or_else(|| record.js8.as_ref().and_then(|m| m.sender.as_deref()))
+        {
+            static COUNTRIES: std::sync::OnceLock<tdigi_core::dxcc::CountryFile> =
+                std::sync::OnceLock::new();
+            let countries = COUNTRIES.get_or_init(tdigi_core::dxcc::CountryFile::bundled);
+            record.dx_info = tdigi_core::dx_info::for_call(
+                countries,
+                call,
+                record
+                    .parsed_message
+                    .as_ref()
+                    .and_then(|m| m.grid.as_deref()),
+                own_grid,
+            );
+        }
         self.records.push_back(Arc::new(record));
     }
 }
@@ -1075,9 +1100,12 @@ impl Controller {
         }
         let previous = serde_json::to_value(&inner.settings).expect("serializable settings");
         let next = serde_json::to_value(&candidate).expect("serializable settings");
-        let requires_idle = ["working_frequencies", "decode", "audio"]
+        let requires_idle = ["working_frequencies", "audio"]
             .iter()
             .any(|key| previous[key] != next[key])
+            || inner.settings.decode.depth != candidate.decode.depth
+            || inner.settings.decode.fallback_path != candidate.decode.fallback_path
+            || inner.settings.decode.hidden_modes != candidate.decode.hidden_modes
             || previous["station"]["iaru_region"] != next["station"]["iaru_region"];
         if requires_idle {
             inner.idle(Some(revision))?;
@@ -1896,15 +1924,16 @@ impl Controller {
                         inner.state.sequence += 1;
                         return;
                     }
+                    let own_grid = inner.settings.station.grid.clone();
                     let state = &mut inner.state;
                     match event {
                         SessionEvent::Decode(record) if state.phase == Phase::Running => {
-                            state.record_received_at(record, None, parsed)
+                            state.record_received_at(record, None, parsed, &own_grid)
                         }
                         SessionEvent::DecodeInEpoch { context, record }
                             if state.phase == Phase::Running =>
                         {
-                            state.record_received_at(record, Some(context), parsed);
+                            state.record_received_at(record, Some(context), parsed, &own_grid);
                         }
                         SessionEvent::SliceState(slice) => {
                             state.slice_states.insert(slice.slice.clone(), slice);
@@ -2080,10 +2109,11 @@ impl Controller {
                         };
                         inner.reporter.on_event_parsed(&event, parsed.as_ref());
                         inner.wsjtx.on_event(&event);
+                        let own_grid = inner.settings.station.grid.clone();
                         match event {
                             SessionEvent::DecodeInEpoch { context, record } => inner
                                 .state
-                                .record_received_at(record, Some(context), parsed),
+                                .record_received_at(record, Some(context), parsed, &own_grid),
                             SessionEvent::SliceState(slice) => {
                                 inner.state.slice_states.insert(slice.slice.clone(), slice);
                                 inner.state.sequence += 1;
