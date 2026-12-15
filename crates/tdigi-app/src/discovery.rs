@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 pub const BASENAME: &str = if cfg!(windows) { "jt9.exe" } else { "jt9" };
 
 fn executable(path: &Path) -> Option<PathBuf> {
-    let result = tdigi_core::decoder::probe_executable(&path.canonicalize().ok()?);
+    let result = tdigi_core::decoder::probe_executable(path);
     #[cfg(test)]
     if let Err(error) = &result {
         eprintln!("{error}");
