@@ -981,15 +981,24 @@ mod tests {
             &std::env::current_exe().unwrap(),
         )
         .unwrap();
-        let signal = cancel.clone();
-        let trigger = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(50));
-            signal.cancel();
-        });
-        session
-            .run(&cancel, |_| panic!("no complete slot"))
+        use crate::session::{SessionEvent, SlicePhase};
+        let stats = session
+            .run_events(
+                &cancel,
+                |event| match event {
+                    SessionEvent::SliceState(state) if state.phase == SlicePhase::Capturing => {
+                        cancel.cancel()
+                    }
+                    SessionEvent::Decode(_) | SessionEvent::DecodeInEpoch { .. } => {
+                        panic!("no complete slot")
+                    }
+                    _ => {}
+                },
+                None,
+            )
             .unwrap();
-        trigger.join().unwrap();
+        assert!(cancel.is_cancelled(), "cancel only after capture starts");
+        assert!(stats.captured_samples > 0);
         server.join().unwrap();
     }
 
