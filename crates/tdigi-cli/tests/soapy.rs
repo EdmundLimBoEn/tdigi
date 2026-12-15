@@ -3,8 +3,6 @@
 
 #[path = "soapy/harness.rs"]
 mod harness;
-#[allow(dead_code)]
-// Shared M1 test signal and simulator; the CLI replay tests use the other helpers.
 mod support;
 
 use std::{
@@ -518,7 +516,7 @@ fn native_receiver_contract() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    support::fixture(dir.path());
+    support::fixture(dir.path(), false);
     harness::run_isolated(dir.path(), "native_receiver_contract");
 }
 

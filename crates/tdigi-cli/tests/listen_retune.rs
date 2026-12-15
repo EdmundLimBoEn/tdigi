@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 mod support;
 
 use num_complex::Complex32;
@@ -485,7 +484,7 @@ fn exercise(fixture: Arc<Vec<Complex32>>, requested_only: bool) {
 #[test]
 fn live_retune_preserves_absolute_slots_and_pauses_unverified_receivers() {
     let root = tempfile::tempdir().unwrap();
-    let path = support::combined_fixture(root.path());
+    let path = support::fixture(root.path(), true);
     let bytes = fs::read(path).unwrap();
     let mut fixture: Vec<_> = bytes
         .as_chunks::<8>()
