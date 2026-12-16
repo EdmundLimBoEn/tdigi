@@ -49,11 +49,13 @@ pub(super) fn select(
         // The Kiwi plan fits a narrower set of modes and chooses its own center.
         Source::WebSdr { .. } => {}
     }
-    // Exclude disabled dials before checking whether the plan fits the input.
-    for row in settings.effective_rows(settings.station.iaru_region, band.meters) {
-        if disabled.iter().any(|mode| mode.matches(row.mode)) {
-            settings.decode.hidden_modes.push(row.mode);
-        }
+    // Filter this session's rows before Kiwi chooses a focus or a wideband
+    // source checks whether the selected dials fit its sampling rate.
+    settings.working_frequencies =
+        settings.effective_rows(settings.station.iaru_region, band.meters);
+    for row in &mut settings.working_frequencies {
+        row.enabled &= settings.decode.visible(row.mode)
+            && !disabled.iter().any(|mode| mode.matches(row.mode));
     }
     settings.set_band(source, band.meters)?;
     settings.runtime()
@@ -64,6 +66,30 @@ mod tests {
     use super::*;
     use crate::ModeArg;
     use tdigi_core::decoder::Mode;
+
+    #[test]
+    fn kiwi_fits_the_enabled_dial_instead_of_an_invisible_one() {
+        let settings = Settings::parse(
+            r#"version: 1
+swl: true
+source: {type: web_sdr, url: "ws://localhost:8073", rate: 12000, freq_hz: 14074000, opted_in: true}
+receive_plan: {kind: explicit, slices: [{name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}]}
+"#,
+        )
+        .unwrap();
+        let mut hidden = settings.clone();
+        hidden.decode.hidden_modes = vec![Mode::Ft8, Mode::Js8];
+        for (settings, flags) in [
+            (settings, &[ModeArg::Ft8, ModeArg::Js8call][..]),
+            (hidden, &[]),
+        ] {
+            let plan = select(settings, preset("40").unwrap(), flags).unwrap();
+            assert_eq!(plan.source.rate_and_center(), (12_000, 7_049_000));
+            assert_eq!(plan.slices.len(), 1);
+            assert_eq!(plan.slices[0].mode, Mode::Ft4);
+            assert_eq!(plan.slices[0].offset_hz, -1_500);
+        }
+    }
 
     #[test]
     fn disabled_modes_do_not_need_to_fit_the_receiver_bandwidth() {
