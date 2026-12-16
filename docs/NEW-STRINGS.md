@@ -773,3 +773,10 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |
+| `cli.awards_adif` | `--awards-adif <FILE>` | Append DXCC status from a local ADIF log to digital decodes |
+| `cli.award` | `award=new_entity`, `award=new_band`, `award=new_mode`, `award=unconfirmed`, `award=new_band_mode`, `award=confirmed`, `award=unknown` | One DXCC entity status per digital decode. |
+| `cli.awards_error` | `--awards-adif: {error}` | The file check, read, ADIF parser or award store rejected the log. |
+| `cli.awards_file` | Expected a regular file up to 64 MiB. | File type or size check failed. |
+| `cli.awards_empty` | No contacts found. Check the ADIF file. | Empty import, as in `dxcc.empty_import`. |
+| `cli.awards_parse` | ADIF file too large, unterminated ADIF tag, invalid ADIF field, incomplete ADIF record, missing ADIF QSO field, unknown ADIF frequency band | Existing ADIF parser errors shown in `cli.awards_error`. Read and number conversion errors use the system or Rust message. |
+| `cli.awards_merge` | invalid QSO, conflicting DXCC for duplicate QSO | Existing contact validation errors shown in `cli.awards_error`. |

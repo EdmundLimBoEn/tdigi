@@ -1,7 +1,10 @@
+mod awards;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{path::PathBuf, process::ExitCode};
 use tdigi_core::{
-    Cancel, Cancelled, Result, Session, SessionStats,
+    Cancel, Cancelled, Decode, Result, Session, SessionStats,
+    awards::AwardIndex,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
     decoder::Mode,
     dx_info,
@@ -37,6 +40,9 @@ struct Common {
     disable_modes: Vec<ModeArg>,
     #[arg(long)]
     dx_info: bool,
+    /// Append DXCC status from a local ADIF log to digital decodes
+    #[arg(long, value_name = "FILE")]
+    awards_adif: Option<PathBuf>,
     #[arg(long, default_value = "")]
     own_grid: String,
     #[arg(long)]
@@ -143,25 +149,58 @@ impl ModeArg {
     }
 }
 
-fn dx_suffix(
-    message: &str,
-    sender: Option<&str>,
-    own_grid: &str,
-    countries: &CountryFile,
-) -> String {
-    let parsed = parse_message(message);
-    let info = parsed
-        .as_ref()
-        .map(|m| m.sender.as_str())
-        .or(sender)
-        .and_then(|call| {
-            dx_info::for_call(
-                countries,
-                call,
-                parsed.as_ref().and_then(|m| m.grid.as_deref()),
-                own_grid,
-            )
-        });
+struct DecodeFields {
+    countries: CountryFile,
+    dx_grid: Option<String>,
+    awards: Option<AwardIndex>,
+}
+
+impl DecodeFields {
+    fn from_args(common: &Common) -> Result<Option<Self>> {
+        if !common.own_grid.is_empty() && dx_info::grid_position(&common.own_grid).is_none() {
+            return Err("--own-grid must be a four or six character Maidenhead locator".into());
+        }
+        if !common.dx_info && common.awards_adif.is_none() {
+            return Ok(None);
+        }
+        let countries = CountryFile::bundled();
+        let awards = common
+            .awards_adif
+            .as_deref()
+            .map(|path| awards::load(path, &countries))
+            .transpose()
+            .map_err(|error| format!("--awards-adif: {error}"))?;
+        Ok(Some(Self {
+            countries,
+            dx_grid: common.dx_info.then(|| common.own_grid.clone()),
+            awards,
+        }))
+    }
+
+    fn suffix(&self, decode: &Decode) -> String {
+        let parsed = parse_message(&decode.message);
+        let sender = parsed
+            .as_ref()
+            .map(|m| m.sender.as_str())
+            .or_else(|| decode.js8.as_ref().and_then(|m| m.sender.as_deref()));
+        let mut suffix = String::new();
+        if let Some(own_grid) = &self.dx_grid {
+            let grid = parsed.as_ref().and_then(|m| m.grid.as_deref());
+            suffix = dx_suffix(
+                sender.and_then(|call| dx_info::for_call(&self.countries, call, grid, own_grid)),
+            );
+        }
+        if let Some(index) = &self.awards {
+            suffix.push_str(" award=");
+            suffix.push_str(
+                awards::label(index, &self.countries, sender, decode).unwrap_or("unknown"),
+            );
+        }
+        suffix
+    }
+}
+
+fn dx_suffix(info: Option<dx_info::DxInfo>) -> String {
     match info {
         Some(info) => format!(
             " call={} dxcc={} prefix={} distance_km={} bearing_deg={} approx={}",
@@ -295,22 +334,12 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
-    if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
-        return Err("--own-grid must be a four or six character Maidenhead locator".into());
-    }
+    let disabled = common.disable_modes.clone();
+    let fields = DecodeFields::from_args(common)?;
     let (mut config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
@@ -388,7 +417,6 @@ fn run(cli: Cli) -> Result<()> {
         return Err("No enabled decoder slices remain".into());
     }
     validate(&config, live)?;
-    let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
@@ -412,18 +440,10 @@ fn run(cli: Cli) -> Result<()> {
             ),
             MultiKiwiEvent::Session(event) => {
                 if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
-                    if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
-                        (&countries, &record)
+                    if let (Some(fields), tdigi_core::session::ReceiveRecord::Digital(decode)) =
+                        (&fields, &record)
                     {
-                        println!(
-                            "{record:?}{}",
-                            dx_suffix(
-                                &decode.message,
-                                decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                &own_grid,
-                                countries
-                            )
-                        );
+                        println!("{record:?}{}", fields.suffix(decode));
                     } else {
                         println!("{record:?}");
                     }
@@ -445,16 +465,8 @@ fn run(cli: Cli) -> Result<()> {
                 &cancel,
                 |record| match record {
                     tdigi_core::session::ReceiveRecord::Digital(decode) => {
-                        if let Some(countries) = &countries {
-                            println!(
-                                "{decode}{}",
-                                dx_suffix(
-                                    &decode.message,
-                                    decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                    &own_grid,
-                                    countries
-                                )
-                            );
+                        if let Some(fields) = &fields {
+                            println!("{decode}{}", fields.suffix(&decode));
                         } else {
                             println!("{decode}");
                         }
@@ -573,8 +585,16 @@ mod tests {
         };
         assert!(replay.common.disable_modes[0].matches(Mode::Js8Fast));
         assert!(replay.common.dx_info);
-        let countries = CountryFile::bundled();
-        let suffix = dx_suffix("CQ 9V1/K0EDL OJ11", None, "OJ11", &countries);
+        let fields = DecodeFields::from_args(&replay.common).unwrap().unwrap();
+        let decode = tdigi_core::decoder::parse_jt9(
+            "120000 -12 -0.2 1200 ~  CQ 9V1/K0EDL OJ11\n<DecodeFinished> 0 1 0",
+            time::macros::datetime!(2026-12-04 12:00 UTC),
+            "test",
+            14_074_000,
+        )
+        .unwrap()
+        .remove(0);
+        let suffix = fields.suffix(&decode);
         assert!(suffix.contains("dxcc=Singapore"), "{suffix}");
         assert!(suffix.contains("approx=false"), "{suffix}");
         assert!(suffix.contains("distance_km=0"), "{suffix}");
