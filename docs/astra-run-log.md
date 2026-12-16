@@ -72,6 +72,7 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#72 USB passband bounds](https://github.com/EdmundLimBoEn/tdigi/pull/72) | `7a47238` | 371 | 307 / 63 / 379 | Six of 37 boundary cases exposed a panic or wrapping. Both builds now match all 37 cases and 512 seeded inputs, including usable edge retunes. |
 | [#73 Short replay audio](https://github.com/EdmundLimBoEn/tdigi/pull/73) | `7a47238` | 373 | 307 / 65 / 381 | All 3,072 frames reached a simulated callback in order. The former EOF write lost 1,872. Passed 50 ring-wrap runs and 10 monitored sessions. |
 | [#74 KiwiSDR access limits](https://github.com/EdmundLimBoEn/tdigi/pull/74) | `7a47238` | 374 | 310 / 63 / 382 | Five focused failures reproduced and 60 repeated checks passed. Both refusals stop the session. A healthy sibling stayed connected. |
+| [#75 Refresh stale Ubuntu package indexes](https://github.com/EdmundLimBoEn/tdigi/pull/75) | `7a47238` | 370 | 306 / 63 / 378 | Tested eight cases with real APT and a signed local repository. One install after a stale URL, no repeat of a failed install. Docker socket unavailable. |
 
 ## Progress
 
@@ -481,9 +482,21 @@ and all JavaScript tests (29 on main, 30 on #71).
   the same CW text. Portable DX lookup passed 12,480 positional checks.
   Malformed settings previously lost unknown fields on four variants.
   The stricter parser rejected them and left the saved files alone.
+- **16 Dec, [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75).** Ubuntu
+  smoke setup hit a superseded Python 3.12 package on #64 and #66.
+  Both passed unchanged on rerun. #71 passed its Apple Silicon rerun,
+  then saw the same Ubuntu 404. Requested a rerun of that failed job.
+  Added one cache-bypassing index refresh after a failed download.
+  The package list and all smoke checks are intact. Bad signatures,
+  corrupt bytes, failed indexes and lasting outages failed locally.
+- **16 Dec, audio timing.** A 1.85-second break in a local ALSA FIFO
+  appeared in both CPAL timestamps. The CLI now reports an interruption.
+  A 250 ms pause and continuous input both ran until cancellation.
+  Delayed callbacks alone did not interrupt contiguous stereo input.
+  Drivers can conceal discontinuities or supply unknown timestamps.
 
 ## Next
 
-Repeat the reconnect timing checks after separating the changes from
-#74. Finish the Ubuntu smoke-test and receiver settings checks. Assess
-whether CPAL timestamps can reliably expose a break in audio capture.
+Finish the receiver settings and reconnect suites. Check the CLI mode
+selection path and safe serial port discovery. Run the full matrix on
+recording range checks, slot completion across gaps and audio timing.
