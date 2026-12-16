@@ -27,12 +27,17 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
     let mut remaining = input;
     let mut fields = HashMap::new();
     let mut records = Vec::new();
+    let mut header_seen = false;
     while let Some(start) = remaining.find('<') {
         remaining = &remaining[start + 1..];
         let end = remaining.find('>').ok_or("unterminated ADIF tag")?;
         let tag = &remaining[..end];
         remaining = &remaining[end + 1..];
         if tag.eq_ignore_ascii_case("EOH") {
+            if header_seen || !records.is_empty() || fields.contains_key("CALL") {
+                return Err("Unexpected ADIF header ending. Check the record boundaries.".into());
+            }
+            header_seen = true;
             fields.clear();
             continue;
         }
@@ -61,7 +66,10 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
         }
         let (value, rest) = remaining.split_at(length);
         remaining = rest;
-        fields.insert(name, value.trim().to_string());
+        // A missing EOR can otherwise attach the previous contact's QSL to a new call.
+        if fields.insert(name, value.trim().to_string()).is_some() {
+            return Err("Repeated ADIF field. Check for a missing record separator.".into());
+        }
     }
     if !fields.is_empty() {
         return Err("incomplete ADIF record".into());
@@ -187,6 +195,43 @@ fn band_from_frequency(value: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
     use crate::awards::AwardStore;
+
+    #[test]
+    fn a_missing_record_boundary_cannot_transfer_a_confirmation() {
+        let countries = CountryFile::bundled();
+        let first =
+            "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8<QSL_RCVD:1>Y";
+        let second = "<call:6>9V1ABC<QSO_DATE:8>20261209<TIME_ON:4>1235<BAND:3>20m<MODE:3>FT8<EOR>";
+        let valid = format!("{first}<eOr>{second}");
+        let mut store = AwardStore::default();
+        store.merge(parse(&valid, &countries).unwrap()).unwrap();
+        assert!(store.status(291, "20M", "FT8").band_mode_confirmed);
+        let second_status = store.status(381, "20M", "FT8");
+        assert!(second_status.band_mode_worked && !second_status.band_mode_confirmed);
+        for boundary in ["", "\n", "<COMMENT:5><EOR>", "<eOh>"] {
+            for header in ["", "Log <EOH>"] {
+                let damaged = format!("{header}{first}{boundary}{second}");
+                assert!(parse_records(&damaged, &countries).is_err(), "{damaged}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_field_belongs_to_one_header_or_record() {
+        let countries = CountryFile::bundled();
+        let body = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8";
+        for field in ["STATE", "APP_QRZLOG_LOGID", "X_CUSTOM"] {
+            let header = format!("Log <{field}:1>1");
+            let repeated = format!("<{}:1>2", field.to_lowercase());
+            let valid = format!("{header}<EOH>{body}{repeated}<EOR>");
+            assert_eq!(parse(&valid, &countries).unwrap().len(), 1);
+            let header_twice = format!("{header}{repeated}<EOH>{body}<EOR>");
+            assert!(parse(&header_twice, &countries).is_err(), "{header_twice}");
+            let field_twice = format!("{body}<{field}:1>1{repeated}<EOR>");
+            assert!(parse(&field_twice, &countries).is_err(), "{field_twice}");
+        }
+        assert!(parse(&format!("{body}<EOR>{body}<EOH>"), &countries).is_err());
+    }
 
     #[test]
     fn import_respects_lengths_submode_and_explicit_entity() {
