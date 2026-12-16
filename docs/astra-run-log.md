@@ -58,6 +58,7 @@ and 29 JavaScript tests.
 | [#58 ADIF timestamps](https://github.com/EdmundLimBoEn/tdigi/pull/58) | `7a47238` | 372 | 308 / 63 / 380 | 15,442 date and time cases agreed with Python. An invalid replacement left both the old file and the in-memory contacts intact. |
 | [#59 rtl_tcp waits](https://github.com/EdmundLimBoEn/tdigi/pull/59) | `7a47238` | 372 | 308 / 63 / 380 | Three slow peers timed out in 5.02–5.23 s. Ctrl-C during connect returned in 5–7 ms. |
 | [#60 USB audio filter](https://github.com/EdmundLimBoEn/tdigi/pull/60) | `7a47238` | 371 | 307 / 63 / 379 | Matched the original float hashes at seven rates and decoded the same FT4 messages. Median replay CPU fell 35% at 12 kHz and 26% at 240 kHz. |
+| [#61 KiwiSDR loopback pacing](https://github.com/EdmundLimBoEn/tdigi/pull/61) | `7a47238` | 370 | 306 / 63 / 378 | Both loaded baseline runs failed. Eight loaded runs passed after pacing the server and waiting for the actual reconnection. |
 
 ## Progress
 
@@ -274,11 +275,27 @@ and 29 JavaScript tests.
   verification queue includes a boundary case where framing the last
   valid FT8 slot advances the clock into year 10000, and the ADIF
   convention for a station outside any DXCC entity.
+- **16 Dec, KiwiSDR fixture.** The test peer filled the TCP send buffer
+  on a healthy receiver while debug signal processing fell behind.
+  Waiting for a matching Pong every two frames keeps the test from
+  inventing a second disconnect. Socket timeouts and production code
+  are unchanged.
+- **16 Dec, valid boundaries.** The CLI delivered the final complete
+  FT8 slot of year 9999 after deferring the next timestamp conversion.
+  The award store preserved 192 confirmed records with explicit
+  [ADIF DXCC code zero](https://www.adif.org/318/ADIF_318.htm) outside
+  all entities. It rejects a conflicting duplicate and preserves
+  prefix inference for records that omit the code.
+- **16 Dec, follow-up reviews.** Reproduced exit 101 during audio host
+  initialization with a malformed ALSA configuration. The earlier
+  enumeration check could never see this failure. An explicitly empty
+  SoapySDR serial also acted like an omitted selector. Added regression
+  checks for both. A separate review found that KiwiSDR preset selection
+  can probe JS8 before the session's cancellation token exists.
 
 ## Next
 
-Finish the IC-705 follow-up and KiwiSDR fixture checks. Verify
-contact logging, CLI audio, replay clock, session shutdown, decoder output,
-USB limits, CLI presets and output, ADIF boundaries, sample-less KiwiSDR
-frames and the parallel changes above. Keep three isolated full builds
-active. About 23 GiB remains free.
+Verify the IC-705 follow-up, logged contacts and worker shutdown. Finish
+the CLI discovery and JS8 setup checks, then verify the remaining replay,
+decoder, input, preset and parser changes in separate worktrees. The
+three full builds share CPU time. About 24 GiB remains free.
