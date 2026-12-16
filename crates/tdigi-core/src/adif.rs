@@ -201,31 +201,6 @@ mod tests {
     }
 
     #[test]
-    fn verified_cards_upgrade_worked_contacts_on_import() {
-        let countries = CountryFile::bundled();
-        let contact = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8";
-        for confirmation in [
-            "<QSL_RCVD:1:E>V",
-            "<QSL_RCVD:1>N<lotw_qsl_rcvd:1>v",
-            "<DCL_QSL_RCVD:1>V",
-        ] {
-            let mut store = AwardStore::default();
-            let pending = format!("{contact}<QSL_RCVD:1>R<LOTW_QSL_RCVD:1>I<EOR>");
-            store.merge(parse(&pending, &countries).unwrap()).unwrap();
-            let status = store.status(291, "20M", "FT8");
-            assert!(status.band_mode_worked && !status.entity_confirmed);
-
-            let verified = format!("{contact}{confirmation}<EOR>");
-            store.merge(parse(&verified, &countries).unwrap()).unwrap();
-            assert!(
-                store.status(291, "20M", "FT8").band_mode_confirmed,
-                "{confirmation}"
-            );
-            assert!(!store.status(291, "20M", "FT4").band_mode_confirmed);
-        }
-    }
-
-    #[test]
     fn rejects_incomplete_and_length_corrupted_records() {
         let countries = CountryFile::bundled();
         for input in [
@@ -264,6 +239,31 @@ mod tests {
                 bytes[index] = (seed >> 24) as u8;
             }
             let _ = parse(&String::from_utf8_lossy(&bytes), &countries);
+        }
+    }
+
+    #[test]
+    fn verified_cards_upgrade_worked_contacts_on_import() {
+        let countries = CountryFile::bundled();
+        let contact = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8";
+        for confirmation in [
+            "<QSL_RCVD:1:E>V",
+            "<QSL_RCVD:1>N<lotw_qsl_rcvd:1>v",
+            "<DCL_QSL_RCVD:1>V",
+        ] {
+            let mut store = AwardStore::default();
+            let pending = format!("{contact}<QSL_RCVD:1>R<LOTW_QSL_RCVD:1>I<EOR>");
+            store.merge(parse(&pending, &countries).unwrap()).unwrap();
+            let status = store.status(291, "20M", "FT8");
+            assert!(status.band_mode_worked && !status.entity_confirmed);
+
+            let verified = format!("{contact}{confirmation}<EOR>");
+            store.merge(parse(&verified, &countries).unwrap()).unwrap();
+            assert!(
+                store.status(291, "20M", "FT8").band_mode_confirmed,
+                "{confirmation}"
+            );
+            assert!(!store.status(291, "20M", "FT4").band_mode_confirmed);
         }
     }
 }
