@@ -82,6 +82,7 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#82 QRZ downloads](https://github.com/EdmundLimBoEn/tdigi/pull/82) | `7a47238` | 372 | 306 / 65 / 380 | 16 HTTP fixtures. All four lost tails rejected. Accepted 10,000 complete streams and rejected 9,505 inconsistent streams. |
 | [#83 IC-7760 receive mode](https://github.com/EdmundLimBoEn/tdigi/pull/83) | `7a47238` | 371 | 307 / 63 / 379 | Main and Sub refused LSB. Switching from USB stopped simulated capture in 1.05 and 1.06 seconds. Valid capture stopped normally on Ctrl-C. |
 | [#84 Concurrent award imports](https://github.com/EdmundLimBoEn/tdigi/pull/84) | `7a47238` | 374 | 306 / 67 / 382 | Four processes, 16 rounds. All 32 successful imports persisted and 48 competing writes returned errors. An unreadable cache stayed intact. |
+| [#85 Direct CLI mode selection](https://github.com/EdmundLimBoEn/tdigi/pull/85) | `7a47238` | 374 | 310 / 63 / 382 | Real jt9 returned two FT8 or two FT4 messages. All four JS8 speeds returned the expected text. Loopback rtl_tcp decoded CW. |
 
 ## Progress
 
@@ -636,10 +637,26 @@ and all JavaScript tests (29 on main, 30 on #71).
   power-of-two history buffer too. Isolated CPU time fell by 33–83%
   across five zoom settings. A longer 128-second full-width control
   took 139 and 140 ms with the same 1,024 rows. No UI changes.
+- **16 Dec, [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85).**
+  Choose a single mode without YAML on direct replay or rtl_tcp.
+  Keep FT8 as the default and share the slice-to-decoder mapping.
+  The final example uses Cargo so the shared target works on edserve.
+  A release replay returned both FT4 messages with zero drops. All
+  ten hosted checks on #80 passed after the mirror recovered.
+- **16 Dec, quiet RTTY.** The absolute power threshold rejected every
+  window at −40 dB despite 1,414 of 1,416 remaining coherent. The
+  relative test passed 47 negative controls. A separate minimodem
+  recording yielded `CQ TEST 73` at the original gain, −40 and −80 dB
+  with no clipping or drops. Silence was empty. Wrong baud rates and
+  marginal tuning can still yield fragments at any gain.
+- **16 Dec, JS8 attribution.** All six simulated messages from different
+  senders and confidence levels were labelled K1ABC at zero distance.
+  The desktop also treated free text as a parsed contact. Test one
+  shared interpretation at the decode boundary. This may cover the
+  desktop award lookup problem without a separate UI change.
 
 ## Next
 
-Finish the active capture clock, SoapySDR readback and CLI mode runs.
-Check independent RTTY recordings at multiple gains. Next verify rigctld
-split replies and first heartbeats on additional WSJT-X receiver IDs.
-Resolve JS8 sender ambiguity in both frontends.
+Run the full suites for the device clock, SoapySDR readback and rigctld
+split checks. Next verify the WSJT-X client identities and QRZ operation
+lock. Check the JS8 sender fix end to end, including the desktop feed.
