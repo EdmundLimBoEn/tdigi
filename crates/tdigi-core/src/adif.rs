@@ -93,12 +93,13 @@ fn to_qso(fields: &HashMap<String, String>, countries: &CountryFile) -> crate::R
             .ok_or("unknown ADIF frequency band")?
             .to_string(),
     };
+    // ADIF III.B.15 retains V (verified) for imports from older logs.
     let confirmed = ["QSL_RCVD", "LOTW_QSL_RCVD", "DCL_QSL_RCVD"]
         .iter()
         .any(|key| {
             fields
                 .get(*key)
-                .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
+                .is_some_and(|v| v.eq_ignore_ascii_case("Y") || v.eq_ignore_ascii_case("V"))
         });
     Ok(Qso {
         call,
@@ -197,6 +198,31 @@ mod tests {
         store.merge(contacts).unwrap();
         assert!(store.status(291, "20M", "FT8").band_mode_confirmed);
         assert!(!store.status(381, "20M", "FT8").entity_worked);
+    }
+
+    #[test]
+    fn verified_cards_upgrade_worked_contacts_on_import() {
+        let countries = CountryFile::bundled();
+        let contact = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8";
+        for confirmation in [
+            "<QSL_RCVD:1:E>V",
+            "<QSL_RCVD:1>N<lotw_qsl_rcvd:1>v",
+            "<DCL_QSL_RCVD:1>V",
+        ] {
+            let mut store = AwardStore::default();
+            let pending = format!("{contact}<QSL_RCVD:1>R<LOTW_QSL_RCVD:1>I<EOR>");
+            store.merge(parse(&pending, &countries).unwrap()).unwrap();
+            let status = store.status(291, "20M", "FT8");
+            assert!(status.band_mode_worked && !status.entity_confirmed);
+
+            let verified = format!("{contact}{confirmation}<EOR>");
+            store.merge(parse(&verified, &countries).unwrap()).unwrap();
+            assert!(
+                store.status(291, "20M", "FT8").band_mode_confirmed,
+                "{confirmation}"
+            );
+            assert!(!store.status(291, "20M", "FT4").band_mode_confirmed);
+        }
     }
 
     #[test]
