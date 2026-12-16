@@ -83,6 +83,8 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#83 IC-7760 receive mode](https://github.com/EdmundLimBoEn/tdigi/pull/83) | `7a47238` | 371 | 307 / 63 / 379 | Main and Sub refused LSB. Switching from USB stopped simulated capture in 1.05 and 1.06 seconds. Valid capture stopped normally on Ctrl-C. |
 | [#84 Concurrent award imports](https://github.com/EdmundLimBoEn/tdigi/pull/84) | `7a47238` | 374 | 306 / 67 / 382 | Four processes, 16 rounds. All 32 successful imports persisted and 48 competing writes returned errors. An unreadable cache stayed intact. |
 | [#85 Direct CLI mode selection](https://github.com/EdmundLimBoEn/tdigi/pull/85) | `7a47238` | 374 | 310 / 63 / 382 | Real jt9 returned two FT8 or two FT4 messages. All four JS8 speeds returned the expected text. Loopback rtl_tcp decoded CW. |
+| [#86 Detect gaps when audio resumes](https://github.com/EdmundLimBoEn/tdigi/pull/86) | `7a47238` | 372 | 306 / 63 / 380 | Virtual ALSA input and serial peer. A 1.85 s pause now stops capture. A 250 ms pause and continuous input finish normally. |
+| [#87 Check SoapySDR after activation](https://github.com/EdmundLimBoEn/tdigi/pull/87) | `7a47238` | 370 | 306 / 63 / 378 | Startup and retune refused both wrong settings. All 18 bad CLI readbacks closed the device without reading IQ. |
 
 ## Progress
 
@@ -654,9 +656,29 @@ and all JavaScript tests (29 on main, 30 on #71).
   The desktop also treated free text as a parsed contact. Test one
   shared interpretation at the decode boundary. This may cover the
   desktop award lookup problem without a separate UI change.
+- **16 Dec, [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86).**
+  The input counter hid missing time. Require at least one unaccounted
+  second on both capture and callback clocks, after buffer durations.
+  This covers a stream that resumes. #57 addresses one that stays
+  silent. Its test fixture needs the shared failure field from #86.
+- **16 Dec, [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87).**
+  The virtual Soapy driver changed rate or frequency at activation.
+  Verify both again before the first read. Cached or stale driver
+  getters and hardware behaviour remain untested.
+- **16 Dec, CI.** All ten checks passed on the revised #75. Hosted
+  AppImage jobs on #81, #82 and #85 hit registry authentication
+  errors pulling Ubuntu or Arch before the application ran. Keep
+  these separate from the local passes. No workflow changes.
+- **16 Dec, sender and display follow-up.** The desktop and CLI
+  trials now accept exactly three of six candidate JS8 senders. The
+  Call column still showed raw sender metadata after the decoder had
+  rejected it. A failing feed test caught this and passes after removing
+  that fallback. The shared fix also covers JS8 award lookup, so the
+  separate desktop-only patch will stay unpublished.
 
 ## Next
 
-Run the full suites for the device clock, SoapySDR readback and rigctld
-split checks. Next verify the WSJT-X client identities and QRZ operation
-lock. Check the JS8 sender fix end to end, including the desktop feed.
+Finish the full split-reply, WSJT-X identity and QRZ checks. Then verify
+the rigctld mode names, quiet RTTY reception and sender attribution.
+Investigate PSK31 gain, legitimate line feeds in JS8 and hidden mode
+variants lost during desktop Apply. Recheck the affected packaging jobs.
