@@ -15,6 +15,7 @@ pub struct Qso {
     pub time: String,
     pub band: String,
     pub mode: String,
+    /// ADIF defines 0 as known to be outside any entity. None means unknown.
     pub dxcc: Option<u16>,
     pub confirmed: bool,
     #[serde(default)]
@@ -70,7 +71,7 @@ impl AwardStore {
             band_modes: HashMap::new(),
         };
         for qso in self.qsos() {
-            if let Some(code) = qso.dxcc {
+            if let Some(code) = qso.award_entity() {
                 *index.entities.entry(code).or_default() |= qso.confirmed;
                 *index.bands.entry((code, qso.band.clone())).or_default() |= qso.confirmed;
                 *index.modes.entry((code, qso.mode.clone())).or_default() |= qso.confirmed;
@@ -197,7 +198,7 @@ impl AwardStore {
 
     pub fn status(&self, dxcc: u16, band: &str, mode: &str) -> AwardStatus {
         let mut result = AwardStatus::default();
-        for qso in self.qsos().filter(|qso| qso.dxcc == Some(dxcc)) {
+        for qso in self.qsos().filter(|qso| qso.award_entity() == Some(dxcc)) {
             result.entity_worked = true;
             result.entity_confirmed |= qso.confirmed;
             let same_band = qso.band.eq_ignore_ascii_case(band);
@@ -235,6 +236,10 @@ impl AwardIndex {
 }
 
 impl Qso {
+    fn award_entity(&self) -> Option<u16> {
+        self.dxcc.filter(|&code| code != 0)
+    }
+
     fn key(&self) -> (String, String, String, String, String) {
         (
             self.call.clone(),
@@ -280,7 +285,6 @@ impl Qso {
             || !self.date.bytes().all(|c| c.is_ascii_digit())
             || !matches!(self.time.len(), 4 | 6)
             || !self.time.bytes().all(|c| c.is_ascii_digit())
-            || self.dxcc == Some(0)
             || self.cq_zone.is_some_and(|n| !(1..=40).contains(&n))
             || self
                 .state

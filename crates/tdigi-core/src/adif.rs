@@ -213,6 +213,37 @@ mod tests {
     }
 
     #[test]
+    fn explicit_no_entity_keeps_the_contact_without_awarding_its_prefix() {
+        let countries = CountryFile::bundled();
+        let fields = "<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8<QSL_RCVD:1>Y";
+        let input = format!("<CALL:4>W1AW{fields}<DXCC:1>0<EOR><CALL:6>9V1ABC{fields}<EOR>");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        AwardStore::default()
+            .merge_and_save(&path, parse(&input, &countries).unwrap())
+            .unwrap();
+        let mut store = AwardStore::load(&path).unwrap();
+        let index = store.index();
+        assert_eq!(store.qsos().count(), 2);
+        assert!(store.qsos().any(|q| q.call == "W1AW" && q.confirmed));
+        for (code, confirmed) in [(0, false), (291, false), (381, true)] {
+            let status = store.status(code, "20m", "FT8");
+            assert_eq!(status.entity_worked, confirmed, "{code}");
+            assert_eq!(status.band_mode_confirmed, confirmed, "{code}");
+            assert_eq!(index.status(code, "20m", "FT8"), status);
+        }
+
+        // A later import must not attach the confirmation to a different entity.
+        let conflicting = format!("<CALL:4>W1AW{fields}<DXCC:3>291<EOR>");
+        assert!(
+            store
+                .merge(parse(&conflicting, &countries).unwrap())
+                .is_err()
+        );
+        assert!(!store.status(291, "20m", "FT8").entity_worked);
+    }
+
+    #[test]
     fn qrz_log_id_is_preserved_for_confirmation_matching() {
         let countries = CountryFile::bundled();
         let input = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8<APP_QRZLOG_LOGID:9>123456789<STATE:2>CT<CQZ:1>5<GRIDSQUARE:4>FN31<EOR>";
