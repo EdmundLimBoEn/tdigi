@@ -44,7 +44,7 @@ All counts below are local Linux passes. The three release figures cover
 the non-desktop workspace, custom-protocol desktop, and full workspace
 with SoapySDR. Each PR gives its exact commands and untested areas.
 Every listed branch passed the build, formatting, strict Clippy checks
-and 29 JavaScript tests.
+and all JavaScript tests (29 on main, 30 on #71).
 
 | Change | Base | Debug workspace | Release tests | Direct check |
 | --- | --- | ---: | --- | --- |
@@ -68,6 +68,8 @@ and 29 JavaScript tests.
 | [#68 Speaker shutdown](https://github.com/EdmundLimBoEn/tdigi/pull/68) | `7a47238` | 371 | 306 / 64 / 379 | A native write blocked in an ALSA FIFO. Finish returned in 1.1 s, drop in 1 s. The driver exited once the reader resumed. |
 | [#69 WSJT-X UDP settings](https://github.com/EdmundLimBoEn/tdigi/pull/69) | `7a47238` | 374 | 306 / 67 / 382 | A full queue used to discard destination changes. With delayed UDP, the old listener received Close and the new listener received on-air data. All 400 stress trials passed. |
 | [#70 JS8 startup cancellation](https://github.com/EdmundLimBoEn/tdigi/pull/70) | `7a47238` | 371 | 307 / 63 / 379 | Interrupted version, help and WAV probes across three session paths. All 27 trials returned within 31 ms, with no stranded processes. Five additional decoder tests passed. |
+| [#71 PSK Reporter consent](https://github.com/EdmundLimBoEn/tdigi/pull/71) | `7a47238` | 371 | 306 / 64 / 379 | A stale edit re-enabled reporting and sent a 200-byte packet on main. The loopback listener stayed silent after the fix. Correcting a field preserves edits with reporting off. |
+| [#72 USB passband bounds](https://github.com/EdmundLimBoEn/tdigi/pull/72) | `7a47238` | 371 | 307 / 63 / 379 | Six of 37 boundary cases exposed a panic or wrapping. Both builds now match all 37 cases and 512 seeded inputs, including usable edge retunes. |
 
 ## Progress
 
@@ -414,10 +416,36 @@ and 29 JavaScript tests.
   settings PRs. A corrected opt-out can retry with a stale revision
   after field validation fails. A hidden KiwiSDR receiver can block
   a band with its working frequency disabled. Testing both cases.
+- **16 Dec, verification.** All ten GitHub checks passed on #65–67.
+  Ubuntu smoke on #66 hit the same Python package 404 as #64. The
+  unchanged rerun passed. In an isolated signed APT repository the
+  proposed refresh recovered when a replacement package appeared. It
+  still failed on a persistent 404, either index update failing, a bad
+  signature, invalid package data and an installer error. Docker access
+  is unavailable here. The local test installed only a marker under
+  a temporary root and left all 15 required packages unchanged.
+- **16 Dec, draft recovery.** The initially stale opt-out retry now
+  saves the corrected grid and antenna, without re-enabling consent.
+  An old enabled draft still fails after two retries. A failed write
+  may leave earlier consent on disk. The new frontend test runs with
+  in-memory form controls. No visual changes.
+- **16 Dec, integration.** Moved several ADIF regressions and the CLI
+  receiver documentation to avoid conflicting insertions. #67 and
+  #70 need both `check_decoder_record` and `Cancelled` in the JS8
+  imports when combined. The CLI catalog listed five drivers without
+  loading a receiver module. Scanning the test module found 19 devices.
+- **16 Dec, decode gaps.** Real jt9 returned four messages for 15 seconds
+  of simultaneous FT8 and FT4. Reporting a gap at the very end left just
+  the first FT4 message. Testing the USB filter drain at this boundary,
+  with a one-sample-short control. Two additional checks cover shrinking
+  IQ files and reader cleanup after a decoder process exits.
+- **16 Dec, RF range.** Kept the checked dial and upper transition
+  together in the capture state. The tuner can still select the final
+  valid interval. This was tested with file replay and simulated tuning,
+  without hardware.
 
 ## Next
 
-Finish the independent replay-audio and RF range checks. Retest opt-out
-recovery and dormant receivers. Check JS8-only live retunes without jt9.
-Continue with reconnect timing, saved profiles, CLI gaps and ADIF imports.
-About 24 GiB remains free.
+Verify replay audio, KiwiSDR access limits and retry timing. Continue
+with the AppImage dependency checks, hidden receivers, CLI discovery,
+decoder errors and parser tests. About 23 GiB remains free.
