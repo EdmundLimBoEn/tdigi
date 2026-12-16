@@ -482,18 +482,18 @@ impl KiwiIqSource {
             return Ok(());
         }
         let frame = decode_snd(bytes)?;
+        let count = frame.samples.len();
+        if count == 0 {
+            return Ok(());
+        }
         self.last_iq = Instant::now();
         if self.awaiting_boundary {
             if frame.flags & NEW_FREQ == 0 {
-                self.discarded += self.clock.output_count(frame.samples.len() as u64);
+                self.discarded += self.clock.output_count(count as u64);
                 return Ok(());
             }
             self.awaiting_boundary = false;
             self.provenance = CentreProvenance::Verified;
-        }
-        let count = frame.samples.len();
-        if count == 0 {
-            return Ok(());
         }
         let previous = self
             .last_frame
@@ -1672,6 +1672,37 @@ mod tests {
     }
 
     #[test]
+    fn websdr_empty_snd_cannot_postpone_inactivity_timeout() {
+        let mock = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "14074.000",
+            )?;
+            push(socket, Message::binary(snd(0x8c, 1, &[(100, -100)])))
+        });
+        let cancel = Cancel::default();
+        let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+        source.read_block(&cancel).unwrap().unwrap();
+        let expired = source.last_iq - Duration::from_secs(21);
+        source.last_iq = expired;
+        for (flags, seq) in [(0x88, 2), (0x08, u32::MAX), (0x8c, 0)] {
+            source.ingest_snd(&snd(flags, seq, &[])).unwrap();
+        }
+        for flags in [0x80, 0x98] {
+            assert!(source.ingest_snd(&snd(flags, 1, &[])).is_err());
+        }
+        assert_eq!(source.last_iq, expired);
+        assert_eq!(
+            source.read_next(&cancel).unwrap_err().to_string(),
+            TIMEOUT_ERROR
+        );
+        drop(source);
+        assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
     fn websdr_handshake_decodes_le_iq_reports_gap_and_confirms_freq() {
         let mock = serve(|socket| {
             expect_handshake(
@@ -1680,7 +1711,10 @@ mod tests {
                 "SET ident_user=N0CALL",
                 "14074.000",
             )?;
+            push(socket, Message::binary(snd(0x0c, u32::MAX, &[])))?;
+            push(socket, Message::binary(snd(0x88, 0, &[(99, -99)])))?;
             push(socket, Message::binary(snd(0x8c, 1, &[(100, -100)])))?;
+            push(socket, Message::binary(snd(0x88, 2, &[])))?;
             push(socket, Message::binary(snd(0x88, 3, &[(100, -100)])))?;
             Ok(())
         });
@@ -1727,7 +1761,9 @@ mod tests {
             push(socket, Message::binary(snd(0x88, 2, &[(99, -99)])))?;
             let line = read_text(socket)?;
             *record.lock().unwrap() = line;
-            push(socket, Message::binary(snd(0x8c, 3, &[(50, -50)])))?;
+            push(socket, Message::binary(snd(0x8c, 3, &[])))?;
+            push(socket, Message::binary(snd(0x88, 4, &[(98, -98)])))?;
+            push(socket, Message::binary(snd(0x8c, 5, &[(50, -50)])))?;
             Ok(())
         });
         let cancel = Cancel::default();
