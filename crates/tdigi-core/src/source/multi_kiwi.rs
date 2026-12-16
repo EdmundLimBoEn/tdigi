@@ -180,6 +180,18 @@ impl MultiKiwiSource {
         session_id: u64,
         decoder: &Path,
         depth: Depth,
+        consume: impl FnMut(MultiKiwiEvent),
+    ) -> Result<SessionStats> {
+        self.run_with_stability_clock(cancel, session_id, decoder, depth, Instant::now, consume)
+    }
+
+    fn run_with_stability_clock(
+        self,
+        cancel: &Cancel,
+        session_id: u64,
+        decoder: &Path,
+        depth: Depth,
+        now: impl Fn() -> Instant + Copy + Send,
         mut consume: impl FnMut(MultiKiwiEvent),
     ) -> Result<SessionStats> {
         let (tx, rx) = mpsc::sync_channel(128);
@@ -216,7 +228,6 @@ impl MultiKiwiSource {
                         status.retry_in_ms = None;
                         latest.lock().unwrap().statuses.push(status.clone());
                         let attempt = cancel.child();
-                        let started = Instant::now();
                         let result = (|| -> Result<()> {
                             let source = KiwiIqSource::connect(plan.receiver.clone(), &attempt)?;
                             status.center_hz = source.info().rf_center_hz;
@@ -227,6 +238,7 @@ impl MultiKiwiSource {
                                 decoder,
                                 depth,
                             )?;
+                            let connected_at = now();
                             status.phase = ConnectionPhase::Connected;
                             status.error = None;
                             latest.lock().unwrap().statuses.push(status.clone());
@@ -281,15 +293,15 @@ impl MultiKiwiSource {
                                 },
                                 Some(&mut observer),
                             );
+                            if now().duration_since(connected_at) >= retry.stable {
+                                delay = retry.initial;
+                            }
                             add_stats(&mut total, progress.snapshot());
                             result?;
                             Err("Receiver disconnected. Retrying this slice.".into())
                         })();
                         if cancel.is_cancelled() {
                             break;
-                        }
-                        if started.elapsed() >= retry.stable {
-                            delay = retry.initial;
                         }
                         status.phase = if result
                             .as_ref()
