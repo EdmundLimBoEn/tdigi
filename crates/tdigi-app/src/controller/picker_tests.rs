@@ -824,6 +824,141 @@ fn settings_consent_is_identity_bound_and_revoked_even_when_save_fails() {
     assert!(!controller.0.lock().unwrap().reporter.status().enabled);
 }
 
+fn imported_rtl_plan(endpoint: &str) -> String {
+    include_str!("../../../../examples/m1-rtl-tcp.yaml")
+        .replace("127.0.0.1:1234", endpoint)
+        .replace("name: ft8", "name: imported-ft8")
+        .replace(
+            "decoder: jt9}]",
+            "decoder: jt9}, {name: imported-ft4, mode: FT4, offset_hz: 31000, decoder: jt9}]",
+        )
+}
+
+#[test]
+fn receiver_edits_preserve_hidden_imported_slices() {
+    use tdigi_core::{config::Slice, decoder::Mode};
+
+    for (hidden, visible, offset_hz, ft4_offset) in [
+        (Mode::Ft4, "imported-ft8", 24_000, 31_000),
+        (Mode::Ft8, "imported-ft4", 32_000, 32_000),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let saved = temp.path().join("config.yaml");
+        let yaml = temp.path().join("custom.yaml");
+        fs::write(&yaml, imported_rtl_plan("127.0.0.1:1234")).unwrap();
+        let controller = Controller::default().with_settings_smoke(true);
+        controller.configure_startup(saved.clone());
+        controller
+            .select_source(
+                0,
+                Selection::File {
+                    config_path: yaml.clone(),
+                },
+            )
+            .unwrap();
+        let mut view = controller.settings_view();
+        view.settings.decode.hidden_modes = vec![hidden];
+        controller
+            .apply_settings(view.revision, view.settings)
+            .unwrap();
+        let edited = controller
+            .set_receiver(
+                controller.status().config_revision,
+                Receiver {
+                    offset_hz,
+                    ..receiver(2_048_000, 14_050_000)
+                },
+            )
+            .unwrap();
+        let active = edited.requested.unwrap();
+        assert_eq!(active.slices.len(), 1);
+        assert_eq!(active.slices[0].name, visible);
+        assert_eq!(active.offset_hz, offset_hz);
+
+        let check_plan = |slices: &[Slice]| {
+            assert_eq!(
+                slices
+                    .iter()
+                    .map(|s| (s.name.as_str(), s.mode, s.offset_hz, s.decoder.as_str()))
+                    .collect::<Vec<_>>(),
+                [
+                    ("imported-ft8", Mode::Ft8, 24_000, "jt9"),
+                    ("imported-ft4", Mode::Ft4, ft4_offset, "jt9"),
+                ]
+            );
+        };
+        let mut persisted = Settings::load(&saved, true).unwrap();
+        assert_eq!(persisted.decode.hidden_modes, [hidden]);
+        let Some(ReceivePlan::Explicit { slices }) = &persisted.receive_plan else {
+            panic!("imported plan must remain explicit");
+        };
+        check_plan(slices);
+        persisted.decode.hidden_modes.clear();
+        controller
+            .apply_settings(edited.config_revision, persisted)
+            .unwrap();
+        let restored = Applied::restore(&saved, &Cancel::new()).unwrap().unwrap();
+        assert_eq!(restored.path, Some(yaml));
+        assert!(matches!(restored.requested().gain, Some(GainSetting::ManualDb(db)) if db == 19.7));
+        check_plan(&restored.config.slices);
+    }
+}
+
+#[test]
+fn offset_edit_keeps_a_hidden_secondary_in_an_explicit_plan() {
+    use tdigi_core::{config::Source, decoder::Mode};
+
+    let temp = tempfile::tempdir().unwrap();
+    let saved = temp.path().join("config.yaml");
+    let yaml = temp.path().join("explicit.yaml");
+    fs::write(
+        &yaml,
+        r#"version: 1
+swl: true
+source:
+  type: web_sdr
+  url: "ws://first.example:8073"
+  rate: 12000
+  freq_hz: 14075000
+  opted_in: true
+  extra_slices:
+    - url: "ws://second.example:8073"
+      center_hz: 14030000
+      slices: [{name: morse, mode: CW, decoder: cw, offset_hz: 0}]
+receive_plan: {kind: explicit, slices: [{name: dig, mode: FT8, decoder: jt9, offset_hz: -1000}]}
+decode: {hidden_modes: [CW]}
+"#,
+    )
+    .unwrap();
+    let controller = Controller::default().with_settings_smoke(true);
+    controller.configure_startup(saved.clone());
+    let initial = controller
+        .select_source(0, Selection::File { config_path: yaml })
+        .unwrap();
+    assert_eq!(initial.requested.unwrap().slices.len(), 1);
+    let edited = controller
+        .set_receiver(
+            initial.config_revision,
+            Receiver {
+                rate_hz: 12_000,
+                center_hz: 14_075_000,
+                offset_hz: -1_500,
+                gain: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(edited.requested.unwrap().dial_hz, 14_073_500);
+    let mut profile = Settings::load(&saved, true).unwrap();
+    profile.decode.hidden_modes.clear();
+    let Source::WebSdr { extra_slices, .. } = profile.runtime().unwrap().source else {
+        panic!("expected KiwiSDR");
+    };
+    assert_eq!(extra_slices.len(), 1);
+    assert_eq!(extra_slices[0].url, "ws://second.example:8073");
+    assert_eq!(extra_slices[0].slices[0].mode, Mode::Cw);
+    assert_eq!(extra_slices[0].center_hz, 14_030_000);
+}
+
 #[test]
 fn restored_import_keeps_named_slices_when_gain_changes() {
     let temp = tempfile::tempdir().unwrap();
@@ -832,17 +967,7 @@ fn restored_import_keeps_named_slices_when_gain_changes() {
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = socket.local_addr().unwrap().to_string();
     drop(socket);
-    fs::write(
-        &yaml,
-        include_str!("../../../../examples/m1-rtl-tcp.yaml")
-            .replace("127.0.0.1:1234", &endpoint)
-            .replace("name: ft8", "name: imported-ft8")
-            .replace(
-                "decoder: jt9}]",
-                "decoder: jt9}, {name: imported-ft4, mode: FT4, offset_hz: 31000, decoder: jt9}]",
-            ),
-    )
-    .unwrap();
+    fs::write(&yaml, imported_rtl_plan(&endpoint)).unwrap();
     let controller = Controller::default();
     controller.configure_startup(saved.clone());
     let state = controller
