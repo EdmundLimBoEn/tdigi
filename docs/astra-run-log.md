@@ -75,6 +75,7 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#75 Refresh stale Ubuntu package indexes](https://github.com/EdmundLimBoEn/tdigi/pull/75) | `7a47238` | 370 | 306 / 63 / 378 | Tested eight cases with real APT and a signed local repository. One install after a stale URL, no repeat of a failed install. Docker socket unavailable. |
 | [#76 Keep hidden imported slices](https://github.com/EdmundLimBoEn/tdigi/pull/76) | `7a47238` | 372 | 306 / 65 / 380 | Gain and offset edits retained the complete plan on disk. Re-enabled FT8 and FT4 and recovered a hidden KiwiSDR URL and CW tuning. |
 | [#77 Time connected KiwiSDR capture](https://github.com/EdmundLimBoEn/tdigi/pull/77) | `7a47238` | 371 | 307 / 63 / 379 | Two loopback streams gave 2, 4, 2 second reconnect waits. Held a decoder past 30 s after 19 s of capture. All 50 loaded runs passed. |
+| [#78 Retain hidden KiwiSDR receivers](https://github.com/EdmundLimBoEn/tdigi/pull/78) | `7a47238` | 377 | 312 / 64 / 385 | A hidden receiver survived a band change and restart. Disabled or absent dials stay idle. Primary visibility and shared-slot checks still apply. |
 
 ## Progress
 
@@ -518,9 +519,25 @@ and all JavaScript tests (29 on main, 30 on #71).
   checks. #73 had an Ubuntu index size mismatch before the
   install step. Reran that job unchanged. This failure occurred one
   step earlier than the superseded package URLs covered by #75.
+- **16 Dec, [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78).**
+  Use the full saved receiver list when changing bands. A hidden
+  secondary keeps its focus when 40 m CW is disabled or 160 m lacks
+  an FT4 working frequency. The desktop restored the secondary URL
+  and CW at 7.0293 MHz. Retain #70’s cancellable availability check
+  when combining the changes in the settings resolver.
+- **16 Dec, Ubuntu.** #74 passed all ten hosted checks. #73 passed
+  the previously failing index read but then hit a Python package
+  404. Reran the failed job. An equivalent 20-byte short index on
+  a signed local mirror failed with exit 100 on the first #75
+  revision. The follow-up recovered when the index became consistent.
+  Permanent cases still failed, including bad signatures and payloads.
+- **16 Dec, logbook.** Loopback QRZ replies offering 251 contacts
+  and returning 250 were accepted. A short list of confirmation IDs
+  was also accepted. Both can replace a good cache with incomplete
+  data. Checking page totals and stale desktop writes independently.
 
 ## Next
 
-Verify saved KiwiSDR band plans, finite sample limits and complete
-decodes next to audio gaps. Reproduce the Ubuntu index mismatch with
-a local signed mirror. Check the CLI CQ filter on both live paths.
+Verify the earlier index failure on #75 alongside the IQ range and
+gap fixes. Reject incomplete logbook pages and check simultaneous
+local writers with disposable profiles. Continue the CLI work.
