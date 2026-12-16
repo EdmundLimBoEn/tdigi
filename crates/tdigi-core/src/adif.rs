@@ -100,7 +100,7 @@ fn to_qso(fields: &HashMap<String, String>, countries: &CountryFile) -> crate::R
                 .get(*key)
                 .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
         });
-    Ok(Qso {
+    let qso = Qso {
         call,
         date: required("QSO_DATE")?,
         time: required("TIME_ON")?,
@@ -115,7 +115,9 @@ fn to_qso(fields: &HashMap<String, String>, countries: &CountryFile) -> crate::R
             .map(|s| s.parse())
             .transpose()?,
         grid: fields.get("GRIDSQUARE").cloned(),
-    })
+    };
+    qso.validate_timestamp()?;
+    Ok(qso)
 }
 
 /// ADI header as WSJT-X writes it before a Logged ADIF record.
@@ -209,6 +211,49 @@ mod tests {
             "<CALL:1>é<EOR>",
         ] {
             assert!(parse(input, &countries).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn imported_utc_must_exist_and_keep_its_reported_precision() {
+        let countries = CountryFile::bundled();
+        let record = |date: &str, clock: &str| {
+            format!(
+                "<CALL:4>W1AW<QSO_DATE:{}>{date}<TIME_ON:{}>{clock}<BAND:3>20M<MODE:3>FT8<EOR>",
+                date.len(),
+                clock.len()
+            )
+        };
+        let valid = record("20000229", "235959") + &record("19300101", "0000");
+        let contacts = parse(&valid, &countries).unwrap();
+        assert_eq!(contacts.len(), 2);
+        assert_eq!(contacts[0].date, "20000229");
+        assert_eq!(contacts[0].time, "235959");
+        assert_eq!(contacts[1].time, "0000");
+        for date in [
+            "19291231",
+            "20230001",
+            "20230229",
+            "21000229",
+            "20260431",
+            "20261301",
+            "20261200",
+            "2026121",
+            "202612010",
+            "2026-101",
+        ] {
+            assert!(
+                parse_records(&(valid.clone() + &record(date, "1234")), &countries).is_err(),
+                "{date}"
+            );
+        }
+        for clock in [
+            "0", "120", "12000", "2400", "1260", "235960", "1200000", "12:3",
+        ] {
+            assert!(
+                parse(&record("20261201", clock), &countries).is_err(),
+                "{clock}"
+            );
         }
     }
 
