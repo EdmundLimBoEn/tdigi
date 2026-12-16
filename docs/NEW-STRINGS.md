@@ -1,5 +1,13 @@
 # New or changed user-facing strings
 
+## CLI audio input discovery
+
+| Key | Placeholder | Context |
+| --- | --- | --- |
+| `cli.list_audio_inputs` | List audio input IDs and names as JSON, then exit | Help for `--list-audio-inputs`. |
+| `cli.audio_input_info` | Show the default sample rate and channel count for one input as JSON, then exit | Help for `--audio-input-info ID`. |
+| `cli.audio_input_build` | Build tdigi-cli with --features audio-input to inspect audio inputs. | Discovery requested in a build without the feature. |
+
 ## Transmit controls
 
 Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core/src/transmit/text.rs` and `TX_TEXT` in `crates/tdigi-app/ui/transmit.js`.
