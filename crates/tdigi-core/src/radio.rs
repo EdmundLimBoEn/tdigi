@@ -5,6 +5,7 @@ use serde::Serialize;
 pub mod audio;
 #[cfg(feature = "audio-input")]
 pub mod audio_input;
+pub mod ic705;
 pub mod ic7760;
 pub mod icom;
 pub mod interfaces;

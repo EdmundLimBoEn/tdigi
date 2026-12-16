@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 
 pub const BROADCAST: u8 = 0x00;
 pub const DEFAULT_CONTROLLER: u8 = 0xe0;
+/// Icom IC-705 CI-V Reference Guide, p. 2, <https://www.icomjapan.com/support/manual/3064/>.
+pub const IC_705_ADDRESS: u8 = 0xa4;
 pub const OK: u8 = 0xfb;
 pub const NG: u8 = 0xfa;
 const PREAMBLE: u8 = 0xfe;
@@ -43,7 +45,7 @@ pub const MODELS: &[Model] = &[
     },
     Model {
         name: "IC-705",
-        default_address: None,
+        default_address: Some(IC_705_ADDRESS),
     },
     Model {
         name: "IC-9700",

@@ -18,7 +18,7 @@ TDIGI currently receives IQ from files, `rtl_tcp`, KiwiSDR, Web-888, and SoapySD
 | [Icom IC-7760](radios/IC-7760.md) | Controller USB audio/CI-V, deck LAN and dedicated USB 3 I/Q. One Main or Sub I/Q stream at 1.92 Msample/s, 1.66 MHz bandwidth. | USB or LAN audio plus CI-V PTT. I/Q TX **UNVERIFIED**. | H serial model 3092; network model 3099 is Hamlib master 5.x. Icom Windows USB I/Q package; other platforms and licence clearance **UNVERIFIED**. **P0: Edmund's day-one test rig.** | **Yes, radio:** independent Main/Sub on different bands, headphone Main/Sub can be separated. USB and LAN stereo channel mapping **UNVERIFIED**; one I/Q stream selects Main or Sub. [Details](radios/IC-7760.md#hardware-and-signal-paths). |
 | Icom IC-7300, [USB settings](https://www.icomjapan.com/support/manual/2574/) | USB audio and serial. Exported RX I/Q and rate **UNVERIFIED**; need an Icom I/Q-port specification. The USB codec is not proof of I/Q. | USB audio plus CI-V PTT is the intended digital-mode path; confirm data-mode routing against the manual. I/Q TX **UNVERIFIED**. | H; L/W/M, model-specific audio/serial setup **UNVERIFIED**; Windows [Icom USB driver](https://www.icomjapan.com/support/firmware_driver/1974/). P1: common CAT plus audio test target. | Separate simultaneously tunable host streams **UNVERIFIED**. |
 | Icom [IC-7610](https://www.icomjapan.com/lineup/products/IC-7610/) | USB audio and serial plus separate USB 2 I/Q port. RX I/Q yes, firmware 1.20+; rate **UNVERIFIED**, see [I/Q port guide](https://www.icomjapan.com/support/manual/1792/) and [Icom package](https://www.icomjapan.com/support/firmware_driver/1956/). | USB audio plus [CI-V](https://www.icomjapan.com/support/manual/1745/) PTT; TX I/Q **UNVERIFIED**. LAN remote audio/control also exists. | H for CAT; vendor I/Q package for HDSDR, Windows. Linux/macOS I/Q driver **UNVERIFIED**. P2: a real I/Q port, but its driver and licence constrain portability. | **Yes, radio:** two independent receivers on different bands. Separate host audio/I/Q channels and routing **UNVERIFIED**; [Hamlib](https://github.com/Hamlib/Hamlib/blob/master/rigs/icom/ICOM.md) describes stereo LAN for dual receivers generally. |
-| Icom [IC-705](https://www.icomjapan.com/lineup/products/IC-705/) | USB audio, serial, Wi-Fi. RX I/Q export and rate **UNVERIFIED**; Icom describes USB as COM plus audio. | USB audio and [CI-V](https://www.icomjapan.com/support/manual/3064/) PTT; I/Q TX **UNVERIFIED**. | H; L/W/M candidate, individual audio/serial support **UNVERIFIED**; [Windows USB driver](https://www.icomjapan.com/support/firmware_driver/4768/). P1: portable audio/CAT test target. | Independent simultaneous band streams **UNVERIFIED**. |
+| Icom [IC-705](https://www.icomjapan.com/lineup/products/IC-705/) | USB audio, serial, Wi-Fi. RX I/Q export and rate **UNVERIFIED**; Icom describes USB as COM plus audio. | USB audio and [CI-V](https://www.icomjapan.com/support/manual/3064/) PTT; I/Q TX **UNVERIFIED**. | H; L/W/M candidate, individual audio/serial support **UNVERIFIED**; [Windows USB driver](https://www.icomjapan.com/support/firmware_driver/4768/). P1: [native CI-V control](#ic-705-native-control) tested in simulation. Audio and hardware checks pending. | Independent simultaneous band streams **UNVERIFIED**. |
 | Icom [IC-9700](https://www.icomjapan.com/lineup/products/IC-9700/) | USB audio/serial and LAN. RX I/Q export and rate **UNVERIFIED**; scope output is not evidence of streamed I/Q. | Audio plus [CI-V](https://www.icomjapan.com/support/manual/2161/) PTT; I/Q TX **UNVERIFIED**. | H; L/W/M candidate, device audio support **UNVERIFIED**; [Windows USB driver](https://www.icomjapan.com/support/firmware_driver/1974/). P1: VHF/UHF CAT and audio. | **Yes, radio:** simultaneous reception on two bands; [Hamlib network guide](https://github.com/Hamlib/Hamlib/blob/master/rigs/icom/ICOM.md) documents stereo dual-receiver streaming. USB mapping **UNVERIFIED**. |
 | Icom [IC-905](https://www.icomjapan.com/lineup/products/IC-905/) | USB-C and remote control. RX I/Q export/rate and host audio routing **UNVERIFIED**; the 50 MHz scope is a display span. | Audio TX route **UNVERIFIED**; [CI-V](https://www.icomjapan.com/support/manual/3792/) and PTT capability require model test. | H; L/W/M candidate, device support **UNVERIFIED**; [Windows USB driver](https://www.icomjapan.com/support/firmware_driver/4768/). P2: microwave rig, fewer likely testers. | Independent host streams on separate bands **UNVERIFIED**. |
 | Kenwood [TS-890S](https://www.kenwood.com/usa/com/amateur/ts-890s/) | USB/serial and network controls; exact host I/Q output/rate **UNVERIFIED**. [Manuals](https://www.kenwood.com/usa/com/amateur/ts-890s/support.html). | Audio plus Kenwood CAT/PTT is the candidate; exact USB data routing and I/Q TX **UNVERIFIED**. | H; L/W/M candidate; per-OS driver and audio support **UNVERIFIED**. P1: supported CAT rig. | Independent simultaneous band streams **UNVERIFIED**. |
@@ -78,6 +78,40 @@ The licence conclusions below concern the identified files and versions, not eve
 GPL-2.0-only code cannot be incorporated into a GPL-3.0-or-later combined work; GPL-2.0-or-later permits choosing GPL-3. The presence of a GPL-2 licence text alone does not establish either grant. Independent programs communicating over a protocol require a separate combination analysis; a subprocess or dynamic load is not an automatic legal exemption.
 
 For SDRplay, a user-installed SDK behind a separately installed Soapy module is a possible operational arrangement. It does **not** by itself establish that distributing a GPL executable designed to load that module and proprietary SDK is compliant, or that TDIGI's free-dependencies policy permits it. Do not bundle the SDK or advertise distribution clearance without checking its actual terms and the complete linkage/distribution arrangement. A truly independent service over a documented protocol is another design to evaluate, not an automatic exemption.
+
+## IC-705 native control
+
+`tdigi_core::radio::ic705::Ic705` implements `RigControl`, `ReceiverControl`
+and `MeterControl`. It appears in `registry::control_manifests()` as `ic705`.
+Use the CI-V serial port (USB A), the station's baud setting and the configured
+radio address. The default is `A4` and TDIGI uses controller `E0`.
+See [Icom's CI-V guide](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf)
+and [USB and CI-V settings](https://www.icomeurope.com/wp-content/uploads/2024/06/IC-705_ENG_IM_Basic_7.pdf#page=69).
+
+```rust
+use tdigi_core::radio::{ic705::{ADDRESS, Ic705}, icom::SerialTransport};
+
+fn read_dial(port: &str, baud: u32) -> tdigi_core::Result<u64> {
+    let serial = SerialTransport::open(port, baud)?;
+    Ic705::new(serial, ADDRESS)?.frequency()
+}
+```
+
+- The receiver IDs `selected` and `unselected` follow the front-panel VFO
+  selection. Either can be A or B. Only the selected VFO has meters. DATA
+  uses `Off` and `Data1` for the radio's off/on flag. A full mode change
+  includes filter 1, 2 or 3. Power and meter levels are raw values from
+  0 to 255. The split flag cannot represent repeater duplex, so a duplex
+  reply returns an error. State reads are separate transactions.
+- Commands have a two-second deadline and no retries. A timed-out write
+  may have reached the radio. Reconnect and resynchronize before reading back
+  state after a timeout, collision or transport error.
+- Linux tests use simulated byte streams, a pseudo-terminal and TCP loopback.
+  Run `cargo test --locked -p tdigi-core --lib radio::ic705`. No physical
+  IC-705, firmware version, USB connection, audio route or RF operation has
+  been verified. The adapter reads TX status only. It supplies no PTT
+  provider, audio, I/Q or new source-picker entry. TCP here means a raw
+  CI-V bridge. Native Wi-Fi sessions are outside this adapter.
 
 ## Recommended build order
 
