@@ -13,7 +13,7 @@ use std::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 use tdigi_core::{
@@ -24,6 +24,7 @@ use tdigi_core::{
 const CAPACITY_MS: usize = 60;
 const PREFILL_MS: usize = 25;
 const PCM_CHUNK_MS: usize = 5;
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 struct Frame {
     sample: AtomicU32,
@@ -324,29 +325,37 @@ pub struct CpalSink {
     rate: u32,
     epoch: Option<u64>,
     drift: Option<Drift>,
-    stop: Option<mpsc::Sender<()>>,
-    stream_thread: Option<JoinHandle<()>>,
+    stop: Option<mpsc::Sender<mpsc::Sender<()>>>,
 }
 
 impl CpalSink {
     pub fn open(live: bool, output: String) -> Result<Self> {
+        Self::open_with(live, move || open_stream(&output))
+    }
+
+    fn open_with<S>(
+        live: bool,
+        open: impl FnOnce() -> Result<(Arc<PcmQueue>, u32, S)> + Send + 'static,
+    ) -> Result<Self> {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let (stop_tx, stop_rx) = mpsc::channel();
+        let (stop_tx, stop_rx) = mpsc::channel::<mpsc::Sender<()>>();
 
         // The stream stays on its owning backend thread (also on WASAPI).
-        let stream_thread = thread::Builder::new().name("speaker-output".into()).spawn(
-            move || match open_stream(&output) {
+        thread::Builder::new()
+            .name("speaker-output".into())
+            .spawn(move || match open() {
                 Ok((queue, rate, stream)) => {
-                    if ready_tx.send(Ok((queue, rate))).is_ok() {
-                        let _ = stop_rx.recv();
+                    if ready_tx.send(Ok((queue, rate))).is_ok()
+                        && let Ok(closed) = stop_rx.recv()
+                    {
+                        drop(stream);
+                        let _ = closed.send(());
                     }
-                    drop(stream);
                 }
                 Err(err) => {
                     let _ = ready_tx.send(Err(err));
                 }
-            },
-        )?;
+            })?;
         let (queue, rate) = ready_rx.recv_timeout(Duration::from_secs(3))??;
         let drift = if live { Some(Drift::new(rate)?) } else { None };
 
@@ -356,7 +365,6 @@ impl CpalSink {
             epoch: None,
             drift,
             stop: Some(stop_tx),
-            stream_thread: Some(stream_thread),
         })
     }
 
@@ -364,10 +372,12 @@ impl CpalSink {
         self.queue.stopped.store(true, Ordering::Release);
         self.queue.invalidate();
         if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(thread) = self.stream_thread.take() {
-            let _ = thread.join();
+            // CPAL can block in a native write even after the queue is silent.
+            // Wait for ordinary teardown without tying session exit to the driver.
+            let (closed, wait) = mpsc::channel();
+            if stop.send(closed).is_ok() {
+                let _ = wait.recv_timeout(CLOSE_TIMEOUT);
+            }
         }
     }
 }
@@ -661,6 +671,60 @@ mod tests {
     }
 
     #[test]
+    fn stalled_device_close_releases_the_session_and_silences_pending_pcm() {
+        struct BlockedDevice {
+            closing: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+            closed: mpsc::Sender<()>,
+        }
+        impl Drop for BlockedDevice {
+            fn drop(&mut self) {
+                let _ = self.closing.send(());
+                let _ = self.release.recv();
+                let _ = self.closed.send(());
+            }
+        }
+
+        let timeout = Duration::from_secs(5);
+        for finish in [false, true] {
+            let (closing, started) = mpsc::channel();
+            let (resume, release) = mpsc::channel();
+            let (closed, finished) = mpsc::channel();
+            let mut sink = CpalSink::open_with(false, move || {
+                Ok((
+                    queue(48_000, 480),
+                    48_000,
+                    BlockedDevice {
+                        closing,
+                        release,
+                        closed,
+                    },
+                ))
+            })
+            .unwrap();
+            sink.write_mono(1, &[0.5; 1300]).unwrap();
+            let mut consumer = Consumer::new(Arc::clone(&sink.queue));
+            let (done, session) = mpsc::channel();
+            let caller = thread::spawn(move || {
+                if finish {
+                    sink.finish().unwrap();
+                }
+                drop(sink);
+                done.send(()).unwrap();
+            });
+            started.recv_timeout(timeout).unwrap();
+            let mut samples = [1.0_f32; 480];
+            consumer.render(&mut samples, 1);
+            assert_eq!(samples, [0.0; 480]);
+            let returned = session.recv_timeout(timeout);
+            resume.send(()).unwrap();
+            finished.recv_timeout(timeout).unwrap();
+            caller.join().unwrap();
+            returned.expect("session waited for the blocked driver");
+        }
+    }
+
+    #[test]
     fn stale_sink_epochs_and_device_errors_are_reported() {
         let queue = queue(48_000, 480);
         let mut sink = CpalSink {
@@ -669,7 +733,6 @@ mod tests {
             epoch: None,
             drift: None,
             stop: None,
-            stream_thread: None,
         };
         let mut consumer = Consumer::new(Arc::clone(&queue));
         let report = sink.write_mono(2, &vec![0.5; 1300]).unwrap();
