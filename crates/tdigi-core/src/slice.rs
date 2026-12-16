@@ -7,7 +7,7 @@ use rubato::{FftFixedInOut, Resampler};
 
 use crate::{
     Result,
-    source::{IqBlock, validate_rate},
+    source::{IqBlock, validate_iq_sample, validate_rate},
 };
 
 pub const AUDIO_RATE_HZ: u32 = 12_000;
@@ -94,13 +94,7 @@ impl UsbSlice {
         if block.first_index != self.next_input {
             return Err("discontinuous IQ block; start a new slice".into());
         }
-        if block
-            .samples
-            .iter()
-            .any(|z| !z.re.is_finite() || !z.im.is_finite())
-        {
-            return Err("nonfinite IQ sample".into());
-        }
+        block.samples.iter().try_for_each(validate_iq_sample)?;
         let first_index = self.next_audio;
         let mut mono = Vec::new();
         self.next_input
@@ -329,6 +323,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn extreme_iq_does_not_advance_the_usb_slice() {
+        let mut slice = UsbSlice::new(12_000, 0).unwrap();
+        let mut block = IqBlock {
+            first_index: 0,
+            samples: vec![Complex32::new(1.0, 0.0), Complex32::new(f32::MAX, 0.0)],
+        };
+        assert!(slice.push(&block).is_err());
+        block.samples.fill(Complex32::default());
+        assert!(slice.push(&block).unwrap().is_none());
+        let audio = slice.finish().unwrap().unwrap();
+        assert_eq!(audio.first_index, 0);
+        assert_eq!(audio.mono, [0.0, 0.0]);
     }
 
     #[test]
