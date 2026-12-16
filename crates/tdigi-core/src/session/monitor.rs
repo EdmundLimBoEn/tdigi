@@ -340,7 +340,8 @@ impl Runtime {
                     && let Ok(frames) = dsp.finish()
                     && !cancel.is_cancelled()
                 {
-                    let _ = sink.write_mono(pcm_epoch, &frames);
+                    let _ = sink.finish_with_tail(pcm_epoch, &frames, cancel);
+                    return;
                 }
                 if !current_generation || cancel.is_cancelled() {
                     sink.invalidate(pcm_epoch + 1);

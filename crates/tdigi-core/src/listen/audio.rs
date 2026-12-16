@@ -1,5 +1,5 @@
 //! The worker's playback boundary. These sinks receive demodulated mono PCM only.
-use crate::Result;
+use crate::{Cancel, Result};
 use std::{fs::File, io::BufWriter, path::Path};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,6 +34,15 @@ pub trait AudioSink: Send {
     fn write_mono(&mut self, epoch: u64, frames: &[f32]) -> Result<WriteReport>;
     fn invalidate(&mut self, epoch: u64);
     fn finish(&mut self) -> Result<()>;
+
+    /// At EOF the filter tail may be larger than a playback queue's remaining space.
+    fn finish_with_tail(&mut self, epoch: u64, frames: &[f32], cancel: &Cancel) -> Result<()> {
+        let write = self.write_mono(epoch, frames);
+        if cancel.is_cancelled() {
+            self.invalidate(epoch + 1);
+        }
+        write.and(self.finish())
+    }
 }
 
 pub struct NullSink {
