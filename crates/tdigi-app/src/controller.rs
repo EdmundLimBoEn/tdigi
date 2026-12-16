@@ -1330,6 +1330,18 @@ impl Controller {
                 ));
             }
             plan
+        } else if let Some(ReceivePlan::Explicit { slices }) = &mut candidate.receive_plan {
+            // The picker edits the first visible slice, which may follow hidden entries.
+            let primary = slices
+                .iter_mut()
+                .find(|slice| candidate.decode.visible(slice.mode))
+                .ok_or_else(|| settings_error("expected a receive slice"))?;
+            primary.offset_hz = receiver.offset_hz;
+            // The runtime source also omits secondary receivers whose slices are hidden.
+            let mut editable = old.clone();
+            editable.config.source = candidate.source.take().ok_or_else(no_selection)?;
+            candidate.source = Some(editable.updated(receiver)?.config.source);
+            old.with_settings(&candidate)?
         } else {
             let adjusted = old.updated(receiver)?;
             candidate.replace_runtime(adjusted.config.clone());
