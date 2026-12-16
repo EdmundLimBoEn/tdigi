@@ -1,5 +1,11 @@
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
@@ -9,6 +15,15 @@ use tdigi_core::{
     reporter::parse_message,
     source::{Gain, ReceiverProfile, RtlConfig},
 };
+
+mod output;
+
+// A closed diagnostics pipe must not abort capture or hide a valid decode.
+macro_rules! diagnostic {
+    ($($arg:tt)*) => {{
+        let _ = writeln!(io::stderr().lock(), $($arg)*);
+    }};
+}
 
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
@@ -241,12 +256,12 @@ impl Common {
 fn log_source(source: &Source, offset: i64) -> Result<()> {
     match source {
         Source::File { rate, freq_hz, .. } => {
-            eprintln!(
+            diagnostic!(
                 "file: gain=n/a receiver_profile=file rate={rate} Hz rf_center={freq_hz} Hz tune=n/a offset={offset:+} Hz ppm=n/a bias_tee=n/a converter_offset=n/a invert=n/a"
             );
         }
         Source::RtlTcp { .. } => {
-            eprintln!("{}", receiver_log(&source.rtl_config()?, offset)?);
+            diagnostic!("{}", receiver_log(&source.rtl_config()?, offset)?);
         }
         Source::Soapy {
             driver,
@@ -256,14 +271,14 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
             freq_hz,
             gain,
         } => {
-            eprintln!(
+            diagnostic!(
                 "SoapySDR requested: {driver} serial={serial} RX channel={channel} gain={gain:?} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
         Source::WebSdr {
             url, rate, freq_hz, ..
         } => {
-            eprintln!(
+            diagnostic!(
                 "web SDR requested: url={url} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
@@ -273,7 +288,7 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
             freq_hz,
             ..
         } => {
-            eprintln!("Receiver driver {driver} {rate} {freq_hz} {offset}");
+            diagnostic!("Receiver driver {driver} {rate} {freq_hz} {offset}");
         }
         Source::Ic7760 {
             port,
@@ -282,11 +297,11 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
             freq_hz,
             ..
         } => {
-            eprintln!("IC-7760 receiver {port} {receiver} {rate} {freq_hz}");
+            diagnostic!("IC-7760 receiver {port} {receiver} {rate} {freq_hz}");
         }
     }
     if source.is_live() {
-        eprintln!(
+        diagnostic!(
             "warning: FT8/FT4 need the PC clock synchronized to UTC within ~1 s (enable NTP)"
         );
     }
@@ -390,32 +405,38 @@ fn run(cli: Cli) -> Result<()> {
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
+    let mut decoded = output::DecodeOutput::new(&cancel);
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
     log_source(&config.source, config.slices[0].offset_hz)?;
     if config.slices.len() > 1 {
         for slice in &config.slices {
-            eprintln!(
+            diagnostic!(
                 "slice: {} {} offset={:+} Hz",
-                slice.name, slice.mode, slice.offset_hz
+                slice.name,
+                slice.mode,
+                slice.offset_hz
             );
         }
     }
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
         let source = MultiKiwiSource::from_config(&config.source, &config.slices)?;
-        let stats = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
-            MultiKiwiEvent::Status(status) => eprintln!(
+        let result = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
+            MultiKiwiEvent::Status(status) => diagnostic!(
                 "{} {} Hz: {:?} {:?}",
-                status.receiver, status.center_hz, status.phase, status.error
+                status.receiver,
+                status.center_hz,
+                status.phase,
+                status.error
             ),
             MultiKiwiEvent::Session(event) => {
                 if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
                     if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
                         (&countries, &record)
                     {
-                        println!(
+                        decoded.line(format_args!(
                             "{record:?}{}",
                             dx_suffix(
                                 &decode.message,
@@ -423,15 +444,16 @@ fn run(cli: Cli) -> Result<()> {
                                 &own_grid,
                                 countries
                             )
-                        );
+                        ));
                     } else {
-                        println!("{record:?}");
+                        decoded.line(format_args!("{record:?}"));
                     }
                 }
             }
             _ => {}
-        })?;
-        eprintln!("{stats:?}");
+        });
+        let stats = decoded.finish(result)?;
+        diagnostic!("{stats:?}");
         return Ok(());
     }
     let stats = match open_source(config.source, &cancel) {
@@ -446,7 +468,7 @@ fn run(cli: Cli) -> Result<()> {
                 |record| match record {
                     tdigi_core::session::ReceiveRecord::Digital(decode) => {
                         if let Some(countries) = &countries {
-                            println!(
+                            decoded.line(format_args!(
                                 "{decode}{}",
                                 dx_suffix(
                                     &decode.message,
@@ -454,12 +476,12 @@ fn run(cli: Cli) -> Result<()> {
                                     &own_grid,
                                     countries
                                 )
-                            );
+                            ));
                         } else {
-                            println!("{decode}");
+                            decoded.line(format_args!("{decode}"));
                         }
                     }
-                    tdigi_core::session::ReceiveRecord::Text(record) => println!(
+                    tdigi_core::session::ReceiveRecord::Text(record) => decoded.line(format_args!(
                         "{} {} {} {} {} Hz {}",
                         record.event.utc,
                         record.mode,
@@ -467,8 +489,8 @@ fn run(cli: Cli) -> Result<()> {
                         record.dial_hz,
                         record.event.audio_hz,
                         record.event.text
-                    ),
-                    tdigi_core::session::ReceiveRecord::Cw(record) => println!(
+                    )),
+                    tdigi_core::session::ReceiveRecord::Cw(record) => decoded.line(format_args!(
                         "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
                         record.event.utc,
                         record.slice,
@@ -477,9 +499,9 @@ fn run(cli: Cli) -> Result<()> {
                         record.event.wpm,
                         record.event.confidence,
                         record.event.text
-                    ),
+                    )),
                 },
-                |diagnostic| eprintln!("warning: {diagnostic}"),
+                |diagnostic| diagnostic!("warning: {diagnostic}"),
                 None,
             );
             let delivery_stats = progress.snapshot();
@@ -491,23 +513,25 @@ fn run(cli: Cli) -> Result<()> {
             ] {
                 for (slice, count) in drops {
                     if count > 0 {
-                        eprintln!(
+                        diagnostic!(
                             "warning: dropped {count} overloaded live {kind} events on slice {slice}"
                         );
                     }
                 }
             }
-            result?
+            decoded.finish(result)?
         }
     };
-    eprintln!(
+    diagnostic!(
         "SWL: decoded {} slots, dropped {}, clipped {} samples",
-        stats.slots_decoded, stats.slots_dropped, stats.clipped_samples
+        stats.slots_decoded,
+        stats.slots_dropped,
+        stats.clipped_samples
     );
     for (slice, dropped) in &stats.slots_dropped_by_slice {
         let failed = stats.slots_failed_by_slice[slice];
         if *dropped > 0 || failed > 0 {
-            eprintln!(
+            diagnostic!(
                 "SWL: slice {slice}: dropped {dropped} queued slots, {failed} decoder failures"
             );
         }
@@ -519,7 +543,7 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("tdigi: {error}");
+            diagnostic!("tdigi: {error}");
             ExitCode::FAILURE
         }
     }

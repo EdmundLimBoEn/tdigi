@@ -768,6 +768,7 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `settings.mode_required` | Keep at least one decoder mode visible | Validation when every mode is hidden. |
 | `settings.plan_mode_required` | Enable at least one decoder mode used by this receive plan | Validation when the plan has no remaining decoder slices. |
 | `cli.no_slices` | No enabled decoder slices remain | CLI error after `--disable-mode` removes all slices. |
+| `crates/tdigi-cli/src/output.rs` | Could not write decoded output: {error} | CLI output failed, for example when the destination fills up. |
 | `cli.own_grid_invalid` | --own-grid must be a four or six character Maidenhead locator | CLI grid validation. |
 | `cli.disable_mode` | --disable-mode | CLI option to skip configured decoder slices. |
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
