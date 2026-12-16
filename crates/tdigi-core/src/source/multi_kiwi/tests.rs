@@ -31,6 +31,8 @@ enum Behavior {
     Healthy,
     Busy(i64),
     DropOnce(i64),
+    Limit,
+    Kick,
 }
 
 impl Mock {
@@ -169,6 +171,9 @@ fn serve_peer(
         send(&mut socket, Message::text("MSG too_busy=4"))?;
         return Some(());
     }
+    if matches!(behavior, Behavior::Limit) {
+        return send(&mut socket, Message::text("MSG ip_limit=60,192.0.2.1"));
+    }
     if let Some(barrier) = barrier {
         barrier.wait();
     }
@@ -180,6 +185,9 @@ fn serve_peer(
                 return Some(());
             }
             seq += 1;
+            if matches!(behavior, Behavior::Kick) && seq == 10 {
+                return send(&mut socket, Message::text("MSG kiwi_kick=1,private%20note"));
+            }
             if matches!(behavior, Behavior::DropOnce(hz) if hz == center && attempt == 0)
                 && seq == 100
             {
@@ -445,6 +453,79 @@ fn extra_slot_too_busy_keeps_primary_decoding_and_caps_retry_delay() {
         .collect();
     for pair in attempts.windows(2) {
         assert!(pair[1].1.duration_since(pair[0].1) >= Duration::from_millis(145));
+    }
+}
+
+#[test]
+fn a_listening_limit_stops_one_receiver_while_its_sibling_decodes() {
+    let limited = Mock::new(Behavior::Limit, None, 0);
+    let healthy = Mock::new(Behavior::Healthy, None, 0);
+    let mut count_at_limit = None;
+    let (states, records, _) = run(
+        vec![
+            plan(limited.url(), 14_030_000, 0),
+            plan(healthy.url(), 14_090_000, 0),
+        ],
+        true,
+        |states, records| {
+            if states.iter().any(|s| s.id == 0 && s.retry_in_ms.is_some()) {
+                return true;
+            }
+            states
+                .iter()
+                .any(|s| s.id == 0 && s.phase == ConnectionPhase::Stopped)
+                && records.len() >= *count_at_limit.get_or_insert(records.len()) + 3
+        },
+    );
+    assert!(count_at_limit.is_some(), "{states:?}");
+    assert!(records.iter().all(|(ctx, _)| ctx.receiver_id == "kiwi2"));
+    assert_eq!(limited.accepts.lock().unwrap().len(), 1);
+    assert_eq!(healthy.accepts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn terminal_notices_end_the_session_when_no_receiver_remains() {
+    let limited = Mock::new(Behavior::Limit, None, 0);
+    let kicked = Mock::new(Behavior::Kick, None, 0);
+    let source = MultiKiwiSource::new(
+        vec![
+            plan(limited.url(), 14_030_000, 0),
+            plan(kicked.url(), 14_090_000, 0),
+        ],
+        true,
+    )
+    .unwrap();
+    let cancel = Cancel::new();
+    let mut states = Vec::new();
+    let result = source.run(
+        &cancel,
+        42,
+        Path::new("unused-for-cw"),
+        Depth::Normal,
+        |event| {
+            if let MultiKiwiEvent::Status(status) = event {
+                if status.retry_in_ms.is_some() {
+                    cancel.cancel();
+                }
+                states.push(status);
+            }
+        },
+    );
+    assert!(!cancel.is_cancelled(), "unexpected retry: {states:?}");
+    assert!(result.unwrap_err().to_string().contains("All receivers"));
+    assert!(
+        states
+            .iter()
+            .any(|s| s.id == 1 && s.phase == ConnectionPhase::Connected)
+    );
+    for (id, expected) in [(0, "listening limit"), (1, "operator")] {
+        let last = states.iter().rev().find(|s| s.id == id).unwrap();
+        assert_eq!(last.phase, ConnectionPhase::Stopped);
+        assert_eq!(last.attempt, 1);
+        assert!(last.retry_in_ms.is_none());
+        let reason = last.error.as_ref().unwrap();
+        assert!(reason.contains(expected), "{reason}");
+        assert!(!reason.contains("192.0.2.1") && !reason.contains("private"));
     }
 }
 

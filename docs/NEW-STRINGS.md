@@ -690,6 +690,8 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `websdr.frame` | Invalid IQ frame. Reconnect to the receiver. |
 | `websdr.http_redirect` | Receiver redirected the connection. Enter the final address directly. |
 | `websdr.inactivity` | Receiver disconnected after inactivity. Reconnect. Code |
+| `websdr.ip_limit` | Receiver listening limit reached. Choose another receiver or try again later. |
+| `websdr.operator_kick` | The receiver operator ended this connection. Choose another receiver. |
 | `websdr.name` | KiwiSDR / Web-888 |
 | `websdr.not_iq` | Expected IQ samples. Choose a regular KiwiSDR channel. |
 | `websdr.one_slice` | One connection can decode several modes. Choose Listen on an inactive mode to move the receiver. |
@@ -739,6 +741,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `source/multi_kiwi.rs` | Choose one to three receiver slices. |
 | `source/multi_kiwi.rs` | Allow multiple slots on the same receiver, or choose a different receiver address. |
 | `source/multi_kiwi.rs` | Receiver disconnected. Retrying this slice. |
+| `source/multi_kiwi.rs` | All receivers refused access. Choose another receiver or try later. |
 | `source/multi_kiwi.rs` | Receiver worker failed. |
 | `settings.rs` | Choose a mode for each receiver slice. |
 | `radio/registry.rs` | Use the multi-slice session for this receiver plan. |

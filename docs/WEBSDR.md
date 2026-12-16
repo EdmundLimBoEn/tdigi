@@ -2,7 +2,7 @@
 
 ## Connecting and tuning
 
-`KiwiIqSource` in `crates/tdigi-core` receives KiwiSDR and Web-888 IQ on one `SND` socket. It never follows HTTP upgrade redirects. A receiver password requires `https://` or `wss://` and lives only in memory. `badp=0` means authentication succeeded. Nonzero `badp`, `too_busy`, `down`, `redirect`, `backoff`, and inactivity stop the socket. There is no reconnect.
+`KiwiIqSource` in `crates/tdigi-core` receives KiwiSDR and Web-888 IQ on one `SND` socket. It never follows HTTP upgrade redirects. A receiver password requires `https://` or `wss://` and lives only in memory. `badp=0` means authentication succeeded. A refusal, timeout or operator kick stops the socket. A single-socket session never reconnects.
 
 The pipeline rate comes from `MSG audio_rate`. The measured rate in `MSG sample_rate` must be within 0.5× to 2× the pipeline rate. Startup and retune wait for the `SND` new-frequency flag and timestamp the first retained IQ frame before handing it to the decoder. Following [kiwiclient](https://github.com/jks-prv/kiwiclient/blob/master/kiwi/client.py), TDIGI subtracts the advertised `freq_offset` in kHz before tuning. Displayed frequencies remain RF frequencies. An invalid or changing offset stops reception.
 
@@ -77,6 +77,8 @@ Each WebSocket binary payload starts with a 3-byte tag: `MSG`, `SND`, or `W/F` (
 | `audio_rate` | Integer `snd_rate` to echo in `SET AR OK`. |
 | `sample_rate` | Measured Hz, e.g. 12001.188. Use this for the sample clock. |
 | `too_busy` | No free channel (`rx/rx_server.cpp:526`). Value is `rx_chans`. |
+| `ip_limit` / `kiwi_kick` | The receiver's listening limit or an operator action ended the session. TDIGI omits the client address and operator message from diagnostics. |
+| `exclusive_use` / `wb_only` / `password_timeout` | Standalone refusal messages for a reserved receiver, a wideband-only receiver or an expired login. |
 | `redirect` | Admin overflow URL (`rx/rx_server.cpp:626-629`). Do not follow in a loop. |
 | `down` | Often `reason_disabled=... down=<n>` when the receiver is disabled (`rx/rx_server.cpp:411`). kiwiclient treats any `down` as fatal (`kiwi/client.py:495-496`). |
 | `badp` | 0 authentication succeeded; 1 bad password or only passworded channels left; 2 still learning local IP; 3 admin IP denied; 4 no admin password; 5 duplicate IP; 6 database update; 7 admin already open (`kiwi/client.py:480-494`). |
@@ -116,7 +118,7 @@ Waterfall is a second socket. After `W/F` plus one skipped byte, three u32 LE (`
 
 One `SND` socket is one RX channel and one passband (`rx/rx_server.cpp:537-548`). Camping (`?camp`, then `SET MON_CAMP=<n>` after `MSG monitor`, `kiwi/client.py:515-520`) copies someone else's audio. `N_CAMP` is 4 (`config.h:52`). Do not camp.
 
-Inactivity is whatever the owner set (`inactivity_timeout_mins`, default 0 = off, `rx/rx_init.cpp:177`). The UI warns, then sends `MSG inactivity_timeout` (`web/kiwi/kiwi.js:2345-2347`, `:3292-3293`). There is also a per-IP daily cap. Both are kicks. Stop.
+The owner sets the inactivity timeout (`inactivity_timeout_mins`, default 0 = off). The server sends `MSG inactivity_timeout=<minutes>`. The daily limit uses `MSG ip_limit=<minutes>,<address>`. Repeated attempts after that limit can get the client blocked by [KiwiSDR](https://github.com/jks-prv/Beagle_SDR_GPS/blob/efb38e2b25137029cb37a96a94e03366f8d2871e/rx/rx_cmd.cpp#L505-L539) and [Web-888](https://github.com/RaspSDR/server/blob/6445a00742e35935a4b2e43453b5a1e3afc7699e/rx/rx_cmd.cpp#L417-L453).
 
 ## Web-888
 
@@ -189,7 +191,7 @@ v1: Kiwi-compatible IQ only (KiwiSDR and Web-888), user-typed URL, `mod=iq`, `co
 - The user opts in and types the URL. No directory, no scraper, no default public host.
 - `ident_user` is the user's callsign.
 - One `SND` socket per configured slice. No waterfall or camp sockets. Multiple slots on one receiver require explicit opt-in.
-- A single socket stops on a refusal or close. Multi-slice sessions retry each failed socket with the bounded backoff described below; other slices continue. Redirects are never followed.
+- A single socket stops on a refusal or close. Multi-slice sessions retry transient failures independently. Redirects are never followed.
 - Password is optional and user-supplied, for a private receiver. Send it only on that socket.
 - Receive only. There is no TX command in this design.
 
@@ -258,14 +260,17 @@ show receiver, centre, connection state and retry delay, above one decode view.
 Stop receiving before changing the multi-slice band/layout. Audio monitoring and
 interactive retuning remain available in single-socket mode only.
 
-A failed slot retries after 2, 4, 8, 16, 32, then at most 60 seconds. A connection
-that runs at least 30 seconds resets its backoff. Full/per-IP refusals reported
-as `too_busy` or `backoff` appear as **Too busy**. Other kicks/errors appear as
-**Dropped**, preserving the reason. Retrying never follows a server redirect.
+An explicit listening limit (`ip_limit`) or operator kick (`kiwi_kick`) leaves
+that slice **Stopped** with its reason and no automatic retry. The other
+slices keep receiving. If all receivers stop this way, the band session
+ends with an error.
+
+Other failures retry after 2, 4, 8, 16, 32, then at most 60 seconds. A connection
+that runs at least 30 seconds resets its backoff. The `too_busy`, `exclusive_use`
+and `backoff` refusals appear as **Too busy**. Other retryable errors appear
+as **Dropped**, preserving the reason. A retry never follows a server redirect.
 Twenty seconds without IQ also times out. Stop cancels all sockets and waits,
-including retry waits. A failed primary behaves exactly like a failed extra:
-other slices continue. If all slices are unavailable, the band session stays
-open, showing the failures and retrying until stopped.
+including retry waits.
 
 Decode delivery has a bounded shared queue; spectrum and connection status are
 latest-wins per socket. Existing bounded per-session decoder queues isolate

@@ -291,18 +291,16 @@ impl MultiKiwiSource {
                         if started.elapsed() >= retry.stable {
                             delay = retry.initial;
                         }
-                        status.phase = if result
-                            .as_ref()
-                            .err()
-                            .and_then(|e| e.downcast_ref::<KiwiKick>())
-                            .is_some_and(|kick| {
-                                matches!(kick, KiwiKick::TooBusy(_) | KiwiKick::Backoff(_))
-                            }) {
-                            ConnectionPhase::TooBusy
-                        } else {
-                            ConnectionPhase::Dropped
-                        };
-                        status.error = result.err().map(|error| error.to_string());
+                        let error = result.err();
+                        status.error = error.as_ref().map(ToString::to_string);
+                        status.phase =
+                            match error.as_ref().and_then(|e| e.downcast_ref::<KiwiKick>()) {
+                                Some(KiwiKick::IpLimit | KiwiKick::OperatorKick) => break,
+                                Some(KiwiKick::TooBusy(_) | KiwiKick::Backoff(_)) => {
+                                    ConnectionPhase::TooBusy
+                                }
+                                _ => ConnectionPhase::Dropped,
+                            };
                         status.retry_in_ms = Some(delay.as_millis() as u64);
                         latest.lock().unwrap().statuses.push(status.clone());
                         let until = Instant::now() + delay;
@@ -366,6 +364,12 @@ impl MultiKiwiSource {
             let statuses = latest.lock().unwrap().take_statuses();
             for status in statuses {
                 consume(MultiKiwiEvent::Status(status));
+            }
+            // A worker only exits on cancellation or a terminal refusal.
+            if !cancel.is_cancelled() {
+                return Err(
+                    "All receivers refused access. Choose another receiver or try later.".into(),
+                );
             }
             Ok(total)
         })
