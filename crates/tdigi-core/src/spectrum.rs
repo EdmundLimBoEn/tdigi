@@ -552,6 +552,33 @@ mod zoom_tests {
     }
 
     #[test]
+    fn zoom_filter_history_matches_a_fresh_window_after_a_gap() {
+        let rate = 512_064;
+        let mut continuing = NarrowSpectrum::new(rate, 0.0, 3, 64_008.0, 4096);
+        let mut fresh = NarrowSpectrum::new(rate, 0.0, 3, 64_008.0, 4096);
+        let mut rows = 0;
+        continuing.push(&vec![Complex32::new(0.5, -0.5); rate as usize / 8], |_| {
+            rows += 1
+        });
+        assert_eq!(rows, 1);
+
+        // With the oscillator at DC, the first windowed samples must be
+        // identical even before the FFT, averaging and byte rounding.
+        let start: Vec<_> = (0..512)
+            .map(|i| Complex32::from_polar(0.25, i as f32 * 0.04))
+            .collect();
+        for chunk in start.chunks(37) {
+            continuing.push(chunk, |_| panic!("early row"));
+        }
+        fresh.push(&start, |_| panic!("early row"));
+        assert!(fresh.filled > 1);
+        assert_eq!(
+            &continuing.buffer[..continuing.filled],
+            &fresh.buffer[..fresh.filled]
+        );
+    }
+
+    #[test]
     fn viewport_clamps_and_honors_nonintegral_bin_mapping() {
         for side in [-1.0, 1.0] {
             let view = ScopeView {
