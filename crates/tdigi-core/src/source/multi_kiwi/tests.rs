@@ -708,3 +708,32 @@ fn mock_ends_quietly_when_a_client_leaves_mid_script() {
     drop(client);
     drop(mock);
 }
+
+#[test]
+fn subscriber_panic_stops_reconnecting_receivers() {
+    crate::cancel_tests::without_rescue(|cancel| {
+        let mock = Mock::new(Behavior::Busy(14_030_000), None, 0);
+        let source = MultiKiwiSource::new(vec![plan(mock.url(), 14_030_000, 0)], false).unwrap();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            source.run(
+                cancel,
+                42,
+                Path::new("unused-for-cw"),
+                Depth::Normal,
+                |event| {
+                    if let MultiKiwiEvent::Status(status) = event
+                        && status.phase == ConnectionPhase::TooBusy
+                    {
+                        panic!("status subscriber fault");
+                    }
+                },
+            )
+        }))
+        .expect_err("subscriber panic was swallowed");
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"status subscriber fault")
+        );
+        assert!(cancel.is_cancelled());
+    });
+}

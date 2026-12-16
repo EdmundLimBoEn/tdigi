@@ -478,18 +478,6 @@ struct Pending {
 
 type Queue = (Mutex<Pending>, Condvar);
 
-// A scoped join cannot report a panic until every peer has exited. Cancel
-// while unwinding, before a producer or consumer can strand the other.
-struct CancelOnPanic<'a>(&'a Cancel);
-
-impl Drop for CancelOnPanic<'_> {
-    fn drop(&mut self) {
-        if thread::panicking() {
-            self.0.cancel();
-        }
-    }
-}
-
 enum SlotBackend {
     Jt9(Jt9Backend),
     Js8(crate::js8::Js8Backend),
@@ -1039,7 +1027,7 @@ impl Session {
             mut continuous_gate,
         } = self;
         thread::scope(|scope| {
-            let _cancel_on_panic = CancelOnPanic(cancel);
+            let _cancel_on_panic = crate::CancelOnPanic(cancel);
             let tx = EventSender {
                 tx,
                 live: live_delivery.as_ref(),
@@ -1158,7 +1146,7 @@ impl Session {
             .map(|_| (Mutex::new(Pending::default()), Condvar::new()))
             .collect();
         thread::scope(|scope| {
-            let _cancel_on_panic = CancelOnPanic(cancel);
+            let _cancel_on_panic = crate::CancelOnPanic(cancel);
             let workers: Vec<_> = decoders
                 .into_iter()
                 .zip(&queues)
@@ -1168,7 +1156,7 @@ impl Session {
                     #[cfg(test)]
                     let gate = decoder.is_none().then(|| continuous_gate.take()).flatten();
                     scope.spawn(move || -> Result<()> {
-                        let _cancel_on_panic = CancelOnPanic(cancel);
+                        let _cancel_on_panic = crate::CancelOnPanic(cancel);
                         let Some(mut decoder) = decoder else {
                             #[cfg(test)]
                             if let Some(gate) = gate { gate.recv_timeout(std::time::Duration::from_secs(30))?; }

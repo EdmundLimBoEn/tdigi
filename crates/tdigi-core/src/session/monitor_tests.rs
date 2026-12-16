@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    cancel_tests::without_rescue,
     listen::{ListenMode, NullSink, VfoPlan},
     radio::{TuningCapability, TuningRange},
     source::IqBlock,
@@ -384,28 +385,6 @@ fn disconnect_after_gap_and_disable_discards_held_audio() {
         drop(runtime);
         release.send(()).unwrap();
         assert_eq!(output.recv_timeout(TIMEOUT).unwrap(), (0, 0.0));
-    });
-}
-
-// A regression can strand a scoped thread, so the timeout must be outside
-// the scope that joins it. Only the failure path needs the rescue signal.
-fn without_rescue(run: impl FnOnce(&Cancel)) {
-    let cancel = Cancel::new();
-    thread::scope(|scope| {
-        let (done, wait) = mpsc::channel();
-        let rescue = cancel.clone();
-        let watchdog = scope.spawn(move || {
-            if matches!(
-                wait.recv_timeout(TIMEOUT),
-                Err(mpsc::RecvTimeoutError::Timeout)
-            ) {
-                rescue.cancel();
-                panic!("session required external cancellation");
-            }
-        });
-        run(&cancel);
-        let _ = done.send(());
-        watchdog.join().unwrap();
     });
 }
 
