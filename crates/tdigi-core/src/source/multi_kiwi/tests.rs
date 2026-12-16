@@ -12,7 +12,7 @@ type Accepts = Arc<Mutex<Vec<(i64, Instant, String)>>>;
 type Records = Vec<(RfContext, ReceiveRecord)>;
 
 /// Every scenario ends when its condition holds, which takes about a second on
-/// an idle machine. The mock streams IQ ten times faster than real time and
+/// an idle machine. The mock streams IQ up to ten times faster than real time and
 /// each slice runs a CW decoder, so how long that takes is set by the CPU the
 /// runner can spare (a busy three-core macOS runner needs several times
 /// longer). This bound is only there to turn a genuine hang into a failure.
@@ -195,6 +195,19 @@ fn serve_peer(
                 bytes.extend(q.to_le_bytes());
             }
             send(&mut socket, Message::binary(bytes))?;
+            // An accelerated sender can fill even the healthy sibling's TCP
+            // buffer while debug DSP is running. Limit unread IQ to two frames.
+            if seq.is_multiple_of(2) {
+                let token = seq.to_le_bytes();
+                send(&mut socket, Message::Ping(token.to_vec().into()))?;
+                loop {
+                    match receive(&mut socket)? {
+                        Message::Pong(data) if data[..] == token => break,
+                        Message::Text(text) if text == "SET keepalive" => {}
+                        other => panic!("expected pong for frame {seq}, got {other:?}"),
+                    }
+                }
+            }
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -227,8 +240,13 @@ fn send(socket: &mut WebSocket<TcpStream>, message: Message) -> Option<()> {
 }
 
 fn read(socket: &mut WebSocket<TcpStream>) -> Option<String> {
+    Some(receive(socket)?.into_text().unwrap().to_string())
+}
+
+fn receive(socket: &mut WebSocket<TcpStream>) -> Option<Message> {
     match socket.read() {
-        Ok(message) => Some(message.into_text().unwrap().to_string()),
+        Ok(Message::Close(_)) => None,
+        Ok(message) => Some(message),
         Err(error) if client_gone(&error) => None,
         Err(error) => panic!("mock read failed: {error}"),
     }
@@ -511,11 +529,15 @@ fn retry_countdown_reaches_a_consumer_that_was_busy_during_the_drop() {
         vec![plan(mock.url(), 14_090_000, 0)],
         true,
         |states, records| {
-            // Hold the fan-in loop across the drop (about 1 s of IQ after
-            // connecting) and the whole 150 ms retry delay.
+            // Hold the fan-in across the actual drop and backoff, even when
+            // processing the first stream takes longer than real time.
             if !stalled && states.iter().any(|s| s.phase == ConnectionPhase::Connected) {
                 stalled = true;
-                thread::sleep(Duration::from_millis(1_800));
+                let start = Instant::now();
+                while mock.accepts.lock().unwrap().len() < 2 {
+                    assert!(start.elapsed() < HANG_GUARD, "missing retry");
+                    thread::sleep(Duration::from_millis(5));
+                }
             }
             records.iter().any(|(ctx, _)| ctx.rf_epoch == 2)
         },
