@@ -21,7 +21,7 @@ pub struct Slot {
 pub struct SlotFramer {
     expected_index: u64,
     next_slot_index: u64,
-    utc: OffsetDateTime,
+    next_slot_ns: i128,
     pcm: Vec<i16>,
     clipped: u64,
     mode: Mode,
@@ -38,13 +38,12 @@ impl SlotFramer {
         }
         let start_ns = start_utc.unix_timestamp_nanos();
         let delay_ns = (-start_ns).rem_euclid(mode.period_nanos());
-        let utc = OffsetDateTime::from_unix_timestamp_nanos(start_ns + delay_ns)?;
         let first =
             (delay_ns * i128::from(AUDIO_RATE_HZ) + NANOS_PER_SECOND - 1) / NANOS_PER_SECOND;
         Ok(Self {
             expected_index: 0,
             next_slot_index: u64::try_from(first)?,
-            utc,
+            next_slot_ns: start_ns + delay_ns,
             pcm: Vec::with_capacity(mode.frames_per_slot()),
             clipped: 0,
             mode,
@@ -77,17 +76,17 @@ impl SlotFramer {
             self.pcm
                 .push((value.clamp(-1.0, 1.0) * 32767.0).round() as i16);
             if self.pcm.len() == self.mode.frames_per_slot() {
+                // The next boundary can lie past year 9999 even when every
+                // sample in the recording has a representable UTC timestamp.
                 slots.push(Slot {
-                    utc: self.utc,
+                    utc: OffsetDateTime::from_unix_timestamp_nanos(self.next_slot_ns)?,
                     pcm: std::mem::replace(
                         &mut self.pcm,
                         Vec::with_capacity(self.mode.frames_per_slot()),
                     ),
                     clipped: std::mem::take(&mut self.clipped),
                 });
-                self.utc = OffsetDateTime::from_unix_timestamp_nanos(
-                    self.utc.unix_timestamp_nanos() + self.mode.period_nanos(),
-                )?;
+                self.next_slot_ns += self.mode.period_nanos();
                 self.next_slot_index = self
                     .next_slot_index
                     .checked_add(self.mode.frames_per_slot() as u64)
@@ -142,6 +141,24 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn final_utc_slot_needs_no_timestamp_for_an_unused_successor() {
+        let last = datetime!(9999-12-31 23:59:45 UTC);
+        let mut framer = SlotFramer::new(last).unwrap();
+        let slots = framer.push(block(0, FRAMES_PER_SLOT, 0.25)).unwrap();
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].utc, last);
+        assert_eq!(slots[0].pcm.len(), FRAMES_PER_SLOT);
+        assert!(
+            framer
+                .push(block(FRAMES_PER_SLOT as u64, FRAMES_PER_SLOT, 0.0))
+                .is_err()
+        );
+
+        let mut tail = SlotFramer::new(datetime!(9999-12-31 23:59:59 UTC)).unwrap();
+        assert!(tail.push(block(0, 12_000, 0.0)).unwrap().is_empty());
     }
 
     #[test]
