@@ -243,7 +243,7 @@ fn exercise_v4l(dir: &Path) {
 
 fn exercise_retune(dir: &Path) {
     let cancel = Cancel::new();
-    let open_rx = |driver: &str, serial: &str| {
+    let try_open_rx = |driver: &str, serial: &str| {
         let selector = soapy::resolve(driver, serial, &cancel).unwrap();
         soapy::SoapySource::open(
             &selector,
@@ -253,8 +253,8 @@ fn exercise_retune(dir: &Path) {
             tdigi_core::config::SoapyGain::Auto,
             &cancel,
         )
-        .unwrap()
     };
+    let open_rx = |driver: &str, serial: &str| try_open_rx(driver, serial).unwrap();
     let target = 14_150_000;
     for (driver, serial, expected) in [
         ("rtlsdr", "retune-ok", CentreProvenance::Verified),
@@ -302,6 +302,26 @@ fn exercise_retune(dir: &Path) {
                 .any(|window| window == expected_sequence),
             "{log}"
         );
+    }
+
+    let change = dir.join("change-on-activate");
+    for (setting, label) in [("rate", "sample rate"), ("frequency", "center frequency")] {
+        fs::write(&change, setting).unwrap();
+        let error = try_open_rx("rtlsdr", "retune-ok")
+            .err()
+            .expect("accepted a mismatched initial activation");
+        assert!(error.to_string().contains(label), "{error}");
+        fs::remove_file(&change).unwrap();
+
+        let mut source = open_rx("rtlsdr", "retune-ok");
+        fs::write(&change, setting).unwrap();
+        let error = source.set_rx_center(target, &cancel).unwrap_err();
+        assert!(error.to_string().contains(label), "{error}");
+        assert_eq!(source.info().rf_center_hz, CENTER);
+        assert_eq!(source.centre_provenance(), CentreProvenance::Requested);
+        assert!(source.read_block(&cancel).is_err());
+        assert!(!recorded(dir, "retune-ok").contains("read mismatched IQ"));
+        fs::remove_file(&change).unwrap();
     }
 
     let mut source = open_rx("rtlsdr", "retune-bad");
