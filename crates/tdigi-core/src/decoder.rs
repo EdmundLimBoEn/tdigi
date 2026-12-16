@@ -691,7 +691,7 @@ fn check_execute_access(path: &Path) -> std::io::Result<()> {
 
 /// Verify a discovery candidate can actually launch before changing receiver state.
 pub fn probe_executable(path: &Path) -> Result<PathBuf> {
-    resolve_with(path, |candidate| {
+    resolve_with("jt9", path, |candidate| {
         check_execute_access(candidate)?;
         launch_probe(candidate)
     })
@@ -742,10 +742,14 @@ fn launch_probe(executable: &Path) -> Result<()> {
 }
 
 pub fn resolve_executable(path: &Path) -> Result<PathBuf> {
-    resolve_with(path, |candidate| Ok(check_execute_access(candidate)?))
+    resolve_named_executable("jt9", path)
 }
 
-fn resolve_with(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<PathBuf> {
+pub(crate) fn resolve_named_executable(name: &str, path: &Path) -> Result<PathBuf> {
+    resolve_with(name, path, |candidate| Ok(check_execute_access(candidate)?))
+}
+
+fn resolve_with(name: &str, path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<PathBuf> {
     let is_basename = path.file_name() == Some(path.as_os_str());
     let roots = if is_basename {
         env::var_os("PATH")
@@ -777,7 +781,7 @@ fn resolve_with(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<Path
                 Ok(resolved) => return Ok(resolved),
                 Err(error) => {
                     last_error = Some(format!(
-                        "jt9 at '{}' is not executable: {error}",
+                        "{name} at '{}' is not executable: {error}",
                         candidate.display()
                     ))
                 }
@@ -785,7 +789,7 @@ fn resolve_with(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<Path
         }
     }
     Err(last_error
-        .unwrap_or_else(|| format!("jt9 executable '{}' was not found", path.display()))
+        .unwrap_or_else(|| format!("{name} executable '{}' was not found", path.display()))
         .into())
 }
 
@@ -950,9 +954,22 @@ mod tests {
     }
 
     #[test]
-    fn missing_executable_is_setup_error() {
+    fn lookup_errors_identify_jt9() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(Jt9Backend::new(&dir.path().join("not-present"), "ft8".into(), 0).is_err());
+        let path = dir.path().join("custom decoder.exe");
+        let check = |expected: String| {
+            for error in [
+                Jt9Backend::new(&path, "ft8".into(), 0)
+                    .map(drop)
+                    .unwrap_err(),
+                probe_executable(&path).unwrap_err(),
+            ] {
+                assert!(error.to_string().starts_with(&expected), "{error}");
+            }
+        };
+        check(format!("jt9 executable '{}' was not found", path.display()));
+        fs::write(&path, b"not executable").unwrap();
+        check(format!("jt9 at '{}' is not executable: ", path.display()));
     }
 
     #[test]
