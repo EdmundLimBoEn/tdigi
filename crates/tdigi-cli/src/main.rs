@@ -252,7 +252,8 @@ fn describe_audio_inputs(device: Option<&str>) -> Result<()> {
 
     let result = match device {
         Some(id) => {
-            let (rate, channels) = audio_input::input_info(id)?;
+            let (rate, channels) = audio_input::input_info(id)
+                .map_err(|error| format!("Could not inspect audio input: {error}"))?;
             json!({"audio_device": id, "rate": rate, "channels": channels})
         }
         // Probing every device's configuration can open unrelated ALSA inputs.

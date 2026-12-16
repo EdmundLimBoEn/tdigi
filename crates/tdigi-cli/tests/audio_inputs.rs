@@ -31,6 +31,31 @@ fn headless_build_explains_how_to_enable_discovery() {
 
 #[cfg(all(feature = "audio-input", target_os = "linux"))]
 #[test]
+fn invalid_alsa_configuration_is_a_reported_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("asound.conf");
+    std::fs::write(&config, "pcm.bad {").unwrap();
+    for args in [
+        &["--list-audio-inputs"][..],
+        &["--audio-input-info", "default"],
+    ] {
+        let result = live()
+            .env("ALSA_CONFIG_PATH", &config)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(result.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("tdigi:") && !stderr.contains("panicked"),
+            "{stderr}"
+        );
+    }
+}
+
+#[cfg(all(feature = "audio-input", target_os = "linux"))]
+#[test]
 fn virtual_input_id_can_be_used_to_query_the_actual_stream_format() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("asound.conf");
