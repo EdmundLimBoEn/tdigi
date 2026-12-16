@@ -1312,7 +1312,29 @@ impl Session {
                         reanchor = true;
                         capturing = false;
                     }
-                    match source.read_next(cancel)? {
+                    let outcome = source.read_next(cancel)?;
+                    if matches!(outcome, ReadOutcome::Gap { .. } | ReadOutcome::End)
+                        && capturing
+                        && !cancel.is_cancelled()
+                    {
+                        // A complete UTC slot can still end inside the USB filter's delay.
+                        // Drain only captured time, before changing the RF epoch. Continuous
+                        // decoders keep discarding their unfinished audio at a gap.
+                        let eof = matches!(outcome, ReadOutcome::End);
+                        for (slice, queue) in slices.iter_mut().zip(&queues) {
+                            if slice.paused.is_some()
+                                || (!eof
+                                    && !matches!(slice.capture_decoder, CaptureDecoder::Slotted(_)))
+                            {
+                                continue;
+                            }
+                            if let Some(audio) = slice.slice.finish()? {
+                                let slots = slice.audio(audio, queue, live, cancel, progress)?;
+                                slice.enqueue(slots, queue, live, cancel, progress, capture_tx);
+                            }
+                        }
+                    }
+                    match outcome {
                         ReadOutcome::Block(mut block) => {
                             if reanchor {
                                 let info = source.info();
@@ -1396,17 +1418,6 @@ impl Session {
                             }
                         }
                         ReadOutcome::End => break,
-                    }
-                }
-                if !cancel.is_cancelled() && !reanchor {
-                    for (slice, queue) in slices.iter_mut().zip(&queues) {
-                        if slice.paused.is_some() {
-                            continue;
-                        }
-                        if let Some(audio) = slice.slice.finish()? {
-                            let slots = slice.audio(audio, queue, live, cancel, progress)?;
-                            slice.enqueue(slots, queue, live, cancel, progress, capture_tx);
-                        }
                     }
                 }
                 if live && !cancel.is_cancelled() {
@@ -2010,10 +2021,10 @@ echo '<DecodeFinished> 0 0 0'
 
         let rate = 12_000;
         let start = datetime!(2026-12-04 12:00 UTC);
-        let block = |first_index, seconds, amplitude| {
+        let block = |first_index, count, amplitude| {
             ReadOutcome::Block(IqBlock {
                 first_index,
-                samples: vec![Complex32::new(amplitude, 0.0); seconds * rate as usize],
+                samples: vec![Complex32::new(amplitude, 0.0); count],
             })
         };
         let gap = |kind, missing_samples| {
@@ -2026,6 +2037,9 @@ echo '<DecodeFinished> 0 0 0'
             )
         };
         let later = start + time::Duration::seconds(30);
+        let second = rate as usize;
+        // End one sample short of a third FT4 slot. Draining must not create it.
+        let initial = 45 * second / 2 - 1;
         let source = ScriptedSource {
             info: SourceInfo {
                 rate_hz: rate,
@@ -2033,13 +2047,15 @@ echo '<DecodeFinished> 0 0 0'
                 start_utc: start,
             },
             steps: [
-                (None, block(0, 22, 1.0)),
+                (None, block(0, initial, 1.0)),
                 gap(GapKind::Overflow, None),
                 gap(GapKind::Corruption, Some(7)),
-                (Some(later), block(300_000, 16, 0.0)),
+                (Some(later), block(300_000, 16 * second, 0.0)),
                 gap(GapKind::Discontinuity, Some(19)),
                 // A wall-clock correction overlaps the previously completed slot.
-                (Some(later), block(0, 30, 0.0)),
+                (Some(later), block(0, 30 * second, 0.0)),
+                // Both modes end exactly at the gap, before EOF can drain the filter.
+                gap(GapKind::Overflow, None),
             ]
             .into(),
         };
@@ -2049,10 +2065,10 @@ echo '<DecodeFinished> 0 0 0'
             Session::new(Box::new(source), "rx".into(), 0, &decoder)
         };
         let stats = session.unwrap().run(&Cancel::new(), |_| {}).unwrap();
-        assert_eq!(stats.captured_samples, (22 + 16 + 30) * u64::from(rate));
+        assert_eq!(stats.captured_samples, (initial + 46 * second) as u64);
         assert_eq!(stats.dropped_samples, 26);
-        assert_eq!(stats.overflows, 1);
-        assert_eq!(stats.unknown_gaps, 1);
+        assert_eq!(stats.overflows, 2);
+        assert_eq!(stats.unknown_gaps, 2);
         assert_eq!(stats.slots_decoded, if multi { 9 } else { 3 });
         assert!(dir.path().join("261204_120000.wav").is_file());
         assert!(!dir.path().join("261204_120015.wav").exists());
