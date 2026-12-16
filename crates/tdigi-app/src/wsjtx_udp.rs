@@ -4,10 +4,10 @@
 //! a worker thread over a bounded queue so socket I/O never blocks decoding.
 //! Each FT8/FT4 slice gets its own WSJT-X client id so a listener can keep
 //! per-band state: the first slice seen in a session uses the configured id,
-//! later ones append "-2", "-3" and so on. Every id gets a Status before its
-//! first Decode and whenever its dial or mode changes, and a Heartbeat plus
-//! Status every heartbeat interval. Requests from listeners (Reply, Halt Tx,
-//! Free Text...) are not accepted: TDIGI never acts on inbound datagrams.
+//! later ones append "-2", "-3" and so on. Each id starts with a Heartbeat
+//! and gets a Status before its first Decode and on dial or mode changes.
+//! Heartbeat and Status repeat every heartbeat interval. TDIGI never acts on
+//! inbound datagrams such as Reply, Halt Tx or Free Text.
 
 use serde::Serialize;
 use std::{
@@ -159,10 +159,7 @@ impl Planner {
     }
 
     pub fn begin_session(&mut self, live: bool) -> Vec<Outgoing> {
-        let mut out = Vec::new();
-        if !self.identities.is_empty() {
-            self.close_all(&mut out);
-        }
+        let out = self.end_session();
         self.live = live;
         out
     }
@@ -234,13 +231,22 @@ impl Planner {
         })
     }
 
-    fn announce(&mut self, index: usize, force: bool, out: &mut Vec<Outgoing>) {
+    fn announce(&mut self, index: usize, after_heartbeat: bool, out: &mut Vec<Outgoing>) {
         let identity = &self.identities[index];
         let current = (identity.dial_hz, identity.mode);
-        if !force && identity.announced == Some(current) {
+        if !after_heartbeat && identity.announced == Some(current) {
             return;
         }
         let target = self.config.as_ref().expect("configured").target;
+        // The reference server reads version and revision only on an ID's first packet.
+        // The base ID was announced on enable, and refreshes cover every ID.
+        if !after_heartbeat && index != 0 && identity.announced.is_none() {
+            out.push(Outgoing {
+                target,
+                id: identity.id.clone(),
+                message: self.heartbeat_message(),
+            });
+        }
         out.push(Outgoing {
             target,
             id: identity.id.clone(),
