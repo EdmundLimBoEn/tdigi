@@ -52,6 +52,8 @@ and 29 JavaScript tests.
 | [#52 IC-705 CI-V](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 380 | 316 / 63 / 388 | 29 CI-V/Icom tests. The documented serial example read 14,074,000 Hz on a Linux pseudo-terminal. |
 | [#53 rigctld deadlines](https://github.com/EdmundLimBoEn/tdigi/pull/53) | `7a47238` | 371 | 307 / 63 / 379 | Three slow operations timed out, the next read reconnected, and a real Hamlib dummy round trip passed. |
 | [#54 Stalled-worker test](https://github.com/EdmundLimBoEn/tdigi/pull/54) | `7a47238` | 370 | 306 / 63 / 378 | 10 debug and 80 release runs passed, including 56 on one loaded CPU. Six more loaded runs passed for the held spectrum observer. |
+| [#55 CLI WSJT-X UDP](https://github.com/EdmundLimBoEn/tdigi/pull/55) | `7a47238` | 371 | 314 / 56 / 379 | Matched the four FT8/FT4 messages and status on loopback, saw Close on Ctrl-C and injected send failures. Seven desktop tests moved to core. |
+| [#56 Loopback timing](https://github.com/EdmundLimBoEn/tdigi/pull/56) | `7a47238` | 371 | 307 / 63 / 379 | All 15 controller tests passed. The panic case passed 100 loaded runs and 10 paired thread-delay trials. |
 
 ## Progress
 
@@ -183,10 +185,30 @@ and 29 JavaScript tests.
   on the normal scheduler. The [Apple Silicon job for #54](https://github.com/EdmundLimBoEn/tdigi/actions/runs/49806098448/job/153450505460)
   hit four HTTP 503 responses downloading the WSJT-X source. Requested
   one rerun on the unchanged commit. No CI configuration changed.
+  That job passed on the rerun.
+- **16 Dec, CLI UDP.** With `sendto` forced to return ENOBUFS, the CLI
+  reported all three local send errors and exited 1. The same replay with
+  UDP disabled opened no datagram socket and exited 0. External logging
+  programs and multicast still need real network testing.
+- **16 Dec, loopback reproduction.** Delaying thread creation by 250 ms
+  under `strace` reproduced the original Apple assertion on Linux in 10/10
+  trials. The revised test reached the intended panic and checked cleanup
+  in all ten runs with the same delay.
+- **16 Dec, decoder records.** The CLI published all four corrupted
+  candidate or completion records as valid FT8. The same trimming bug
+  affected JS8. With a shared check, 6,208 byte mutations across FT8/FT4
+  records and the focused JS8 cases passed. The CLI still accepted clean
+  CRLF output and rejected the four corruptions. Built the pinned JS8
+  helper locally for additional generated-IQ checks.
+- **16 Dec, audio shutdown.** The initial callback timeout passed the
+  workspace checks, but a native ALSA stream left the CLI hung after the
+  timeout. A blocked FIFO read kept the device thread from joining until
+  another buffer arrived. Holding this PR for a bounded shutdown path and
+  a fresh verification run.
 
 ## Next
 
-Finish workspace and release checks for CLI UDP, the loopback clock and
-audio input timeout. Run the remaining independent branches through the
-same checks. Three isolated full builds and two smaller development caches
-leave about 27 GiB free. Reuse these caches as checks finish.
+Verify the rtl_tcp deadline and ADIF branches, repeat the ALSA hang with
+the shutdown fix, then check the reconnect, filter, contact logging, CLI
+audio, replay clock, session shutdown and decoder branches. Reuse the three
+isolated full builds. About 26 GiB of disk space remains free.
