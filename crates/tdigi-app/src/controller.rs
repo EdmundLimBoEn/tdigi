@@ -22,9 +22,7 @@ use tdigi_core::{
 use tdigi_core::{
     listen::VfoPlan,
     radio::CentreProvenance,
-    reporter::{
-        ParsedMessage, Receiver as ReportReceiver, Reporter, ReporterStatus, parse_message,
-    },
+    reporter::{ParsedMessage, Receiver as ReportReceiver, Reporter, ReporterStatus},
     settings::{DurabilityUncertain, ReceivePlan, Settings, SettingsFile, WorkingFrequency},
     source::SourceInfo,
     spectrum::{ScopeView, SpectrumMapping},
@@ -362,7 +360,7 @@ impl Snapshot {
     #[cfg(test)]
     fn record_received(&mut self, record: ReceiveRecord) {
         let parsed = match &record {
-            ReceiveRecord::Digital(decode) => parse_message(&decode.message),
+            ReceiveRecord::Digital(decode) => ParsedMessage::from_decode(decode),
             _ => None,
         };
         self.record_received_at(record, None, parsed, "");
@@ -396,22 +394,14 @@ impl Snapshot {
             }
         };
         record.rf_context = context;
-        if let Some(call) = record
-            .parsed_message
-            .as_ref()
-            .map(|m| m.sender.as_str())
-            .or_else(|| record.js8.as_ref().and_then(|m| m.sender.as_deref()))
-        {
+        if let Some(parsed) = &record.parsed_message {
             static COUNTRIES: std::sync::OnceLock<tdigi_core::dxcc::CountryFile> =
                 std::sync::OnceLock::new();
             let countries = COUNTRIES.get_or_init(tdigi_core::dxcc::CountryFile::bundled);
             record.dx_info = tdigi_core::dx_info::for_call(
                 countries,
-                call,
-                record
-                    .parsed_message
-                    .as_ref()
-                    .and_then(|m| m.grid.as_deref()),
+                &parsed.sender,
+                parsed.grid.as_deref(),
                 own_grid,
             );
         }
@@ -1866,7 +1856,7 @@ impl Controller {
                         | SessionEvent::DecodeInEpoch {
                             record: ReceiveRecord::Digital(decode),
                             ..
-                        } => parse_message(&decode.message),
+                        } => ParsedMessage::from_decode(decode),
                         _ => None,
                     };
                     if inner.state.phase == Phase::Running {
@@ -2104,7 +2094,7 @@ impl Controller {
                             SessionEvent::DecodeInEpoch {
                                 record: ReceiveRecord::Digital(decode),
                                 ..
-                            } => parse_message(&decode.message),
+                            } => ParsedMessage::from_decode(decode),
                             _ => None,
                         };
                         inner.reporter.on_event_parsed(&event, parsed.as_ref());
@@ -2443,6 +2433,31 @@ mod tests {
         assert_eq!(state.decoded_records, 501);
         assert_eq!(state.records.len(), 500);
         assert_eq!(state.records.front().unwrap().message, "1");
+    }
+
+    #[test]
+    fn free_text_cannot_assign_a_js8_sender_or_grid() {
+        let mut state = Snapshot::default();
+        let mut record = tdigi_core::decoder::parse_jt9(
+            "000000 -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0",
+            time::OffsetDateTime::UNIX_EPOCH,
+            "test",
+            14_074_000,
+        )
+        .unwrap()
+        .remove(0);
+        state.record_decode(record.clone());
+        let ft8 = serde_json::to_value(&state.records[0]).unwrap();
+        assert_eq!(ft8["parsedMessage"]["sender"], "K1ABC");
+        assert_eq!(ft8["parsedMessage"]["grid"], "FN42");
+        assert_eq!(ft8["dxInfo"]["approximate"], false);
+
+        record.mode = tdigi_core::decoder::Mode::Js8;
+        state.record_decode(record);
+        let js8 = serde_json::to_value(&state.records[1]).unwrap();
+        assert_eq!(js8["message"], "CQ K1ABC FN42");
+        assert!(js8["parsedMessage"].is_null());
+        assert!(js8["dxInfo"].is_null());
     }
 
     #[test]

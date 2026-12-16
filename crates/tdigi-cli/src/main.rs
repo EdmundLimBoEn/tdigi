@@ -6,7 +6,7 @@ use tdigi_core::{
     decoder::Mode,
     dx_info,
     dxcc::CountryFile,
-    reporter::parse_message,
+    reporter::ParsedMessage,
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
@@ -143,27 +143,11 @@ impl ModeArg {
     }
 }
 
-fn dx_suffix(
-    message: &str,
-    sender: Option<&str>,
-    own_grid: &str,
-    countries: &CountryFile,
-) -> String {
-    use tdigi_core::reporter::valid_call;
-
-    let parsed = parse_message(message);
-    let call = parsed
+fn dx_suffix(decode: &tdigi_core::Decode, own_grid: &str, countries: &CountryFile) -> String {
+    let parsed = ParsedMessage::from_decode(decode);
+    let info = parsed
         .as_ref()
-        .map(|m| m.sender.as_str())
-        .or_else(|| sender.filter(|call| valid_call(call)).map(str::trim));
-    let info = call.and_then(|call| {
-        dx_info::for_call(
-            countries,
-            call,
-            parsed.as_ref().and_then(|m| m.grid.as_deref()),
-            own_grid,
-        )
-    });
+        .and_then(|p| dx_info::for_call(countries, &p.sender, p.grid.as_deref(), own_grid));
     match info {
         Some(info) => format!(
             " call={} dxcc={} prefix={} distance_km={} bearing_deg={} approx={}",
@@ -176,7 +160,7 @@ fn dx_suffix(
         ),
         None => format!(
             " call={} dxcc= prefix= distance_km= bearing_deg= approx=false",
-            call.unwrap_or_default().to_ascii_uppercase()
+            parsed.map(|p| p.sender).unwrap_or_default()
         ),
     }
 }
@@ -420,15 +404,7 @@ fn run(cli: Cli) -> Result<()> {
                     if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
                         (&countries, &record)
                     {
-                        println!(
-                            "{record:?}{}",
-                            dx_suffix(
-                                &decode.message,
-                                decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                &own_grid,
-                                countries
-                            )
-                        );
+                        println!("{record:?}{}", dx_suffix(decode, &own_grid, countries));
                     } else {
                         println!("{record:?}");
                     }
@@ -451,15 +427,7 @@ fn run(cli: Cli) -> Result<()> {
                 |record| match record {
                     tdigi_core::session::ReceiveRecord::Digital(decode) => {
                         if let Some(countries) = &countries {
-                            println!(
-                                "{decode}{}",
-                                dx_suffix(
-                                    &decode.message,
-                                    decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                    &own_grid,
-                                    countries
-                                )
-                            );
+                            println!("{decode}{}", dx_suffix(&decode, &own_grid, countries));
                         } else {
                             println!("{decode}");
                         }
@@ -555,22 +523,30 @@ mod tests {
             "rtl_tcp: gain=19.7 dB receiver_profile=converter rate=2048000 Hz rf_center=14050000 Hz tune=139050000 Hz offset=+24000 Hz ppm=13 bias_tee=true converter_offset=125000000 Hz invert=true"
         );
     }
+
+    fn ft8(message: &str) -> tdigi_core::Decode {
+        tdigi_core::decoder::parse_jt9(
+            &format!("000000 -12 -0.2 1200 ~  {message}\n<DecodeFinished> 0 1 0"),
+            time::OffsetDateTime::UNIX_EPOCH,
+            "test",
+            14_074_000,
+        )
+        .unwrap()
+        .remove(0)
+    }
+
     #[test]
     fn dx_columns_keep_the_sender_when_no_country_applies() {
         let countries = CountryFile::bundled();
-        for (message, js8_sender, call) in [
-            ("CQ K0EDL/MM FN42", None, "K0EDL/MM"),
-            ("W1AW NQ4I/AM -12", Some("K1ABC"), "NQ4I/AM"),
-            ("W1AW: TEST", Some("n2nl/mm"), "N2NL/MM"),
-            ("RR73", None, ""),
-            ("W1AW: TEST", Some("<....>"), ""),
-            ("W1AW: TEST", Some("N2NL/MM dxcc=bogus"), ""),
-            ("W1AW: TEST", Some("N2NL/MM\n"), ""),
+        for (message, call) in [
+            ("CQ K0EDL/MM FN42", "K0EDL/MM"),
+            ("W1AW NQ4I/AM -12", "NQ4I/AM"),
+            ("RR73", ""),
         ] {
             assert_eq!(
-                dx_suffix(message, js8_sender, "OJ11", &countries),
+                dx_suffix(&ft8(message), "OJ11", &countries),
                 format!(" call={call} dxcc= prefix= distance_km= bearing_deg= approx=false"),
-                "{message} {js8_sender:?}"
+                "{message}"
             );
         }
     }
@@ -599,7 +575,7 @@ mod tests {
         assert!(replay.common.disable_modes[0].matches(Mode::Js8Fast));
         assert!(replay.common.dx_info);
         let countries = CountryFile::bundled();
-        let suffix = dx_suffix("CQ 9V1/K0EDL OJ11", None, "OJ11", &countries);
+        let suffix = dx_suffix(&ft8("CQ 9V1/K0EDL OJ11"), "OJ11", &countries);
         assert!(suffix.contains("dxcc=Singapore"), "{suffix}");
         assert!(suffix.contains("approx=false"), "{suffix}");
         assert!(suffix.contains("distance_km=0"), "{suffix}");
