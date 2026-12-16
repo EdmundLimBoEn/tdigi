@@ -65,6 +65,7 @@ and 29 JavaScript tests.
 | [#65 Replay timestamps](https://github.com/EdmundLimBoEn/tdigi/pull/65) | `7a47238` | 373 | 309 / 63 / 381 | Long invalid input blocked beyond 25 s. Both invalid UTC bounds now fail before output. The final legal FT8 slot decodes. |
 | [#66 Desktop replay imports](https://github.com/EdmundLimBoEn/tdigi/pull/66) | `7a47238` | 371 | 306 / 64 / 379 | Old listener received Close, imported endpoint stayed silent, local decoder and disk settings survived. 30 loaded runs and four messages with real jt9. |
 | [#67 Decoder record validation](https://github.com/EdmundLimBoEn/tdigi/pull/67) | `7a47238` | 372 | 308 / 63 / 380 | 6,208 mutations, four bad CLI replies rejected and five additional real-helper IQ tests passed. LF remains a record separator. |
+| [#68 Speaker shutdown](https://github.com/EdmundLimBoEn/tdigi/pull/68) | `7a47238` | 371 | 306 / 64 / 379 | A native write blocked in an ALSA FIFO. Finish returned in 1.1 s, drop in 1 s. The driver exited once the reader resumed. |
 
 ## Progress
 
@@ -368,10 +369,33 @@ and 29 JavaScript tests.
   speeds with distinct slice names. Deferred the other text profiles
   because monitored text delivery can panic on main. #32 and #44
   already work in that area. No changes to their branches.
+- **16 Dec, output shutdown.** #68 limits the wait after silencing the
+  queue. A stuck driver can still hold its device. I tested a local
+  FIFO and a null sink without opening a physical speaker. #64 passed
+  all ten GitHub checks after an unchanged rerun of the Ubuntu smoke
+  job. Its first attempt hit package mirror HTTP 404s before startup.
+- **16 Dec, KiwiSDR.** Both mock receivers saw repeated attempts on main
+  after refusing access. The change made one attempt per receiver and
+  stopped with an error. A surviving peer delivered 46 IQ packets until
+  cancellation. Five regressions passed 60 times under load in total.
+  A second experiment found decoder shutdown could count towards retry
+  stability even after excluding setup. A 19 s stream became a 32 s
+  session with a deliberately blocked helper. Retesting the endpoint.
+- **16 Dec, reporting.** The original controller accepted a stale enabled
+  profile after an invalid opt-out and sent a 200-byte packet on loopback.
+  The proposed revision check rejected that edit and the listener stayed
+  silent. A failed save can still leave older settings on disk. The
+  dedicated revoke path passed the restart check. Public reporting was
+  never used. A separate core test covers events received after Stop.
+- **16 Dec, band selection.** Disabling the only secondary mode could
+  block the primary receiver. The two-peer CLI test now sees one primary
+  connection and none to the disabled receiver. Hidden settings can
+  also be lost on save. Checking explicit imports and saved KiwiSDR
+  profiles on separate branches.
 
 ## Next
 
-Finish WSJT-X queue handling, speaker shutdown and JS8 cancellation.
-Check mixed and all-refused KiwiSDR sessions, short playback, receiver
-passbands, the remaining CLI features and ADIF imports independently.
-About 24 GiB remains free.
+Finish WSJT-X queue handling, the replay audio tail and JS8 cancellation.
+Verify receiver timing, reporting consent, hidden slices and the CLI
+and ADIF changes independently. Review the CW clock after a band switch.
+About 22 GiB remains free.
