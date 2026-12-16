@@ -146,20 +146,6 @@ impl ModeArg {
     }
 }
 
-fn is_cq(message: &str, js8_cq: Option<bool>) -> bool {
-    if let Some(cq) = js8_cq {
-        return cq;
-    }
-    message.strip_prefix("CQ").is_some_and(|rest| {
-        // JavaScript's \s in feed.js includes BOM and excludes NEXT LINE.
-        match rest.chars().next() {
-            None | Some('\u{feff}') => true,
-            Some('\u{85}') => false,
-            Some(c) => c.is_whitespace(),
-        }
-    })
-}
-
 fn dx_suffix(
     message: &str,
     sender: Option<&str>,
@@ -191,6 +177,20 @@ fn dx_suffix(
         ),
         None => " call= dxcc= prefix= distance_km= bearing_deg= approx=false".into(),
     }
+}
+
+fn is_cq(message: &str, js8_cq: Option<bool>) -> bool {
+    if let Some(cq) = js8_cq {
+        return cq;
+    }
+    message.strip_prefix("CQ").is_some_and(|rest| {
+        // JavaScript's \s in feed.js includes BOM and excludes NEXT LINE.
+        match rest.chars().next() {
+            None | Some('\u{feff}') => true,
+            Some('\u{85}') => false,
+            Some(c) => c.is_whitespace(),
+        }
+    })
 }
 
 impl From<FormatArg> for Format {
