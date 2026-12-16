@@ -28,6 +28,7 @@ pub struct Qso {
     pub time: String,
     pub band: String,
     pub mode: String,
+    /// ADIF defines 0 as known to be outside any entity. None means unknown.
     pub dxcc: Option<u16>,
     pub confirmed: bool,
     #[serde(default)]
@@ -113,7 +114,7 @@ impl AwardStore {
             band_modes: HashMap::new(),
         };
         for qso in self.qsos() {
-            if let Some(code) = qso.dxcc {
+            if let Some(code) = qso.award_entity() {
                 let band = index.intern(&qso.band);
                 for mode in qso.award_modes() {
                     let mode = index.intern(mode);
@@ -239,7 +240,7 @@ impl AwardStore {
 
     pub fn status(&self, dxcc: u16, band: &str, mode: &str) -> AwardStatus {
         let mut result = AwardStatus::default();
-        for qso in self.qsos().filter(|qso| qso.dxcc == Some(dxcc)) {
+        for qso in self.qsos().filter(|qso| qso.award_entity() == Some(dxcc)) {
             result.entity_worked = true;
             result.entity_confirmed |= qso.confirmed;
             let same_band = qso.band.eq_ignore_ascii_case(band);
@@ -312,6 +313,10 @@ fn grid_prefix(grid: &str) -> &str {
 impl Qso {
     fn award_modes(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.mode.as_str()).chain(crate::adif::extended_submode_parent(&self.mode))
+    }
+
+    fn award_entity(&self) -> Option<u16> {
+        self.dxcc.filter(|&code| code != 0)
     }
 
     fn key(&self) -> (String, String, String, String, String) {
@@ -407,7 +412,6 @@ impl Qso {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || c == b'-')
                 && crate::adif::extended_submode_parent(&self.mode).is_none())
-            || self.dxcc == Some(0)
             || self.cq_zone.is_some_and(|n| !(1..=40).contains(&n))
             || self
                 .state
@@ -737,6 +741,39 @@ mod tests {
             restored.qsos().map(|q| q.call.as_str()).collect::<Vec<_>>(),
             vec!["W1AW"]
         );
+    }
+
+    #[test]
+    fn explicit_no_entity_keeps_the_contact_without_awarding_its_prefix() {
+        use crate::{adif::parse, dxcc::CountryFile};
+
+        let countries = CountryFile::bundled();
+        let fields = "<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8<QSL_RCVD:1>Y";
+        let input = format!("<CALL:4>W1AW{fields}<DXCC:1>0<EOR><CALL:6>9V1ABC{fields}<EOR>");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        AwardStore::default()
+            .merge_and_save(&path, parse(&input, &countries).unwrap())
+            .unwrap();
+        let mut store = AwardStore::load(&path).unwrap();
+        let index = store.index();
+        assert_eq!(store.qsos().count(), 2);
+        assert!(store.qsos().any(|q| q.call == "W1AW" && q.confirmed));
+        for (code, confirmed) in [(0, false), (291, false), (381, true)] {
+            let status = store.status(code, "20m", "FT8");
+            assert_eq!(status.entity_worked, confirmed, "{code}");
+            assert_eq!(status.band_mode_confirmed, confirmed, "{code}");
+            assert_eq!(index.status(code, "20m", "FT8"), status);
+        }
+
+        // A later import must not attach the confirmation to a different entity.
+        let conflicting = format!("<CALL:4>W1AW{fields}<DXCC:3>291<EOR>");
+        assert!(
+            store
+                .merge(parse(&conflicting, &countries).unwrap())
+                .is_err()
+        );
+        assert!(!store.status(291, "20m", "FT8").entity_worked);
     }
 
     #[test]
