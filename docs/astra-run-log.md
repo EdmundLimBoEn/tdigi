@@ -78,6 +78,8 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#78 Retain hidden KiwiSDR receivers](https://github.com/EdmundLimBoEn/tdigi/pull/78) | `7a47238` | 377 | 312 / 64 / 385 | A hidden receiver survived a band change and restart. Disabled or absent dials stay idle. Primary visibility and shared-slot checks still apply. |
 | [#79 Finite IQ limits](https://github.com/EdmundLimBoEn/tdigi/pull/79) | `7a47238` | 373 | 309 / 63 / 381 | 4,096 component cases, three CLI hangs fixed, valid CW through 2⁴⁰ and a virtual SDR gap. |
 | [#80 Finish slots before an IQ gap](https://github.com/EdmundLimBoEn/tdigi/pull/80) | `7a47238` | 370 | 306 / 63 / 378 | Real FT8 and FT4 signals with five EOF, gap and truncation variants. Four messages at the boundary, one a sample earlier. |
+| [#81 CLI band selection](https://github.com/EdmundLimBoEn/tdigi/pull/81) | `7a47238` | 376 | 312 / 63 / 384 | 11 rtl_tcp wire checks covered all ten bands. Two simulated KiwiSDR sessions skipped the hidden receiver and left the profile intact. |
+| [#82 QRZ downloads](https://github.com/EdmundLimBoEn/tdigi/pull/82) | `7a47238` | 372 | 306 / 65 / 380 | 16 HTTP fixtures. All four lost tails rejected. Accepted 10,000 complete streams and rejected 9,505 inconsistent streams. |
 
 ## Progress
 
@@ -583,9 +585,27 @@ and all JavaScript tests (29 on main, 30 on #71).
   loopback repetitions under load. On a mixed feed, a pending FT8
   award result was superseded by text-only updates. The 301 requests
   became one and the result stayed visible.
+- **16 Dec, [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81).** The
+  built-in list is available offline. Filter disabled modes before
+  checking bandwidth or choosing the narrow KiwiSDR centre. Tested
+  10 m at 240 kHz and a single active 40 m receiver with two saved
+  endpoints. Custom working rows still depend on core decoder support.
+- **16 Dec, [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82).** Track
+  the outstanding count separately for contacts and confirmations.
+  The old client accepted 250 records after the server promised 251.
+  Concurrent deletions may require a fresh sync. QRZ has no snapshot
+  across requests. Only synthetic logbooks and a local server were used.
+- **16 Dec, JS8 and award lookups.** A free-text message resembling
+  a contact got a confirmed award in the first CLI draft. The sender
+  now has to come from reliable JS8 metadata. Confirmed, senderless
+  and low-confidence frames passed together in a JS8Turbo replay.
+  For 100,000 synthetic US contacts, the median time for 500 award
+  lookups fell from 259 to 65 ms across 11 alternating pairs. This
+  excludes index building and display time.
 
 ## Next
 
-Continue the full suites for CLI band selection, QRZ page counts and
-IC-7760 sideband checks. Check JS8 free text that resembles a callsign
-exchange, then measure large logbook lookups.
+Continue full checks for IC-7760 sideband selection, direct CLI mode
+selection and simultaneous award writers. Next run the audio capture
+clock checks and active SoapySDR readback cases. Investigate rig reply
+handling and decoding at signal boundaries in parallel.
