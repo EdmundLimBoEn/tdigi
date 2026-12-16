@@ -1,0 +1,273 @@
+//! CI-V stream transports and one outstanding transaction per connection.
+use crate::{
+    Result,
+    civ::{self, Event, ExpectedReply, Frame, Parsed, Parser, Session},
+};
+use std::{
+    collections::VecDeque,
+    io::{Read, Write},
+    net::TcpStream,
+    time::{Duration, Instant},
+};
+
+/// A transport must bound every read and write to the provided deadline.
+pub trait Transport: Send {
+    fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()>;
+    fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>>;
+}
+
+pub struct SerialTransport {
+    port: Box<dyn serialport::SerialPort>,
+}
+
+/// CI-V stream transport for a local simulator or a serial-to-TCP bridge.
+pub struct TcpTransport(TcpStream);
+
+impl TcpTransport {
+    pub fn connect(address: std::net::SocketAddr, timeout: Duration) -> Result<Self> {
+        let stream = TcpStream::connect_timeout(&address, timeout)?;
+        stream.set_nodelay(true)?;
+        Ok(Self(stream))
+    }
+}
+
+impl Transport for TcpTransport {
+    fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or("TCP write deadline elapsed")?;
+        self.0.set_write_timeout(Some(remaining))?;
+        self.0.write_all(bytes)?;
+        Ok(())
+    }
+
+    fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or("TCP read deadline elapsed")?;
+        self.0
+            .set_read_timeout(Some(remaining.min(Duration::from_millis(50))))?;
+        let mut byte = [0];
+        match self.0.read(&mut byte) {
+            Ok(0) => Err("TCP transport disconnected".into()),
+            Ok(_) => Ok(Some(byte[0])),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn is_pty(path: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    let prefix = "/dev/ttys";
+    #[cfg(not(target_os = "macos"))]
+    let prefix = "/dev/pts/";
+    path.strip_prefix(prefix)
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+impl SerialTransport {
+    /// Open the OS serial port configured for CI-V on the radio.
+    pub fn open(path: &str, baud: u32) -> Result<Self> {
+        #[cfg(unix)]
+        if is_pty(path) {
+            return Self::open_pty(path, baud);
+        }
+        let mut port = serialport::new(path, baud)
+            .timeout(Duration::from_millis(50))
+            .flow_control(serialport::FlowControl::None)
+            .dtr_on_open(false)
+            .open()?;
+        port.write_request_to_send(false)?;
+        port.write_data_terminal_ready(false)?;
+        Ok(Self { port })
+    }
+
+    /// Open a Unix pseudo-terminal for simulator tests without modem ioctls.
+    #[cfg(unix)]
+    pub fn open_pty(path: &str, baud: u32) -> Result<Self> {
+        if !is_pty(path) {
+            return Err("expected a pseudo-terminal".into());
+        }
+        // Darwin PTYs reject IOSSIOSPEED. Zero tells serialport to skip that ioctl.
+        let pty_baud = if cfg!(target_os = "macos") { 0 } else { baud };
+        let port = serialport::new(path, pty_baud)
+            .timeout(Duration::from_millis(50))
+            .exclusive(false)
+            .preserve_dtr_on_open()
+            .open()?;
+        Ok(Self { port })
+    }
+
+    pub fn set_rts(&mut self, enabled: bool) -> Result<()> {
+        self.port.write_request_to_send(enabled)?;
+        Ok(())
+    }
+
+    pub fn set_dtr(&mut self, enabled: bool) -> Result<()> {
+        self.port.write_data_terminal_ready(enabled)?;
+        Ok(())
+    }
+}
+
+impl Transport for SerialTransport {
+    fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or("serial write deadline elapsed")?;
+        self.port.set_timeout(remaining)?;
+        self.port.write_all(bytes)?;
+        Ok(())
+    }
+
+    fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or("serial read deadline elapsed")?;
+        self.port
+            .set_timeout(remaining.min(Duration::from_millis(50)))?;
+        let mut byte = [0];
+        match self.port.read(&mut byte) {
+            Ok(0) => Err("serial transport disconnected".into()),
+            Ok(_) => Ok(Some(byte[0])),
+            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+/// Owns the CI-V bus. No second command may be in flight on this session.
+pub(super) struct Bus<T: Transport> {
+    pub(super) transport: T,
+    pub(super) address: u8,
+    parser: Parser,
+    session: Session,
+    broadcasts: VecDeque<Frame>,
+}
+
+impl<T: Transport> Bus<T> {
+    pub fn new(transport: T, address: u8) -> Self {
+        Self {
+            transport,
+            address,
+            parser: Parser::default(),
+            session: Session::new(civ::DEFAULT_CONTROLLER, address),
+            broadcasts: VecDeque::new(),
+        }
+    }
+
+    pub fn next_broadcast(&mut self) -> Option<Frame> {
+        self.broadcasts.pop_front()
+    }
+
+    /// Read unsolicited CI-V traffic while no command is in flight.
+    pub fn poll_broadcast(&mut self, deadline: Instant) -> Result<Option<Frame>> {
+        if let Some(frame) = self.broadcasts.pop_front() {
+            return Ok(Some(frame));
+        }
+        while Instant::now() < deadline {
+            let Some(byte) = self.transport.read_byte(deadline)? else {
+                continue;
+            };
+            match self.parser.push(byte) {
+                Some(Parsed::Frame(frame)) => return Ok(Some(frame)),
+                Some(Parsed::Collision) => {
+                    return Err("CI-V collision; reconnect before another command".into());
+                }
+                None => {}
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn exchange(
+        &mut self,
+        command: &[u8],
+        expected: ExpectedReply,
+        deadline: Instant,
+    ) -> Result<Frame> {
+        let now = Instant::now();
+        let remaining = deadline
+            .checked_duration_since(now)
+            .ok_or("CI-V deadline elapsed")?;
+        let Event::Send(frame) =
+            self.session
+                .begin(command.to_vec(), expected, remaining, 0, now)?
+        else {
+            unreachable!()
+        };
+        self.transport.write_frame(&frame.encode()?, deadline)?;
+        loop {
+            if Instant::now() >= deadline {
+                self.session.tick(Instant::now());
+                return Err("CI-V response timeout; reconnect before another command".into());
+            }
+            let Some(byte) = self.transport.read_byte(deadline)? else {
+                continue;
+            };
+            let Some(parsed) = self.parser.push(byte) else {
+                continue;
+            };
+            let event = match parsed {
+                Parsed::Collision => self.session.collision(),
+                Parsed::Frame(frame) => self.session.receive(frame),
+            };
+            match event {
+                Some(Event::Reply(reply)) => return Ok(reply),
+                Some(Event::Rejected) => return Err("CI-V command rejected".into()),
+                Some(Event::Collision) => {
+                    return Err("CI-V collision; reconnect before another command".into());
+                }
+                Some(Event::Broadcast(frame)) | Some(Event::Other(frame)) => {
+                    if self.broadcasts.len() == 256 {
+                        self.broadcasts.pop_front();
+                    }
+                    self.broadcasts.push_back(frame);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn read(&mut self, command: &[u8]) -> Result<Vec<u8>> {
+        let frame = self.exchange(
+            command,
+            ExpectedReply::Data(command.to_vec()),
+            Instant::now() + Duration::from_secs(2),
+        )?;
+        Ok(frame.body[command.len()..].to_vec())
+    }
+
+    pub(super) fn set(&mut self, command: &[u8]) -> Result<()> {
+        self.set_before(command, Instant::now() + Duration::from_secs(2))
+    }
+
+    pub(super) fn set_before(&mut self, command: &[u8], deadline: Instant) -> Result<()> {
+        self.exchange(command, ExpectedReply::Ack, deadline)?;
+        Ok(())
+    }
+}
+
+pub(super) fn encode_level(value: u8) -> [u8; 2] {
+    [value / 100, (((value / 10) % 10) << 4) | (value % 10)]
+}
+
+pub(super) fn decode_level(bytes: &[u8]) -> Result<u16> {
+    if bytes.len() != 2 || bytes[0] > 2 || bytes[1] >> 4 > 9 || bytes[1] & 15 > 9 {
+        return Err("Invalid CI-V level. Check the radio response.".into());
+    }
+    let value =
+        u16::from(bytes[0]) * 100 + u16::from(bytes[1] >> 4) * 10 + u16::from(bytes[1] & 15);
+    if value > 255 {
+        return Err("Invalid CI-V level. Check the radio response.".into());
+    }
+    Ok(value)
+}

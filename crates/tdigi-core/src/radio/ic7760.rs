@@ -3,7 +3,8 @@
 //! <https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_CI-V_0.pdf>.
 use crate::{
     Result,
-    civ::{self, Event, ExpectedReply, Frame, Parsed, Parser, Session},
+    civ::{self, ExpectedReply, Frame},
+    radio::icom::{Bus, decode_level, encode_level},
     radio::interfaces::{
         DataMode, MeterControl, Meters, PowerSetting, PttControl, PttControllerId, PttKind,
         PttPermit, PttProvider, ReceiverControl, ReceiverId, ReceiverState, RigControl, RigState,
@@ -11,9 +12,6 @@ use crate::{
     },
 };
 use std::{
-    collections::VecDeque,
-    io::{Read, Write},
-    net::TcpStream,
     sync::{
         Arc, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -26,6 +24,8 @@ const CONTROL_ERROR: &str = "Radio control failed. Check the CI-V port and addre
 #[cfg(any(feature = "audio-input", test))]
 const FREQUENCY_CHANGED: &str = "Radio frequency changed. Select the receiver again.";
 
+pub use super::icom::{SerialTransport, TcpTransport, Transport};
+
 pub mod scope;
 pub mod simulator;
 
@@ -33,122 +33,13 @@ pub const ADDRESS: u8 = 0xb2;
 pub const MAIN: &str = "main";
 pub const SUB: &str = "sub";
 
-/// A transport must bound every read and write to the provided deadline.
-pub trait Transport: Send {
-    fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()>;
-    fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>>;
-}
-
 pub trait PttTransport: Transport {
     fn set_line(&mut self, kind: PttKind, enabled: bool) -> Result<()>;
-}
-
-pub struct SerialTransport {
-    port: Box<dyn serialport::SerialPort>,
-}
-
-/// CI-V stream transport for a local simulator or a serial-to-TCP bridge.
-pub struct TcpTransport(TcpStream);
-
-impl TcpTransport {
-    pub fn connect(address: std::net::SocketAddr, timeout: Duration) -> Result<Self> {
-        let stream = TcpStream::connect_timeout(&address, timeout)?;
-        stream.set_nodelay(true)?;
-        Ok(Self(stream))
-    }
-}
-
-impl Transport for TcpTransport {
-    fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or("TCP write deadline elapsed")?;
-        self.0.set_write_timeout(Some(remaining))?;
-        self.0.write_all(bytes)?;
-        Ok(())
-    }
-
-    fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or("TCP read deadline elapsed")?;
-        self.0
-            .set_read_timeout(Some(remaining.min(Duration::from_millis(50))))?;
-        let mut byte = [0];
-        match self.0.read(&mut byte) {
-            Ok(0) => Err("TCP transport disconnected".into()),
-            Ok(_) => Ok(Some(byte[0])),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(error) => Err(error.into()),
-        }
-    }
 }
 
 impl PttTransport for TcpTransport {
     fn set_line(&mut self, _: PttKind, _: bool) -> Result<()> {
         Err("TCP CI-V transport does not control serial PTT lines".into())
-    }
-}
-
-#[cfg(unix)]
-fn is_pty(path: &str) -> bool {
-    #[cfg(target_os = "macos")]
-    let prefix = "/dev/ttys";
-    #[cfg(not(target_os = "macos"))]
-    let prefix = "/dev/pts/";
-    path.strip_prefix(prefix)
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-}
-
-impl SerialTransport {
-    /// `path` is the OS port for controller USB virtual port A or B.
-    /// USB B must be configured for CI-V if virtual port B is selected.
-    pub fn open(path: &str, baud: u32) -> Result<Self> {
-        #[cfg(unix)]
-        if is_pty(path) {
-            return Self::open_pty(path, baud);
-        }
-        let mut port = serialport::new(path, baud)
-            .timeout(Duration::from_millis(50))
-            .flow_control(serialport::FlowControl::None)
-            .dtr_on_open(false)
-            .open()?;
-        port.write_request_to_send(false)?;
-        port.write_data_terminal_ready(false)?;
-        Ok(Self { port })
-    }
-
-    /// Open a Unix pseudo-terminal for simulator tests without modem ioctls.
-    #[cfg(unix)]
-    pub fn open_pty(path: &str, baud: u32) -> Result<Self> {
-        if !is_pty(path) {
-            return Err("expected a pseudo-terminal".into());
-        }
-        // Darwin PTYs reject IOSSIOSPEED. Zero tells serialport to skip that ioctl.
-        let pty_baud = if cfg!(target_os = "macos") { 0 } else { baud };
-        let port = serialport::new(path, pty_baud)
-            .timeout(Duration::from_millis(50))
-            .exclusive(false)
-            .preserve_dtr_on_open()
-            .open()?;
-        Ok(Self { port })
-    }
-
-    pub fn set_rts(&mut self, enabled: bool) -> Result<()> {
-        self.port.write_request_to_send(enabled)?;
-        Ok(())
-    }
-
-    pub fn set_dtr(&mut self, enabled: bool) -> Result<()> {
-        self.port.write_data_terminal_ready(enabled)?;
-        Ok(())
     }
 }
 
@@ -223,32 +114,6 @@ impl crate::source::IqSource for RadioAudioSource {
     }
 }
 
-impl Transport for SerialTransport {
-    fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or("serial write deadline elapsed")?;
-        self.port.set_timeout(remaining)?;
-        self.port.write_all(bytes)?;
-        Ok(())
-    }
-
-    fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or("serial read deadline elapsed")?;
-        self.port
-            .set_timeout(remaining.min(Duration::from_millis(50)))?;
-        let mut byte = [0];
-        match self.port.read(&mut byte) {
-            Ok(0) => Err("serial transport disconnected".into()),
-            Ok(_) => Ok(Some(byte[0])),
-            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Ok(None),
-            Err(error) => Err(error.into()),
-        }
-    }
-}
-
 impl PttTransport for SerialTransport {
     fn set_line(&mut self, kind: PttKind, enabled: bool) -> Result<()> {
         match kind {
@@ -259,13 +124,8 @@ impl PttTransport for SerialTransport {
     }
 }
 
-/// Owns the CI-V bus. No second command may be in flight on this session.
 pub struct Ic7760<T: Transport> {
-    transport: T,
-    address: u8,
-    parser: Parser,
-    session: Session,
-    broadcasts: VecDeque<Frame>,
+    bus: Bus<T>,
 }
 
 /// Enable dual watch when needed and verify each configured dial before capture.
@@ -292,112 +152,21 @@ pub(crate) fn prepare_audio_receivers<T: Transport>(
 impl<T: Transport> Ic7760<T> {
     pub fn new(transport: T, address: u8) -> Self {
         Self {
-            transport,
-            address,
-            parser: Parser::default(),
-            session: Session::new(civ::DEFAULT_CONTROLLER, address),
-            broadcasts: VecDeque::new(),
+            bus: Bus::new(transport, address),
         }
     }
 
     pub fn next_broadcast(&mut self) -> Option<Frame> {
-        self.broadcasts.pop_front()
+        self.bus.next_broadcast()
     }
 
     /// Read unsolicited CI-V traffic while no command is in flight.
     pub fn poll_broadcast(&mut self, deadline: Instant) -> Result<Option<Frame>> {
-        if let Some(frame) = self.broadcasts.pop_front() {
-            return Ok(Some(frame));
-        }
-        while Instant::now() < deadline {
-            let Some(byte) = self.transport.read_byte(deadline)? else {
-                continue;
-            };
-            match self.parser.push(byte) {
-                Some(Parsed::Frame(frame)) => return Ok(Some(frame)),
-                Some(Parsed::Collision) => {
-                    return Err("CI-V collision; reconnect before another command".into());
-                }
-                None => {}
-            }
-        }
-        Ok(None)
-    }
-
-    fn exchange(
-        &mut self,
-        command: &[u8],
-        expected: ExpectedReply,
-        deadline: Instant,
-    ) -> Result<Frame> {
-        let now = Instant::now();
-        let remaining = deadline
-            .checked_duration_since(now)
-            .ok_or("CI-V deadline elapsed")?;
-        let Event::Send(frame) =
-            self.session
-                .begin(command.to_vec(), expected, remaining, 0, now)?
-        else {
-            unreachable!()
-        };
-        self.transport.write_frame(&frame.encode()?, deadline)?;
-        loop {
-            if Instant::now() >= deadline {
-                self.session.tick(Instant::now());
-                return Err("CI-V response timeout; reconnect before another command".into());
-            }
-            let Some(byte) = self.transport.read_byte(deadline)? else {
-                continue;
-            };
-            let Some(parsed) = self.parser.push(byte) else {
-                continue;
-            };
-            let event = match parsed {
-                Parsed::Collision => self.session.collision(),
-                Parsed::Frame(frame) => self.session.receive(frame),
-            };
-            match event {
-                Some(Event::Reply(reply)) => return Ok(reply),
-                Some(Event::Rejected) => return Err("CI-V command rejected".into()),
-                Some(Event::Collision) => {
-                    return Err("CI-V collision; reconnect before another command".into());
-                }
-                Some(Event::Broadcast(frame)) | Some(Event::Other(frame)) => {
-                    if self.broadcasts.len() == 256 {
-                        self.broadcasts.pop_front();
-                    }
-                    self.broadcasts.push_back(frame);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn read(&mut self, command: &[u8]) -> Result<Vec<u8>> {
-        let frame = self.exchange(
-            command,
-            ExpectedReply::Data(command.to_vec()),
-            Instant::now() + Duration::from_secs(2),
-        )?;
-        Ok(frame.body[command.len()..].to_vec())
-    }
-
-    fn set(&mut self, command: &[u8]) -> Result<()> {
-        self.exchange(
-            command,
-            ExpectedReply::Ack,
-            Instant::now() + Duration::from_secs(2),
-        )?;
-        Ok(())
-    }
-
-    fn set_before(&mut self, command: &[u8], deadline: Instant) -> Result<()> {
-        self.exchange(command, ExpectedReply::Ack, deadline)?;
-        Ok(())
+        self.bus.poll_broadcast(deadline)
     }
 
     fn tx_active_before(&mut self, deadline: Instant) -> Result<bool> {
-        let frame = self.exchange(
+        let frame = self.bus.exchange(
             &[0x1c, 0x00],
             ExpectedReply::Data(vec![0x1c, 0x00]),
             deadline,
@@ -410,18 +179,18 @@ impl<T: Transport> Ic7760<T> {
     }
 
     pub fn frequency(&mut self, receiver: &ReceiverId) -> Result<u64> {
-        let bytes = self.read(&[0x25, receiver_byte(receiver)?])?;
+        let bytes = self.bus.read(&[0x25, receiver_byte(receiver)?])?;
         Ok(civ::decode_frequency(&bytes)?)
     }
 
     pub fn set_frequency_for(&mut self, receiver: &ReceiverId, hz: u64) -> Result<()> {
         let mut cmd = vec![0x25, receiver_byte(receiver)?];
         cmd.extend(civ::encode_frequency(hz)?);
-        self.set(&cmd)
+        self.bus.set(&cmd)
     }
 
     pub fn read_mode(&mut self, receiver: &ReceiverId) -> Result<ReceiverState> {
-        let bytes = self.read(&[0x26, receiver_byte(receiver)?])?;
+        let bytes = self.bus.read(&[0x26, receiver_byte(receiver)?])?;
         if bytes.len() != 3 || bytes[1] > 3 || !(1..=3).contains(&bytes[2]) {
             return Err("invalid IC-7760 mode response".into());
         }
@@ -449,7 +218,7 @@ impl<T: Transport> Ic7760<T> {
         if data > 3 || !(1..=3).contains(&filter) {
             return Err("invalid data mode or filter".into());
         }
-        self.set(&[
+        self.bus.set(&[
             0x26,
             receiver_byte(receiver)?,
             mode_code(mode)?,
@@ -459,11 +228,11 @@ impl<T: Transport> Ic7760<T> {
     }
 
     pub fn set_dual_watch(&mut self, enabled: bool) -> Result<()> {
-        self.set(&[0x07, if enabled { 0xc1 } else { 0xc0 }])
+        self.bus.set(&[0x07, if enabled { 0xc1 } else { 0xc0 }])
     }
 
     pub fn dual_watch(&mut self) -> Result<bool> {
-        match self.read(&[0x07, 0xc2])?.as_slice() {
+        match self.bus.read(&[0x07, 0xc2])?.as_slice() {
             [0] => Ok(false),
             [1] => Ok(true),
             _ => Err("invalid IC-7760 dual-watch status".into()),
@@ -471,21 +240,21 @@ impl<T: Transport> Ic7760<T> {
     }
 
     pub fn select_receiver(&mut self, receiver: &ReceiverId) -> Result<()> {
-        self.set(&[0x07, 0xd0 + receiver_byte(receiver)?])
+        self.bus.set(&[0x07, 0xd0 + receiver_byte(receiver)?])
     }
 
     pub fn power(&mut self) -> Result<u8> {
-        let value = decode_level(&self.read(&[0x14, 0x0a])?)?;
+        let value = decode_level(&self.bus.read(&[0x14, 0x0a])?)?;
         u8::try_from(value).map_err(|_| "invalid RF power level".into())
     }
 
     pub fn set_power_raw(&mut self, value: u8) -> Result<()> {
         let bcd = encode_level(value);
-        self.set(&[0x14, 0x0a, bcd[0], bcd[1]])
+        self.bus.set(&[0x14, 0x0a, bcd[0], bcd[1]])
     }
 
     pub fn tx_active(&mut self) -> Result<bool> {
-        match self.read(&[0x1c, 0x00])?.as_slice() {
+        match self.bus.read(&[0x1c, 0x00])?.as_slice() {
             [0] => Ok(false),
             [1] => Ok(true),
             _ => Err("invalid IC-7760 transmit status".into()),
@@ -497,12 +266,12 @@ impl<T: Transport> Ic7760<T> {
         if !(1..=5).contains(&setting) {
             return Err("CI-V TX timeout must be enabled".into());
         }
-        self.set(&[0x1a, 0x05, 0x00, 0x56, setting])
+        self.bus.set(&[0x1a, 0x05, 0x00, 0x56, setting])
     }
 
     pub fn scope_output(&mut self, enabled: bool) -> Result<()> {
-        self.set(&[0x27, 0x10, u8::from(enabled)])?;
-        self.set(&[0x27, 0x11, u8::from(enabled)])
+        self.bus.set(&[0x27, 0x10, u8::from(enabled)])?;
+        self.bus.set(&[0x27, 0x11, u8::from(enabled)])
     }
 }
 
@@ -612,7 +381,7 @@ impl<T: PttTransport> PttHandle<T> {
                 return Err("radio already reports TX".into());
             }
             radio.configure_civ_timeout(1)?;
-            if radio.read(&[0x1a, 0x05, 0x00, 0x56])?.as_slice() != [1] {
+            if radio.bus.read(&[0x1a, 0x05, 0x00, 0x56])?.as_slice() != [1] {
                 return Err("CI-V TX timeout was not confirmed".into());
             }
             allocate_ptt_controller_id()
@@ -659,18 +428,19 @@ impl<T: PttTransport> Drop for PttInner<T> {
             match self.kind {
                 PttKind::Cat => {
                     let frame = Frame {
-                        to: radio.address,
+                        to: radio.bus.address,
                         from: civ::DEFAULT_CONTROLLER,
                         body: vec![0x1c, 0x00, 0x00],
                     };
                     if let Ok(bytes) = frame.encode() {
                         let _ = radio
+                            .bus
                             .transport
                             .write_frame(&bytes, Instant::now() + Duration::from_millis(100));
                     }
                 }
                 kind => {
-                    let _ = radio.transport.set_line(kind, false);
+                    let _ = radio.bus.transport.set_line(kind, false);
                 }
             }
         }
@@ -700,8 +470,13 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
             return Err("PTT permit invalidated".into());
         }
         if let Some(expected) = self.inner.expected_dial {
-            let split = radio.exchange(&[0x0f], ExpectedReply::Data(vec![0x0f]), deadline)?;
-            let frequency = radio.exchange(&[0x03], ExpectedReply::Data(vec![0x03]), deadline)?;
+            let split = radio
+                .bus
+                .exchange(&[0x0f], ExpectedReply::Data(vec![0x0f]), deadline)?;
+            let frequency =
+                radio
+                    .bus
+                    .exchange(&[0x03], ExpectedReply::Data(vec![0x03]), deadline)?;
             if split.body.as_slice() != [0x0f, 0]
                 || civ::decode_frequency(&frequency.body[1..])? != expected
             {
@@ -710,14 +485,16 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
         }
         // Three minutes is the shortest documented CI-V timeout. It does not
         // apply to USB SEND, so RTS/DTR still needs an independent timeout.
-        radio.set_before(&[0x1a, 0x05, 0x00, 0x56, 0x01], deadline)?;
+        radio
+            .bus
+            .set_before(&[0x1a, 0x05, 0x00, 0x56, 0x01], deadline)?;
         if permit.generation != self.inner.generation.load(Ordering::SeqCst) {
             return Err("PTT permit invalidated".into());
         }
         self.inner.known_released.store(false, Ordering::Release);
         match self.inner.kind {
-            PttKind::Cat => radio.set_before(&[0x1c, 0x00, 0x01], deadline)?,
-            kind => radio.transport.set_line(kind, true)?,
+            PttKind::Cat => radio.bus.set_before(&[0x1c, 0x00, 0x01], deadline)?,
+            kind => radio.bus.transport.set_line(kind, true)?,
         }
         if Instant::now() >= deadline {
             return Err("PTT deadline elapsed; physical state unknown".into());
@@ -730,18 +507,18 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
         let mut radio = self.lock_before(deadline)?;
         match self.inner.kind {
             PttKind::Cat => {
-                if radio.set_before(&[0x1c, 0x00, 0x00], deadline).is_err() {
+                if radio.bus.set_before(&[0x1c, 0x00, 0x00], deadline).is_err() {
                     // A poisoned exchange must not prevent a best-effort OFF.
                     let frame = Frame {
-                        to: radio.address,
+                        to: radio.bus.address,
                         from: civ::DEFAULT_CONTROLLER,
                         body: vec![0x1c, 0x00, 0x00],
                     };
-                    let _ = radio.transport.write_frame(&frame.encode()?, deadline);
+                    let _ = radio.bus.transport.write_frame(&frame.encode()?, deadline);
                     return Err("PTT release unverified; physical state unknown".into());
                 }
             }
-            kind => radio.transport.set_line(kind, false)?,
+            kind => radio.bus.transport.set_line(kind, false)?,
         }
         if radio.tx_active_before(deadline)? {
             return Err("radio still reports TX after PTT release".into());
@@ -784,21 +561,6 @@ fn mode_code(mode: &str) -> Result<u8> {
     Err("unsupported IC-7760 mode".into())
 }
 
-fn encode_level(value: u8) -> [u8; 2] {
-    [value / 100, (((value / 10) % 10) << 4) | (value % 10)]
-}
-fn decode_level(bytes: &[u8]) -> Result<u16> {
-    if bytes.len() != 2 || bytes[0] > 2 || bytes[1] >> 4 > 9 || bytes[1] & 15 > 9 {
-        return Err("invalid IC-7760 level".into());
-    }
-    let value =
-        u16::from(bytes[0]) * 100 + u16::from(bytes[1] >> 4) * 10 + u16::from(bytes[1] & 15);
-    if value > 255 {
-        return Err("invalid IC-7760 level".into());
-    }
-    Ok(value)
-}
-
 impl<T: Transport> ReceiverControl for Ic7760<T> {
     fn receiver_state(&mut self, receiver: &ReceiverId) -> Result<ReceiverState> {
         self.read_mode(receiver)
@@ -823,10 +585,15 @@ impl<T: Transport> ReceiverControl for Ic7760<T> {
 
 impl<T: Transport> MeterControl for Ic7760<T> {
     fn meters(&mut self, receiver: &ReceiverId) -> Result<Meters> {
-        let signal = decode_level(&self.read(&[0x29, receiver_byte(receiver)?, 0x15, 0x02])?)?;
-        let power = decode_level(&self.read(&[0x15, 0x11])?)?;
-        let swr = decode_level(&self.read(&[0x15, 0x12])?)?;
-        let alc = decode_level(&self.read(&[0x15, 0x13])?)?;
+        let signal =
+            decode_level(
+                &self
+                    .bus
+                    .read(&[0x29, receiver_byte(receiver)?, 0x15, 0x02])?,
+            )?;
+        let power = decode_level(&self.bus.read(&[0x15, 0x11])?)?;
+        let swr = decode_level(&self.bus.read(&[0x15, 0x12])?)?;
+        let alc = decode_level(&self.bus.read(&[0x15, 0x13])?)?;
         Ok(Meters {
             signal: Some(signal.into()),
             power: Some(power.into()),
@@ -838,13 +605,13 @@ impl<T: Transport> MeterControl for Ic7760<T> {
 
 impl<T: Transport> RigControl for Ic7760<T> {
     fn state(&mut self) -> Result<RigState> {
-        let selected = match self.read(&[0x07, 0xd2])?.as_slice() {
+        let selected = match self.bus.read(&[0x07, 0xd2])?.as_slice() {
             [0] => MAIN,
             [1] => SUB,
             _ => return Err("invalid selected receiver".into()),
         };
         let state = self.read_mode(&ReceiverId(selected.into()))?;
-        let split = match self.read(&[0x0f])?.as_slice() {
+        let split = match self.bus.read(&[0x0f])?.as_slice() {
             [0] => false,
             [1] => true,
             _ => return Err("invalid split setting".into()),
@@ -863,13 +630,13 @@ impl<T: Transport> RigControl for Ic7760<T> {
     fn set_frequency(&mut self, hz: u64) -> Result<()> {
         let mut cmd = vec![0x05];
         cmd.extend(civ::encode_frequency(hz)?);
-        self.set(&cmd)
+        self.bus.set(&cmd)
     }
     fn set_mode(&mut self, mode: &str) -> Result<()> {
-        self.set(&[0x06, mode_code(mode)?])
+        self.bus.set(&[0x06, mode_code(mode)?])
     }
     fn set_split(&mut self, enabled: bool) -> Result<()> {
-        self.set(&[0x0f, u8::from(enabled)])
+        self.bus.set(&[0x0f, u8::from(enabled)])
     }
     fn set_power(&mut self, power: PowerSetting) -> Result<()> {
         match power {
@@ -990,7 +757,7 @@ mod tests {
     #[test]
     fn rejected_command_does_not_change_state() {
         let mut radio = Ic7760::new(Simulator::default(), ADDRESS);
-        assert!(radio.set(&[0x77, 0xff]).is_err());
+        assert!(radio.bus.set(&[0x77, 0xff]).is_err());
         assert_eq!(
             radio.frequency(&ReceiverId(MAIN.into())).unwrap(),
             14_074_000
@@ -1007,11 +774,11 @@ mod tests {
             ptt.key(old, deadline()).unwrap();
             {
                 let radio = ptt.inner.shared.radio.lock().unwrap();
-                assert!(radio.transport.tx());
-                assert_eq!(radio.transport.timeout_setting(), 1);
+                assert!(radio.bus.transport.tx());
+                assert_eq!(radio.bus.transport.timeout_setting(), 1);
             }
             ptt.release(deadline()).unwrap();
-            assert!(!ptt.inner.shared.radio.lock().unwrap().transport.tx());
+            assert!(!ptt.inner.shared.radio.lock().unwrap().bus.transport.tx());
             assert!(ptt.key(old, deadline()).is_err());
             ptt.release(deadline()).unwrap();
         }
@@ -1094,6 +861,7 @@ mod tests {
     #[test]
     fn pseudo_terminal_exercises_serial_framing() {
         use serialport::SerialPort;
+        use std::io::{Read, Write};
         let (mut master, mut slave) = serialport::TTYPort::pair().unwrap();
         slave.set_exclusive(false).unwrap();
         let path = slave.name().unwrap();
@@ -1211,6 +979,16 @@ mod tests {
         block.store(false, Ordering::SeqCst);
         resume_tx.send(()).unwrap();
         assert!(worker.join().unwrap().is_err());
-        assert!(!ptt.inner.shared.radio.lock().unwrap().transport.inner.tx());
+        assert!(
+            !ptt.inner
+                .shared
+                .radio
+                .lock()
+                .unwrap()
+                .bus
+                .transport
+                .inner
+                .tx()
+        );
     }
 }
