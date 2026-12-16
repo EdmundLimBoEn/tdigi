@@ -70,6 +70,7 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#70 JS8 startup cancellation](https://github.com/EdmundLimBoEn/tdigi/pull/70) | `7a47238` | 371 | 307 / 63 / 379 | Interrupted version, help and WAV probes across three session paths. All 27 trials returned within 31 ms, with no stranded processes. Five additional decoder tests passed. |
 | [#71 PSK Reporter consent](https://github.com/EdmundLimBoEn/tdigi/pull/71) | `7a47238` | 371 | 306 / 64 / 379 | A stale edit re-enabled reporting and sent a 200-byte packet on main. The loopback listener stayed silent after the fix. Correcting a field preserves edits with reporting off. |
 | [#72 USB passband bounds](https://github.com/EdmundLimBoEn/tdigi/pull/72) | `7a47238` | 371 | 307 / 63 / 379 | Six of 37 boundary cases exposed a panic or wrapping. Both builds now match all 37 cases and 512 seeded inputs, including usable edge retunes. |
+| [#73 Short replay audio](https://github.com/EdmundLimBoEn/tdigi/pull/73) | `7a47238` | 373 | 307 / 65 / 381 | All 3,072 frames reached a simulated callback in order. The former EOF write lost 1,872. Passed 50 ring-wrap runs and 10 monitored sessions. |
 
 ## Progress
 
@@ -443,9 +444,26 @@ and all JavaScript tests (29 on main, 30 on #71).
   together in the capture state. The tuner can still select the final
   valid interval. This was tested with file replay and simulated tuning,
   without hardware.
+- **16 Dec, short replay audio.** The drain keeps the 100 ms limit and
+  respects cancellation. A stalled device can still lose queued audio.
+  The replay test fixture in #73 overlaps #68. Keep both sets of tests
+  and remove the obsolete `stream_thread` field when combining. All ten
+  GitHub checks passed on #68, #69 and #70. Checks on #71–73 are pending.
+- **16 Dec, recorded and live input.** A 15-second capture ending in a
+  gap now yields the same four real jt9 messages as normal EOF. Removing
+  one sample still drops unfinished slots. Truncating either IQ format
+  at a whole-sample boundary now fails through the CLI. A PTY and
+  virtual ALSA device confirmed that unchanged IC-7760 dials can hide
+  a switch to LSB. The mode check caught the switch on Main and Sub.
+  No hardware was connected.
+- **16 Dec, helper lifetimes.** A loopback FT4 receiver and a wrapper
+  retaining both output writers left ten reader threads behind after
+  five failures. Nonblocking Unix reads held steady at four total
+  threads and four descriptors. Stress exposed a test race during
+  parallel process creation. Resolving that before full verification.
 
 ## Next
 
-Verify replay audio, KiwiSDR access limits and retry timing. Continue
-with the AppImage dependency checks, hidden receivers, CLI discovery,
-decoder errors and parser tests. About 23 GiB remains free.
+Check KiwiSDR access limits and retry timing, Ubuntu package downloads,
+saved hidden receivers and CLI parity. Reproduce the reported panic
+on extreme finite IQ samples and check portable callsign prefixes.
