@@ -20,6 +20,7 @@ use std::{
 };
 
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const CHANNEL_ERROR: &str = "Invalid audio channel. Choose a channel on this input.";
 const CAPTURE_ERROR: &str = "Audio capture failed. Check the input and permissions.";
 
@@ -55,15 +56,16 @@ fn input_device(device_id: &str) -> Result<cpal::Device> {
 }
 
 struct CaptureOwner {
-    stop: mpsc::Sender<()>,
-    thread: Option<thread::JoinHandle<()>>,
+    stop: mpsc::Sender<mpsc::Sender<()>>,
 }
 
 impl Drop for CaptureOwner {
     fn drop(&mut self) {
-        let _ = self.stop.send(());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        // Normally the device must be released before a restart. A driver
+        // stuck inside a native read can also block CPAL's stream destructor.
+        let (closed, wait) = mpsc::channel();
+        if self.stop.send(closed).is_ok() {
+            let _ = wait.recv_timeout(CLOSE_TIMEOUT);
         }
     }
 }
@@ -192,16 +194,18 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
     let failed = Arc::new(AtomicBool::new(false));
     let worker_failed = failed.clone();
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-    let (stop_tx, stop_rx) = mpsc::channel();
-    let worker = thread::Builder::new()
+    let (stop_tx, stop_rx) = mpsc::channel::<mpsc::Sender<()>>();
+    thread::Builder::new()
         .name("receiver-audio-input".into())
         .spawn(
             move || match start_input(&device_id, channels, senders, worker_failed) {
                 Ok((rate, started_utc, stream)) => {
-                    if ready_tx.send(Ok((rate, started_utc))).is_ok() {
-                        let _ = stop_rx.recv();
+                    if ready_tx.send(Ok((rate, started_utc))).is_ok()
+                        && let Ok(closed) = stop_rx.recv()
+                    {
+                        drop(stream);
+                        let _ = closed.send(());
                     }
-                    drop(stream);
                 }
                 Err(error) => {
                     let _ = ready_tx.send(Err(error));
@@ -209,10 +213,7 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
             },
         )?;
     let (rate, started_utc) = ready_rx.recv_timeout(CAPTURE_TIMEOUT)??;
-    let owner = Arc::new(CaptureOwner {
-        stop: stop_tx,
-        thread: Some(worker),
-    });
+    let owner = Arc::new(CaptureOwner { stop: stop_tx });
     Ok(receivers
         .into_iter()
         .map(|received| CaptureChannel {
@@ -319,6 +320,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_blocked_driver_close_cannot_hold_the_session_open() {
+        let (stop, stopping) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let _close = stopping.recv().unwrap();
+            blocked.recv_timeout(Duration::from_secs(5))
+        });
+        drop(CaptureOwner { stop });
+        release.send(()).unwrap();
+        worker.join().unwrap().unwrap();
+    }
+
+    #[test]
     fn stalled_input_fails_even_when_the_device_keeps_the_callback_alive() {
         use crate::radio::{CentreProvenance, audio::AudioDecodeSource};
 
@@ -328,14 +342,13 @@ mod tests {
         dispatch(&[0.0f32; 64], 1, &[0], &senders, &mut first).unwrap();
         dispatch::<f32>(&[], 1, &[0], &senders, &mut first).unwrap();
         let (stop, stopped) = mpsc::channel();
-        let owner = CaptureOwner {
-            stop,
-            thread: Some(thread::spawn(move || {
-                // Keep the device open, but let a regression fail instead of hanging.
-                let _ = stopped.recv_timeout(Duration::from_secs(10));
-                drop(senders);
-            })),
-        };
+        let owner = CaptureOwner { stop };
+        let worker = thread::spawn(move || {
+            // Keep the device open, but let a regression fail instead of hanging.
+            let closed = stopped.recv_timeout(Duration::from_secs(10));
+            drop(senders);
+            closed.unwrap().send(()).unwrap();
+        });
         let started_utc = time::OffsetDateTime::UNIX_EPOCH;
         let channel = CaptureChannel {
             rate: 48_000,
@@ -369,6 +382,8 @@ mod tests {
             Some(std::io::ErrorKind::TimedOut),
             "{error}"
         );
+        drop(source);
+        worker.join().unwrap();
     }
 
     #[test]
