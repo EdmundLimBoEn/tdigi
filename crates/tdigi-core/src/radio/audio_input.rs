@@ -22,19 +22,30 @@ use std::{
 const CHANNEL_ERROR: &str = "Invalid audio channel. Choose a channel on this input.";
 const CAPTURE_ERROR: &str = "Audio capture failed. Check the input and permissions.";
 
+fn input_host() -> Result<cpal::Host> {
+    // TDIGI builds one host per platform. CPAL's default_host() panics
+    // when that host fails to initialize, e.g. with a broken ALSA config.
+    match cpal::ALL_HOSTS {
+        [id] => Ok(cpal::host_from_id(*id)?),
+        _ => Ok(cpal::default_host()),
+    }
+}
+
 pub fn devices() -> Vec<(String, String)> {
-    cpal::default_host()
-        .input_devices()
-        .ok()
-        .into_iter()
-        .flatten()
+    try_devices().unwrap_or_default()
+}
+
+/// Distinguish a failed host scan from a successful scan with no inputs.
+pub fn try_devices() -> Result<Vec<(String, String)>> {
+    Ok(input_host()?
+        .input_devices()?
         .filter_map(|device| {
             Some((
                 device.id().ok()?.to_string(),
                 device.description().ok()?.name().to_owned(),
             ))
         })
-        .collect()
+        .collect())
 }
 
 pub fn input_info(device_id: &str) -> Result<(u32, usize)> {
@@ -44,7 +55,7 @@ pub fn input_info(device_id: &str) -> Result<(u32, usize)> {
 }
 
 fn input_device(device_id: &str) -> Result<cpal::Device> {
-    let host = cpal::default_host();
+    let host = input_host()?;
     let device = if device_id == "default" {
         host.default_input_device()
     } else {
