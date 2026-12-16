@@ -6,6 +6,47 @@ for Edmund to review. This branch carries only the log. There are no merges,
 releases, tags, deployments, or hardware transmissions in this run.
 Follow [the log PR](https://github.com/EdmundLimBoEn/tdigi/pull/51) for updates.
 
+## Review guide
+
+Start with [#52, native IC-705 control](https://github.com/EdmundLimBoEn/tdigi/pull/52)
+and [#54, the stalled-worker regression](https://github.com/EdmundLimBoEn/tdigi/pull/54).
+The IC-705 tests used simulated CI-V traffic. Physical USB, firmware, audio
+and transmission remain unverified. The [verification table](#review-queue)
+lists local results by PR number. See [next](#next) for work in progress.
+
+| Area | Pull requests |
+| --- | --- |
+| Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90) |
+| Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75) |
+| Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86) |
+| CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85) |
+| Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88) |
+| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89) |
+
+### When combining changes
+
+Each branch stands alone. These notes come from inspecting the patches and
+pairwise Git conflict checks. The test results below are for individual
+branches. No PRs have been merged.
+
+- **IC-705 and IC-7760 (#52, #83).** Keep the shared CI-V bus. Put the
+  deadline-aware read on the bus and pass one deadline through mode and
+  frequency queries. Keep the USB check on both IC-7760 receivers.
+- **WSJT-X (#55, #69, #89).** #55 moves the broadcaster and its tests
+  into core. Keep #69’s queued messages separate from the wake-up channel.
+  On CLI exit, drain the queue before sending Close for each ID. Disabling
+  reporting during a session still discards queued data for that listener.
+  Check #89’s initial Heartbeat before the first Status on each receiver.
+- **Audio (#68, #73).** Retain both the replay drain and bounded driver
+  shutdown. Remove the obsolete `stream_thread` field from the extracted
+  replay test helper. Check stalled output and cancellation together.
+- **JS8 (#67, #70).** Keep both record validation and cancellable helper
+  qualification, including the separate tests for each.
+- **Band selection (#70, #78, #81).** Carry the cancellation token through
+  profile loading and band resolution. Preserve the saved Kiwi focus until
+  the new dials are known. Check a hidden FT4 receiver moving from 20 m
+  to 160 m, where an old FT8 companion must not take over as the focus.
+
 ## Plan
 
 1. Check the IC-705 command reference against the existing IC-7760 driver.
@@ -87,6 +128,7 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#87 Check SoapySDR after activation](https://github.com/EdmundLimBoEn/tdigi/pull/87) | `7a47238` | 370 | 306 / 63 / 378 | Startup and retune refused both wrong settings. All 18 bad CLI readbacks closed the device without reading IQ. |
 | [#88 Serialize QRZ profile changes](https://github.com/EdmundLimBoEn/tdigi/pull/88) | `7a47238` | 372 | 306 / 65 / 380 | Seven two-process race cases, two private Linux keyring tests and 10,000 altered error messages passed. No public QRZ connection. |
 | [#89 Announce WSJT-X slice IDs](https://github.com/EdmundLimBoEn/tdigi/pull/89) | `7a47238` | 372 | 306 / 65 / 380 | Two loopback IDs over two sessions. All nine focused checks passed, including 60 loaded repetitions of the packet-order regression. |
+| [#90 Hyphenated Hamlib modes](https://github.com/EdmundLimBoEn/tdigi/pull/90) | `7a47238` | 372 | 308 / 63 / 380 | 11 real Hamlib dummy round trips. Main failed 10. All 11 rigctld tests passed with the optional daemon test enabled. |
 
 ## Progress
 
@@ -706,10 +748,28 @@ and all JavaScript tests (29 on main, 30 on #71).
   reruns until a normal pull works. The separate Apple Silicon failure
   on #87 matches the canceled Kiwi handshake already handled in #61.
   Reran that one job with its unchanged test.
+- **16 Dec, rig control.** Hamlib 4.5.5 accepted PKTFM and returned
+  FM-D. Both that response and hyphenated commands had failed. Testing
+  the first fix also turned up four reverse and data-mode aliases.
+  #90 uses the same bounded syntax for reads and writes. VFO checks
+  still reject these strings.
+- **16 Dec, hosted checks.** The unchanged Apple Silicon rerun on #87
+  also failed at the Kiwi handshake. A canceled connection produced an
+  empty string where the test expected an audio acknowledgment. #61
+  distinguishes Close from empty text in this fixture. Docker Hub still
+  rejected image pulls on #89. No registry reruns yet.
+- **16 Dec, independent reviews.** Reloading before the first Apply
+  appears to drop a migrated receiver. Test both valid and malformed
+  legacy profiles. A queued Listen Off or mute also lost to a gap or
+  band switch. Three new audio tests failed on the original code and
+  passed on the proposed change. Testing queued sound separately.
+- **16 Dec, stream flags.** The upstream [Rust binding change](https://github.com/kevinmehall/rust-soapysdr/pull/44)
+  to expose receive flags is still pending. Keeping this blocked. Short
+  reads alone do not establish a discontinuity.
 
 ## Next
 
-Complete the rigctld mode, RTTY and revised dial-check suites. Then run
-the shared sender, preferences, multiline JS8 and PSK31 fixes through
-the full matrix. Continue reducing CLI overlap and checking the hosted
-failures. Keep every code PR independent of the others.
+Finish the RTTY, guarded dial and shared sender checks. Next verify
+desktop preferences, JS8 line breaks and PSK31 gain. Continue testing
+the legacy profile, monitor and receive-plan preview, and recheck
+whether hosted image pulls recover.
