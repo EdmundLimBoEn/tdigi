@@ -9,6 +9,15 @@
 //! Status every heartbeat interval. Requests from listeners (Reply, Halt Tx,
 //! Free Text...) are not accepted: TDIGI never acts on inbound datagrams.
 
+use crate::{
+    Decode,
+    decoder::Mode,
+    settings::Settings,
+    wsjt_udp::{
+        encode::{self, Heartbeat, Message, Status},
+        logged::LoggedQso,
+    },
+};
 use serde::Serialize;
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
@@ -18,15 +27,6 @@ use std::{
     },
     thread,
     time::{Duration, Instant},
-};
-use tdigi_core::{
-    Decode,
-    decoder::Mode,
-    settings::Settings,
-    wsjt_udp::{
-        encode::{self, Heartbeat, Message, Status},
-        logged::LoggedQso,
-    },
 };
 use time::OffsetDateTime;
 
@@ -285,7 +285,7 @@ impl Planner {
                 message: decode.message.clone(),
                 low_confidence: decode.low_confidence,
                 off_air: !self.live
-                    || decode.provenance == tdigi_core::decoder::Provenance::Replay
+                    || decode.provenance == crate::decoder::Provenance::Replay
                     || decode.off_air == Some(true),
             }),
         });
@@ -446,8 +446,8 @@ impl Broadcaster {
     }
 
     /// Feed one session event; only slice state and digital decodes matter.
-    pub fn on_event(&self, event: &tdigi_core::session::SessionEvent) {
-        use tdigi_core::session::{ReceiveRecord, SessionEvent};
+    pub fn on_event(&self, event: &crate::session::SessionEvent) {
+        use crate::session::{ReceiveRecord, SessionEvent};
         if !self.status.lock().unwrap().enabled {
             return;
         }

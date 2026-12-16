@@ -1,10 +1,10 @@
 use super::*;
-use std::net::UdpSocket;
-use tdigi_core::{
+use crate::{
     decoder::Provenance,
     session::{ReceiveRecord, RfContext, SessionEvent, SlicePhase, SliceState},
     wsjt_udp::parse_decode,
 };
+use std::net::UdpSocket;
 use time::macros::datetime;
 
 fn config(target: SocketAddr) -> Config {
