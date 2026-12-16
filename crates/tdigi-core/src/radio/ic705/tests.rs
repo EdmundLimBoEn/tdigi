@@ -256,6 +256,36 @@ fn duplex_and_invalid_levels_are_not_reported_as_simplex_or_power() {
 }
 
 #[test]
+fn idle_collision_or_disconnect_cannot_feed_a_stale_reply_to_a_new_command() {
+    for (bytes, reason) in [
+        (vec![0xfc], "collision"),
+        (vec![0xfe, 0xfe, 0xe0], "peer closed"),
+    ] {
+        let mut wire = Wire::default();
+        wire.input.extend(bytes);
+        let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        assert!(
+            radio
+                .poll_broadcast(deadline)
+                .unwrap_err()
+                .to_string()
+                .contains(reason)
+        );
+        radio.bus.transport.reply(&[0x03, 0, 0x40, 7, 0x14, 0]);
+        assert!(radio.frequency().is_err(), "{reason}");
+        assert!(radio.bus.transport.requests.is_empty(), "{reason}");
+        assert!(radio.poll_broadcast(deadline).is_err(), "{reason}");
+    }
+
+    let mut wire = Wire::default();
+    wire.reply(&[0x03, 0, 0x40, 7, 7, 0]);
+    let mut fresh = Ic705::new(wire, ADDRESS).unwrap();
+    assert!(fresh.poll_broadcast(Instant::now()).unwrap().is_none());
+    assert_eq!(fresh.frequency().unwrap(), 7_074_000);
+}
+
+#[test]
 fn collision_and_disconnect_require_a_fresh_bus() {
     for (input, reason) in [
         (vec![0xfe, 0xfe, 0xfc], "collision"),

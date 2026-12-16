@@ -209,7 +209,7 @@ pub struct Session {
     controller: u8,
     radio: u8,
     pending: Option<Pending>,
-    timed_out: bool,
+    needs_resync: bool,
 }
 
 impl Session {
@@ -218,8 +218,20 @@ impl Session {
             controller,
             radio,
             pending: None,
-            timed_out: false,
+            needs_resync: false,
         }
+    }
+
+    pub(crate) fn ensure_ready(&self) -> Result<(), &'static str> {
+        if self.pending.is_some() || self.needs_resync {
+            return Err("CI-V session busy or requires resynchronization");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.pending = None;
+        self.needs_resync = true;
     }
 
     /// Retries are opt-in. Only use them for commands safe to repeat.
@@ -231,9 +243,7 @@ impl Session {
         retries: u8,
         now: Instant,
     ) -> Result<Event, &'static str> {
-        if self.pending.is_some() || self.timed_out {
-            return Err("CI-V session busy or requires resynchronization");
-        }
+        self.ensure_ready()?;
         if timeout.is_zero()
             || matches!(&expected, ExpectedReply::Data(prefix) if prefix.is_empty())
         {
@@ -269,7 +279,7 @@ impl Session {
         }
         if frame.from == self.radio && frame.to == self.controller {
             if frame.body == [NG] && self.pending.is_some() {
-                self.timed_out = self.pending.take().is_some_and(|p| p.retried);
+                self.needs_resync = self.pending.take().is_some_and(|p| p.retried);
                 return Some(Event::Rejected);
             }
             let matches = self.pending.as_ref().is_some_and(|p| match &p.expected {
@@ -277,7 +287,7 @@ impl Session {
                 ExpectedReply::Data(prefix) => frame.body.starts_with(prefix),
             });
             if matches {
-                self.timed_out = self.pending.take().is_some_and(|p| p.retried);
+                self.needs_resync = self.pending.take().is_some_and(|p| p.retried);
                 return Some(Event::Reply(frame));
             }
         }
@@ -297,17 +307,16 @@ impl Session {
                 return Some(Event::Send(pending.frame.clone()));
             }
         }
-        self.pending = None;
-        self.timed_out = true;
+        self.invalidate();
         Some(Event::Timeout)
     }
 
     /// Notify the session when the transport detects a bus collision or jam.
     /// The transport must stop transmitting and resynchronize before a new session.
     pub fn collision(&mut self) -> Option<Event> {
-        self.pending.take()?;
-        self.timed_out = true;
-        Some(Event::Collision)
+        let pending = self.pending.is_some();
+        self.invalidate();
+        pending.then_some(Event::Collision)
     }
 }
 

@@ -42,9 +42,10 @@ impl Transport for TcpTransport {
     }
 
     fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or("TCP read deadline elapsed")?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
         self.0
             .set_read_timeout(Some(remaining.min(Duration::from_millis(50))))?;
         let mut byte = [0];
@@ -129,9 +130,10 @@ impl Transport for SerialTransport {
     }
 
     fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or("serial read deadline elapsed")?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
         self.port
             .set_timeout(remaining.min(Duration::from_millis(50)))?;
         let mut byte = [0];
@@ -170,16 +172,22 @@ impl<T: Transport> Bus<T> {
 
     /// Read unsolicited CI-V traffic while no command is in flight.
     pub fn poll_broadcast(&mut self, deadline: Instant) -> Result<Option<Frame>> {
+        self.session.ensure_ready()?;
         if let Some(frame) = self.broadcasts.pop_front() {
             return Ok(Some(frame));
         }
         while Instant::now() < deadline {
-            let Some(byte) = self.transport.read_byte(deadline)? else {
+            let Some(byte) = self
+                .transport
+                .read_byte(deadline)
+                .inspect_err(|_| self.session.invalidate())?
+            else {
                 continue;
             };
             match self.parser.push(byte) {
                 Some(Parsed::Frame(frame)) => return Ok(Some(frame)),
                 Some(Parsed::Collision) => {
+                    self.session.collision();
                     return Err("CI-V collision; reconnect before another command".into());
                 }
                 None => {}
