@@ -4,6 +4,15 @@ use std::{
 };
 use tdigi_core::{Cancel, Result};
 
+// A closed diagnostics pipe must not abort capture or hide a valid decode.
+macro_rules! diagnostic {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+pub(super) use diagnostic;
+
 pub(super) struct DecodeOutput<'a> {
     cancel: &'a Cancel,
     error: Option<io::Error>,

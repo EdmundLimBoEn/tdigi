@@ -1,11 +1,10 @@
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
+mod output;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{
-    io::{self, Write},
-    path::PathBuf,
-    process::ExitCode,
-};
+use output::{DecodeOutput, diagnostic};
+use std::{path::PathBuf, process::ExitCode};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
@@ -15,15 +14,6 @@ use tdigi_core::{
     reporter::parse_message,
     source::{Gain, ReceiverProfile, RtlConfig},
 };
-
-mod output;
-
-// A closed diagnostics pipe must not abort capture or hide a valid decode.
-macro_rules! diagnostic {
-    ($($arg:tt)*) => {{
-        let _ = writeln!(io::stderr().lock(), $($arg)*);
-    }};
-}
 
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
@@ -405,11 +395,11 @@ fn run(cli: Cli) -> Result<()> {
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
-    let mut decoded = output::DecodeOutput::new(&cancel);
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
     log_source(&config.source, config.slices[0].offset_hz)?;
+    let mut decoded = DecodeOutput::new(&cancel);
     if config.slices.len() > 1 {
         for slice in &config.slices {
             diagnostic!(
@@ -542,7 +532,6 @@ fn run(cli: Cli) -> Result<()> {
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
-        // A stop can interrupt a live receiver's keepalive or pong write.
         Err(error) if error.is::<Cancelled>() => ExitCode::SUCCESS,
         Err(error) => {
             diagnostic!("tdigi: {error}");
