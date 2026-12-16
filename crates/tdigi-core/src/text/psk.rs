@@ -110,9 +110,13 @@ impl Psk31 {
         self.energy += z.norm_sqr() - cell.norm_sqr();
         *cell = z;
         self.index += 1;
-        let power = self.sum.norm_sqr();
-        let coherence = power / (self.energy.max(0.0) * SYMBOL as f64 + 1e-12);
-        let present = power > 8.0 && coherence > 0.13;
+        // The gain cancels in this ratio. Sliding energy can round below zero in silence.
+        let coherence = if self.energy > 0.0 {
+            self.sum.norm_sqr() / (self.energy * SYMBOL as f64)
+        } else {
+            0.0
+        };
+        let present = coherence > 0.13;
 
         if self.index.is_multiple_of(HOP as u64) {
             let lane = self.index as usize / HOP % PHASES;
@@ -320,6 +324,34 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn decodes_quiet_iq_at_the_same_signal_to_noise_ratio() {
+        let iq = signal("CQ TEST 73", 80, 1502.5, 0.0, false, 0.0);
+        for gain in [0.01, 0.001] {
+            let samples = iq.iter().map(|sample| *sample * gain).collect();
+            assert_eq!(replay(samples, OFFSET), "CQ TEST 73", "gain {gain}");
+        }
+    }
+
+    #[test]
+    fn silence_clears_carrier_lock() {
+        let mut rx = super::Psk31::default();
+        for _ in 0..super::SYMBOL {
+            assert!(rx.push(0.0).is_none());
+        }
+        assert_eq!(rx.scores, [0.0; super::PHASES]);
+        for i in 0..32 * super::SYMBOL {
+            let phase = std::f32::consts::TAU * (i % 8) as f32 / 8.0;
+            assert!(rx.push(phase.cos()).is_none());
+        }
+        assert!(rx.next_symbol.is_some());
+        for _ in 0..32 * super::SYMBOL {
+            assert!(rx.push(0.0).is_none());
+        }
+        assert!(rx.next_symbol.is_none());
+        assert_eq!(rx.good_windows, 0);
     }
 
     #[test]
