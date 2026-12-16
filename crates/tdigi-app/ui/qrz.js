@@ -3,6 +3,7 @@ const errors = new Set([
   "QRZ connection failed. Check your network.", "QRZ denied access. Check your API key.", "QRZ service error. Try again later.",
   "Unexpected QRZ response. Try again later.", "Keychain unavailable. Unlock it and try again.", "Invalid QRZ key. Check the key and try again.",
   "QRZ cache unavailable. Check storage permissions.", "Sync in progress. Try again shortly.", "QRZ request limit reached. Try again later.", "No key saved. Enter a QRZ API key.",
+  "QRZ key changed during sync. Check the key and sync again.",
 ]);
 
 export class QrzSettings {
