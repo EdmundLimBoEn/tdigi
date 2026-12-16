@@ -1,7 +1,7 @@
 //! JS8Call 2.2 WAV receive backend and conservative, per-slice frame assembly.
 use crate::{
     Cancel, Decode, Result,
-    decoder::{Mode, Provenance, resolve_executable, run_decoder},
+    decoder::{Mode, Provenance, check_decoder_record, resolve_executable, run_decoder},
     slice::AUDIO_RATE_HZ,
     slot::Slot,
 };
@@ -190,13 +190,14 @@ fn parse(
     let mut finished = None;
     for line in stdout.lines() {
         if let Some(rest) = line.strip_prefix("<DecodeFinished>") {
+            check_decoder_record(rest)?;
             if finished.is_some() {
                 return Err("duplicate JS8 completion".into());
             }
             finished = Some(rest.trim().parse::<usize>()?);
         } else if line.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            check_decoder_record(line)?;
             if finished.is_some()
-                || !line.is_ascii()
                 || line.len() < 46
                 || line[..6] != stamp
                 || line.as_bytes()[21] != speed as u8
@@ -740,6 +741,23 @@ fi"#,
         assert!(qualify(decoder.clone(), text.clone()).is_ok());
         assert!(qualify(wrong.clone(), text).is_err());
         assert!(qualify(decoder, wrong).is_err());
+    }
+
+    #[test]
+    fn rejects_control_bytes_before_trimming_js8_records() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let output =
+            "120000  12  0.0 1500 A  tYuMzodwMXfN         1   \r\n<DecodeFinished>   1\r\n";
+        let read = |s: &str| parse(s, utc, "js8", 14_078_000, Mode::Js8);
+        assert_eq!(read(output).unwrap()[0].token, "tYuMzodwMXfN");
+        for corrupted in [
+            output.replace("  12", "\t 12"),
+            output.replace(" A ", " A\x1b"),
+            output.replace("1   \r", "1 \0 \r"),
+            output.replace(">   1", ">\u{a0}  1"),
+        ] {
+            assert!(read(&corrupted).is_err(), "{corrupted:?}");
+        }
     }
 
     #[test]
