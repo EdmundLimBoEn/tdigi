@@ -85,6 +85,8 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#85 Direct CLI mode selection](https://github.com/EdmundLimBoEn/tdigi/pull/85) | `7a47238` | 374 | 310 / 63 / 382 | Real jt9 returned two FT8 or two FT4 messages. All four JS8 speeds returned the expected text. Loopback rtl_tcp decoded CW. |
 | [#86 Detect gaps when audio resumes](https://github.com/EdmundLimBoEn/tdigi/pull/86) | `7a47238` | 372 | 306 / 63 / 380 | Virtual ALSA input and serial peer. A 1.85 s pause now stops capture. A 250 ms pause and continuous input finish normally. |
 | [#87 Check SoapySDR after activation](https://github.com/EdmundLimBoEn/tdigi/pull/87) | `7a47238` | 370 | 306 / 63 / 378 | Startup and retune refused both wrong settings. All 18 bad CLI readbacks closed the device without reading IQ. |
+| [#88 Serialize QRZ profile changes](https://github.com/EdmundLimBoEn/tdigi/pull/88) | `7a47238` | 372 | 306 / 65 / 380 | Seven two-process race cases, two private Linux keyring tests and 10,000 altered error messages passed. No public QRZ connection. |
+| [#89 Announce WSJT-X slice IDs](https://github.com/EdmundLimBoEn/tdigi/pull/89) | `7a47238` | 372 | 306 / 65 / 380 | Two loopback IDs over two sessions. All nine focused checks passed, including 60 loaded repetitions of the packet-order regression. |
 
 ## Progress
 
@@ -675,10 +677,39 @@ and all JavaScript tests (29 on main, 30 on #71).
   rejected it. A failing feed test caught this and passes after removing
   that fallback. The shared fix also covers JS8 award lookup, so the
   separate desktop-only patch will stay unpublished.
+- **16 Dec, [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88).**
+  Coordinate QRZ save, delete and sync per profile. Recheck the key
+  after the fetch to catch outside changes. A different writer can
+  still change it after that check. ADIF imports do not wait for HTTP.
+- **16 Dec, [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89).**
+  The reference listener takes client metadata from the first packet.
+  Send a Heartbeat before each new receiver's Status and Decode. Keep
+  this order if #55 moves the sender into core. UDP delivery remains
+  best effort.
+- **16 Dec, rigctld dial checks.** A delayed extra split line fooled a
+  single-connection prototype. Separate connections avoided that error
+  but reset in 4 of 100 Hamlib 4.5.5 trials. A dummy-daemon trace
+  confirmed [an upstream descriptor reuse bug](https://github.com/Hamlib/Hamlib/commit/a31705698eded8509bcba90c44eaaf33b3c4e3ff).
+  Labeled replies with final status passed 100 of 100 real dummy-rig
+  trials and rejected 405 malformed replies. This requires extended
+  replies for guarded PTT. Verify the new tree from scratch.
+- **16 Dec, more reception work.** The CLI now preserves two JS8
+  messages containing line feeds through real checksum verification.
+  A temporary controller and the real JS preferences form reproduced
+  hidden decoder variants disappearing on an idle antenna edit and
+  a Busy error while running. Both saved correctly after the fix.
+  PSK31 also rejected quiet, coherent input. The new code recovered the
+  original text at −40 and −80 dB in both file formats. Silence stayed
+  empty. Mistuning and narrowband noise can still produce fragments.
+- **16 Dec, hosted checks.** The Docker Hub pulls on #81 through #88
+  failed with registry authorization or failed-login rate errors. Defer
+  reruns until a normal pull works. The separate Apple Silicon failure
+  on #87 matches the canceled Kiwi handshake already handled in #61.
+  Reran that one job with its unchanged test.
 
 ## Next
 
-Finish the full split-reply, WSJT-X identity and QRZ checks. Then verify
-the rigctld mode names, quiet RTTY reception and sender attribution.
-Investigate PSK31 gain, legitimate line feeds in JS8 and hidden mode
-variants lost during desktop Apply. Recheck the affected packaging jobs.
+Complete the rigctld mode, RTTY and revised dial-check suites. Then run
+the shared sender, preferences, multiline JS8 and PSK31 fixes through
+the full matrix. Continue reducing CLI overlap and checking the hosted
+failures. Keep every code PR independent of the others.
