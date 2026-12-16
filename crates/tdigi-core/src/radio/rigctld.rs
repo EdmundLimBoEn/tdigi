@@ -173,7 +173,7 @@ impl Rigctld {
     pub fn mode(&mut self) -> Result<(String, i32)> {
         let lines = self.request("m\n", 2)?;
         let result = (|| {
-            if !valid_token(&lines[0]) {
+            if !valid_mode(&lines[0]) {
                 return Err(ProtocolError::Invalid);
             }
             let width = lines[1]
@@ -252,12 +252,19 @@ fn request_on(
     Ok(lines)
 }
 
+const MAX_TOKEN_BYTES: usize = 32;
+
 fn valid_token(token: &str) -> bool {
     !token.is_empty()
-        && token.len() <= 32
+        && token.len() <= MAX_TOKEN_BYTES
         && token
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn valid_mode(mode: &str) -> bool {
+    // Hamlib may return a different spelling than the one sent (PKTFM → FM-D).
+    mode.len() <= MAX_TOKEN_BYTES && mode.split('-').all(valid_token)
 }
 
 fn current(receiver: &ReceiverId) -> Result<()> {
@@ -314,7 +321,7 @@ impl RigControl for Rigctld {
     }
 
     fn set_mode(&mut self, mode: &str) -> Result<()> {
-        if !valid_token(mode) {
+        if !valid_mode(mode) {
             return Err("Unsupported mode or filter. Check the radio settings.".into());
         }
         self.request(&format!("M {mode} 0\n"), 0)?;
@@ -376,8 +383,24 @@ mod tests {
         thread,
     };
 
+    const INVALID_MODES: &[&str] = &[
+        "",
+        "-D",
+        "FM-",
+        "FM--D",
+        "USB-D-012345678901234567890123456",
+        "FM-D 0",
+        "FM-D\nT 1",
+        "FM-D\rT 1",
+        "FM-D\0",
+        "FM–D",
+    ];
+
     #[test]
     fn cat_operations_round_trip_against_a_stateful_server() {
+        const MODES: [&str; 9] = [
+            "FM-D", "AM-D", "NXDN-VN", "NXDN-N", "D-STAR", "LSB-D", "USB-D", "CW-R", "RTTY-R",
+        ];
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
@@ -390,7 +413,7 @@ mod tests {
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
             let mut reader = BufReader::new(socket.try_clone().unwrap());
-            for _ in 0..17 {
+            for _ in 0..17 + 2 * MODES.len() {
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
                 let parts: Vec<_> = line.split_whitespace().collect();
@@ -460,6 +483,13 @@ mod tests {
         let rx = rig.receiver_state(&ReceiverId("current".into())).unwrap();
         assert_eq!((rx.frequency_hz, rx.mode.as_str()), (7_074_000, "CW"));
         assert!(rig.receiver_state(&ReceiverId("sub".into())).is_err());
+        for mode in INVALID_MODES {
+            assert!(rig.set_mode(mode).is_err(), "{mode:?}");
+        }
+        for mode in MODES {
+            rig.set_mode(mode).unwrap();
+            assert_eq!(rig.mode().unwrap(), (mode.to_owned(), 2400));
+        }
         server.join().unwrap();
     }
 
@@ -484,6 +514,39 @@ mod tests {
             socket.write_all(&reply).unwrap();
         });
         (rig, server)
+    }
+
+    #[test]
+    fn hamlib_data_mode_is_valid_only_in_the_mode_field() {
+        let (mut rig, server) = one_reply(b"FM-D\n12000\n".to_vec());
+        assert_eq!(rig.mode().unwrap(), ("FM-D".into(), 12000));
+        server.join().unwrap();
+
+        let (mut rig, server) = one_reply(b"0\nFM-D\n".to_vec());
+        let error = rig.set_split(true).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<ProtocolError>(),
+            Some(ProtocolError::Invalid)
+        ));
+        assert!(rig.socket.is_none());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn malformed_modes_discard_the_connection() {
+        for mode in INVALID_MODES {
+            let (mut rig, server) = one_reply(format!("{mode}\n2400\n").into_bytes());
+            let error = rig.mode().unwrap_err();
+            assert!(
+                matches!(
+                    error.downcast_ref::<ProtocolError>(),
+                    Some(ProtocolError::Invalid)
+                ),
+                "{mode:?}: {error}"
+            );
+            assert!(rig.socket.is_none());
+            server.join().unwrap();
+        }
     }
 
     #[test]
@@ -619,10 +682,12 @@ mod tests {
                 .collect();
             let text = String::from_utf8_lossy(&bytes);
             let _ = valid_token(&text);
+            let _ = valid_mode(&text);
             let _ = reply_error(&text);
         }
         for token in ["", "USB\nT 1", "A B", "a;T", &"x".repeat(33)] {
             assert!(!valid_token(token));
+            assert!(!valid_mode(token));
         }
         assert!(reply_error("RPRT nope").is_err());
         assert_eq!(reply_error("RPRT -9").unwrap(), Some(-9));
