@@ -11,6 +11,7 @@ use crate::{
 };
 
 pub const AUDIO_RATE_HZ: u32 = 12_000;
+pub(crate) const PASSBAND_HZ: i64 = 3_500;
 const FIR_LEN: usize = 513;
 const FIR_DELAY: usize = FIR_LEN / 2;
 
@@ -25,7 +26,7 @@ pub fn validate_channel(rate_hz: u32, offset_hz: i64) -> Result<()> {
     validate_rate(rate_hz)?;
     let nyquist = i64::from(rate_hz) / 2;
     // Leave room for the full USB passband and its upper transition.
-    if !(-nyquist..=nyquist - 3500).contains(&offset_hz) {
+    if !(-nyquist..=nyquist - PASSBAND_HZ).contains(&offset_hz) {
         return Err("USB slice must fit within source Nyquist limits".into());
     }
     Ok(())

@@ -107,7 +107,7 @@ fn centre_interval(half_width: i64, f: RfFootprint) -> Option<(i64, i64)> {
         return None;
     }
     let low = f.high_hz.checked_sub(half_width)?.max(1);
-    let high = f.low_hz.checked_add(half_width)?;
+    let high = f.low_hz.saturating_add(half_width);
     (low <= high).then_some((low, high))
 }
 
@@ -362,6 +362,14 @@ mod tests {
         assert!(plan_center(&cap, 100_000, 1000, span(102_000, 103_000), &[]).is_err());
         assert!(plan_center(&cap, 100_000, 1000, span(500_000, 500_001), &[]).is_err());
         assert!(!slice_usable(100_000, 1000, span(i64::MAX - 1, i64::MAX)));
+        let last = span(i64::MAX - 3_500, i64::MAX);
+        let first_usable = i64::MAX - 108_000;
+        assert!(!slice_usable(first_usable - 1, 108_000, last));
+        assert!(slice_usable(first_usable, 108_000, last));
+        assert_eq!(
+            plan_center(&TuningCapability::Fixed, i64::MAX, 108_000, last, &[]).unwrap(),
+            i64::MAX
+        );
         assert_eq!(usable_half_width(240_000), 108_000);
         assert_eq!(usable_half_width(2_048_000), 900_000);
         assert!(slice_usable(

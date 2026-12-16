@@ -3,9 +3,10 @@ mod monitor;
 mod monitor_tests;
 use crate::{
     Cancel, Decode, Result,
-    config::{Slice, validate_slices},
+    config::{Slice, checked_slice_frequencies},
     cw::{CwDecoder, CwEvent},
     decoder::{Depth, Jt9Backend, Mode, Provenance, probe_executable_cancellable},
+    radio::RfFootprint,
     slice::{AudioBlock, UsbSlice},
     slot::{Slot, SlotFramer},
     source::{GapKind, IqSource, ReadOutcome, SourceInfo},
@@ -693,6 +694,7 @@ fn continuous_worker(
 struct SliceCapture {
     name: String,
     dial_hz: i64,
+    footprint: RfFootprint,
     offset_hz: i64,
     mode: Mode,
     slice: UsbSlice,
@@ -967,7 +969,14 @@ impl Session {
         }
         let progress = Arc::new(SessionProgress::new(slices));
         let configs = slices.to_vec();
-        let slices = Self::build_slices(source.info(), slices, jt9, depth, cancel)?;
+        let slices = Self::build_slices(
+            source.info(),
+            source.lower_sideband(),
+            slices,
+            jt9,
+            depth,
+            cancel,
+        )?;
         Ok(Self {
             progress,
             configs,
@@ -982,24 +991,24 @@ impl Session {
 
     fn build_slices(
         info: SourceInfo,
+        lower: bool,
         slices: &[Slice],
         jt9: &Path,
         depth: Depth,
         cancel: &Cancel,
     ) -> Result<Vec<(SliceCapture, Option<SlotBackend>)>> {
-        validate_slices(slices, info.rate_hz, info.rf_center_hz)?;
+        let frequencies =
+            checked_slice_frequencies(slices, info.rate_hz, info.rf_center_hz, lower)?;
         slices
             .iter()
-            .map(|config| {
-                let dial = info
-                    .rf_center_hz
-                    .checked_add(config.offset_hz)
-                    .ok_or("dial frequency overflow")?;
+            .zip(frequencies)
+            .map(|(config, (dial, footprint))| {
                 let mut slice = UsbSlice::new(info.rate_hz, config.offset_hz)?;
                 Ok((
                     SliceCapture {
                         name: config.name.clone(),
                         dial_hz: dial,
+                        footprint,
                         offset_hz: config.offset_hz,
                         mode: config.mode,
                         capture_decoder: CaptureDecoder::new(
@@ -1283,13 +1292,7 @@ impl Session {
             .iter()
             .map(|slice| (slice.name.clone(), slice.mode, slice.dial_hz))
             .collect();
-        let footprints: Vec<_> = slices
-            .iter()
-            .map(|slice| crate::radio::RfFootprint {
-                low_hz: slice.dial_hz - if lower { 3500 } else { 0 },
-                high_hz: slice.dial_hz + if lower { 0 } else { 3500 },
-            })
-            .collect();
+        let footprints: Vec<_> = slices.iter().map(|slice| slice.footprint).collect();
         let queues: Vec<_> = (0..slices.len())
             .map(|_| (Mutex::new(Pending::default()), Condvar::new()))
             .collect();
@@ -1399,8 +1402,14 @@ impl Session {
                 while !cancel.is_cancelled() {
                     if let Some(outcome) = source.poll_dial()? {
                         let center_hz = outcome.info.rf_center_hz;
-                        let prepared =
-                            Self::build_slices(outcome.info, configs, jt9, depth, cancel);
+                        let prepared = Self::build_slices(
+                            outcome.info,
+                            source.lower_sideband(),
+                            configs,
+                            jt9,
+                            depth,
+                            cancel,
+                        );
                         if cancel.is_cancelled() {
                             return Ok(None);
                         }
@@ -1440,6 +1449,7 @@ impl Session {
                                         rf_center_hz: request.center_hz,
                                         ..info
                                     },
+                                    source.lower_sideband(),
                                     &request.slices,
                                     &launchable,
                                     depth,
@@ -1716,6 +1726,7 @@ mod delivery_tests {
             };
             let mut slices = Session::build_slices(
                 info,
+                false,
                 &[config],
                 &std::env::current_exe().unwrap(),
                 Depth::Normal,
@@ -1767,6 +1778,73 @@ mod delivery_tests {
         assert_eq!(longer.len(), 1);
         assert_ne!(longer[0].pcm.last(), Some(&0));
         assert_eq!(exact[0].pcm, longer[0].pcm);
+    }
+
+    #[test]
+    fn checks_the_active_sideband_at_startup_and_after_a_dial_update() {
+        use crate::radio::{CentreProvenance, RetuneOutcome};
+
+        struct Dial {
+            hz: i64,
+            lower: bool,
+        }
+        impl IqSource for Dial {
+            fn info(&self) -> SourceInfo {
+                SourceInfo {
+                    rate_hz: 12_000,
+                    rf_center_hz: self.hz,
+                    start_utc: OffsetDateTime::UNIX_EPOCH,
+                }
+            }
+            fn lower_sideband(&self) -> bool {
+                self.lower
+            }
+            fn poll_dial(&mut self) -> Result<Option<RetuneOutcome>> {
+                if self.lower {
+                    return Ok(None);
+                }
+                self.lower = true;
+                Ok(Some(RetuneOutcome {
+                    info: self.info(),
+                    provenance: CentreProvenance::Verified,
+                    discarded_samples: 0,
+                }))
+            }
+            fn read_block(&mut self, _: &Cancel) -> Result<Option<crate::source::IqBlock>> {
+                Ok(None)
+            }
+        }
+        let start = |hz, lower, offset_hz| {
+            Session::new_multi(
+                Box::new(Dial { hz, lower }),
+                &[Slice {
+                    name: "cw".into(),
+                    mode: Mode::Cw,
+                    offset_hz,
+                    decoder: "cw".into(),
+                }],
+                Path::new(""),
+            )
+        };
+        assert!(start(i64::MAX - 3_499, false, 0).is_err());
+        assert!(start(3_501, true, -1).is_err());
+        for (center, lower, offset, dial, low_hz, high_hz) in [
+            (3_500, true, 1, 3_501, 1, 3_501),
+            (i64::MAX, true, 0, i64::MAX, i64::MAX - 3_500, i64::MAX),
+            (14_050_000, false, 500, 14_050_500, 14_050_500, 14_054_000),
+        ] {
+            let session = start(center, lower, offset).unwrap();
+            let slice = &session.slices[0].0;
+            assert_eq!(slice.dial_hz, dial);
+            assert_eq!(slice.footprint, RfFootprint { low_hz, high_hz });
+        }
+
+        // The same dial fits on USB, but switching to LSB would include zero Hz.
+        let session = start(3_500, false, 0).unwrap();
+        let error = session
+            .run_events(&Cancel::new(), |_| {}, None)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "invalid RF center or dial frequency");
     }
 
     #[test]
