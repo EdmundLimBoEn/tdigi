@@ -90,26 +90,37 @@ impl Summary {
     }
 }
 
+pub(super) enum Delivery {
+    Written,
+    Skipped,
+}
+
 pub(super) fn run(
     session: Session,
     reporting: Option<Reporting>,
     cancel: &Cancel,
     observer: Option<&mut SpectrumObserver<'_>>,
-    mut consume: impl FnMut(&SessionEvent) -> io::Result<()>,
+    mut consume: impl FnMut(&SessionEvent) -> io::Result<Delivery>,
 ) -> Result<SessionStats> {
     let mut output_error = None;
     let forward = |event| {
         if output_error.is_some() {
             return;
         }
-        if let Err(error) = consume(&event) {
-            // Revoke before joining a capture thread that could still be reading.
-            if let Some(reporting) = &reporting {
-                let _ = reporting.reporter.configure(None);
+        match consume(&event) {
+            Ok(Delivery::Skipped) => return,
+            Ok(Delivery::Written) => {}
+            Err(error) => {
+                // Revoke before joining a capture thread that could still be reading.
+                if let Some(reporting) = &reporting {
+                    let _ = reporting.reporter.configure(None);
+                }
+                cancel.cancel();
+                output_error = Some(error);
+                return;
             }
-            cancel.cancel();
-            output_error = Some(error);
-        } else if let Some(reporting) = &reporting
+        }
+        if let Some(reporting) = &reporting
             && !cancel.is_cancelled()
             && matches!(
                 event,

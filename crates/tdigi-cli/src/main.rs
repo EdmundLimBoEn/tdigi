@@ -134,6 +134,9 @@ struct DecoderOptions {
     /// Append the slice name, dial frequency and signal frequency to digital decodes
     #[arg(long)]
     slice_info: bool,
+    /// Show only CQ calls for FT8, FT4 and JS8Call
+    #[arg(long)]
+    cq_only: bool,
     /// Append confidence, provenance and JS8 frame details to digital records
     #[arg(long)]
     decode_info: bool,
@@ -479,6 +482,20 @@ fn dx_field(value: &str) -> String {
         },
         "_",
     )
+}
+
+fn is_cq(message: &str, js8_cq: Option<bool>) -> bool {
+    if let Some(cq) = js8_cq {
+        return cq;
+    }
+    message.strip_prefix("CQ").is_some_and(|rest| {
+        // JavaScript's \s in feed.js includes BOM and excludes NEXT LINE.
+        match rest.chars().next() {
+            None | Some('\u{feff}') => true,
+            Some('\u{85}') => false,
+            Some(c) => c.is_whitespace(),
+        }
+    })
 }
 
 fn append_slice_info(fields: &mut String, decode: &Decode) {
@@ -1126,6 +1143,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     let show_spectrum = decoder.spectrum_summary;
     let show_status = decoder.slice_status;
     let slice_info = decoder.slice_info;
+    let cq_only = decoder.cq_only;
     let decode_info = decoder.decode_info;
     let dx_enabled = decoder.dx_info;
     let countries = match (&decoder.cty_dat, &decoder.cty_csv) {
@@ -1140,6 +1158,9 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         .transpose()
         .map_err(|error| format!("--awards-adif: {error}"))?;
     let suffix = |decode: &Decode| {
+        if cq_only && !is_cq(&decode.message, decode.js8.as_ref().map(|meta| meta.cq)) {
+            return None;
+        }
         let mut text = if decode_info {
             decode_suffix(decode)
         } else {
@@ -1156,7 +1177,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         if slice_info {
             append_slice_info(&mut text, decode);
         }
-        text
+        Some(text)
     };
     let mut receiver = None;
     let group_text = matches!(&command, M1::Replay(args) if args.text_lines);
@@ -1476,7 +1497,9 @@ fn receive(command: M1, console: &Console) -> Result<()> {
                     slice_status::handle(&event, show_status, true, &labels, out)
                 }) {
                     if let tdigi_core::session::ReceiveRecord::Digital(decode) = record {
-                        decoded.line(format_args!("{record:?}{}", suffix(decode)));
+                        if let Some(fields) = suffix(decode) {
+                            decoded.line(format_args!("{record:?}{fields}"));
+                        }
                     } else {
                         decoded.line(format_args!("{record:?}"));
                     }
@@ -1571,7 +1594,7 @@ fn run_session(
     cancel: &Cancel,
     cat: &str,
     output: SessionOutput<'_>,
-    suffix: impl Fn(&tdigi_core::Decode) -> String,
+    suffix: impl Fn(&Decode) -> Option<String>,
 ) -> Result<()> {
     let SessionOutput {
         console,
@@ -1626,7 +1649,10 @@ fn run_session(
                                         decode.df_hz
                                     );
                                 }
-                                lines.digital(format_args!("{decode}{}", suffix(decode)));
+                                if let Some(fields) = suffix(decode) {
+                                    lines.digital(format_args!("{decode}{fields}"));
+                                    return Ok(psk_reporter::Delivery::Written);
+                                }
                             }
                             tdigi_core::session::ReceiveRecord::Text(record) => {
                                 lines.text(record.clone())
@@ -1636,7 +1662,7 @@ fn run_session(
                             }
                         }
                     }
-                    Ok(())
+                    Ok(psk_reporter::Delivery::Skipped)
                 },
             );
             lines.finish();
@@ -2134,6 +2160,24 @@ mod tests {
             fields("RX%20A", i64::MAX, false),
             " slice=RX%2520A dial_hz=9223372036854775807 rf_hz="
         );
+    }
+
+    #[test]
+    fn cq_matches_a_leading_token_unless_js8_classifies_the_message() {
+        for message in [
+            "CQ",
+            "CQ DX K1ABC",
+            "CQ\tTEST",
+            "CQ\u{a0}DX",
+            "CQ\u{feff}DX",
+        ] {
+            assert!(is_cq(message, None), "{message:?}");
+        }
+        for message in ["", " CQ", "cq", "CQDX", "CQ?", "K1ABC CQ", "CQ\u{85}DX"] {
+            assert!(!is_cq(message, None), "{message:?}");
+        }
+        assert!(is_cq("K1ABC: @ALLCALL CQ DX FN42", Some(true)));
+        assert!(!is_cq("CQ K1ABC FN42", Some(false)));
     }
 
     #[test]
