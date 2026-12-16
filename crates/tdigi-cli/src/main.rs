@@ -25,7 +25,7 @@ enum Command {
         #[command(subcommand)]
         command: M1,
     },
-    /// Find and inspect local SoapySDR receivers
+    /// List receive drivers and inspect local SoapySDR receivers
     #[command(subcommand)]
     Radio(radio::Command),
 }

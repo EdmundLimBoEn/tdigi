@@ -4,6 +4,8 @@ use tdigi_core::source::soapy::{self, NumericRange};
 
 #[derive(clap::Subcommand)]
 pub(super) enum Command {
+    /// Show receive drivers and their availability in this build
+    List,
     /// List local receivers without probing them
     Scan,
     /// Inspect one receiver without starting a stream
@@ -20,17 +22,13 @@ pub(super) enum Command {
     },
 }
 
-#[cfg(not(feature = "soapy"))]
-pub(super) fn run(_: Command) -> Result<()> {
-    Err("Build tdigi-cli with --features soapy to scan or inspect local receivers.".into())
-}
-
-#[cfg(feature = "soapy")]
 pub(super) fn run(command: Command) -> Result<()> {
     use std::io::{self, Write};
 
+    #[cfg(feature = "soapy")]
     let cancel = tdigi_core::Cancel::new();
     let mut out = io::stdout().lock();
+    #[cfg(feature = "soapy")]
     let identity = |device: &soapy::DeviceDescriptor| {
         format!(
             "driver={:?} serial={:?} label={:?}",
@@ -40,6 +38,23 @@ pub(super) fn run(command: Command) -> Result<()> {
         )
     };
     match command {
+        Command::List => {
+            for driver in tdigi_core::radio::registry::manifests().filter(|driver| driver.visible) {
+                let status = if driver.enabled {
+                    "enabled"
+                } else {
+                    "disabled"
+                };
+                writeln!(out, "{}\t{status}\t{}", driver.id, driver.label)?;
+            }
+        }
+        #[cfg(not(feature = "soapy"))]
+        Command::Scan | Command::Probe { .. } => {
+            return Err(
+                "Build tdigi-cli with --features soapy to scan or inspect local receivers.".into(),
+            );
+        }
+        #[cfg(feature = "soapy")]
         Command::Scan => {
             let devices = soapy::enumerate(&cancel)?;
             if devices.is_empty() {
@@ -52,6 +67,7 @@ pub(super) fn run(command: Command) -> Result<()> {
                 writeln!(out, "{}", identity(&device))?;
             }
         }
+        #[cfg(feature = "soapy")]
         Command::Probe {
             driver,
             serial,

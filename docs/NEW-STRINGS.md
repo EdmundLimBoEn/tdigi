@@ -80,11 +80,13 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-app/
 | `macos.microphone` | Working placeholder in `Info.plist` for the microphone permission prompt. Edmund will rewrite it. |
 | `macos.local_network` | Working placeholder in `Info.plist` for local receiver access on macOS 15 and later. Edmund will rewrite it. |
 
-## Local SoapySDR receivers in the CLI
+## Receive drivers and local SoapySDR receivers in the CLI
 
 | Where | Text | Context |
 | --- | --- | --- |
-| `radio` | Find and inspect local SoapySDR receivers | Command help. |
+| `radio` | List receive drivers and inspect local SoapySDR receivers | Command help. |
+| `radio list` | Show receive drivers and their availability in this build | Driver catalog help. |
+| Driver catalog | `{id}    enabled    {label}`, `{id}    disabled    {label}` | Tab-separated. The ID and label come from the desktop receiver registry. |
 | `radio scan` | List local receivers without probing them | Scan help. |
 | `radio probe` | Inspect one receiver without starting a stream | Probe help. |
 | `--driver <DRIVER>` | Driver name from tdigi radio scan | Required selector. |

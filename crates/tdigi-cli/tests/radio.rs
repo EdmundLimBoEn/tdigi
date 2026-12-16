@@ -29,6 +29,36 @@ fn rejected(args: &[&str], reason: &str) {
 }
 
 #[test]
+fn list_distinguishes_built_in_sources_from_attached_devices() {
+    let list = report(&["list"]);
+    let rows: std::collections::BTreeMap<_, _> = list
+        .lines()
+        .map(|row| row.split_once('\t').unwrap())
+        .collect();
+    assert_eq!(rows.len(), list.lines().count(), "duplicate source ID");
+    assert_eq!(rows["file"], "enabled\tFile / receive YAML");
+    assert_eq!(rows["rtlTcp"], "enabled\trtl_tcp server");
+    assert!(!rows.contains_key("rigctld"), "control-only adapter");
+    let enabled = tdigi_core::radio::registry::enabled_source_types();
+    for id in ["soapy", "ic7760", "loopback"] {
+        if id == "loopback" && !enabled.contains(&id) {
+            assert!(!rows.contains_key(id), "hidden test receiver");
+            continue;
+        }
+        let (status, label) = rows[id].split_once('\t').unwrap();
+        assert_eq!(
+            status,
+            if enabled.contains(&id) {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
+        assert!(!label.is_empty());
+    }
+}
+
+#[test]
 fn radio_help_describes_explicit_selection() {
     let help = report(&["--help"]);
     assert!(help.contains("scan") && help.contains("probe"), "{help}");
