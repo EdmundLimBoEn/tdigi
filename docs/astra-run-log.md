@@ -71,6 +71,7 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#71 PSK Reporter consent](https://github.com/EdmundLimBoEn/tdigi/pull/71) | `7a47238` | 371 | 306 / 64 / 379 | A stale edit re-enabled reporting and sent a 200-byte packet on main. The loopback listener stayed silent after the fix. Correcting a field preserves edits with reporting off. |
 | [#72 USB passband bounds](https://github.com/EdmundLimBoEn/tdigi/pull/72) | `7a47238` | 371 | 307 / 63 / 379 | Six of 37 boundary cases exposed a panic or wrapping. Both builds now match all 37 cases and 512 seeded inputs, including usable edge retunes. |
 | [#73 Short replay audio](https://github.com/EdmundLimBoEn/tdigi/pull/73) | `7a47238` | 373 | 307 / 65 / 381 | All 3,072 frames reached a simulated callback in order. The former EOF write lost 1,872. Passed 50 ring-wrap runs and 10 monitored sessions. |
+| [#74 KiwiSDR access limits](https://github.com/EdmundLimBoEn/tdigi/pull/74) | `7a47238` | 374 | 310 / 63 / 382 | Five focused failures reproduced and 60 repeated checks passed. Both refusals stop the session. A healthy sibling stayed connected. |
 
 ## Progress
 
@@ -461,9 +462,28 @@ and all JavaScript tests (29 on main, 30 on #71).
   five failures. Nonblocking Unix reads held steady at four total
   threads and four descriptors. Stress exposed a test race during
   parallel process creation. Resolving that before full verification.
+- **16 Dec, access limits.** Compared the sender code from both
+  KiwiSDR and Web-888 with local WebSocket peers. A daily IP limit
+  or an operator kick ends that receiver's session. Other transient
+  failures still back off. The CLI printed neither a client address
+  nor the private kick payload. No public receivers were used.
+- **16 Dec, parallel stress.** A new Unix pipe test exposed short-lived
+  writer inheritance during unrelated forks. It failed 8 of 25 parallel
+  runs and none of 25 serial runs. Isolating the test's descriptors
+  yielded 25/25 serial and 45/45 parallel passes. On #71 Apple Silicon
+  saw an empty command during KiwiSDR negotiation. Reproduced with 100
+  loopback Close frames on main. #61 correctly distinguished all 100
+  from 100 genuine empty messages. Reran the unchanged job on #71.
+- **16 Dec, input validation.** Two finite, maximum CF32 components
+  triggered a resampler panic and a hang. The proposed 2⁴⁰ limit leaves
+  room for the FFT and squared power. All 4,096 exponent, sign and
+  component cases passed. Normal and unscaled recordings still decoded
+  the same CW text. Portable DX lookup passed 12,480 positional checks.
+  Malformed settings previously lost unknown fields on four variants.
+  The stricter parser rejected them and left the saved files alone.
 
 ## Next
 
-Check KiwiSDR access limits and retry timing, Ubuntu package downloads,
-saved hidden receivers and CLI parity. Reproduce the reported panic
-on extreme finite IQ samples and check portable callsign prefixes.
+Repeat the reconnect timing checks after separating the changes from
+#74. Finish the Ubuntu smoke-test and receiver settings checks. Assess
+whether CPAL timestamps can reliably expose a break in audio capture.
