@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { HighlightReducer } from "../ui/highlights.js";
-import { awardQuery } from "../ui/modes.js";
+import * as modes from "../ui/modes.js";
 
 const ipc = readFileSync(new URL("../ui/ipc.js", import.meta.url), "utf8");
 
@@ -12,7 +12,7 @@ function receiver() {
   const requests = [];
   const renders = [];
   const context = {
-    awardQuery, records: [], recordWatermark: 0, perfEndpoint: null, state: {sessionId: 1},
+    ...modes, records: [], recordWatermark: 0, perfEndpoint: null, state: {sessionId: 1},
     bands: [{meters: 20, lowHz: 14000000, highHz: 14350000}],
     observe() {},
     feed: {
