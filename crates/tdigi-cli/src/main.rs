@@ -49,6 +49,15 @@ struct Common {
     center: Option<i64>,
     #[arg(long, allow_negative_numbers = true)]
     offset: Option<i64>,
+    /// Decode one mode at --offset (default ft8). Use js8 or js8call for normal speed
+    #[arg(
+        long,
+        value_enum,
+        ignore_case = true,
+        requires = "offset",
+        conflicts_with = "config"
+    )]
+    mode: Option<DirectMode>,
 }
 
 #[derive(Args)]
@@ -113,6 +122,47 @@ enum ProfileArg {
 #[value(rename_all = "snake_case")]
 enum LiveSource {
     RtlTcp,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "lower")]
+enum DirectMode {
+    Ft8,
+    Ft4,
+    Cw,
+    Rtty,
+    Psk31,
+    Olivia,
+    Olivia16,
+    #[value(alias = "js8")]
+    Js8Call,
+    Js8Fast,
+    Js8Turbo,
+    Js8Slow,
+}
+
+impl DirectMode {
+    fn slice(self, offset_hz: i64) -> Slice {
+        let (name, mode) = match self {
+            Self::Ft8 => ("ft8", Mode::Ft8),
+            Self::Ft4 => ("ft4", Mode::Ft4),
+            Self::Cw => ("cw", Mode::Cw),
+            Self::Rtty => ("rtty", Mode::Rtty),
+            Self::Psk31 => ("psk31", Mode::Psk31),
+            Self::Olivia => ("olivia", Mode::Olivia),
+            Self::Olivia16 => ("olivia16", Mode::Olivia16),
+            Self::Js8Call => ("js8call", Mode::Js8),
+            Self::Js8Fast => ("js8fast", Mode::Js8Fast),
+            Self::Js8Turbo => ("js8turbo", Mode::Js8Turbo),
+            Self::Js8Slow => ("js8slow", Mode::Js8Slow),
+        };
+        Slice {
+            name: name.into(),
+            mode,
+            decoder: mode.decoder_name().into(),
+            offset_hz,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -228,12 +278,11 @@ impl Common {
     fn config(self, source: Source) -> Result<Config> {
         Ok(Config::new(
             source,
-            vec![Slice {
-                name: "ft8".into(),
-                mode: Mode::Ft8,
-                decoder: "jt9".into(),
-                offset_hz: required(self.offset, "offset")?,
-            }],
+            vec![
+                self.mode
+                    .unwrap_or(DirectMode::Ft8)
+                    .slice(required(self.offset, "offset")?),
+            ],
         ))
     }
 }
@@ -578,5 +627,50 @@ mod tests {
         assert!(suffix.contains("dxcc=Singapore"), "{suffix}");
         assert!(suffix.contains("approx=false"), "{suffix}");
         assert!(suffix.contains("distance_km=0"), "{suffix}");
+    }
+
+    #[test]
+    fn direct_mode_builds_one_slice_with_the_selected_profile() {
+        let source = parse_config(include_str!("../../../examples/m1-rtl-tcp.yaml"))
+            .unwrap()
+            .source;
+        for (flag, expected, decoder) in [
+            (None, Mode::Ft8, "jt9"),
+            (Some("--mode=FT8"), Mode::Ft8, "jt9"),
+            (Some("--mode=fT4"), Mode::Ft4, "jt9"),
+            (Some("--mode=cw"), Mode::Cw, "cw"),
+            (Some("--mode=RTTY"), Mode::Rtty, "rtty"),
+            (Some("--mode=PSK31"), Mode::Psk31, "psk31"),
+            (Some("--mode=Olivia"), Mode::Olivia, "olivia"),
+            (Some("--mode=Olivia16"), Mode::Olivia16, "olivia"),
+            (Some("--mode=JS8Call"), Mode::Js8, "js8call"),
+            (Some("--mode=jS8"), Mode::Js8, "js8call"),
+            (Some("--mode=JS8Fast"), Mode::Js8Fast, "js8call"),
+            (Some("--mode=JS8Turbo"), Mode::Js8Turbo, "js8call"),
+            (Some("--mode=JS8Slow"), Mode::Js8Slow, "js8call"),
+        ] {
+            let cli = Cli::try_parse_from(
+                ["tdigi", "m1", "live", "--offset", "-2500"]
+                    .into_iter()
+                    .chain(flag),
+            )
+            .unwrap();
+            let Command::M1 {
+                command: M1::Live(live),
+            } = cli.command
+            else {
+                panic!("expected live")
+            };
+            let config = live.common.config(source.clone()).unwrap();
+            validate(&config, true).unwrap();
+            assert_eq!(config.slices.len(), 1);
+            let slice = &config.slices[0];
+            assert_eq!(slice.mode, expected);
+            assert_eq!(slice.decoder, decoder);
+            assert_eq!(slice.offset_hz, -2500);
+            if flag.is_none() {
+                assert_eq!(slice.name, "ft8");
+            }
+        }
     }
 }
