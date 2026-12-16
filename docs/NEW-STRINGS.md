@@ -770,6 +770,14 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.no_slices` | No enabled decoder slices remain | CLI error after `--disable-mode` removes all slices. |
 | `cli.own_grid_invalid` | --own-grid must be a four or six character Maidenhead locator | CLI grid validation. |
 | `cli.disable_mode` | --disable-mode | CLI option to skip configured decoder slices. |
+| `cli.mode` | `--mode <MODE>` | Select one mode for IQ replay or live rtl_tcp. |
+| `cli.mode_help` | Decode one mode at --offset (default ft8). Use js8 or js8call for normal speed | Help for both commands. |
+| `cli.mode_values` | ft8, ft4, cw, rtty, psk31, olivia, olivia16, js8call, js8fast, js8turbo, js8slow | Choices shown by clap in help and invalid-value errors. |
+| `cli.mode_invalid` | `invalid value '{value}' for '--mode <MODE>'` | Unknown mode. |
+| `cli.mode_missing` | `a value is required for '--mode <MODE>' but none was supplied` | Missing mode name. |
+| `cli.mode_config` | `the argument '--mode <MODE>' cannot be used with '--config <CONFIG>'` | YAML already defines the slices. |
+| `cli.mode_repeat` | `the argument '--mode <MODE>' cannot be used multiple times` | Direct commands accept one mode. |
+| `cli.mode_offset` | `the following required arguments were not provided:` `--offset <OFFSET>` | Missing dial offset for an explicit mode. |
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |
