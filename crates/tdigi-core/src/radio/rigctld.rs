@@ -86,6 +86,7 @@ fn read_line(
         match stream.read(&mut byte) {
             Ok(0) => return Err(ProtocolError::Transport),
             Ok(_) if byte[0] == b'\n' => {
+                remaining(deadline)?;
                 if bytes.last() == Some(&b'\r') {
                     bytes.pop();
                 }
@@ -129,12 +130,38 @@ impl Rigctld {
         })
     }
 
+    fn operation(&mut self) -> Operation<'_> {
+        Operation {
+            address: self.address,
+            socket: &mut self.socket,
+            deadline: Instant::now() + self.timeout,
+        }
+    }
+
+    pub fn frequency(&mut self) -> Result<u64> {
+        self.operation().frequency()
+    }
+
+    pub fn mode(&mut self) -> Result<(String, i32)> {
+        self.operation().mode()
+    }
+}
+
+// A state read or split change spans multiple commands. Only the public
+// operation starts a clock, including any reconnect.
+struct Operation<'a> {
+    address: SocketAddr,
+    socket: &'a mut Option<TcpStream>,
+    deadline: Instant,
+}
+
+impl Operation<'_> {
     fn request(
         &mut self,
         command: &str,
         values: usize,
     ) -> std::result::Result<Vec<String>, ProtocolError> {
-        let deadline = Instant::now() + self.timeout;
+        let deadline = self.deadline;
         let mut socket = match self.socket.take() {
             Some(socket) => socket,
             None => {
@@ -143,19 +170,19 @@ impl Rigctld {
         };
         let result = request_on(&mut socket, command, values, deadline);
         if result.is_ok() || matches!(result, Err(ProtocolError::Rejected(_))) {
-            self.socket = Some(socket);
+            *self.socket = Some(socket);
         }
         result
     }
 
     fn parsed<T>(&mut self, result: std::result::Result<T, ProtocolError>) -> Result<T> {
         if result.is_err() {
-            self.socket = None;
+            *self.socket = None;
         }
         result.map_err(Into::into)
     }
 
-    pub fn frequency(&mut self) -> Result<u64> {
+    fn frequency(&mut self) -> Result<u64> {
         let lines = self.request("f\n", 1)?;
         let parsed = lines[0]
             .parse::<u64>()
@@ -170,7 +197,7 @@ impl Rigctld {
         self.parsed(parsed)
     }
 
-    pub fn mode(&mut self) -> Result<(String, i32)> {
+    fn mode(&mut self) -> Result<(String, i32)> {
         let lines = self.request("m\n", 2)?;
         let result = (|| {
             if !valid_token(&lines[0]) {
@@ -270,10 +297,11 @@ fn current(receiver: &ReceiverId) -> Result<()> {
 
 impl RigControl for Rigctld {
     fn state(&mut self) -> Result<RigState> {
-        let frequency_hz = self.frequency()?;
-        let (mode, _) = self.mode()?;
-        let (split, _) = self.split()?;
-        let power = self
+        let mut operation = self.operation();
+        let frequency_hz = operation.frequency()?;
+        let (mode, _) = operation.mode()?;
+        let (split, _) = operation.split()?;
+        let power = operation
             .optional("l RFPOWER\n")?
             .map(|value| {
                 let value = value.parse::<f64>().map_err(|_| ProtocolError::Invalid)?;
@@ -286,8 +314,8 @@ impl RigControl for Rigctld {
                 })
             })
             .transpose();
-        let power = self.parsed(power)?;
-        let ptt = self
+        let power = operation.parsed(power)?;
+        let ptt = operation
             .optional("t\n")?
             .map(|value| match value.as_str() {
                 "0" => Ok(false),
@@ -295,7 +323,7 @@ impl RigControl for Rigctld {
                 _ => Err(ProtocolError::Invalid),
             })
             .transpose();
-        let ptt = self.parsed(ptt)?;
+        let ptt = operation.parsed(ptt)?;
         Ok(RigState {
             frequency_hz,
             mode,
@@ -309,7 +337,7 @@ impl RigControl for Rigctld {
         if hz == 0 || hz > i64::MAX as u64 {
             return Err("Invalid frequency. Check the radio range.".into());
         }
-        self.request(&format!("F {hz}\n"), 0)?;
+        self.operation().request(&format!("F {hz}\n"), 0)?;
         Ok(())
     }
 
@@ -317,13 +345,14 @@ impl RigControl for Rigctld {
         if !valid_token(mode) {
             return Err("Unsupported mode or filter. Check the radio settings.".into());
         }
-        self.request(&format!("M {mode} 0\n"), 0)?;
+        self.operation().request(&format!("M {mode} 0\n"), 0)?;
         Ok(())
     }
 
     fn set_split(&mut self, enabled: bool) -> Result<()> {
-        let (_, tx_vfo) = self.split()?;
-        self.request(&format!("S {} {tx_vfo}\n", u8::from(enabled)), 0)?;
+        let mut operation = self.operation();
+        let (_, tx_vfo) = operation.split()?;
+        operation.request(&format!("S {} {tx_vfo}\n", u8::from(enabled)), 0)?;
         Ok(())
     }
 
@@ -334,7 +363,7 @@ impl RigControl for Rigctld {
         if maximum == 0 || value > maximum {
             return Err("Invalid power level. Check the radio settings.".into());
         }
-        self.request(
+        self.operation().request(
             &format!("L RFPOWER {:.6}\n", f64::from(value) / f64::from(maximum)),
             0,
         )?;
@@ -345,8 +374,9 @@ impl RigControl for Rigctld {
 impl ReceiverControl for Rigctld {
     fn receiver_state(&mut self, receiver: &ReceiverId) -> Result<ReceiverState> {
         current(receiver)?;
-        let frequency_hz = self.frequency()?;
-        let (mode, _) = self.mode()?;
+        let mut operation = self.operation();
+        let frequency_hz = operation.frequency()?;
+        let (mode, _) = operation.mode()?;
         Ok(ReceiverState {
             frequency_hz,
             mode,
@@ -560,6 +590,67 @@ mod tests {
         ));
         assert!(started.elapsed() < Duration::from_secs(2));
         server.join().unwrap();
+    }
+
+    fn assert_total_timeout<T: std::fmt::Debug>(
+        query: impl FnOnce(&mut Rigctld) -> Result<T>,
+        replies: &[&str],
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut rig =
+            Rigctld::new(listener.local_addr().unwrap(), Duration::from_millis(400)).unwrap();
+        thread::scope(|scope| {
+            let peer = scope.spawn(|| {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut input = BufReader::new(socket.try_clone().unwrap());
+                for reply in replies {
+                    let mut request = String::new();
+                    if input.read_line(&mut request).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    // Each response fits one timeout. The pair takes longer.
+                    thread::sleep(Duration::from_millis(250));
+                    if socket.write_all(reply.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            });
+            let error = query(&mut rig).unwrap_err();
+            assert!(
+                matches!(
+                    error.downcast_ref::<ProtocolError>(),
+                    Some(ProtocolError::Timeout)
+                ),
+                "{error}"
+            );
+            assert!(rig.socket.is_none());
+            peer.join().unwrap();
+            let recovered = scope.spawn(|| {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut request = String::new();
+                BufReader::new(&socket).read_line(&mut request).unwrap();
+                assert_eq!(request, "f\n");
+                socket.write_all(b"7074000\n").unwrap();
+            });
+            assert_eq!(rig.frequency().unwrap(), 7_074_000);
+            recovered.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn multi_command_operations_share_one_timeout_and_discard_late_replies() {
+        assert_total_timeout(
+            Rigctld::state,
+            &["14074000\n", "USB\n2400\n", "0\nVFOB\n", "0.4\n", "0\n"],
+        );
+        assert_total_timeout(
+            |rig| rig.receiver_state(&ReceiverId("current".into())),
+            &["14074000\n", "USB\n2400\n"],
+        );
+        assert_total_timeout(|rig| rig.set_split(true), &["0\nVFOB\n", "RPRT 0\n"]);
     }
 
     #[test]
