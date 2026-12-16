@@ -545,10 +545,9 @@ impl Inner {
     fn revoke_reporting(&mut self) -> Result<(), CommandError> {
         self.reporter.configure(None).map_err(settings_error)?;
         self.reporter_revocation = self.reporter_revocation.wrapping_add(1);
-        if self.settings.reporting.psk_reporter.enabled {
-            self.settings.reporting.psk_reporter.revoke();
-            self.state.sequence += 1;
-        }
+        self.settings.reporting.psk_reporter.revoke();
+        self.state.config_revision += 1;
+        self.state.sequence += 1;
         if let Some((_, candidate, _)) = &mut self.pending_band {
             candidate.reporting.psk_reporter.revoke();
         }
@@ -963,8 +962,6 @@ impl Controller {
     pub fn revoke_reporting(&self) -> Result<(), CommandError> {
         let mut inner = self.0.lock().unwrap();
         inner.revoke_reporting()?;
-        inner.state.config_revision += 1;
-        inner.state.sequence += 1;
         // Close the gate first, but do not acknowledge durable revocation
         // until Apply has returned the file to us.
         while inner.writing_settings {
@@ -972,7 +969,6 @@ impl Controller {
         }
         if inner.settings.reporting.psk_reporter.enabled {
             inner.revoke_reporting()?;
-            inner.state.config_revision += 1;
         }
         let candidate = inner.settings.clone();
         if let Some(file) = &mut inner.settings_file {
@@ -1048,17 +1044,16 @@ impl Controller {
         before_write: impl FnOnce(),
     ) -> Result<(), CommandError> {
         let mut inner = self.0.lock().unwrap();
-        let disabling = !candidate.reporting.psk_reporter.enabled;
-        let was_enabled = inner.settings.reporting.psk_reporter.enabled || inner.probe.is_some();
-        if disabling {
+        // Revocation invalidates earlier drafts even if this Apply later fails.
+        // Check this draft against the revision it saw before revocation.
+        let stale = revision != inner.state.config_revision;
+        let revoking = !candidate.reporting.psk_reporter.enabled
+            && (inner.settings.reporting.psk_reporter.enabled || inner.probe.is_some());
+        if revoking {
             inner.revoke_reporting()?;
         }
-        if revision != inner.state.config_revision
-            || inner.closing
-            || inner.probe.is_some()
-            || inner.state.retuning
-        {
-            if disabling && was_enabled {
+        if stale || inner.closing || inner.probe.is_some() || inner.state.retuning {
+            if revoking {
                 return Err(settings_error(
                     "PSK Reporter disabled locally; settings not saved because the profile changed or is busy",
                 ));
@@ -1108,7 +1103,7 @@ impl Controller {
             || inner.settings.decode.hidden_modes != candidate.decode.hidden_modes
             || previous["station"]["iaru_region"] != next["station"]["iaru_region"];
         if requires_idle {
-            inner.idle(Some(revision))?;
+            inner.idle(None)?;
         }
         let applied = inner
             .applied

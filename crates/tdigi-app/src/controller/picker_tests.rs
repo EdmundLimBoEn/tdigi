@@ -792,36 +792,111 @@ fn settings_apply_resolves_ft4_only_and_rejects_empty_or_invalid_plan() {
     );
 }
 
-#[test]
-fn settings_consent_is_identity_bound_and_revoked_even_when_save_fails() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("config.yaml");
-    let controller = Controller::default().with_offline_reporter(true);
-    controller.configure_startup(path.clone());
-    let mut candidate = controller.0.lock().unwrap().settings.clone();
+fn controller_with_reporting(path: &Path) -> Controller {
+    let controller = Controller::default()
+        .with_settings_smoke(true)
+        .with_offline_reporter(true);
+    controller.configure_startup(path.to_owned());
+    let mut candidate = controller.settings_view().settings;
     candidate.station.call = "N1DQ".into();
     candidate.station.grid = "FN42hn".into();
     candidate.reporting.psk_reporter.enabled = true;
     controller.apply_settings(0, candidate).unwrap();
-    assert!(!controller.0.lock().unwrap().reporter.status().enabled);
-    let mut candidate = controller.0.lock().unwrap().settings.clone();
-    candidate.reporting.psk_reporter.enabled = true;
-    controller.apply_settings(1, candidate).unwrap();
-    assert!(controller.0.lock().unwrap().reporter.status().enabled);
-    let mut stale = controller.0.lock().unwrap().settings.clone();
+    let mut saved = controller.settings_view();
+    assert!(!saved.reporter.enabled);
+    saved.settings.reporting.psk_reporter.enabled = true;
+    controller
+        .apply_settings(saved.revision, saved.settings)
+        .unwrap();
+    assert!(controller.settings_view().reporter.enabled);
+    controller
+}
+
+#[test]
+fn failed_opt_out_rejects_a_stale_enabled_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let controller = controller_with_reporting(&path);
+    let mut enabled = controller.settings_view();
+    let persisted = SettingsFile::load(&path).unwrap().settings;
+    assert!(persisted.reporting.psk_reporter.enabled);
+
+    let mut invalid = enabled.settings.clone();
+    invalid.reporting.psk_reporter.enabled = false;
+    invalid.station.iaru_region = 0;
+    let error = controller
+        .apply_settings(enabled.revision, invalid)
+        .unwrap_err();
+    assert!(error.message.contains("IARU Region"));
+    let revoked = controller.settings_view();
+    assert!(!revoked.reporter.enabled);
+    assert!(!revoked.settings.reporting.psk_reporter.enabled);
+    assert_eq!(revoked.settings.station, persisted.station);
+
+    let before_retry = fs::read(&path).unwrap();
+    enabled.settings.station.antenna = "New antenna".into();
+    let error = controller
+        .apply_settings(enabled.revision, enabled.settings)
+        .unwrap_err();
+    assert_eq!(error.code, "StaleRevision");
+    assert!(revoked.revision > enabled.revision);
+    let mut fresh = controller.settings_view();
+    assert!(!fresh.reporter.enabled);
+    assert_eq!(fresh.revision, revoked.revision);
+    assert_eq!(fresh.settings.station, persisted.station);
+    assert_eq!(fs::read(&path).unwrap(), before_retry);
+
+    fresh.settings.reporting.psk_reporter.enabled = true;
+    controller
+        .apply_settings(fresh.revision, fresh.settings)
+        .unwrap();
+    let mut current = controller.settings_view();
+    assert!(current.reporter.enabled);
+    current.settings.reporting.psk_reporter.enabled = false;
+    current.settings.station.iaru_region = 2;
+    controller
+        .apply_settings(current.revision, current.settings)
+        .unwrap();
+    assert!(!controller.settings_view().reporter.enabled);
+    let saved = SettingsFile::load(&path).unwrap().settings;
+    assert!(!saved.reporting.psk_reporter.enabled);
+    assert_eq!(saved.station.iaru_region, 2);
+}
+
+#[test]
+fn settings_consent_is_identity_bound_and_revoked_even_when_save_fails() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let controller = controller_with_reporting(&path);
+    let enabled = controller.settings_view();
+    let mut stale = enabled.settings;
     stale.reporting.psk_reporter.enabled = false;
-    assert!(controller.apply_settings(1, stale).is_err());
-    assert!(!controller.0.lock().unwrap().reporter.status().enabled);
-    let mut reenabled = controller.0.lock().unwrap().settings.clone();
-    reenabled.reporting.psk_reporter.enabled = true;
-    controller.apply_settings(2, reenabled).unwrap();
-    assert!(controller.0.lock().unwrap().reporter.status().enabled);
+    assert!(
+        controller
+            .apply_settings(enabled.revision - 1, stale)
+            .is_err()
+    );
+    let mut revoked = controller.settings_view();
+    assert!(!revoked.reporter.enabled);
+    assert!(revoked.revision > enabled.revision);
+    revoked.settings.reporting.psk_reporter.enabled = true;
+    controller
+        .apply_settings(revoked.revision, revoked.settings)
+        .unwrap();
+    let mut reenabled = controller.settings_view();
+    assert!(reenabled.reporter.enabled);
     let bytes = fs::read(&path).unwrap();
-    fs::write(&path, [bytes.as_slice(), b"\n# separate writer\n"].concat()).unwrap();
-    let mut candidate = controller.0.lock().unwrap().settings.clone();
-    candidate.reporting.psk_reporter.enabled = false;
-    assert!(controller.apply_settings(3, candidate).is_err());
-    assert!(!controller.0.lock().unwrap().reporter.status().enabled);
+    let other = [bytes.as_slice(), b"\n# separate writer\n"].concat();
+    fs::write(&path, &other).unwrap();
+    reenabled.settings.reporting.psk_reporter.enabled = false;
+    let error = controller
+        .apply_settings(reenabled.revision, reenabled.settings)
+        .unwrap_err();
+    assert!(error.message.contains("config changed on disk"));
+    let revoked = controller.settings_view();
+    assert!(!revoked.reporter.enabled);
+    assert!(revoked.revision > reenabled.revision);
+    assert_eq!(fs::read(&path).unwrap(), other);
 }
 
 #[test]
