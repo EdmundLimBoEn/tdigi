@@ -6,7 +6,7 @@ use tdigi_core::{
     decoder::Mode,
     dx_info,
     dxcc::CountryFile,
-    reporter::{parse_message, valid_call},
+    reporter::parse_message,
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
@@ -149,6 +149,8 @@ fn dx_suffix(
     own_grid: &str,
     countries: &CountryFile,
 ) -> String {
+    use tdigi_core::reporter::valid_call;
+
     let parsed = parse_message(message);
     let call = parsed
         .as_ref()
