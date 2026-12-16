@@ -173,8 +173,15 @@ impl CountryFile {
             return None;
         }
         let mut parts: Vec<&str> = call.split('/').collect();
+        // MM and AM before a callsign are operating prefixes (Scotland and
+        // Spain). As suffixes they mean maritime or aeronautical mobile.
         if parts.iter().any(|part| part.is_empty())
-            || parts.iter().any(|part| matches!(*part, "MM" | "AM"))
+            || parts
+                .iter()
+                .skip(1)
+                .any(|part| matches!(*part, "MM" | "AM"))
+            || (matches!(parts[0], "MM" | "AM")
+                && !parts.get(1).is_some_and(|part| complete_call(part)))
         {
             return None;
         }
@@ -374,6 +381,37 @@ mod tests {
         assert_eq!(antarctica.dxcc_code, Some(13));
         assert_eq!(cty.lookup("9V1AA").unwrap().continent, "AS");
         assert_eq!(cty.lookup("9V1AA").unwrap().dxcc_code, Some(381));
+    }
+
+    #[test]
+    fn mobile_suffixes_can_be_operating_prefixes_before_a_call() {
+        let file = CountryFile::bundled();
+        for (call, prefix) in [
+            ("MM/F5BLC/P", "GM"),
+            ("MM/DL5SE/LH", "GM"),
+            ("mm/k0edl", "GM"),
+            ("AM/K0EDL", "EA"),
+            ("AM/K0EDL/QRP", "EA"),
+        ] {
+            assert_eq!(
+                file.lookup(call).map(|e| e.prefix),
+                Some(prefix.into()),
+                "{call}"
+            );
+        }
+        for call in [
+            "MM",
+            "AM",
+            "MM/P",
+            "AM/1",
+            "MM/AM",
+            "AM/K0EDL/MM",
+            "K0EDL/AM/P",
+            "N2NL/MM",
+            "NQ4I/AM",
+        ] {
+            assert!(file.lookup(call).is_none(), "{call}");
+        }
     }
 
     #[test]
