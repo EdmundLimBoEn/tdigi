@@ -6,7 +6,7 @@ use crate::{
     Cancel, Result, Session, SessionStats,
     config::{Slice, Source, validate_slices},
     decoder::{Depth, Mode},
-    session::{ReceiveRecord, RfContext, SessionEvent},
+    session::{ReceiveRecord, RfContext, SessionEvent, SlicePhase},
     source::{IqSource, SourceInfo},
     spectrum::BINS,
 };
@@ -180,6 +180,18 @@ impl MultiKiwiSource {
         session_id: u64,
         decoder: &Path,
         depth: Depth,
+        consume: impl FnMut(MultiKiwiEvent),
+    ) -> Result<SessionStats> {
+        self.run_with_stability_clock(cancel, session_id, decoder, depth, Instant::now, consume)
+    }
+
+    fn run_with_stability_clock(
+        self,
+        cancel: &Cancel,
+        session_id: u64,
+        decoder: &Path,
+        depth: Depth,
+        now: impl Fn() -> Instant + Copy + Send,
         mut consume: impl FnMut(MultiKiwiEvent),
     ) -> Result<SessionStats> {
         let (tx, rx) = mpsc::sync_channel(128);
@@ -216,7 +228,7 @@ impl MultiKiwiSource {
                         status.retry_in_ms = None;
                         latest.lock().unwrap().statuses.push(status.clone());
                         let attempt = cancel.child();
-                        let started = Instant::now();
+                        let mut connected_for = None;
                         let result = (|| -> Result<()> {
                             let source = KiwiIqSource::connect(plan.receiver.clone(), &attempt)?;
                             status.center_hz = source.info().rf_center_hz;
@@ -227,6 +239,7 @@ impl MultiKiwiSource {
                                 decoder,
                                 depth,
                             )?;
+                            let connected_at = now();
                             status.phase = ConnectionPhase::Connected;
                             status.error = None;
                             latest.lock().unwrap().statuses.push(status.clone());
@@ -260,6 +273,13 @@ impl MultiKiwiSource {
                                             }
                                         }
                                         SessionEvent::SliceState(mut state) => {
+                                            // Decoder workers can still be draining after
+                                            // capture stops. Count the connection only once.
+                                            if state.phase == SlicePhase::CaptureEnded {
+                                                connected_for.get_or_insert_with(|| {
+                                                    now().duration_since(connected_at)
+                                                });
+                                            }
                                             state.receiver_id = format!("kiwi{}", id + 1);
                                             state.session_id = session_id;
                                             state.rf_epoch = status.attempt;
@@ -288,7 +308,7 @@ impl MultiKiwiSource {
                         if cancel.is_cancelled() {
                             break;
                         }
-                        if started.elapsed() >= retry.stable {
+                        if connected_for.is_some_and(|elapsed| elapsed >= retry.stable) {
                             delay = retry.initial;
                         }
                         status.phase = if result

@@ -30,6 +30,7 @@ struct Mock {
 enum Behavior {
     Healthy,
     Busy(i64),
+    DropAfterFirstFrame,
     DropOnce(i64),
 }
 
@@ -186,6 +187,21 @@ fn serve_peer(
                 disconnected.lock().unwrap().push(Instant::now());
                 return Some(());
             }
+            if matches!(behavior, Behavior::DropAfterFirstFrame) && seq == 2 {
+                // Only the running session reads past the first IQ frame.
+                send(&mut socket, Message::Ping(Default::default()))?;
+                loop {
+                    match socket.read() {
+                        Ok(Message::Pong(_)) => break,
+                        Ok(Message::Text(text)) if text == "SET keepalive" => {}
+                        Ok(Message::Close(_)) => return None,
+                        Err(error) if client_gone(&error) => return None,
+                        other => panic!("expected pong, got {other:?}"),
+                    }
+                }
+                disconnected.lock().unwrap().push(Instant::now());
+                return Some(());
+            }
             let mut bytes = b"SND".to_vec();
             bytes.push(if seq == 1 { 0x8c } else { 0x88 });
             bytes.extend(seq.to_le_bytes());
@@ -285,6 +301,15 @@ fn plan(url: String, center: i64, offset: i64) -> SlicePlan {
 fn run(
     plans: Vec<SlicePlan>,
     shared: bool,
+    done: impl FnMut(&[KiwiSliceStatus], &[(RfContext, ReceiveRecord)]) -> bool,
+) -> (Vec<KiwiSliceStatus>, Records, SessionStats) {
+    run_with_clock(plans, shared, Instant::now, done)
+}
+
+fn run_with_clock(
+    plans: Vec<SlicePlan>,
+    shared: bool,
+    now: impl Fn() -> Instant + Copy + Send,
     mut done: impl FnMut(&[KiwiSliceStatus], &[(RfContext, ReceiveRecord)]) -> bool,
 ) -> (Vec<KiwiSliceStatus>, Records, SessionStats) {
     let mut source = MultiKiwiSource::new(plans, shared).unwrap();
@@ -313,11 +338,12 @@ fn run(
         })
     };
     let stats = source
-        .run(
+        .run_with_stability_clock(
             &cancel,
             42,
             Path::new("unused-for-cw"),
             Depth::Normal,
+            now,
             |event| {
                 match event {
                     MultiKiwiEvent::Status(status) => statuses.push(status),
@@ -395,6 +421,35 @@ fn simultaneous_sockets_decode_into_one_band_with_absolute_frequencies() {
     let accepts = mock.accepts.lock().unwrap();
     assert_eq!(accepts.len(), 2);
     assert_ne!(accepts[0].2, accepts[1].2, "socket IDs must be unique");
+}
+
+#[test]
+fn retry_delay_resets_only_after_thirty_seconds_connected() {
+    let mock = Mock::new(Behavior::DropAfterFirstFrame, None, 0);
+    let start = Instant::now();
+    let now = || {
+        // Each setup costs five seconds. The streams last 0, 29 and 30 seconds.
+        let setup = mock.accepts.lock().unwrap().len() as u64 * 5;
+        let drops = mock.drops.lock().unwrap().len();
+        let connected: u64 = [0, 29, 30].into_iter().take(drops).sum();
+        start + Duration::from_secs(setup + connected)
+    };
+    let (statuses, _, _) = run_with_clock(
+        vec![plan(mock.url(), 14_030_000, 0)],
+        false,
+        now,
+        |states, _| {
+            states
+                .iter()
+                .any(|s| s.attempt == 3 && s.phase == ConnectionPhase::Dropped)
+        },
+    );
+    let retries: Vec<_> = statuses
+        .iter()
+        .filter(|s| s.phase == ConnectionPhase::Dropped && s.attempt <= 3)
+        .map(|s| s.retry_in_ms)
+        .collect();
+    assert_eq!(retries, [Some(150), Some(300), Some(150)]);
 }
 
 #[test]
