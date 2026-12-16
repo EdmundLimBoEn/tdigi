@@ -10,14 +10,14 @@ use tdigi_core::{
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
-mod radio;
-
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
 }
+
+mod radio;
 
 #[derive(Subcommand)]
 enum Command {
