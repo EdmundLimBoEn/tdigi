@@ -81,6 +81,7 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#81 CLI band selection](https://github.com/EdmundLimBoEn/tdigi/pull/81) | `7a47238` | 376 | 312 / 63 / 384 | 11 rtl_tcp wire checks covered all ten bands. Two simulated KiwiSDR sessions skipped the hidden receiver and left the profile intact. |
 | [#82 QRZ downloads](https://github.com/EdmundLimBoEn/tdigi/pull/82) | `7a47238` | 372 | 306 / 65 / 380 | 16 HTTP fixtures. All four lost tails rejected. Accepted 10,000 complete streams and rejected 9,505 inconsistent streams. |
 | [#83 IC-7760 receive mode](https://github.com/EdmundLimBoEn/tdigi/pull/83) | `7a47238` | 371 | 307 / 63 / 379 | Main and Sub refused LSB. Switching from USB stopped simulated capture in 1.05 and 1.06 seconds. Valid capture stopped normally on Ctrl-C. |
+| [#84 Concurrent award imports](https://github.com/EdmundLimBoEn/tdigi/pull/84) | `7a47238` | 374 | 306 / 67 / 382 | Four processes, 16 rounds. All 32 successful imports persisted and 48 competing writes returned errors. An unreadable cache stayed intact. |
 
 ## Progress
 
@@ -618,10 +619,27 @@ and all JavaScript tests (29 on main, 30 on #71).
   no following VFO still allowed the key command. Hamlib also returns
   `FM-D` after accepting `PKTFM`, which broke readback. Exercise each
   separately against simulated or dummy receivers only.
+- **16 Dec, [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84).** Lock
+  a stable sibling file, read the latest award data under the lock,
+  then write. An older window can still show stale data until it
+  writes or restarts. The lock relies on cooperating clients. Retain
+  the `Qso` import needed by the new methods alongside #43.
+- **16 Dec, Hamlib.** The local 4.5.5 dummy rig passed all 11 mode
+  checks. In 1,000 read-only transactions, connecting separately for
+  each command caused nine resets or early closes. One connection
+  per check had zero. A follow-up test reproduced a queued frequency
+  mistaken for a later reply. Reject queued data at command boundaries.
+  All 100 repeated dummy checks then passed. No RF was involved.
+- **16 Dec, spectrum CPU.** Ran 178 old/new comparisons on synthetic
+  IQ. All 695 zoom rows and frequency mappings matched. Skipping
+  discarded filter work alone slowed the narrowest case, so use a
+  power-of-two history buffer too. Isolated CPU time fell by 33–83%
+  across five zoom settings. A longer 128-second full-width control
+  took 139 and 140 ms with the same 1,024 rows. No UI changes.
 
 ## Next
 
-Finish full checks for CLI mode selection, simultaneous award writers
-and audio timestamp gaps. Next check active SoapySDR readback and split
-reply handling. Compare zoomed spectrum output byte for byte and check
-quiet RTTY signals against silence and noise.
+Finish the active capture clock, SoapySDR readback and CLI mode runs.
+Check independent RTTY recordings at multiple gains. Next verify rigctld
+split replies and first heartbeats on additional WSJT-X receiver IDs.
+Resolve JS8 sender ambiguity in both frontends.
