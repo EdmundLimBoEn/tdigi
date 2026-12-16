@@ -516,13 +516,13 @@ impl SlotBackend {
 
 enum CaptureDecoder {
     Slotted(SlotFramer),
-    Continuous,
+    Continuous(time::OffsetDateTime),
 }
 
 impl CaptureDecoder {
     fn new(mode: Mode, start: time::OffsetDateTime) -> Result<Self> {
         Ok(if mode.period_nanos() == 0 {
-            Self::Continuous
+            Self::Continuous(start)
         } else {
             Self::Slotted(SlotFramer::with_mode(start, mode)?)
         })
@@ -659,7 +659,6 @@ struct SliceCapture {
     mode: Mode,
     slice: UsbSlice,
     capture_decoder: CaptureDecoder,
-    anchor: time::OffsetDateTime,
     last_slot: Option<time::OffsetDateTime>,
     paused: Option<SlicePhase>,
     receiver_id: Option<String>,
@@ -698,7 +697,6 @@ impl SliceCapture {
     fn reanchor(&mut self, info: SourceInfo) -> Result<()> {
         self.offset_hz = self.dial_hz - info.rf_center_hz;
         self.segment += 1;
-        self.anchor = info.start_utc;
         if self.paused.is_some() {
             return Ok(());
         }
@@ -717,7 +715,7 @@ impl SliceCapture {
     ) -> Result<Vec<Slot>> {
         match &mut self.capture_decoder {
             CaptureDecoder::Slotted(framer) => framer.push(audio),
-            CaptureDecoder::Continuous => {
+            CaptureDecoder::Continuous(anchor) => {
                 let mut state = queue.0.lock().unwrap();
                 while state.audio.len() == AUDIO_QUEUE_CAPACITY && !live && !cancel.is_cancelled() {
                     state = queue
@@ -737,7 +735,7 @@ impl SliceCapture {
                 progress.audio_blocks_pending.fetch_add(1, Relaxed);
                 state.audio.push_back(AudioWork {
                     block: audio,
-                    anchor: self.anchor,
+                    anchor: *anchor,
                     segment: self.segment,
                     context: self.context(),
                 });
@@ -889,7 +887,6 @@ impl Session {
                         mode: config.mode,
                         slice: UsbSlice::new(info.rate_hz, config.offset_hz)?,
                         capture_decoder: CaptureDecoder::new(config.mode, info.start_utc)?,
-                        anchor: info.start_utc,
                         last_slot: None,
                         paused: None,
                         receiver_id: None,
