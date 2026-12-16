@@ -6,7 +6,7 @@ use tdigi_core::{
     decoder::Mode,
     dx_info,
     dxcc::CountryFile,
-    reporter::parse_message,
+    reporter::{parse_message, valid_call},
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
@@ -150,18 +150,18 @@ fn dx_suffix(
     countries: &CountryFile,
 ) -> String {
     let parsed = parse_message(message);
-    let info = parsed
+    let call = parsed
         .as_ref()
         .map(|m| m.sender.as_str())
-        .or(sender)
-        .and_then(|call| {
-            dx_info::for_call(
-                countries,
-                call,
-                parsed.as_ref().and_then(|m| m.grid.as_deref()),
-                own_grid,
-            )
-        });
+        .or_else(|| sender.filter(|call| valid_call(call)).map(str::trim));
+    let info = call.and_then(|call| {
+        dx_info::for_call(
+            countries,
+            call,
+            parsed.as_ref().and_then(|m| m.grid.as_deref()),
+            own_grid,
+        )
+    });
     match info {
         Some(info) => format!(
             " call={} dxcc={} prefix={} distance_km={} bearing_deg={} approx={}",
@@ -172,7 +172,10 @@ fn dx_suffix(
             info.bearing_deg.map(|n| n.to_string()).unwrap_or_default(),
             info.approximate
         ),
-        None => " call= dxcc= prefix= distance_km= bearing_deg= approx=false".into(),
+        None => format!(
+            " call={} dxcc= prefix= distance_km= bearing_deg= approx=false",
+            call.unwrap_or_default().to_ascii_uppercase()
+        ),
     }
 }
 
@@ -550,6 +553,26 @@ mod tests {
             "rtl_tcp: gain=19.7 dB receiver_profile=converter rate=2048000 Hz rf_center=14050000 Hz tune=139050000 Hz offset=+24000 Hz ppm=13 bias_tee=true converter_offset=125000000 Hz invert=true"
         );
     }
+    #[test]
+    fn dx_columns_keep_the_sender_when_no_country_applies() {
+        let countries = CountryFile::bundled();
+        for (message, js8_sender, call) in [
+            ("CQ K0EDL/MM FN42", None, "K0EDL/MM"),
+            ("W1AW NQ4I/AM -12", Some("K1ABC"), "NQ4I/AM"),
+            ("W1AW: TEST", Some("n2nl/mm"), "N2NL/MM"),
+            ("RR73", None, ""),
+            ("W1AW: TEST", Some("<....>"), ""),
+            ("W1AW: TEST", Some("N2NL/MM dxcc=bogus"), ""),
+            ("W1AW: TEST", Some("N2NL/MM\n"), ""),
+        ] {
+            assert_eq!(
+                dx_suffix(message, js8_sender, "OJ11", &countries),
+                format!(" call={call} dxcc= prefix= distance_km= bearing_deg= approx=false"),
+                "{message} {js8_sender:?}"
+            );
+        }
+    }
+
     #[test]
     fn dx_flags_keep_default_output_opt_in_and_resolve_portable_call() {
         let parsed = Cli::try_parse_from([
