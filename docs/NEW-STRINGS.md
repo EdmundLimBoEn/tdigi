@@ -80,6 +80,27 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-app/
 | `macos.microphone` | Working placeholder in `Info.plist` for the microphone permission prompt. Edmund will rewrite it. |
 | `macos.local_network` | Working placeholder in `Info.plist` for local receiver access on macOS 15 and later. Edmund will rewrite it. |
 
+## Local SoapySDR receivers in the CLI
+
+| Where | Text | Context |
+| --- | --- | --- |
+| `radio` | Find and inspect local SoapySDR receivers | Command help. |
+| `radio scan` | List local receivers without probing them | Scan help. |
+| `radio probe` | Inspect one receiver without starting a stream | Probe help. |
+| `--driver <DRIVER>` | Driver name from tdigi radio scan | Required selector. |
+| `--serial <SERIAL>` | Required when several receivers use this driver | Serial number from the scan. |
+| `--channel <CHANNEL>` | Zero-based RX channel [default: 0] | Channel selection. |
+| Scan and probe | `driver="{driver}" serial="{serial}" label="{label}"` | Receiver identity and desktop receiver label. |
+| Probe | `RX channel: {channel} ({count} available)` | Selected channel and total RX channels. |
+| Probe | `Sample formats: {formats}`, `Sample rates (S/s): {rates}`, `Frequencies (Hz): {frequencies}` | Advertised formats, rates and tuning ranges. |
+| Probe | `Automatic gain: yes`, `Automatic gain: no`, `Manual gain (dB): {range}`, `Manual gain (dB): unavailable` | Gain controls. |
+| Probe | `{minimum} to {maximum}`, `{minimum} to {maximum} (step {step})`, `not reported` | Continuous, stepped and missing ranges. Single values appear as numbers. |
+| Empty scan | No local SoapySDR receivers found. | Modules loaded successfully but found no local receivers. |
+| Build without SoapySDR | Build tdigi-cli with --features soapy to scan or inspect local receivers. | Both commands require the optional feature. |
+
+The CLI reuses the receiver labels, module diagnostics, selector errors and RX
+capability errors from `tdigi-core/src/source/soapy.rs` listed below.
+
 ## macOS SoapySDR
 
 Working placeholders; Edmund will rewrite them.

@@ -10,6 +10,8 @@ use tdigi_core::{
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
+mod radio;
+
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
 struct Cli {
@@ -23,6 +25,9 @@ enum Command {
         #[command(subcommand)]
         command: M1,
     },
+    /// Find and inspect local SoapySDR receivers
+    #[command(subcommand)]
+    Radio(radio::Command),
 }
 
 #[derive(Subcommand)]
@@ -294,7 +299,10 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let Command::M1 { command } = cli.command;
+    let command = match cli.command {
+        Command::M1 { command } => command,
+        Command::Radio(command) => return radio::run(command),
+    };
     let (disabled, dx_enabled, own_grid) = match &command {
         M1::Replay(args) => (
             &args.common.disable_modes,
