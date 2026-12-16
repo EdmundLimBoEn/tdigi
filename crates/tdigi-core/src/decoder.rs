@@ -789,6 +789,15 @@ fn resolve_with(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<Path
         .into())
 }
 
+// Both decoders print fixed-width records. Check before trimming fields so
+// tabs and other controls cannot disappear into column padding.
+pub(crate) fn check_decoder_record(line: &str) -> Result<()> {
+    if !line.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+        return Err("The decoder returned a record with invalid characters.".into());
+    }
+    Ok(())
+}
+
 /// Parse the observed jt9 FT8 console format without reading decoder scratch files.
 pub fn parse_jt9(
     stdout: &str,
@@ -815,6 +824,7 @@ pub fn parse_jt9_mode(
     let mut finished = None;
     for line in stdout.lines() {
         if let Some(rest) = line.strip_prefix("<DecodeFinished>") {
+            check_decoder_record(rest)?;
             let fields: Vec<_> = rest.split_whitespace().collect();
             if fields.len() != 3 || finished.is_some() {
                 return Err("invalid or duplicate jt9 completion record".into());
@@ -828,8 +838,8 @@ pub fn parse_jt9_mode(
         if !line.as_bytes().first().is_some_and(u8::is_ascii_digit) {
             continue;
         }
+        check_decoder_record(line)?;
         if finished.is_some()
-            || !line.is_ascii()
             || line.len() <= 24
             || line[..6] != hhmmss
             || &line[20..24] != mode.jt9_marker()
@@ -847,7 +857,7 @@ pub fn parse_jt9_mode(
         let message = line[24..if low_confidence { 60 } else { end }]
             .trim_end()
             .to_owned();
-        if message.is_empty() || message.chars().any(char::is_control) {
+        if message.is_empty() {
             return Err("invalid jt9 message".into());
         }
         // The optional fixed-width AP annotation is outside the message.
@@ -927,6 +937,32 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn control_bytes_cannot_hide_in_fixed_width_records() {
+        for (mode, marker) in [(Mode::Ft8, '~'), (Mode::Ft4, '+')] {
+            let row = format!("120000 -12 -0.2 2200 {marker}  {:<37} a1", "CQ K1ABC FN42");
+            let output = format!("{row}\r\n<DecodeFinished>   0   1        0\r\n");
+            let parse = |s: &str| parse_jt9_mode(s, UTC, "rx", 14_074_000, mode);
+            let records = parse(&format!("diagnostic\t…\n{output}")).unwrap();
+            assert_eq!(records[0].message, "CQ K1ABC FN42");
+            let mut bytes = output.into_bytes();
+            for pos in 0..bytes.len() {
+                let original = bytes[pos];
+                if matches!(original, b'\r' | b'\n') {
+                    continue;
+                }
+                for byte in (0..=31).chain([127]).filter(|&b| b != b'\n') {
+                    bytes[pos] = byte;
+                    assert!(
+                        parse(std::str::from_utf8(&bytes).unwrap()).is_err(),
+                        "{mode} accepted byte {byte} at offset {pos}"
+                    );
+                }
+                bytes[pos] = original;
+            }
+        }
     }
 
     #[test]
