@@ -16,10 +16,12 @@ use tdigi_core::{
     dx_info,
     dxcc::CountryFile,
     reporter::ParsedMessage,
+    settings::Settings,
     source::{Gain, IqSource, ReceiverProfile, RtlConfig},
 };
 
 mod awards;
+mod band;
 mod listen_wav;
 mod lookup_awards;
 mod spectrum;
@@ -263,6 +265,12 @@ struct Live {
         help = "Auto or manual gain in tenths of a dB"
     )]
     gain: Option<String>,
+    /// List the default receive bands and dial frequencies without opening a receiver.
+    #[arg(long, exclusive = true)]
+    list_bands: bool,
+    /// Tune this session to a band in meters. For direct rtl_tcp, --band sets the center and dials and defaults --rate to 2,048,000 samples/s.
+    #[arg(long, value_name = "METERS", value_parser = band::preset, conflicts_with_all = ["center", "offset", "mode"])]
+    band: Option<tdigi_core::bands::BandPreset>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -463,8 +471,13 @@ fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
 }
 
 impl Common {
-    fn load_profile(&self, path: &Path, cancel: &Cancel) -> Result<Config> {
-        if self.enable_modes.is_empty() {
+    fn load_profile(
+        &self,
+        path: &Path,
+        band: Option<tdigi_core::bands::BandPreset>,
+        cancel: &Cancel,
+    ) -> Result<Config> {
+        if band.is_none() && self.enable_modes.is_empty() {
             return load_config_for_session(path, cancel, |mode| self.enabled(mode));
         }
         if self.enable_modes.iter().any(|include| {
@@ -474,7 +487,7 @@ impl Common {
         }) {
             return Err("--enable-mode and --disable-mode cannot name the same family".into());
         }
-        load_config_with_mode_overrides_cancellable(path, cancel, |mode| {
+        let visibility = |mode| {
             if self.enable_modes.iter().any(|family| family.matches(mode)) {
                 Some(true)
             } else if self.disable_modes.iter().any(|family| family.matches(mode)) {
@@ -482,7 +495,11 @@ impl Common {
             } else {
                 None
             }
-        })
+        };
+        match band {
+            Some(preset) => Settings::load_band_session(path, preset, cancel, visibility),
+            None => load_config_with_mode_overrides_cancellable(path, cancel, visibility),
+        }
     }
 
     fn flags_present(&self) -> bool {
@@ -583,7 +600,7 @@ fn openhpsdr_tx(
     use std::time::{Duration, Instant};
     use tdigi_core::{
         radio::registry::openhpsdr::Waveform,
-        settings::{Settings, TransmitParity, TransmitPtt, transmit_band_allowed},
+        settings::{TransmitParity, TransmitPtt, transmit_band_allowed},
         transmit::{
             Parity, StandardMessage, WaveEncoder, controller::Controller, schedule_slot, text,
         },
@@ -757,7 +774,7 @@ fn run(cli: Cli) -> Result<()> {
     // A saved KiwiSDR preset can qualify the JS8 helpers during loading.
     let cancel = Cancel::new();
     if matches!(&command, M1::Replay(_))
-        || matches!(&command, M1::Live(args) if !args.list_serial_ports)
+        || matches!(&command, M1::Live(args) if !args.list_serial_ports && !args.list_bands)
     {
         let interrupt = cancel.clone();
         ctrlc::set_handler(move || interrupt.cancel())?;
@@ -815,7 +832,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                common.load_profile(path, &cancel)?
+                common.load_profile(path, None, &cancel)?
             } else {
                 let source = Source::File {
                     path: required(args.iq, "iq")?,
@@ -828,6 +845,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
             };
             (common.with_depth(config), jt9, false)
         }
+        M1::Live(args) if args.list_bands => return band::list(),
         M1::Live(args) if args.list_serial_ports => {
             use std::io::Write;
 
@@ -839,7 +857,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
         }
         M1::Live(args) => {
             let args = *args;
-            use tdigi_core::radio::registry::usb_audio::{Channel, Settings};
+            use tdigi_core::radio::registry::usb_audio::{Channel, Settings as UsbSettings};
             let mut common = args.common;
             let jt9 = common.jt9.clone();
             let usb_flags = args.device.is_some()
@@ -883,7 +901,14 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                common.load_profile(path, &cancel)?
+                common.load_profile(path, args.band, &cancel)?
+            } else if args.band.is_some()
+                && matches!(
+                    args.source,
+                    Some(LiveSource::Openhpsdr | LiveSource::Tci | LiveSource::Smartsdr)
+                )
+            {
+                return Err("Use --band with a saved receiver or --source rtl_tcp.".into());
             } else if hpsdr {
                 if rtl_flags || usb_flags {
                     return Err("Select only OpenHPSDR options.".into());
@@ -939,6 +964,9 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 );
                 common.config(source)?
             } else if matches!(args.source, Some(LiveSource::UsbAudio)) {
+                if args.band.is_some() {
+                    return Err(band::AUDIO_INPUT.into());
+                }
                 if rtl_flags || args.endpoint.is_some() {
                     return Err("rtl_tcp options cannot be combined with USB audio".into());
                 }
@@ -949,7 +977,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                     "iq" => Channel::Iq,
                     _ => Channel::Mono,
                 };
-                let settings = Settings {
+                let settings = UsbSettings {
                     device: args.device.unwrap_or_else(|| "default".into()),
                     channel,
                     swap: args.iq_swap,
@@ -975,10 +1003,20 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 if usb_flags {
                     return Err("Audio input options require --source usb_audio".into());
                 }
+                let (rate, freq_hz) = match args.band {
+                    Some(preset) => (
+                        common.rate.unwrap_or(tdigi_core::bands::PRESET_RATE),
+                        preset.center_hz,
+                    ),
+                    None => (
+                        required(common.rate, "rate")?,
+                        required(common.center, "center")?,
+                    ),
+                };
                 let source = Source::RtlTcp {
                     endpoint: required(args.endpoint, "endpoint")?,
-                    rate: required(common.rate, "rate")?,
-                    freq_hz: required(common.center, "center")?,
+                    rate,
+                    freq_hz,
                     receiver_profile: required(args.profile, "profile")?.into(),
                     converter_offset_hz: args.converter_offset_hz,
                     converter_offset_mhz: args.converter_offset_mhz,
@@ -987,7 +1025,17 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                     ppm: args.ppm.unwrap_or(0),
                     gain: args.gain.unwrap_or_else(|| "auto".into()),
                 };
-                common.config(source)?
+                if let Some(preset) = args.band {
+                    Settings {
+                        source: Some(source),
+                        ..Settings::default()
+                    }
+                    .runtime_on_band(preset, &cancel, |mode| {
+                        (!common.enabled(mode)).then_some(false)
+                    })?
+                } else {
+                    common.config(source)?
+                }
             };
             (common.with_depth(config), jt9, true)
         }
