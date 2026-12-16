@@ -386,3 +386,94 @@ fn disconnect_after_gap_and_disable_discards_held_audio() {
         assert_eq!(output.recv_timeout(TIMEOUT).unwrap(), (0, 0.0));
     });
 }
+
+// A regression can strand a scoped thread, so the timeout must be outside
+// the scope that joins it. Only the failure path needs the rescue signal.
+fn without_rescue(run: impl FnOnce(&Cancel)) {
+    let cancel = Cancel::new();
+    thread::scope(|scope| {
+        let (done, wait) = mpsc::channel();
+        let rescue = cancel.clone();
+        let watchdog = scope.spawn(move || {
+            if matches!(
+                wait.recv_timeout(TIMEOUT),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ) {
+                rescue.cancel();
+                panic!("session required external cancellation");
+            }
+        });
+        run(&cancel);
+        let _ = done.send(());
+        watchdog.join().unwrap();
+    });
+}
+
+#[test]
+fn capture_panic_releases_an_idle_decoder() {
+    without_rescue(|cancel| {
+        let source = Source {
+            live: false,
+            read: |_: &Cancel| panic!("capture fault"),
+        };
+        let (session, _) = setup(source, MonitorControl::default());
+        let error = session.run_events(cancel, |_| {}, None).unwrap_err();
+        assert_eq!(error.to_string(), "capture worker panicked");
+    });
+}
+
+fn waiting_source() -> (impl IqSource, mpsc::Receiver<()>) {
+    let (reading, waiting) = mpsc::channel();
+    let mut first = Some(block(0));
+    let source = Source {
+        live: true,
+        read: move |cancel: &Cancel| {
+            if let Some(block) = first.take() {
+                return Ok(Some(block));
+            }
+            reading.send(())?;
+            while !cancel.is_cancelled() {
+                thread::yield_now();
+            }
+            Ok(None)
+        },
+    };
+    (source, waiting)
+}
+
+#[test]
+fn subscriber_panic_interrupts_a_live_source_waiting_for_data() {
+    without_rescue(|cancel| {
+        let (source, waiting) = waiting_source();
+        let (session, _) = setup(source, MonitorControl::default());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            session.run_events(
+                cancel,
+                |_| {
+                    waiting.recv_timeout(TIMEOUT).unwrap();
+                    panic!("subscriber fault");
+                },
+                None,
+            )
+        }));
+        let panic = result.expect_err("subscriber panic was swallowed");
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"subscriber fault"));
+    });
+}
+
+#[test]
+fn spectrum_panic_interrupts_a_live_source_waiting_for_data() {
+    without_rescue(|cancel| {
+        let (source, waiting) = waiting_source();
+        let (session, mut monitor) = setup(source, MonitorControl::default());
+        monitor.observer = Box::new(move |_, _, _, _, _| {
+            waiting.recv_timeout(TIMEOUT).unwrap();
+            panic!("scope fault");
+        });
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            session.run_monitored(cancel, |_| {}, monitor)
+        }));
+        assert!(result.is_err());
+        assert!(cancel.is_cancelled());
+    });
+}

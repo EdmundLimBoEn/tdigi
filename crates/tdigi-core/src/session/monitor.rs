@@ -222,6 +222,7 @@ impl Runtime {
         let discarded = Arc::clone(&audio_discards);
         let mut factory = config.sink;
         scope.spawn(move || {
+            let _cancel_on_panic = super::CancelOnPanic(cancel);
             let mut sink: Option<Box<dyn AudioSink>> = None;
             let mut dsp: Option<Demodulator> = None;
             let mut previous = None;
@@ -350,6 +351,7 @@ impl Runtime {
         });
         let mut observer = config.observer;
         scope.spawn(move || {
+            let _cancel_on_panic = super::CancelOnPanic(cancel);
             let mut spectrum: Option<ZoomSpectrum> = None;
             let mut previous = None;
             while !cancel.is_cancelled() {
