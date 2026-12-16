@@ -56,6 +56,7 @@ and 29 JavaScript tests.
 | [#56 Loopback timing](https://github.com/EdmundLimBoEn/tdigi/pull/56) | `7a47238` | 371 | 307 / 63 / 379 | All 15 controller tests passed. The panic case passed 100 loaded runs and 10 paired thread-delay trials. |
 | [#57 Stalled audio](https://github.com/EdmundLimBoEn/tdigi/pull/57) | `7a47238` | 372 | 306 / 63 / 380 | A real ALSA input with a stalled FIFO timed out in 5.83 s. Ctrl-C during a blocked read returned in 1.05 s. |
 | [#58 ADIF timestamps](https://github.com/EdmundLimBoEn/tdigi/pull/58) | `7a47238` | 372 | 308 / 63 / 380 | 15,442 date and time cases agreed with Python. An invalid replacement left both the old file and the in-memory contacts intact. |
+| [#59 rtl_tcp waits](https://github.com/EdmundLimBoEn/tdigi/pull/59) | `7a47238` | 372 | 308 / 63 / 380 | Three slow peers timed out in 5.02–5.23 s. Ctrl-C during connect returned in 5–7 ms. |
 
 ## Progress
 
@@ -229,10 +230,43 @@ and 29 JavaScript tests.
 - **16 Dec, GitHub.** All ten checks passed for #52, #53 and #54. Started
   parallel reviews of receiver, decoder, parser and CLI behavior alongside
   the remaining builds.
+- **16 Dec, review findings.** The simulated IC-705 accepted a stale
+  frequency reply after an idle collision. The follow-up to #52 also
+  invalidates idle connections on a hard read error. A normal quiet poll
+  leaves the connection usable. Thirty focused tests passed and a fresh
+  workspace run is underway before updating the PR.
+- **16 Dec, KiwiSDR and CLI.** A 40 m preset on a narrow receiver could
+  exclude FT4 while tuning to a hidden FT8 dial. Filtering before tuning
+  now selects 7,047,500 Hz with either saved visibility or CLI flags.
+  Separately, a local WebSocket sent one block and then only empty IQ
+  frames. Main still needed Ctrl-C after 24 seconds. The fix reported
+  inactivity after 20.01 seconds despite 79 such frames. The focused
+  receiver tests passed 17 cases, with one packaged test ignored.
+- **16 Dec, session shutdown.** A fourth reproduction stranded the
+  multi-Kiwi retry loop after a subscriber panic. The shared cancellation
+  guard now covers those workers. All four cases passed 30 rounds on a
+  busy CPU. Broken stdout, closed stderr and a full output device also
+  returned the intended exit codes on a one-hour sparse recording.
+- **16 Dec, USB filtering.** Two real FT4 messages and the entire CLI
+  output matched on all five paired runs per rate. Median process CPU
+  fell from 1.49 s to 0.96 s at 12 kHz and 1.53 s to 1.13 s at 240 kHz.
+  Five additional generated-IQ tests passed for Olivia, RTTY and JS8.
+- **16 Dec, import boundaries.** A missing ADIF end-of-record tag allowed
+  the next call to inherit the previous station's confirmation. Two new
+  regressions failed before the fix and passed afterward. A standalone
+  check exercised 2,560 field combinations and proved that four damaged
+  imports left the saved contacts unchanged.
+- **16 Dec, parallel investigations.** Independent implementations are
+  exercising JS8 fragment recovery, interruptible JS8 setup, SoapySDR
+  discovery and per-session decoder depth. The JS8 worker lost two
+  accepted headers when later slots failed. Staged assembly preserved
+  both headers without publishing the failed slot. The SoapySDR test
+  module reported 19 receivers without activating a stream.
 
 ## Next
 
-Finish the rtl_tcp, KiwiSDR and USB filter checks, including real decoder
-fixtures and before/after CLI timing. Verify contact logging, CLI audio,
-replay clock, session shutdown, decoder output, USB limits and CLI presets.
-Keep three isolated full builds active. About 25 GiB remains free.
+Finish the IC-705 follow-up, KiwiSDR fixture and USB filter checks. Verify
+contact logging, CLI audio, replay clock, session shutdown, decoder output,
+USB limits, CLI presets and output, ADIF boundaries, sample-less KiwiSDR
+frames and the parallel changes above. Keep three isolated full builds
+active. About 24 GiB remains free.
