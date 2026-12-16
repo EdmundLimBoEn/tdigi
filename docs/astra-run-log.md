@@ -59,6 +59,8 @@ and 29 JavaScript tests.
 | [#59 rtl_tcp waits](https://github.com/EdmundLimBoEn/tdigi/pull/59) | `7a47238` | 372 | 308 / 63 / 380 | Three slow peers timed out in 5.02–5.23 s. Ctrl-C during connect returned in 5–7 ms. |
 | [#60 USB audio filter](https://github.com/EdmundLimBoEn/tdigi/pull/60) | `7a47238` | 371 | 307 / 63 / 379 | Matched the original float hashes at seven rates and decoded the same FT4 messages. Median replay CPU fell 35% at 12 kHz and 26% at 240 kHz. |
 | [#61 KiwiSDR loopback pacing](https://github.com/EdmundLimBoEn/tdigi/pull/61) | `7a47238` | 370 | 306 / 63 / 378 | Both loaded baseline runs failed. Eight loaded runs passed after pacing the server and waiting for the actual reconnection. |
+| [#62 WSJT-X UTC bounds](https://github.com/EdmundLimBoEn/tdigi/pull/62) | `7a47238` | 375 | 311 / 63 / 383 | 17,274 UTC boundary cases agreed with Python. Invalid QSO times now fail before queueing or encoding. |
+| [#63 Capture shutdown on panic](https://github.com/EdmundLimBoEn/tdigi/pull/63) | `7a47238` | 374 | 310 / 63 / 382 | All 120 loaded fault injections returned without rescue. A stalled CLI replay returned the decoder error. |
 
 ## Progress
 
@@ -308,10 +310,29 @@ and 29 JavaScript tests.
   produced a command error on both operations. The virtual SoapySDR
   plugin reported 19 receivers. Ten invalid selectors opened none,
   including an explicitly empty serial number.
+- **16 Dec, reporting.** An offset could push a locally valid logged
+  contact into year 10000 on the wire. #62 checks UTC at both ends of
+  a contact. Four regressions failed before the fix. #59 and #61 passed
+  all ten GitHub checks.
+- **16 Dec, session shutdown.** Four independent panic paths stranded
+  peers in scoped joins. #63 cancels the other workers during unwinding.
+  A replay near year 10000 exposed both a calendar bug and the hang.
+  The input validation and final valid slot have a separate branch.
+- **16 Dec, desktop imports.** Replay discarded the saved decoder path
+  and left the previous UDP output active. Both failures reproduced.
+  The candidate retained the local fallback, closed the old listener
+  and decoded four FT8/FT4 messages without sending to the imported
+  endpoint. The profile stayed byte-identical.
+- **16 Dec, UDP congestion.** Delaying one send and queuing 1,100
+  decodes let the worker ignore a disable or target change. Starting
+  capture with output off also marked later live reports as off-air.
+  A candidate passed the loopback load checks. A further test is needed
+  for a station change just before ending a two-slice session. #55 moves
+  this worker into core, so the two branches will need reconciliation.
 
 ## Next
 
-Finish the logged-contact, worker shutdown and CLI audio suites. Check
-WSJT-X configuration updates under queue pressure. Continue independent
-checks of replay, decoder reliability, receiver discovery, presets,
-output handling and ADIF imports. About 24 GiB remains free.
+Finish the CLI audio, replay clock and desktop import suites. Check
+UDP identity handling under contention and both replay audio fixes.
+Continue independent decoder, receiver, CLI and ADIF checks. About
+24 GiB remains free.
