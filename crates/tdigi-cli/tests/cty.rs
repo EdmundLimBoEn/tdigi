@@ -171,6 +171,22 @@ echo '<DecodeFinished> 0 2 0'
         ),
         "{local}"
     );
+    fs::write(dir.join("cty.dat"), country_pair(300).0).unwrap();
+    fs::write(
+        dir.join("log.adi"),
+        "<CALL:5>K1ABC<QSO_DATE:8>20261209<TIME_ON:4>1200<BAND:3>20m<MODE:3>FT8<QSL_RCVD:1>Y<EOR>",
+    )
+    .unwrap();
+    let mut flags = CTY.to_vec();
+    flags.extend(["--awards-adif", "log.adi"]);
+    let annotated = replay(&flags);
+    for (sender, status) in [("K1ABC", "confirmed"), ("W9XYZ", "new_entity")] {
+        let line = annotated
+            .lines()
+            .find(|line| line.contains(&format!("call={sender} ")))
+            .unwrap();
+        assert!(line.ends_with(&format!(" award={status}")), "{line}");
+    }
     let bundled = replay(&["--dx-info"]);
     assert!(
         bundled.contains("call=K1ABC dxcc=United_States prefix=K "),
