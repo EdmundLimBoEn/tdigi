@@ -9,10 +9,10 @@ pub(super) enum Command {
     /// Inspect one receiver without starting a stream
     Probe {
         /// Driver name from tdigi radio scan
-        #[arg(long)]
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
         driver: String,
         /// Required when several receivers use this driver
-        #[arg(long)]
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
         serial: Option<String>,
         /// Zero-based RX channel
         #[arg(long, default_value_t = 0)]

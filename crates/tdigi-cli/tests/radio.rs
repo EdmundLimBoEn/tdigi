@@ -38,6 +38,16 @@ fn radio_help_describes_explicit_selection() {
         assert!(help.contains(option), "{help}");
     }
     rejected(&["probe"], "--driver");
+    // An unset shell variable must never turn an explicit receiver ID
+    // into a request to open whichever device happens to be available.
+    for args in [
+        ["probe", "--driver=tdigi_fixture", "--serial="],
+        ["probe", "--driver=", "--serial=cf32"],
+    ] {
+        let output = radio(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty());
+    }
 }
 
 #[cfg(not(feature = "soapy"))]
