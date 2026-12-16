@@ -71,6 +71,9 @@ struct Live {
     source: Option<LiveSource>,
     #[arg(long)]
     endpoint: Option<String>,
+    /// List local serial port names without opening them, then exit
+    #[arg(long, exclusive = true)]
+    list_serial_ports: bool,
     #[arg(long, value_enum)]
     profile: Option<ProfileArg>,
     #[arg(long, allow_negative_numbers = true)]
@@ -93,9 +96,6 @@ struct Live {
         help = "Auto or manual gain in tenths of a dB"
     )]
     gain: Option<String>,
-    /// List local serial port names without opening them, then exit
-    #[arg(long, exclusive = true)]
-    list_serial_ports: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -298,15 +298,6 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    if matches!(&command, M1::Live(args) if args.list_serial_ports) {
-        use std::io::Write;
-
-        let mut out = std::io::stdout().lock();
-        for port in tdigi_core::radio::serial::ports()? {
-            writeln!(out, "{port}")?;
-        }
-        return Ok(());
-    }
     let (disabled, dx_enabled, own_grid) = match &command {
         M1::Replay(args) => (
             &args.common.disable_modes,
@@ -347,6 +338,15 @@ fn run(cli: Cli) -> Result<()> {
                 common.config(source)?
             };
             (config, jt9, false)
+        }
+        M1::Live(args) if args.list_serial_ports => {
+            use std::io::Write;
+
+            let mut out = std::io::stdout().lock();
+            for port in tdigi_core::radio::serial::ports()? {
+                writeln!(out, "{port}")?;
+            }
+            return Ok(());
         }
         M1::Live(args) => {
             let common = args.common;
