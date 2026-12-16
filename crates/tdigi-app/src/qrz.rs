@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io::Read,
     time::{Duration, Instant},
 };
@@ -148,19 +148,17 @@ impl Client {
         self.request(key, "STATUS", None)?;
         let mut records = Vec::new();
         let mut bytes = 0_usize;
-        let mut after = 0;
+        let mut contacts = FetchCursor::default();
         loop {
+            let after = contacts.after;
             let option = format!("MAX:{PAGE_SIZE},AFTERLOGID:{after},TYPE:ADIF,STATUS:ALL");
             let response = self.request(key, "FETCH", Some(&option))?;
             let mut page = parse_adif(response.get("ADIF").map(String::as_str).unwrap_or(""))?;
             let n = page.len();
-            validate_page(&response, n)?;
+            contacts.validate_page(&response, n)?;
             page.sort_unstable_by_key(|(id, _)| *id);
             for (id, adif) in page {
-                if id < after {
-                    return Err(Error::Malformed);
-                }
-                after = id.checked_add(1).ok_or(Error::Malformed)?;
+                contacts.advance(id)?;
                 bytes = bytes.checked_add(adif.len()).ok_or(Error::Malformed)?;
                 if bytes > MAX_LOG_BYTES || records.len() >= MAX_RECORDS {
                     return Err(Error::Malformed);
@@ -175,9 +173,9 @@ impl Client {
                 break;
             }
         }
-        let mut confirmed = BTreeSet::new();
-        after = 0;
+        let mut confirmed = FetchCursor::default();
         loop {
+            let after = confirmed.after;
             let option = format!("MAX:{PAGE_SIZE},AFTERLOGID:{after},TYPE:LOGIDS,STATUS:CONFIRMED");
             let response = self.request(key, "FETCH", Some(&option))?;
             let ids = response.get("LOGIDS").map(String::as_str).unwrap_or("");
@@ -188,44 +186,60 @@ impl Client {
                     .map(|id| id.parse().map_err(|_| Error::Malformed))
                     .collect::<Result<_, _>>()?
             };
-            validate_page(&response, ids.len())?;
             let n = ids.len();
+            confirmed.validate_page(&response, n)?;
             ids.sort_unstable();
             for id in ids {
-                if id < after {
-                    return Err(Error::Malformed);
-                }
-                after = id.checked_add(1).ok_or(Error::Malformed)?;
-                confirmed.insert(id);
+                confirmed.advance(id)?;
+                let index = records
+                    .binary_search_by_key(&id, |record| record.logid)
+                    .map_err(|_| Error::Malformed)?;
+                records[index].confirmed = true;
             }
             if n < PAGE_SIZE {
                 break;
             }
         }
-        if confirmed.iter().any(|id| {
-            records
-                .binary_search_by_key(id, |record| record.logid)
-                .is_err()
-        }) {
-            return Err(Error::Malformed);
-        }
-        for record in &mut records {
-            record.confirmed = confirmed.contains(&record.logid);
-        }
         Ok(records)
     }
 }
 
-fn validate_page(response: &BTreeMap<String, String>, returned: usize) -> Result<(), Error> {
-    let count: usize = response
-        .get("COUNT")
-        .ok_or(Error::Malformed)?
-        .parse()
-        .map_err(|_| Error::Malformed)?;
-    if returned > PAGE_SIZE || returned != count.min(PAGE_SIZE) {
-        return Err(Error::Malformed);
+#[derive(Default)]
+struct FetchCursor {
+    after: u64,
+    remaining: usize,
+}
+
+impl FetchCursor {
+    fn validate_page(
+        &mut self,
+        response: &BTreeMap<String, String>,
+        returned: usize,
+    ) -> Result<(), Error> {
+        let count: usize = response
+            .get("COUNT")
+            .ok_or(Error::Malformed)?
+            .parse()
+            .map_err(|_| Error::Malformed)?;
+        if returned != count.min(PAGE_SIZE) || count > MAX_RECORDS {
+            return Err(Error::Malformed);
+        }
+        // COUNT covers all matches from AFTERLOGID. A full page can raise
+        // the lower bound, but a later page cannot cancel a promised tail.
+        self.remaining = self.remaining.max(count) - returned;
+        if returned < PAGE_SIZE && self.remaining != 0 {
+            return Err(Error::Malformed);
+        }
+        Ok(())
     }
-    Ok(())
+
+    fn advance(&mut self, id: u64) -> Result<(), Error> {
+        if id < self.after {
+            return Err(Error::Malformed);
+        }
+        self.after = id.checked_add(1).ok_or(Error::Malformed)?;
+        Ok(())
+    }
 }
 
 fn parse_response(body: &[u8]) -> Result<BTreeMap<String, String>, Error> {
@@ -437,6 +451,55 @@ mod tests {
             parsed.get("OPTION").unwrap(),
             "MAX:250,AFTERLOGID:251,TYPE:ADIF,STATUS:ALL"
         );
+    }
+
+    #[test]
+    fn a_short_last_page_must_account_for_earlier_counts() {
+        let first = (1..=250).map(adif).collect::<String>();
+        let ids = (1..=250)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let status = response(&[("RESULT", "OK")]);
+        let page = response(&[("RESULT", "OK"), ("COUNT", "251"), ("ADIF", &first)]);
+        let empty = response(&[("RESULT", "OK"), ("COUNT", "0")]);
+        for replies in [
+            vec![status.clone(), page.clone(), empty.clone()],
+            vec![
+                status,
+                page,
+                response(&[("RESULT", "OK"), ("COUNT", "1"), ("ADIF", &adif(251))]),
+                response(&[("RESULT", "OK"), ("COUNT", "251"), ("LOGIDS", &ids)]),
+                empty,
+            ],
+        ] {
+            let (endpoint, worker) = server(replies);
+            let result = mock_client(endpoint).fetch("test-key");
+            worker.join().unwrap();
+            assert!(matches!(result, Err(Error::Malformed)));
+        }
+    }
+
+    #[test]
+    fn an_exact_page_can_end_and_a_later_page_can_grow() {
+        let first = (1..=250).map(|n| adif(2 * n)).collect::<String>();
+        for extra in [0, 1] {
+            let last = if extra == 1 { adif(701) } else { String::new() };
+            let (endpoint, worker) = server(vec![
+                response(&[("RESULT", "OK")]),
+                response(&[("RESULT", "OK"), ("COUNT", "250"), ("ADIF", &first)]),
+                response(&[
+                    ("RESULT", "OK"),
+                    ("COUNT", &extra.to_string()),
+                    ("ADIF", &last),
+                ]),
+                response(&[("RESULT", "OK"), ("COUNT", "1"), ("LOGIDS", "500")]),
+            ]);
+            let records = mock_client(endpoint).fetch("test-key").unwrap();
+            worker.join().unwrap();
+            assert_eq!(records.len(), 250 + extra);
+            assert!(records[249].confirmed);
+        }
     }
 
     #[test]
