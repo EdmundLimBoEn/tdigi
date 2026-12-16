@@ -54,6 +54,8 @@ and 29 JavaScript tests.
 | [#54 Stalled-worker test](https://github.com/EdmundLimBoEn/tdigi/pull/54) | `7a47238` | 370 | 306 / 63 / 378 | 10 debug and 80 release runs passed, including 56 on one loaded CPU. Six more loaded runs passed for the held spectrum observer. |
 | [#55 CLI WSJT-X UDP](https://github.com/EdmundLimBoEn/tdigi/pull/55) | `7a47238` | 371 | 314 / 56 / 379 | Matched the four FT8/FT4 messages and status on loopback, saw Close on Ctrl-C and injected send failures. Seven desktop tests moved to core. |
 | [#56 Loopback timing](https://github.com/EdmundLimBoEn/tdigi/pull/56) | `7a47238` | 371 | 307 / 63 / 379 | All 15 controller tests passed. The panic case passed 100 loaded runs and 10 paired thread-delay trials. |
+| [#57 Stalled audio](https://github.com/EdmundLimBoEn/tdigi/pull/57) | `7a47238` | 372 | 306 / 63 / 380 | A real ALSA input with a stalled FIFO timed out in 5.83 s. Ctrl-C during a blocked read returned in 1.05 s. |
+| [#58 ADIF timestamps](https://github.com/EdmundLimBoEn/tdigi/pull/58) | `7a47238` | 372 | 308 / 63 / 380 | 15,442 date and time cases agreed with Python. An invalid replacement left both the old file and the in-memory contacts intact. |
 
 ## Progress
 
@@ -203,12 +205,34 @@ and 29 JavaScript tests.
 - **16 Dec, audio shutdown.** The initial callback timeout passed the
   workspace checks, but a native ALSA stream left the CLI hung after the
   timeout. A blocked FIFO read kept the device thread from joining until
-  another buffer arrived. Holding this PR for a bounded shutdown path and
-  a fresh verification run.
+  another buffer arrived. #57 now waits up to one second for the native
+  stream to close. The device and thread can outlive the session if the
+  driver never returns. The paced virtual input closed and reopened
+  successfully. All five focused tests and a fresh workspace run passed.
+- **16 Dec, rtl_tcp cancellation.** Even with bounded reads, Ctrl-C took
+  4.986 s during a pending TCP connection. Sharing the Kiwi connector
+  brought that down to 5 ms on a saturated loopback listener. A blocked
+  resolver test also verifies that a late lookup cannot start a connection
+  after cancellation. All 31 focused tests passed.
+- **16 Dec, USB slice limits.** With a dial near the largest signed RF
+  value the top of the USB passband overflowed. Debug panicked and release
+  silently wrapped. Validating both edges before capture passed 37 fixed
+  boundary cases and 512 seeded CLI cases. Release recheck still due.
+- **16 Dec, CLI bands.** Checked 29 default dials over 10 bands. A local
+  rtl_tcp peer received the correct tuning commands on all 10 bands plus
+  a 240 kHz input with FT4 disabled. A Region 2 profile used its saved
+  FT8 override and regional FT4 dial without changing the file.
+- **16 Dec, CLI pipes.** A reader that stopped after the first Morse
+  character made the CLI panic and exit 101. A full output device and
+  closed stderr also reproduced the panic. Two regression tests fail
+  before the fix. Investigating clean cancellation and error reporting.
+- **16 Dec, GitHub.** All ten checks passed for #52, #53 and #54. Started
+  parallel reviews of receiver, decoder, parser and CLI behavior alongside
+  the remaining builds.
 
 ## Next
 
-Verify the rtl_tcp deadline and ADIF branches, repeat the ALSA hang with
-the shutdown fix, then check the reconnect, filter, contact logging, CLI
-audio, replay clock, session shutdown and decoder branches. Reuse the three
-isolated full builds. About 26 GiB of disk space remains free.
+Finish the rtl_tcp, KiwiSDR and USB filter checks, including real decoder
+fixtures and before/after CLI timing. Verify contact logging, CLI audio,
+replay clock, session shutdown, decoder output, USB limits and CLI presets.
+Keep three isolated full builds active. About 25 GiB remains free.
