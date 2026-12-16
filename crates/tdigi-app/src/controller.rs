@@ -1427,12 +1427,26 @@ impl Controller {
         rate: u32,
         focus: Option<tdigi_core::decoder::Mode>,
     ) -> Result<(Applied, Settings), CommandError> {
+        use tdigi_core::config::Source::WebSdr;
+
         let old = inner.applied.as_ref().ok_or_else(no_selection)?;
         if !old.config.source.is_live() {
             return Err(settings_error("Band presets require a live source"));
         }
         let mut candidate = inner.settings.clone();
-        let source = old.source_at(rate, band.center_hz, 0, None)?;
+        let mut source = old.source_at(rate, band.center_hz, 0, None)?;
+        // The active receiver omits hidden slices. Retune the saved receiver
+        // list so a mode can be shown again on the new band.
+        if let (
+            WebSdr { extra_slices, .. },
+            Some(WebSdr {
+                extra_slices: saved,
+                ..
+            }),
+        ) = (&mut source, candidate.source.take())
+        {
+            *extra_slices = saved;
+        }
         candidate
             .set_band(source, band.meters)
             .map_err(settings_error)?;
