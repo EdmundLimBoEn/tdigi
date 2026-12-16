@@ -37,6 +37,9 @@ struct Common {
     disable_modes: Vec<ModeArg>,
     #[arg(long)]
     dx_info: bool,
+    /// Show only CQ calls for FT8, FT4 and JS8Call
+    #[arg(long)]
+    cq_only: bool,
     #[arg(long, default_value = "")]
     own_grid: String,
     #[arg(long)]
@@ -141,6 +144,20 @@ impl ModeArg {
             Self::Psk31 => mode == Mode::Psk31,
         }
     }
+}
+
+fn is_cq(message: &str, js8_cq: Option<bool>) -> bool {
+    if let Some(cq) = js8_cq {
+        return cq;
+    }
+    message.strip_prefix("CQ").is_some_and(|rest| {
+        // JavaScript's \s in feed.js includes BOM and excludes NEXT LINE.
+        match rest.chars().next() {
+            None | Some('\u{feff}') => true,
+            Some('\u{85}') => false,
+            Some(c) => c.is_whitespace(),
+        }
+    })
 }
 
 fn dx_suffix(
@@ -295,19 +312,14 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
+    let disabled = common.disable_modes.clone();
+    let dx_enabled = common.dx_info;
+    let own_grid = common.own_grid.clone();
+    let cq_only = common.cq_only;
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
@@ -402,6 +414,12 @@ fn run(cli: Cli) -> Result<()> {
             );
         }
     }
+    let show_record = |record: &tdigi_core::session::ReceiveRecord| match record {
+        tdigi_core::session::ReceiveRecord::Digital(decode) if cq_only => {
+            is_cq(&decode.message, decode.js8.as_ref().map(|js8| js8.cq))
+        }
+        _ => true,
+    };
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
         let source = MultiKiwiSource::from_config(&config.source, &config.slices)?;
@@ -412,6 +430,9 @@ fn run(cli: Cli) -> Result<()> {
             ),
             MultiKiwiEvent::Session(event) => {
                 if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
+                    if !show_record(&record) {
+                        return;
+                    }
                     if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
                         (&countries, &record)
                     {
@@ -444,6 +465,7 @@ fn run(cli: Cli) -> Result<()> {
             let result = session.run_received(
                 &cancel,
                 |record| match record {
+                    record if !show_record(&record) => {}
                     tdigi_core::session::ReceiveRecord::Digital(decode) => {
                         if let Some(countries) = &countries {
                             println!(
@@ -550,6 +572,24 @@ mod tests {
             "rtl_tcp: gain=19.7 dB receiver_profile=converter rate=2048000 Hz rf_center=14050000 Hz tune=139050000 Hz offset=+24000 Hz ppm=13 bias_tee=true converter_offset=125000000 Hz invert=true"
         );
     }
+    #[test]
+    fn cq_matches_a_leading_token_unless_js8_classifies_the_message() {
+        for message in [
+            "CQ",
+            "CQ DX K1ABC",
+            "CQ\tTEST",
+            "CQ\u{a0}DX",
+            "CQ\u{feff}DX",
+        ] {
+            assert!(is_cq(message, None), "{message:?}");
+        }
+        for message in ["", " CQ", "cq", "CQDX", "CQ?", "K1ABC CQ", "CQ\u{85}DX"] {
+            assert!(!is_cq(message, None), "{message:?}");
+        }
+        assert!(is_cq("K1ABC: @ALLCALL CQ DX FN42", Some(true)));
+        assert!(!is_cq("CQ K1ABC FN42", Some(false)));
+    }
+
     #[test]
     fn dx_flags_keep_default_output_opt_in_and_resolve_portable_call() {
         let parsed = Cli::try_parse_from([
