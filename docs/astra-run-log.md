@@ -49,7 +49,7 @@ and 29 JavaScript tests.
 | Change | Base | Debug workspace | Release tests | Direct check |
 | --- | --- | ---: | --- | --- |
 | [#51 Run log](https://github.com/EdmundLimBoEn/tdigi/pull/51) | `7a47238` | 370 | 306 / 63 / 378 | Markdown link and log-only diff |
-| [#52 IC-705 CI-V](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 380 | 316 / 63 / 388 | 29 CI-V/Icom tests. The documented serial example read 14,074,000 Hz on a Linux pseudo-terminal. |
+| [#52 IC-705 CI-V](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 381 | 317 / 63 / 389 | 30 CI-V/Icom tests. The serial example read 14,074,000 Hz on a Linux pseudo-terminal. Both idle collisions blocked a stale frequency reply. |
 | [#53 rigctld deadlines](https://github.com/EdmundLimBoEn/tdigi/pull/53) | `7a47238` | 371 | 307 / 63 / 379 | Three slow operations timed out, the next read reconnected, and a real Hamlib dummy round trip passed. |
 | [#54 Stalled-worker test](https://github.com/EdmundLimBoEn/tdigi/pull/54) | `7a47238` | 370 | 306 / 63 / 378 | 10 debug and 80 release runs passed, including 56 on one loaded CPU. Six more loaded runs passed for the held spectrum observer. |
 | [#55 CLI WSJT-X UDP](https://github.com/EdmundLimBoEn/tdigi/pull/55) | `7a47238` | 371 | 314 / 56 / 379 | Matched the four FT8/FT4 messages and status on loopback, saw Close on Ctrl-C and injected send failures. Seven desktop tests moved to core. |
@@ -292,10 +292,26 @@ and 29 JavaScript tests.
   SoapySDR serial also acted like an omitted selector. Added regression
   checks for both. A separate review found that KiwiSDR preset selection
   can probe JS8 before the session's cancellation token exists.
+- **16 Dec, IC-705 follow-up.** Updated #52 to `26a37c1` after rerunning
+  the full suite, including the documented serial example. The original
+  head had ten passing GitHub checks. Two TCP peers sent a stale reply
+  after an idle collision, first alone and then inside a partial frame.
+  The client refused a new read without sending another command.
+  #58 also passed all ten GitHub checks.
+- **16 Dec, JS8.** Three cancelled KiwiSDR preset loads on main each
+  left the helper and scratch directory behind. Ctrl-C now covers
+  preset loading and session setup. Twenty-seven trials across replay,
+  rtl_tcp and saved KiwiSDR profiles exited cleanly in 3–31 ms, with
+  no helper or scratch directory left. The single-receiver CLI now
+  distinguishes incomplete messages on stderr while preserving stdout.
+- **16 Dec, receiver discovery.** The malformed ALSA fixture now
+  produced a command error on both operations. The virtual SoapySDR
+  plugin reported 19 receivers. Ten invalid selectors opened none,
+  including an explicitly empty serial number.
 
 ## Next
 
-Verify the IC-705 follow-up, logged contacts and worker shutdown. Finish
-the CLI discovery and JS8 setup checks, then verify the remaining replay,
-decoder, input, preset and parser changes in separate worktrees. The
-three full builds share CPU time. About 24 GiB remains free.
+Finish the logged-contact, worker shutdown and CLI audio suites. Check
+WSJT-X configuration updates under queue pressure. Continue independent
+checks of replay, decoder reliability, receiver discovery, presets,
+output handling and ADIF imports. About 24 GiB remains free.
