@@ -246,6 +246,154 @@ fn header(bytes: &[u8]) -> (u32, u32, String) {
 }
 
 #[test]
+fn enabling_during_live_capture_keeps_decodes_on_air() {
+    let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let broadcaster = Broadcaster::default();
+    broadcaster.begin_session(true);
+    broadcaster.configure(Some(config(listener.local_addr().unwrap())));
+    broadcaster.on_event(&SessionEvent::Decode(ReceiveRecord::Digital(decode(
+        "ft8",
+        14_074_000,
+        Mode::Ft8,
+        "CQ JA1ABC PM95",
+    ))));
+    assert_eq!(header(&receive(&listener)).1, 0);
+    assert_eq!(header(&receive(&listener)).1, 1);
+    let decoded = parse_decode(&receive(&listener)).unwrap().unwrap();
+    assert_eq!(decoded.off_air, Some(false));
+    assert_eq!(decoded.message, "CQ JA1ABC PM95");
+}
+
+#[test]
+fn full_queue_respects_the_new_listener_and_rejects_a_logged_contact() {
+    let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let old = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let broadcaster = Broadcaster::default();
+    // Hold the worker until both the data queue and its wakeup are full.
+    let (tx, rx) = mpsc::sync_channel(1);
+    *broadcaster.sender.lock().unwrap() = Some(tx);
+    broadcaster.configure(Some(config(old.local_addr().unwrap())));
+    broadcaster.begin_session(true);
+    let event = |message| {
+        SessionEvent::Decode(ReceiveRecord::Digital(decode(
+            "ft8",
+            14_074_000,
+            Mode::Ft8,
+            message,
+        )))
+    };
+    let stale = event("CQ OLD");
+    for _ in 0..QUEUE {
+        broadcaster.on_event(&stale);
+    }
+    assert!(broadcaster.log_qso(qso()).is_err());
+    broadcaster.configure(Some(config(listener.local_addr().unwrap())));
+    broadcaster.on_event(&event("CQ NEW"));
+    assert_eq!(broadcaster.status().dropped, QUEUE as u64 + 1);
+
+    let outbox = broadcaster.outbox.clone();
+    drop(broadcaster);
+    run(Planner::default(), rx, outbox, HEARTBEAT_INTERVAL);
+    assert_eq!(header(&receive(&listener)).1, 0);
+    assert_eq!(header(&receive(&listener)).1, 1);
+    let row = parse_decode(&receive(&listener)).unwrap().unwrap();
+    assert_eq!(row.message, "CQ NEW");
+    assert_eq!(row.off_air, Some(false));
+    assert_eq!(header(&receive(&listener)).1, 6);
+    old.set_nonblocking(true).unwrap();
+    assert_eq!(
+        old.recv(&mut [0; 64]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn station_edit_before_end_keeps_the_queued_contacts_slice_id() {
+    let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut station = config(listener.local_addr().unwrap());
+    let mut pending = Outbox::default();
+    pending
+        .push(Command::Configure(Some(station.clone())))
+        .unwrap();
+    pending.pop();
+    let mut planner = Planner::default();
+    planner.configure(Some(station.clone()));
+    planner.begin_session(true);
+    planner.slice("ft8", 14_074_000, Mode::Ft8);
+    planner.slice("ft4", 14_080_000, Mode::Ft4);
+
+    let mut ft4 = qso();
+    ft4.mode = Mode::Ft4;
+    pending.push(Command::Logged(Box::new(ft4))).unwrap();
+    station.de_grid = "PM95".into();
+    pending.push(Command::Configure(Some(station))).unwrap();
+    pending.push(Command::End).unwrap();
+
+    let (tx, rx) = mpsc::sync_channel(1);
+    drop(tx);
+    run(
+        planner,
+        rx,
+        Arc::new(Mutex::new(pending)),
+        HEARTBEAT_INTERVAL,
+    );
+    loop {
+        let (_, kind, id) = header(&receive(&listener));
+        if kind == 5 {
+            assert_eq!(id, "TDIGI-2");
+            assert_eq!(header(&receive(&listener)), (2, 12, id));
+            break;
+        }
+        assert!(matches!(kind, 0 | 1), "unexpected datagram {kind}");
+    }
+}
+
+#[test]
+fn disabling_discards_an_unsent_decode_but_still_closes_the_previous_client() {
+    let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let enabled = config(listener.local_addr().unwrap());
+    let mut pending = Outbox::default();
+    pending
+        .push(Command::Configure(Some(enabled.clone())))
+        .unwrap();
+    pending.pop();
+    let generation = pending.listener_generation;
+    let mut planner = Planner::default();
+    planner.configure(Some(enabled.clone()));
+    planner.begin_session(true);
+    let batch = planner.decode(&decode("ft8", 14_074_000, Mode::Ft8, "CQ OLD"));
+    let mut socket = None;
+    // These datagrams were already planned when the operator disabled output.
+    pending.push(Command::Configure(None)).unwrap();
+    pending.push(Command::Configure(Some(enabled))).unwrap();
+    let outbox = Mutex::new(pending);
+    send_all(&mut socket, batch, planner.config(), generation, &outbox);
+    while let Some(Command::Configure(config)) = {
+        let mut state = outbox.lock().unwrap();
+        state.pop()
+    } {
+        let generation = outbox.lock().unwrap().listener_generation;
+        let batch = planner.configure(config);
+        send_all(&mut socket, batch, planner.config(), generation, &outbox);
+    }
+    assert_eq!(header(&receive(&listener)).1, 6);
+    assert_eq!(header(&receive(&listener)).1, 0);
+    assert_eq!(outbox.lock().unwrap().status.dropped, 2);
+}
+
+#[test]
 fn loopback_datagrams_arrive_intact_and_in_order() {
     let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
     listener

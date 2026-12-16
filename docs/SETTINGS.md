@@ -65,8 +65,11 @@ parse them. TDIGI never reads datagrams sent back (Reply, Halt Tx, Free Text,
 Location…), so click-to-call from GridTracker does nothing. Status TX fields are
 always "not transmitting".
 
-Counters show datagrams accepted by the local socket, queue drops and the last
-socket error; they do not confirm delivery.
+Changing the listener address or client ID, or turning output off, discards
+queued traffic for the previous listener. A socket write already in progress
+can still complete. When the queue is full, logging a contact returns an
+error so you can retry. The counters show local socket sends, dropped work
+and the last socket error. They cannot confirm delivery.
 
 ## Scope gaps
 
