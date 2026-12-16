@@ -61,6 +61,7 @@ and 29 JavaScript tests.
 | [#61 KiwiSDR loopback pacing](https://github.com/EdmundLimBoEn/tdigi/pull/61) | `7a47238` | 370 | 306 / 63 / 378 | Both loaded baseline runs failed. Eight loaded runs passed after pacing the server and waiting for the actual reconnection. |
 | [#62 WSJT-X UTC bounds](https://github.com/EdmundLimBoEn/tdigi/pull/62) | `7a47238` | 375 | 311 / 63 / 383 | 17,274 UTC boundary cases agreed with Python. Invalid QSO times now fail before queueing or encoding. |
 | [#63 Capture shutdown on panic](https://github.com/EdmundLimBoEn/tdigi/pull/63) | `7a47238` | 374 | 310 / 63 / 382 | All 120 loaded fault injections returned without rescue. A stalled CLI replay returned the decoder error. |
+| [#64 CLI audio discovery](https://github.com/EdmundLimBoEn/tdigi/pull/64) | `7a47238` | 372 | 308 / 63 / 380 | Listed and probed a virtual ALSA input. A simulated IC-7760 rejected a one-hertz mismatch, then stopped cleanly at the correct frequency. |
 
 ## Progress
 
@@ -329,10 +330,30 @@ and 29 JavaScript tests.
   A candidate passed the loopback load checks. A further test is needed
   for a station change just before ending a two-slice session. #55 moves
   this worker into core, so the two branches will need reconciliation.
+- **16 Dec, receive audio.** #64 adds the optional CLI audio-input
+  feature. The scanner keeps empty results separate from host errors.
+  A private CPAL copy injected an enumeration failure. An invalid ALSA
+  configuration also failed cleanly on the original dependency. The null
+  input can overrun capture with unpaced writes, so the live check uses
+  a paced FIFO and makes no throughput claim. #60 passed ten GitHub checks.
+- **16 Dec, queue and playback.** Changing the station grid and ending
+  a two-slice session could misattribute a queued FT4 contact. The new
+  test checks both wire messages and the original slice ID. Four queue
+  tests passed 100 times each on a single CPU. A separate monitor fix
+  kept the same speaker error visible across two RF gaps and delivered
+  PCM on the next listening request in 50 loaded runs.
+- **16 Dec, speaker output.** A 64 ms replay delivered 1,200 of 3,072
+  frames. The proposed tail drain delivered all 3,072 in order. A
+  separate ALSA FIFO experiment showed that shutdown could wait on a
+  blocked device even after the normal 100 ms drain interval.
+- **16 Dec, ADIF import.** Older logs marked verified with `V` imported
+  as unconfirmed. The proposed fix agreed with all 1,000 combinations
+  of the three supported confirmation fields after saving and reloading.
 
 ## Next
 
-Finish the CLI audio, replay clock and desktop import suites. Check
-UDP identity handling under contention and both replay audio fixes.
-Continue independent decoder, receiver, CLI and ADIF checks. About
-24 GiB remains free.
+Finish the replay clock, desktop import and decoder output suites.
+Validate WSJT-X queue handling, blocked output and short playback in
+separate branches. Continue the CLI and parser checks, including the
+KiwiSDR retry interval and documented disconnect forms. Free space
+is about 23 GiB.
