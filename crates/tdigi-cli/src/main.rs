@@ -542,6 +542,8 @@ fn run(cli: Cli) -> Result<()> {
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
+        // A stop can interrupt a live receiver's keepalive or pong write.
+        Err(error) if error.is::<Cancelled>() => ExitCode::SUCCESS,
         Err(error) => {
             diagnostic!("tdigi: {error}");
             ExitCode::FAILURE
