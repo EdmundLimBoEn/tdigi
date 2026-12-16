@@ -35,6 +35,20 @@ pub struct IqBlock {
     pub samples: Vec<Complex32>,
 }
 
+pub(crate) fn validate_iq_sample(sample: &Complex32) -> std::result::Result<(), &'static str> {
+    // The zoom spectrum uses up to 11 half-band stages (gain < 2 each)
+    // and a 4096-point FFT before squaring. Even finite inputs can overflow
+    // the resampler's FFT before we can check its output.
+    const LIMIT: f32 = (1_u64 << 40) as f32;
+    if sample.re.abs() <= LIMIT && sample.im.abs() <= LIMIT {
+        Ok(())
+    } else if sample.re.is_finite() && sample.im.is_finite() {
+        Err("IQ sample is out of range")
+    } else {
+        Err("nonfinite IQ sample")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GapKind {
     Overflow,
@@ -146,9 +160,7 @@ impl FileFormat {
                 f32::from(i16::from_le_bytes(bytes[2..].try_into()?)) / 32768.0,
             ),
         };
-        if !sample.re.is_finite() || !sample.im.is_finite() {
-            return Err("nonfinite IQ sample".into());
-        }
+        validate_iq_sample(&sample)?;
         Ok(sample)
     }
 }
@@ -617,6 +629,36 @@ mod tests {
         file.write_all(bytes).unwrap();
         file.flush().unwrap();
         file
+    }
+
+    #[test]
+    fn cf32_rejects_extreme_finite_components_before_resampling() {
+        let limit = 2.0_f32.powi(40);
+        for sample in [
+            [f32::MAX, 0.0],
+            [0.0, f32::MIN],
+            [limit.next_up(), 0.0],
+            [0.0, -limit.next_up()],
+        ] {
+            let pair = sample.map(f32::to_le_bytes).concat().repeat(2);
+            let file = write_file(&pair);
+            let mut source = FileSource::open(file.path(), FileFormat::Cf32le, info()).unwrap();
+            let error = source.read_block(&Cancel::new()).unwrap_err();
+            assert_eq!(error.to_string(), "IQ sample is out of range");
+        }
+        let bytes = [32768.0, -32768.0, limit, -limit]
+            .map(f32::to_le_bytes)
+            .concat();
+        let file = write_file(&bytes);
+        let mut source = FileSource::open(file.path(), FileFormat::Cf32le, info()).unwrap();
+        let block = source.read_block(&Cancel::new()).unwrap().unwrap();
+        assert_eq!(
+            block.samples,
+            [
+                Complex32::new(32768.0, -32768.0),
+                Complex32::new(limit, -limit)
+            ]
+        );
     }
 
     #[test]

@@ -362,6 +362,8 @@ denote live values, not placeholder text displayed in the app.
 | src/picker.rs; src/controller.rs | Invalid config path; missing pending receive plan | Saved receiver and retune diagnostics. |
 | tdigi-core/src/settings.rs | Missing saved slice layout; Unsupported saved receiver version | Invalid saved receiver layout metadata. |
 | tdigi-core/src/session.rs | receiver settings differ from retune request | Failed hardware readback diagnostic. |
+| tdigi-core/src/source.rs | IQ sample is out of range | A finite I or Q value is too large for filtering and power calculations. |
+| tdigi-core/src/source.rs | nonfinite IQ sample | Shared input check for file replay, USB decoding and listening. |
 | tdigi-core/src/config.rs:341 | the YAML boolean true | YAML SWL field type diagnostic. |
 | src/audio.rs:54 | Unsupported audio output period | Audio output validation diagnostic. |
 | tdigi-core/src/config.rs | gain must be auto, driver_default or {manual_db: <finite dB>}; SoapySDR is unavailable in this build. Select an IQ file or rtl_tcp. | Imported YAML gain and native-source availability validation. |
@@ -443,7 +445,7 @@ Palette follows mockup 1 exactly (Edmund t612u). The permanent SWL banner wordin
 | `crates/tdigi-app/ui/feed.js:78–88` | Outside usable span; Centre unverified; ~{measured WPM} WPM | Measured CW speed and honest paused decoder state. |
 | `crates/tdigi-app/src/controller.rs` (set_listen / set_scope_view) | Receive session changed; Scope viewport changed; Receiver not running; Listening plan changed; Fixed source: frequency outside usable RF span; Invalid scope viewport; Audio output unavailable in this build | Session, coordinate and revision validation and capability errors. |
 | `crates/tdigi-core/src/listen/mod.rs:105–140` | invalid listening passband; invalid listening controls; WFM requires at least 240 kS/s; listening passband exceeds available IQ bandwidth; listening frequency overflow | Validate software demodulator parameters. |
-| `crates/tdigi-core/src/listen/dsp.rs` | listening passband outside usable IQ span; unsupported audio output rate; listening offset overflow; unexpected listen rate conversion count; cannot feed a finished listener; nonfinite listen IQ; listen timeline overflow | Listen DSP and conversion errors. |
+| `crates/tdigi-core/src/listen/dsp.rs` | listening passband outside usable IQ span; unsupported audio output rate; listening offset overflow; unexpected listen rate conversion count; cannot feed a finished listener; listen timeline overflow | Listen DSP and conversion errors. |
 | `crates/tdigi-core/src/listen/audio.rs` | WAV sink closed | CI sink error. |
 | `crates/tdigi-core/src/radio.rs`, `source.rs`, `source/soapy.rs` | fixed source: hardware retune unavailable; fixed source: frequency outside usable RF span; VFO passband outside usable RF span; no supported RX centre fits VFO passband; RTL RX centre transition failed; reopen receiver; Soapy RX stream unavailable after failed centre transition | RX centre transition and source capability errors. |
 | `crates/tdigi-core/src/session.rs:777` | fixed or unsupported receiver centre | Reject a band retune before invalidating the current RF epoch. |
