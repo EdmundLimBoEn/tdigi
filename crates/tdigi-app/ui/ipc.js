@@ -57,12 +57,15 @@ let awardRequest = 0;
 async function refreshAwards() {
   const request = ++awardRequest;
   const eligible = records.filter(record => record.parsedMessage?.sender || record.call);
+  if (!eligible.length) return;
+  const newest = eligible.at(-1).sequence;
+  const current = () => request === awardRequest && records[0]?.sequence <= newest;
   const queries = eligible.map(record => awardQuery(record, bands));
   try {
     const matches = await invoke("lookup_awards", {queries});
-    if (request === awardRequest) feed.setAwards(new Map(eligible.map((record, i) => [record.sequence, matches[i]])));
+    if (current()) feed.setAwards(new Map(eligible.map((record, i) => [record.sequence, matches[i]])));
   } catch (_) {
-    if (request === awardRequest) feed.setAwards(new Map());
+    if (current()) feed.setAwards(new Map());
   }
 }
 
@@ -179,7 +182,7 @@ function render(snapshot) {
   if (state?.sessionId !== snapshot.sessionId) {
     records = [];
     recordWatermark = 0;
-
+    awardRequest++;
   }
   const previousRevision = state?.configRevision;
   state = snapshot;
@@ -284,7 +287,8 @@ function decodeDelta(delta) {
   recordWatermark = fresh.at(-1).sequence;
   records = records.concat(fresh).slice(-500);
   feed.render(records, state);
-  void refreshAwards();
+  // A stream of text must not supersede an in-flight lookup for a digital row.
+  if (fresh.some(record => awardQuery(record, bands)?.call)) void refreshAwards();
   observe();
 }
 
