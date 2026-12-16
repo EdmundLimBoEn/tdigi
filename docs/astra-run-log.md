@@ -73,6 +73,8 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#73 Short replay audio](https://github.com/EdmundLimBoEn/tdigi/pull/73) | `7a47238` | 373 | 307 / 65 / 381 | All 3,072 frames reached a simulated callback in order. The former EOF write lost 1,872. Passed 50 ring-wrap runs and 10 monitored sessions. |
 | [#74 KiwiSDR access limits](https://github.com/EdmundLimBoEn/tdigi/pull/74) | `7a47238` | 374 | 310 / 63 / 382 | Five focused failures reproduced and 60 repeated checks passed. Both refusals stop the session. A healthy sibling stayed connected. |
 | [#75 Refresh stale Ubuntu package indexes](https://github.com/EdmundLimBoEn/tdigi/pull/75) | `7a47238` | 370 | 306 / 63 / 378 | Tested eight cases with real APT and a signed local repository. One install after a stale URL, no repeat of a failed install. Docker socket unavailable. |
+| [#76 Keep hidden imported slices](https://github.com/EdmundLimBoEn/tdigi/pull/76) | `7a47238` | 372 | 306 / 65 / 380 | Gain and offset edits retained the complete plan on disk. Re-enabled FT8 and FT4 and recovered a hidden KiwiSDR URL and CW tuning. |
+| [#77 Time connected KiwiSDR capture](https://github.com/EdmundLimBoEn/tdigi/pull/77) | `7a47238` | 371 | 307 / 63 / 379 | Two loopback streams gave 2, 4, 2 second reconnect waits. Held a decoder past 30 s after 19 s of capture. All 50 loaded runs passed. |
 
 ## Progress
 
@@ -494,9 +496,31 @@ and all JavaScript tests (29 on main, 30 on #71).
   A 250 ms pause and continuous input both ran until cancellation.
   Delayed callbacks alone did not interrupt contiguous stereo input.
   Drivers can conceal discontinuities or supply unknown timestamps.
+- **16 Dec, [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76).**
+  Receiver edits used the active slices as the new saved list.
+  Update only the first visible offset and keep the saved source.
+  An intermediate fix still lost a hidden secondary KiwiSDR.
+  Repeated the save and restore checks with both receiver types.
+  This protects explicit plans. Band presets have a separate path.
+- **16 Dec, [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77).**
+  Time from Connected to the first capture-end event. Five seconds
+  of setup followed by streams of 0, 29 and 30 seconds gave test
+  delays of 150, 300 and 150 ms. Timing the whole operation reset
+  all three to 150 ms. A separate FT4 trial ruled out extra uptime
+  from waiting on a decoder. No real receiver was contacted.
+- **16 Dec, CLI parity.** Replayed real FT4, default FT8, CW and all
+  four JS8 speeds using the new mode flag. A local RTL-TCP stream
+  decoded CQ TEST in CW. Traced local serial discovery with simulated
+  devices and confirmed it only read directory entries. Preserved
+  mobile callsigns without assigning them a country. These changes
+  are queued for full verification.
+- **16 Dec, package mirrors.** #71 and #72 passed all ten hosted
+  checks. #73 had an Ubuntu index size mismatch before the
+  install step. Reran that job unchanged. This failure occurred one
+  step earlier than the superseded package URLs covered by #75.
 
 ## Next
 
-Finish the receiver settings and reconnect suites. Check the CLI mode
-selection path and safe serial port discovery. Run the full matrix on
-recording range checks, slot completion across gaps and audio timing.
+Verify saved KiwiSDR band plans, finite sample limits and complete
+decodes next to audio gaps. Reproduce the Ubuntu index mismatch with
+a local signed mirror. Check the CLI CQ filter on both live paths.
