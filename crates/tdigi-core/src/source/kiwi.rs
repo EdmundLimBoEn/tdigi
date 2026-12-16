@@ -73,6 +73,8 @@ pub enum KiwiKick {
     Badp(String),
     Backoff(String),
     Inactivity(String),
+    IpLimit,
+    OperatorKick,
 }
 
 impl std::fmt::Display for KiwiKick {
@@ -98,6 +100,12 @@ impl std::fmt::Display for KiwiKick {
                 f,
                 "Receiver disconnected after inactivity. Reconnect. Code {value}"
             ),
+            Self::IpLimit => f.write_str(
+                "Receiver listening limit reached. Choose another receiver or try again later.",
+            ),
+            Self::OperatorKick => {
+                f.write_str("The receiver operator ended this connection. Choose another receiver.")
+            }
         }
     }
 }
@@ -1033,7 +1041,24 @@ fn rates(text: &str) -> Result<(Option<u32>, Option<f64>)> {
 }
 
 fn kick_from(text: &str) -> Option<KiwiKick> {
-    let pairs: Vec<_> = pairs(text).collect();
+    // These refusals occupy the whole MSG body. Only text frames can still have the tag.
+    let body = text.strip_prefix("MSG ").unwrap_or(text).trim();
+    match body {
+        "exclusive_use" => return Some(KiwiKick::TooBusy(body.into())),
+        "wb_only" => return Some(KiwiKick::Down(body.into())),
+        "password_timeout" => return Some(KiwiKick::Badp(body.into())),
+        _ => {}
+    }
+    let pairs: Vec<_> = pairs(body).collect();
+    // These messages override retryable notices and may contain the client's
+    // address or a private note from the operator. Keep only the reason.
+    for (key, _) in &pairs {
+        match *key {
+            "ip_limit" => return Some(KiwiKick::IpLimit),
+            "kiwi_kick" => return Some(KiwiKick::OperatorKick),
+            _ => {}
+        }
+    }
     let value = |key: &str| {
         pairs
             .iter()
@@ -2049,6 +2074,62 @@ mod tests {
     }
 
     #[test]
+    fn websdr_kicks_during_setup_stop_before_iq() {
+        for (body, reason) in [
+            ("ip_limit=60,192.0.2.1", KiwiKick::IpLimit),
+            ("exclusive_use", KiwiKick::TooBusy("exclusive_use".into())),
+            ("wb_only", KiwiKick::Down("wb_only".into())),
+            (
+                "password_timeout",
+                KiwiKick::Badp("password_timeout".into()),
+            ),
+        ] {
+            let mock = serve(move |socket| {
+                assert_eq!(read_text(socket)?, "SET auth t=kiwi p=");
+                assert_eq!(read_text(socket)?, "SET ident_user=N0CALL");
+                send_msg(socket, body)
+            });
+            let Err(error) = KiwiIqSource::connect(config(mock.port), &Cancel::default()) else {
+                panic!("accepted {body}");
+            };
+            assert_eq!(finish(mock), 1);
+            assert_eq!(
+                error.downcast_ref::<KiwiKick>(),
+                Some(&reason),
+                "{body}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn websdr_kicks_match_only_terminal_messages() {
+        assert_eq!(
+            kick_from("MSG exclusive_use"),
+            Some(KiwiKick::TooBusy("exclusive_use".into()))
+        );
+        assert_eq!(
+            kick_from("MSG too_busy=4 badp=0 ip_limit=60,2001%3adb8%3a%3a1"),
+            Some(KiwiKick::IpLimit)
+        );
+        assert_eq!(
+            kick_from("MSG badp=1 kiwi_kick=0,private%20note"),
+            Some(KiwiKick::OperatorKick)
+        );
+        for text in [
+            "MSG keepalive",
+            "MSG cfg_loaded",
+            "MSG badp=0 request_dx_update is_multi_core",
+            "MSG ip_limit_mins=60 inactivity_timeout_mins=5 kiwi_kick_count=1",
+            "MSG notify_msg=ip_limit=60,192.0.2.1 status_msg_html=kiwi_kick=1",
+            "MSG reason_disabled=exclusive_use notify_msg=password_timeout wb_only_hint",
+            "MSG notify_msg=about exclusive_use",
+            "MSG password_timeout=0 exclusive_use=0 wb_only=0",
+        ] {
+            assert_eq!(kick_from(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn websdr_kicks_stop_without_reconnect() {
         let side = TcpListener::bind("127.0.0.1:0").unwrap();
         side.set_nonblocking(true).unwrap();
@@ -2065,6 +2146,19 @@ mod tests {
             (
                 "inactivity_timeout=5".into(),
                 KiwiKick::Inactivity("5".into()),
+            ),
+            ("ip_limit=60,192.0.2.1".into(), KiwiKick::IpLimit),
+            (
+                "kiwi_kick=1,You%20were%20kicked%21".into(),
+                KiwiKick::OperatorKick,
+            ),
+            (
+                "kiwi_kick=0,User%20connections%20disabled.".into(),
+                KiwiKick::OperatorKick,
+            ),
+            (
+                "kiwi_kick=You%20were%20kicked%21".into(),
+                KiwiKick::OperatorKick,
             ),
         ] {
             let mock = serve({
@@ -2084,7 +2178,7 @@ mod tests {
             let cancel = Cancel::default();
             let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
             assert!(source.read_block(&cancel).unwrap().is_some());
-            let error = source.read_next(&cancel).unwrap_err();
+            let error = source.read_next(&cancel).expect_err(&body);
             assert_eq!(error.downcast_ref::<KiwiKick>(), Some(&reason), "{body}");
             let again = source.read_next(&cancel).unwrap_err();
             assert_eq!(again.downcast_ref::<KiwiKick>(), Some(&reason), "{body}");
