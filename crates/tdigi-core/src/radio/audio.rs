@@ -2,7 +2,7 @@
 use crate::{
     Cancel, Result,
     radio::{CentreProvenance, interfaces::AudioSource},
-    source::{IqBlock, IqSource, SourceInfo, validate_rate},
+    source::{IqBlock, IqSource, REPLAY_CLOCK_ERROR, SourceInfo, replay_clock, validate_rate},
 };
 use num_complex::Complex32;
 use time::OffsetDateTime;
@@ -17,6 +17,7 @@ pub struct AudioDecodeSource {
     info: SourceInfo,
     provenance: CentreProvenance,
     live: bool,
+    clock_limit: u64,
     next_index: u64,
 }
 
@@ -28,16 +29,24 @@ impl AudioDecodeSource {
         provenance: CentreProvenance,
         live: bool,
     ) -> Result<Self> {
-        validate_rate(audio.rate_hz())?;
+        let rate_hz = audio.rate_hz();
+        validate_rate(rate_hz)?;
         if dial_hz <= 0 {
             return Err("Invalid audio dial. Check the receiver frequency.".into());
         }
+        let info = SourceInfo {
+            rate_hz,
+            rf_center_hz: dial_hz,
+            start_utc,
+        };
+        let (info, clock_limit) = if live {
+            (info, u64::MAX)
+        } else {
+            replay_clock(info)?
+        };
         Ok(Self {
-            info: SourceInfo {
-                rate_hz: audio.rate_hz(),
-                rf_center_hz: dial_hz,
-                start_utc,
-            },
+            info,
+            clock_limit,
             audio,
             provenance,
             live,
@@ -64,19 +73,30 @@ impl IqSource for AudioDecodeSource {
         if cancel.is_cancelled() {
             return Ok(None);
         }
-        let Some(block) = self.audio.read_audio(cancel)? else {
+        if self.next_index > self.clock_limit {
+            return Err(REPLAY_CLOCK_ERROR.into());
+        }
+        let Some(mut block) = self.audio.read_audio(cancel)? else {
             return Ok(None);
         };
         if block.first_index != self.next_index || block.samples.is_empty() {
             return Err(AUDIO_INTERRUPTED.into());
         }
+        // Advance by the full read so the first excess sample remains an
+        // error after delivering the valid prefix of a replay block.
+        let count = block.samples.len() as u64;
+        let allowed = (self.clock_limit - self.next_index).min(count) as usize;
+        block.samples.truncate(allowed);
         if block.samples.iter().any(|sample| !sample.is_finite()) {
             return Err("Invalid audio sample. Restart capture.".into());
         }
         self.next_index = self
             .next_index
-            .checked_add(block.samples.len() as u64)
+            .checked_add(count)
             .ok_or("Audio timeline exceeded its limit. Restart capture.")?;
+        if allowed == 0 {
+            return Err(REPLAY_CLOCK_ERROR.into());
+        }
         Ok(Some(IqBlock {
             first_index: block.first_index,
             samples: block
@@ -100,6 +120,51 @@ mod tests {
         }
         fn read_audio(&mut self, _: &Cancel) -> Result<Option<AudioBlock>> {
             Ok((!self.0.is_empty()).then(|| self.0.remove(0)))
+        }
+    }
+
+    #[test]
+    fn replay_clock_keeps_mono_audio_through_the_last_in_range_frame() {
+        use time::macros::datetime;
+
+        let replay = |start, blocks| {
+            AudioDecodeSource::new(
+                Box::new(Blocks(blocks)),
+                14_074_000,
+                start,
+                CentreProvenance::Requested,
+                false,
+            )
+        };
+        assert!(replay(datetime!(0000-01-01 00:00 +01:00), vec![]).is_err());
+        // At 48 kHz the remaining 21 microseconds contain two sample starts.
+        let start = datetime!(9999-12-31 22:59:59.999979 -01:00);
+        for (count, extra) in [(2, false), (3, false), (2, true)] {
+            let mut blocks = vec![AudioBlock {
+                first_index: 0,
+                samples: vec![0.5; count],
+            }];
+            if extra {
+                blocks.push(AudioBlock {
+                    first_index: 2,
+                    samples: vec![0.25],
+                });
+            }
+            let mut source = replay(start, blocks).unwrap();
+            assert_eq!(source.info().start_utc.offset(), time::UtcOffset::UTC);
+            let cancel = Cancel::new();
+            let block = source.read_block(&cancel).unwrap().unwrap();
+            assert_eq!(block.samples, [Complex32::new(0.5, 0.0); 2]);
+            if count == 2 && !extra {
+                assert!(source.read_block(&cancel).unwrap().is_none());
+            } else {
+                for _ in 0..2 {
+                    let error = source.read_block(&cancel).unwrap_err();
+                    assert_eq!(error.to_string(), REPLAY_CLOCK_ERROR);
+                }
+                cancel.cancel();
+                assert!(source.read_block(&cancel).unwrap().is_none());
+            }
         }
     }
 

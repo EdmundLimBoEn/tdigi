@@ -4,7 +4,7 @@ use crate::{
     Cancel, Result,
     config::Source,
     radio::loopback::LoopbackRadio,
-    source::{IqSource, SourceInfo, validate_rate},
+    source::{IqSource, REPLAY_CLOCK_ERROR, SourceInfo, replay_clock, validate_rate},
 };
 use num_complex::Complex32;
 use serde::Deserialize;
@@ -69,6 +69,10 @@ fn settings(source: &Source) -> Result<(SourceInfo, Settings)> {
         start_utc: OffsetDateTime::parse(&settings.start_utc, &Rfc3339)
             .map_err(|_| super::INVALID_DRIVER)?,
     };
+    let (info, clock_limit) = replay_clock(info)?;
+    if u64::from(settings.samples) > clock_limit {
+        return Err(REPLAY_CLOCK_ERROR.into());
+    }
     Ok((info, settings))
 }
 
