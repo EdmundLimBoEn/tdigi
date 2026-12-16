@@ -72,7 +72,7 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#72 USB passband bounds](https://github.com/EdmundLimBoEn/tdigi/pull/72) | `7a47238` | 371 | 307 / 63 / 379 | Six of 37 boundary cases exposed a panic or wrapping. Both builds now match all 37 cases and 512 seeded inputs, including usable edge retunes. |
 | [#73 Short replay audio](https://github.com/EdmundLimBoEn/tdigi/pull/73) | `7a47238` | 373 | 307 / 65 / 381 | All 3,072 frames reached a simulated callback in order. The former EOF write lost 1,872. Passed 50 ring-wrap runs and 10 monitored sessions. |
 | [#74 KiwiSDR access limits](https://github.com/EdmundLimBoEn/tdigi/pull/74) | `7a47238` | 374 | 310 / 63 / 382 | Five focused failures reproduced and 60 repeated checks passed. Both refusals stop the session. A healthy sibling stayed connected. |
-| [#75 Refresh stale Ubuntu package indexes](https://github.com/EdmundLimBoEn/tdigi/pull/75) | `7a47238` | 370 | 306 / 63 / 378 | Tested eight cases with real APT and a signed local repository. One install after a stale URL, no repeat of a failed install. Docker socket unavailable. |
+| [#75 Refresh stale Ubuntu package indexes](https://github.com/EdmundLimBoEn/tdigi/pull/75) | `7a47238` | 370 | 306 / 63 / 378 | Tested ten cases with real APT and a signed local repository. One install after a transiently short index or stale URL. No repeat of a failed install. Docker socket unavailable. |
 | [#76 Keep hidden imported slices](https://github.com/EdmundLimBoEn/tdigi/pull/76) | `7a47238` | 372 | 306 / 65 / 380 | Gain and offset edits retained the complete plan on disk. Re-enabled FT8 and FT4 and recovered a hidden KiwiSDR URL and CW tuning. |
 | [#77 Time connected KiwiSDR capture](https://github.com/EdmundLimBoEn/tdigi/pull/77) | `7a47238` | 371 | 307 / 63 / 379 | Two loopback streams gave 2, 4, 2 second reconnect waits. Held a decoder past 30 s after 19 s of capture. All 50 loaded runs passed. |
 | [#78 Retain hidden KiwiSDR receivers](https://github.com/EdmundLimBoEn/tdigi/pull/78) | `7a47238` | 377 | 312 / 64 / 385 | A hidden receiver survived a band change and restart. Disabled or absent dials stay idle. Primary visibility and shared-slot checks still apply. |
@@ -560,9 +560,32 @@ and all JavaScript tests (29 on main, 30 on #71).
   rate or centre during activation. All four startup and retune
   variants reported the requested values as verified. Check again
   after activation before accepting samples.
+- **16 Dec, [#75 follow-up](https://github.com/EdmundLimBoEn/tdigi/pull/75).**
+  Pushed `f6d0441` after a second full verification. A signed mirror
+  first served 635 of 655 bytes. The new revision recovered if the
+  next index was complete and failed with exit 100 if still short.
+  All ten mirror cases behaved as expected, including bad signatures,
+  corrupt packages and a failing installer. Local Docker remains
+  unavailable. #77 passed all ten hosted checks.
+- **16 Dec, award and QRZ checks.** Four test processes shared one
+  disposable award cache. All 32 successful imports persisted and 48
+  competing imports returned errors. A distinct QRZ lock covers key
+  changes, downloads and the separate timestamp. Seven two-process
+  trials and both isolated Linux keyring tests passed. The QRZ lock
+  covers cooperating writers in the same app data directory. The
+  cache and timestamp still cannot be committed atomically together.
+- **16 Dec, active radio checks.** The native SoapySDR fixture rejected
+  four settings changes before reading IQ. The live CLI refused all 18
+  faulty readbacks and stopped normally on a stable stream. Cached
+  values in the driver can still hide physical changes.
+- **16 Dec, UDP and desktop checks.** A second WSJT-X client ID sent
+  Status before its initial Heartbeat. The new ordering passed 60
+  loopback repetitions under load. On a mixed feed, a pending FT8
+  award result was superseded by text-only updates. The 301 requests
+  became one and the result stayed visible.
 
 ## Next
 
-Verify the #75 follow-up, CLI band presets and QRZ page counts.
-Check concurrent award edits, CLI ADIF progress and SoapySDR
-readback. Continue full checks for each independent patch.
+Continue the full suites for CLI band selection, QRZ page counts and
+IC-7760 sideband checks. Check JS8 free text that resembles a callsign
+exchange, then measure large logbook lookups.
