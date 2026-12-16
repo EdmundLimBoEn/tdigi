@@ -256,7 +256,8 @@ fn describe_audio_inputs(device: Option<&str>) -> Result<()> {
             json!({"audio_device": id, "rate": rate, "channels": channels})
         }
         // Probing every device's configuration can open unrelated ALSA inputs.
-        None => audio_input::devices()
+        None => audio_input::try_devices()
+            .map_err(|error| format!("Could not list audio inputs: {error}"))?
             .into_iter()
             .map(|(id, name)| json!({"audio_device": id, "name": name}))
             .collect(),

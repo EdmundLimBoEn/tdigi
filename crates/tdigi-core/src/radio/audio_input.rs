@@ -23,18 +23,20 @@ const CHANNEL_ERROR: &str = "Invalid audio channel. Choose a channel on this inp
 const CAPTURE_ERROR: &str = "Audio capture failed. Check the input and permissions.";
 
 pub fn devices() -> Vec<(String, String)> {
-    cpal::default_host()
-        .input_devices()
-        .ok()
-        .into_iter()
-        .flatten()
+    try_devices().unwrap_or_default()
+}
+
+/// Distinguish a failed host scan from a successful scan with no inputs.
+pub fn try_devices() -> Result<Vec<(String, String)>> {
+    Ok(cpal::default_host()
+        .input_devices()?
         .filter_map(|device| {
             Some((
                 device.id().ok()?.to_string(),
                 device.description().ok()?.name().to_owned(),
             ))
         })
-        .collect()
+        .collect())
 }
 
 pub fn input_info(device_id: &str) -> Result<(u32, usize)> {
