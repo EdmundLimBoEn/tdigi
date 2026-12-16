@@ -7,11 +7,11 @@ case "$ID" in
       xvfb xauth dbus-daemon dbus-x11 libgl1-mesa-dri libegl1 libgl1 fonts-dejavu-core
       python3 python3-numpy python3-scipy g++ imagemagick bubblewrap xdg-dbus-proxy
     )
-    apt-get update -qq --error-on=any
-    # A cached index can point at a superseded package. Refresh once
-    # before installation so dpkg and the smoke tests only run once.
-    if ! apt-get install -y --no-install-recommends --download-only "${packages[@]}"; then
-      echo "APT download failed. Refreshing the Ubuntu package index once." >&2
+    # A mirror in mid-sync can serve a mismatched index or a stale package URL.
+    # Refresh once before installation so dpkg and the smoke tests only run once.
+    if ! apt-get update -qq --error-on=any ||
+       ! apt-get install -y --no-install-recommends --download-only "${packages[@]}"; then
+      echo "APT fetch failed. Refreshing the Ubuntu package index once." >&2
       apt-get -o Acquire::http::No-Cache=true update -qq --error-on=any
     fi
     apt-get -o Acquire::http::No-Cache=true install -y --no-install-recommends "${packages[@]}"
