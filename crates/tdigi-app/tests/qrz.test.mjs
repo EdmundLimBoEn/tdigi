@@ -22,6 +22,12 @@ test("key input is cleared before a failed save and server errors are not shown"
     assert.doesNotMatch(element("qrz-error").textContent, /private test value|fixture-secret/);
     assert.equal(element("qrz-sync").disabled, false);
     assert.equal(settings.busy, false);
+
+    const changed = "QRZ key changed during sync. Check the key and sync again.";
+    await settings.run(() => Promise.reject(changed));
+    assert.equal(element("qrz-error").textContent, changed);
+    await settings.run(() => Promise.reject(changed + " fixture-secret"));
+    assert.doesNotMatch(element("qrz-error").textContent, /fixture-secret/);
   } finally {
     delete globalThis.document;
   }

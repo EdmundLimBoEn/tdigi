@@ -624,6 +624,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `ic7760.virtual_port` | Virtual port |
 | `qrz.auth_error` | QRZ denied access. Check your API key. |
 | `qrz.busy` | Sync in progress. Try again shortly. |
+| `qrz.changed` | QRZ key changed during sync. Check the key and sync again. |
 | `qrz.cache_error` | QRZ cache unavailable. Check storage permissions. |
 | `qrz.delete_key` | Delete key |
 | `qrz.heading` | QRZ Logbook |
