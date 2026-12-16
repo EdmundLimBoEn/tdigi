@@ -288,6 +288,80 @@ fn enabling_listener_renders_the_only_iq_block_in_its_revision() {
 }
 
 #[test]
+fn audio_failure_survives_source_gaps_until_a_new_listen_revision() {
+    let control = MonitorControl::default();
+    let source = Source {
+        live: false,
+        read: |_: &Cancel| Ok(None),
+    };
+    let (mut session, mut config) = setup(source, control.clone());
+    let info = session.source.info();
+    let plan = config.state.plan;
+    let attempts = Arc::new(AtomicU64::new(0));
+    let opens = Arc::clone(&attempts);
+    let mut open = config.sink;
+    config.sink = Box::new(move || {
+        if opens.fetch_add(1, Relaxed) == 0 {
+            return Err("device busy".into());
+        }
+        open()
+    });
+    config.offline_drain = true;
+    let cancel = Cancel::new();
+    let (tx, events) = mpsc::sync_channel(EVENT_CAPACITY);
+    let tx = EventSender {
+        tx,
+        live: None,
+        progress: &session.progress,
+    };
+    let vfo = |item| match item {
+        DeliveryItem::Event(SessionEvent::VfoState(state)) => state,
+        _ => panic!("expected VFO state"),
+    };
+    let next = || vfo(events.recv_timeout(TIMEOUT).unwrap());
+    thread::scope(|scope| {
+        let mut runtime = monitor::Runtime::start(config, scope, tx.clone(), &cancel);
+        let mut listen = |runtime: &mut monitor::Runtime, revision| {
+            control.listen(revision, true, plan);
+            runtime
+                .commands(&mut *session.source, &[], &cancel, &tx, |_| Ok(()))
+                .unwrap();
+            assert_eq!(next().phase, "tuning");
+            runtime.block(Arc::new(block(0)), info, false, &cancel);
+        };
+        listen(&mut runtime, 1);
+        let failed = next();
+        assert_eq!(failed.phase, "audioUnavailable");
+        assert_eq!(failed.error.as_deref(), Some("device busy"));
+        for epoch in 1..=2 {
+            runtime.gap(&tx).unwrap();
+            // Exceed the offline tap capacity so the worker processes post-gap IQ.
+            for n in 0..16 {
+                runtime.block(Arc::new(block(n)), info, false, &cancel);
+            }
+            let updates: Vec<_> = events.try_iter().map(vfo).collect();
+            let latest = updates.last().unwrap();
+            assert_eq!((latest.revision, latest.rf_epoch), (1, epoch));
+            assert_eq!(latest.phase, failed.phase);
+            assert_eq!(latest.error, failed.error);
+            assert_eq!(
+                updates.iter().filter(|s| s.phase == failed.phase).count(),
+                1
+            );
+            assert_eq!(attempts.load(Relaxed), 1);
+        }
+        listen(&mut runtime, 2);
+        assert_eq!(next().phase, "listening");
+        let playing = next();
+        assert_eq!((playing.revision, playing.rf_epoch), (2, 2));
+        assert_eq!(playing.phase, "listening");
+        assert!(playing.error.is_none());
+        assert!(playing.audio_stats.unwrap().observed_frames > 0);
+        assert_eq!(attempts.load(Relaxed), 2);
+    });
+}
+
+#[test]
 fn disconnect_after_gap_and_disable_discards_held_audio() {
     use crate::listen::{AudioSink, WriteReport};
 
