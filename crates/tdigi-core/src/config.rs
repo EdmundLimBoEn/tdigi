@@ -3,7 +3,7 @@
 use crate::{
     Cancel, Result,
     decoder::{Depth, Mode},
-    slice::validate_channel,
+    slice::{usb_footprint, validate_channel},
     source::{
         Gain, IqSource, ReceiverProfile, RtlConfig,
         kiwi::{KiwiIqConfig, ReceiverPassword},
@@ -650,13 +650,7 @@ pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Resul
             );
         }
         validate_channel(rate, slice.offset_hz)?;
-        if center <= 0
-            || center
-                .checked_add(slice.offset_hz)
-                .is_none_or(|dial| dial <= 0)
-        {
-            return Err("invalid RF center or dial frequency".into());
-        }
+        usb_footprint(center, slice.offset_hz)?;
     }
     Ok(())
 }
@@ -829,6 +823,40 @@ mod tests {
                 .to_string()
                 .contains("not a regular config file")
         );
+    }
+
+    #[test]
+    fn validates_the_full_usb_passband_before_capture() {
+        for offset in [-120_000_i64, -3_500, -1, 0, 1, 116_500] {
+            let last_center = i64::MAX - 3_500 - offset.max(-3_500);
+            for center in [
+                0,
+                1,
+                14_074_000,
+                last_center,
+                last_center.saturating_add(1),
+                i64::MAX,
+            ] {
+                let yaml = format!(
+                    r#"
+swl: true
+source:
+  type: file
+  path: sample.iq
+  format: s16le
+  rate: 240000
+  freq_hz: {center}
+  start_utc: "2026-12-04T12:00:00Z"
+slices: [{{name: ft8, mode: FT8, offset_hz: {offset}, decoder: jt9}}]
+"#
+                );
+                let config = parse_config(&yaml).unwrap();
+                let dial = i128::from(center) + i128::from(offset);
+                let valid = center > 0 && dial > 0 && dial + 3_500 <= i128::from(i64::MAX);
+                assert_eq!(validate(&config, false).is_ok(), valid, "{yaml}");
+                assert_eq!(validate_desktop(&config).is_ok(), valid, "{yaml}");
+            }
+        }
     }
 
     #[test]

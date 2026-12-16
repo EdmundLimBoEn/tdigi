@@ -6,7 +6,8 @@ use crate::{
     config::{Slice, validate_slices},
     cw::{CwDecoder, CwEvent},
     decoder::{Depth, Jt9Backend, Mode, Provenance, probe_executable},
-    slice::{AudioBlock, UsbSlice},
+    radio::RfFootprint,
+    slice::{AudioBlock, UsbSlice, usb_footprint},
     slot::{Slot, SlotFramer},
     source::{GapKind, IqSource, ReadOutcome, SourceInfo},
     spectrum::{BINS, Spectrum},
@@ -654,7 +655,7 @@ fn continuous_worker(
 
 struct SliceCapture {
     name: String,
-    dial_hz: i64,
+    footprint: RfFootprint,
     offset_hz: i64,
     mode: Mode,
     slice: UsbSlice,
@@ -681,7 +682,7 @@ impl SliceCapture {
             receiver_id: self.receiver_id.clone().unwrap_or_else(|| "default".into()),
             session_id: self.session_id,
             rf_epoch: self.rf_epoch,
-            dial_hz: self.dial_hz,
+            dial_hz: self.footprint.low_hz,
             offset_hz: self.paused.is_none().then_some(self.offset_hz),
         })
     }
@@ -696,7 +697,7 @@ impl SliceCapture {
     }
 
     fn reanchor(&mut self, info: SourceInfo) -> Result<()> {
-        self.offset_hz = self.dial_hz - info.rf_center_hz;
+        self.offset_hz = self.footprint.low_hz - info.rf_center_hz;
         self.segment += 1;
         self.anchor = info.start_utc;
         if self.paused.is_some() {
@@ -877,14 +878,12 @@ impl Session {
         slices
             .iter()
             .map(|config| {
-                let dial = info
-                    .rf_center_hz
-                    .checked_add(config.offset_hz)
-                    .ok_or("dial frequency overflow")?;
+                let footprint = usb_footprint(info.rf_center_hz, config.offset_hz)?;
+                let dial = footprint.low_hz;
                 Ok((
                     SliceCapture {
                         name: config.name.clone(),
-                        dial_hz: dial,
+                        footprint,
                         offset_hz: config.offset_hz,
                         mode: config.mode,
                         slice: UsbSlice::new(info.rate_hz, config.offset_hz)?,
@@ -1088,7 +1087,9 @@ impl Session {
                     }
                     let preferred = slices
                         .first()
-                        .map_or(outcome.info.rf_center_hz, |(slice, _)| slice.dial_hz);
+                        .map_or(outcome.info.rf_center_hz, |(slice, _)| {
+                            slice.footprint.low_hz
+                        });
                     capture_tx.send(SessionEvent::BandRetuned(outcome))?;
                     if let Some(runtime) = &mut monitor {
                         runtime.finish_band(outcome, preferred, &capture_tx)?;
@@ -1132,15 +1133,9 @@ impl Session {
         let (mut slices, decoders): (Vec<_>, Vec<_>) = slices.into_iter().unzip();
         let identities: Vec<_> = slices
             .iter()
-            .map(|slice| (slice.name.clone(), slice.mode, slice.dial_hz))
+            .map(|slice| (slice.name.clone(), slice.mode, slice.footprint.low_hz))
             .collect();
-        let footprints: Vec<_> = slices
-            .iter()
-            .map(|slice| crate::radio::RfFootprint {
-                low_hz: slice.dial_hz,
-                high_hz: slice.dial_hz + 3500,
-            })
-            .collect();
+        let footprints: Vec<_> = slices.iter().map(|slice| slice.footprint).collect();
         let queues: Vec<_> = (0..slices.len())
             .map(|_| (Mutex::new(Pending::default()), Condvar::new()))
             .collect();
