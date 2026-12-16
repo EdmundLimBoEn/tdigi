@@ -2,7 +2,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{path::PathBuf, process::ExitCode};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
-    config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
+    config::{
+        Config, Format, Profile, Slice, Source, load_config_cancellable, open_source, validate,
+    },
     decoder::Mode,
     dx_info,
     dxcc::CountryFile,
@@ -311,6 +313,10 @@ fn run(cli: Cli) -> Result<()> {
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
+    // A saved KiwiSDR preset can qualify the JS8 helpers during loading.
+    let cancel = Cancel::new();
+    let interrupt = cancel.clone();
+    ctrlc::set_handler(move || interrupt.cancel())?;
     let (mut config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
@@ -323,7 +329,7 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config(path)?
+                load_config_cancellable(path, &cancel)?
             } else {
                 let source = Source::File {
                     path: required(args.iq, "iq")?,
@@ -353,7 +359,7 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config(path)?
+                load_config_cancellable(path, &cancel)?
             } else {
                 required(args.source, "source")?;
                 let source = Source::RtlTcp {
@@ -389,9 +395,6 @@ fn run(cli: Cli) -> Result<()> {
     }
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
-    let cancel = Cancel::new();
-    let interrupt = cancel.clone();
-    ctrlc::set_handler(move || interrupt.cancel())?;
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
     log_source(&config.source, config.slices[0].offset_hz)?;
     if config.slices.len() > 1 {
@@ -434,12 +437,13 @@ fn run(cli: Cli) -> Result<()> {
         eprintln!("{stats:?}");
         return Ok(());
     }
-    let stats = match open_source(config.source, &cancel) {
+    let session = open_source(config.source, &cancel).and_then(|source| {
+        Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)
+    });
+    let stats = match session {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
-        Ok(source) => {
-            let session =
-                Session::new_multi_with_depth(source, &config.slices, &jt9, config.depth)?;
+        Ok(session) => {
             let progress = session.progress();
             let result = session.run_received(
                 &cancel,
@@ -518,6 +522,7 @@ fn run(cli: Cli) -> Result<()> {
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.is::<Cancelled>() => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("tdigi: {error}");
             ExitCode::FAILURE

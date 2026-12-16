@@ -1772,11 +1772,12 @@ impl Controller {
         let vfo = VfoState::initial(&*source, generation, effective.dial_hz);
         let view = ScopeView::full(info.rf_center_hz, info.rate_hz);
         let control = MonitorControl::default();
-        let session = Session::new_multi_with_depth(
+        let session = Session::new_multi_cancellable(
             source,
             &plan.config.slices,
             &effective.decoder_path,
             plan.config.depth,
+            cancel,
         )
         .map_err(|e| CommandError::new("Decoder", e, None))?;
         {
