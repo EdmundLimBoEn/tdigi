@@ -370,9 +370,14 @@ enum Command {
     Logged(Box<LoggedQso>),
 }
 
+struct Worker {
+    sender: SyncSender<Command>,
+    finished: Receiver<()>,
+}
+
 #[derive(Clone)]
 pub struct Broadcaster {
-    sender: Arc<Mutex<Option<SyncSender<Command>>>>,
+    worker: Arc<Mutex<Option<Worker>>>,
     status: Arc<Mutex<WsjtxStatus>>,
     interval: Duration,
 }
@@ -386,7 +391,7 @@ impl Default for Broadcaster {
 impl Broadcaster {
     pub fn with_interval(interval: Duration) -> Self {
         Self {
-            sender: Arc::default(),
+            worker: Arc::default(),
             status: Arc::default(),
             interval,
         }
@@ -396,18 +401,36 @@ impl Broadcaster {
         self.status.lock().unwrap().clone()
     }
 
+    /// After the last producer stops, drain queued events and send Close for
+    /// every client. Disconnecting works even when the command queue is full.
+    pub fn finish(self, timeout: Duration) -> Result<WsjtxStatus, RecvTimeoutError> {
+        let worker = self.worker.lock().unwrap().take();
+        if let Some(Worker { sender, finished }) = worker {
+            drop(sender);
+            finished.recv_timeout(timeout)?;
+        }
+        let mut status = self.status.lock().unwrap();
+        status.enabled = false;
+        status.target = None;
+        Ok(status.clone())
+    }
+
     fn submit(&self, command: Command) {
-        let mut sender = self.sender.lock().unwrap();
-        if sender.is_none() {
+        let mut worker = self.worker.lock().unwrap();
+        if worker.is_none() {
             if !matches!(command, Command::Configure(Some(_))) {
                 return;
             }
             let (tx, rx) = mpsc::sync_channel(QUEUE);
+            let (done, finished) = mpsc::channel();
             let status = self.status.clone();
             let interval = self.interval;
             if thread::Builder::new()
                 .name("wsjtx-udp".into())
-                .spawn(move || run(rx, status, interval))
+                .spawn(move || {
+                    run(rx, status, interval);
+                    let _ = done.send(());
+                })
                 .is_err()
             {
                 let mut status = self.status.lock().unwrap();
@@ -415,13 +438,19 @@ impl Broadcaster {
                 status.last_error = Some("WSJT-X UDP output could not start".into());
                 return;
             }
-            *sender = Some(tx);
+            *worker = Some(Worker {
+                sender: tx,
+                finished,
+            });
         }
-        let tx = sender.as_ref().expect("worker started");
+        let tx = &worker.as_ref().expect("worker started").sender;
         match tx.try_send(command) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => self.status.lock().unwrap().dropped += 1,
-            Err(TrySendError::Disconnected(_)) => *sender = None,
+            Err(TrySendError::Disconnected(_)) => {
+                self.status.lock().unwrap().dropped += 1;
+                *worker = None;
+            }
         }
     }
 

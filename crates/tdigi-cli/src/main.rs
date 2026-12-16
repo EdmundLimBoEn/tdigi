@@ -1,3 +1,5 @@
+mod wsjtx;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{path::PathBuf, process::ExitCode};
 use tdigi_core::{
@@ -33,6 +35,8 @@ enum M1 {
 
 #[derive(Args)]
 struct Common {
+    #[command(flatten)]
+    wsjtx: wsjtx::Options,
     #[arg(long = "disable-mode", value_enum)]
     disable_modes: Vec<ModeArg>,
     #[arg(long)]
@@ -295,19 +299,14 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
+    let disabled = common.disable_modes.clone();
+    let dx_enabled = common.dx_info;
+    let own_grid = common.own_grid.clone();
+    let udp = common.wsjtx.config()?;
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
@@ -405,12 +404,14 @@ fn run(cli: Cli) -> Result<()> {
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
         let source = MultiKiwiSource::from_config(&config.source, &config.slices)?;
-        let stats = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
+        let output = wsjtx::start(udp, live);
+        let result = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
             MultiKiwiEvent::Status(status) => eprintln!(
                 "{} {} Hz: {:?} {:?}",
                 status.receiver, status.center_hz, status.phase, status.error
             ),
             MultiKiwiEvent::Session(event) => {
+                output.on_event(&event);
                 if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
                     if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
                         (&countries, &record)
@@ -430,7 +431,8 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
             _ => {}
-        })?;
+        });
+        let stats = wsjtx::finish(output, result)?;
         eprintln!("{stats:?}");
         return Ok(());
     }
@@ -441,45 +443,55 @@ fn run(cli: Cli) -> Result<()> {
             let session =
                 Session::new_multi_with_depth(source, &config.slices, &jt9, config.depth)?;
             let progress = session.progress();
-            let result = session.run_received(
-                &cancel,
-                |record| match record {
-                    tdigi_core::session::ReceiveRecord::Digital(decode) => {
-                        if let Some(countries) = &countries {
-                            println!(
-                                "{decode}{}",
-                                dx_suffix(
-                                    &decode.message,
-                                    decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                    &own_grid,
-                                    countries
-                                )
-                            );
-                        } else {
-                            println!("{decode}");
-                        }
+            let output = wsjtx::start(udp, live);
+            let print_record = |record| match record {
+                tdigi_core::session::ReceiveRecord::Digital(decode) => {
+                    if let Some(countries) = &countries {
+                        println!(
+                            "{decode}{}",
+                            dx_suffix(
+                                &decode.message,
+                                decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
+                                &own_grid,
+                                countries
+                            )
+                        );
+                    } else {
+                        println!("{decode}");
                     }
-                    tdigi_core::session::ReceiveRecord::Text(record) => println!(
-                        "{} {} {} {} {} Hz {}",
-                        record.event.utc,
-                        record.mode,
-                        record.slice,
-                        record.dial_hz,
-                        record.event.audio_hz,
-                        record.event.text
-                    ),
-                    tdigi_core::session::ReceiveRecord::Cw(record) => println!(
-                        "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
-                        record.event.utc,
-                        record.slice,
-                        record.dial_hz,
-                        record.event.tone_hz,
-                        record.event.wpm,
-                        record.event.confidence,
-                        record.event.text
-                    ),
+                }
+                tdigi_core::session::ReceiveRecord::Text(record) => println!(
+                    "{} {} {} {} {} Hz {}",
+                    record.event.utc,
+                    record.mode,
+                    record.slice,
+                    record.dial_hz,
+                    record.event.audio_hz,
+                    record.event.text
+                ),
+                tdigi_core::session::ReceiveRecord::Cw(record) => println!(
+                    "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
+                    record.event.utc,
+                    record.slice,
+                    record.dial_hz,
+                    record.event.tone_hz,
+                    record.event.wpm,
+                    record.event.confidence,
+                    record.event.text
+                ),
+            };
+            let result = session.run_events(
+                &cancel,
+                |event| {
+                    use tdigi_core::session::SessionEvent;
+                    output.on_event(&event);
+                    match event {
+                        SessionEvent::Decode(record)
+                        | SessionEvent::DecodeInEpoch { record, .. } => print_record(record),
+                        SessionEvent::Diagnostic(diagnostic) => eprintln!("warning: {diagnostic}"),
+                        _ => {}
+                    }
                 },
-                |diagnostic| eprintln!("warning: {diagnostic}"),
                 None,
             );
             let delivery_stats = progress.snapshot();
@@ -497,7 +509,7 @@ fn run(cli: Cli) -> Result<()> {
                     }
                 }
             }
-            result?
+            wsjtx::finish(output, result)?
         }
     };
     eprintln!(
@@ -529,6 +541,41 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use tdigi_core::config::parse_config;
+
+    #[test]
+    fn udp_output_requires_a_destination_and_validates_before_capture() {
+        fn output(args: &[&str]) -> Result<Option<tdigi_core::wsjt_udp::broadcast::Config>> {
+            let cli = Cli::try_parse_from(
+                ["tdigi", "m1", "live"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )?;
+            let Command::M1 {
+                command: M1::Live(live),
+            } = cli.command
+            else {
+                unreachable!()
+            };
+            live.common.wsjtx.config()
+        }
+
+        assert!(output(&[]).unwrap().is_none());
+        for args in [
+            &["--wsjtx-id", "RX"][..],
+            &["--wsjtx-ttl", "2"],
+            &["--wsjtx-udp", "localhost:2237"],
+            &["--wsjtx-udp", "127.0.0.1:0"],
+            &["--wsjtx-udp", "0.0.0.0:2237"],
+            &["--wsjtx-udp", "[ff02::1]:2237"],
+            &["--wsjtx-udp", "127.0.0.1:2237", "--wsjtx-id", " "],
+            &["--wsjtx-udp", "239.1.2.3:2237", "--wsjtx-ttl", "0"],
+        ] {
+            assert!(output(args).is_err(), "{args:?}");
+        }
+        let config = output(&["--wsjtx-udp", "[::1]:2237"]).unwrap().unwrap();
+        assert!(config.target.ip().is_loopback());
+        assert!(config.de_call.is_empty() && config.de_grid.is_empty());
+    }
 
     #[test]
     fn live_config_receiver_log() {
