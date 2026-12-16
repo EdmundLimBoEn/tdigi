@@ -50,6 +50,8 @@ and 29 JavaScript tests.
 | --- | --- | ---: | --- | --- |
 | [#51 Run log](https://github.com/EdmundLimBoEn/tdigi/pull/51) | `7a47238` | 370 | 306 / 63 / 378 | Markdown link and log-only diff |
 | [#52 IC-705 CI-V](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 380 | 316 / 63 / 388 | 29 CI-V/Icom tests. The documented serial example read 14,074,000 Hz on a Linux pseudo-terminal. |
+| [#53 rigctld deadlines](https://github.com/EdmundLimBoEn/tdigi/pull/53) | `7a47238` | 371 | 307 / 63 / 379 | Three slow operations timed out, the next read reconnected, and a real Hamlib dummy round trip passed. |
+| [#54 Stalled-worker test](https://github.com/EdmundLimBoEn/tdigi/pull/54) | `7a47238` | 370 | 306 / 63 / 378 | 10 debug and 80 release runs passed, including 56 on one loaded CPU. Six more loaded runs passed for the held spectrum observer. |
 
 ## Progress
 
@@ -71,7 +73,6 @@ and 29 JavaScript tests.
   failed in both rounds (6/6). The FT8 callback hit a closed gate at
   `session.rs:2396` after 53–66 seconds. The gate times out 30 seconds
   after worker launch, including all preceding signal processing.
-
 - **16 Dec, instrumentation.** In one loaded run, the gate expired at
   30.003 seconds, after 108,000 of 192,000 samples. The FT8 callback
   arrived at 50.601 seconds. The test now watches capture progress and
@@ -105,8 +106,8 @@ and 29 JavaScript tests.
   Pausing just that test process for 250 ms after the watchdog started
   reproduced the same assertion on Linux. The start window can expire
   before the intended audio panic. The job passed on a single re-run of
-  unchanged commit `fdd48e3`. Six checks passed, with AppImage still running
-  at 12:54 UTC. The loopback test fix is independent of the IC-705 branch.
+  unchanged commit `fdd48e3`. All ten GitHub jobs passed by 13:13 UTC.
+  The loopback test fix is independent of the IC-705 branch.
 - **16 Dec, shared capture check.** The heavily loaded rtl_tcp verification
   also exposed a total-duration timeout while a spectrum observer was held.
   Three out of three runs on one busy CPU reproduced it. The worker branch
@@ -123,9 +124,41 @@ and 29 JavaScript tests.
 - **16 Dec, CLI live check.** The loopback rtl_tcp session emitted a
   heartbeat and FT8 status at 14,074,000 Hz. After Ctrl-C it sent Close
   and exited successfully. The local grid was absent from the datagrams.
+- **16 Dec, loopback timing.** The focused controller tests now keep the
+  scheduled start stable while the real watchdog still runs. A distinct
+  test advances past the late-start cutoff after the mock keys and checks
+  that no audio gets through. All 15 tests passed, including the panic
+  path in 100 loaded runs. An attempted repeat of the external pause on
+  the new test missed the much shorter watchdog lifetime.
+- **16 Dec, KiwiSDR load.** The lower-priority rtl_tcp verification exposed
+  three failures in tests unchanged from main. Two were the capture timers
+  above. The third was a mock server outpacing debug DSP, filling the TCP
+  buffer and disconnecting a healthy sibling. Reproduced twice on one CPU.
+  Limiting outstanding IQ with WebSocket Ping/Pong passed all nine related
+  tests and 4/4 loaded reconnect runs. Holding the status consumer until
+  the actual retry also passed 4/4 loaded runs. The changes are test-only.
+  Repeating rtl_tcp verification with normal scheduling, separately.
+- **16 Dec, USB filter.** Compared the original ring buffer with several
+  ways of doing the same convolution. Applying one tap across a block
+  preserved accumulation order and matched direct convolution at 2,000
+  samples. Output lengths, indices and hashes matched on 49 short and
+  irregular inputs in each build. In the isolated, optimized slice harness
+  the median CPU time over five runs fell from 1,302 to 151 ms at 12 kHz
+  and from 824 to 212 ms at 240 kHz. These measurements cover the slice
+  alone.
+- **16 Dec, release stress.** On the final worker commit the 30 serial
+  release runs took 35.57 s and all 50 loaded runs passed in 89.37 s.
+  The loaded runs used three concurrent instances competing on one CPU
+  with two busy processes. No retries or longer timeouts were needed.
+- **16 Dec, contact logging.** A valid local timestamp at the end of 9999
+  crossed into year 10000 in UTC. Contact validation accepted it and three
+  WSJT-X output paths panicked. Reproduced all four failures with focused
+  tests. Check the UTC range before queuing a contact and guard the wire
+  encoders separately. This work stays independent of the CLI UDP branch.
 
 ## Next
 
 Finish the workspace and release checks before publishing each branch.
-Investigate the KiwiSDR reconnect failure seen under load in the rtl_tcp
-workspace run. Keep protocol fixes separate from test scheduling changes.
+Check the CLI UDP path with both desktop and headless features, then continue through
+audio, parser and reconnect work. Retain separate worktrees only while
+needed and reuse their build caches for later branches.
