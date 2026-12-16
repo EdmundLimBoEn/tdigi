@@ -79,6 +79,14 @@ pub fn wsjtx_mode(mode: Mode) -> &'static str {
 }
 
 impl LoggedQso {
+    fn utc_times(&self) -> Option<(OffsetDateTime, OffsetDateTime)> {
+        let utc = |time: OffsetDateTime| {
+            time.checked_to_offset(UtcOffset::UTC)
+                .filter(|value| (1930..=9999).contains(&value.year()))
+        };
+        Some((utc(self.time_on)?, utc(self.time_off)?))
+    }
+
     pub fn validate(&self) -> crate::Result<()> {
         let texts = [
             &self.dx_call,
@@ -112,7 +120,10 @@ impl LoggedQso {
         if self.tx_frequency_hz == 0 {
             return Err("Logged QSO: invalid frequency".into());
         }
-        if self.time_off < self.time_on {
+        let (on, off) = self
+            .utc_times()
+            .ok_or("Use UTC dates from 1930 through 9999 for logged contacts.")?;
+        if off < on {
             return Err("Logged QSO: time off is before time on".into());
         }
         Ok(())
@@ -141,11 +152,14 @@ impl LoggedQso {
     }
 
     /// ADIF header plus one record, in WSJT-X's Logged ADIF field order.
+    /// Call `validate` before dispatch. An unrepresentable date returns an
+    /// empty payload, which the datagram encoder rejects.
     pub fn adif(&self, program_version: &str) -> String {
         let date = format_description!("[year][month][day]");
         let clock = format_description!("[hour][minute][second]");
-        let on = self.time_on.to_offset(UtcOffset::UTC);
-        let off = self.time_off.to_offset(UtcOffset::UTC);
+        let Some((on, off)) = self.utc_times() else {
+            return String::new();
+        };
         let stamp = |value: OffsetDateTime, format| value.format(format).unwrap_or_default();
         let (mode, submode) = adif_mode(self.mode);
         let freq = format!(
@@ -211,6 +225,37 @@ mod tests {
             exchange_received: "".into(),
             propagation_mode: "".into(),
         }
+    }
+
+    #[test]
+    fn utc_bounds_are_checked_before_dispatching_a_logged_contact() {
+        let mut data = serde_json::to_value(qso(Mode::Ft8)).unwrap();
+        data["timeOff"] = "9999-12-31T23:59:59-08:00".into();
+        let contact: LoggedQso = serde_json::from_value(data).unwrap();
+        assert!(contact.validate().is_err());
+        assert!(encode("TDIGI", &contact.message()).is_err());
+    }
+
+    #[test]
+    fn utc_bounds_cannot_produce_a_partial_adif_record() {
+        let mut contact = qso(Mode::Ft8);
+        contact.time_off = datetime!(9999-12-31 23:59:59 -08:00);
+        let adif = contact.adif("0.1.0");
+        assert!(encode("TDIGI", &Message::LoggedAdif(adif)).is_err());
+    }
+
+    #[test]
+    fn logged_dates_use_the_utc_year_at_both_adif_boundaries() {
+        let mut contact = qso(Mode::Ft8);
+        contact.time_on = datetime!(1930-01-01 00:30 +01:00);
+        assert!(contact.validate().is_err());
+        contact.time_on = datetime!(1929-12-31 23:30 -01:00);
+        contact.time_off = datetime!(9999-12-31 23:59:59 UTC);
+        contact.validate().unwrap();
+        let adif = contact.adif("0.1.0");
+        assert!(adif.contains("<qso_date:8>19300101 <time_on:6>003000"));
+        assert!(adif.contains("<qso_date_off:8>99991231 <time_off:6>235959"));
+        assert!(encode("TDIGI", &contact.message()).is_ok());
     }
 
     #[test]

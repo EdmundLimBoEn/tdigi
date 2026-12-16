@@ -200,6 +200,27 @@ fn datetime_bytes(value: OffsetDateTime) -> Vec<u8> {
 }
 
 #[test]
+fn utc_bounds_fail_without_writing_a_partial_datetime() {
+    let mut out = Writer::default();
+    out.u8(42);
+    let time = datetime!(9999-12-31 23:59:59.999_999 -08:00);
+    assert!(out.qdatetime_utc(time).is_err());
+    assert_eq!(out.into_bytes(), [42]);
+}
+
+#[test]
+fn utc_bounds_still_have_a_time_of_day() {
+    assert_eq!(
+        ms_since_midnight(datetime!(9999-12-31 23:59:59.999_999 -08:00)),
+        28_799_999
+    );
+    assert_eq!(
+        ms_since_midnight(datetime!(1969-12-31 23:59:59.999_999 UTC)),
+        86_399_999
+    );
+}
+
+#[test]
 fn qdatetime_julian_day_edges() {
     // Julian day numbers are independent constants, not derived from the encoder.
     let cases: &[(OffsetDateTime, [u8; 13])] = &[
