@@ -37,9 +37,13 @@ pub trait AudioSink: Send {
 
     /// At EOF the filter tail may be larger than a playback queue's remaining space.
     fn finish_with_tail(&mut self, epoch: u64, frames: &[f32], cancel: &Cancel) -> Result<()> {
-        let write = self.write_mono(epoch, frames);
+        let write = if cancel.is_cancelled() {
+            Ok(())
+        } else {
+            self.write_mono(epoch, frames).map(drop)
+        };
         if cancel.is_cancelled() {
-            self.invalidate(epoch + 1);
+            self.invalidate(epoch.saturating_add(1));
         }
         write.and(self.finish())
     }
