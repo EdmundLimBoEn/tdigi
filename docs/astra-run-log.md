@@ -57,6 +57,7 @@ and 29 JavaScript tests.
 | [#57 Stalled audio](https://github.com/EdmundLimBoEn/tdigi/pull/57) | `7a47238` | 372 | 306 / 63 / 380 | A real ALSA input with a stalled FIFO timed out in 5.83 s. Ctrl-C during a blocked read returned in 1.05 s. |
 | [#58 ADIF timestamps](https://github.com/EdmundLimBoEn/tdigi/pull/58) | `7a47238` | 372 | 308 / 63 / 380 | 15,442 date and time cases agreed with Python. An invalid replacement left both the old file and the in-memory contacts intact. |
 | [#59 rtl_tcp waits](https://github.com/EdmundLimBoEn/tdigi/pull/59) | `7a47238` | 372 | 308 / 63 / 380 | Three slow peers timed out in 5.02–5.23 s. Ctrl-C during connect returned in 5–7 ms. |
+| [#60 USB audio filter](https://github.com/EdmundLimBoEn/tdigi/pull/60) | `7a47238` | 371 | 307 / 63 / 379 | Matched the original float hashes at seven rates and decoded the same FT4 messages. Median replay CPU fell 35% at 12 kHz and 26% at 240 kHz. |
 
 ## Progress
 
@@ -245,8 +246,9 @@ and 29 JavaScript tests.
 - **16 Dec, session shutdown.** A fourth reproduction stranded the
   multi-Kiwi retry loop after a subscriber panic. The shared cancellation
   guard now covers those workers. All four cases passed 30 rounds on a
-  busy CPU. Broken stdout, closed stderr and a full output device also
-  returned the intended exit codes on a one-hour sparse recording.
+  busy CPU. The CLI kept decoding with closed stderr. Broken stdout
+  and a full output device stopped a one-hour sparse replay early with
+  exit codes 0 and 1 respectively.
 - **16 Dec, USB filtering.** Two real FT4 messages and the entire CLI
   output matched on all five paired runs per rate. Median process CPU
   fell from 1.49 s to 0.96 s at 12 kHz and 1.53 s to 1.13 s at 240 kHz.
@@ -262,11 +264,21 @@ and 29 JavaScript tests.
   accepted headers when later slots failed. Staged assembly preserved
   both headers without publishing the failed slot. The SoapySDR test
   module reported 19 receivers without activating a stream.
+- **16 Dec, CLI discovery.** An audio host scan failure produced the
+  same empty list as a successful search. A local CPAL fault injection
+  now gives exit 1 and an error. With the unmodified backend, a paced
+  virtual stereo input passed the frequency and shutdown checks.
+  Nine invalid SoapySDR requests opened no device. The live CW decoder
+  also shut down cleanly after a pipe closed on a local KiwiSDR stream.
+- **16 Dec, GitHub.** All ten checks passed for #55, #56 and #57. The
+  verification queue includes a boundary case where framing the last
+  valid FT8 slot advances the clock into year 10000, and the ADIF
+  convention for a station outside any DXCC entity.
 
 ## Next
 
-Finish the IC-705 follow-up, KiwiSDR fixture and USB filter checks. Verify
+Finish the IC-705 follow-up and KiwiSDR fixture checks. Verify
 contact logging, CLI audio, replay clock, session shutdown, decoder output,
 USB limits, CLI presets and output, ADIF boundaries, sample-less KiwiSDR
 frames and the parallel changes above. Keep three isolated full builds
-active. About 24 GiB remains free.
+active. About 23 GiB remains free.
