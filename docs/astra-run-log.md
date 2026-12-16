@@ -4,6 +4,7 @@ Started 16 December 2026 UTC on edserve. The starting point was `origin/main` at
 `7a47238`. Each change has its own branch from the current main and stays open
 for Edmund to review. This branch carries only the log. There are no merges,
 releases, tags, deployments, or hardware transmissions in this run.
+Follow [the log PR](https://github.com/EdmundLimBoEn/tdigi/pull/51) for updates.
 
 ## Plan
 
@@ -27,8 +28,8 @@ releases, tags, deployments, or hardware transmissions in this run.
   The initial scan found 17 open PRs. In particular, #32 and #44 already
   change live session delivery, #41 changes cancellation tests, #46 changes
   ADIF band limits and #31 changes radio registration. Keep their work separate.
-- Use Rust 1.100.1, the shared Cargo target from the contributor guide, and
-  local WSJT-X tools. Run the workspace build, tests, strict Clippy and
+- Use Rust 1.100.1, separate build directories under the shared Cargo target,
+  and local WSJT-X tools. Run the workspace build, tests, strict Clippy and
   formatting, plus Linux CI feature checks and direct exercises. Each PR
   records the commands, results, shared files and remaining gaps.
 - Keep test traffic local. A simulated serial device can verify protocol
@@ -37,23 +38,61 @@ releases, tags, deployments, or hardware transmissions in this run.
 - Inspect disk space between items. Never clean the shared target or another
   checkout. Avoid UI changes and log any new user-facing text for review.
 
+## Review queue
+
+All counts below are local Linux passes. The three release figures cover
+the non-desktop workspace, custom-protocol desktop, and full workspace
+with SoapySDR. Each PR gives its exact commands and untested areas.
+Every listed branch passed the build, formatting, strict Clippy checks
+and 29 JavaScript tests.
+
+| Change | Base | Debug workspace | Release tests | Direct check |
+| --- | --- | ---: | --- | --- |
+| [#51 Run log](https://github.com/EdmundLimBoEn/tdigi/pull/51) | `7a47238` | 370 | 306 / 63 / 378 | Markdown link and log-only diff |
+| [#52 IC-705 CI-V](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 380 | 316 / 63 / 388 | 29 CI-V/Icom tests. The documented serial example read 14,074,000 Hz on a Linux pseudo-terminal. |
+
 ## Progress
 
 - **16 Dec, planning.** Read the contributor guide, product and radio notes,
   CI workflows and open change lists. The checkout has no project AGENTS.md.
   Available disk space was 45 GiB. The baseline debug workspace passed
-  370 tests (18 ignored) and the desktop passed 29 JavaScript tests.
+  370 tests (18 ignored) and the desktop passed 29 JavaScript tests. The
+  release builds passed 306 tests without the desktop, 63 desktop tests
+  with the custom protocol, and 378 workspace tests with SoapySDR enabled.
+  Formatting, strict Clippy, dependency notices and the fetch test passed.
 - **16 Dec, IC-705 scope.** The existing model entry lacks a default address.
   [Icom's reference](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf)
   describes relative VFO selection and one data flag. Use a separate CAT
   adapter and share the CI-V bus. No new PTT provider or sample source.
+  The simulated wire exercised fragmented frames, echoes, rejection,
+  corrupt BCD, collision and timeout recovery. No physical IC-705 tested.
 - **16 Dec, load reproduction.** On unmodified main, three concurrent debug
   copies of the stalled-worker test sharing one CPU with two busy processes
   failed in both rounds (6/6). The FT8 callback hit a closed gate at
   `session.rs:2396` after 53–66 seconds. The gate times out 30 seconds
   after worker launch, including all preceding signal processing.
 
+- **16 Dec, instrumentation.** In one loaded run, the gate expired at
+  30.003 seconds, after 108,000 of 192,000 samples. The FT8 callback
+  arrived at 50.601 seconds. The test now watches capture progress and
+  keeps the worker stalled until the expected FT8 decode arrives. The
+  same six loaded runs passed. Production session behavior is unchanged.
+- **16 Dec, build isolation.** Discarded a repeat stress batch after
+  checking the test list showed Cargo had reused another checkout's
+  executable. Rebuilt, checked and copied the binary before repeating
+  the experiment. Each concurrently tested checkout now gets its own
+  target directory under the shared cache.
+- **16 Dec, rigctld.** A local server answering each command in 250 ms
+  returned a successful state after 1.25 s on main despite a 400 ms
+  timeout. A common deadline now bounds multi-command operations. The
+  slow server, reconnect and real Hamlib dummy tests passed.
+- **16 Dec, rtl_tcp.** On main, a trickle of bytes kept the CLI running
+  beyond 6.6 s during the header, settling and live reads. With a fixed
+  five-second budget for each stage, all three loopback cases stopped in
+  5.04–5.27 s. All 14 source tests passed.
+
 ## Next
 
-Verify the IC-705 driver on a simulated wire, then change the test gate and
-repeat the same load experiment.
+Finish the worker, rigctld and rtl_tcp verification runs. Test silent audio
+callbacks separately from #29's queue overflow work. Give the CLI explicit
+opt-in WSJT-X UDP output using the desktop's existing protocol code.
