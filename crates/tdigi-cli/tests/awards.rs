@@ -150,3 +150,72 @@ slices: [{name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}]
     assert_eq!(fs::read_to_string(log).unwrap(), adif);
     assert!(!dir.path().join("awards.json").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn js8_awards_use_complete_frame_senders_instead_of_free_text() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let helper = dir.path().join("js8");
+    fs::write(&helper, r#"#!/bin/sh
+case "$1" in
+  --version) echo 'tdigi-js8-text 2.2.0 protocol 2' ;;
+  -h) echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats' ;;
+  -8)
+    for wav do :; done
+    if test "$wav" = 261204_120000.wav; then
+      echo '120000  -5  0.0 1500 A  tYuMzodwMXfN         1   '
+      echo '<DecodeFinished>   1'
+    else
+      echo '120006  -5  0.0 1200 C  DATA00000001         3   '
+      echo '120006  -5  0.0 1500 C  2URtg4DOPiD1         3   '
+      echo '120006  -5  0.0 1800 C  2URtg4DOPiD1         ?   '
+      echo '<DecodeFinished>   3'
+    fi ;;
+  *) case "$3" in
+    DATA00000001) echo '{"kind":4,"message":"CQ K1ABC FN42","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+    2URtg4DOPiD1) echo '{"kind":0,"message":"K1ABC: @ALLCALL CQ DX FN42 ","compound":"K1ABC","from":"","to":"","command":"","extra":"","checksum":0,"cq":true}' ;;
+    *) exit 1 ;;
+  esac ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(dir.path().join("log.adi"),
+        "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1200<BAND:3>20m<MODE:4>MFSK<SUBMODE:3>JS8<QSL_RCVD:1>Y<EOR>").unwrap();
+    fs::write(dir.path().join("slot.iq"), vec![0; 6 * 12_000 * 4]).unwrap();
+    fs::write(dir.path().join("replay.yaml"), r#"swl: true
+source: {type: file, path: slot.iq, format: s16le, rate: 12000, freq_hz: 14078000, start_utc: "2026-12-04T12:00:06Z"}
+slices: [{name: js8, mode: JS8Turbo, offset_hz: 0, decoder: js8call}]
+"#).unwrap();
+    let output = tdigi("replay")
+        .current_dir(dir.path())
+        .env("TDIGI_JS8", &helper)
+        .env("TDIGI_JS8_TEXT", &helper)
+        .args(["--config", "replay.yaml", "--awards-adif", "log.adi"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8(output.stdout).unwrap();
+    let rows: Vec<_> = text
+        .lines()
+        .map(|line| {
+            (
+                line.split_whitespace().nth(3).unwrap(),
+                line.split_whitespace().last().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("1200", "award=unknown"),
+            ("1500", "award=confirmed"),
+            ("1800", "award=unknown")
+        ]
+    );
+}

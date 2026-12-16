@@ -5,7 +5,7 @@ use tdigi_core::{
     bands,
     decoder::Mode,
     dxcc::CountryFile,
-    reporter::valid_call,
+    reporter::{parse_message, valid_call},
 };
 
 pub(super) fn load(path: &Path, countries: &CountryFile) -> Result<AwardIndex> {
@@ -46,23 +46,34 @@ fn band(dial_hz: i64, df_hz: u32) -> Option<&'static str> {
 pub(super) fn label(
     index: &AwardIndex,
     countries: &CountryFile,
-    sender: Option<&str>,
     decode: &Decode,
 ) -> Option<&'static str> {
-    let sender = sender.filter(|call| valid_call(call))?;
-    let code = countries.lookup(sender)?.dxcc_code?;
-    let band = band(decode.dial_hz, decode.df_hz)?;
-    let mode = match decode.mode {
-        Mode::Ft8 => "FT8",
-        Mode::Ft4 => "FT4",
+    // JS8 free text can resemble an FT8 exchange without identifying its sender.
+    let parsed;
+    let (sender, mode) = match decode.mode {
+        Mode::Ft8 | Mode::Ft4 => {
+            parsed = parse_message(&decode.message)?;
+            (
+                parsed.sender.as_str(),
+                if decode.mode == Mode::Ft8 {
+                    "FT8"
+                } else {
+                    "FT4"
+                },
+            )
+        }
         mode if mode.js8_speed().is_some() => {
-            if decode.low_confidence || decode.js8.as_ref().is_some_and(|m| !m.complete) {
+            let meta = decode.js8.as_ref()?;
+            let sender = meta.sender.as_deref()?;
+            if !meta.complete || decode.low_confidence || !valid_call(sender) {
                 return None;
             }
-            "JS8"
+            (sender, "JS8")
         }
         _ => return None,
     };
+    let code = countries.lookup(sender)?.dxcc_code?;
+    let band = band(decode.dial_hz, decode.df_hz)?;
     let status = index.status(code, band, mode);
     // As in ui/highlights.js, entity confirmation takes priority over a new pair.
     Some(if !status.entity_worked {
@@ -104,7 +115,7 @@ mod tests {
     }
 
     #[test]
-    fn js8_speeds_match_the_adif_submode() {
+    fn ft8_text_alone_cannot_identify_a_js8_sender() {
         let countries = CountryFile::bundled();
         let mut store = AwardStore::default();
         let log = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1200<BAND:2>6m\
@@ -119,15 +130,10 @@ mod tests {
         )
         .unwrap()
         .remove(0);
+        assert_eq!(label(&index, &countries, &decode), Some("new_mode"));
         for mode in [Mode::Js8, Mode::Js8Fast, Mode::Js8Turbo, Mode::Js8Slow] {
             decode.mode = mode;
-            assert_eq!(
-                label(&index, &countries, Some("K1ABC"), &decode),
-                Some("confirmed")
-            );
+            assert_eq!(label(&index, &countries, &decode), None);
         }
-        assert_eq!(label(&index, &countries, Some("K"), &decode), None);
-        decode.low_confidence = true;
-        assert_eq!(label(&index, &countries, Some("K1ABC"), &decode), None);
     }
 }
