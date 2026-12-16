@@ -615,6 +615,38 @@ enum Samples {
 }
 
 impl Samples {
+    fn activate_checked(
+        device: &Device,
+        channel: usize,
+        selector: &DeviceDescriptor,
+        caps: &Capabilities,
+        rate: u32,
+        freq_hz: i64,
+        cancel: &Cancel,
+    ) -> Result<Self> {
+        let verify = || -> Result<()> {
+            check_cancel(cancel)?;
+            check_readback(
+                "sample rate",
+                f64::from(rate),
+                device.sample_rate(Rx, channel)?,
+            )?;
+            check_cancel(cancel)?;
+            check_readback(
+                "center frequency",
+                freq_hz as f64,
+                device.frequency(Rx, channel)?,
+            )?;
+            check_cancel(cancel)
+        };
+        // Some drivers apply settings only when the stream starts. Reject a bad
+        // preflight before activation and recheck before retaining any samples.
+        verify()?;
+        let stream = Self::activate(device, channel, selector, caps, cancel)?;
+        verify()?;
+        Ok(stream)
+    }
+
     fn activate(
         device: &Device,
         channel: usize,
@@ -758,18 +790,8 @@ impl SoapySource {
         tune_rf(&device, selector, channel, freq_hz)?;
         check_cancel(cancel)?;
         let gain_db = configure_gain(&device, selector, channel, &caps, gain)?;
-        check_readback(
-            "sample rate",
-            f64::from(rate),
-            device.sample_rate(Rx, channel)?,
-        )?;
-        check_readback(
-            "center frequency",
-            freq_hz as f64,
-            device.frequency(Rx, channel)?,
-        )?;
-        check_cancel(cancel)?;
-        let stream = Samples::activate(&device, channel, selector, &caps, cancel)?;
+        let stream =
+            Samples::activate_checked(&device, channel, selector, &caps, rate, freq_hz, cancel)?;
         let mut source = Self {
             info: SourceInfo {
                 rate_hz: rate,
@@ -882,23 +904,13 @@ impl IqSource for SoapySource {
         }
         check_cancel(cancel)?;
         tune_rf(&self.device, &self.selector, self.channel, hz)?;
-        check_cancel(cancel)?;
-        check_readback(
-            "sample rate",
-            f64::from(self.info.rate_hz),
-            self.device.sample_rate(Rx, self.channel)?,
-        )?;
-        check_readback(
-            "center frequency",
-            hz as f64,
-            self.device.frequency(Rx, self.channel)?,
-        )?;
-        check_cancel(cancel)?;
-        self.stream = Some(Samples::activate(
+        self.stream = Some(Samples::activate_checked(
             &self.device,
             self.channel,
             &self.selector,
             &self.caps,
+            self.info.rate_hz,
+            hz,
             cancel,
         )?);
         self.info.rf_center_hz = hz;
