@@ -7,6 +7,8 @@ use crate::{
 use num_complex::Complex32;
 use time::OffsetDateTime;
 
+pub(super) const AUDIO_INTERRUPTED: &str = "Audio interrupted. Restart capture.";
+
 /// The caller supplies the actual dial and sample-clock origin. AF is not a
 /// hardware IQ spectrum; the real-valued signal is used only to feed the
 /// existing USB audio extraction path at offset zero.
@@ -66,7 +68,7 @@ impl IqSource for AudioDecodeSource {
             return Ok(None);
         };
         if block.first_index != self.next_index || block.samples.is_empty() {
-            return Err("Audio interrupted. Restart capture.".into());
+            return Err(AUDIO_INTERRUPTED.into());
         }
         if block.samples.iter().any(|sample| !sample.is_finite()) {
             return Err("Invalid audio sample. Restart capture.".into());
