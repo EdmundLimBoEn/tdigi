@@ -1698,8 +1698,9 @@ impl Controller {
                 if cancel.is_cancelled() || inner.state.session_id != generation {
                     return Ok(SessionStats::default());
                 }
-                inner.reporter.configure(None).map_err(settings_error)?;
-                inner.settings = plan.imported_settings.clone().expect("path input settings");
+                let (plan, candidate) = select_runtime(&inner.settings, plan)?;
+                inner.settings = candidate;
+                inner.configure_reporter()?;
                 inner.apply(plan.clone());
                 inner.state.session_requested = inner.state.requested.clone();
                 inner.state.session_revision = Some(inner.state.plan_revision);
@@ -2625,6 +2626,92 @@ mod tests {
                 .map(|r| r.sequence)
                 .collect::<Vec<_>>(),
             (491..=500).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn replay_import_keeps_local_decoder_and_disables_reporting() {
+        use std::net::UdpSocket;
+        use tdigi_core::wsjt_udp::encode::{CLOSE, HEARTBEAT};
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let profile = dir.join("config.yaml");
+        let replay = dir.join("replay.yaml");
+        let fallback = dir.join("local-jt9");
+        let local = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let imported = UdpSocket::bind("127.0.0.1:0").unwrap();
+        local
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        imported.set_nonblocking(true).unwrap();
+        let receive_kind = || {
+            let mut packet = [0; 2048];
+            let (len, _) = local.recv_from(&mut packet).unwrap();
+            u32::from_be_bytes(packet[..len][8..12].try_into().unwrap())
+        };
+
+        let save = |path: &Path, mut settings: Settings, decoder: PathBuf, target: &UdpSocket| {
+            settings.decode.fallback_path = Some(decoder);
+            settings.station.grid = "FN42".into();
+            let consent = &mut settings.reporting.psk_reporter;
+            consent.enabled = true;
+            consent.confirmed_call = settings.station.call.clone();
+            consent.confirmed_grid = settings.station.grid.clone();
+            let target = target.local_addr().unwrap();
+            settings.reporting.wsjtx_udp.enabled = true;
+            settings.reporting.wsjtx_udp.host = target.ip().to_string();
+            settings.reporting.wsjtx_udp.port = target.port();
+            SettingsFile::load(path).unwrap().save(settings).unwrap();
+        };
+        let mut owned = Settings::default();
+        owned.station.call = "N1DQ".into();
+        save(&profile, owned, fallback.clone(), &local);
+        let original = fs::read(&profile).unwrap();
+        let recording = Settings::parse(
+            &include_str!("../../../examples/m1-file.yaml")
+                .replace("../demo-iq/sample.cf32", "sample.cf32"),
+        )
+        .unwrap();
+        save(&replay, recording, dir.join("imported-jt9"), &imported);
+        fs::write(dir.join("sample.cf32"), vec![0u8; 2048 * 8]).unwrap();
+        discovery::tests::create(&dir.join("decoders/ws").join(discovery::BASENAME));
+
+        let controller = Controller::default()
+            .with_settings_smoke(true)
+            .with_offline_reporter(true);
+        controller.configure_startup(profile.clone());
+        assert!(controller.settings_view().reporter.enabled);
+        assert_eq!(receive_kind(), HEARTBEAT);
+        controller
+            .start(replay.clone(), None, dir.into(), true)
+            .unwrap();
+        wait_until(|| !controller.status().phase.active());
+        let state = controller.status();
+        assert_eq!(state.phase, Phase::Finished, "{:?}", state.last_error);
+        assert!(state.slice_states.contains_key("ft8"));
+        let view = controller.settings_view();
+        assert_eq!(view.settings.imported_config, Some(replay));
+        assert!(!view.settings.reporting.psk_reporter.enabled);
+        assert!(!view.settings.reporting.wsjtx_udp.enabled);
+        assert!(!view.reporter.enabled);
+        assert!(!view.wsjtx.enabled, "{:?}", view.wsjtx);
+        assert!(view.wsjtx.target.is_none());
+        assert_eq!(view.settings.decode.fallback_path.as_ref(), Some(&fallback));
+        assert_eq!(
+            state.session_requested.unwrap().decoder_fallback,
+            Some(fallback)
+        );
+        assert_eq!(fs::read(profile).unwrap(), original);
+
+        wait_until(|| {
+            let kind = receive_kind();
+            assert!(matches!(kind, HEARTBEAT | CLOSE));
+            kind == CLOSE
+        });
+        assert_eq!(
+            imported.recv_from(&mut [0; 2048]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
         );
     }
 
