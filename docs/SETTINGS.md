@@ -14,6 +14,12 @@ enabled rows against the selected source's center/rate; explicit plans remain
 explicit. The runtime configuration does not persist derived offsets for a band
 plan. Default frequency tables are version-1 data, not mutable network data.
 
+For a `band` plan, an enabled working-frequency row can select `JS8Call`
+(Normal), `JS8Fast`, `JS8Turbo` or `JS8Slow`. Add one row per desired speed.
+Speeds can share a dial. Each has its own decoder and slot timing. Hiding
+JS8Call hides all four speeds. The [JS8 helpers](../helpers/js8/README.md)
+must be installed to receive those rows. The default rows are unchanged.
+
 The public PSK Reporter option is off by default. It requires a saved station
 callsign, Maidenhead locator and explicit opt-in; the confirmation is bound to
 that identity. Imported files cannot grant consent. The exporter only accepts

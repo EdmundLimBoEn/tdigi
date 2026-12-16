@@ -797,14 +797,24 @@ impl Settings {
                     .into_iter()
                     .filter(|r| r.enabled)
                     .map(|row| {
+                        // The display name is JS8Call for every speed, even when
+                        // several profiles share a dial and need separate state.
+                        let (name, decoder) = match row.mode {
+                            Mode::Js8 => ("js8".into(), "js8call"),
+                            Mode::Js8Fast => ("js8-fast".into(), "js8call"),
+                            Mode::Js8Turbo => ("js8-turbo".into(), "js8call"),
+                            Mode::Js8Slow => ("js8-slow".into(), "js8call"),
+                            Mode::Cw => ("cw".into(), "cw"),
+                            mode => (mode.to_string().to_ascii_lowercase(), "jt9"),
+                        };
                         Ok(Slice {
-                            name: row.mode.to_string().to_ascii_lowercase(),
+                            name,
                             mode: row.mode,
                             offset_hz: row
                                 .dial_hz
                                 .checked_sub(center)
                                 .ok_or("dial frequency overflow")?,
-                            decoder: if row.mode == Mode::Cw { "cw" } else { "jt9" }.into(),
+                            decoder: decoder.into(),
                         })
                     })
                     .collect::<Result<Vec<_>>>()?
@@ -1587,6 +1597,38 @@ receive_plan:
                 .kiwi_slices(20, Some(Mode::Ft4), 12000, true)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn band_plan_keeps_js8_profiles_distinct_at_the_same_dial() {
+        let document = r#"
+version: 1
+swl: true
+source: {type: rtl_tcp, endpoint: "127.0.0.1:1", receiver_profile: tuner, rate: 240000, freq_hz: 14050000}
+receive_plan: {kind: band, meters: 20}
+working_frequencies:
+  - {region: 3, meters: 20, mode: JS8,      dial_hz: 14078000, enabled: true}
+  - {region: 3, meters: 20, mode: JS8Fast,  dial_hz: 14078000, enabled: true}
+  - {region: 3, meters: 20, mode: JS8Turbo, dial_hz: 14078000, enabled: true}
+  - {region: 3, meters: 20, mode: JS8Slow,  dial_hz: 14079000, enabled: true}
+"#;
+        let mut settings = Settings::parse(document).unwrap();
+        let runtime = settings.runtime().unwrap();
+        for (mode, offset) in [
+            (Mode::Js8, 28_000),
+            (Mode::Js8Fast, 28_000),
+            (Mode::Js8Turbo, 28_000),
+            (Mode::Js8Slow, 29_000),
+        ] {
+            let slice = runtime.slices.iter().find(|s| s.mode == mode).unwrap();
+            assert_eq!(slice.offset_hz, offset);
+            assert_eq!(slice.decoder, "js8call");
+        }
+        settings.decode.hidden_modes.push(Mode::Js8);
+        let visible = settings.runtime().unwrap();
+        let modes: Vec<_> = visible.slices.iter().map(|s| s.mode).collect();
+        assert_eq!(modes, [Mode::Ft8, Mode::Ft4, Mode::Cw]);
+        assert!(Settings::parse(&document.replace("JS8Fast", "JS8Call")).is_err());
     }
 
     #[test]
