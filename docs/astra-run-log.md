@@ -41,9 +41,19 @@ releases, tags, deployments, or hardware transmissions in this run.
 
 - **16 Dec, planning.** Read the contributor guide, product and radio notes,
   CI workflows and open change lists. The checkout has no project AGENTS.md.
-  Available disk space was 45 GiB. No code changes yet.
+  Available disk space was 45 GiB. The baseline debug workspace passed
+  370 tests (18 ignored) and the desktop passed 29 JavaScript tests.
+- **16 Dec, IC-705 scope.** The existing model entry lacks a default address.
+  [Icom's reference](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf)
+  describes relative VFO selection and one data flag. Use a separate CAT
+  adapter and share the CI-V bus. No new PTT provider or sample source.
+- **16 Dec, load reproduction.** On unmodified main, three concurrent debug
+  copies of the stalled-worker test sharing one CPU with two busy processes
+  failed in both rounds (6/6). The FT8 callback hit a closed gate at
+  `session.rs:2396` after 53–66 seconds. The gate times out 30 seconds
+  after worker launch, including all preceding signal processing.
 
 ## Next
 
-Start with the IC-705. Confirm what the existing model table actually enables
-before choosing the control and receive paths.
+Verify the IC-705 driver on a simulated wire, then change the test gate and
+repeat the same load experiment.
