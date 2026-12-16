@@ -812,7 +812,34 @@ struct PreparedBand {
 }
 
 #[cfg(test)]
-type ContinuousGate = Box<dyn FnOnce() -> Result<()> + Send>;
+enum GateEvent {
+    CaptureProgress,
+    Release,
+}
+
+#[cfg(test)]
+struct CaptureGate {
+    events: mpsc::Receiver<GateEvent>,
+    timeout: std::time::Duration,
+}
+
+#[cfg(test)]
+impl CaptureGate {
+    fn new(timeout: std::time::Duration) -> (mpsc::Sender<GateEvent>, Self) {
+        let (sender, events) = mpsc::channel();
+        (sender, Self { events, timeout })
+    }
+
+    fn wait(&self) -> Result<()> {
+        // Debug DSP can be slow. Only a lack of progress should trip this timeout.
+        loop {
+            match self.events.recv_timeout(self.timeout)? {
+                GateEvent::CaptureProgress => {}
+                GateEvent::Release => return Ok(()),
+            }
+        }
+    }
+}
 
 /// A single-use decoding session. Running it consumes the source and DSP state.
 pub struct Session {
@@ -822,7 +849,7 @@ pub struct Session {
     depth: Depth,
     slices: DecoderSlices,
     #[cfg(test)]
-    continuous_gate: Option<ContinuousGate>,
+    continuous_gate: Option<CaptureGate>,
 }
 
 impl Session {
@@ -1126,7 +1153,7 @@ impl Session {
         capture_tx: &EventSender<'_>,
         observer: &mut Option<&mut SpectrumObserver<'_>>,
         monitor: &mut Option<monitor::Runtime>,
-        #[cfg(test)] continuous_gate: &mut Option<ContinuousGate>,
+        #[cfg(test)] continuous_gate: &mut Option<CaptureGate>,
     ) -> Result<Option<PreparedBand>> {
         let progress = capture_tx.progress;
         // Earlier epochs' workers have been joined; whatever they left queued is gone.
@@ -1159,7 +1186,7 @@ impl Session {
                     scope.spawn(move || -> Result<()> {
                         let Some(mut decoder) = decoder else {
                             #[cfg(test)]
-                            if let Some(wait) = gate { wait()?; }
+                            if let Some(gate) = gate { gate.wait()?; }
                             return continuous_worker(queue, cancel, &tx, (slice, mode, dial_hz), live);
                         };
                         let result = (|| {
@@ -2341,10 +2368,6 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
 
     #[test]
     fn stalled_continuous_worker_drops_its_audio_without_stalling_ft8() {
-        enum GateEvent {
-            CaptureProgress,
-            Ft8Decoded,
-        }
         struct LiveBlocks {
             blocks: u64,
             events: mpsc::Sender<GateEvent>,
@@ -2392,22 +2415,14 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
             offset_hz: -5000,
             decoder: "psk31".into(),
         };
-        let (events, gate) = mpsc::channel();
+        let (events, gate) = CaptureGate::new(std::time::Duration::from_secs(30));
         let source = LiveBlocks {
             blocks: 0,
             events: events.clone(),
         };
         let mut session = Session::new_multi(Box::new(source), &slices, &decoder).unwrap();
         let progress = session.progress();
-        session.continuous_gate = Some(Box::new(move || {
-            // Debug DSP can take over 30 seconds. Bound the wait between signs of progress.
-            loop {
-                match gate.recv_timeout(std::time::Duration::from_secs(30))? {
-                    GateEvent::CaptureProgress => {}
-                    GateEvent::Ft8Decoded => return Ok(()),
-                }
-            }
-        }));
+        session.continuous_gate = Some(gate);
         let mut received = false;
         let error = session
             .run_received(
@@ -2418,7 +2433,7 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
                         assert!(progress.snapshot().audio_blocks_dropped_by_slice["psk"] > 0);
                         assert_eq!(record.slice, "ft8");
                         assert_eq!(record.mode, Mode::Ft8);
-                        events.send(GateEvent::Ft8Decoded).unwrap();
+                        events.send(GateEvent::Release).unwrap();
                         received = true;
                     }
                 },

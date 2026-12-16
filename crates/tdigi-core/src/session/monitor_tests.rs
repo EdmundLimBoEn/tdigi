@@ -78,7 +78,7 @@ fn live_capture_reads_through_vfo_changes_with_subscriber_held() {
     let control = MonitorControl::default();
     let commands = control.clone();
     let (started, held) = mpsc::channel();
-    let (complete, completed) = mpsc::channel();
+    let (events, gate) = CaptureGate::new(TIMEOUT);
     let mut reads = 0;
     let count = EVENT_CAPACITY * 4;
     const SAMPLES_PER_CHANGE: usize = 64;
@@ -89,10 +89,11 @@ fn live_capture_reads_through_vfo_changes_with_subscriber_held() {
                 held.recv_timeout(TIMEOUT)?;
             }
             if reads == count {
-                complete.send(())?;
+                events.send(GateEvent::Release)?;
                 cancel.cancel();
                 return Ok(None);
             }
+            events.send(GateEvent::CaptureProgress)?;
             commands.listen(
                 reads as u64 + 1,
                 false,
@@ -115,9 +116,7 @@ fn live_capture_reads_through_vfo_changes_with_subscriber_held() {
             |event| {
                 if let Some(started) = started.take() {
                     started.send(()).unwrap();
-                    completed
-                        .recv_timeout(TIMEOUT)
-                        .expect("capture blocked on VFO delivery");
+                    gate.wait().expect("capture blocked on VFO delivery");
                 }
                 if let SessionEvent::VfoState(vfo) = event {
                     revisions.push(vfo.revision);
@@ -134,7 +133,7 @@ fn live_capture_reads_through_vfo_changes_with_subscriber_held() {
 #[test]
 fn file_capture_with_listen_off_finishes_reading_while_scope_is_held() {
     let (started, held) = mpsc::channel();
-    let (complete, completed) = mpsc::channel();
+    let (events, gate) = CaptureGate::new(TIMEOUT);
     let mut reads = 0;
     let source = Source {
         live: false,
@@ -143,9 +142,10 @@ fn file_capture_with_listen_off_finishes_reading_while_scope_is_held() {
                 held.recv_timeout(TIMEOUT)?;
             }
             if reads == 32 {
-                complete.send(())?;
+                events.send(GateEvent::Release)?;
                 return Ok(None);
             }
+            events.send(GateEvent::CaptureProgress)?;
             let next = block(reads);
             reads += 1;
             Ok(Some(next))
@@ -156,9 +156,7 @@ fn file_capture_with_listen_off_finishes_reading_while_scope_is_held() {
     monitor.observer = Box::new(move |_, _, _, _, _| {
         if let Some(started) = started.take() {
             started.send(()).unwrap();
-            completed
-                .recv_timeout(TIMEOUT)
-                .expect("scope blocked file capture");
+            gate.wait().expect("scope blocked file capture");
         }
     });
     let stats = session
