@@ -186,7 +186,7 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | Key | Context |
 | --- | --- |
 | `radio.audio.invalid_dial` | The audio source has no positive radio dial frequency. |
-| `radio.audio.discontinuous_block` | The audio stream returns an empty block or a gap in sample indices. |
+| `radio.audio.discontinuous_block` | The audio stream returns an empty block, skips sample indices or resumes after a break in the capture clock. |
 | `radio.audio.nonfinite_sample` | The audio stream contains a non-finite sample. |
 | `radio.audio.timeline_overflow` | The audio sample counter exceeds its supported range. |
 | `radio.audio.nonzero_offset` | An audio receive slice specifies an RF offset instead of the radio dial. |
