@@ -42,8 +42,7 @@ pub struct UsbSlice {
     output: Vec<Vec<f32>>,
     filled: usize,
     taps: [Complex32; FIR_LEN],
-    ring: [Complex32; FIR_LEN],
-    ring_index: usize,
+    history: [Vec<f32>; 2],
     next_input: u64,
     next_audio: u64,
     skip: usize,
@@ -62,6 +61,7 @@ impl UsbSlice {
         let skip = resampler.output_delay() + FIR_DELAY;
         let input = resampler.input_buffer_allocate(true);
         let output = resampler.output_buffer_allocate(true);
+        let history = std::array::from_fn(|_| vec![0.0; FIR_LEN - 1 + output[0].len()]);
         let fs = i64::from(rate_hz);
         Ok(Self {
             rate_hz,
@@ -77,8 +77,7 @@ impl UsbSlice {
             output,
             filled: 0,
             taps: usb_taps(),
-            ring: [Complex32::default(); FIR_LEN],
-            ring_index: 0,
+            history,
             next_input: 0,
             next_audio: 0,
             skip,
@@ -181,18 +180,8 @@ impl UsbSlice {
         self.filled = 0;
         let limit = self.audio_limit()?;
 
-        for k in 0..written {
-            self.ring[self.ring_index] = Complex32::new(self.output[0][k], self.output[1][k]);
-            let mut real = 0.0;
-            for (tap, iq) in self.taps.iter().zip(
-                self.ring[..=self.ring_index]
-                    .iter()
-                    .rev()
-                    .chain(self.ring[self.ring_index + 1..].iter().rev()),
-            ) {
-                real += tap.re * iq.re - tap.im * iq.im;
-            }
-            self.ring_index = (self.ring_index + 1) % FIR_LEN;
+        self.filter_usb(written);
+        for &real in &self.output[0][..written] {
             if self.skip > 0 {
                 self.skip -= 1;
             } else if self.next_audio < limit {
@@ -204,6 +193,27 @@ impl UsbSlice {
             }
         }
         Ok(())
+    }
+
+    // Keep the previous FIR_LEN - 1 samples ahead of the input block.
+    // Accumulate one tap across adjacent outputs so the compiler can vectorize
+    // without changing the order of the floating-point sum for any sample.
+    fn filter_usb(&mut self, written: usize) {
+        for (history, channel) in self.history.iter_mut().zip(&self.output) {
+            history[FIR_LEN - 1..FIR_LEN - 1 + written].copy_from_slice(&channel[..written]);
+        }
+        let filtered = &mut self.output[0][..written];
+        filtered.fill(0.0);
+        for (tap, offset) in self.taps.iter().zip((0..FIR_LEN).rev()) {
+            let i = &self.history[0][offset..offset + written];
+            let q = &self.history[1][offset..offset + written];
+            for k in 0..written {
+                filtered[k] += tap.re * i[k] - tap.im * q[k];
+            }
+        }
+        for history in &mut self.history {
+            history.copy_within(written..written + FIR_LEN - 1, 0);
+        }
     }
 }
 
@@ -293,6 +303,38 @@ mod tests {
             .map(|(n, value)| *value * tone(n, AUDIO_RATE_HZ, -hz))
             .sum();
         sum.norm() * 2.0 / audio.len() as f32
+    }
+
+    #[test]
+    fn usb_blocks_match_direct_convolution_across_history_boundaries() {
+        let mut slice = UsbSlice::new(AUDIO_RATE_HZ, 0).unwrap();
+        let taps = usb_taps();
+        let input: Vec<_> = (0..2_000)
+            .map(|n| Complex32::new((n * 67 % 157) as f32 - 78.0, (n * 23 % 97) as f32 - 48.0))
+            .collect();
+
+        let mut start = 0;
+        for size in [1, 17, 240, 2, 239, 13].into_iter().cycle() {
+            let end = (start + size).min(input.len());
+            for (k, sample) in input[start..end].iter().enumerate() {
+                slice.output[0][k] = sample.re;
+                slice.output[1][k] = sample.im;
+            }
+            slice.filter_usb(end - start);
+            for n in start..end {
+                let expected: f32 = input[..=n]
+                    .iter()
+                    .rev()
+                    .zip(taps.iter())
+                    .map(|(sample, tap)| (sample * tap).re)
+                    .sum();
+                assert_eq!(slice.output[0][n - start], expected, "sample {n}");
+            }
+            start = end;
+            if start == input.len() {
+                break;
+            }
+        }
     }
 
     #[test]
