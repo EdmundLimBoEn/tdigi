@@ -76,6 +76,8 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#76 Keep hidden imported slices](https://github.com/EdmundLimBoEn/tdigi/pull/76) | `7a47238` | 372 | 306 / 65 / 380 | Gain and offset edits retained the complete plan on disk. Re-enabled FT8 and FT4 and recovered a hidden KiwiSDR URL and CW tuning. |
 | [#77 Time connected KiwiSDR capture](https://github.com/EdmundLimBoEn/tdigi/pull/77) | `7a47238` | 371 | 307 / 63 / 379 | Two loopback streams gave 2, 4, 2 second reconnect waits. Held a decoder past 30 s after 19 s of capture. All 50 loaded runs passed. |
 | [#78 Retain hidden KiwiSDR receivers](https://github.com/EdmundLimBoEn/tdigi/pull/78) | `7a47238` | 377 | 312 / 64 / 385 | A hidden receiver survived a band change and restart. Disabled or absent dials stay idle. Primary visibility and shared-slot checks still apply. |
+| [#79 Finite IQ limits](https://github.com/EdmundLimBoEn/tdigi/pull/79) | `7a47238` | 373 | 309 / 63 / 381 | 4,096 component cases, three CLI hangs fixed, valid CW through 2⁴⁰ and a virtual SDR gap. |
+| [#80 Finish slots before an IQ gap](https://github.com/EdmundLimBoEn/tdigi/pull/80) | `7a47238` | 370 | 306 / 63 / 378 | Real FT8 and FT4 signals with five EOF, gap and truncation variants. Four messages at the boundary, one a sample earlier. |
 
 ## Progress
 
@@ -535,9 +537,32 @@ and all JavaScript tests (29 on main, 30 on #71).
   and returning 250 were accepted. A short list of confirmation IDs
   was also accepted. Both can replace a good cache with incomplete
   data. Checking page totals and stale desktop writes independently.
+- **16 Dec, [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79).**
+  Two maximum finite I samples were enough to panic the resampler
+  and stall the CLI. Enforce a shared 2⁴⁰ component bound before
+  filtering and leave room for unscaled ADC values. SoapySDR treats
+  these samples like other corrupt input. #63 covers unwinding
+  independently.
+- **16 Dec, [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80).**
+  An overflow on a slot boundary could discard the final audio still
+  in the USB filter. Finish only captured time in the old RF epoch.
+  The 15-second replay and simulated live receiver recovered all
+  four expected messages, with no duplicates or invented audio.
+- **16 Dec, hosted checks.** #73 and the first revision of #75 passed
+  all ten checks. The earlier index failure still warrants the signed
+  mirror regression on #75.
+- **16 Dec, independent writers.** Clearing QRZ from a stale desktop
+  erased another session’s ADIF import. It also replaced an unreadable
+  snapshot. Exercise both writers against disposable files. A separate
+  issue concerns a QRZ fetch that finishes after another instance
+  changed or removed the key. No real credential or logbook used.
+- **16 Dec, device readback.** A virtual SoapySDR fixture changed
+  rate or centre during activation. All four startup and retune
+  variants reported the requested values as verified. Check again
+  after activation before accepting samples.
 
 ## Next
 
-Verify the earlier index failure on #75 alongside the IQ range and
-gap fixes. Reject incomplete logbook pages and check simultaneous
-local writers with disposable profiles. Continue the CLI work.
+Verify the #75 follow-up, CLI band presets and QRZ page counts.
+Check concurrent award edits, CLI ADIF progress and SoapySDR
+readback. Continue full checks for each independent patch.
