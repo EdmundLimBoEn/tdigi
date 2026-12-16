@@ -90,9 +90,42 @@ and 29 JavaScript tests.
   beyond 6.6 s during the header, settling and live reads. With a fixed
   five-second budget for each stage, all three loopback cases stopped in
   5.04–5.27 s. All 14 source tests passed.
+- **16 Dec, missing audio callbacks.** A held-open channel reproduced an
+  indefinite wait. With a five-second inactivity limit a real block of
+  silent samples is accepted, then the decode source returns a typed
+  timeout if no more samples arrive. All four focused tests passed.
+- **16 Dec, CLI parity.** The mixed-mode fixture delivered all four real
+  jt9 decodes over UDP with the correct per-slice dials and off-air flags.
+  Both clients closed on process exit. The CLI requires an explicit
+  destination and leaves local station details out of outgoing status.
+- **16 Dec, Apple Silicon CI on #52.** The
+  [first run](https://github.com/EdmundLimBoEn/tdigi/actions/runs/49796525308/job/153417321932)
+  failed in the existing loopback panic-cleanup test at
+  `transmit/controller.rs:895`. The branch did not change this path.
+  Pausing just that test process for 250 ms after the watchdog started
+  reproduced the same assertion on Linux. The start window can expire
+  before the intended audio panic. The job passed on a single re-run of
+  unchanged commit `fdd48e3`. Six checks passed, with AppImage still running
+  at 12:54 UTC. The loopback test fix is independent of the IC-705 branch.
+- **16 Dec, shared capture check.** The heavily loaded rtl_tcp verification
+  also exposed a total-duration timeout while a spectrum observer was held.
+  Three out of three runs on one busy CPU reproduced it. The worker branch
+  now shares a test-only progress gate with both held-observer tests.
+  The file-observer and stalled-worker cases each passed 6/6 loaded runs.
+  The stalled worker passed another 4/4 serial runs. The original 10 s and
+  30 s limits now apply between signs of progress.
+- **16 Dec, ADIF.** The input parser and award store both accepted invalid
+  UTC values. A shared check preserves minute or second precision and
+  enforces the [ADIF date and time ranges](https://www.adif.org/316/ADIF_316.htm).
+  All 13 focused tests passed, including 2,000 input mutations and an
+  atomic replacement check. A separate Python oracle agreed on 15,442
+  cases. This does not change #46's frequency-to-band conversion.
+- **16 Dec, CLI live check.** The loopback rtl_tcp session emitted a
+  heartbeat and FT8 status at 14,074,000 Hz. After Ctrl-C it sent Close
+  and exited successfully. The local grid was absent from the datagrams.
 
 ## Next
 
-Finish the worker, rigctld and rtl_tcp verification runs. Test silent audio
-callbacks separately from #29's queue overflow work. Give the CLI explicit
-opt-in WSJT-X UDP output using the desktop's existing protocol code.
+Finish the workspace and release checks before publishing each branch.
+Investigate the KiwiSDR reconnect failure seen under load in the rtl_tcp
+workspace run. Keep protocol fixes separate from test scheduling changes.
