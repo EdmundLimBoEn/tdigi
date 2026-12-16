@@ -6,7 +6,7 @@ use crate::{
     Cancel, Result, Session, SessionStats,
     config::{Slice, Source, validate_slices},
     decoder::{Depth, Mode},
-    session::{ReceiveRecord, RfContext, SessionEvent},
+    session::{ReceiveRecord, RfContext, SessionEvent, SlicePhase},
     source::{IqSource, SourceInfo},
     spectrum::BINS,
 };
@@ -239,6 +239,7 @@ impl MultiKiwiSource {
                                 depth,
                             )?;
                             let connected_at = now();
+                            let mut capture_end = None;
                             status.phase = ConnectionPhase::Connected;
                             status.error = None;
                             latest.lock().unwrap().statuses.push(status.clone());
@@ -272,6 +273,11 @@ impl MultiKiwiSource {
                                             }
                                         }
                                         SessionEvent::SliceState(mut state) => {
+                                            // Decoder workers can still be draining after
+                                            // capture stops. Count the connection only once.
+                                            if state.phase == SlicePhase::CaptureEnded {
+                                                capture_end.get_or_insert_with(now);
+                                            }
                                             state.receiver_id = format!("kiwi{}", id + 1);
                                             state.session_id = session_id;
                                             state.rf_epoch = status.attempt;
@@ -293,7 +299,9 @@ impl MultiKiwiSource {
                                 },
                                 Some(&mut observer),
                             );
-                            if now().duration_since(connected_at) >= retry.stable {
+                            if capture_end
+                                .is_some_and(|end| end.duration_since(connected_at) >= retry.stable)
+                            {
                                 delay = retry.initial;
                             }
                             add_stats(&mut total, progress.snapshot());
