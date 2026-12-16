@@ -6,7 +6,7 @@ use num_complex::Complex32;
 use std::{
     fs::File,
     io::{self, BufReader, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::TcpStream,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -17,6 +17,7 @@ pub mod kiwi;
 pub mod multi_kiwi;
 #[cfg(feature = "soapy")]
 pub mod soapy;
+mod tcp;
 
 const BLOCK_SAMPLES: usize = 16_384;
 const SOCKET_POLL: Duration = Duration::from_millis(200);
@@ -483,24 +484,13 @@ impl IqSource for RtlSource {
 }
 
 fn connect_endpoint(endpoint: &str, cancel: &Cancel) -> Result<TcpStream> {
-    let mut last_error = None;
-    for address in endpoint.to_socket_addrs()? {
-        if cancel.is_cancelled() {
-            return Err(Cancelled.into());
+    tcp::connect(endpoint.to_owned(), cancel, Instant::now() + SOCKET_TIMEOUT).map_err(|error| {
+        if error.is::<Cancelled>() {
+            error
+        } else {
+            format!("could not connect to rtl_tcp {endpoint}: {error}").into()
         }
-        match TcpStream::connect_timeout(&address, SOCKET_TIMEOUT) {
-            Ok(stream) => return Ok(stream),
-            Err(error) => last_error = Some(error),
-        }
-    }
-    if cancel.is_cancelled() {
-        return Err(Cancelled.into());
-    }
-    Err(format!(
-        "could not connect to rtl_tcp {endpoint}: {}",
-        last_error.map_or("no resolved address".to_string(), |error| error.to_string())
-    )
-    .into())
+    })
 }
 
 // This is private and only called with the enumerated receive configuration commands above.
