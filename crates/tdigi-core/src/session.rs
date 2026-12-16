@@ -1187,6 +1187,7 @@ impl Session {
                                         if !live {
                                             return Err(format!("slice {slice} ({mode}): decoder failed for replay slot {utc}: {error}").into());
                                         }
+                                        tx.digital(slice.clone(), context.clone(), decoder.finish_segment())?;
                                         capture_tx.send(SessionEvent::Diagnostic(Diagnostic::DecoderFailed {
                                             slice: slice.clone(), mode, utc, error: error.to_string(),
                                         }))?;
