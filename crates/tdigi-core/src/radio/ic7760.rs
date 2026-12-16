@@ -25,6 +25,9 @@ use std::{
 const CONTROL_ERROR: &str = "Radio control failed. Check the CI-V port and address.";
 #[cfg(any(feature = "audio-input", test))]
 const FREQUENCY_CHANGED: &str = "Radio frequency changed. Select the receiver again.";
+#[cfg(any(feature = "audio-input", test))]
+const USB_REQUIRED: &str =
+    "IC-7760 audio requires USB mode. Select USB on the receiver and start again.";
 
 pub mod scope;
 pub mod simulator;
@@ -209,14 +212,11 @@ impl crate::source::IqSource for RadioAudioSource {
             return Ok(None);
         }
         if Instant::now() >= self.next_check {
-            if self
+            let state = self
                 .radio
-                .with_radio(|radio| radio.frequency(&self.receiver))
-                .map_err(|_| CONTROL_ERROR)?
-                != self.frequency_hz
-            {
-                return Err(FREQUENCY_CHANGED.into());
-            }
+                .with_radio(|radio| radio.read_mode(&self.receiver))
+                .map_err(|_| CONTROL_ERROR)?;
+            verify_audio_receiver(&state, self.frequency_hz)?;
             self.next_check = Instant::now() + Duration::from_secs(1);
         }
         self.audio.read_block(cancel)
@@ -268,7 +268,19 @@ pub struct Ic7760<T: Transport> {
     broadcasts: VecDeque<Frame>,
 }
 
-/// Enable dual watch when needed and verify each configured dial before capture.
+#[cfg(any(feature = "audio-input", test))]
+fn verify_audio_receiver(state: &ReceiverState, frequency_hz: u64) -> Result<()> {
+    if state.frequency_hz != frequency_hz {
+        return Err(FREQUENCY_CHANGED.into());
+    }
+    // AF detections are placed above the dial by their positive audio frequency.
+    if state.mode != "USB" {
+        return Err(USB_REQUIRED.into());
+    }
+    Ok(())
+}
+
+/// Enable dual watch when needed and verify each dial and sideband before capture.
 #[cfg(any(feature = "audio-input", test))]
 pub(crate) fn prepare_audio_receivers<T: Transport>(
     radio: &mut Ic7760<T>,
@@ -281,10 +293,11 @@ pub(crate) fn prepare_audio_receivers<T: Transport>(
         }
     }
     for (receiver, _, freq_hz) in mappings {
-        let observed = radio.frequency(receiver).map_err(|_| CONTROL_ERROR)?;
-        if i64::try_from(observed).ok() != Some(*freq_hz) {
-            return Err(FREQUENCY_CHANGED.into());
-        }
+        let state = radio.read_mode(receiver).map_err(|_| CONTROL_ERROR)?;
+        verify_audio_receiver(
+            &state,
+            u64::try_from(*freq_hz).map_err(|_| FREQUENCY_CHANGED)?,
+        )?;
     }
     Ok(())
 }
@@ -374,11 +387,11 @@ impl<T: Transport> Ic7760<T> {
     }
 
     fn read(&mut self, command: &[u8]) -> Result<Vec<u8>> {
-        let frame = self.exchange(
-            command,
-            ExpectedReply::Data(command.to_vec()),
-            Instant::now() + Duration::from_secs(2),
-        )?;
+        self.read_before(command, Instant::now() + Duration::from_secs(2))
+    }
+
+    fn read_before(&mut self, command: &[u8], deadline: Instant) -> Result<Vec<u8>> {
+        let frame = self.exchange(command, ExpectedReply::Data(command.to_vec()), deadline)?;
         Ok(frame.body[command.len()..].to_vec())
     }
 
@@ -410,7 +423,11 @@ impl<T: Transport> Ic7760<T> {
     }
 
     pub fn frequency(&mut self, receiver: &ReceiverId) -> Result<u64> {
-        let bytes = self.read(&[0x25, receiver_byte(receiver)?])?;
+        self.frequency_before(receiver, Instant::now() + Duration::from_secs(2))
+    }
+
+    fn frequency_before(&mut self, receiver: &ReceiverId, deadline: Instant) -> Result<u64> {
+        let bytes = self.read_before(&[0x25, receiver_byte(receiver)?], deadline)?;
         Ok(civ::decode_frequency(&bytes)?)
     }
 
@@ -421,12 +438,14 @@ impl<T: Transport> Ic7760<T> {
     }
 
     pub fn read_mode(&mut self, receiver: &ReceiverId) -> Result<ReceiverState> {
-        let bytes = self.read(&[0x26, receiver_byte(receiver)?])?;
+        // Both requests share one control timeout while the receiver lock is held.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let bytes = self.read_before(&[0x26, receiver_byte(receiver)?], deadline)?;
         if bytes.len() != 3 || bytes[1] > 3 || !(1..=3).contains(&bytes[2]) {
             return Err("invalid IC-7760 mode response".into());
         }
         Ok(ReceiverState {
-            frequency_hz: self.frequency(receiver)?,
+            frequency_hz: self.frequency_before(receiver, deadline)?,
             mode: mode_name(bytes[0])?.into(),
             data_mode: Some(match bytes[1] {
                 0 => DataMode::Off,
@@ -936,6 +955,35 @@ mod tests {
                 .to_string(),
             "Radio frequency changed. Select the receiver again."
         );
+    }
+
+    #[test]
+    fn audio_requires_upper_sideband_on_each_selected_receiver() {
+        let mut radio = Ic7760::new(Simulator::default(), ADDRESS);
+        let receivers = [
+            (ReceiverId(MAIN.into()), 0, 14_074_000),
+            (ReceiverId(SUB.into()), 1, 7_074_000),
+        ];
+        for (index, (id, _, dial)) in receivers.iter().enumerate() {
+            for mode in [
+                "LSB", "AM", "CW", "CW-R", "RTTY", "RTTY-R", "FM", "PSK", "PSK-R",
+            ] {
+                radio.set_mode_for(id, mode, 0, 2).unwrap();
+                let other = &receivers[1 - index];
+                prepare_audio_receivers(&mut radio, std::slice::from_ref(other)).unwrap();
+                let error = prepare_audio_receivers(&mut radio, &receivers).unwrap_err();
+                assert!(error.to_string().contains("USB"), "{mode}: {error}");
+                let state = radio.read_mode(id).unwrap();
+                assert_eq!(state.frequency_hz, *dial as u64);
+                assert_eq!(state.mode, mode, "capture must not switch modes");
+            }
+            for data in 0..=3 {
+                for filter in 1..=3 {
+                    radio.set_mode_for(id, "USB", data, filter).unwrap();
+                    prepare_audio_receivers(&mut radio, &receivers).unwrap();
+                }
+            }
+        }
     }
 
     #[test]
