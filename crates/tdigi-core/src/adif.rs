@@ -197,6 +197,42 @@ mod tests {
     use crate::awards::AwardStore;
 
     #[test]
+    fn import_respects_lengths_submode_and_explicit_entity() {
+        let countries = CountryFile::bundled();
+        let input = "header <ADIF_VER:5>3.1.5<EOH><CALL:6>9V1ABC<QSO_DATE:8>20261209<TIME_ON:4>1234<FREQ:6>14.074<MODE:4>MFSK<SUBMODE:3>FT8<DXCC:3>291<LOTW_QSL_RCVD:1>Y<COMMENT:5><EOR><EOR>";
+        let contacts = parse(input, &countries).unwrap();
+        let mut store = AwardStore::default();
+        store.merge(contacts).unwrap();
+        assert!(store.status(291, "20M", "FT8").band_mode_confirmed);
+        assert!(!store.status(381, "20M", "FT8").entity_worked);
+    }
+
+    #[test]
+    fn rejects_incomplete_and_length_corrupted_records() {
+        let countries = CountryFile::bundled();
+        for input in [
+            "<CALL:8>K1ABC",
+            "<CALL:2>K1",
+            "<CALL:x>K1<EOR>",
+            "<CALL:1>é<EOR>",
+        ] {
+            assert!(parse(input, &countries).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn qrz_log_id_is_preserved_for_confirmation_matching() {
+        let countries = CountryFile::bundled();
+        let input = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8<APP_QRZLOG_LOGID:9>123456789<STATE:2>CT<CQZ:1>5<GRIDSQUARE:4>FN31<EOR>";
+        let rows = parse_records(input, &countries).unwrap();
+        assert_eq!(rows[0].qrz_log_id, Some(123456789));
+        assert_eq!(rows[0].qso.dxcc, Some(291));
+        assert_eq!(rows[0].qso.state.as_deref(), Some("CT"));
+        assert_eq!(rows[0].qso.cq_zone, Some(5));
+        assert_eq!(rows[0].qso.grid.as_deref(), Some("FN31"));
+    }
+
+    #[test]
     fn a_missing_record_boundary_cannot_transfer_a_confirmation() {
         let countries = CountryFile::bundled();
         let first =
@@ -231,42 +267,6 @@ mod tests {
             assert!(parse(&field_twice, &countries).is_err(), "{field_twice}");
         }
         assert!(parse(&format!("{body}<EOR>{body}<EOH>"), &countries).is_err());
-    }
-
-    #[test]
-    fn import_respects_lengths_submode_and_explicit_entity() {
-        let countries = CountryFile::bundled();
-        let input = "header <ADIF_VER:5>3.1.5<EOH><CALL:6>9V1ABC<QSO_DATE:8>20261209<TIME_ON:4>1234<FREQ:6>14.074<MODE:4>MFSK<SUBMODE:3>FT8<DXCC:3>291<LOTW_QSL_RCVD:1>Y<COMMENT:5><EOR><EOR>";
-        let contacts = parse(input, &countries).unwrap();
-        let mut store = AwardStore::default();
-        store.merge(contacts).unwrap();
-        assert!(store.status(291, "20M", "FT8").band_mode_confirmed);
-        assert!(!store.status(381, "20M", "FT8").entity_worked);
-    }
-
-    #[test]
-    fn rejects_incomplete_and_length_corrupted_records() {
-        let countries = CountryFile::bundled();
-        for input in [
-            "<CALL:8>K1ABC",
-            "<CALL:2>K1",
-            "<CALL:x>K1<EOR>",
-            "<CALL:1>é<EOR>",
-        ] {
-            assert!(parse(input, &countries).is_err(), "{input}");
-        }
-    }
-
-    #[test]
-    fn qrz_log_id_is_preserved_for_confirmation_matching() {
-        let countries = CountryFile::bundled();
-        let input = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8<APP_QRZLOG_LOGID:9>123456789<STATE:2>CT<CQZ:1>5<GRIDSQUARE:4>FN31<EOR>";
-        let rows = parse_records(input, &countries).unwrap();
-        assert_eq!(rows[0].qrz_log_id, Some(123456789));
-        assert_eq!(rows[0].qso.dxcc, Some(291));
-        assert_eq!(rows[0].qso.state.as_deref(), Some("CT"));
-        assert_eq!(rows[0].qso.cq_zone, Some(5));
-        assert_eq!(rows[0].qso.grid.as_deref(), Some("FN31"));
     }
 
     #[test]
