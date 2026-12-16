@@ -66,6 +66,8 @@ and 29 JavaScript tests.
 | [#66 Desktop replay imports](https://github.com/EdmundLimBoEn/tdigi/pull/66) | `7a47238` | 371 | 306 / 64 / 379 | Old listener received Close, imported endpoint stayed silent, local decoder and disk settings survived. 30 loaded runs and four messages with real jt9. |
 | [#67 Decoder record validation](https://github.com/EdmundLimBoEn/tdigi/pull/67) | `7a47238` | 372 | 308 / 63 / 380 | 6,208 mutations, four bad CLI replies rejected and five additional real-helper IQ tests passed. LF remains a record separator. |
 | [#68 Speaker shutdown](https://github.com/EdmundLimBoEn/tdigi/pull/68) | `7a47238` | 371 | 306 / 64 / 379 | A native write blocked in an ALSA FIFO. Finish returned in 1.1 s, drop in 1 s. The driver exited once the reader resumed. |
+| [#69 WSJT-X UDP settings](https://github.com/EdmundLimBoEn/tdigi/pull/69) | `7a47238` | 374 | 306 / 67 / 382 | A full queue used to discard destination changes. With delayed UDP, the old listener received Close and the new listener received on-air data. All 400 stress trials passed. |
+| [#70 JS8 startup cancellation](https://github.com/EdmundLimBoEn/tdigi/pull/70) | `7a47238` | 371 | 307 / 63 / 379 | Interrupted version, help and WAV probes across three session paths. All 27 trials returned within 31 ms, with no stranded processes. Five additional decoder tests passed. |
 
 ## Progress
 
@@ -392,10 +394,30 @@ and 29 JavaScript tests.
   connection and none to the disabled receiver. Hidden settings can
   also be lost on save. Checking explicit imports and saved KiwiSDR
   profiles on separate branches.
+- **16 Dec, UDP.** #69 changes both files that #55 moves into core.
+  When combining them, retain the control queue and listener generation
+  from #69 and the CLI drain completion from #55. Both PRs start on main.
+- **16 Dec, receiver timing.** With a 19 s FT4 stream and the helper
+  blocked until 32 s, the retry interval was 2.127 s when it counted
+  decoder shutdown. Measuring until capture ended produced 4.145 s.
+  A separate CW test decoded a C one hour early after a band change.
+  It now follows the new UTC origin in both directions, with 12 of 12
+  runs passing under CPU contention.
+- **16 Dec, blocked SoapySDR flag.** A native test receiver set
+  [END_ABRUPT](https://github.com/pothosware/SoapySDR/blob/master/include/SoapySDR/Constants.h)
+  on a valid second 3,001-sample read. Instead of a gap and index zero,
+  TDIGI continued at indices 6,002 and 9,003. The pinned
+  [Rust stream API](https://docs.rs/soapysdr/0.5.1/soapysdr/struct.RxStream.html)
+  hides the returned flags. Avoided relying on a private memory layout
+  or replacing the binding. Negative overflow results remain handled.
+- **16 Dec, parallel review.** Found two further cases before opening
+  settings PRs. A corrected opt-out can retry with a stale revision
+  after field validation fails. A hidden KiwiSDR receiver can block
+  a band with its working frequency disabled. Testing both cases.
 
 ## Next
 
-Finish WSJT-X queue handling, the replay audio tail and JS8 cancellation.
-Verify receiver timing, reporting consent, hidden slices and the CLI
-and ADIF changes independently. Review the CW clock after a band switch.
-About 22 GiB remains free.
+Finish the independent replay-audio and RF range checks. Retest opt-out
+recovery and dormant receivers. Check JS8-only live retunes without jt9.
+Continue with reconnect timing, saved profiles, CLI gaps and ADIF imports.
+About 24 GiB remains free.
