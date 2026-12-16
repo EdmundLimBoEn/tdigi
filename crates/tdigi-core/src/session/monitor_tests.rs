@@ -772,6 +772,157 @@ fn unavailable_new_decoder_rejects_band_before_ending_cw_capture_or_tuning() {
     assert_eq!(stats.captured_samples, 3 * BLOCK as u64);
 }
 
+const NEXT_CENTER: i64 = CENTER + 28_000;
+
+fn monitored_band_change(
+    modes: &[Mode],
+    jt9: Option<&Path>,
+) -> Vec<std::result::Result<i64, String>> {
+    use crate::radio::{CentreProvenance, RetuneOutcome};
+
+    struct Tunable(i64);
+    impl IqSource for Tunable {
+        fn info(&self) -> SourceInfo {
+            SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: self.0,
+                start_utc: time::OffsetDateTime::UNIX_EPOCH,
+            }
+        }
+        fn is_live(&self) -> bool {
+            true
+        }
+        fn lower_sideband(&self) -> bool {
+            self.0 == NEXT_CENTER
+        }
+        fn tuning_capability(&self) -> TuningCapability {
+            TuningCapability::Verified(vec![TuningRange {
+                minimum_hz: CENTER,
+                maximum_hz: NEXT_CENTER,
+                step_hz: 1,
+            }])
+        }
+        fn set_rx_center(&mut self, hz: i64, _: &Cancel) -> Result<RetuneOutcome> {
+            self.0 = hz;
+            Ok(RetuneOutcome {
+                info: self.info(),
+                provenance: CentreProvenance::Verified,
+                discarded_samples: 0,
+            })
+        }
+        fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>> {
+            cancel.cancel();
+            Ok(None)
+        }
+    }
+
+    let control = MonitorControl::default();
+    let slices = modes
+        .iter()
+        .map(|&mode| Slice {
+            name: format!("{mode:?}"),
+            mode,
+            offset_hz: 0,
+            decoder: mode.decoder_name().into(),
+        })
+        .collect();
+    let request = CentreRetune {
+        center_hz: NEXT_CENTER,
+        slices,
+    };
+    if let Some(path) = jt9 {
+        control.retune_band_with_decoder(request, Some(path.to_owned()));
+    } else {
+        control.retune_band_with_discovery(request, |_| Err("unexpected jt9 discovery".into()));
+    }
+    let (session, monitor) = setup(Tunable(CENTER), control);
+    let mut outcomes = Vec::new();
+    session
+        .run_monitored(
+            &Cancel::new(),
+            |event| match event {
+                SessionEvent::BandRetuned(r) => outcomes.push(Ok(r.info.rf_center_hz)),
+                SessionEvent::BandRetuneRejected(e) => outcomes.push(Err(e)),
+                _ => {}
+            },
+            monitor,
+        )
+        .unwrap();
+    outcomes
+}
+
+#[test]
+fn built_in_text_band_retunes_without_jt9() {
+    let modes = [Mode::Rtty, Mode::Psk31, Mode::Olivia, Mode::Olivia16];
+    assert_eq!(monitored_band_change(&modes, None), [Ok(NEXT_CENTER)]);
+}
+
+#[cfg(unix)]
+#[test]
+fn js8_band_retune_with_and_without_jt9_slices() {
+    use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+
+    // Isolate the process-wide JS8 helper cache and executable overrides.
+    let Some(jt9) = env::var_os("TDIGI_TEST_JS8_RETUNE") else {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("helper");
+        let script = r#"#!/bin/sh
+echo "$1" >> "$0.calls"
+case "$1" in
+    --version) echo 'tdigi-js8-text 2.2.0 protocol 2' ;;
+    1) test "$*" = '1 0 tYuMzodwMXfN' || exit 1
+       printf '%s' '{"kind":4,"message":"HELLO WORLD THIS IS A ","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+    -h) echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats' ;;
+    -8) echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   '
+        echo '<DecodeFinished>   1' ;;
+    --help) exit 42 ;;
+    *) exit 1 ;;
+esac
+"#;
+        // The writer must not be inherited by another test's concurrent fork.
+        let status = Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$2" > "$1""#, "write-fixture"])
+            .arg(&helper)
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "session::monitor_tests::js8_band_retune_with_and_without_jt9_slices",
+            ])
+            .env("TDIGI_TEST_JS8_RETUNE", &helper)
+            .env("TDIGI_JS8", &helper)
+            .env("TDIGI_JS8_TEXT", &helper)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let calls = fs::read_to_string(helper.with_extension("calls")).unwrap();
+        for flag in ["--version", "-h", "-8"] {
+            assert!(calls.lines().any(|arg| arg == flag), "{calls}");
+        }
+        assert_eq!(calls.lines().filter(|&arg| arg == "--help").count(), 2);
+        return;
+    };
+
+    let missing = Some(Path::new(""));
+    assert_eq!(
+        monitored_band_change(&[Mode::Js8], missing),
+        [Ok(NEXT_CENTER)]
+    );
+    let cw_and_js8 = [Mode::Cw, Mode::Js8Fast, Mode::Js8Turbo, Mode::Js8Slow];
+    assert_eq!(monitored_band_change(&cw_and_js8, None), [Ok(NEXT_CENTER)]);
+    for mode in [Mode::Ft8, Mode::Ft4] {
+        let outcomes = monitored_band_change(&[Mode::Js8, mode], Some(Path::new(&jt9)));
+        assert!(
+            matches!(outcomes.as_slice(), [Err(e)] if e.contains("jt9 launch probe")),
+            "{mode:?}: {outcomes:?}"
+        );
+    }
+}
+
 fn tone() -> Vec<num_complex::Complex32> {
     (0..BLOCK)
         .map(|n| {
