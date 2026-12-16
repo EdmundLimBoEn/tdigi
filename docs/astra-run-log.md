@@ -62,6 +62,9 @@ and 29 JavaScript tests.
 | [#62 WSJT-X UTC bounds](https://github.com/EdmundLimBoEn/tdigi/pull/62) | `7a47238` | 375 | 311 / 63 / 383 | 17,274 UTC boundary cases agreed with Python. Invalid QSO times now fail before queueing or encoding. |
 | [#63 Capture shutdown on panic](https://github.com/EdmundLimBoEn/tdigi/pull/63) | `7a47238` | 374 | 310 / 63 / 382 | All 120 loaded fault injections returned without rescue. A stalled CLI replay returned the decoder error. |
 | [#64 CLI audio discovery](https://github.com/EdmundLimBoEn/tdigi/pull/64) | `7a47238` | 372 | 308 / 63 / 380 | Listed and probed a virtual ALSA input. A simulated IC-7760 rejected a one-hertz mismatch, then stopped cleanly at the correct frequency. |
+| [#65 Replay timestamps](https://github.com/EdmundLimBoEn/tdigi/pull/65) | `7a47238` | 373 | 309 / 63 / 381 | Long invalid input blocked beyond 25 s. Both invalid UTC bounds now fail before output. The final legal FT8 slot decodes. |
+| [#66 Desktop replay imports](https://github.com/EdmundLimBoEn/tdigi/pull/66) | `7a47238` | 371 | 306 / 64 / 379 | Old listener received Close, imported endpoint stayed silent, local decoder and disk settings survived. 30 loaded runs and four messages with real jt9. |
+| [#67 Decoder record validation](https://github.com/EdmundLimBoEn/tdigi/pull/67) | `7a47238` | 372 | 308 / 63 / 380 | 6,208 mutations, four bad CLI replies rejected and five additional real-helper IQ tests passed. LF remains a record separator. |
 
 ## Progress
 
@@ -349,11 +352,26 @@ and 29 JavaScript tests.
 - **16 Dec, ADIF import.** Older logs marked verified with `V` imported
   as unconfirmed. The proposed fix agreed with all 1,000 combinations
   of the three supported confirmation fields after saving and reloading.
+- **16 Dec, replay and decoding.** #65 checks the last sample even if
+  the file grows. #66 shares the picker policy with desktop replay.
+  The previous broadcaster could stay enabled despite an unchecked
+  setting. Handling a saturated send queue is a separate change. #67
+  validates printable characters in candidate and completion lines
+  before trimming. #52, #62 and #63 passed all ten GitHub checks.
+- **16 Dec, receiver retries.** A slow handshake used up part of the
+  30 seconds required for a stable stream. Two local peers reproduced
+  this and the proposed fix retained the higher delay. KiwiSDR and
+  Web-888 send a valued inactivity notice, already handled. Upstream
+  code also showed repeated daily-limit attempts can trigger a block.
+  Stop only the affected receiver on an explicit limit or operator kick.
+- **16 Dec, saved Band plans.** Local JS8 profile trials selected four
+  speeds with distinct slice names. Deferred the other text profiles
+  because monitored text delivery can panic on main. #32 and #44
+  already work in that area. No changes to their branches.
 
 ## Next
 
-Finish the replay clock, desktop import and decoder output suites.
-Validate WSJT-X queue handling, blocked output and short playback in
-separate branches. Continue the CLI and parser checks, including the
-KiwiSDR retry interval and documented disconnect forms. Free space
-is about 23 GiB.
+Finish WSJT-X queue handling, speaker shutdown and JS8 cancellation.
+Check mixed and all-refused KiwiSDR sessions, short playback, receiver
+passbands, the remaining CLI features and ADIF imports independently.
+About 24 GiB remains free.
