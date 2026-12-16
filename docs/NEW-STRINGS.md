@@ -305,6 +305,7 @@ CLI help for `tdigi m1 live --list-serial-ports` reads “List local serial port
 | `ic7760.control_failed` | The serial connection or CI-V command failed. |
 | `ic7760.use_radio_tuning` | Frequency and sample rate are controlled by the radio and input device. |
 | `ic7760.frequency_changed` | The rig's observed dial changed during setup or reception. |
+| `ic7760.usb_required` | The selected audio receiver is in a mode other than upper sideband. |
 | `ic7760.audio_rate_changed` | Input device sample rate differs from the selected setting. |
 | `ic7760.audio_unavailable` | Audio input is not compiled into this build. |
 | `ic7760.no_iq_controls` | IQ listening and viewport controls are unavailable for AF capture. |
@@ -758,6 +759,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `ic7760.dual_watch_failed` | Dual Watch failed. Check both receivers. |
 | `ic7760.frequency_changed` | Radio frequency changed. Select the receiver again. |
 | `ic7760.frequency_range` | The IC-7760 receive frequency must be between 30 kHz and 60 MHz. |
+| `ic7760.usb_required` | IC-7760 audio requires USB mode. Select USB on the receiver and start again. |
 | `ic7760.invalid_channels` | Invalid input channels. Choose separate channels for each receiver. |
 | `ic7760.invalid_settings` | Invalid radio settings. Check the port, address and baud rate. |
 | `ic7760.main` | Main |
