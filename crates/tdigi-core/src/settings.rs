@@ -1,6 +1,6 @@
 //! Versioned receiver settings and the single runtime-plan resolver.
 use crate::{
-    Result, bands,
+    Cancel, Result, bands,
     config::{self, Config, Slice, Source, Station},
     decoder::{Depth, Mode},
 };
@@ -466,17 +466,25 @@ pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
 
 impl Settings {
     pub fn parse(input: &str) -> Result<Self> {
+        Self::parse_cancellable(input, &Cancel::new())
+    }
+
+    pub(crate) fn parse_cancellable(input: &str, cancel: &Cancel) -> Result<Self> {
         let mut document = match version(input)? {
             Some(VERSION) => serde_saphyr::from_str_with_options(input, yaml_options())?,
             Some(_) => return Err("unsupported settings version".into()),
             None => Self::from_config(config::parse_legacy_config(input)?),
         };
-        document.normalize_validate()?;
+        document.normalize_validate_cancellable(cancel)?;
         Ok(document)
     }
 
     pub fn load(path: &Path, owned: bool) -> Result<Self> {
-        let mut settings = Self::parse(&config::read_file(path)?)?;
+        Self::load_cancellable(path, owned, &Cancel::new())
+    }
+
+    pub fn load_cancellable(path: &Path, owned: bool, cancel: &Cancel) -> Result<Self> {
+        let mut settings = Self::parse_cancellable(&config::read_file(path)?, cancel)?;
         settings.rebase_path(path)?;
         if !owned {
             settings.reporting.psk_reporter.revoke();
@@ -754,6 +762,10 @@ impl Settings {
     }
 
     pub fn runtime(&self) -> Result<Config> {
+        self.runtime_cancellable(&Cancel::new())
+    }
+
+    pub fn runtime_cancellable(&self, cancel: &Cancel) -> Result<Config> {
         let mut source = self.source.clone().ok_or("expected a receive source")?;
         let (_, center) = source.rate_and_center();
         self.validate_rows()?;
@@ -773,8 +785,8 @@ impl Settings {
                 else {
                     return Err("Choose a KiwiSDR source for this plan.".into());
                 };
-                let (center, slices) =
-                    self.kiwi_slices(*meters, *focus, *rate, crate::js8::available())?;
+                let js8 = crate::js8::available_cancellable(cancel)?;
+                let (center, slices) = self.kiwi_slices(*meters, *focus, *rate, js8)?;
                 *freq_hz = center;
                 for extra in extra_slices.iter_mut() {
                     let focus = extra
@@ -782,8 +794,7 @@ impl Settings {
                         .first()
                         .ok_or("Choose a mode for each receiver slice.")?
                         .mode;
-                    let (center, slices) =
-                        self.kiwi_slices(*meters, Some(focus), 12_000, crate::js8::available())?;
+                    let (center, slices) = self.kiwi_slices(*meters, Some(focus), 12_000, js8)?;
                     extra.center_hz = center;
                     extra.slices = slices;
                 }
@@ -834,6 +845,10 @@ impl Settings {
     }
 
     pub fn normalize_validate(&mut self) -> Result<()> {
+        self.normalize_validate_cancellable(&Cancel::new())
+    }
+
+    fn normalize_validate_cancellable(&mut self, cancel: &Cancel) -> Result<()> {
         if self.version != VERSION || !self.swl {
             return Err("unsupported settings version or non-SWL configuration".into());
         }
@@ -935,7 +950,7 @@ impl Settings {
                 self.validate_rows()?;
             }
             (Some(_), Some(_)) => {
-                let config = self.runtime()?;
+                let config = self.runtime_cancellable(cancel)?;
                 if matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
                     self.source = Some(config.source);
                 }

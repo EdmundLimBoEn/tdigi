@@ -851,11 +851,22 @@ impl Session {
         jt9: &Path,
         depth: Depth,
     ) -> Result<Self> {
+        Self::new_multi_cancellable(source, slices, jt9, depth, &Cancel::new())
+    }
+
+    /// Allows cancellation while qualifying JS8 helpers during session setup.
+    pub fn new_multi_cancellable(
+        source: Box<dyn IqSource>,
+        slices: &[Slice],
+        jt9: &Path,
+        depth: Depth,
+        cancel: &Cancel,
+    ) -> Result<Self> {
         if source.is_audio() && slices.iter().any(|slice| slice.offset_hz != 0) {
             return Err("Audio input requires zero offset. Tune on the radio.".into());
         }
         let progress = Arc::new(SessionProgress::new(slices));
-        let slices = Self::build_slices(source.info(), slices, jt9, depth)?;
+        let slices = Self::build_slices(source.info(), slices, jt9, depth, cancel)?;
         Ok(Self {
             progress,
             source,
@@ -872,6 +883,7 @@ impl Session {
         slices: &[Slice],
         jt9: &Path,
         depth: Depth,
+        cancel: &Cancel,
     ) -> Result<Vec<(SliceCapture, Option<SlotBackend>)>> {
         validate_slices(slices, info.rate_hz, info.rf_center_hz)?;
         slices
@@ -900,10 +912,11 @@ impl Session {
                     if config.mode.period_nanos() == 0 {
                         None
                     } else if config.mode.js8_speed().is_some() {
-                        Some(SlotBackend::Js8(crate::js8::Js8Backend::new(
+                        Some(SlotBackend::Js8(crate::js8::Js8Backend::with_cancel(
                             config.mode,
                             config.name.clone(),
                             dial,
+                            cancel,
                         )?))
                     } else {
                         Some(SlotBackend::Jt9(Jt9Backend::with_depth(
@@ -1252,12 +1265,14 @@ impl Session {
                                     &request.slices,
                                     &launchable,
                                     depth,
+                                    cancel,
                                 )
                             })()
                         } else {
                             Err("fixed or unsupported receiver centre".into())
                         };
                         match prepared {
+                            Err(error) if error.is::<crate::Cancelled>() => break,
                             Err(error) => {
                                 capture_tx
                                     .send(SessionEvent::BandRetuneRejected(error.to_string()))?;
