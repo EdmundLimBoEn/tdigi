@@ -80,6 +80,7 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#80 Finish slots before an IQ gap](https://github.com/EdmundLimBoEn/tdigi/pull/80) | `7a47238` | 370 | 306 / 63 / 378 | Real FT8 and FT4 signals with five EOF, gap and truncation variants. Four messages at the boundary, one a sample earlier. |
 | [#81 CLI band selection](https://github.com/EdmundLimBoEn/tdigi/pull/81) | `7a47238` | 376 | 312 / 63 / 384 | 11 rtl_tcp wire checks covered all ten bands. Two simulated KiwiSDR sessions skipped the hidden receiver and left the profile intact. |
 | [#82 QRZ downloads](https://github.com/EdmundLimBoEn/tdigi/pull/82) | `7a47238` | 372 | 306 / 65 / 380 | 16 HTTP fixtures. All four lost tails rejected. Accepted 10,000 complete streams and rejected 9,505 inconsistent streams. |
+| [#83 IC-7760 receive mode](https://github.com/EdmundLimBoEn/tdigi/pull/83) | `7a47238` | 371 | 307 / 63 / 379 | Main and Sub refused LSB. Switching from USB stopped simulated capture in 1.05 and 1.06 seconds. Valid capture stopped normally on Ctrl-C. |
 
 ## Progress
 
@@ -602,10 +603,25 @@ and all JavaScript tests (29 on main, 30 on #71).
   For 100,000 synthetic US contacts, the median time for 500 award
   lookups fell from 259 to 65 ms across 11 alternating pairs. This
   excludes index building and display time.
+- **16 Dec, [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83).**
+  AF decodes assume positive offsets from the dial. Verify the selected
+  receiver’s sideband as well as frequency, sharing the two-second
+  deadline. The check reads the radio without changing its mode. When
+  combining with #52 keep the deadline on the shared CI-V bus. This
+  used a pseudo-terminal and an ALSA FIFO. Routing on a real radio
+  remains unverified.
+- **16 Dec, hosted checks.** All ten checks passed on #78 and #79.
+  The Ubuntu mirror sent 1,915,025 bytes for a 1,915,045-byte index
+  on #80. Reran only the failed smoke job. This matches the short
+  index reproduction in #75.
+- **16 Dec, rig replies.** A simulated split result of just `0` with
+  no following VFO still allowed the key command. Hamlib also returns
+  `FM-D` after accepting `PKTFM`, which broke readback. Exercise each
+  separately against simulated or dummy receivers only.
 
 ## Next
 
-Continue full checks for IC-7760 sideband selection, direct CLI mode
-selection and simultaneous award writers. Next run the audio capture
-clock checks and active SoapySDR readback cases. Investigate rig reply
-handling and decoding at signal boundaries in parallel.
+Finish full checks for CLI mode selection, simultaneous award writers
+and audio timestamp gaps. Next check active SoapySDR readback and split
+reply handling. Compare zoomed spectrum output byte for byte and check
+quiet RTTY signals against silence and noise.
