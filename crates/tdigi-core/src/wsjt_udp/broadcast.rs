@@ -9,6 +9,15 @@
 //! Heartbeat and Status repeat every heartbeat interval. TDIGI never acts on
 //! inbound datagrams such as Reply, Halt Tx or Free Text.
 
+use crate::{
+    Decode,
+    decoder::Mode,
+    settings::Settings,
+    wsjt_udp::{
+        encode::{self, Heartbeat, Message, Status},
+        logged::LoggedQso,
+    },
+};
 use serde::Serialize;
 use std::{
     collections::{HashMap, VecDeque},
@@ -19,15 +28,6 @@ use std::{
     },
     thread,
     time::{Duration, Instant},
-};
-use tdigi_core::{
-    Decode,
-    decoder::Mode,
-    settings::Settings,
-    wsjt_udp::{
-        encode::{self, Heartbeat, Message, Status},
-        logged::LoggedQso,
-    },
 };
 use time::OffsetDateTime;
 
@@ -337,7 +337,7 @@ impl Planner {
                 message: decode.message.clone(),
                 low_confidence: decode.low_confidence,
                 off_air: !self.live
-                    || decode.provenance == tdigi_core::decoder::Provenance::Replay
+                    || decode.provenance == crate::decoder::Provenance::Replay
                     || decode.off_air == Some(true),
             }),
         ));
@@ -392,7 +392,7 @@ impl Planner {
     }
 
     pub fn logged(&mut self, qso: &LoggedQso) -> Vec<Outgoing> {
-        use tdigi_core::adif::band_from_hz;
+        use crate::adif::band_from_hz;
 
         let Some(config) = &self.config else {
             return Vec::new();
@@ -498,7 +498,11 @@ impl Outbox {
             .rev()
             .find(|item| !matches!(item, Command::Configure(_)))
         {
-            *boundary = command;
+            // A retune closes the old IDs but keeps the source's live/replay flag,
+            // even if the worker has not processed Begin yet.
+            if !matches!(command, Command::End) {
+                *boundary = command;
+            }
             return;
         }
         self.commands.push_back(command);
@@ -645,9 +649,14 @@ impl Outbox {
     }
 }
 
+struct Worker {
+    sender: SyncSender<()>,
+    finished: Receiver<()>,
+}
+
 #[derive(Clone)]
 pub struct Broadcaster {
-    sender: Arc<Mutex<Option<SyncSender<()>>>>,
+    worker: Arc<Mutex<Option<Worker>>>,
     outbox: Arc<Mutex<Outbox>>,
     interval: Duration,
 }
@@ -661,7 +670,7 @@ impl Default for Broadcaster {
 impl Broadcaster {
     pub fn with_interval(interval: Duration) -> Self {
         Self {
-            sender: Arc::default(),
+            worker: Arc::default(),
             outbox: Arc::default(),
             interval,
         }
@@ -671,15 +680,35 @@ impl Broadcaster {
         self.outbox.lock().unwrap().status.clone()
     }
 
+    /// After the last producer stops, drain queued events and send Close for
+    /// every client. Disconnecting works even when the command queue is full.
+    pub fn finish(self, timeout: Duration) -> Result<WsjtxStatus, RecvTimeoutError> {
+        let worker = self.worker.lock().unwrap().take();
+        if let Some(Worker { sender, finished }) = worker {
+            drop(sender);
+            finished.recv_timeout(timeout)?;
+        }
+        let mut outbox = self.outbox.lock().unwrap();
+        outbox.config = None;
+        outbox.status.enabled = false;
+        outbox.status.target = None;
+        outbox.status.clients.clear();
+        Ok(outbox.status.clone())
+    }
+
     fn submit(&self, command: Command) -> Result<(), &'static str> {
-        let mut sender = self.sender.lock().unwrap();
-        if sender.is_none() && matches!(command, Command::Configure(Some(_))) {
+        let mut worker = self.worker.lock().unwrap();
+        if worker.is_none() && matches!(command, Command::Configure(Some(_))) {
             let (tx, rx) = mpsc::sync_channel(1);
+            let (done, finished) = mpsc::channel();
             let outbox = self.outbox.clone();
             let interval = self.interval;
             if thread::Builder::new()
                 .name("wsjtx-udp".into())
-                .spawn(move || run(Planner::default(), rx, outbox, interval))
+                .spawn(move || {
+                    run(Planner::default(), rx, outbox, interval);
+                    let _ = done.send(());
+                })
                 .is_err()
             {
                 let status = &mut self.outbox.lock().unwrap().status;
@@ -687,15 +716,18 @@ impl Broadcaster {
                 status.last_error = Some(START_FAILED.into());
                 return Err(START_FAILED);
             }
-            *sender = Some(tx);
+            *worker = Some(Worker {
+                sender: tx,
+                finished,
+            });
         }
         let mut outbox = self.outbox.lock().unwrap();
         outbox.push(command)?;
         // The channel only wakes the worker. Full means a wakeup is pending.
-        if let Some(tx) = sender.as_ref()
+        if let Some(Worker { sender: tx, .. }) = worker.as_ref()
             && let Err(TrySendError::Disconnected(_)) = tx.try_send(())
         {
-            *sender = None;
+            *worker = None;
             outbox.push(Command::Configure(None))?;
             outbox.status.errors += 1;
             outbox.status.last_error = Some(START_FAILED.into());
@@ -721,15 +753,15 @@ impl Broadcaster {
     }
 
     /// Feed one session event to the output worker.
-    pub fn on_event(&self, event: &tdigi_core::session::SessionEvent) {
-        use tdigi_core::session::{ReceiveRecord, SessionEvent};
+    pub fn on_event(&self, event: &crate::session::SessionEvent) {
+        use crate::session::{ReceiveRecord, SessionEvent};
         if !self.outbox.lock().unwrap().status.enabled {
             return;
         }
         match event {
             // Live decoders can still emit after CaptureEnded. Only a
             // successful retune starts a new plan after the old one drains.
-            SessionEvent::BandRetuned(_) => self.begin_session(true),
+            SessionEvent::BandRetuned(_) => self.end_session(),
             SessionEvent::SliceState(slice) if encode::status_mode(slice.mode).is_some() => {
                 let _ = self.submit(Command::slice(
                     slice.slice.clone(),

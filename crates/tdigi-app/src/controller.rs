@@ -1983,6 +1983,7 @@ impl Controller {
         let native_model =
             tdigi_core::radio::registry::usb_audio::native_model(&plan.config.source);
         let tci = tdigi_core::radio::tci::Settings::from_source(&plan.config.source).ok();
+        let live = source.is_live();
         let ptt_provider = source.ptt_provider();
         let mut requested = plan.requested();
         let info = source.info();
@@ -1993,11 +1994,7 @@ impl Controller {
         let effective = Effective {
             source: requested.source,
             config_path: plan.path,
-            timing_source: if source.is_live() {
-                "hostArrivalUtc"
-            } else {
-                "fileUtc"
-            },
+            timing_source: if live { "hostArrivalUtc" } else { "fileUtc" },
             tci_transmit: tci.is_some() && {
                 let inner = self.0.lock().unwrap();
                 inner.settings.transmit.enabled
@@ -2066,7 +2063,7 @@ impl Controller {
             state.phase = Phase::Running;
             state.sequence += 1;
             inner.reporter.set_session_live(requested.source != "file");
-            inner.wsjtx.begin_session(requested.source != "file");
+            inner.wsjtx.begin_session(live);
             inner.progress = Some(session.progress());
             inner.monitor = has_spectrum.then(|| control.clone());
             inner.tci = tci;

@@ -1,6 +1,6 @@
-//! WSJT-X UDP protocol: a type-2 Decode parser and, in [encode], the
-//! outgoing message encoders. No socket is created here.
+//! WSJT-X UDP Decode parser, outgoing message encoders and optional broadcaster.
 
+pub mod broadcast;
 pub mod encode;
 pub mod logged;
 

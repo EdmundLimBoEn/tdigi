@@ -1,4 +1,5 @@
 mod tci;
+mod wsjtx;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{io::Write, path::PathBuf, process::ExitCode};
 use tdigi_core::{
@@ -76,6 +77,8 @@ enum M1 {
 
 #[derive(Args)]
 struct Common {
+    #[command(flatten)]
+    wsjtx: wsjtx::Options,
     /// Skip a mode for this session. Repeat as needed. Use js8call for all speeds or olivia for both profiles
     #[arg(long = "disable-mode", value_enum, value_name = "MODE")]
     disable_modes: Vec<ModeArg>,
@@ -676,20 +679,15 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn receive(command: M1, cancel: Cancel) -> Result<()> {
-    let (disabled, dx_enabled, own_grid) = match &command {
+    let common = match &command {
         M1::Spectrum(args) => return args.run(),
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
+    let disabled = common.disable_modes.clone();
+    let dx_enabled = common.dx_info;
+    let own_grid = common.own_grid.clone();
+    let udp = common.wsjtx.config()?;
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
@@ -899,12 +897,15 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
         let source = MultiKiwiSource::from_config(&config.source, &config.slices)?;
-        let stats = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
+        let output = wsjtx::start(udp, live);
+        let result = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
             MultiKiwiEvent::Status(status) => eprintln!(
                 "{} {} Hz: {:?} {:?}",
                 status.receiver, status.center_hz, status.phase, status.error
             ),
+            MultiKiwiEvent::ReceiverEnded { id } => output.end_receiver(id),
             MultiKiwiEvent::Session(event) => {
+                output.on_event(&event);
                 if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
                     if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
                         (&countries, &record)
@@ -916,7 +917,8 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 }
             }
             _ => {}
-        })?;
+        });
+        let stats = wsjtx::finish(output, result)?;
         eprintln!("{stats:?}");
         return Ok(());
     }
@@ -945,15 +947,18 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
         Ok(session) => {
             let progress = session.progress();
             use tdigi_core::session::SessionEvent;
+            let output = wsjtx::start(udp, live);
             let result = session.run_events(
                 &cancel,
-                |event| match event {
-                    SessionEvent::BandRetuned(outcome) => {
-                        eprintln!("{cat}: {} Hz", outcome.info.rf_center_hz)
-                    }
-                    SessionEvent::Diagnostic(diagnostic) => eprintln!("warning: {diagnostic}"),
-                    SessionEvent::Decode(record) | SessionEvent::DecodeInEpoch { record, .. } => {
-                        match record {
+                |event| {
+                    output.on_event(&event);
+                    match event {
+                        SessionEvent::BandRetuned(outcome) => {
+                            eprintln!("{cat}: {} Hz", outcome.info.rf_center_hz)
+                        }
+                        SessionEvent::Diagnostic(diagnostic) => eprintln!("warning: {diagnostic}"),
+                        SessionEvent::Decode(record)
+                        | SessionEvent::DecodeInEpoch { record, .. } => match record {
                             tdigi_core::session::ReceiveRecord::Digital(decode) => {
                                 if decode.js8.as_ref().is_some_and(|message| !message.complete) {
                                     use std::io::Write;
@@ -998,9 +1003,9 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                                 record.event.confidence,
                                 record.event.text
                             ),
-                        }
+                        },
+                        _ => {}
                     }
-                    _ => {}
                 },
                 None,
             );
@@ -1019,7 +1024,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                     }
                 }
             }
-            result?
+            wsjtx::finish(output, result)?
         }
     };
     eprintln!(
