@@ -155,10 +155,38 @@ and 29 JavaScript tests.
   WSJT-X output paths panicked. Reproduced all four failures with focused
   tests. Check the UTC range before queuing a contact and guard the wire
   encoders separately. This work stays independent of the CLI UDP branch.
+  The 25 protocol tests passed. A separate calendar oracle agreed on
+  17,274 cases covering every minute offset from −23:59 to +23:59.
+- **16 Dec, CLI audio.** The standalone binary had no way to enable audio
+  input or list the IDs used by the desktop. Exercised device discovery
+  and format inspection on ALSA, then checked frequency mismatch, matching
+  capture and Ctrl-C with the CI-V simulator and a paced stereo FIFO.
+  Bursting a buffer into the unpaced ALSA null device produced one-frame
+  callbacks that overran the capture queue. The paced check exercises the
+  control path only. Leaving callback changes separate from discovery and
+  from #29's multi-channel audio work.
+- **16 Dec, replay boundaries.** A recording that crossed the end of year
+  9999 panicked in the CW decoder. Extending the same input left capture
+  waiting past 25 seconds. A local year 0000 timestamp with a positive
+  offset also panicked when the CLI printed a negative UTC year. Check the
+  first and last sample in UTC, including files that grow after open.
+  All 15 source tests passed. The CLI rejected both invalid recordings
+  before emitting output and still decoded a normal `SOS SOS` signal.
+- **16 Dec, session shutdown.** Separate from timestamp validation, the
+  session now cancels peers during unwinding before scoped joins can
+  deadlock. Without the guards, panic tests for capture, the subscriber
+  and the spectrum observer needed external cancellation. All three
+  passed 30 consecutive rounds sharing a busy CPU. The long CW recording
+  on this branch still triggered the decoder panic and now returned the
+  existing worker error without hanging.
+- **16 Dec, verification.** The rtl_tcp branch passed all 371 debug tests
+  on the normal scheduler. The [Apple Silicon job for #54](https://github.com/EdmundLimBoEn/tdigi/actions/runs/49806098448/job/153450505460)
+  hit four HTTP 503 responses downloading the WSJT-X source. Requested
+  one rerun on the unchanged commit. No CI configuration changed.
 
 ## Next
 
-Finish the workspace and release checks before publishing each branch.
-Check the CLI UDP path with both desktop and headless features, then continue through
-audio, parser and reconnect work. Retain separate worktrees only while
-needed and reuse their build caches for later branches.
+Finish workspace and release checks for CLI UDP, the loopback clock and
+audio input timeout. Run the remaining independent branches through the
+same checks. Three isolated full builds and two smaller development caches
+leave about 27 GiB free. Reuse these caches as checks finish.
