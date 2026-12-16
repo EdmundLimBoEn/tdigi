@@ -228,6 +228,7 @@ impl MultiKiwiSource {
                         status.retry_in_ms = None;
                         latest.lock().unwrap().statuses.push(status.clone());
                         let attempt = cancel.child();
+                        let mut connected_for = None;
                         let result = (|| -> Result<()> {
                             let source = KiwiIqSource::connect(plan.receiver.clone(), &attempt)?;
                             status.center_hz = source.info().rf_center_hz;
@@ -239,7 +240,6 @@ impl MultiKiwiSource {
                                 depth,
                             )?;
                             let connected_at = now();
-                            let mut capture_end = None;
                             status.phase = ConnectionPhase::Connected;
                             status.error = None;
                             latest.lock().unwrap().statuses.push(status.clone());
@@ -276,7 +276,9 @@ impl MultiKiwiSource {
                                             // Decoder workers can still be draining after
                                             // capture stops. Count the connection only once.
                                             if state.phase == SlicePhase::CaptureEnded {
-                                                capture_end.get_or_insert_with(now);
+                                                connected_for.get_or_insert_with(|| {
+                                                    now().duration_since(connected_at)
+                                                });
                                             }
                                             state.receiver_id = format!("kiwi{}", id + 1);
                                             state.session_id = session_id;
@@ -299,17 +301,15 @@ impl MultiKiwiSource {
                                 },
                                 Some(&mut observer),
                             );
-                            if capture_end
-                                .is_some_and(|end| end.duration_since(connected_at) >= retry.stable)
-                            {
-                                delay = retry.initial;
-                            }
                             add_stats(&mut total, progress.snapshot());
                             result?;
                             Err("Receiver disconnected. Retrying this slice.".into())
                         })();
                         if cancel.is_cancelled() {
                             break;
+                        }
+                        if connected_for.is_some_and(|elapsed| elapsed >= retry.stable) {
+                            delay = retry.initial;
                         }
                         status.phase = if result
                             .as_ref()

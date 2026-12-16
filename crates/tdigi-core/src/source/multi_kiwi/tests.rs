@@ -30,8 +30,8 @@ struct Mock {
 enum Behavior {
     Healthy,
     Busy(i64),
-    DropOnce(i64),
     DropAfterFirstFrame,
+    DropOnce(i64),
 }
 
 impl Mock {
@@ -181,6 +181,12 @@ fn serve_peer(
                 return Some(());
             }
             seq += 1;
+            if matches!(behavior, Behavior::DropOnce(hz) if hz == center && attempt == 0)
+                && seq == 100
+            {
+                disconnected.lock().unwrap().push(Instant::now());
+                return Some(());
+            }
             if matches!(behavior, Behavior::DropAfterFirstFrame) && seq == 2 {
                 // Only the running session reads past the first IQ frame.
                 send(&mut socket, Message::Ping(Default::default()))?;
@@ -193,12 +199,6 @@ fn serve_peer(
                         other => panic!("expected pong, got {other:?}"),
                     }
                 }
-                disconnected.lock().unwrap().push(Instant::now());
-                return Some(());
-            }
-            if matches!(behavior, Behavior::DropOnce(hz) if hz == center && attempt == 0)
-                && seq == 100
-            {
                 disconnected.lock().unwrap().push(Instant::now());
                 return Some(());
             }
@@ -424,6 +424,35 @@ fn simultaneous_sockets_decode_into_one_band_with_absolute_frequencies() {
 }
 
 #[test]
+fn retry_delay_resets_only_after_thirty_seconds_connected() {
+    let mock = Mock::new(Behavior::DropAfterFirstFrame, None, 0);
+    let start = Instant::now();
+    let now = || {
+        // Each setup costs five seconds. The streams last 0, 29 and 30 seconds.
+        let setup = mock.accepts.lock().unwrap().len() as u64 * 5;
+        let drops = mock.drops.lock().unwrap().len();
+        let connected: u64 = [0, 29, 30].into_iter().take(drops).sum();
+        start + Duration::from_secs(setup + connected)
+    };
+    let (statuses, _, _) = run_with_clock(
+        vec![plan(mock.url(), 14_030_000, 0)],
+        false,
+        now,
+        |states, _| {
+            states
+                .iter()
+                .any(|s| s.attempt == 3 && s.phase == ConnectionPhase::Dropped)
+        },
+    );
+    let retries: Vec<_> = statuses
+        .iter()
+        .filter(|s| s.phase == ConnectionPhase::Dropped && s.attempt <= 3)
+        .map(|s| s.retry_in_ms)
+        .collect();
+    assert_eq!(retries, [Some(150), Some(300), Some(150)]);
+}
+
+#[test]
 fn extra_slot_too_busy_keeps_primary_decoding_and_caps_retry_delay() {
     let mock = Mock::new(Behavior::Busy(14_090_000), None, 0);
     let mut records_at_fourth_refusal = None;
@@ -472,35 +501,6 @@ fn extra_slot_too_busy_keeps_primary_decoding_and_caps_retry_delay() {
     for pair in attempts.windows(2) {
         assert!(pair[1].1.duration_since(pair[0].1) >= Duration::from_millis(145));
     }
-}
-
-#[test]
-fn retry_delay_resets_only_after_thirty_seconds_connected() {
-    let mock = Mock::new(Behavior::DropAfterFirstFrame, None, 0);
-    let start = Instant::now();
-    let now = || {
-        // Each setup costs five seconds. The streams last 0, 29 and 30 seconds.
-        let setup = mock.accepts.lock().unwrap().len() as u64 * 5;
-        let drops = mock.drops.lock().unwrap().len();
-        let connected: u64 = [0, 29, 30].into_iter().take(drops).sum();
-        start + Duration::from_secs(setup + connected)
-    };
-    let (statuses, _, _) = run_with_clock(
-        vec![plan(mock.url(), 14_030_000, 0)],
-        false,
-        now,
-        |states, _| {
-            states
-                .iter()
-                .any(|s| s.attempt == 3 && s.phase == ConnectionPhase::Dropped)
-        },
-    );
-    let retries: Vec<_> = statuses
-        .iter()
-        .filter(|s| s.phase == ConnectionPhase::Dropped && s.attempt <= 3)
-        .map(|s| s.retry_in_ms)
-        .collect();
-    assert_eq!(retries, [Some(150), Some(300), Some(150)]);
 }
 
 #[test]
