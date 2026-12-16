@@ -1238,12 +1238,13 @@ impl Session {
                         let prepared = if source.tuning_capability().can_tune(request.center_hz) {
                             let decoder = decoder_path.as_deref().unwrap_or(jt9);
                             (|| {
-                                let launchable =
-                                    if request.slices.iter().any(|slice| slice.mode != Mode::Cw) {
-                                        probe_executable(decoder)?
-                                    } else {
-                                        decoder.to_owned()
-                                    };
+                                let launchable = if request.slices.iter().all(|slice| {
+                                    slice.mode == Mode::Cw || slice.mode.js8_speed().is_some()
+                                }) {
+                                    decoder.to_owned()
+                                } else {
+                                    probe_executable(decoder)?
+                                };
                                 Self::build_slices(
                                     SourceInfo {
                                         rf_center_hz: request.center_hz,
