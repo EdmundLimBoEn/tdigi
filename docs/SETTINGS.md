@@ -14,6 +14,10 @@ enabled rows against the selected source's center/rate; explicit plans remain
 explicit. The runtime configuration does not persist derived offsets for a band
 plan. Default frequency tables are version-1 data, not mutable network data.
 
+Write switches as YAML booleans, for example `enabled: false`. Older
+versions also accepted quoted text for some switches. If a hand-edited
+profile fails to load, remove the quotes around `true` or `false`.
+
 The public PSK Reporter option is off by default. It requires a saved station
 callsign, Maidenhead locator and explicit opt-in; the confirmation is bound to
 that identity. Imported files cannot grant consent. The exporter only accepts
