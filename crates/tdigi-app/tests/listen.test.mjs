@@ -79,6 +79,42 @@ function listener(t, centerHz = 50000) {
 
 const settledCommands = () => new Promise(resolve => setImmediate(resolve));
 
+test("a finished replay keeps only the final audio failure visible", t => {
+  const {el, controls, listen} = listener(t);
+  const state = controls.getState();
+  const status = el("listen-status");
+  listen.phase = "listening";
+  controls.update(state);
+  assert.equal(status.textContent, "Listening");
+  Object.assign(listen, {phase: "audioUnavailable", error: "Audio output unavailable", audioStats: {deviceError: true}});
+  controls.update(state);
+  assert.equal(status.textContent, "Audio output unavailable · Turn Listen off and on to retry");
+  controls.showError("old command error");
+  assert.equal(status.textContent, "old command error");
+  state.phase = "finished";
+  listen.enabled = false;
+  controls.update(state);
+  assert.equal(status.textContent, "Audio output unavailable");
+  assert.equal(status.title, status.textContent);
+  assert.equal(el("listen-toggle").disabled, true);
+  Object.assign(listen, {audioStats: null, error: "The audio device did not confirm shutdown."});
+  controls.update(state);
+  assert.equal(status.textContent, listen.error);
+  assert.equal(status.title, listen.error);
+  state.listen = null;
+  controls.update(state);
+  assert.equal(status.textContent, "");
+  assert.equal(status.title, "");
+  state.listen = listen;
+  for (const phase of ["idle", "stopping", "failed", "finished"]) {
+    state.phase = phase;
+    if (phase === "finished") listen.phase = "disabled";
+    controls.update(state);
+    assert.equal(status.textContent, "");
+    assert.equal(status.title, "");
+  }
+});
+
 test("fixed Listen clicks and steps respect the dial and guarded RF floor", async t => {
   const {el, requests, pointer} = listener(t);
   const frequency = el("listen-frequency");

@@ -102,13 +102,6 @@ impl PcmQueue {
         self.dropped.fetch_add(tail.len() as u64, Ordering::Relaxed);
     }
 
-    fn check_device(&self) -> Result<()> {
-        if self.failed.load(Ordering::Acquire) {
-            return Err("Audio output unavailable; disable and enable Listen to retry".into());
-        }
-        Ok(())
-    }
-
     fn invalidate(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
@@ -136,6 +129,13 @@ impl PcmQueue {
             written: count,
             dropped,
         }
+    }
+
+    fn check_device(&self) -> Result<()> {
+        if self.failed.load(Ordering::Acquire) {
+            return Err("Audio output unavailable".into());
+        }
+        Ok(())
     }
 }
 
@@ -438,7 +438,7 @@ impl CpalSink {
         if matches!(self.close, StreamClose::Unconfirmed) {
             return Err("The audio device did not confirm shutdown.".into());
         }
-        Ok(())
+        self.queue.check_device()
     }
 }
 
@@ -512,8 +512,7 @@ impl AudioSink for CpalSink {
             frames.len().min(self.queue.free())
         };
         let write = self.write_mono(epoch, &frames[..n]);
-        write.and(self.drain(&frames[n..], stop))?;
-        self.queue.check_device()
+        write.and(self.drain(&frames[n..], stop))
     }
 
     fn finish(&mut self) -> Result<()> {
@@ -914,7 +913,13 @@ mod tests {
         queue.failed.store(true, Ordering::Release);
         assert!(sink.write_mono(3, &[0.5; 64]).is_err());
         assert!(sink.stats().device_error);
-        sink.stop().unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                sink.finish().unwrap_err().to_string(),
+                "Audio output unavailable"
+            );
+        }
+        assert!(queue.stopped.load(Ordering::Acquire));
         consumer.render(&mut data, 1);
         assert_eq!(data, [0.0; 64]);
     }

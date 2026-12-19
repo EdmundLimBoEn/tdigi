@@ -324,12 +324,13 @@ impl Runtime {
             let mut dsp: Option<Demodulator> = None;
             let mut previous = None;
             let mut pcm_epoch = 0;
-            let mut failure: Option<(u64, u64, String)> = None;
-            let report_failure = |mut state: VfoState, error: String| {
+            let mut failure: Option<(u64, u64, String, Option<AudioSinkStats>)> = None;
+            let report_failure = |mut state: VfoState, error: String, stats| {
                 state.monitor_drops =
                     audio_loss.load(Relaxed) + discarded.fetch_add(1, Relaxed) + 1;
                 state.phase = "audioUnavailable";
                 state.error = Some(error);
+                state.audio_stats = stats;
                 let _ = tx.send(SessionEvent::VfoState(state));
             };
             let still_current = |previous| {
@@ -389,13 +390,13 @@ impl Runtime {
                     discarded.fetch_add(1, Relaxed);
                     continue;
                 }
-                if let Some((revision, reported_epoch, error)) = &mut failure
+                if let Some((revision, reported_epoch, error, stats)) = &mut failure
                     && *revision == state.revision
                 {
                     // A gap publishes settling, but only a new listen revision retries audio.
                     if *reported_epoch != state.rf_epoch {
                         *reported_epoch = state.rf_epoch;
-                        report_failure(state, error.clone());
+                        report_failure(state, error.clone(), stats.clone());
                     } else {
                         discarded.fetch_add(1, Relaxed);
                     }
@@ -454,8 +455,9 @@ impl Runtime {
                 })();
                 if let Err(error) = result {
                     let error = error.to_string();
-                    failure = Some((state.revision, state.rf_epoch, error.clone()));
-                    report_failure(state, error);
+                    let stats = sink.as_ref().map(|s| s.stats());
+                    failure = Some((state.revision, state.rf_epoch, error.clone(), stats.clone()));
+                    report_failure(state, error, stats);
                     if let Some(mut sink) = sink.take() {
                         // A failed write may already have queued part of the block.
                         let mut discard = || !still_current(previous) || stop_audio();
@@ -469,21 +471,40 @@ impl Runtime {
             }
             if let Some(mut sink) = sink {
                 // The tap may disconnect while the last sink write is in progress.
-                let current_generation = still_current(previous);
-                if current_generation
-                    && !stop_audio()
-                    && let Some(mut dsp) = dsp
-                    && let Ok(frames) = dsp.finish()
-                    && !stop_audio()
-                {
-                    let _ =
-                        sink.finish_with_tail_interruptible(pcm_epoch, &frames, &mut stop_audio);
-                    return;
-                }
-                if !current_generation || stop_audio() {
+                let active = dsp.is_some() && still_current(previous);
+                let result = if let Some(mut dsp) = dsp.filter(|_| active && !stop_audio()) {
+                    match dsp.finish() {
+                        Ok(frames) => {
+                            sink.finish_with_tail_interruptible(pcm_epoch, &frames, &mut stop_audio)
+                        }
+                        Err(error) => {
+                            let _ = sink.finish_interruptible(&mut stop_audio);
+                            Err(error)
+                        }
+                    }
+                } else {
                     sink.invalidate(pcm_epoch + 1);
+                    sink.finish_interruptible(&mut stop_audio)
+                };
+                // The worker consumes late Listen requests while draining. Do not
+                // attach an error from this sink to a subsequent operator request.
+                let stopped = stop_audio();
+                if let Err(error) = result
+                    && active
+                    && !stopped
+                    && seen == audio_end.get().copied()
+                {
+                    let mut state = audio_current.lock().unwrap().0.clone();
+                    let loss = audio_loss.load(Relaxed);
+                    state.phase = "audioUnavailable";
+                    state.error = Some(error.to_string());
+                    state.monitor_drops = loss + discarded.load(Relaxed);
+                    state.pcm_write_drops = sink_drops;
+                    state.zoom_drops = audio_zoom_loss.load(Relaxed);
+                    state.output_rate_hz = Some(sink.rate_hz());
+                    state.audio_stats = Some(sink.stats());
+                    let _ = tx.send(SessionEvent::VfoState(state));
                 }
-                let _ = sink.finish_interruptible(&mut stop_audio);
             }
         });
         let mut observer = config.observer;
