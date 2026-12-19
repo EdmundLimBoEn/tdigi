@@ -650,6 +650,165 @@ mod native {
     }
 
     #[test]
+    fn stop_during_live_band_decoder_discovery() {
+        check_band_probe(
+            false,
+            "controller::picker_tests::native::stop_during_live_band_decoder_discovery",
+        );
+    }
+
+    #[test]
+    fn stop_during_first_band_decoder_discovery() {
+        check_band_probe(
+            true,
+            "controller::picker_tests::native::stop_during_first_band_decoder_discovery",
+        );
+    }
+
+    fn check_band_probe(start_on_cw: bool, test: &str) {
+        let Some(dir) = env::var_os("TDIGI_TEST_SOAPY_DIR") else {
+            let temp = tempfile::tempdir().unwrap();
+            fs::write(temp.path().join("sample.cf32"), vec![0u8; 3001 * 8]).unwrap();
+            fixture::run_isolated(temp.path(), test);
+            return;
+        };
+        let dir = Path::new(&dir);
+        let decoder = discovery::tests::create(&dir.join("active-jt9"));
+        let bundled = dir.join("decoders/ws").join(discovery::BASENAME);
+        fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&decoder, &bundled).unwrap();
+        fs::write(
+            &decoder,
+            r#"#!/bin/sh
+if [ "$1" = --help ] && [ -f "$0.hold" ]; then
+    echo probe >> "$0.ready"
+    while [ ! -f "$0.release" ]; do sleep 0.01; done
+fi
+echo '<DecodeFinished> 0 0 0'
+"#,
+        )
+        .unwrap();
+        let profile = dir.join("config.yaml");
+        let controller = Controller::default().with_offline_reporter(true);
+        controller.configure_startup(profile.clone());
+        let scan = serde_json::to_value(controller.list_sources().unwrap()).unwrap();
+        let device = scan["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["serial"] == "retune-ok")
+            .unwrap();
+        let selected = controller
+            .select_source(0, soapy(device["id"].as_str().unwrap()))
+            .unwrap();
+        let controller = if start_on_cw {
+            let mut cw = Applied::restore(&profile, &Cancel::new()).unwrap().unwrap();
+            cw.config.slices.truncate(1);
+            cw.config.slices[0].mode = tdigi_core::decoder::Mode::Cw;
+            cw.config.slices[0].decoder = "cw".into();
+            cw.persist(&profile).unwrap();
+            let restored = Controller::default().with_offline_reporter(true);
+            restored.configure_startup(profile.clone());
+            restored.auto_start(dir.into()).unwrap();
+            restored
+        } else {
+            controller
+                .start_selected(selected.config_revision, None, dir.into())
+                .unwrap();
+            controller
+        };
+        let saved = fs::read(&profile).unwrap();
+        let running = wait_for(&controller, Phase::Running);
+        let revision = running.config_revision;
+        if start_on_cw {
+            assert!(
+                running
+                    .effective
+                    .as_ref()
+                    .unwrap()
+                    .decoder_path
+                    .as_os_str()
+                    .is_empty()
+            );
+        } else {
+            assert_eq!(running.effective.as_ref().unwrap().decoder_path, decoder);
+            // A new decoder appearing at the discovery location must not take
+            // over a running session when its selected executable disappears.
+            fs::remove_file(&bundled).unwrap();
+            discovery::tests::create(&bundled);
+            let backup = dir.join("saved-helper");
+            fs::rename(&decoder, &backup).unwrap();
+            controller.select_band(revision, 40).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while controller.status().retuning {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+            let rejected = controller.status();
+            assert_eq!(rejected.phase, Phase::Running);
+            assert_eq!(rejected.effective.as_ref().unwrap().dial_hz, 14_074_000);
+            assert!(rejected.last_error.unwrap().message.contains("active-jt9"));
+            assert_eq!(fs::read(&profile).unwrap(), saved);
+            fs::rename(backup, &decoder).unwrap();
+            #[cfg(feature = "audio-output")]
+            assert!(
+                controller
+                    .transmit_context(revision, tdigi_core::decoder::Mode::Ft8)
+                    .is_ok()
+            );
+        }
+        let marker = decoder.with_extension("ready");
+        fs::write(decoder.with_extension("hold"), []).unwrap();
+        let (ready, started) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel();
+        let idle = thread::scope(|scope| {
+            let marker = &marker;
+            let gate = scope.spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while fs::read_to_string(marker).unwrap_or_default().is_empty() {
+                    assert!(Instant::now() < deadline, "jt9 probe did not start");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                ready.send(()).unwrap();
+                // Release even a blocked command before the probe's two-second timeout.
+                let stopped = resume.recv_timeout(Duration::from_secs(1)).is_ok();
+                fs::write(decoder.with_extension("release"), []).unwrap();
+                stopped
+            });
+            let accepted = controller.select_band(revision, 40);
+            started.recv_timeout(Duration::from_secs(6)).unwrap();
+            let during = controller.snapshot();
+            #[cfg(feature = "audio-output")]
+            let arm = controller.transmit_context(revision, tdigi_core::decoder::Mode::Ft8);
+            let stopping = controller.stop(running.session_id);
+            let _ = release.send(());
+            let responsive = gate.join().unwrap();
+            let idle = wait_for(&controller, Phase::Idle);
+            assert!(
+                responsive,
+                "Band selection or Stop waited for jt9 discovery"
+            );
+            assert!(accepted.unwrap().retuning && during.retuning);
+            assert_eq!(during.phase, Phase::Running);
+            assert_eq!(during.effective.as_ref().unwrap().dial_hz, 14_074_000);
+            #[cfg(feature = "audio-output")]
+            assert!(arm.is_err());
+            assert_eq!(stopping.phase, Phase::Stopping);
+            idle
+        });
+        assert!(!idle.retuning && idle.last_error.is_none());
+        assert_eq!(idle.config_revision, revision);
+        assert_eq!(idle.requested.as_ref().unwrap().dial_hz, 14_074_000);
+        assert_eq!(fs::read_to_string(marker).unwrap(), "probe\n");
+        assert_eq!(fs::read(profile).unwrap(), saved);
+        assert!(
+            !fs::read_to_string(dir.join("retune-ok.log"))
+                .unwrap()
+                .contains("RF 7010000")
+        );
+    }
+
+    #[test]
     fn empty_scan_names_rejected_plugins_but_not_missing_hardware() {
         let Some(dir) = env::var_os("TDIGI_TEST_SOAPY_DIR") else {
             let temp = tempfile::tempdir().unwrap();

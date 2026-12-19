@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -455,19 +455,20 @@ fn decoder_for_slices(
     resource: &Path,
     fallback: Option<&Path>,
 ) -> Result<PathBuf, CommandError> {
-    let decoder_path = if slices.iter().all(|slice| !slice.mode.is_jt9()) {
-        PathBuf::new()
-    } else {
-        discovery::discover(
-            resource,
-            std::env::var_os("PATH")
-                .iter()
-                .flat_map(std::env::split_paths),
-            fallback,
-        )
-        .map_err(|e| CommandError::new("Decoder", e, Some("fallback")))?
-    };
-    Ok(decoder_path)
+    if slices.iter().all(|slice| !slice.mode.is_jt9()) {
+        return Ok(PathBuf::new());
+    }
+    discover_jt9(resource, fallback).map_err(|e| CommandError::new("Decoder", e, Some("fallback")))
+}
+
+fn discover_jt9(resource: &Path, fallback: Option<&Path>) -> tdigi_core::Result<PathBuf> {
+    discovery::discover(
+        resource,
+        std::env::var_os("PATH")
+            .iter()
+            .flat_map(std::env::split_paths),
+        fallback,
+    )
 }
 
 #[derive(Default)]
@@ -495,7 +496,7 @@ struct Inner {
     wsjtx: crate::wsjtx_udp::Broadcaster,
     writing_settings: bool,
     startup_done: bool,
-    pending_band: Option<(Applied, Settings, PathBuf)>,
+    pending_band: Option<(Applied, Settings, Arc<OnceLock<PathBuf>>)>,
     decoder_resource: PathBuf,
     decoder_fallback: Option<PathBuf>,
     verify_replay: bool,
@@ -1354,7 +1355,7 @@ impl Controller {
             .ok_or_else(|| CommandError::new("Config", "Unknown band preset", Some("band")))?;
         let mut inner = self.0.lock().unwrap();
         if inner.state.phase == Phase::Running
-            && inner.monitor.is_some()
+            && let Some(control) = inner.monitor.as_ref()
             && inner
                 .state
                 .listen
@@ -1372,10 +1373,11 @@ impl Controller {
                     None,
                 ));
             }
-            let rate = inner.state.effective.as_ref().unwrap().rate_hz;
-            let (applied, candidate) = Self::band_candidate(&inner, band, rate, focus)?;
+            let effective = inner.state.effective.as_ref().ok_or_else(no_selection)?;
+            let (applied, candidate) =
+                Self::band_candidate(&inner, band, effective.rate_hz, focus)?;
             let requested = applied.requested();
-            if inner.state.effective.as_ref().unwrap().center_hz == requested.center_hz
+            if effective.center_hz == requested.center_hz
                 && inner
                     .applied
                     .as_ref()
@@ -1392,18 +1394,35 @@ impl Controller {
             {
                 return Ok(inner.state.status.clone());
             }
-            let decoder = decoder_for_slices(
-                &applied.config.slices,
-                &inner.decoder_resource,
-                inner.decoder_fallback.as_deref(),
-            )?;
-            inner.monitor.as_ref().unwrap().retune_band_with_decoder(
-                CentreRetune {
-                    center_hz: requested.center_hz,
-                    slices: applied.config.slices.clone(),
-                },
-                Some(decoder.clone()),
-            );
+            let request = CentreRetune {
+                center_hz: requested.center_hz,
+                slices: applied.config.slices.clone(),
+            };
+            let needs_jt9 = request.slices.iter().any(|slice| slice.mode.is_jt9());
+            // Capture must prepare the executable outside the controller and TX locks.
+            // Publish the chosen path only when the receiver confirms the retune.
+            let decoder = if needs_jt9 && effective.decoder_path.as_os_str().is_empty() {
+                let resource = inner.decoder_resource.clone();
+                let fallback = inner.decoder_fallback.clone();
+                let pending = Arc::new(OnceLock::new());
+                let resolved = Arc::clone(&pending);
+                control.retune_band_with_discovery(request, move |cancel| {
+                    let path = discover_jt9(&resource, fallback.as_deref())?;
+                    if cancel.is_cancelled() {
+                        return Err(tdigi_core::Cancelled.into());
+                    }
+                    Ok(resolved.get_or_init(|| path).clone())
+                });
+                pending
+            } else {
+                let path = if needs_jt9 {
+                    effective.decoder_path.clone()
+                } else {
+                    PathBuf::new()
+                };
+                control.retune_band_with_decoder(request, Some(path.clone()));
+                Arc::new(OnceLock::from(path))
+            };
             inner.pending_band = Some((applied, candidate, decoder));
             inner.state.last_error = None;
             inner.state.retuning = true;
@@ -1897,7 +1916,10 @@ impl Controller {
                             slice.decoder_available = !paused;
                         }
                         let active = state.effective.as_mut().unwrap();
-                        active.decoder_path = decoder;
+                        active.decoder_path = decoder
+                            .get()
+                            .expect("decoder prepared before tuning")
+                            .clone();
                         active.center_hz = outcome.info.rf_center_hz;
                         active.offset_hz = offset;
                         active.dial_hz = active.center_hz + offset;
@@ -1917,6 +1939,9 @@ impl Controller {
                         return;
                     }
                     if let SessionEvent::BandRetuneRejected(error) = &event {
+                        if inner.state.phase != Phase::Running {
+                            return;
+                        }
                         inner.pending_band = None;
                         inner.state.retuning = false;
                         inner.state.last_error =
