@@ -472,6 +472,8 @@ fn dispatch(item: DeliveryItem, consume: &mut impl FnMut(SessionEvent)) {
 #[derive(Default)]
 struct Pending {
     slots: VecDeque<(Slot, Option<RfContext>, u64)>,
+    // A segment ends at the gap, but the next one starts only on reanchor.
+    ended_through: Option<u64>,
     audio: VecDeque<AudioWork>,
     closed: bool,
 }
@@ -1162,10 +1164,19 @@ impl Session {
                         let result = (|| {
                             let mut last_segment = None;
                             let mut context: Option<RfContext> = None;
-                            loop {
+                            'worker: loop {
                                 let (slot, slot_context, segment) = {
                                     let mut state = queue.0.lock().unwrap();
                                     while state.slots.is_empty() && !state.closed && !cancel.is_cancelled() {
+                                        // Queued slots already carry their segment and must drain first.
+                                        if let Some(last) = last_segment
+                                            && state.ended_through.is_some_and(|end| last <= end)
+                                        {
+                                            drop(state);
+                                            last_segment = None;
+                                            tx.digital(slice.clone(), context.take(), decoder.finish_segment())?;
+                                            continue 'worker;
+                                        }
                                         state = queue.1.wait_timeout(state, std::time::Duration::from_millis(100)).unwrap().0;
                                     }
                                     if cancel.is_cancelled() { break; }
@@ -1373,7 +1384,11 @@ impl Session {
                                     slice.rf_epoch = monitor.state.rf_epoch;
                                 }
                             }
-                            for slice in &slices {
+                            for (slice, queue) in slices.iter().zip(&queues) {
+                                if slice.mode.js8_speed().is_some() {
+                                    queue.0.lock().unwrap().ended_through = Some(slice.segment);
+                                    queue.1.notify_one();
+                                }
                                 capture_tx.send(slice.state(SlicePhase::Gap))?;
                             }
                             if let (Some(spectrum), Some(observer)) =
@@ -1646,6 +1661,184 @@ mod tests {
     struct ScriptedSource {
         info: SourceInfo,
         steps: VecDeque<(Option<OffsetDateTime>, ReadOutcome)>,
+    }
+
+    #[test]
+    fn js8_gap_drains_queued_slots_and_flushes_before_stop() {
+        use crate::listen::NullSink;
+        use std::{env, io::Write, os::unix::fs::OpenOptionsExt, process::Command, time::Duration};
+
+        // The helper paths and qualification cache are process-wide.
+        let Some(gate) = env::var_os("TDIGI_TEST_JS8_GATE") else {
+            let dir = tempfile::tempdir().unwrap();
+            let helper = dir.path().join("helper");
+            let gate = dir.path().join("gate");
+            fs::write(
+                &helper,
+                r#"#!/bin/sh
+set -eu
+case "$1" in
+  --version) mkfifo "$TDIGI_TEST_JS8_GATE"; echo 'tdigi-js8-text 2.2.0 protocol 2' ;;
+  -h) echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats' ;;
+  -8)
+    for wav do :; done
+    case "$wav" in
+      *120000.wav) echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   ' ;;
+      *120006.wav) read -r go < "$TDIGI_TEST_JS8_GATE"
+                   echo '120006  -5  0.0 1500 C  FIRST0000001         1   ' ;;
+      *120012.wav) echo '120012  -5  0.0 1500 C  MIDDLE000001         0   ' ;;
+      *120018.wav) echo '120018  -5  0.0 1500 C  LAST00000001         2   '
+                   echo '120018  -5  0.0 1600 C  NEXT00000001         1   '
+                   echo '<DecodeFinished> 2'; exit ;;
+      *) exit 1 ;;
+    esac
+    echo '<DecodeFinished> 1' ;;
+  *) printf '{"kind":4,"message":"%s","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}\n' "$3" ;;
+esac
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+            let result = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "session::tests::js8_gap_drains_queued_slots_and_flushes_before_stop",
+                ])
+                .env("TDIGI_JS8", &helper)
+                .env("TDIGI_JS8_TEXT", &helper)
+                .env("TDIGI_TEST_JS8_GATE", &gate)
+                .output()
+                .unwrap();
+            assert!(result.status.success() && gate.exists(), "{result:?}");
+            return;
+        };
+
+        struct Source {
+            info: SourceInfo,
+            step: u8,
+            gate: std::ffi::OsString,
+            delivered: mpsc::Receiver<()>,
+        }
+        impl IqSource for Source {
+            fn info(&self) -> SourceInfo {
+                self.info
+            }
+            fn is_live(&self) -> bool {
+                true
+            }
+            fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+                unreachable!()
+            }
+            fn read_next(&mut self, cancel: &Cancel) -> Result<ReadOutcome> {
+                let block = |seconds: usize| {
+                    ReadOutcome::Block(IqBlock {
+                        first_index: 0,
+                        samples: vec![Complex32::default(); seconds * 12_000],
+                    })
+                };
+                let gap = ReadOutcome::Gap {
+                    kind: GapKind::Overflow,
+                    missing_samples: None,
+                };
+                let wait = || self.delivered.recv_timeout(Duration::from_secs(10));
+                self.step += 1;
+                Ok(match self.step {
+                    1 => block(13),
+                    2 | 3 | 5 => gap,
+                    4 => block(1), // Advance the segment without queuing a slot.
+                    6 => {
+                        // Keep the second slot queued until capture has crossed all three gaps.
+                        let mut gate = fs::OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .custom_flags(libc::O_NONBLOCK)
+                            .open(&self.gate)?;
+                        gate.write_all(b"go\n")?;
+                        wait().map_err(|_| "queued JS8 partial stalled at gap")?;
+                        self.info.start_utc += time::Duration::seconds(12);
+                        block(7)
+                    }
+                    7 => {
+                        // The orphan LAST confirms the next FIRST has been accepted.
+                        wait().map_err(|_| "missing orphan after gap")?;
+                        gap
+                    }
+                    _ => {
+                        wait().map_err(|_| "idle JS8 partial stalled at gap")?;
+                        cancel.cancel();
+                        ReadOutcome::End
+                    }
+                })
+            }
+        }
+
+        let (delivered, received) = mpsc::channel();
+        let start = datetime!(2026-12-04 12:00:06 UTC);
+        let source = Source {
+            info: SourceInfo {
+                rate_hz: 12_000,
+                rf_center_hz: 14_078_000,
+                start_utc: start,
+            },
+            step: 0,
+            gate,
+            delivered: received,
+        };
+        let state = VfoState::initial(&source, 42, source.info.rf_center_hz);
+        let monitor = Monitor {
+            view: state.scope_view,
+            state,
+            control: MonitorControl::default(),
+            sink: Box::new(|| Ok(Box::new(NullSink::new(48_000)))),
+            observer: Box::new(|_, _, _, _, _| {}),
+            offline_drain: false,
+        };
+        let slice = Slice {
+            name: "js8".into(),
+            mode: Mode::Js8Turbo,
+            offset_hz: 0,
+            decoder: "js8call".into(),
+        };
+        let session = Session::new_multi(Box::new(source), &[slice], Path::new("unused")).unwrap();
+        let mut records = Vec::new();
+        let mut diagnostics = Vec::new();
+        let stats = session
+            .run_monitored(
+                &Cancel::new(),
+                |event| match event {
+                    SessionEvent::DecodeInEpoch {
+                        context,
+                        record: ReceiveRecord::Digital(record),
+                    } => {
+                        records.push((context, record));
+                        let _ = delivered.send(());
+                    }
+                    SessionEvent::Diagnostic(diagnostic) => diagnostics.push(diagnostic),
+                    _ => {}
+                },
+                monitor,
+            )
+            .unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(
+            (stats.slots_decoded, stats.slots_dropped, stats.overflows),
+            (3, 0, 4)
+        );
+        assert_eq!(records.len(), 3, "{records:?}");
+        for ((context, record), (epoch, seconds, message, frames)) in records.iter().zip([
+            (0, 0, "FIRST0000001MIDDLE000001", 2),
+            (3, 12, "LAST00000001", 1),
+            (3, 12, "NEXT00000001", 1),
+        ]) {
+            assert_eq!((context.session_id, context.rf_epoch), (42, epoch));
+            assert_eq!(context.slice_id, "js8");
+            assert_eq!(record.provenance, Provenance::Live);
+            assert_eq!(record.slot_utc, start + time::Duration::seconds(seconds));
+            assert_eq!(record.message, message);
+            let meta = record.js8.as_ref().unwrap();
+            assert!(record.low_confidence && !meta.complete);
+            assert_eq!(meta.frames.len(), frames);
+        }
     }
 
     #[test]
