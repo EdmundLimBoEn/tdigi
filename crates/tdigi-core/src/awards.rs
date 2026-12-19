@@ -45,10 +45,11 @@ pub struct AwardStore {
 }
 
 pub struct AwardIndex {
+    labels: HashMap<Box<str>, usize>,
     entities: HashMap<u16, bool>,
-    bands: HashMap<(u16, String), bool>,
-    modes: HashMap<(u16, String), bool>,
-    band_modes: HashMap<(u16, String, String), bool>,
+    bands: HashMap<(u16, usize), bool>,
+    modes: HashMap<(u16, usize), bool>,
+    band_modes: HashMap<(u16, usize, usize), bool>,
 }
 
 impl AwardStore {
@@ -64,6 +65,7 @@ impl AwardStore {
     /// Build an index once when looking up a batch of decoded stations.
     pub fn index(&self) -> AwardIndex {
         let mut index = AwardIndex {
+            labels: HashMap::new(),
             entities: HashMap::new(),
             bands: HashMap::new(),
             modes: HashMap::new(),
@@ -71,14 +73,16 @@ impl AwardStore {
         };
         for qso in self.qsos() {
             if let Some(code) = qso.dxcc {
-                *index.entities.entry(code).or_default() |= qso.confirmed;
-                *index.bands.entry((code, qso.band.clone())).or_default() |= qso.confirmed;
-                *index.modes.entry((code, qso.mode.clone())).or_default() |= qso.confirmed;
-                *index
-                    .band_modes
-                    .entry((code, qso.band.clone(), qso.mode.clone()))
-                    .or_default() |= qso.confirmed;
+                let band = index.intern(&qso.band);
+                let mode = index.intern(&qso.mode);
+                *index.band_modes.entry((code, band, mode)).or_default() |= qso.confirmed;
             }
+        }
+        // Each distinct combination contributes once, even across overlapping sources.
+        for (&(code, band, mode), &confirmed) in &index.band_modes {
+            *index.entities.entry(code).or_default() |= confirmed;
+            *index.bands.entry((code, band)).or_default() |= confirmed;
+            *index.modes.entry((code, mode)).or_default() |= confirmed;
         }
         index
     }
@@ -214,13 +218,26 @@ impl AwardStore {
 }
 
 impl AwardIndex {
+    fn intern(&mut self, label: &str) -> usize {
+        if let Some(&id) = self.labels.get(label) {
+            return id;
+        }
+        let id = self.labels.len();
+        *self
+            .labels
+            .entry(label.to_ascii_uppercase().into_boxed_str())
+            .or_insert(id)
+    }
+
     pub fn status(&self, dxcc: u16, band: &str, mode: &str) -> AwardStatus {
-        let band = band.to_ascii_uppercase();
-        let mode = mode.to_ascii_uppercase();
+        let band = self.labels.get(band.to_ascii_uppercase().as_str()).copied();
+        let mode = self.labels.get(mode.to_ascii_uppercase().as_str()).copied();
         let entity = self.entities.get(&dxcc);
-        let band_match = self.bands.get(&(dxcc, band.clone()));
-        let mode_match = self.modes.get(&(dxcc, mode.clone()));
-        let both = self.band_modes.get(&(dxcc, band, mode));
+        let band_match = band.and_then(|band| self.bands.get(&(dxcc, band)));
+        let mode_match = mode.and_then(|mode| self.modes.get(&(dxcc, mode)));
+        let both = band
+            .zip(mode)
+            .and_then(|(band, mode)| self.band_modes.get(&(dxcc, band, mode)));
         AwardStatus {
             entity_worked: entity.is_some(),
             entity_confirmed: entity.copied().unwrap_or(false),
@@ -389,5 +406,60 @@ mod tests {
                 .is_err()
         );
         assert!(!store.status(381, "40m", "FT4").band_worked);
+    }
+
+    #[test]
+    fn indexed_status_matches_scan_across_sources() {
+        let mut store = AwardStore::default();
+        let mut other = qso("W1AW", "20m", "FT8", false);
+        other.dxcc = Some(291);
+        let mut unknown = qso("N0CALL", "6m", "CW", true);
+        unknown.dxcc = None;
+        store
+            .merge([
+                qso("9V1AA", "20m", "FT8", false),
+                qso("9V1BB", "20m", "CW", true),
+                qso("9V1CC", "40m", "FT8", false),
+                qso("9V1DD", "40m", "FT4", true),
+                qso("9V1EE", "15m", "FT4", false),
+                qso("9V1FF", "20m", "SSB", false),
+                other,
+                unknown,
+            ])
+            .unwrap();
+        store
+            .merge_source(
+                "qrz",
+                [
+                    qso("9V1CC", "40M", "ft8", true),
+                    qso("9V1DD", "40M", "ft4", false),
+                ],
+            )
+            .unwrap();
+
+        // Saved logbooks can contain raw labels that have not gone through merge.
+        store.sources.insert(
+            "legacy".into(),
+            vec![
+                qso("9V1GG", "15m", "ft4", true),
+                qso("9V1HH", "6m", "cW", false),
+            ],
+        );
+        let index = store.index();
+        for code in [381, 291, 0] {
+            for band in ["20m", "40M", "15m", "6m"] {
+                for mode in ["Ft8", "fT4", "cW", "Ssb", "AM"] {
+                    assert_eq!(
+                        index.status(code, band, mode),
+                        store.status(code, band, mode),
+                        "{code} {band} {mode}"
+                    );
+                }
+            }
+        }
+        drop(store);
+        assert!(index.status(381, "40m", "FT8").band_mode_confirmed);
+        assert!(index.status(381, "15M", "FT4").band_mode_confirmed);
+        assert!(index.status(381, "6m", "cw").band_mode_worked);
     }
 }
