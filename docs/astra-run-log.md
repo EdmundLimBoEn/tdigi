@@ -93,7 +93,7 @@ All counts below are local Linux passes. The three release figures cover
 the non-desktop workspace, custom-protocol desktop, and full workspace
 with SoapySDR. Each PR gives its exact commands and untested areas.
 Every listed branch passed the build, formatting, strict Clippy checks
-and all JavaScript tests (29 on main, 30 on #71 and 33 on #94).
+and the full JavaScript suite. Individual PRs give the test counts.
 
 | Change | Base | Debug workspace | Release tests | Direct check |
 | --- | --- | ---: | --- | --- |
@@ -992,10 +992,34 @@ and all JavaScript tests (29 on main, 30 on #71 and 33 on #94).
   now excludes partial frames begun by an idle poll. The documented
   serial example read 14,074,000 Hz on a pseudo-terminal. No physical
   IC-705 was used.
+- **19 Dec, CW replay follow-up.** Accounted for the last captured
+  frame hop and millisecond quantization in the timing fit. The CLI
+  recovered all 484 complete messages at 12 and 24 kHz. All 138
+  ambiguous and clipped cases remained silent. Varying the sample
+  alignment in a separate audio sweep recovered 3,780 of 3,784
+  complete messages. Four fast ET endings were omitted and no spurious
+  characters appeared. Kept the conservative gate.
+- **19 Dec, jt9 startup.** Stop waited 2.03 s for the probe timeout
+  during replay. Passing the session cancellation token through
+  discovery passed the replay and multi-Kiwi regression and the child
+  reaping test. Live band selection still holds controller and transmit
+  configuration locks during discovery. The startup change alone
+  cannot interrupt that path. Investigating it separately.
+- **19 Dec, CI-V framing.** A source byte of `FE` reached callers even
+  though the encoder reserves it for the preamble. Shared the address
+  check. An independent sweep of 194,304 cases found 759 unexpected
+  frames before the change and none afterward. All seven length
+  controls and all following frames survived.
+- **19 Dec, CI.** All ten checks passed on #98 and #99. The
+  [Apple Silicon run on #101](https://github.com/EdmundLimBoEn/tdigi/pull/101/checks)
+  received Close before the fake Kiwi's expected audio acknowledgment
+  at line 149, as on #87. The fixture fix stays in #61. The
+  [AppImage build on #52](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50460582758/job/155698989518)
+  failed to fetch verified WS source after HTTP 503 responses.
+  GitHub declined a retry while the workflow was still active.
 
 ## Next
 
-Verify failed-slot status, the zoom filter and the CLI address
-handling on #55. Finish the short CW replay checks, cross-check
-the desktop DXCC highlights against serialized records and test
-cancellation while the desktop searches for jt9.
+Finish the failed-slot status, zoom filter and #55 CLI checks.
+Revisit the AppImage source fetch. Verify jt9 startup cancellation
+and desktop highlights, then measure award lookups in release mode.
