@@ -108,10 +108,8 @@ impl Drop for Mock {
         }
     }
 }
-/// One mock Kiwi connection. A client that is cancelled (or retires an attempt)
-/// while this script is still talking closes its socket without a WebSocket
-/// close frame, which is how a real client leaves; that ends the script quietly
-/// instead of failing the test.
+/// Cancellation can end the script at any step, either with a WebSocket
+/// Close or by dropping the connection before the handshake completes.
 #[allow(clippy::too_many_arguments)]
 fn serve_peer(
     tcp: TcpStream,
@@ -250,6 +248,24 @@ fn receive(socket: &mut WebSocket<TcpStream>) -> Option<Message> {
         Err(error) if client_gone(&error) => None,
         Err(error) => panic!("mock read failed: {error}"),
     }
+}
+
+#[test]
+fn a_websocket_close_is_not_an_empty_setup_command() {
+    use tungstenite::protocol::Role;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut client = WebSocket::from_raw_socket(tcp, Role::Client, None);
+    let (tcp, _) = listener.accept().unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut peer = WebSocket::from_raw_socket(tcp, Role::Server, None);
+
+    // Keep the TCP connection open so EOF cannot stand in for the Close frame.
+    client.send(Message::text("")).unwrap();
+    client.close(None).unwrap();
+    assert_eq!(read(&mut peer).as_deref(), Some(""));
+    assert_eq!(read(&mut peer), None);
 }
 
 // Independent Morse encoder: SOS at 20 WPM, with a complex 700 Hz tone.
