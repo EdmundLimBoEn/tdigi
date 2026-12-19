@@ -48,7 +48,7 @@ const MODES: &[(u8, &str)] = &[
     (0x17, "DV"),
 ];
 const INVALID_MODE: &str = "Check the IC-705 mode, data setting and filter.";
-const BAD_REPLY: &str = "Invalid IC-705 response. Check the radio settings.";
+const BAD_REPLY: &str = "Invalid IC-705 response. Reconnect before sending another command.";
 const BAD_VFO: &str = "Choose the selected or unselected IC-705 VFO.";
 
 fn vfo(receiver: &ReceiverId) -> Result<u8> {
@@ -67,9 +67,29 @@ fn mode_code(mode: &str) -> Result<u8> {
         .ok_or_else(|| INVALID_MODE.into())
 }
 
+fn supports_data(mode: &str) -> bool {
+    matches!(mode, "LSB" | "USB" | "AM" | "FM")
+}
+
+fn level_from_reply(bytes: &[u8]) -> Result<u16> {
+    decode_level(bytes).map_err(|_| BAD_REPLY.into())
+}
+
+// IC-705 Basic Manual §11-1 gives these receive limits.
+fn receive_frequency(hz: u64) -> bool {
+    matches!(hz, 30_000..=199_999_999 | 400_000_000..=470_000_000)
+}
+
+fn decode_frequency(bytes: &[u8]) -> Result<u64> {
+    civ::decode_frequency(bytes)
+        .ok()
+        .filter(|&hz| receive_frequency(hz))
+        .ok_or_else(|| BAD_REPLY.into())
+}
+
 fn frequency_command(prefix: &[u8], hz: u64) -> Result<Vec<u8>> {
-    if hz == 0 {
-        return Err("Choose a positive IC-705 frequency.".into());
+    if !receive_frequency(hz) {
+        return Err("Choose a frequency within the IC-705 receive bands.".into());
     }
     let mut command = prefix.to_vec();
     command.extend(civ::encode_frequency(hz)?);
@@ -101,38 +121,39 @@ impl<T: Transport> Ic705<T> {
     }
 
     pub fn frequency(&mut self) -> Result<u64> {
-        Ok(civ::decode_frequency(&self.bus.read(&[0x03])?)?)
-    }
-
-    fn flag(&mut self, command: &[u8]) -> Result<bool> {
-        match self.bus.read(command)?.as_slice() {
-            [0] => Ok(false),
-            [1] => Ok(true),
-            _ => Err(BAD_REPLY.into()),
-        }
+        self.bus.read_checked(&[0x03], decode_frequency)
     }
 
     /// Read transmit status without keying the radio.
     pub fn tx_active(&mut self) -> Result<bool> {
-        self.flag(&[0x1c, 0x00])
+        self.bus.read_checked(&[0x1c, 0x00], |bytes| match bytes {
+            [0] => Ok(false),
+            [1] => Ok(true),
+            _ => Err(BAD_REPLY.into()),
+        })
     }
 }
 
 impl<T: Transport> ReceiverControl for Ic705<T> {
     fn receiver_state(&mut self, receiver: &ReceiverId) -> Result<ReceiverState> {
         let index = vfo(receiver)?;
-        let response = self.bus.read(&[0x26, index])?;
-        let &[code, data @ 0..=1, filter @ 1..=3] = response.as_slice() else {
-            return Err(BAD_REPLY.into());
-        };
-        let (_, mode) = MODES
-            .iter()
-            .find(|(value, _)| *value == code)
-            .ok_or(BAD_REPLY)?;
-        let frequency_hz = civ::decode_frequency(&self.bus.read(&[0x25, index])?)?;
+        let (mode, data, filter) = self.bus.read_checked(&[0x26, index], |bytes| {
+            let &[code, data @ 0..=1, filter @ 1..=3] = bytes else {
+                return Err(BAD_REPLY.into());
+            };
+            let &(_, mode) = MODES
+                .iter()
+                .find(|(value, _)| *value == code)
+                .ok_or(BAD_REPLY)?;
+            if data == 1 && !supports_data(mode) {
+                return Err(BAD_REPLY.into());
+            }
+            Ok((mode, data, filter))
+        })?;
+        let frequency_hz = self.bus.read_checked(&[0x25, index], decode_frequency)?;
         Ok(ReceiverState {
             frequency_hz,
-            mode: (*mode).into(),
+            mode: mode.into(),
             data_mode: Some(if data == 0 {
                 DataMode::Off
             } else {
@@ -150,7 +171,7 @@ impl<T: Transport> ReceiverControl for Ic705<T> {
     fn set_receiver_mode(&mut self, receiver: &ReceiverId, state: &ReceiverState) -> Result<()> {
         let data = match state.data_mode {
             Some(DataMode::Off) => 0,
-            Some(DataMode::Data1) => 1,
+            Some(DataMode::Data1) if supports_data(&state.mode) => 1,
             _ => return Err(INVALID_MODE.into()),
         };
         let Some(filter @ 1..=3) = state.filter else {
@@ -164,9 +185,16 @@ impl<T: Transport> ReceiverControl for Ic705<T> {
 impl<T: Transport> RigControl for Ic705<T> {
     fn state(&mut self) -> Result<RigState> {
         let state = self.receiver_state(&ReceiverId(SELECTED.into()))?;
-        // 0F can also report duplex +/- (11/12), which a split flag cannot express.
-        let split = self.flag(&[0x0f])?;
-        let value = decode_level(&self.bus.read(&[0x14, 0x0a])?)?;
+        let split = self
+            .bus
+            .read_checked(&[0x0f], |bytes| match bytes {
+                [0] => Ok(Some(false)),
+                [1] => Ok(Some(true)),
+                [0x11 | 0x12] => Ok(None),
+                _ => Err(BAD_REPLY.into()),
+            })?
+            .ok_or("The IC-705 is in duplex mode. Split status is unavailable.")?;
+        let value = self.bus.read_checked(&[0x14, 0x0a], level_from_reply)?;
         Ok(RigState {
             frequency_hz: state.frequency_hz,
             mode: state.mode,
@@ -210,7 +238,11 @@ impl<T: Transport> MeterControl for Ic705<T> {
             return Err("IC-705 meters are available only for the selected VFO.".into());
         }
         let mut level = |code| -> Result<Option<u32>> {
-            Ok(Some(decode_level(&self.bus.read(&[0x15, code])?)?.into()))
+            Ok(Some(
+                self.bus
+                    .read_checked(&[0x15, code], level_from_reply)?
+                    .into(),
+            ))
         };
         Ok(Meters {
             signal: level(0x02)?,

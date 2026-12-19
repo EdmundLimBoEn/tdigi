@@ -99,10 +99,11 @@ Working wording for review. The control adapter is available to core callers.
 | --- | --- |
 | `ic705.option` | Icom IC-705 |
 | `ic705.address` | Choose a valid IC-705 CI-V address. |
-| `ic705.frequency` | Choose a positive IC-705 frequency. |
+| `ic705.frequency` | Choose a frequency within the IC-705 receive bands. |
 | `ic705.vfo` | Choose the selected or unselected IC-705 VFO. |
 | `ic705.mode` | Check the IC-705 mode, data setting and filter. |
-| `ic705.reply` | Invalid IC-705 response. Check the radio settings. |
+| `ic705.reply` | Invalid IC-705 response. Reconnect before sending another command. |
+| `ic705.duplex` | The IC-705 is in duplex mode. Split status is unavailable. |
 | `ic705.power` | Choose an IC-705 power setting from 0 to 255. |
 | `ic705.meters` | IC-705 meters are available only for the selected VFO. |
 | `civ.level` | Invalid CI-V level. Check the radio response. |

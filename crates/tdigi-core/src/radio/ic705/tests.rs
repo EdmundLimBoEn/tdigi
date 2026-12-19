@@ -200,6 +200,117 @@ fn rejects_other_model_settings_before_writing() {
 }
 
 #[test]
+fn receive_limits_apply_to_dial_and_vfo_reads_and_writes() {
+    let vfo = ReceiverId(UNSELECTED.into());
+    for (hz, bcd, supported) in [
+        (0, [0; 5], false),
+        (29_999, [0x99, 0x99, 2, 0, 0], false),
+        (30_000, [0, 0, 3, 0, 0], true),
+        (199_999_999, [0x99, 0x99, 0x99, 0x99, 1], true),
+        (200_000_000, [0, 0, 0, 0, 2], false),
+        (399_999_999, [0x99, 0x99, 0x99, 0x99, 3], false),
+        (400_000_000, [0, 0, 0, 0, 4], true),
+        (470_000_000, [0, 0, 0, 0x70, 4], true),
+        (470_000_001, [1, 0, 0, 0x70, 4], false),
+        (500_000_000, [0, 0, 0, 0, 5], false),
+        (9_999_999_999, [0x99; 5], false),
+    ] {
+        let mut wire = Wire::default();
+        wire.reply(&[0xfb]);
+        wire.reply(&[0xfb]);
+        let mut writer = Ic705::new(wire, ADDRESS).unwrap();
+        assert_eq!(writer.set_frequency(hz).is_ok(), supported, "{hz}");
+        assert_eq!(
+            writer.set_receiver_frequency(&vfo, hz).is_ok(),
+            supported,
+            "{hz}"
+        );
+        let requests = &writer.bus.transport.requests;
+        if supported {
+            assert_eq!(&requests[0][4..10], [&[5][..], &bcd].concat());
+            assert_eq!(&requests[1][4..11], [&[0x25, 1][..], &bcd].concat());
+        } else {
+            assert!(requests.is_empty(), "{hz}");
+        }
+
+        let mut dial = Wire::default();
+        dial.reply(&[&[3][..], &bcd].concat());
+        let mut other = Wire::default();
+        other.reply(&[0x26, 1, 1, 0, 2]);
+        other.reply(&[&[0x25, 1][..], &bcd].concat());
+        let expected = supported.then_some(hz);
+        assert_eq!(
+            Ic705::new(dial, ADDRESS).unwrap().frequency().ok(),
+            expected
+        );
+        let state = Ic705::new(other, ADDRESS).unwrap().receiver_state(&vfo);
+        assert_eq!(state.ok().map(|s| s.frequency_hz), expected);
+    }
+}
+
+#[test]
+fn a_malformed_matching_reply_cannot_shift_an_answer_into_the_next_transaction() {
+    for bytes in [&[3][..], &[3, 0xfa, 0x40, 7, 7, 0], &[3, 0, 0, 0, 0, 5]] {
+        let mut wire = Wire::default();
+        wire.reply(bytes);
+        wire.reply(&[3, 0, 0x40, 7, 7, 0]);
+        wire.reply(&[3, 0, 0x40, 7, 0x14, 0]);
+        let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+        assert!(radio.frequency().is_err());
+        assert!(
+            radio.frequency().is_err(),
+            "stale frequency after {bytes:x?}"
+        );
+        assert_eq!(radio.bus.transport.requests.len(), 1);
+    }
+    for (bad, late) in [
+        (&[0x1c, 0, 2][..], &[0x1c, 0, 0][..]),
+        (&[0x26, 0, 1, 0, 4], &[0x26, 0, 1, 0, 1]),
+        (&[0x26, 0, 3, 1, 2], &[0x26, 0, 3, 0, 2]),
+        (&[0x15, 2, 2, 0x56], &[0x15, 2, 1, 0]),
+    ] {
+        let mut wire = Wire::default();
+        wire.reply(bad);
+        wire.reply(late);
+        if bad[0] == 0x26 {
+            wire.reply(&[0x25, 0, 0, 0x40, 7, 0x14, 0]);
+        }
+        wire.reply(&[0xfb]);
+        let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+        let selected = ReceiverId(SELECTED.into());
+        match bad[0] {
+            0x1c => assert!(radio.tx_active().is_err()),
+            0x26 => assert!(radio.receiver_state(&selected).is_err()),
+            _ => assert!(radio.meters(&selected).is_err()),
+        }
+        assert!(radio.set_mode("USB").is_err());
+        assert_eq!(radio.bus.transport.requests.len(), 1);
+    }
+}
+
+#[test]
+fn data_mode_is_only_selectable_for_ssb_am_and_fm() {
+    let mut wire = Wire::default();
+    for _ in 0..10 {
+        wire.reply(&[0xfb]);
+    }
+    let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+    for mode in [
+        "LSB", "USB", "AM", "FM", "CW", "CW-R", "RTTY", "RTTY-R", "WFM", "DV",
+    ] {
+        let state = ReceiverState {
+            frequency_hz: 14_074_000,
+            mode: mode.into(),
+            data_mode: Some(DataMode::Data1),
+            filter: Some(2),
+        };
+        let set = radio.set_receiver_mode(&ReceiverId(SELECTED.into()), &state);
+        assert_eq!(set.is_ok(), matches!(mode, "LSB" | "USB" | "AM" | "FM"));
+    }
+    assert_eq!(radio.bus.transport.requests.len(), 4);
+}
+
+#[test]
 fn corrupt_responses_cannot_turn_into_station_state() {
     for len in [0, 1, 2, 3, 4, 6, 128] {
         let mut wire = Wire::default();
@@ -223,7 +334,17 @@ fn corrupt_responses_cannot_turn_into_station_state() {
             );
         }
     }
-    for data in [[0x12, 0, 1], [0x01, 2, 1], [0x01, 1, 4]] {
+    for data in [
+        [0x12, 0, 1],
+        [0x01, 2, 1],
+        [0x01, 1, 4],
+        [0x03, 1, 2],
+        [0x04, 1, 2],
+        [0x06, 1, 2],
+        [0x07, 1, 2],
+        [0x08, 1, 2],
+        [0x17, 1, 2],
+    ] {
         let mut wire = Wire::default();
         wire.reply(&[0x26, 0, data[0], data[1], data[2]]);
         wire.reply(&[0x25, 0, 0, 0x40, 7, 0x14, 0]);
@@ -251,7 +372,16 @@ fn duplex_and_invalid_levels_are_not_reported_as_simplex_or_power() {
         wire.reply(&[0x0f, split]);
         wire.reply(&[0x14, 0x0a, power[0], power[1]]);
         wire.reply(&[0x1c, 0, 0]);
-        assert!(Ic705::new(wire, ADDRESS).unwrap().state().is_err());
+        wire.reply(&[3, 0, 0x40, 7, 0x14, 0]);
+        let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+        let error = radio.state().unwrap_err().to_string();
+        if matches!(split, 0x11 | 0x12) {
+            assert!(error.contains("duplex"));
+            assert_eq!(radio.frequency().unwrap(), 14_074_000);
+        } else {
+            assert!(error.contains("Reconnect"));
+            assert!(radio.frequency().is_err());
+        }
     }
 }
 

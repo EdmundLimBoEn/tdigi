@@ -88,6 +88,13 @@ radio address. The default is `A4` and TDIGI uses controller `E0`.
 See [Icom's CI-V guide](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf)
 and [USB and CI-V settings](https://www.icomeurope.com/wp-content/uploads/2024/06/IC-705_ENG_IM_Basic_7.pdf#page=69).
 
+**Before opening the serial port**, check USB SEND, USB Keying (CW) and
+USB Keying (RTTY) in the [radio's USB SEND/Keying settings](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf#page=9).
+For control-only use, leave those assignments off. In particular, avoid
+mapping transmit or keying to USB A's DTR or RTS. [Linux can briefly
+assert DTR](https://docs.rs/serialport/4.10.1/src/serialport/lib.rs.html#404-411)
+even when the application requests it off at open.
+
 ```rust
 use tdigi_core::radio::{ic705::{ADDRESS, Ic705}, icom::SerialTransport};
 
@@ -97,15 +104,22 @@ fn read_dial(port: &str, baud: u32) -> tdigi_core::Result<u64> {
 }
 ```
 
+- Dial and VFO commands support the [published USA, EUR and UK receive
+  ranges](https://www.icomeurope.com/wp-content/uploads/2024/06/IC-705_ENG_IM_Basic_7.pdf#page=87)
+  of 30,000–199,999,999 Hz and 400,000,000–470,000,000 Hz, inclusive.
+  These limits say nothing about permission to transmit.
 - The receiver IDs `selected` and `unselected` follow the front-panel VFO
   selection. Either can be A or B. Only the selected VFO has meters. DATA
-  uses `Off` and `Data1` for the radio's off/on flag. A full mode change
-  includes filter 1, 2 or 3. Power and meter levels are raw values from
+  uses `Off` and `Data1` for the radio's off/on flag. Enable DATA only
+  for [LSB, USB, AM or FM](https://www.icomeurope.com/wp-content/uploads/2024/06/IC-705_ENG_IM_Basic_7.pdf#page=25).
+  A full mode change includes filter 1, 2 or 3. Power and meter levels range from
   0 to 255. The split flag cannot represent repeater duplex, so a duplex
   reply returns an error. State reads are separate transactions.
 - Commands have a two-second deadline and no retries. A timed-out write
   may have reached the radio. Reconnect and resynchronize before reading back
-  state after a timeout, collision or transport error.
+  state after a timeout, collision, transport error or malformed reply
+  to the active query. A normal command rejection or duplex response
+  leaves the connection usable.
 - A frame already started by an idle poll goes to the unsolicited queue
   even if it finishes during a command. CI-V has no transaction ID. A
   response that shares its preamble with stray idle bytes can therefore

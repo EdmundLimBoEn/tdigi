@@ -259,6 +259,17 @@ impl<T: Transport> Bus<T> {
         Ok(frame.body[command.len()..].to_vec())
     }
 
+    pub(super) fn read_checked<V>(
+        &mut self,
+        command: &[u8],
+        decode: impl FnOnce(&[u8]) -> Result<V>,
+    ) -> Result<V> {
+        let payload = self.read(command)?;
+        // CI-V has no transaction ID. After a malformed matching frame,
+        // the actual answer could otherwise satisfy the next request.
+        decode(&payload).inspect_err(|_| self.session.invalidate())
+    }
+
     pub(super) fn set(&mut self, command: &[u8]) -> Result<()> {
         self.set_before(command, Instant::now() + Duration::from_secs(2))
     }
