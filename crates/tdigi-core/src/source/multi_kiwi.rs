@@ -13,6 +13,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
+    net::IpAddr,
     path::Path,
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -117,11 +118,11 @@ impl MultiKiwiSource {
             plan.receiver.url = receiver_url(&plan.receiver.url)?;
             plan.receiver.validate()?;
             let uri: tungstenite::http::Uri = plan.receiver.url.parse()?;
-            let host = uri
-                .host()
-                .unwrap_or_default()
-                .trim_end_matches('.')
-                .to_ascii_lowercase();
+            let host = uri.host().unwrap_or_default().trim_end_matches('.');
+            let host = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+                Ok(ip) => ip.to_canonical().to_string(),
+                Err(_) => host.to_ascii_lowercase(),
+            };
             if hosts.contains(&host) && !allow_shared_receiver {
                 return Err("Allow multiple slots on the same receiver, or choose a different receiver address.".into());
             }
