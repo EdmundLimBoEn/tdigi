@@ -21,7 +21,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
-| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107) |
+| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109) |
 
 ### When combining changes
 
@@ -50,11 +50,14 @@ branches. No PRs have been merged.
   profile loading and band resolution. Preserve the saved Kiwi focus until
   the new dials are known. Check a hidden FT4 receiver moving from 20 m
   to 160 m, where an old FT8 companion must not take over as the focus.
-- **CLI receive options (#55, #81, #93, #99).** Read shared options
-  once, validate the requested profile and resolve the band before
-  printing a plan. An early return for a preview must come before
-  opening the UDP sender. Keep #93's sender lookup on both the single
-  receiver and multi-Kiwi output paths.
+- **CLI receive options (#55, #64, #70, #81, #85, #93, #99).** Keep
+  list and probe commands exclusive. Reject a direct mode with a band
+  preset. Pass the same cancellation token through profile loading,
+  band changes, normalization and runtime resolution. A saved explicit
+  Kiwi plan can first check JS8 during a band change. Preserve the
+  cancellation error while redacting profile details in preview errors.
+  Print the plan before opening a source or UDP sender. Keep #93's DX
+  lookup on both output paths and keep DX columns off the wire.
 - **Local files (#58, #65, #101).** Validate the open file, then run
   #65's length and UTC checks on that descriptor. Keep both the award
   timestamp tests and the pipe checks in the awards module.
@@ -159,6 +162,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#106 CI-V source addresses](https://github.com/EdmundLimBoEn/tdigi/pull/106) | `7a47238` | 371 | 307 / 63 / 379 | 194,304 byte streams and seven size controls. No unexpected frames or lost follow-ups. Simulated only. |
 | [#107 Award refresh during text](https://github.com/EdmundLimBoEn/tdigi/pull/107) | `7a47238` | 370 | 306 / 63 / 378 | 301 lookups fell to one across 100 CW events, one FT8 sender and 200 RTTY events. All 32 JS tests passed. |
 | [#108 Live band changes](https://github.com/EdmundLimBoEn/tdigi/pull/108) | `7a47238` | 370 | 306 / 63 / 379 | The original path let discovery block Stop or replace the decoder. All 16 loaded trials with a stalled or missing decoder kept the original dial and settings. |
+| [#109 DXCC highlight agreement](https://github.com/EdmundLimBoEn/tdigi/pull/109) | `7a47238` | 370 | 306 / 63 / 378 | All 13 serialized decodes matched the expected novelty decisions. The old lookup disagreed on KG4ABC, KG4ZZ and OR4TN/P. Removed 225,708 bytes of duplicate data. |
 
 ## Progress
 
@@ -1274,9 +1278,42 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **19 Dec, hosted checks.** All ten checks passed for #105.
   #106 and #107 were awaiting AppImage builds at the last check.
   The latest #69 revision and #108 have fresh hosted runs.
+- **19 Dec, combined CLI check.** In temporary sources from #55,
+  #64, #70, #81, #85, #93 and #99, all 28 focused checks, strict
+  CLI Clippy, 192 dial cases and mixed-mode replay passed. Tracing
+  three previews showed no recording opens, receiver connections or
+  UDP writes. A saved explicit Kiwi profile can reach JS8 checks only
+  after a band is chosen. Passing the cancellation token into the
+  band setter stopped all six stalled probes within 94 ms, including
+  preview. The real mixed replay emitted four terminal DX rows and
+  four unadorned UDP decodes on two IDs followed by two Close packets.
+  No branches were combined or changed by this compatibility check.
+- **19 Dec, hosted and offline verification.** All ten hosted checks
+  passed on #106 and #107. Fresh runs on #69 and #108 are in progress.
+  All 24 simulated QRZ location conflicts left the original state,
+  CQ zone and VUCC indicators in place after reload. The compatible
+  update used QRZ's explicit confirmation list even when its ADIF
+  flag disagreed. The import and sync handlers accepted only the
+  specific conflict message across 18 tests.
+- **19 Dec, [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109).**
+  The New DXCC rule now uses the country already displayed for the
+  decode. With W1AW first, KG4ABC stays within the same entity and
+  KG4ZZ correctly counts as new. All six highlight tests, Rust country
+  tests and serialized examples passed. Removed the duplicate JavaScript
+  table and updated the packaged attribution. Imported award databases
+  remain separate. No visual changes.
+- **19 Dec, indexed awards.** A legacy label regression failed on
+  the candidate index. The corrected version agreed with direct
+  scans across all 7,260 additional comparisons. Reran the paired
+  benchmarks. At 100,000 contacts and 12,000 distinct combinations,
+  median build CPU time fell from 86.83 to 30.85 ms. Peak requested
+  heap fell from 1.90 MB to 0.81 MB. With unique names for every
+  band and mode the build alone slowed from 158.10 to 172.72 ms.
+  Total build, lookup and disposal still improved in that stress case.
 
 ## Next
 
-Finish the reporter opt-out and DXCC highlight suites. Verify package
-cache completeness and the CLI combination. Check contradictory
-locations through both local import and simulated QRZ sync.
+Check cancellation of the active jt9 probe, reporter opt-out, and
+packaging cache completeness. Remeasure the award index after making
+case handling consistent for saved logbooks. Recheck the live
+reporter API at repeated session boundaries.
