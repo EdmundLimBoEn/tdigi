@@ -61,6 +61,22 @@ test("text does not interrupt a pending award result or trigger another logbook 
   assert.equal(highlights.classify(signal, "", null).rule, "award_band");
 });
 
+test("a late lookup failure cannot erase newer awards", async () => {
+  const {send, requests, renders, highlights} = receiver();
+  const first = send("FT8", "JA1ABC");
+  const second = send("FT4", "K1ABC");
+  requests[1].resolve([
+    {status: {entityWorked: false}},
+    {status: {entityWorked: true, bandWorked: false}},
+  ]);
+  await new Promise(setImmediate);
+  requests[0].reject(new Error("late failure"));
+  await new Promise(setImmediate);
+  assert.equal(renders.length, 1);
+  assert.equal(highlights.classify(first, "", null).rule, "award_entity");
+  assert.equal(highlights.classify(second, "", null).rule, "award_band");
+});
+
 test("empty history and evicted senders require no award redraw", async () => {
   const {send, requests, renders, refresh} = receiver();
   const empty = refresh();
