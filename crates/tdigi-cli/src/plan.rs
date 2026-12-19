@@ -6,7 +6,7 @@ use tdigi_core::{
     source::multi_kiwi::MultiKiwiSource,
 };
 
-pub(super) fn print(config: &Config, kiwi: Option<&MultiKiwiSource>) -> Result<()> {
+pub(super) fn print(config: &Config) -> Result<()> {
     if matches!(
         &config.source,
         Source::Ic7760 {
@@ -18,7 +18,8 @@ pub(super) fn print(config: &Config, kiwi: Option<&MultiKiwiSource>) -> Result<(
     }
     let mut out = io::stdout().lock();
     let (rate, center) = config.source.rate_and_center();
-    if let Some(kiwi) = kiwi {
+    if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
+        let kiwi = MultiKiwiSource::from_config(&config.source, &config.slices)?;
         for (index, plan) in kiwi.plans().iter().enumerate() {
             // Extra Kiwi receivers are planned at 12 kHz until they negotiate a rate.
             let rate = if index == 0 { rate } else { 12_000 };

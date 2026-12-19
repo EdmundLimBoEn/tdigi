@@ -1,8 +1,5 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{
-    path::{Path, PathBuf},
-    process::ExitCode,
-};
+use std::{path::PathBuf, process::ExitCode};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
@@ -10,7 +7,7 @@ use tdigi_core::{
     dx_info,
     dxcc::CountryFile,
     reporter::parse_message,
-    source::{Gain, ReceiverProfile, RtlConfig, multi_kiwi::MultiKiwiSource},
+    source::{Gain, ReceiverProfile, RtlConfig},
 };
 
 mod plan;
@@ -230,7 +227,7 @@ fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
 }
 
 impl Common {
-    fn load_profile(&self, path: &Path) -> Result<Config> {
+    fn load_profile(&self, path: &std::path::Path) -> Result<Config> {
         // YAML and filesystem diagnostics can quote private fields or paths.
         load_config(path).map_err(|error| {
             if self.show_plan {
@@ -321,10 +318,10 @@ fn run(cli: Cli) -> Result<()> {
     let disabled = common.disable_modes.clone();
     let dx_enabled = common.dx_info;
     let own_grid = common.own_grid.clone();
-    let show_plan = common.show_plan;
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
+    let show_plan = common.show_plan;
     let (mut config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
@@ -402,12 +399,8 @@ fn run(cli: Cli) -> Result<()> {
         return Err("No enabled decoder slices remain".into());
     }
     validate(&config, live)?;
-    let multi_kiwi =
-        matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty())
-            .then(|| MultiKiwiSource::from_config(&config.source, &config.slices))
-            .transpose()?;
     if show_plan {
-        return plan::print(&config, multi_kiwi.as_ref());
+        return plan::print(&config);
     }
     let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
@@ -423,8 +416,9 @@ fn run(cli: Cli) -> Result<()> {
             );
         }
     }
-    if let Some(source) = multi_kiwi {
-        use tdigi_core::source::multi_kiwi::MultiKiwiEvent;
+    if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
+        use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
+        let source = MultiKiwiSource::from_config(&config.source, &config.slices)?;
         let stats = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
             MultiKiwiEvent::Status(status) => eprintln!(
                 "{} {} Hz: {:?} {:?}",
