@@ -867,9 +867,30 @@ and all JavaScript tests (29 on main, 30 on #71 and 33 on #94).
   Separate reviews found a same-mode QSO attached to the wrong receiver
   band, a timing value that overflows a Qt float and missing slice
   diagnostics in the CLI. Verify each independently.
+- **19 Dec, settings validation.** The CLI accepted 66 of 176 malformed
+  switch values on main. With a shared boolean reader it rejected all
+  176 and still accepted 66 actual booleans. The 34 focused settings
+  and config tests passed. No profile changes or public transmissions.
+- **19 Dec, WSJT-X receiver checks.** Sent synthetic contact pairs to a
+  loopback listener in both orders across five bands. On main, 20 of
+  40 contacts used the wrong ID. All 40 now match in both QSO Logged
+  and Logged ADIF. Ambiguous bands still use the first mode match.
+  IPv4-mapped targets now use the IPv4 validation and socket options.
+  Verified four loopback address forms and read back TTL 7 on the
+  multicast socket without sending a multicast packet.
+- **19 Dec, hosted verification.** All ten checks passed on #85, #86,
+  #88 and #90–#93. Retried #87's Arch job after Docker Hub refused
+  its image pull. The separate Apple Silicon failure is the slow
+  KiwiSDR fixture covered by #61. Kept the two changes independent.
+- **19 Dec, WSJT-X timing.** Compared both protocol directions against
+  Qt 6.4.2 reading schema 2 and 3 packets. On main, 14,726 of 32,768
+  adversarial values passed TDIGI validation and became non-finite at
+  the receiver. The fix agreed with Qt on all 32,768 and preserved
+  every accepted wire value. All 22 focused tests passed.
 
 ## Next
 
-Finish profile recovery, Listen Off and CLI preview. Verify the status
-counter, file reads and the zoom filter with full Linux suites. Test YAML
-opt-ins, WSJT-X interoperability and CLI capture status in parallel.
+Finish profile recovery, Listen Off and CLI preview. Run full Linux
+checks on YAML switches, local file reads and the desktop failed-slot
+counter. Compare WSJT-X timing against Qt, check client IDs and
+exercise failed Status delivery and per-slice CLI diagnostics.
