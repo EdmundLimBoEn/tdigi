@@ -20,7 +20,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75) |
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85) |
-| Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94) |
+| Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97) |
 | Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93) |
 
 ### When combining changes
@@ -135,6 +135,7 @@ and all JavaScript tests (29 on main, 30 on #71 and 33 on #94).
 | [#94 Hidden mode preferences](https://github.com/EdmundLimBoEn/tdigi/pull/94) | `7a47238` | 370 | 306 / 63 / 378 | An antenna edit kept the same exclusions while idle and during simulated reception. All 16,256 valid transitions passed. |
 | [#95 JS8 line breaks](https://github.com/EdmundLimBoEn/tdigi/pull/95) | `7a47238` | 372 | 308 / 63 / 380 | Three slots through the real JS8 helpers yielded two complete messages. Five extra IQ tests passed. |
 | [#96 Quiet PSK31](https://github.com/EdmundLimBoEn/tdigi/pull/96) | `7a47238` | 372 | 308 / 63 / 380 | Recovered the exact message at −40 and −80 dB in s16le and cf32le. Silence produced no text. |
+| [#97 Reload migrated receivers](https://github.com/EdmundLimBoEn/tdigi/pull/97) | `7a47238` | 373 | 306 / 66 / 381 | Reload, Apply and reopen preserved both slices and the trusted decoder. Missing files left the active receiver alone. |
 
 ## Progress
 
@@ -887,10 +888,19 @@ and all JavaScript tests (29 on main, 30 on #71 and 33 on #94).
   adversarial values passed TDIGI validation and became non-finite at
   the receiver. The fix agreed with Qt on all 32,768 and preserved
   every accepted wire value. All 22 focused tests passed.
+- **19 Dec, [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97).**
+  Unified the desktop startup and Reload paths. Both malformed JSON and
+  an active profile disappearing now fail without replacing the current
+  receiver. A new process cannot infer that a missing YAML previously
+  existed. The old JSON is retained. No physical receiver was used.
+- **19 Dec, receiver IDs.** Profile validation used UTF-8 bytes and
+  Preferences used UTF-16 units. Both now count Unicode scalar values.
+  All 2,264 cross-checks agreed, including 951 rejections. A 32-radio
+  emoji ID and its second receiver round-tripped as 128 and 130 bytes
+  with the same decoded labels. Combining marks count separately.
 
 ## Next
 
-Finish profile recovery, Listen Off and CLI preview. Run full Linux
-checks on YAML switches, local file reads and the desktop failed-slot
-counter. Compare WSJT-X timing against Qt, check client IDs and
-exercise failed Status delivery and per-slice CLI diagnostics.
+Finish Listen Off and CLI preview. Run full suites on YAML switches,
+local file reads and the desktop failed-slot count. Verify WSJT-X
+Status delivery and the CLI's per-slice diagnostics using loopback.
