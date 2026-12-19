@@ -160,7 +160,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#77 Time connected KiwiSDR capture](https://github.com/EdmundLimBoEn/tdigi/pull/77) | `7a47238` | 371 | 307 / 63 / 379 | Two loopback streams gave 2, 4, 2 second reconnect waits. Held a decoder past 30 s after 19 s of capture. All 50 loaded runs passed. |
 | [#78 Retain hidden KiwiSDR receivers](https://github.com/EdmundLimBoEn/tdigi/pull/78) | `7a47238` | 377 | 312 / 64 / 385 | A hidden receiver survived a band change and restart. Disabled or absent dials stay idle. Primary visibility and shared-slot checks still apply. |
 | [#79 Finite IQ limits](https://github.com/EdmundLimBoEn/tdigi/pull/79) | `7a47238` | 373 | 309 / 63 / 381 | 4,096 component cases, three CLI hangs fixed, valid CW through 2⁴⁰ and a virtual SDR gap. |
-| [#80 Finish slots before an IQ gap](https://github.com/EdmundLimBoEn/tdigi/pull/80) | `7a47238` | 370 | 306 / 63 / 378 | Real FT8 and FT4 signals with five EOF, gap and truncation variants. Four messages at the boundary, one a sample earlier. |
+| [#80 Finish slots on gaps and read errors](https://github.com/EdmundLimBoEn/tdigi/pull/80) | `7a47238` | 373 | 309 / 63 / 381 | Real jt9 delivered all four messages at the boundary and one a sample earlier. Unverified clock or tuning suppressed the drain. Both errors survive a replay failure. |
 | [#81 CLI band selection](https://github.com/EdmundLimBoEn/tdigi/pull/81) | `7a47238` | 376 | 312 / 63 / 384 | 11 rtl_tcp wire checks covered all ten bands. Two simulated KiwiSDR sessions skipped the hidden receiver and left the profile intact. |
 | [#82 QRZ downloads](https://github.com/EdmundLimBoEn/tdigi/pull/82) | `7a47238` | 372 | 306 / 65 / 380 | 16 HTTP fixtures. All four lost tails rejected. Accepted 10,000 complete streams and rejected 9,505 inconsistent streams. |
 | [#83 IC-7760 receive mode](https://github.com/EdmundLimBoEn/tdigi/pull/83) | `7a47238` | 371 | 307 / 63 / 379 | Main and Sub refused LSB. Switching from USB stopped simulated capture in 1.05 and 1.06 seconds. Valid capture stopped normally on Ctrl-C. |
@@ -1855,9 +1855,23 @@ and the full JavaScript suite. Individual PRs give the test counts.
   strict CLI Clippy, four rate trials and 24 slot-consent checks. The
   trial used a temporary source export. Its combined history is not
   part of any PR.
+- **19 Dec, [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80) updated.**
+  Pushed `9e9aa69` after fresh checks. Finish the previously captured
+  part of a slot on a read failure only when the timestamps and dial
+  are still valid. Checked the IC-7760 boundary with simulated CI-V,
+  KiwiSDR with twelve invalid metadata combinations and the original
+  real FT8 and FT4 recordings. Unfinished slots stay silent.
+- **19 Dec, CLI band selection.** The earlier #81 connected an extra
+  receiver six times unnecessarily. A first pass let a disabled FT8
+  dial displace a valid FT4 companion at 7.083 MHz. Each of the three
+  builds was checked against 13 two-server trials. The correction
+  skipped the six connections and retained that companion. With #78
+  in the temporary combination, all 18 live loopback trials passed,
+  including previously hidden preset receivers. Nineteen combined
+  CLI tests, strict Clippy and the four rate trials passed as well.
 
 ## Next
 
-Finish the updated #80 and #108 checks. Verify mono input levels and
-partial network reads, then the desktop and KiwiSDR changes. Check #81
-independently with CLI mode flags and a saved explicit receiver plan.
+Check #108, mono receive levels, partial rtl_tcp reads and cancellation.
+Keep checking the desktop smoke test and the remaining receiver fixes.
+Verify the #81 revision independently before publishing it.
