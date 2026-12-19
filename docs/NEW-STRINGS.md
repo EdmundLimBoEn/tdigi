@@ -479,12 +479,10 @@ record fits packet”, “no collector address”, “partial UDP datagram”, a
 system resolver/socket error text. See `tdigi-core/src/reporter/` and
 `tdigi-core/src/settings.rs` for validation details.
 
-Country data: `ui/cty-data.js` derived from WS 3.2.0's original `cty.dat`
-(SHA-256 `9035018118c2402537d989583feb8d3f724203bd7da96b21804329c0270e95e7`);
-copyright/permission notice `ui/cty.dat_copyright.txt` is reproduced in the
-packaged THIRD-PARTY-NOTICES. Exact calls, longest matching prefixes and portable
-prefixes identify entity novelty; WAE-only and unknown entities do not claim
-DXCC novelty.
+The DX columns and New DXCC highlights use the same Big CTY data in
+`tdigi-core/src/cty.dat`. WAE-only and unknown entities do not claim
+DXCC novelty. The packaged third-party notices include the original
+permission notice from `ui/cty.dat_copyright.txt`.
 
 Backend settings errors (pending Edmund): "PSK Reporter disabled locally; settings not saved because the profile changed or is busy", "My Call: invalid amateur callsign", and the strict validation/persistence diagnostics in `tdigi-core/src/settings.rs`; all are surfaced verbatim.
 
