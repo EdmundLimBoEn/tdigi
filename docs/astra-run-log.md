@@ -1122,9 +1122,29 @@ and the full JavaScript suite. Individual PRs give the test counts.
   400 ms. Six syncs and a restart shared a two-second deadline.
   Isolating this test repair from JS8. Keep the deadline for closing
   the local gate and verify the file on return from revocation.
+- **19 Dec, opt-out ordering.** The revised desktop regression
+  passed with all ten file and directory syncs delayed by 400 ms
+  apiece. Forty runs across four processes pinned to one CPU passed
+  with no clock-service calls. A deliberate change to acknowledge
+  revocation while the writer still held the file failed all 20
+  trials. Restored the source and rechecked three consent tests.
+  The core test now advances the reporter clock and checks that the
+  next datagram excludes a call queued before revocation.
+- **19 Dec, CI.** All ten checks passed on the current versions of
+  #52, #55 and #103. Reran the #102 Apple Silicon job after its input
+  downloads returned HTTP 503. The CI-V framing branch hit the same
+  unrelated desktop opt-out timeout. Rerunning the whole matrix
+  with an isolated temporary directory on tmpfs and one test thread.
+  No test or workflow change on the CI-V branch.
+- **19 Dec, mixer measurement.** Caching a repeating 1,024-sample
+  oscillator matched every audio bit and sample position across 189
+  inputs. The first version cut median slice CPU by about 4% to 6%
+  at two standard offsets on a 2.048 MS/s stream. It cost up to 22%
+  more CPU at other rates. Holding that version back and measuring
+  a second implementation with the original per-slice state size.
 
 ## Next
 
-Continue the running workspace checks and stress the desktop opt-out
-test with delayed writes and a simulated collector. Next check DXCC
-highlighting and cancellation during jt9 startup.
+Check whether repeated mixer calculations and validation across several
+slices have a measurable cost in the release build. Continue the active
+workspace suites and qualify the JS8 helper path with generated IQ.
