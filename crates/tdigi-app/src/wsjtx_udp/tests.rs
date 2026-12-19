@@ -218,6 +218,23 @@ fn reconfiguring_closes_old_identities_at_the_old_target() {
 }
 
 #[test]
+fn mapped_ipv4_multicast_applies_the_saved_ttl_to_the_socket() {
+    let settings = Settings::parse(
+        r#"version: 1
+swl: true
+reporting:
+  wsjtx_udp: {enabled: true, host: "::ffff:239.255.0.1", multicast_ttl: 7}
+"#,
+    )
+    .unwrap();
+    let config = Config::from_settings(&settings).unwrap();
+    let socket = open_socket(config.target, config.multicast_ttl).unwrap();
+    assert!(socket.local_addr().unwrap().is_ipv4());
+    assert_eq!(socket.multicast_ttl_v4().unwrap(), 7);
+    assert!(socket.multicast_loop_v4().unwrap());
+}
+
+#[test]
 fn multicast_socket_uses_configured_ttl() {
     let socket = open_socket("239.255.0.1:2237".parse().unwrap(), 4).unwrap();
     assert_eq!(socket.multicast_ttl_v4().unwrap(), 4);
