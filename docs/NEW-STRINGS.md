@@ -67,6 +67,11 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-app/
 | `wsjtx.invalid_ttl` | WSJT-X UDP multicast TTL: expected 1 to 255 | Backend TTL check. |
 | `wsjtx.output_off` | WSJT-X UDP output is off | `wsjtx_log_qso` called while output is disabled. |
 | `wsjtx.start_failed` | WSJT-X UDP output could not start | Worker thread could not be created. |
+| `cli.wsjtx_udp` | --wsjtx-udp <IP:PORT> | Send WSJT-X UDP status and FT8/FT4 decodes to this numeric address. |
+| `cli.wsjtx_id` | --wsjtx-id | Base client ID for WSJT-X UDP output (default TDIGI). |
+| `cli.wsjtx_ttl` | --wsjtx-ttl | IPv4 multicast time to live (default 1). |
+| `cli.wsjtx_drain` | WSJT-X UDP output did not finish sending. | The send worker failed to finish before CLI exit. |
+| `cli.wsjtx_lost` | WSJT-X UDP output lost messages ({dropped} dropped, {errors} errors). {last_error} | An outgoing queue or socket failed. |
 | `wsjtx.qso_invalid_text` | Logged QSO: invalid text field | Logged contact has an over-long or control-character field. |
 | `wsjtx.qso_invalid_call` | Logged QSO: invalid DX call | Logged contact DX call is not a callsign. |
 | `wsjtx.qso_invalid_grid` | Logged QSO: invalid grid | DX or My grid is not a Maidenhead locator. |

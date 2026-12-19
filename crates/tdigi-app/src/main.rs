@@ -12,7 +12,7 @@ mod qrz_state;
 pub mod transmit_audio;
 #[cfg(feature = "audio-output")]
 pub mod transmit_session;
-mod wsjtx_udp;
+use tdigi_core::wsjt_udp::broadcast as wsjtx_udp;
 
 use clap::Parser;
 use controller::{CommandError, Controller, Snapshot, Status};

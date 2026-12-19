@@ -471,9 +471,13 @@ fn combined_replay_exact_messages() {
     assert_eq!(stats.slots_decoded, 3);
     assert_eq!(stats.slots_dropped, 0);
 
+    let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
         .args(["m1", "replay", "--config"])
         .arg(&config_path)
+        .arg("--wsjtx-udp")
+        .arg(listener.local_addr().unwrap().to_string())
+        .args(["--wsjtx-id", "Receiver"])
         .arg("--jt9")
         .arg(&jt9)
         .output()
@@ -484,6 +488,62 @@ fn combined_replay_exact_messages() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_combined(&parse_terminal(&output.stdout));
+    assert_replay_datagrams(listener);
+}
+
+fn assert_replay_datagrams(listener: std::net::UdpSocket) {
+    use std::collections::{HashMap, HashSet};
+    use tdigi_core::wsjt_udp::{encode, parse_decode};
+
+    listener
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut dials = HashMap::new();
+    let mut closed = HashSet::new();
+    let mut messages: HashMap<_, _> = include_str!("data/combined-expected.tsv")
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let fields: Vec<_> = line.split('\t').collect();
+            (fields[5], (fields[1].parse::<u64>().unwrap(), fields[3]))
+        })
+        .collect();
+    let mut buf = [0; 2048];
+    while closed.len() < 2 {
+        let len = listener.recv(&mut buf).unwrap();
+        let packet = &buf[..len];
+        let kind = u32::from_be_bytes(packet[8..12].try_into().unwrap());
+        let n = u32::from_be_bytes(packet[12..16].try_into().unwrap()) as usize;
+        let id = std::str::from_utf8(&packet[16..16 + n])
+            .unwrap()
+            .to_string();
+        assert!(matches!(id.as_str(), "Receiver" | "Receiver-2"));
+        assert!(!closed.contains(&id));
+        match kind {
+            encode::HEARTBEAT => {}
+            encode::STATUS => {
+                dials.insert(
+                    id,
+                    u64::from_be_bytes(packet[16 + n..24 + n].try_into().unwrap()),
+                );
+            }
+            encode::DECODE => {
+                let decode = parse_decode(packet).unwrap().unwrap();
+                let (dial, mode) = messages.remove(decode.message.as_str()).unwrap();
+                assert_eq!(dials.get(&id), Some(&dial));
+                assert_eq!(decode.mode.to_string(), mode);
+                assert_eq!(decode.off_air, Some(true));
+            }
+            encode::CLOSE => {
+                closed.insert(id);
+            }
+            _ => panic!("unexpected WSJT-X packet {kind}"),
+        }
+    }
+    assert!(
+        messages.is_empty(),
+        "missing decodes at CLI exit: {messages:?}"
+    );
 }
 
 #[test]

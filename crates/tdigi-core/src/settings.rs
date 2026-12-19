@@ -293,7 +293,7 @@ impl WsjtxUdpSettings {
         Ok(std::net::SocketAddr::new(ip, self.port))
     }
 
-    fn normalize_validate(&mut self) -> Result<()> {
+    pub fn normalize_validate(&mut self) -> Result<()> {
         self.host = self.host.trim().to_owned();
         self.client_id = self.client_id.trim().to_owned();
         self.target()?;
