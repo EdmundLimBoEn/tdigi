@@ -138,7 +138,7 @@ mod capture {
     use crate::{
         radio::{
             CentreProvenance, RetuneOutcome,
-            audio_input::{CaptureChannel, open_at_rate},
+            audio_input::{CaptureChannel, PendingInput, capture_error},
             flrig::Flrig,
             interfaces::{AudioSource, PttProvider, ReceiverControl, ReceiverId},
             native::control::Dial,
@@ -261,6 +261,7 @@ mod capture {
         }
         let options = settings(&source)?;
         let (rate, hz) = source.rate_and_center();
+        let input = PendingInput::reserve(options.device, cancel).map_err(capture_error)?;
         let mut provider = None;
         let timeout = Duration::from_millis(500);
         let cat: Option<Box<dyn ReceiverControl>> = match (options.rigctld, options.flrig) {
@@ -291,7 +292,7 @@ mod capture {
         } else {
             2
         };
-        let channels = open_at_rate(options.device, indices, Some((rate, needed)))?;
+        let channels = input.open(indices, Some((rate, needed)))?;
         let info = SourceInfo {
             rate_hz: rate,
             rf_center_hz: dial.hz,

@@ -10,6 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(any(feature = "audio-input", test))]
+pub(super) const CONTROL_ERROR: &str = "Radio control failed. Check the CI-V port and address.";
+
 /// Check a native radio's CI-V address against the controller before opening the port.
 pub fn valid_address(address: u8) -> bool {
     civ::valid_endpoints(civ::DEFAULT_CONTROLLER, address)
@@ -162,6 +165,14 @@ fn is_pty(path: &str) -> bool {
 impl SerialTransport {
     /// Open the OS serial port configured for CI-V on the radio.
     pub fn open(path: &str, baud: u32) -> Result<Self> {
+        #[cfg(feature = "audio-input")]
+        let _opening = super::audio_input::Startup::new(&crate::Cancel::new(), None)
+            .reserve_serial(path)
+            .map_err(|_| CONTROL_ERROR)?;
+        Self::open_port(path, baud)
+    }
+
+    pub(super) fn open_port(path: &str, baud: u32) -> Result<Self> {
         #[cfg(unix)]
         if is_pty(path) {
             return Self::open_pty(path, baud);
@@ -263,6 +274,11 @@ impl<T: Transport> Bus<T> {
 
     pub(super) fn invalidate(&mut self) {
         self.session.invalidate();
+    }
+
+    #[cfg(feature = "audio-input")]
+    pub(super) fn is_ready(&self) -> bool {
+        self.session.ensure_ready().is_ok()
     }
 
     pub fn next_broadcast(&mut self) -> Option<Frame> {
@@ -514,7 +530,21 @@ impl<T: Transport> Bus<T> {
     }
 
     pub(super) fn set(&mut self, command: &[u8]) -> Result<()> {
-        self.set_before(command, Instant::now() + Duration::from_secs(2))
+        self.set_if(command, || Ok(()))
+    }
+
+    pub(super) fn set_if(
+        &mut self,
+        command: &[u8],
+        before_send: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        self.exchange_if(
+            command,
+            ExpectedReply::Ack,
+            Instant::now() + Duration::from_secs(2),
+            before_send,
+        )?;
+        Ok(())
     }
 
     pub(super) fn set_before(&mut self, command: &[u8], deadline: Instant) -> Result<()> {
