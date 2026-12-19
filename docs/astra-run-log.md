@@ -105,7 +105,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | Change | Base | Debug workspace | Release tests | Direct check |
 | --- | --- | ---: | --- | --- |
 | [#51 Run log](https://github.com/EdmundLimBoEn/tdigi/pull/51) | `7a47238` | 370 | 306 / 63 / 378 | Markdown link and log-only diff |
-| [#52 IC-705 CI-V](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 383 | 319 / 63 / 391 | 32 CI-V/Icom tests and a serial pseudo-terminal. All 30 split-frame cases returned the right reply without losing an earlier frame. |
+| [#52 Native IC-705 CI-V](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 388 | 324 / 63 / 396 | All 131,140 frequency comparisons, 600 loaded cases and 30 split replies passed. The serial example read 14,074,000 Hz on a pseudo-terminal. No physical rig. |
 | [#53 rigctld deadlines](https://github.com/EdmundLimBoEn/tdigi/pull/53) | `7a47238` | 371 | 307 / 63 / 379 | Three slow operations timed out, the next read reconnected, and a real Hamlib dummy round trip passed. |
 | [#54 Stalled-worker test](https://github.com/EdmundLimBoEn/tdigi/pull/54) | `7a47238` | 370 | 306 / 63 / 378 | 10 debug and 80 release runs passed, including 56 on one loaded CPU. Six more loaded runs passed for the held spectrum observer. |
 | [#55 CLI WSJT-X UDP](https://github.com/EdmundLimBoEn/tdigi/pull/55) | `7a47238` | 372 | 315 / 56 / 380 | Four FT8/FT4 decodes, status and Close on loopback. Checked mapped IPv4, TTL 7, Ctrl-C and injected send failures. Seven desktop tests moved to core. |
@@ -1537,9 +1537,30 @@ and the full JavaScript suite. Individual PRs give the test counts.
   identified the two receivers and frequencies with and without DX
   data. Mixed FT8 and FT4 replay matched all four expected messages.
   The original output remained byte-identical with the option off.
+- **19 Dec, [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52) updated.**
+  Pushed `43dc631` after all four local suites passed. Validate the
+  IC-705 receive bands and DATA modes, discard the connection after a
+  malformed matching reply and bound partial writes. Reject late
+  acknowledgments even if the underlying call returns success. The
+  isolated CI-V transport and tests passed a Windows MSVC compile
+  check. Hardware, native Windows behavior and radio firmware remain
+  unverified. This is a control adapter with a documented Rust example.
+- **19 Dec, rigctld.** A mixed mode reply supplied a 15,000 Hz filter
+  width on the next frequency read instead of 145,000,000 Hz. A bare
+  status keyword was accepted as a VFO. The proposed fix passed 888
+  loopback replies and the real Hamlib dummy. A scratch combination
+  with #53 and #90 passed all 14 receiver tests.
+- **19 Dec, QRZ exports.** Both offline regressions reproduced missing
+  confirmations. Exercised 864 ADIF combinations and reloaded the
+  saved results. A local 251-row sync confirmed that the live ID list
+  still takes priority over stale data in an export.
+- **19 Dec, multicast.** Changing client ID and TTL together sent each
+  old Close at the new TTL in all 16 trials. Recording TTL when
+  preparing each datagram fixed both directions. Inspected the
+  socket settings and redirected every write to a loopback listener.
 
 ## Next
 
-Finish the IC-705 follow-up, Listen WAV and receiver ID checks. Test
-the multicast TTL during ID changes on loopback. Verify the reported
-rigctld reply mix-up and QRZ confirmation loss with offline fixtures.
+Continue the full suites on Listen WAV, receiver identifiers and
+KiwiSDR duplicate handling. Check the first WSJT-X Heartbeat when a
+local write fails, including first contact logging and listener changes.
