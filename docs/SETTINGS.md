@@ -65,8 +65,10 @@ parse them. TDIGI never reads datagrams sent back (Reply, Halt Tx, Free Text,
 Location…), so click-to-call from GridTracker does nothing. Status TX fields are
 always "not transmitting".
 
-Counters show datagrams accepted by the local socket, queue drops and the last
-socket error; they do not confirm delivery.
+Counters show local socket sends, drops and errors. If a receiver's Status
+cannot be encoded or sent, TDIGI drops that receiver's dependent Decode and
+tries Status again before its next Decode. Drops also include full queues.
+The sender cannot confirm delivery to a listener.
 
 ## Scope gaps
 
