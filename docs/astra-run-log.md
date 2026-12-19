@@ -21,7 +21,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
-| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104) |
+| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107) |
 
 ### When combining changes
 
@@ -153,6 +153,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#104 Desktop award state lookups](https://github.com/EdmundLimBoEn/tdigi/pull/104) | `7a47238` | 370 | 306 / 63 / 378 | Matched 352 logbooks and an empty store. A 500-call batch on 100,000 distinct contacts fell from 160.56 to 75.21 ms median. |
 | [#105 JS8 helper diagnostics](https://github.com/EdmundLimBoEn/tdigi/pull/105) | `7a47238` | 371 | 307 / 63 / 379 | All 12 failure cases identified the correct executable. Actual JS8 helpers decoded generated IQ at all four speeds. |
 | [#106 CI-V source addresses](https://github.com/EdmundLimBoEn/tdigi/pull/106) | `7a47238` | 371 | 307 / 63 / 379 | 194,304 byte streams and seven size controls. No unexpected frames or lost follow-ups. Simulated only. |
+| [#107 Award refresh during text](https://github.com/EdmundLimBoEn/tdigi/pull/107) | `7a47238` | 370 | 306 / 63 / 378 | 301 lookups fell to one across 100 CW events, one FT8 sender and 200 RTTY events. All 32 JS tests passed. |
 
 ## Progress
 
@@ -1202,9 +1203,15 @@ and the full JavaScript suite. Individual PRs give the test counts.
   first combined release pass. A complete run with one test thread
   and an isolated temporary directory passed. Keep #52's partial
   frame tracking alongside the address check.
+- **19 Dec, [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107).**
+  Text batches no longer supersede an in-flight digital award request.
+  Checked the actual IPC code with controlled replies, explicit refresh
+  and eviction from the 500-row history. The first debug run hit
+  main's stalled-worker timeout from #54. The complete repeat passed
+  with one test thread. No Rust or layout changes.
 
 ## Next
 
-Verify the updated #69 and the pending award lookup, DXCC highlight
-and band change branches. Exercise the opt-in CLI capture totals
-with a measured loss, an overflow and a gap of unknown size.
+Verify the updated #69, DXCC highlights and live band switch. Exercise
+the opt-in CLI capture totals on a virtual receiver. Check whether
+the desktop clock observation can be exposed safely on the CLI.
