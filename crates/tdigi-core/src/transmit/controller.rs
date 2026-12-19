@@ -24,7 +24,13 @@ struct Gate {
     machine: Machine,
     active: Option<Active>,
     pending_audio: Option<Arc<dyn TxAudioStop>>,
-    next_id: u64,
+    generation: u64,
+}
+
+impl Gate {
+    fn ready_generation(&self) -> Option<u64> {
+        (self.machine.state() == State::Ready).then_some(self.generation)
+    }
 }
 
 struct Shared {
@@ -38,6 +44,9 @@ impl Shared {
     }
 
     fn release(&self, gate: &mut Gate) -> Result<()> {
+        // A request preparing its sink outside the gate has no PTT permit
+        // to revoke yet. It must not inherit a later enable.
+        gate.generation = gate.generation.wrapping_add(1);
         let released = self.ptt.release(Instant::now() + RELEASE_TIMEOUT);
         let audio = match &gate.pending_audio {
             Some(stop) => stop.stop(Instant::now() + RELEASE_TIMEOUT),
@@ -148,6 +157,11 @@ impl Controller {
         samples: &[f32],
         start_at: Instant,
     ) -> Result<()> {
+        let id = self
+            .shared
+            .lock()
+            .ready_generation()
+            .ok_or("transmit is not ready")?;
         if sink.rate_hz() != 12_000
             || samples.is_empty()
             || samples
@@ -159,24 +173,22 @@ impl Controller {
             return Err("invalid transmit waveform or timing".into());
         }
         let audio_stop = sink.stop_handle();
-        let (id, permit, cancel) = {
+        let (permit, cancel) = {
             let mut gate = self.shared.lock();
-            if gate.machine.state() != State::Ready {
-                return Err("transmit is not ready".into());
+            if gate.ready_generation() != Some(id) {
+                return Err("transmit cancelled".into());
             }
             let permit = self.shared.ptt.prepare_key()?;
             gate.machine
                 .transition(Event::Schedule)
                 .map_err(|_| "invalid transmit schedule")?;
-            gate.next_id = gate.next_id.wrapping_add(1);
-            let id = gate.next_id;
             let cancel = Cancel::new();
             gate.active = Some(Active {
                 id,
                 cancel: cancel.clone(),
             });
             gate.pending_audio = Some(audio_stop);
-            (id, permit, cancel)
+            (permit, cancel)
         };
         let mut guard = TxGuard {
             shared: self.shared.clone(),
@@ -690,6 +702,79 @@ mod tests {
         assert_eq!(radio.captured_audio().unwrap(), audio);
         assert!(!radio.is_keyed());
         assert_eq!(controller.state(), State::Ready);
+    }
+
+    #[test]
+    fn stop_during_preparation_invalidates_the_request_even_after_reenable() {
+        struct PreparingSink {
+            inner: crate::radio::loopback::LoopbackAudioSink,
+            entered: mpsc::Sender<()>,
+            resume: mpsc::Receiver<()>,
+            block_at_rate: bool,
+        }
+        impl PreparingSink {
+            fn pause(&self) {
+                self.entered.send(()).unwrap();
+                self.resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+        }
+        impl TxAudioSink for PreparingSink {
+            fn rate_hz(&self) -> u32 {
+                if self.block_at_rate {
+                    self.pause();
+                }
+                self.inner.rate_hz()
+            }
+            fn stop_handle(&self) -> Arc<dyn TxAudioStop> {
+                if !self.block_at_rate {
+                    self.pause();
+                }
+                self.inner.stop_handle()
+            }
+            fn write_audio(
+                &mut self,
+                pcm: &[f32],
+                cancel: &Cancel,
+                deadline: Instant,
+            ) -> Result<()> {
+                self.inner.write_audio(pcm, cancel, deadline)
+            }
+            fn finish(&mut self, cancel: &Cancel, deadline: Instant) -> Result<()> {
+                self.inner.finish(cancel, deadline)
+            }
+            fn abort(&mut self, deadline: Instant) -> Result<()> {
+                self.inner.abort(deadline)
+            }
+        }
+        for block_at_rate in [false, true] {
+            let radio = LoopbackTx::default();
+            let controller =
+                Controller::new(Arc::new(radio.ptt()), Duration::from_secs(2)).unwrap();
+            controller.enable(&enabled_settings()).unwrap();
+            let (entered, wait) = mpsc::channel();
+            let (proceed, resume) = mpsc::channel();
+            let mut sink = PreparingSink {
+                inner: radio.audio_sink(12_000).unwrap(),
+                entered,
+                resume,
+                block_at_rate,
+            };
+            thread::scope(|scope| {
+                let worker =
+                    scope.spawn(|| controller.transmit(&mut sink, &[0.1; 120], Instant::now()));
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                controller.stop().unwrap();
+                controller.enable(&enabled_settings()).unwrap();
+                let permit = radio.ptt().prepare_key().unwrap();
+                proceed.send(()).unwrap();
+                let result = worker.join().unwrap();
+                assert!(radio.captured_audio().unwrap().is_empty());
+                assert!(result.is_err());
+                assert!(!radio.is_keyed());
+                assert_eq!(radio.ptt().prepare_key().unwrap(), permit);
+                assert_eq!(controller.state(), State::Ready);
+            });
+        }
     }
 
     #[test]
