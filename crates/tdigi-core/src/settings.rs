@@ -65,7 +65,9 @@ impl Default for Settings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TransmitSettings {
+    #[serde(deserialize_with = "strict_bool")]
     pub enabled: bool,
+    #[serde(deserialize_with = "strict_bool")]
     pub auto_sequence: bool,
     pub output_device: String,
     pub ptt: Option<TransmitPtt>,
@@ -150,6 +152,7 @@ pub struct WorkingFrequency {
     pub meters: u16,
     pub mode: Mode,
     pub dial_hz: i64,
+    #[serde(deserialize_with = "strict_bool")]
     pub enabled: bool,
 }
 
@@ -166,10 +169,15 @@ pub struct DecodeSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DecodeColumns {
+    #[serde(deserialize_with = "strict_bool")]
     pub call: bool,
+    #[serde(deserialize_with = "strict_bool")]
     pub entity: bool,
+    #[serde(deserialize_with = "strict_bool")]
     pub prefix: bool,
+    #[serde(deserialize_with = "strict_bool")]
     pub distance: bool,
+    #[serde(deserialize_with = "strict_bool")]
     pub bearing: bool,
 }
 
@@ -211,6 +219,7 @@ impl Default for AudioSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HighlightRule {
+    #[serde(deserialize_with = "strict_bool")]
     pub enabled: bool,
     pub fg: String,
     pub bg: String,
@@ -254,6 +263,7 @@ pub struct ReportingSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WsjtxUdpSettings {
+    #[serde(deserialize_with = "strict_bool")]
     pub enabled: bool,
     /// Numeric IPv4 or IPv6 unicast address, or an IPv4 multicast group.
     pub host: String,
@@ -313,6 +323,7 @@ impl WsjtxUdpSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PskReporterSettings {
+    #[serde(deserialize_with = "strict_bool")]
     pub enabled: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub confirmed_call: String,
@@ -965,6 +976,22 @@ impl Settings {
     }
 }
 
+// strict_booleans restricts spelling, but a typed bool still coerces quoted
+// text. Request the actual scalar type so that a string cannot grant consent.
+fn strict_bool<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+    struct Visitor;
+    impl serde::de::Visitor<'_> for Visitor {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a YAML boolean (true or false)")
+        }
+        fn visit_bool<E: serde::de::Error>(self, value: bool) -> std::result::Result<bool, E> {
+            Ok(value)
+        }
+    }
+    d.deserialize_any(Visitor)
+}
+
 fn yaml_options() -> serde_saphyr::Options {
     let mut options = serde_saphyr::Options::default();
     options.strict_booleans = true;
@@ -1330,7 +1357,6 @@ mod tests {
             "station: {grid: XZ22}\n",
             "station: {iaru_region: 0}\n",
             "decode: {depth: intense}\n",
-            "reporting: {psk_reporter: {enabled: 'true'}}\n",
             "reporting: {psk_reporter: {enabled: true}}\n",
             "radio: {ptt: true}\n",
             "source: {type: file\n",
@@ -1347,6 +1373,73 @@ mod tests {
         };
         assert!(Settings::parse(&encoded(&duplicate)).is_err());
         assert!(Settings::parse(&"a".repeat(MAX_CONFIG_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn yaml_switches_require_boolean_scalars_in_an_otherwise_valid_profile() {
+        let base = "version: 1\nswl: true\nstation: {call: K1ABC, grid: FN42}\n";
+        for section in [
+            "reporting: {psk_reporter: {enabled: VALUE, confirmed_call: K1ABC, confirmed_grid: FN42}}",
+            "reporting: {wsjtx_udp: {enabled: VALUE}}",
+            "transmit: {enabled: VALUE}",
+            "transmit: {auto_sequence: VALUE}",
+            "working_frequencies: [{region: 3, meters: 20, mode: FT8, dial_hz: 14074000, enabled: VALUE}]",
+            "highlights: {cq: {enabled: VALUE, fg: '#FFFFFF', bg: '#000000'}}",
+            "decode: {columns: {call: VALUE}}",
+            "decode: {columns: {entity: VALUE}}",
+            "decode: {columns: {prefix: VALUE}}",
+            "decode: {columns: {distance: VALUE}}",
+            "decode: {columns: {bearing: VALUE}}",
+        ] {
+            let parse = |value: &str| {
+                Settings::parse(&format!("{base}{}", section.replace("VALUE", value)))
+            };
+            for value in ["true", "false"] {
+                let settings = parse(value).unwrap();
+                if section.contains("psk_reporter") {
+                    assert_eq!(
+                        settings.reporting.psk_reporter.eligible(&settings.station),
+                        value == "true"
+                    );
+                }
+            }
+            for bad in [
+                "'true'",
+                "\"false\"",
+                "!!str true",
+                "yes",
+                "1",
+                "null",
+                "[]",
+            ] {
+                assert!(parse(bad).is_err(), "{section} accepted {bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn receiver_switches_reject_quoted_booleans() {
+        let kiwi = r#"swl: true
+source:
+  type: web_sdr
+  url: "ws://localhost:8073"
+  rate: 12000
+  freq_hz: 14074000
+  opted_in: true
+  allow_shared_receiver: false
+slices: [{name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}]
+"#;
+        for (input, field, value) in [
+            (RTL_YAML, "bias_tee", "false"),
+            (RTL_YAML, "invert", "false"),
+            (kiwi, "opted_in", "true"),
+            (kiwi, "allow_shared_receiver", "false"),
+        ] {
+            assert!(Settings::parse(input).is_ok());
+            let quoted =
+                input.replace(&format!("{field}: {value}"), &format!("{field}: '{value}'"));
+            assert!(Settings::parse(&quoted).is_err(), "{field}");
+        }
     }
 
     #[test]
