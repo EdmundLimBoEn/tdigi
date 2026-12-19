@@ -59,6 +59,15 @@ impl Config {
             tx_df: u32::from(settings.transmit.offset_hz),
         })
     }
+
+    fn outgoing(&self, id: String, message: Message) -> Outgoing {
+        Outgoing {
+            target: self.target,
+            multicast_ttl: self.multicast_ttl,
+            id,
+            message,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -74,10 +83,11 @@ pub struct WsjtxStatus {
     pub last_error: Option<String>,
 }
 
-/// One datagram for a target.
+/// One batch can close old IDs and announce new ones at the same target with different TTLs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outgoing {
     pub target: SocketAddr,
+    multicast_ttl: u8,
     pub id: String,
     pub message: Message,
 }
@@ -117,11 +127,7 @@ impl Planner {
     fn close_all(&mut self, out: &mut Vec<Outgoing>) {
         if let Some(config) = &self.config {
             for id in self.clients() {
-                out.push(Outgoing {
-                    target: config.target,
-                    id,
-                    message: Message::Close,
-                });
+                out.push(config.outgoing(id, Message::Close));
             }
         }
         self.identities.clear();
@@ -135,7 +141,7 @@ impl Planner {
         let same_endpoint = matches!((&self.config, &config), (Some(old), Some(new))
             if old.target == new.target && old.client_id == new.client_id);
         if same_endpoint {
-            // Station or TX offset changed: keep identities, re-announce status.
+            // Station, TX offset and TTL edits keep identities and refresh status.
             self.config = config;
             for identity in &mut self.identities {
                 identity.announced = None;
@@ -173,11 +179,7 @@ impl Planner {
             self.close_all(&mut out);
             if let Some(config) = &self.config {
                 // The base id stays announced while output is enabled.
-                out.push(Outgoing {
-                    target: config.target,
-                    id: config.client_id.clone(),
-                    message: self.heartbeat_message(),
-                });
+                out.push(config.outgoing(config.client_id.clone(), self.heartbeat_message()));
             }
         }
         out
@@ -240,12 +242,8 @@ impl Planner {
         if !force && identity.announced == Some(current) {
             return;
         }
-        let target = self.config.as_ref().expect("configured").target;
-        out.push(Outgoing {
-            target,
-            id: identity.id.clone(),
-            message: self.status_message(identity),
-        });
+        let config = self.config.as_ref().expect("configured");
+        out.push(config.outgoing(identity.id.clone(), self.status_message(identity)));
         self.identities[index].announced = Some(current);
     }
 
@@ -272,10 +270,10 @@ impl Planner {
             return out;
         };
         self.announce(index, false, &mut out);
-        out.push(Outgoing {
-            target: self.config.as_ref().expect("configured").target,
-            id: self.identities[index].id.clone(),
-            message: Message::Decode(encode::Decode {
+        let config = self.config.as_ref().expect("configured");
+        out.push(config.outgoing(
+            self.identities[index].id.clone(),
+            Message::Decode(encode::Decode {
                 new: true,
                 time_ms: encode::ms_since_midnight(decode.slot_utc),
                 snr_db: decode.snr_db,
@@ -288,7 +286,7 @@ impl Planner {
                     || decode.provenance == tdigi_core::decoder::Provenance::Replay
                     || decode.off_air == Some(true),
             }),
-        });
+        ));
         out
     }
 
@@ -305,13 +303,8 @@ impl Planner {
         let Some(config) = &self.config else {
             return out;
         };
-        let target = config.target;
         for id in self.clients() {
-            out.push(Outgoing {
-                target,
-                id,
-                message: self.heartbeat_message(),
-            });
+            out.push(config.outgoing(id, self.heartbeat_message()));
         }
         for index in 0..self.identities.len() {
             self.announce(index, true, &mut out);
@@ -329,16 +322,8 @@ impl Planner {
             .find(|i| i.mode == qso.mode)
             .map_or_else(|| config.client_id.clone(), |i| i.id.clone());
         vec![
-            Outgoing {
-                target: config.target,
-                id: id.clone(),
-                message: qso.message(),
-            },
-            Outgoing {
-                target: config.target,
-                id,
-                message: Message::LoggedAdif(qso.adif(env!("CARGO_PKG_VERSION"))),
-            },
+            config.outgoing(id.clone(), qso.message()),
+            config.outgoing(id, Message::LoggedAdif(qso.adif(env!("CARGO_PKG_VERSION")))),
         ]
     }
 }
@@ -501,10 +486,9 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<WsjtxStatus>>, interval: D
             }
             Err(RecvTimeoutError::Disconnected) => (planner.configure(None), true),
         };
-        let desired = planner.config().map(|c| (c.target, c.multicast_ttl));
-        send_all(&mut socket, outgoing, desired, &status);
+        send_all(&mut socket, outgoing, &status);
         status.lock().unwrap().clients = planner.clients();
-        if desired.is_none() {
+        if planner.config().is_none() {
             socket = None;
         }
         if stop {
@@ -515,18 +499,9 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<WsjtxStatus>>, interval: D
 
 type OpenSocket = (SocketAddr, u8, UdpSocket);
 
-fn send_all(
-    socket: &mut Option<OpenSocket>,
-    outgoing: Vec<Outgoing>,
-    desired: Option<(SocketAddr, u8)>,
-    status: &Mutex<WsjtxStatus>,
-) {
+fn send_all(socket: &mut Option<OpenSocket>, outgoing: Vec<Outgoing>, status: &Mutex<WsjtxStatus>) {
     for datagram in outgoing {
-        // Close datagrams for a previous target keep that socket's TTL.
-        let ttl = match desired {
-            Some((target, ttl)) if target == datagram.target => ttl,
-            _ => socket.as_ref().map_or(1, |s| s.1),
-        };
+        let ttl = datagram.multicast_ttl;
         let result = encode::encode(&datagram.id, &datagram.message)
             .map_err(|e| e.to_string())
             .and_then(|bytes| {

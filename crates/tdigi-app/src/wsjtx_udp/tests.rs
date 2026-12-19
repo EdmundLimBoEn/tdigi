@@ -191,6 +191,55 @@ fn replayed_decodes_are_marked_off_air() {
 }
 
 #[test]
+fn changing_client_id_and_ttl_keeps_each_close_at_the_old_ttl() {
+    let group = "239.255.0.1:2237".parse().unwrap();
+    for (old_ttl, new_ttl) in [(7, 1), (1, 7)] {
+        let mut planner = Planner::default();
+        let mut settings = config(group);
+        settings.multicast_ttl = old_ttl;
+        planner.configure(Some(settings.clone()));
+        planner.begin_session(true);
+        planner.slice("ft8", 14_074_000, Mode::Ft8);
+        planner.slice("ft4", 14_080_000, Mode::Ft4);
+
+        settings.client_id = "SHACK".into();
+        settings.multicast_ttl = new_ttl;
+        let out = planner.configure(Some(settings));
+        assert!(out.iter().all(|o| o.target == group));
+        assert_eq!(
+            out.iter()
+                .map(|o| (o.id.as_str(), o.message.kind(), o.multicast_ttl))
+                .collect::<Vec<_>>(),
+            [
+                ("TDIGI", 6, old_ttl),
+                ("TDIGI-2", 6, old_ttl),
+                ("SHACK", 0, new_ttl),
+                ("SHACK-2", 0, new_ttl),
+                ("SHACK", 1, new_ttl),
+                ("SHACK-2", 1, new_ttl),
+            ]
+        );
+    }
+}
+
+#[test]
+fn changing_only_ttl_refreshes_the_same_client_and_updates_its_close() {
+    let mut planner = Planner::default();
+    let mut settings = config("239.255.0.1:2237".parse().unwrap());
+    planner.configure(Some(settings.clone()));
+    planner.slice("ft8", 14_074_000, Mode::Ft8);
+
+    settings.multicast_ttl = 4;
+    let refresh = planner.configure(Some(settings));
+    assert_eq!(kinds(&refresh), pairs(&[("TDIGI", 0), ("TDIGI", 1)]));
+    assert!(refresh.iter().all(|o| o.multicast_ttl == 4));
+
+    let off = planner.configure(None);
+    assert_eq!(kinds(&off), pairs(&[("TDIGI", 6)]));
+    assert_eq!(off[0].multicast_ttl, 4);
+}
+
+#[test]
 fn reconfiguring_closes_old_identities_at_the_old_target() {
     let mut planner = Planner::default();
     planner.configure(Some(config(target())));
