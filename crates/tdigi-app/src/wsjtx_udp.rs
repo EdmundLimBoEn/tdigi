@@ -452,10 +452,12 @@ impl Broadcaster {
             return;
         }
         match event {
-            // Old decoders can still emit records after CaptureEnded. On
-            // success they have drained. End retires the IDs and keeps
-            // the on-air flag for the new band.
-            SessionEvent::BandRetuned(_) => self.end_session(),
+            // Live decoders can still emit after CaptureEnded. Only a
+            // successful retune starts a new plan after the old one drains.
+            SessionEvent::BandRetuned(_) => {
+                self.end_session();
+                self.begin_session(true);
+            }
             SessionEvent::SliceState(slice) if encode::status_mode(slice.mode).is_some() => {
                 self.submit(Command::Slice(
                     slice.slice.clone(),
