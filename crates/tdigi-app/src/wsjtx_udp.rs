@@ -135,9 +135,11 @@ impl Planner {
 
     pub fn configure(&mut self, config: Option<Config>) -> Vec<Outgoing> {
         let mut out = Vec::new();
+        if config == self.config {
+            return out;
+        }
         if Config::same_listener(&self.config, &config) {
-            // The queue filters no-ops. A switch away and back can suppress
-            // an in-flight Status even if the final settings are identical.
+            // Station or TX offset changed: keep identities, re-announce status.
             self.config = config;
             for identity in &mut self.identities {
                 identity.announced = None;
@@ -576,7 +578,14 @@ fn run(mut planner: Planner, wake: Receiver<()>, outbox: Arc<Mutex<Outbox>>, int
         let (outgoing, stop) = match command {
             Ok(Command::Configure(config)) => {
                 next_beat = Instant::now() + interval;
-                (planner.configure(config), false)
+                // The queue filters no-ops. A switch away and back can
+                // suppress an in-flight Status even with identical settings.
+                let outgoing = if config.as_ref() == planner.config() {
+                    planner.heartbeat()
+                } else {
+                    planner.configure(config)
+                };
+                (outgoing, false)
             }
             Ok(Command::Begin(live)) => (planner.begin_session(live), false),
             Ok(Command::End) => (planner.end_session(), false),
