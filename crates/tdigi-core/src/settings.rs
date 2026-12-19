@@ -1505,18 +1505,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("last-receiver.json");
         let config = config::parse_config(REPLAY_YAML).unwrap();
-        for kind in ["yaml_import", "user_edit"] {
-            let mut saved = serde_json::json!({
-                "version": 1, "slice_layout": {"kind": kind}, "config": config
-            });
-            fs::write(&path, saved.to_string()).unwrap();
-            Settings::load_legacy_desktop(&path).unwrap();
-            saved["slice_layout"]["meters"] = serde_json::json!(40);
-            fs::write(&path, saved.to_string()).unwrap();
-            assert!(
-                Settings::load_legacy_desktop(&path).is_err(),
-                "{kind} accepted stray meters"
-            );
+        for version in [1, 2] {
+            for kind in ["yaml_import", "user_edit"] {
+                let mut saved = serde_json::json!({
+                    "version": version, "slice_layout": {"kind": kind}, "config": config
+                });
+                fs::write(&path, saved.to_string()).unwrap();
+                Settings::load_legacy_desktop(&path).unwrap();
+                saved["slice_layout"]["meters"] = serde_json::json!(40);
+                fs::write(&path, saved.to_string()).unwrap();
+                assert!(
+                    Settings::load_legacy_desktop(&path).is_err(),
+                    "v{version} {kind} accepted stray meters"
+                );
+            }
         }
     }
 
