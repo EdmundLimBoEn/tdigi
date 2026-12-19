@@ -34,6 +34,12 @@ pub trait AudioSink: Send {
     fn write_mono(&mut self, epoch: u64, frames: &[f32]) -> Result<WriteReport>;
     fn invalidate(&mut self, epoch: u64);
     fn finish(&mut self) -> Result<()>;
+
+    /// Sinks that wait for buffered playback should poll for Stop or mute
+    /// while draining. Immediate finalizers need no extra work.
+    fn finish_interruptible(&mut self, _stop: &mut dyn FnMut() -> bool) -> Result<()> {
+        self.finish()
+    }
 }
 
 pub struct NullSink {

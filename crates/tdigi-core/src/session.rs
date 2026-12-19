@@ -1312,7 +1312,13 @@ impl Session {
                         reanchor = true;
                         capturing = false;
                     }
-                    match source.read_next(cancel)? {
+                    let read = source.read_next(cancel);
+                    if let Some(runtime) = monitor.as_ref()
+                        && matches!(read, Ok(ReadOutcome::End) | Err(_))
+                    {
+                        runtime.end_input();
+                    }
+                    match read? {
                         ReadOutcome::Block(mut block) => {
                             if reanchor {
                                 let info = source.info();
@@ -1395,12 +1401,7 @@ impl Session {
                                 progress.unknown_gaps.fetch_add(1, Relaxed);
                             }
                         }
-                        ReadOutcome::End => {
-                            if let Some(monitor) = monitor.as_mut() {
-                                monitor.end_input();
-                            }
-                            break;
-                        }
+                        ReadOutcome::End => break,
                     }
                 }
                 if !cancel.is_cancelled() && !reanchor {

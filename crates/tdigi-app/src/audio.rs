@@ -425,6 +425,10 @@ impl AudioSink for CpalSink {
     }
 
     fn finish(&mut self) -> Result<()> {
+        self.finish_interruptible(&mut || false)
+    }
+
+    fn finish_interruptible(&mut self, stop: &mut dyn FnMut() -> bool) -> Result<()> {
         if self.queue.stopped.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -439,6 +443,7 @@ impl AudioSink for CpalSink {
         }
         let deadline = Instant::now() + Duration::from_millis(100);
         while self.queue.fill() != 0
+            && !stop()
             && Instant::now() < deadline
             && !self.queue.failed.load(Ordering::Acquire)
         {
@@ -689,6 +694,34 @@ mod tests {
         sink.stop();
         consumer.render(&mut data, 1);
         assert_eq!(data, [0.0; 64]);
+    }
+
+    #[test]
+    fn mute_during_drain_silences_the_remaining_callback_frames() {
+        let queue = queue(48_000, 480);
+        let mut sink = CpalSink {
+            queue: Arc::clone(&queue),
+            rate: 48_000,
+            epoch: None,
+            drift: None,
+            stop: None,
+            stream_thread: None,
+        };
+        let mut consumer = Consumer::new(Arc::clone(&queue));
+        sink.write_mono(1, &[0.5; 256]).unwrap();
+        let mut played = Vec::new();
+        sink.finish_interruptible(&mut || {
+            let mut frames = [0.0; 64];
+            consumer.render(&mut frames, 1);
+            played.extend(frames);
+            true
+        })
+        .unwrap();
+        assert_eq!(played, [0.5; 64]);
+        let mut tail = [1.0; 192];
+        consumer.render(&mut tail, 1);
+        assert_eq!(tail, [0.0; 192]);
+        assert_eq!(sink.stats().dropped_frames, 192);
     }
 
     #[test]

@@ -176,6 +176,66 @@ fn listen_off_or_mute_during_the_final_read_discards_pending_audio() {
 }
 
 #[test]
+fn listen_off_or_mute_while_the_last_decoder_is_running_discards_audio() {
+    for (enabled, volume, failed_read) in [
+        (false, 0.5, false),
+        (true, 0.0, false),
+        (false, 0.5, true),
+        (true, 0.0, true),
+    ] {
+        let control = MonitorControl::default();
+        let plan = VfoPlan::new(CENTER, ListenMode::Usb);
+        control.listen(1, true, plan);
+        let (entered, waiting) = mpsc::channel();
+        let (release_sink, held) = mpsc::channel();
+        let (drained, output) = mpsc::channel();
+        let (release_decoder, gate) = mpsc::channel();
+        let mut next = Some(IqBlock {
+            first_index: 0,
+            samples: tone(),
+        });
+        let source = Source {
+            live: false,
+            read: move |_: &Cancel| {
+                if let Some(block) = next.take() {
+                    return Ok(Some(block));
+                }
+                waiting.recv_timeout(TIMEOUT)?;
+                if failed_read {
+                    return Err("fixture read failure".into());
+                }
+                Ok(None)
+            },
+        };
+        let (mut session, mut monitor) = setup(source, control.clone());
+        session.continuous_gate = Some(gate);
+        let mut sink = Some(held_sink(entered, held, drained));
+        monitor.sink = Box::new(move || Ok(sink.take().unwrap()));
+        monitor.offline_drain = true;
+        let result = session.run_monitored(
+            &Cancel::new(),
+            |event| {
+                if let SessionEvent::SliceState(state) = event
+                    && state.phase == SlicePhase::CaptureEnded
+                {
+                    control.listen_at(2, enabled, VfoPlan { volume, ..plan }, 0, None);
+                    release_sink.send(()).unwrap();
+                    release_decoder.send(()).unwrap();
+                }
+            },
+            monitor,
+        );
+        if failed_read {
+            assert_eq!(result.unwrap_err().to_string(), "fixture read failure");
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(output.try_recv().unwrap(), (0, 0.0), "enabled={enabled}");
+        assert!(output.try_recv().is_err());
+    }
+}
+
+#[test]
 fn live_capture_reads_through_vfo_changes_with_subscriber_held() {
     let control = MonitorControl::default();
     let commands = control.clone();

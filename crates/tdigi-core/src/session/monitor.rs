@@ -12,7 +12,7 @@ use crate::{
 use serde::Serialize;
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering::Relaxed},
         mpsc,
     },
@@ -262,6 +262,7 @@ pub(super) struct Runtime {
     control: MonitorControl,
     // Band changes advance the published VFO revision independently of operator input.
     listen_revision: u64,
+    end_revision: Arc<OnceLock<u64>>,
     pub state: VfoState,
     view: ScopeView,
     audio: Tap,
@@ -288,6 +289,9 @@ impl Runtime {
         let zoom_current = Arc::clone(&current);
         let audio_discards = Arc::new(AtomicU64::new(0));
         let discarded = Arc::clone(&audio_discards);
+        let end_revision = Arc::new(OnceLock::new());
+        let audio_end = Arc::clone(&end_revision);
+        let control = config.control.clone();
         let mut factory = config.sink;
         scope.spawn(move || {
             let mut sink: Option<Box<dyn AudioSink>> = None;
@@ -297,8 +301,24 @@ impl Runtime {
             let mut failed_revision = None;
             let mut sink_drops = 0;
             let mut report_at = Instant::now();
+            // Once reading ends only this worker consumes listen requests.
+            // A later enable cannot make the old audio current again.
+            let mut seen = None;
+            let mut silenced = false;
+            let mut stop_audio = || {
+                if let Some(&revision) = audio_end.get() {
+                    let seen = seen.get_or_insert(revision);
+                    let pending = control.0.lock().unwrap().take_listen(seen);
+                    silenced |= matches!(pending, Some((_, Some(_))));
+                }
+                silenced || cancel.is_cancelled()
+            };
             while !cancel.is_cancelled() {
-                let received = match audio_rx.recv_timeout(Duration::from_millis(10)) {
+                let received = audio_rx.recv_timeout(Duration::from_millis(10));
+                if stop_audio() {
+                    break;
+                }
+                let received = match received {
                     Ok(msg) => Some(msg),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -362,6 +382,7 @@ impl Runtime {
                         && latest.enabled
                         && latest.revision == state.revision
                         && latest.rf_epoch == state.rf_epoch
+                        && !stop_audio()
                     {
                         let report = sink.write_mono(pcm_epoch, &frames)?;
                         sink_drops += report.dropped as u64;
@@ -403,17 +424,17 @@ impl Runtime {
                     state.enabled && previous == Some(key)
                 };
                 if current_generation
-                    && !cancel.is_cancelled()
+                    && !stop_audio()
                     && let Some(mut dsp) = dsp
                     && let Ok(frames) = dsp.finish()
-                    && !cancel.is_cancelled()
+                    && !stop_audio()
                 {
                     let _ = sink.write_mono(pcm_epoch, &frames);
                 }
-                if !current_generation || cancel.is_cancelled() {
+                if !current_generation || stop_audio() {
                     sink.invalidate(pcm_epoch + 1);
                 }
-                let _ = sink.finish();
+                let _ = sink.finish_interruptible(&mut stop_audio);
             }
         });
         let mut observer = config.observer;
@@ -461,6 +482,7 @@ impl Runtime {
         Self {
             control: config.control,
             listen_revision: config.state.revision,
+            end_revision,
             state: config.state,
             view: config.view,
             audio,
@@ -682,20 +704,9 @@ impl Runtime {
         Ok(Some(outcome.provenance))
     }
 
-    pub(super) fn end_input(&mut self) {
-        // A silence request can arrive during the last read. Invalidate
-        // queued audio before the decoders drain, without applying a tune.
-        let pending = self
-            .control
-            .0
-            .lock()
-            .unwrap()
-            .take_listen(&mut self.listen_revision);
-        if let Some((_, Some(_))) = pending {
-            let state = &mut self.current.lock().unwrap().0;
-            state.revision = state.revision.saturating_add(1);
-            state.enabled = false;
-        }
+    pub(super) fn end_input(&self) {
+        // A decoder may still be running long after the final source read.
+        let _ = self.end_revision.set(self.listen_revision);
     }
 
     pub(super) fn block(
