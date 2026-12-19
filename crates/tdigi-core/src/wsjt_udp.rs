@@ -105,6 +105,12 @@ impl<'a> Cursor<'a> {
     }
 }
 
+// WSJT-X reads Decode delta time into a float even though QDataStream
+// carries a double. Narrow only for validation, preserving the wire value.
+fn valid_decode_dt(dt_s: f64) -> bool {
+    (dt_s as f32).is_finite()
+}
+
 pub fn parse_decode(datagram: &[u8]) -> Parsed<Option<WsjtDecode>> {
     let mut input = Cursor { rest: datagram };
     if input.u32()? != MAGIC {
@@ -126,7 +132,7 @@ pub fn parse_decode(datagram: &[u8]) -> Parsed<Option<WsjtDecode>> {
     }
     let snr_db = input.i32()?;
     let dt_s = input.f64()?;
-    if !dt_s.is_finite() {
+    if !valid_decode_dt(dt_s) {
         return Err(ParseError::InvalidField("dt"));
     }
     let df_hz = input.u32()?;
