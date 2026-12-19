@@ -53,7 +53,7 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-app/
 | `wsjtx.off` | Off | Status value when output is disabled. |
 | `wsjtx.clients` | Client IDs | Status row listing active client IDs. |
 | `wsjtx.sent` | Sent (UDP) | Datagrams accepted by the socket. |
-| `wsjtx.dropped` | Dropped | Queue drops and decodes skipped because their Status could not be sent. |
+| `wsjtx.dropped` | Dropped | Packets skipped because the queue was full or an earlier required packet could not be sent. |
 | `wsjtx.last_send` | Last send (UTC) | Timestamp of the last datagram. |
 | `wsjtx.last_error` | Last error | Last socket or encoding error. |
 | `wsjtx.short_send` | WSJT-X UDP sent {sent} of {expected} bytes | The socket accepted only part of a datagram. |
