@@ -32,6 +32,7 @@ pub mod simulator;
 pub const ADDRESS: u8 = 0xb2;
 pub const MAIN: &str = "main";
 pub const SUB: &str = "sub";
+const PTT_OFF: [u8; 3] = [0x1c, 0x00, 0x00];
 
 /// A transport must bound every read and write to the provided deadline.
 pub trait Transport: Send {
@@ -306,6 +307,7 @@ impl<T: Transport> Ic7760<T> {
 
     /// Read unsolicited CI-V traffic while no command is in flight.
     pub fn poll_broadcast(&mut self, deadline: Instant) -> Result<Option<Frame>> {
+        self.session.ensure_ready()?;
         if let Some(frame) = self.broadcasts.pop_front() {
             return Ok(Some(frame));
         }
@@ -330,6 +332,16 @@ impl<T: Transport> Ic7760<T> {
         expected: ExpectedReply,
         deadline: Instant,
     ) -> Result<Frame> {
+        let frame = self.begin_exchange(command, expected, deadline)?;
+        self.send_and_receive(frame, deadline)
+    }
+
+    fn begin_exchange(
+        &mut self,
+        command: &[u8],
+        expected: ExpectedReply,
+        deadline: Instant,
+    ) -> Result<Frame> {
         let now = Instant::now();
         let remaining = deadline
             .checked_duration_since(now)
@@ -340,6 +352,10 @@ impl<T: Transport> Ic7760<T> {
         else {
             unreachable!()
         };
+        Ok(frame)
+    }
+
+    fn send_and_receive(&mut self, frame: Frame, deadline: Instant) -> Result<Frame> {
         self.transport.write_frame(&frame.encode()?, deadline)?;
         loop {
             if Instant::now() >= deadline {
@@ -394,6 +410,25 @@ impl<T: Transport> Ic7760<T> {
     fn set_before(&mut self, command: &[u8], deadline: Instant) -> Result<()> {
         self.exchange(command, ExpectedReply::Ack, deadline)?;
         Ok(())
+    }
+
+    fn best_effort_off(&mut self, deadline: Instant) {
+        // A clean NG leaves the session idle. Consume OFF's own reply while
+        // synchronized, even though an ACK alone cannot verify release.
+        if let Ok(frame) = self.begin_exchange(&PTT_OFF, ExpectedReply::Ack, deadline) {
+            let _ = self.send_and_receive(frame, deadline);
+            return;
+        }
+        // Even a poisoned session needs an OFF attempt. Its reply has no ID.
+        self.session.invalidate();
+        let frame = Frame {
+            to: self.address,
+            from: civ::DEFAULT_CONTROLLER,
+            body: PTT_OFF.to_vec(),
+        };
+        if let Ok(bytes) = frame.encode() {
+            let _ = self.transport.write_frame(&bytes, deadline);
+        }
     }
 
     fn tx_active_before(&mut self, deadline: Instant) -> Result<bool> {
@@ -658,16 +693,7 @@ impl<T: PttTransport> Drop for PttInner<T> {
         if !known_released && let Ok(mut radio) = self.shared.radio.try_lock() {
             match self.kind {
                 PttKind::Cat => {
-                    let frame = Frame {
-                        to: radio.address,
-                        from: civ::DEFAULT_CONTROLLER,
-                        body: vec![0x1c, 0x00, 0x00],
-                    };
-                    if let Ok(bytes) = frame.encode() {
-                        let _ = radio
-                            .transport
-                            .write_frame(&bytes, Instant::now() + Duration::from_millis(100));
-                    }
+                    radio.best_effort_off(Instant::now() + Duration::from_millis(100));
                 }
                 kind => {
                     let _ = radio.transport.set_line(kind, false);
@@ -730,14 +756,8 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
         let mut radio = self.lock_before(deadline)?;
         match self.inner.kind {
             PttKind::Cat => {
-                if radio.set_before(&[0x1c, 0x00, 0x00], deadline).is_err() {
-                    // A poisoned exchange must not prevent a best-effort OFF.
-                    let frame = Frame {
-                        to: radio.address,
-                        from: civ::DEFAULT_CONTROLLER,
-                        body: vec![0x1c, 0x00, 0x00],
-                    };
-                    let _ = radio.transport.write_frame(&frame.encode()?, deadline);
+                if radio.set_before(&PTT_OFF, deadline).is_err() {
+                    radio.best_effort_off(deadline);
                     return Err("PTT release unverified; physical state unknown".into());
                 }
             }
@@ -995,6 +1015,136 @@ mod tests {
             radio.frequency(&ReceiverId(MAIN.into())).unwrap(),
             14_074_000
         );
+    }
+
+    #[derive(Default)]
+    struct OffPeer {
+        simulator: Simulator,
+        off_writes: usize,
+        reject_first_off: bool,
+        partial_off: Option<usize>,
+    }
+
+    impl Transport for OffPeer {
+        fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+            let reject = match &bytes[4..bytes.len() - 1] {
+                [0x1c, 0, 0] => {
+                    self.off_writes += 1;
+                    if self.partial_off == Some(self.off_writes) {
+                        self.simulator.write_frame(&bytes[..5], deadline)?;
+                        return Err("simulated partial write".into());
+                    }
+                    self.reject_first_off && self.off_writes == 1
+                }
+                [0x06, _] => true,
+                _ => false,
+            };
+            if reject {
+                // An unknown command makes the simulator send a real NG.
+                let mut unknown = bytes.to_vec();
+                unknown[4] = 0x77;
+                return self.simulator.write_frame(&unknown, deadline);
+            }
+            self.simulator.write_frame(bytes, deadline)
+        }
+
+        fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+            self.simulator.read_byte(deadline)
+        }
+    }
+
+    impl PttTransport for OffPeer {
+        fn set_line(&mut self, _: PttKind, _: bool) -> Result<()> {
+            panic!("unexpected serial PTT")
+        }
+    }
+
+    fn key_simulator(peer: OffPeer) -> (SharedRadio<OffPeer>, PttHandle<OffPeer>) {
+        let shared = SharedRadio::new(Ic7760::new(peer, ADDRESS));
+        let ptt = PttHandle::enable_shared(shared.clone(), PttKind::Cat).unwrap();
+        ptt.key(
+            ptt.prepare_key().unwrap(),
+            Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(shared.radio.lock().unwrap().transport.simulator.tx());
+        (shared, ptt)
+    }
+
+    fn check_mode_rejection(shared: &SharedRadio<OffPeer>, off_writes: usize) {
+        let mut radio = shared.radio.lock().unwrap();
+        assert_eq!(radio.transport.off_writes, off_writes);
+        assert_eq!(
+            radio.set_mode("CW").unwrap_err().to_string(),
+            "CI-V command rejected"
+        );
+        radio.set_split(false).unwrap();
+    }
+
+    #[test]
+    fn rejected_off_fallback_cannot_acknowledge_a_mode_change() {
+        let (shared, ptt) = key_simulator(OffPeer {
+            reject_first_off: true,
+            ..Default::default()
+        });
+        let old = ptt.prepare_key().unwrap();
+        let deadline = || Instant::now() + Duration::from_secs(1);
+        assert_eq!(
+            ptt.release(deadline()).unwrap_err().to_string(),
+            "PTT release unverified; physical state unknown"
+        );
+        assert_ne!(old, ptt.prepare_key().unwrap());
+        assert!(!ptt.inner.known_released.load(Ordering::Acquire));
+        assert!(!shared.radio.lock().unwrap().transport.simulator.tx());
+        check_mode_rejection(&shared, 2);
+        ptt.release(deadline()).unwrap();
+        drop(ptt);
+        assert!(PttHandle::enable_shared(shared, PttKind::Cat).is_ok());
+    }
+
+    #[test]
+    fn drop_off_replies_do_not_leak_into_later_commands() {
+        for reject_first_off in [false, true] {
+            let (shared, ptt) = key_simulator(OffPeer {
+                reject_first_off,
+                ..Default::default()
+            });
+            drop(ptt);
+            assert_eq!(
+                shared.radio.lock().unwrap().transport.simulator.tx(),
+                reject_first_off
+            );
+            assert!(PttHandle::enable_shared(shared.clone(), PttKind::Cat).is_err());
+            check_mode_rejection(&shared, 1);
+        }
+    }
+
+    #[test]
+    fn partial_off_write_blocks_further_exchanges_but_still_attempts_off() {
+        for partial in [1, 2] {
+            let (shared, ptt) = key_simulator(OffPeer {
+                reject_first_off: true,
+                partial_off: Some(partial),
+                ..Default::default()
+            });
+            let deadline = Instant::now() + Duration::from_secs(1);
+            assert!(ptt.release(deadline).is_err());
+            assert_eq!(shared.radio.lock().unwrap().transport.off_writes, 2);
+            assert!(
+                shared
+                    .with_radio(|radio| radio.poll_broadcast(deadline))
+                    .is_err()
+            );
+            assert_eq!(
+                shared
+                    .with_radio(|radio| radio.set_mode("CW"))
+                    .unwrap_err()
+                    .to_string(),
+                "CI-V session busy or requires resynchronization"
+            );
+            drop(ptt);
+            assert_eq!(shared.radio.lock().unwrap().transport.off_writes, 3);
+        }
     }
 
     #[test]
