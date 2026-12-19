@@ -1,0 +1,1434 @@
+# TDIGI Astra run log
+
+Started 16 December 2026 UTC on edserve. The starting point was `origin/main` at
+`7a47238`. Each change has its own branch from the current main and stays open
+for Edmund to review. This branch carries only the log. There are no merges,
+releases, tags, deployments, or hardware transmissions in this run.
+Follow [the log PR](https://github.com/EdmundLimBoEn/tdigi/pull/51) for updates.
+
+## Review guide
+
+Start with [#52, native IC-705 control](https://github.com/EdmundLimBoEn/tdigi/pull/52)
+and [#54, the stalled-worker regression](https://github.com/EdmundLimBoEn/tdigi/pull/54).
+The IC-705 tests used simulated CI-V traffic. Physical USB, firmware, audio
+and transmission remain unverified. The [verification table](#review-queue)
+lists local results by PR number. See [next](#next) for work in progress.
+
+| Area | Pull requests |
+| --- | --- |
+| Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92), [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106) |
+| Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75), [#110](https://github.com/EdmundLimBoEn/tdigi/pull/110), [#111](https://github.com/EdmundLimBoEn/tdigi/pull/111) |
+| Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112) |
+| CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113) |
+| Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
+| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109) |
+
+### When combining changes
+
+Each branch stands alone. These notes come from inspecting the patches and
+pairwise Git conflict checks. The test results below are for individual
+branches. No PRs have been merged.
+
+- **IC-705 and IC-7760 (#52, #83, #106).** Keep the shared CI-V bus,
+  including idle broadcast and collision handling. Put the deadline-aware
+  read on that bus and pass one deadline through mode and frequency
+  queries. Keep the USB check on both IC-7760 receivers and the new
+  source address checks in the CI-V parser.
+- **WSJT-X (#55, #69, #89).** #55 moves the broadcaster and its tests
+  into core. Keep #69’s queued messages separate from the wake-up channel.
+  On CLI exit, drain the queue before sending Close for each ID. Disabling
+  reporting during a session still discards queued data for that listener.
+  Check #89’s initial Heartbeat before the first Status on each receiver.
+- **Audio (#68, #73).** Retain both the replay drain and bounded driver
+  shutdown. Remove the obsolete `stream_thread` field from the extracted
+  replay test helper. Check stalled output and cancellation together.
+- **JS8 (#67, #70, #105).** Keep record validation and cancellable
+  qualification. Pass the helper name to the resolver so an unavailable
+  JS8 helper still identifies the right executable and environment
+  variable. Preserve the separate tests for each behavior.
+- **Band selection (#70, #78, #81).** Carry the cancellation token through
+  profile loading and band resolution. Preserve the saved Kiwi focus until
+  the new dials are known. Check a hidden FT4 receiver moving from 20 m
+  to 160 m, where an old FT8 companion must not take over as the focus.
+- **CLI receive options (#55, #64, #70, #81, #85, #93, #99).** Keep
+  list and probe commands exclusive. Reject a direct mode with a band
+  preset. Pass the same cancellation token through profile loading,
+  band changes, normalization and runtime resolution. A saved explicit
+  Kiwi plan can first check JS8 during a band change. Preserve the
+  cancellation error while redacting profile details in preview errors.
+  Print the plan before opening a source or UDP sender. Keep #93's DX
+  lookup on both output paths and keep DX columns off the wire.
+- **Local files (#58, #65, #101).** Validate the open file, then run
+  #65's length and UTC checks on that descriptor. Keep both the award
+  timestamp tests and the pipe checks in the awards module.
+
+## Plan
+
+1. Check the IC-705 command reference against the existing IC-7760 driver.
+   Reuse the serial transport and framing, exercise the model on a simulated
+   wire, and record the hardware gaps in [the radio matrix](RADIOS.md).
+2. Reproduce the stalled continuous decoder test under load, isolate the race,
+   and prove delivery of FT8 while the continuous worker remains blocked.
+3. Trace failures in capture, decode, and rig control. Prioritize reproducible
+   hangs, silent loss and misleading success. Give each fix a regression test.
+4. Compare desktop commands and saved settings with the CLI. Exercise missing
+   operations through the built executable and keep both frontends on the
+   same core behavior.
+5. Exercise protocol and file parsers with malformed, truncated and large
+   inputs. Keep minimal failing examples and reusable checks where useful.
+6. Improve development and runtime costs where a measurement justifies it.
+
+## Verification and decisions
+
+- Refresh main and check open PRs and their changed paths before each item.
+  The initial scan found 17 open PRs. In particular, #32 and #44 already
+  change live session delivery, #41 changes cancellation tests, #46 changes
+  ADIF band limits and #31 changes radio registration. Keep their work separate.
+- Use Rust 1.100.1, separate build directories under the shared Cargo target,
+  and local WSJT-X tools. Run the workspace build, tests, strict Clippy and
+  formatting, plus Linux CI feature checks and direct exercises. Each PR
+  records the commands, results, shared files and remaining gaps.
+- Keep test traffic local. A simulated serial device can verify protocol
+  behavior. Radio firmware, USB, audio routing and RF require separate
+  operator testing. No physical radio is part of this run.
+- Inspect disk space between items. Never clean the shared target or another
+  checkout. Avoid UI changes and log any new user-facing text for review.
+
+## Review queue
+
+All counts below are local Linux passes. The three release figures cover
+the non-desktop workspace, custom-protocol desktop, and full workspace
+with SoapySDR. Each PR gives its exact commands and untested areas.
+Every listed branch passed the build, formatting, strict Clippy checks
+and the full JavaScript suite. Individual PRs give the test counts.
+
+| Change | Base | Debug workspace | Release tests | Direct check |
+| --- | --- | ---: | --- | --- |
+| [#51 Run log](https://github.com/EdmundLimBoEn/tdigi/pull/51) | `7a47238` | 370 | 306 / 63 / 378 | Markdown link and log-only diff |
+| [#52 IC-705 CI-V](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 383 | 319 / 63 / 391 | 32 CI-V/Icom tests and a serial pseudo-terminal. All 30 split-frame cases returned the right reply without losing an earlier frame. |
+| [#53 rigctld deadlines](https://github.com/EdmundLimBoEn/tdigi/pull/53) | `7a47238` | 371 | 307 / 63 / 379 | Three slow operations timed out, the next read reconnected, and a real Hamlib dummy round trip passed. |
+| [#54 Stalled-worker test](https://github.com/EdmundLimBoEn/tdigi/pull/54) | `7a47238` | 370 | 306 / 63 / 378 | 10 debug and 80 release runs passed, including 56 on one loaded CPU. Six more loaded runs passed for the held spectrum observer. |
+| [#55 CLI WSJT-X UDP](https://github.com/EdmundLimBoEn/tdigi/pull/55) | `7a47238` | 372 | 315 / 56 / 380 | Four FT8/FT4 decodes, status and Close on loopback. Checked mapped IPv4, TTL 7, Ctrl-C and injected send failures. Seven desktop tests moved to core. |
+| [#56 Loopback timing](https://github.com/EdmundLimBoEn/tdigi/pull/56) | `7a47238` | 371 | 307 / 63 / 379 | All 15 controller tests passed. The panic case passed 100 loaded runs and 10 paired thread-delay trials. |
+| [#57 Stalled audio](https://github.com/EdmundLimBoEn/tdigi/pull/57) | `7a47238` | 372 | 306 / 63 / 380 | A real ALSA input with a stalled FIFO timed out in 5.83 s. Ctrl-C during a blocked read returned in 1.05 s. |
+| [#58 ADIF timestamps](https://github.com/EdmundLimBoEn/tdigi/pull/58) | `7a47238` | 372 | 308 / 63 / 380 | 15,442 date and time cases agreed with Python. An invalid replacement left both the old file and the in-memory contacts intact. |
+| [#59 rtl_tcp waits](https://github.com/EdmundLimBoEn/tdigi/pull/59) | `7a47238` | 372 | 308 / 63 / 380 | Three slow peers timed out in 5.02–5.23 s. Ctrl-C during connect returned in 5–7 ms. |
+| [#60 USB audio filter](https://github.com/EdmundLimBoEn/tdigi/pull/60) | `7a47238` | 371 | 307 / 63 / 379 | Matched the original float hashes at seven rates and decoded the same FT4 messages. Median replay CPU fell 35% at 12 kHz and 26% at 240 kHz. |
+| [#61 KiwiSDR loopback pacing](https://github.com/EdmundLimBoEn/tdigi/pull/61) | `7a47238` | 370 | 306 / 63 / 378 | Both loaded baseline runs failed. Eight loaded runs passed after pacing the server and waiting for the actual reconnection. |
+| [#62 WSJT-X UTC bounds](https://github.com/EdmundLimBoEn/tdigi/pull/62) | `7a47238` | 375 | 311 / 63 / 383 | 17,274 UTC boundary cases agreed with Python. Invalid QSO times now fail before queueing or encoding. |
+| [#63 Capture shutdown on panic](https://github.com/EdmundLimBoEn/tdigi/pull/63) | `7a47238` | 374 | 310 / 63 / 382 | All 120 loaded fault injections returned without rescue. A stalled CLI replay returned the decoder error. |
+| [#64 CLI audio discovery](https://github.com/EdmundLimBoEn/tdigi/pull/64) | `7a47238` | 372 | 308 / 63 / 380 | Listed and probed a virtual ALSA input. A simulated IC-7760 rejected a one-hertz mismatch, then stopped cleanly at the correct frequency. |
+| [#65 Replay timestamps](https://github.com/EdmundLimBoEn/tdigi/pull/65) | `7a47238` | 373 | 309 / 63 / 381 | Long invalid input blocked beyond 25 s. Both invalid UTC bounds now fail before output. The final legal FT8 slot decodes. |
+| [#66 Desktop replay imports](https://github.com/EdmundLimBoEn/tdigi/pull/66) | `7a47238` | 371 | 306 / 64 / 379 | Old listener received Close, imported endpoint stayed silent, local decoder and disk settings survived. 30 loaded runs and four messages with real jt9. |
+| [#67 Decoder record validation](https://github.com/EdmundLimBoEn/tdigi/pull/67) | `7a47238` | 372 | 308 / 63 / 380 | 6,208 mutations, four bad CLI replies rejected and five additional real-helper IQ tests passed. LF remains a record separator. |
+| [#68 Speaker shutdown](https://github.com/EdmundLimBoEn/tdigi/pull/68) | `7a47238` | 371 | 306 / 64 / 379 | A native write blocked in an ALSA FIFO. Finish returned in 1.1 s, drop in 1 s. The driver exited once the reader resumed. |
+| [#69 WSJT-X listener changes under load](https://github.com/EdmundLimBoEn/tdigi/pull/69) | `7a47238` | 378 | 306 / 71 / 386 | Forced send delays and full queues respected opt-out. All 12,960 messages kept the right station, grid, dial and on-air state across 7,776 edit sequences. |
+| [#70 JS8 startup cancellation](https://github.com/EdmundLimBoEn/tdigi/pull/70) | `7a47238` | 371 | 307 / 63 / 379 | Interrupted version, help and WAV probes across three session paths. All 27 trials returned within 31 ms, with no stranded processes. Five additional decoder tests passed. |
+| [#71 PSK Reporter consent](https://github.com/EdmundLimBoEn/tdigi/pull/71) | `7a47238` | 371 | 306 / 64 / 379 | A stale edit re-enabled reporting and sent a 200-byte packet on main. The loopback listener stayed silent after the fix. Correcting a field preserves edits with reporting off. |
+| [#72 USB passband bounds](https://github.com/EdmundLimBoEn/tdigi/pull/72) | `7a47238` | 371 | 307 / 63 / 379 | Six of 37 boundary cases exposed a panic or wrapping. Both builds now match all 37 cases and 512 seeded inputs, including usable edge retunes. |
+| [#73 Short replay audio](https://github.com/EdmundLimBoEn/tdigi/pull/73) | `7a47238` | 373 | 307 / 65 / 381 | All 3,072 frames reached a simulated callback in order. The former EOF write lost 1,872. Passed 50 ring-wrap runs and 10 monitored sessions. |
+| [#74 KiwiSDR access limits](https://github.com/EdmundLimBoEn/tdigi/pull/74) | `7a47238` | 374 | 310 / 63 / 382 | Five focused failures reproduced and 60 repeated checks passed. Both refusals stop the session. A healthy sibling stayed connected. |
+| [#75 Refresh stale Ubuntu package indexes](https://github.com/EdmundLimBoEn/tdigi/pull/75) | `7a47238` | 370 | 306 / 63 / 378 | Tested ten cases with real APT and a signed local repository. One install after a transiently short index or stale URL. No repeat of a failed install. Docker socket unavailable. |
+| [#76 Keep hidden imported slices](https://github.com/EdmundLimBoEn/tdigi/pull/76) | `7a47238` | 372 | 306 / 65 / 380 | Gain and offset edits retained the complete plan on disk. Re-enabled FT8 and FT4 and recovered a hidden KiwiSDR URL and CW tuning. |
+| [#77 Time connected KiwiSDR capture](https://github.com/EdmundLimBoEn/tdigi/pull/77) | `7a47238` | 371 | 307 / 63 / 379 | Two loopback streams gave 2, 4, 2 second reconnect waits. Held a decoder past 30 s after 19 s of capture. All 50 loaded runs passed. |
+| [#78 Retain hidden KiwiSDR receivers](https://github.com/EdmundLimBoEn/tdigi/pull/78) | `7a47238` | 377 | 312 / 64 / 385 | A hidden receiver survived a band change and restart. Disabled or absent dials stay idle. Primary visibility and shared-slot checks still apply. |
+| [#79 Finite IQ limits](https://github.com/EdmundLimBoEn/tdigi/pull/79) | `7a47238` | 373 | 309 / 63 / 381 | 4,096 component cases, three CLI hangs fixed, valid CW through 2⁴⁰ and a virtual SDR gap. |
+| [#80 Finish slots before an IQ gap](https://github.com/EdmundLimBoEn/tdigi/pull/80) | `7a47238` | 370 | 306 / 63 / 378 | Real FT8 and FT4 signals with five EOF, gap and truncation variants. Four messages at the boundary, one a sample earlier. |
+| [#81 CLI band selection](https://github.com/EdmundLimBoEn/tdigi/pull/81) | `7a47238` | 376 | 312 / 63 / 384 | 11 rtl_tcp wire checks covered all ten bands. Two simulated KiwiSDR sessions skipped the hidden receiver and left the profile intact. |
+| [#82 QRZ downloads](https://github.com/EdmundLimBoEn/tdigi/pull/82) | `7a47238` | 372 | 306 / 65 / 380 | 16 HTTP fixtures. All four lost tails rejected. Accepted 10,000 complete streams and rejected 9,505 inconsistent streams. |
+| [#83 IC-7760 receive mode](https://github.com/EdmundLimBoEn/tdigi/pull/83) | `7a47238` | 371 | 307 / 63 / 379 | Main and Sub refused LSB. Switching from USB stopped simulated capture in 1.05 and 1.06 seconds. Valid capture stopped normally on Ctrl-C. |
+| [#84 Concurrent award imports](https://github.com/EdmundLimBoEn/tdigi/pull/84) | `7a47238` | 374 | 306 / 67 / 382 | Four processes, 16 rounds. All 32 successful imports persisted and 48 competing writes returned errors. An unreadable cache stayed intact. |
+| [#85 Direct CLI mode selection](https://github.com/EdmundLimBoEn/tdigi/pull/85) | `7a47238` | 374 | 310 / 63 / 382 | Real jt9 returned two FT8 or two FT4 messages. All four JS8 speeds returned the expected text. Loopback rtl_tcp decoded CW. |
+| [#86 Detect gaps when audio resumes](https://github.com/EdmundLimBoEn/tdigi/pull/86) | `7a47238` | 372 | 306 / 63 / 380 | Virtual ALSA input and serial peer. A 1.85 s pause now stops capture. A 250 ms pause and continuous input finish normally. |
+| [#87 Check SoapySDR after activation](https://github.com/EdmundLimBoEn/tdigi/pull/87) | `7a47238` | 370 | 306 / 63 / 378 | Startup and retune refused both wrong settings. All 18 bad CLI readbacks closed the device without reading IQ. |
+| [#88 Serialize QRZ profile changes](https://github.com/EdmundLimBoEn/tdigi/pull/88) | `7a47238` | 372 | 306 / 65 / 380 | Seven two-process race cases, two private Linux keyring tests and 10,000 altered error messages passed. No public QRZ connection. |
+| [#89 Announce WSJT-X slice IDs](https://github.com/EdmundLimBoEn/tdigi/pull/89) | `7a47238` | 372 | 306 / 65 / 380 | Two loopback IDs over two sessions. All nine focused checks passed, including 60 loaded repetitions of the packet-order regression. |
+| [#90 Hyphenated Hamlib modes](https://github.com/EdmundLimBoEn/tdigi/pull/90) | `7a47238` | 372 | 308 / 63 / 380 | 11 real Hamlib dummy round trips. Main failed 10. All 11 rigctld tests passed with the optional daemon test enabled. |
+| [#91 Quiet RTTY](https://github.com/EdmundLimBoEn/tdigi/pull/91) | `7a47238` | 371 | 307 / 63 / 379 | Minimodem replay recovered the full text at 0, −40 and −80 dB. Silence stayed empty. All 47 negative controls passed. |
+| [#92 Guarded rigctld PTT](https://github.com/EdmundLimBoEn/tdigi/pull/92) | `7a47238` | 375 | 311 / 63 / 383 | All 405 malformed replies blocked keying and allowed release. A Hamlib dummy rig passed 100 additional on/off cycles. |
+| [#93 JS8 sender and DX columns](https://github.com/EdmundLimBoEn/tdigi/pull/93) | `7a47238` | 373 | 308 / 64 / 381 | 18 CLI cases and six desktop records. Only three ambiguous JS8 frames identified senders. The same three generated award queries. |
+| [#94 Hidden mode preferences](https://github.com/EdmundLimBoEn/tdigi/pull/94) | `7a47238` | 370 | 306 / 63 / 378 | An antenna edit kept the same exclusions while idle and during simulated reception. All 16,256 valid transitions passed. |
+| [#95 JS8 line breaks](https://github.com/EdmundLimBoEn/tdigi/pull/95) | `7a47238` | 372 | 308 / 63 / 380 | Three slots through the real JS8 helpers yielded two complete messages. Five extra IQ tests passed. |
+| [#96 Quiet PSK31](https://github.com/EdmundLimBoEn/tdigi/pull/96) | `7a47238` | 372 | 308 / 63 / 380 | Recovered the exact message at −40 and −80 dB in s16le and cf32le. Silence produced no text. |
+| [#97 Reload migrated receivers](https://github.com/EdmundLimBoEn/tdigi/pull/97) | `7a47238` | 373 | 306 / 66 / 381 | Reload, Apply and reopen preserved both slices and the trusted decoder. Missing files left the active receiver alone. |
+| [#98 Listen Off across gaps](https://github.com/EdmundLimBoEn/tdigi/pull/98) | `7a47238` | 378 | 314 / 63 / 386 | After an RF gap Off delivered no PCM and mute delivered 6,504 zero frames. All 80 loaded regression runs passed. |
+| [#99 CLI receive-plan preview](https://github.com/EdmundLimBoEn/tdigi/pull/99) | `7a47238` | 378 | 314 / 63 / 386 | Two traced examples opened no receiver or recording. Verified 96 valid dials and 96 adverse cases. |
+| [#100 YAML switches](https://github.com/EdmundLimBoEn/tdigi/pull/100) | `7a47238` | 372 | 308 / 63 / 380 | 242 CLI imports. Rejected 176 malformed values and preserved all 66 valid switches. |
+| [#101 Local file reads](https://github.com/EdmundLimBoEn/tdigi/pull/101) | `7a47238` | 374 | 309 / 64 / 382 | Main blocked on a swapped replay path. The fix finished 240 attempts and both desktop FIFO startup cases. |
+| [#102 Desktop decoder failures](https://github.com/EdmundLimBoEn/tdigi/pull/102) | `7a47238` | 370 | 306 / 63 / 378 | A loopback FT4 failure stayed visible through recovery and idle. Starting a new session cleared it. The drop counter stayed zero. |
+| [#103 Zoom filter CPU cost](https://github.com/EdmundLimBoEn/tdigi/pull/103) | `7a47238` | 372 | 308 / 63 / 380 | Matched 1,490 rows including their delivery positions. Isolated zoom CPU fell 28.5% to 78.2% across five spans. |
+| [#104 Desktop award state lookups](https://github.com/EdmundLimBoEn/tdigi/pull/104) | `7a47238` | 370 | 306 / 63 / 378 | Matched 352 logbooks and an empty store. A 500-call batch on 100,000 distinct contacts fell from 160.56 to 75.21 ms median. |
+| [#105 JS8 helper diagnostics](https://github.com/EdmundLimBoEn/tdigi/pull/105) | `7a47238` | 371 | 307 / 63 / 379 | All 12 failure cases identified the correct executable. Actual JS8 helpers decoded generated IQ at all four speeds. |
+| [#106 CI-V source addresses](https://github.com/EdmundLimBoEn/tdigi/pull/106) | `7a47238` | 371 | 307 / 63 / 379 | 194,304 byte streams and seven size controls. No unexpected frames or lost follow-ups. Simulated only. |
+| [#107 Award refresh during text](https://github.com/EdmundLimBoEn/tdigi/pull/107) | `7a47238` | 370 | 306 / 63 / 378 | 301 lookups fell to one across 100 CW events, one FT8 sender and 200 RTTY events. All 32 JS tests passed. |
+| [#108 Live band changes](https://github.com/EdmundLimBoEn/tdigi/pull/108) | `7a47238` | 370 | 306 / 63 / 379 | The original path let discovery block Stop or replace the decoder. All 16 loaded trials with a stalled or missing decoder kept the original dial and settings. |
+| [#109 DXCC highlight agreement](https://github.com/EdmundLimBoEn/tdigi/pull/109) | `7a47238` | 370 | 306 / 63 / 378 | All 13 serialized decodes matched the expected novelty decisions. The old lookup disagreed on KG4ABC, KG4ZZ and OR4TN/P. Removed 225,708 bytes of duplicate data. |
+| [#110 Complete packaging caches](https://github.com/EdmundLimBoEn/tdigi/pull/110) | `7a47238` | 370 | 306 / 63 / 378 | A cancelled AppImage job saved a 203-byte archive. The workflow evaluator found eight unsafe saves on main and none after the fix. |
+| [#111 PSK Reporter opt-out ordering](https://github.com/EdmundLimBoEn/tdigi/pull/111) | `7a47238` | 371 | 307 / 63 / 379 | Reproduced with 400 ms per sync. All 40 loaded trials passed. The regression caught a premature acknowledgement in 20 of 20 negative controls. |
+| [#112 Cancel jt9 discovery](https://github.com/EdmundLimBoEn/tdigi/pull/112) | `7a47238` | 374 | 308 / 65 / 382 | A stalled desktop probe fell from 2.03 s to at most 102 ms in 30 runs. Stopping during live requalification reaped the child without rejecting the band. |
+| [#113 Serial port discovery](https://github.com/EdmundLimBoEn/tdigi/pull/113) | `7a47238` | 373 | 309 / 63 / 381 | Linux tracing found no candidate opens or network connections across unplug, missing and empty directory cases. Hardware, macOS and Windows remain untested locally. |
+
+## Progress
+
+- **16 Dec, planning.** Read the contributor guide, product and radio notes,
+  CI workflows and open change lists. The checkout has no project AGENTS.md.
+  Available disk space was 45 GiB. The baseline debug workspace passed
+  370 tests (18 ignored) and the desktop passed 29 JavaScript tests. The
+  release builds passed 306 tests without the desktop, 63 desktop tests
+  with the custom protocol, and 378 workspace tests with SoapySDR enabled.
+  Formatting, strict Clippy, dependency notices and the fetch test passed.
+- **16 Dec, IC-705 scope.** The existing model entry lacks a default address.
+  [Icom's reference](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf)
+  describes relative VFO selection and one data flag. Use a separate CAT
+  adapter and share the CI-V bus. No new PTT provider or sample source.
+  The simulated wire exercised fragmented frames, echoes, rejection,
+  corrupt BCD, collision and timeout recovery. No physical IC-705 tested.
+- **16 Dec, load reproduction.** On unmodified main, three concurrent debug
+  copies of the stalled-worker test sharing one CPU with two busy processes
+  failed in both rounds (6/6). The FT8 callback hit a closed gate at
+  `session.rs:2396` after 53–66 seconds. The gate times out 30 seconds
+  after worker launch, including all preceding signal processing.
+- **16 Dec, instrumentation.** In one loaded run, the gate expired at
+  30.003 seconds, after 108,000 of 192,000 samples. The FT8 callback
+  arrived at 50.601 seconds. The test now watches capture progress and
+  keeps the worker stalled until the expected FT8 decode arrives. The
+  same six loaded runs passed. Production session behavior is unchanged.
+- **16 Dec, build isolation.** Discarded a repeat stress batch after
+  checking the test list showed Cargo had reused another checkout's
+  executable. Rebuilt, checked and copied the binary before repeating
+  the experiment. Each concurrently tested checkout now gets its own
+  target directory under the shared cache.
+- **16 Dec, rigctld.** A local server answering each command in 250 ms
+  returned a successful state after 1.25 s on main despite a 400 ms
+  timeout. A common deadline now bounds multi-command operations. The
+  slow server, reconnect and real Hamlib dummy tests passed.
+- **16 Dec, rtl_tcp.** On main, a trickle of bytes kept the CLI running
+  beyond 6.6 s during the header, settling and live reads. With a fixed
+  five-second budget for each stage, all three loopback cases stopped in
+  5.04–5.27 s. All 14 source tests passed.
+- **16 Dec, missing audio callbacks.** A held-open channel reproduced an
+  indefinite wait. With a five-second inactivity limit a real block of
+  silent samples is accepted, then the decode source returns a typed
+  timeout if no more samples arrive. All four focused tests passed.
+- **16 Dec, CLI parity.** The mixed-mode fixture delivered all four real
+  jt9 decodes over UDP with the correct per-slice dials and off-air flags.
+  Both clients closed on process exit. The CLI requires an explicit
+  destination and leaves local station details out of outgoing status.
+- **16 Dec, Apple Silicon CI on #52.** The
+  [first run](https://github.com/EdmundLimBoEn/tdigi/actions/runs/49796525308/job/153417321932)
+  failed in the existing loopback panic-cleanup test at
+  `transmit/controller.rs:895`. The branch did not change this path.
+  Pausing just that test process for 250 ms after the watchdog started
+  reproduced the same assertion on Linux. The start window can expire
+  before the intended audio panic. The job passed on a single re-run of
+  unchanged commit `fdd48e3`. All ten GitHub jobs passed by 13:13 UTC.
+  The loopback test fix is independent of the IC-705 branch.
+- **16 Dec, shared capture check.** The heavily loaded rtl_tcp verification
+  also exposed a total-duration timeout while a spectrum observer was held.
+  Three out of three runs on one busy CPU reproduced it. The worker branch
+  now shares a test-only progress gate with both held-observer tests.
+  The file-observer and stalled-worker cases each passed 6/6 loaded runs.
+  The stalled worker passed another 4/4 serial runs. The original 10 s and
+  30 s limits now apply between signs of progress.
+- **16 Dec, ADIF.** The input parser and award store both accepted invalid
+  UTC values. A shared check preserves minute or second precision and
+  enforces the [ADIF date and time ranges](https://www.adif.org/316/ADIF_316.htm).
+  All 13 focused tests passed, including 2,000 input mutations and an
+  atomic replacement check. A separate Python oracle agreed on 15,442
+  cases. This does not change #46's frequency-to-band conversion.
+- **16 Dec, CLI live check.** The loopback rtl_tcp session emitted a
+  heartbeat and FT8 status at 14,074,000 Hz. After Ctrl-C it sent Close
+  and exited successfully. The local grid was absent from the datagrams.
+- **16 Dec, loopback timing.** The focused controller tests now keep the
+  scheduled start stable while the real watchdog still runs. A distinct
+  test advances past the late-start cutoff after the mock keys and checks
+  that no audio gets through. All 15 tests passed, including the panic
+  path in 100 loaded runs. An attempted repeat of the external pause on
+  the new test missed the much shorter watchdog lifetime.
+- **16 Dec, KiwiSDR load.** The lower-priority rtl_tcp verification exposed
+  three failures in tests unchanged from main. Two were the capture timers
+  above. The third was a mock server outpacing debug DSP, filling the TCP
+  buffer and disconnecting a healthy sibling. Reproduced twice on one CPU.
+  Limiting outstanding IQ with WebSocket Ping/Pong passed all nine related
+  tests and 4/4 loaded reconnect runs. Holding the status consumer until
+  the actual retry also passed 4/4 loaded runs. The changes are test-only.
+  Repeating rtl_tcp verification with normal scheduling, separately.
+- **16 Dec, USB filter.** Compared the original ring buffer with several
+  ways of doing the same convolution. Applying one tap across a block
+  preserved accumulation order and matched direct convolution at 2,000
+  samples. Output lengths, indices and hashes matched on 49 short and
+  irregular inputs in each build. In the isolated, optimized slice harness
+  the median CPU time over five runs fell from 1,302 to 151 ms at 12 kHz
+  and from 824 to 212 ms at 240 kHz. These measurements cover the slice
+  alone.
+- **16 Dec, release stress.** On the final worker commit the 30 serial
+  release runs took 35.57 s and all 50 loaded runs passed in 89.37 s.
+  The loaded runs used three concurrent instances competing on one CPU
+  with two busy processes. No retries or longer timeouts were needed.
+- **16 Dec, contact logging.** A valid local timestamp at the end of 9999
+  crossed into year 10000 in UTC. Contact validation accepted it and three
+  WSJT-X output paths panicked. Reproduced all four failures with focused
+  tests. Check the UTC range before queuing a contact and guard the wire
+  encoders separately. This work stays independent of the CLI UDP branch.
+  The 25 protocol tests passed. A separate calendar oracle agreed on
+  17,274 cases covering every minute offset from −23:59 to +23:59.
+- **16 Dec, CLI audio.** The standalone binary had no way to enable audio
+  input or list the IDs used by the desktop. Exercised device discovery
+  and format inspection on ALSA, then checked frequency mismatch, matching
+  capture and Ctrl-C with the CI-V simulator and a paced stereo FIFO.
+  Bursting a buffer into the unpaced ALSA null device produced one-frame
+  callbacks that overran the capture queue. The paced check exercises the
+  control path only. Leaving callback changes separate from discovery and
+  from #29's multi-channel audio work.
+- **16 Dec, replay boundaries.** A recording that crossed the end of year
+  9999 panicked in the CW decoder. Extending the same input left capture
+  waiting past 25 seconds. A local year 0000 timestamp with a positive
+  offset also panicked when the CLI printed a negative UTC year. Check the
+  first and last sample in UTC, including files that grow after open.
+  All 15 source tests passed. The CLI rejected both invalid recordings
+  before emitting output and still decoded a normal `SOS SOS` signal.
+- **16 Dec, session shutdown.** Separate from timestamp validation, the
+  session now cancels peers during unwinding before scoped joins can
+  deadlock. Without the guards, panic tests for capture, the subscriber
+  and the spectrum observer needed external cancellation. All three
+  passed 30 consecutive rounds sharing a busy CPU. The long CW recording
+  on this branch still triggered the decoder panic and now returned the
+  existing worker error without hanging.
+- **16 Dec, verification.** The rtl_tcp branch passed all 371 debug tests
+  on the normal scheduler. The [Apple Silicon job for #54](https://github.com/EdmundLimBoEn/tdigi/actions/runs/49806098448/job/153450505460)
+  hit four HTTP 503 responses downloading the WSJT-X source. Requested
+  one rerun on the unchanged commit. No CI configuration changed.
+  That job passed on the rerun.
+- **16 Dec, CLI UDP.** With `sendto` forced to return ENOBUFS, the CLI
+  reported all three local send errors and exited 1. The same replay with
+  UDP disabled opened no datagram socket and exited 0. External logging
+  programs and multicast still need real network testing.
+- **16 Dec, loopback reproduction.** Delaying thread creation by 250 ms
+  under `strace` reproduced the original Apple assertion on Linux in 10/10
+  trials. The revised test reached the intended panic and checked cleanup
+  in all ten runs with the same delay.
+- **16 Dec, decoder records.** The CLI published all four corrupted
+  candidate or completion records as valid FT8. The same trimming bug
+  affected JS8. With a shared check, 6,208 byte mutations across FT8/FT4
+  records and the focused JS8 cases passed. The CLI still accepted clean
+  CRLF output and rejected the four corruptions. Built the pinned JS8
+  helper locally for additional generated-IQ checks.
+- **16 Dec, audio shutdown.** The initial callback timeout passed the
+  workspace checks, but a native ALSA stream left the CLI hung after the
+  timeout. A blocked FIFO read kept the device thread from joining until
+  another buffer arrived. #57 now waits up to one second for the native
+  stream to close. The device and thread can outlive the session if the
+  driver never returns. The paced virtual input closed and reopened
+  successfully. All five focused tests and a fresh workspace run passed.
+- **16 Dec, rtl_tcp cancellation.** Even with bounded reads, Ctrl-C took
+  4.986 s during a pending TCP connection. Sharing the Kiwi connector
+  brought that down to 5 ms on a saturated loopback listener. A blocked
+  resolver test also verifies that a late lookup cannot start a connection
+  after cancellation. All 31 focused tests passed.
+- **16 Dec, USB slice limits.** With a dial near the largest signed RF
+  value the top of the USB passband overflowed. Debug panicked and release
+  silently wrapped. Validating both edges before capture passed 37 fixed
+  boundary cases and 512 seeded CLI cases. Release recheck still due.
+- **16 Dec, CLI bands.** Checked 29 default dials over 10 bands. A local
+  rtl_tcp peer received the correct tuning commands on all 10 bands plus
+  a 240 kHz input with FT4 disabled. A Region 2 profile used its saved
+  FT8 override and regional FT4 dial without changing the file.
+- **16 Dec, CLI pipes.** A reader that stopped after the first Morse
+  character made the CLI panic and exit 101. A full output device and
+  closed stderr also reproduced the panic. Two regression tests fail
+  before the fix. Investigating clean cancellation and error reporting.
+- **16 Dec, GitHub.** All ten checks passed for #52, #53 and #54. Started
+  parallel reviews of receiver, decoder, parser and CLI behavior alongside
+  the remaining builds.
+- **16 Dec, review findings.** The simulated IC-705 accepted a stale
+  frequency reply after an idle collision. The follow-up to #52 also
+  invalidates idle connections on a hard read error. A normal quiet poll
+  leaves the connection usable. Thirty focused tests passed and a fresh
+  workspace run is underway before updating the PR.
+- **16 Dec, KiwiSDR and CLI.** A 40 m preset on a narrow receiver could
+  exclude FT4 while tuning to a hidden FT8 dial. Filtering before tuning
+  now selects 7,047,500 Hz with either saved visibility or CLI flags.
+  Separately, a local WebSocket sent one block and then only empty IQ
+  frames. Main still needed Ctrl-C after 24 seconds. The fix reported
+  inactivity after 20.01 seconds despite 79 such frames. The focused
+  receiver tests passed 17 cases, with one packaged test ignored.
+- **16 Dec, session shutdown.** A fourth reproduction stranded the
+  multi-Kiwi retry loop after a subscriber panic. The shared cancellation
+  guard now covers those workers. All four cases passed 30 rounds on a
+  busy CPU. The CLI kept decoding with closed stderr. Broken stdout
+  and a full output device stopped a one-hour sparse replay early with
+  exit codes 0 and 1 respectively.
+- **16 Dec, USB filtering.** Two real FT4 messages and the entire CLI
+  output matched on all five paired runs per rate. Median process CPU
+  fell from 1.49 s to 0.96 s at 12 kHz and 1.53 s to 1.13 s at 240 kHz.
+  Five additional generated-IQ tests passed for Olivia, RTTY and JS8.
+- **16 Dec, import boundaries.** A missing ADIF end-of-record tag allowed
+  the next call to inherit the previous station's confirmation. Two new
+  regressions failed before the fix and passed afterward. A standalone
+  check exercised 2,560 field combinations and proved that four damaged
+  imports left the saved contacts unchanged.
+- **16 Dec, parallel investigations.** Independent implementations are
+  exercising JS8 fragment recovery, interruptible JS8 setup, SoapySDR
+  discovery and per-session decoder depth. The JS8 worker lost two
+  accepted headers when later slots failed. Staged assembly preserved
+  both headers without publishing the failed slot. The SoapySDR test
+  module reported 19 receivers without activating a stream.
+- **16 Dec, CLI discovery.** An audio host scan failure produced the
+  same empty list as a successful search. A local CPAL fault injection
+  now gives exit 1 and an error. With the unmodified backend, a paced
+  virtual stereo input passed the frequency and shutdown checks.
+  Nine invalid SoapySDR requests opened no device. The live CW decoder
+  also shut down cleanly after a pipe closed on a local KiwiSDR stream.
+- **16 Dec, GitHub.** All ten checks passed for #55, #56 and #57. The
+  verification queue includes a boundary case where framing the last
+  valid FT8 slot advances the clock into year 10000, and the ADIF
+  convention for a station outside any DXCC entity.
+- **16 Dec, KiwiSDR fixture.** The test peer filled the TCP send buffer
+  on a healthy receiver while debug signal processing fell behind.
+  Waiting for a matching Pong every two frames keeps the test from
+  inventing a second disconnect. Socket timeouts and production code
+  are unchanged.
+- **16 Dec, valid boundaries.** The CLI delivered the final complete
+  FT8 slot of year 9999 after deferring the next timestamp conversion.
+  The award store preserved 192 confirmed records with explicit
+  [ADIF DXCC code zero](https://www.adif.org/318/ADIF_318.htm) outside
+  all entities. It rejects a conflicting duplicate and preserves
+  prefix inference for records that omit the code.
+- **16 Dec, follow-up reviews.** Reproduced exit 101 during audio host
+  initialization with a malformed ALSA configuration. The earlier
+  enumeration check could never see this failure. An explicitly empty
+  SoapySDR serial also acted like an omitted selector. Added regression
+  checks for both. A separate review found that KiwiSDR preset selection
+  can probe JS8 before the session's cancellation token exists.
+- **16 Dec, IC-705 follow-up.** Updated #52 to `26a37c1` after rerunning
+  the full suite, including the documented serial example. The original
+  head had ten passing GitHub checks. Two TCP peers sent a stale reply
+  after an idle collision, first alone and then inside a partial frame.
+  The client refused a new read without sending another command.
+  #58 also passed all ten GitHub checks.
+- **16 Dec, JS8.** Three cancelled KiwiSDR preset loads on main each
+  left the helper and scratch directory behind. Ctrl-C now covers
+  preset loading and session setup. Twenty-seven trials across replay,
+  rtl_tcp and saved KiwiSDR profiles exited cleanly in 3–31 ms, with
+  no helper or scratch directory left. The single-receiver CLI now
+  distinguishes incomplete messages on stderr while preserving stdout.
+- **16 Dec, receiver discovery.** The malformed ALSA fixture now
+  produced a command error on both operations. The virtual SoapySDR
+  plugin reported 19 receivers. Ten invalid selectors opened none,
+  including an explicitly empty serial number.
+- **16 Dec, reporting.** An offset could push a locally valid logged
+  contact into year 10000 on the wire. #62 checks UTC at both ends of
+  a contact. Four regressions failed before the fix. #59 and #61 passed
+  all ten GitHub checks.
+- **16 Dec, session shutdown.** Four independent panic paths stranded
+  peers in scoped joins. #63 cancels the other workers during unwinding.
+  A replay near year 10000 exposed both a calendar bug and the hang.
+  The input validation and final valid slot have a separate branch.
+- **16 Dec, desktop imports.** Replay discarded the saved decoder path
+  and left the previous UDP output active. Both failures reproduced.
+  The candidate retained the local fallback, closed the old listener
+  and decoded four FT8/FT4 messages without sending to the imported
+  endpoint. The profile stayed byte-identical.
+- **16 Dec, UDP congestion.** Delaying one send and queuing 1,100
+  decodes let the worker ignore a disable or target change. Starting
+  capture with output off also marked later live reports as off-air.
+  A candidate passed the loopback load checks. A further test is needed
+  for a station change just before ending a two-slice session. #55 moves
+  this worker into core, so the two branches will need reconciliation.
+- **16 Dec, receive audio.** #64 adds the optional CLI audio-input
+  feature. The scanner keeps empty results separate from host errors.
+  A private CPAL copy injected an enumeration failure. An invalid ALSA
+  configuration also failed cleanly on the original dependency. The null
+  input can overrun capture with unpaced writes, so the live check uses
+  a paced FIFO and makes no throughput claim. #60 passed ten GitHub checks.
+- **16 Dec, queue and playback.** Changing the station grid and ending
+  a two-slice session could misattribute a queued FT4 contact. The new
+  test checks both wire messages and the original slice ID. Four queue
+  tests passed 100 times each on a single CPU. A separate monitor fix
+  kept the same speaker error visible across two RF gaps and delivered
+  PCM on the next listening request in 50 loaded runs.
+- **16 Dec, speaker output.** A 64 ms replay delivered 1,200 of 3,072
+  frames. The proposed tail drain delivered all 3,072 in order. A
+  separate ALSA FIFO experiment showed that shutdown could wait on a
+  blocked device even after the normal 100 ms drain interval.
+- **16 Dec, ADIF import.** Older logs marked verified with `V` imported
+  as unconfirmed. The proposed fix agreed with all 1,000 combinations
+  of the three supported confirmation fields after saving and reloading.
+- **16 Dec, replay and decoding.** #65 checks the last sample even if
+  the file grows. #66 shares the picker policy with desktop replay.
+  The previous broadcaster could stay enabled despite an unchecked
+  setting. Handling a saturated send queue is a separate change. #67
+  validates printable characters in candidate and completion lines
+  before trimming. #52, #62 and #63 passed all ten GitHub checks.
+- **16 Dec, receiver retries.** A slow handshake used up part of the
+  30 seconds required for a stable stream. Two local peers reproduced
+  this and the proposed fix retained the higher delay. KiwiSDR and
+  Web-888 send a valued inactivity notice, already handled. Upstream
+  code also showed repeated daily-limit attempts can trigger a block.
+  Stop only the affected receiver on an explicit limit or operator kick.
+- **16 Dec, saved Band plans.** Local JS8 profile trials selected four
+  speeds with distinct slice names. Deferred the other text profiles
+  because monitored text delivery can panic on main. #32 and #44
+  already work in that area. No changes to their branches.
+- **16 Dec, output shutdown.** #68 limits the wait after silencing the
+  queue. A stuck driver can still hold its device. I tested a local
+  FIFO and a null sink without opening a physical speaker. #64 passed
+  all ten GitHub checks after an unchanged rerun of the Ubuntu smoke
+  job. Its first attempt hit package mirror HTTP 404s before startup.
+- **16 Dec, KiwiSDR.** Both mock receivers saw repeated attempts on main
+  after refusing access. The change made one attempt per receiver and
+  stopped with an error. A surviving peer delivered 46 IQ packets until
+  cancellation. Five regressions passed 60 times under load in total.
+  A second experiment found decoder shutdown could count towards retry
+  stability even after excluding setup. A 19 s stream became a 32 s
+  session with a deliberately blocked helper. Retesting the endpoint.
+- **16 Dec, reporting.** The original controller accepted a stale enabled
+  profile after an invalid opt-out and sent a 200-byte packet on loopback.
+  The proposed revision check rejected that edit and the listener stayed
+  silent. A failed save can still leave older settings on disk. The
+  dedicated revoke path passed the restart check. Public reporting was
+  never used. A separate core test covers events received after Stop.
+- **16 Dec, band selection.** Disabling the only secondary mode could
+  block the primary receiver. The two-peer CLI test now sees one primary
+  connection and none to the disabled receiver. Hidden settings can
+  also be lost on save. Checking explicit imports and saved KiwiSDR
+  profiles on separate branches.
+- **16 Dec, UDP.** #69 changes both files that #55 moves into core.
+  When combining them, retain the control queue and listener generation
+  from #69 and the CLI drain completion from #55. Both PRs start on main.
+- **16 Dec, receiver timing.** With a 19 s FT4 stream and the helper
+  blocked until 32 s, the retry interval was 2.127 s when it counted
+  decoder shutdown. Measuring until capture ended produced 4.145 s.
+  A separate CW test decoded a C one hour early after a band change.
+  It now follows the new UTC origin in both directions, with 12 of 12
+  runs passing under CPU contention.
+- **16 Dec, blocked SoapySDR flag.** A native test receiver set
+  [END_ABRUPT](https://github.com/pothosware/SoapySDR/blob/master/include/SoapySDR/Constants.h)
+  on a valid second 3,001-sample read. Instead of a gap and index zero,
+  TDIGI continued at indices 6,002 and 9,003. The pinned
+  [Rust stream API](https://docs.rs/soapysdr/0.5.1/soapysdr/struct.RxStream.html)
+  hides the returned flags. Avoided relying on a private memory layout
+  or replacing the binding. Negative overflow results remain handled.
+- **16 Dec, parallel review.** Found two further cases before opening
+  settings PRs. A corrected opt-out can retry with a stale revision
+  after field validation fails. A hidden KiwiSDR receiver can block
+  a band with its working frequency disabled. Testing both cases.
+- **16 Dec, verification.** All ten GitHub checks passed on #65–67.
+  Ubuntu smoke on #66 hit the same Python package 404 as #64. The
+  unchanged rerun passed. In an isolated signed APT repository the
+  proposed refresh recovered when a replacement package appeared. It
+  still failed on a persistent 404, either index update failing, a bad
+  signature, invalid package data and an installer error. Docker access
+  is unavailable here. The local test installed only a marker under
+  a temporary root and left all 15 required packages unchanged.
+- **16 Dec, draft recovery.** The initially stale opt-out retry now
+  saves the corrected grid and antenna, without re-enabling consent.
+  An old enabled draft still fails after two retries. A failed write
+  may leave earlier consent on disk. The new frontend test runs with
+  in-memory form controls. No visual changes.
+- **16 Dec, integration.** Moved several ADIF regressions and the CLI
+  receiver documentation to avoid conflicting insertions. #67 and
+  #70 need both `check_decoder_record` and `Cancelled` in the JS8
+  imports when combined. The CLI catalog listed five drivers without
+  loading a receiver module. Scanning the test module found 19 devices.
+- **16 Dec, decode gaps.** Real jt9 returned four messages for 15 seconds
+  of simultaneous FT8 and FT4. Reporting a gap at the very end left just
+  the first FT4 message. Testing the USB filter drain at this boundary,
+  with a one-sample-short control. Two additional checks cover shrinking
+  IQ files and reader cleanup after a decoder process exits.
+- **16 Dec, RF range.** Kept the checked dial and upper transition
+  together in the capture state. The tuner can still select the final
+  valid interval. This was tested with file replay and simulated tuning,
+  without hardware.
+- **16 Dec, short replay audio.** The drain keeps the 100 ms limit and
+  respects cancellation. A stalled device can still lose queued audio.
+  The replay test fixture in #73 overlaps #68. Keep both sets of tests
+  and remove the obsolete `stream_thread` field when combining. All ten
+  GitHub checks passed on #68, #69 and #70. Checks on #71–73 are pending.
+- **16 Dec, recorded and live input.** A 15-second capture ending in a
+  gap now yields the same four real jt9 messages as normal EOF. Removing
+  one sample still drops unfinished slots. Truncating either IQ format
+  at a whole-sample boundary now fails through the CLI. A PTY and
+  virtual ALSA device confirmed that unchanged IC-7760 dials can hide
+  a switch to LSB. The mode check caught the switch on Main and Sub.
+  No hardware was connected.
+- **16 Dec, helper lifetimes.** A loopback FT4 receiver and a wrapper
+  retaining both output writers left ten reader threads behind after
+  five failures. Nonblocking Unix reads held steady at four total
+  threads and four descriptors. Stress exposed a test race during
+  parallel process creation. Resolving that before full verification.
+- **16 Dec, access limits.** Compared the sender code from both
+  KiwiSDR and Web-888 with local WebSocket peers. A daily IP limit
+  or an operator kick ends that receiver's session. Other transient
+  failures still back off. The CLI printed neither a client address
+  nor the private kick payload. No public receivers were used.
+- **16 Dec, parallel stress.** A new Unix pipe test exposed short-lived
+  writer inheritance during unrelated forks. It failed 8 of 25 parallel
+  runs and none of 25 serial runs. Isolating the test's descriptors
+  yielded 25/25 serial and 45/45 parallel passes. On #71 Apple Silicon
+  saw an empty command during KiwiSDR negotiation. Reproduced with 100
+  loopback Close frames on main. #61 correctly distinguished all 100
+  from 100 genuine empty messages. Reran the unchanged job on #71.
+- **16 Dec, input validation.** Two finite, maximum CF32 components
+  triggered a resampler panic and a hang. The proposed 2⁴⁰ limit leaves
+  room for the FFT and squared power. All 4,096 exponent, sign and
+  component cases passed. Normal and unscaled recordings still decoded
+  the same CW text. Portable DX lookup passed 12,480 positional checks.
+  Malformed settings previously lost unknown fields on four variants.
+  The stricter parser rejected them and left the saved files alone.
+- **16 Dec, [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75).** Ubuntu
+  smoke setup hit a superseded Python 3.12 package on #64 and #66.
+  Both passed unchanged on rerun. #71 passed its Apple Silicon rerun,
+  then saw the same Ubuntu 404. Requested a rerun of that failed job.
+  Added one cache-bypassing index refresh after a failed download.
+  The package list and all smoke checks are intact. Bad signatures,
+  corrupt bytes, failed indexes and lasting outages failed locally.
+- **16 Dec, audio timing.** A 1.85-second break in a local ALSA FIFO
+  appeared in both CPAL timestamps. The CLI now reports an interruption.
+  A 250 ms pause and continuous input both ran until cancellation.
+  Delayed callbacks alone did not interrupt contiguous stereo input.
+  Drivers can conceal discontinuities or supply unknown timestamps.
+- **16 Dec, [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76).**
+  Receiver edits used the active slices as the new saved list.
+  Update only the first visible offset and keep the saved source.
+  An intermediate fix still lost a hidden secondary KiwiSDR.
+  Repeated the save and restore checks with both receiver types.
+  This protects explicit plans. Band presets have a separate path.
+- **16 Dec, [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77).**
+  Time from Connected to the first capture-end event. Five seconds
+  of setup followed by streams of 0, 29 and 30 seconds gave test
+  delays of 150, 300 and 150 ms. Timing the whole operation reset
+  all three to 150 ms. A separate FT4 trial ruled out extra uptime
+  from waiting on a decoder. No real receiver was contacted.
+- **16 Dec, CLI parity.** Replayed real FT4, default FT8, CW and all
+  four JS8 speeds using the new mode flag. A local RTL-TCP stream
+  decoded CQ TEST in CW. Traced local serial discovery with simulated
+  devices and confirmed it only read directory entries. Preserved
+  mobile callsigns without assigning them a country. These changes
+  are queued for full verification.
+- **16 Dec, package mirrors.** #71 and #72 passed all ten hosted
+  checks. #73 had an Ubuntu index size mismatch before the
+  install step. Reran that job unchanged. This failure occurred one
+  step earlier than the superseded package URLs covered by #75.
+- **16 Dec, [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78).**
+  Use the full saved receiver list when changing bands. A hidden
+  secondary keeps its focus when 40 m CW is disabled or 160 m lacks
+  an FT4 working frequency. The desktop restored the secondary URL
+  and CW at 7.0293 MHz. Retain #70’s cancellable availability check
+  when combining the changes in the settings resolver.
+- **16 Dec, Ubuntu.** #74 passed all ten hosted checks. #73 passed
+  the previously failing index read but then hit a Python package
+  404. Reran the failed job. An equivalent 20-byte short index on
+  a signed local mirror failed with exit 100 on the first #75
+  revision. The follow-up recovered when the index became consistent.
+  Permanent cases still failed, including bad signatures and payloads.
+- **16 Dec, logbook.** Loopback QRZ replies offering 251 contacts
+  and returning 250 were accepted. A short list of confirmation IDs
+  was also accepted. Both can replace a good cache with incomplete
+  data. Checking page totals and stale desktop writes independently.
+- **16 Dec, [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79).**
+  Two maximum finite I samples were enough to panic the resampler
+  and stall the CLI. Enforce a shared 2⁴⁰ component bound before
+  filtering and leave room for unscaled ADC values. SoapySDR treats
+  these samples like other corrupt input. #63 covers unwinding
+  independently.
+- **16 Dec, [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80).**
+  An overflow on a slot boundary could discard the final audio still
+  in the USB filter. Finish only captured time in the old RF epoch.
+  The 15-second replay and simulated live receiver recovered all
+  four expected messages, with no duplicates or invented audio.
+- **16 Dec, hosted checks.** #73 and the first revision of #75 passed
+  all ten checks. The earlier index failure still warrants the signed
+  mirror regression on #75.
+- **16 Dec, independent writers.** Clearing QRZ from a stale desktop
+  erased another session’s ADIF import. It also replaced an unreadable
+  snapshot. Exercise both writers against disposable files. A separate
+  issue concerns a QRZ fetch that finishes after another instance
+  changed or removed the key. No real credential or logbook used.
+- **16 Dec, device readback.** A virtual SoapySDR fixture changed
+  rate or centre during activation. All four startup and retune
+  variants reported the requested values as verified. Check again
+  after activation before accepting samples.
+- **16 Dec, [#75 follow-up](https://github.com/EdmundLimBoEn/tdigi/pull/75).**
+  Pushed `f6d0441` after a second full verification. A signed mirror
+  first served 635 of 655 bytes. The new revision recovered if the
+  next index was complete and failed with exit 100 if still short.
+  All ten mirror cases behaved as expected, including bad signatures,
+  corrupt packages and a failing installer. Local Docker remains
+  unavailable. #77 passed all ten hosted checks.
+- **16 Dec, award and QRZ checks.** Four test processes shared one
+  disposable award cache. All 32 successful imports persisted and 48
+  competing imports returned errors. A distinct QRZ lock covers key
+  changes, downloads and the separate timestamp. Seven two-process
+  trials and both isolated Linux keyring tests passed. The QRZ lock
+  covers cooperating writers in the same app data directory. The
+  cache and timestamp still cannot be committed atomically together.
+- **16 Dec, active radio checks.** The native SoapySDR fixture rejected
+  four settings changes before reading IQ. The live CLI refused all 18
+  faulty readbacks and stopped normally on a stable stream. Cached
+  values in the driver can still hide physical changes.
+- **16 Dec, UDP and desktop checks.** A second WSJT-X client ID sent
+  Status before its initial Heartbeat. The new ordering passed 60
+  loopback repetitions under load. On a mixed feed, a pending FT8
+  award result was superseded by text-only updates. The 301 requests
+  became one and the result stayed visible.
+- **16 Dec, [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81).** The
+  built-in list is available offline. Filter disabled modes before
+  checking bandwidth or choosing the narrow KiwiSDR centre. Tested
+  10 m at 240 kHz and a single active 40 m receiver with two saved
+  endpoints. Custom working rows still depend on core decoder support.
+- **16 Dec, [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82).** Track
+  the outstanding count separately for contacts and confirmations.
+  The old client accepted 250 records after the server promised 251.
+  Concurrent deletions may require a fresh sync. QRZ has no snapshot
+  across requests. Only synthetic logbooks and a local server were used.
+- **16 Dec, JS8 and award lookups.** A free-text message resembling
+  a contact got a confirmed award in the first CLI draft. The sender
+  now has to come from reliable JS8 metadata. Confirmed, senderless
+  and low-confidence frames passed together in a JS8Turbo replay.
+  For 100,000 synthetic US contacts, the median time for 500 award
+  lookups fell from 259 to 65 ms across 11 alternating pairs. This
+  excludes index building and display time.
+- **16 Dec, [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83).**
+  AF decodes assume positive offsets from the dial. Verify the selected
+  receiver’s sideband as well as frequency, sharing the two-second
+  deadline. The check reads the radio without changing its mode. When
+  combining with #52 keep the deadline on the shared CI-V bus. This
+  used a pseudo-terminal and an ALSA FIFO. Routing on a real radio
+  remains unverified.
+- **16 Dec, hosted checks.** All ten checks passed on #78 and #79.
+  The Ubuntu mirror sent 1,915,025 bytes for a 1,915,045-byte index
+  on #80. Reran only the failed smoke job. This matches the short
+  index reproduction in #75.
+- **16 Dec, rig replies.** A simulated split result of just `0` with
+  no following VFO still allowed the key command. Hamlib also returns
+  `FM-D` after accepting `PKTFM`, which broke readback. Exercise each
+  separately against simulated or dummy receivers only.
+- **16 Dec, [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84).** Lock
+  a stable sibling file, read the latest award data under the lock,
+  then write. An older window can still show stale data until it
+  writes or restarts. The lock relies on cooperating clients. Retain
+  the `Qso` import needed by the new methods alongside #43.
+- **16 Dec, Hamlib.** The local 4.5.5 dummy rig passed all 11 mode
+  checks. In 1,000 read-only transactions, connecting separately for
+  each command caused nine resets or early closes. One connection
+  per check had zero. A follow-up test reproduced a queued frequency
+  mistaken for a later reply. Reject queued data at command boundaries.
+  All 100 repeated dummy checks then passed. No RF was involved.
+- **16 Dec, spectrum CPU.** Ran 178 old/new comparisons on synthetic
+  IQ. All 695 zoom rows and frequency mappings matched. Skipping
+  discarded filter work alone slowed the narrowest case, so use a
+  power-of-two history buffer too. Isolated CPU time fell by 33–83%
+  across five zoom settings. A longer 128-second full-width control
+  took 139 and 140 ms with the same 1,024 rows. No UI changes.
+- **16 Dec, [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85).**
+  Choose a single mode without YAML on direct replay or rtl_tcp.
+  Keep FT8 as the default and share the slice-to-decoder mapping.
+  The final example uses Cargo so the shared target works on edserve.
+  A release replay returned both FT4 messages with zero drops. All
+  ten hosted checks on #80 passed after the mirror recovered.
+- **16 Dec, quiet RTTY.** The absolute power threshold rejected every
+  window at −40 dB despite 1,414 of 1,416 remaining coherent. The
+  relative test passed 47 negative controls. A separate minimodem
+  recording yielded `CQ TEST 73` at the original gain, −40 and −80 dB
+  with no clipping or drops. Silence was empty. Wrong baud rates and
+  marginal tuning can still yield fragments at any gain.
+- **16 Dec, JS8 attribution.** All six simulated messages from different
+  senders and confidence levels were labelled K1ABC at zero distance.
+  The desktop also treated free text as a parsed contact. Test one
+  shared interpretation at the decode boundary. This may cover the
+  desktop award lookup problem without a separate UI change.
+- **16 Dec, [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86).**
+  The input counter hid missing time. Require at least one unaccounted
+  second on both capture and callback clocks, after buffer durations.
+  This covers a stream that resumes. #57 addresses one that stays
+  silent. Its test fixture needs the shared failure field from #86.
+- **16 Dec, [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87).**
+  The virtual Soapy driver changed rate or frequency at activation.
+  Verify both again before the first read. Cached or stale driver
+  getters and hardware behaviour remain untested.
+- **16 Dec, CI.** All ten checks passed on the revised #75. Hosted
+  AppImage jobs on #81, #82 and #85 hit registry authentication
+  errors pulling Ubuntu or Arch before the application ran. Keep
+  these separate from the local passes. No workflow changes.
+- **16 Dec, sender and display follow-up.** The desktop and CLI
+  trials now accept exactly three of six candidate JS8 senders. The
+  Call column still showed raw sender metadata after the decoder had
+  rejected it. A failing feed test caught this and passes after removing
+  that fallback. The shared fix also covers JS8 award lookup, so the
+  separate desktop-only patch will stay unpublished.
+- **16 Dec, [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88).**
+  Coordinate QRZ save, delete and sync per profile. Recheck the key
+  after the fetch to catch outside changes. A different writer can
+  still change it after that check. ADIF imports do not wait for HTTP.
+- **16 Dec, [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89).**
+  The reference listener takes client metadata from the first packet.
+  Send a Heartbeat before each new receiver's Status and Decode. Keep
+  this order if #55 moves the sender into core. UDP delivery remains
+  best effort.
+- **16 Dec, rigctld dial checks.** A delayed extra split line fooled a
+  single-connection prototype. Separate connections avoided that error
+  but reset in 4 of 100 Hamlib 4.5.5 trials. A dummy-daemon trace
+  confirmed [an upstream descriptor reuse bug](https://github.com/Hamlib/Hamlib/commit/a31705698eded8509bcba90c44eaaf33b3c4e3ff).
+  Labeled replies with final status passed 100 of 100 real dummy-rig
+  trials and rejected 405 malformed replies. This requires extended
+  replies for guarded PTT. Verify the new tree from scratch.
+- **16 Dec, more reception work.** The CLI now preserves two JS8
+  messages containing line feeds through real checksum verification.
+  A temporary controller and the real JS preferences form reproduced
+  hidden decoder variants disappearing on an idle antenna edit and
+  a Busy error while running. Both saved correctly after the fix.
+  PSK31 also rejected quiet, coherent input. The new code recovered the
+  original text at −40 and −80 dB in both file formats. Silence stayed
+  empty. Mistuning and narrowband noise can still produce fragments.
+- **16 Dec, hosted checks.** The Docker Hub pulls on #81 through #88
+  failed with registry authorization or failed-login rate errors. Defer
+  reruns until a normal pull works. The separate Apple Silicon failure
+  on #87 matches the canceled Kiwi handshake already handled in #61.
+  Reran that one job with its unchanged test.
+- **16 Dec, rig control.** Hamlib 4.5.5 accepted PKTFM and returned
+  FM-D. Both that response and hyphenated commands had failed. Testing
+  the first fix also turned up four reverse and data-mode aliases.
+  #90 uses the same bounded syntax for reads and writes. VFO checks
+  still reject these strings.
+- **16 Dec, hosted checks.** The unchanged Apple Silicon rerun on #87
+  also failed at the Kiwi handshake. A canceled connection produced an
+  empty string where the test expected an audio acknowledgment. #61
+  distinguishes Close from empty text in this fixture. Docker Hub still
+  rejected image pulls on #89. No registry reruns yet.
+- **16 Dec, independent reviews.** Reloading before the first Apply
+  appears to drop a migrated receiver. Test both valid and malformed
+  legacy profiles. A queued Listen Off or mute also lost to a gap or
+  band switch. Three new audio tests failed on the original code and
+  passed on the proposed change. Testing queued sound separately.
+- **16 Dec, stream flags.** The upstream [Rust binding change](https://github.com/kevinmehall/rust-soapysdr/pull/44)
+  to expose receive flags is still pending. Keeping this blocked. Short
+  reads alone do not establish a discontinuity.
+- **19 Dec, resumed.** Restarted the three interrupted workspace checks
+  on the same commits after confirming the base is still `7a47238`.
+  All ten hosted checks passed on #52 through #80. Registry pulls
+  failed on #81 through #90. Retried the Arch check on #90 to see
+  whether the service has recovered. No CI changes.
+- **19 Dec, [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91).**
+  The RTTY power floor rejected quiet IQ even when 1,414 of 1,416
+  windows met the coherence threshold. Retained relative energy and
+  framing. The Olivia, minimodem and JS8 IQ fixtures passed. Mistuning
+  and incorrect baud rates can still produce fragments.
+- **19 Dec, further regressions.** Reload and first Apply now keep the
+  migrated receiver. Three direct regressions, 24 picker tests and 22
+  settings tests passed. Previewing the receive plan passed 192 dial
+  checks and two traced examples. Reject IC-7760 Dual Watch explicitly
+  because the CLI cannot open the second channel. Two rapid band changes
+  reproduced a lost mute while status updates were still in flight.
+  Tracking operator commands independently fixed both schedules and
+  preserved fresh commands on a reused control. All 13 monitor tests
+  passed before the load trial.
+- **19 Dec, [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92).**
+  Require labeled Hamlib replies for the desktop dial check. The
+  missing VFO and a delayed stray number each let an earlier version
+  try to key the dummy rig. All 14 focused tests passed, including
+  reading the dummy state from a separate connection. Short-reply-only
+  daemons cannot pass guarded keying. Release still uses a new connection.
+  The check cannot prevent a separate operator from retuning the radio.
+- **19 Dec, monitor load test.** All eight new tests passed ten times
+  with two test processes and a CPU burner pinned to one core. On an
+  additional synthetic live stream the old worker played 6,504 audible
+  frames after either stop request. With the change, Off delivered no
+  frames and mute delivered 6,504 zero-valued frames.
+- **19 Dec, packaging.** The Arch job passed on #90 without source or
+  CI changes. Retried its image build and began retrying the affected
+  smoke checks on the unchanged heads.
+- **19 Dec, parallel investigations.** A live FT4 timeout increments
+  a per-slice counter that the desktop status ignores. Investigating
+  how to show it alongside dropped slots. A regular IQ path replaced
+  by a FIFO during open could wait for a writer. Check that replay,
+  country data and award storage use the same safeguards as YAML.
+- **19 Dec, [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93).**
+  Both frontends use complete JS8 frame metadata. All six ambiguous
+  messages had the same text. The old CLI reported K1ABC in the US
+  in each case. One came from JA1ABC in Japan. Another was maritime
+  mobile, with no DXCC entity. Three lacked reliable sender data.
+  Preserve #55’s UDP output and #81’s band selection in CLI dispatch.
+  This also addresses the desktop-only lookup candidate.
+- **19 Dec, JS8 and preferences.** Direct three-slot replay with
+  real JS8 helpers recovered both multiline messages, with zero drops
+  or clipping. Before the change only a header reached the CLI. The
+  antenna edit passed eight controller-to-form scenarios, comparing
+  old and new settings behaviour while idle and simulated running.
+- **19 Dec, [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94).**
+  The original preferences form discarded four variants on Apply, or
+  reordered two families and returned Busy while running. The fixed
+  form preserved both lists through a controller and YAML round trip.
+  All 128 attempts to hide every family were rejected.
+- **19 Dec, verification.** All ten checks passed on #81 through #84.
+  Remaining container retries are on the original heads. Apple Silicon
+  hit the known secondary Kiwi fixture race on #87 and #91. The separate
+  fix is #61. I am keeping these branches independent.
+- **19 Dec, local files.** Reproduced a blocked open while a symlink
+  changed between a file and a FIFO. New readers completed 240 IQ trials
+  and 240 ADIF trials with no waits for a writer. The desktop status
+  also showed one FT4 failure through recovery and Stop on a local
+  two-slice receiver. A new session cleared the count.
+- **19 Dec, decoder output.** Retaining both output writers across five
+  failed live slots left no open readers after the fix. The 13 decoder
+  tests passed 20 times serially and 20 times in parallel.
+- **19 Dec, [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95).**
+  LF belongs to JS8 data. Keep it during checksum verification, then
+  display a space. Both full messages survived a fresh CLI run. Other
+  controls in the message and metadata stayed invalid.
+- **19 Dec, profile recovery.** A file vanishing before Reload could
+  restore obsolete receiver settings. Reproduced this first with YAML,
+  then with the legacy JSON before the first save. Both regressions,
+  all 24 picker tests and all 22 core settings tests now pass.
+  A running desktop can migrate from JSON to YAML only in that order.
+- **19 Dec, [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96).**
+  For the same signal-to-noise ratio, a fixed power threshold vetoed
+  quiet PSK31 recordings. The normalized detector recovered the full
+  message in both formats. The 102-case sweep also exposed the existing
+  false fragments on 10 Hz noise, mistuning and overlapping signals at
+  low levels. No hardware or on-air recording tested.
+- **19 Dec, hosted verification.** Arch passed on #86, #88 and #89,
+  and Apple Silicon passed on #91. The image build is still running on
+  several branches. #87 still needs the Arch job after its pull failure.
+- **19 Dec, CLI.** Kept the plan preview separate from normal live
+  startup. All eight CLI integration cases and 192 dial checks passed
+  again. Traced both examples with no receiver or IQ file opened.
+- **19 Dec, parser and CLI review.** A quoted consent switch passed
+  when the station identity matched. The old rejection test also had
+  an invalid identity. Check the actual YAML type with valid profiles.
+  Separate reviews found a same-mode QSO attached to the wrong receiver
+  band, a timing value that overflows a Qt float and missing slice
+  diagnostics in the CLI. Verify each independently.
+- **19 Dec, settings validation.** The CLI accepted 66 of 176 malformed
+  switch values on main. With a shared boolean reader it rejected all
+  176 and still accepted 66 actual booleans. The 34 focused settings
+  and config tests passed. No profile changes or public transmissions.
+- **19 Dec, WSJT-X receiver checks.** Sent synthetic contact pairs to a
+  loopback listener in both orders across five bands. On main, 20 of
+  40 contacts used the wrong ID. All 40 now match in both QSO Logged
+  and Logged ADIF. Ambiguous bands still use the first mode match.
+  IPv4-mapped targets now use the IPv4 validation and socket options.
+  Verified four loopback address forms and read back TTL 7 on the
+  multicast socket without sending a multicast packet.
+- **19 Dec, hosted verification.** All ten checks passed on #85, #86,
+  #88 and #90–#93. Retried #87's Arch job after Docker Hub refused
+  its image pull. The separate Apple Silicon failure is the slow
+  KiwiSDR fixture covered by #61. Kept the two changes independent.
+- **19 Dec, WSJT-X timing.** Compared both protocol directions against
+  Qt 6.4.2 reading schema 2 and 3 packets. On main, 14,726 of 32,768
+  adversarial values passed TDIGI validation and became non-finite at
+  the receiver. The fix agreed with Qt on all 32,768 and preserved
+  every accepted wire value. All 22 focused tests passed.
+- **19 Dec, [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97).**
+  Unified the desktop startup and Reload paths. Both malformed JSON and
+  an active profile disappearing now fail without replacing the current
+  receiver. A new process cannot infer that a missing YAML previously
+  existed. The old JSON is retained. No physical receiver was used.
+- **19 Dec, receiver IDs.** Profile validation used UTF-8 bytes and
+  Preferences used UTF-16 units. Both now count Unicode scalar values.
+  All 2,264 cross-checks agreed, including 951 rejections. A 32-radio
+  emoji ID and its second receiver round-tripped as 128 and 130 bytes
+  with the same decoded labels. Combining marks count separately.
+- **19 Dec, [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98).**
+  Band changes and operator commands shared a revision counter. A gap
+  could invalidate the pending silence request, and a rejected later
+  tune could replace it. Capture now tracks operator input separately
+  and keeps pending silence. A recording sink confirmed actual sample
+  values. Already buffered device audio remains outside this guarantee.
+- **19 Dec, [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99).**
+  Preview `m1 live` or `m1 replay` with `--show-plan`. The CLI reads
+  settings and filters slices before opening an input. It rejects
+  IC-7760 Dual Watch. Saved KiwiSDR presets may still perform local
+  JS8 qualification. The preview cannot check receiver availability.
+- **19 Dec, UDP sender.** A 65,507-byte Status reached loopback. One
+  extra byte caused encoding to fail but both dependent Decodes still
+  arrived on main. The proposed guard dropped both and retried Status.
+  A partial write or socket error affects only that receiver. All
+  eleven sender tests passed.
+- **19 Dec, CI-V review.** On #52 at `26a37c1`, an acknowledgment
+  started during idle polling could finish the next write. A stale
+  7,074,000 Hz frame could also win over 14,074,000 Hz. Local TCP
+  reproduced 20 wrong replies across 30 split points. The fix keeps
+  those frames in the unsolicited queue. All 30 cases now returned
+  the right reply and retained the older frame. All 32 focused tests
+  and the pseudo-terminal example passed. A lone idle preamble can
+  still make an indistinguishable response time out. Verifying the
+  full workspace before updating the open PR.
+- **19 Dec, slice status.** Reproduced a missing decoder diagnostic
+  in multi-Kiwi. The proposed CLI change now emits one warning per
+  failed slot. A local receiver disconnected and returned at epoch 2.
+  Status mode also keeps the configured receiver URL out of the final
+  summary. Other diagnostics and decode output can contain user data.
+  Replay output with and without DX details matched the original byte
+  for byte. Ten focused tests and CLI Clippy passed.
+- **19 Dec, follow-up checks.** The Arch retry on #87 passed. Its
+  separate Apple Silicon issue remains. The ten hosted checks passed
+  for all other code PRs from #52 through #96 on the heads checked.
+  Repeated the zoom comparison on 178 streams with 695 matching rows.
+  On this host the existing full-span path varied by 2.2% in the long
+  run. Zoomed paths used 28.5% to 78.2% less CPU in this run.
+- **19 Dec, CLI destination checks.** Reproduced both the unspecified
+  address and skipped IPv4 socket settings on #55. After the fix,
+  the CLI rejected the bad address before opening a file. The socket
+  reported TTL 7 and the broadcast option worked without a test send.
+  Loopback received four decodes on two dials and both Close packets.
+  Injected send failures exited with an error. Neither the desktop
+  fix nor this CLI follow-up depends on the other.
+- **19 Dec, spectrum timing.** An additional seeded run fed each
+  version 100,248,577 samples one at a time. All 795 rows across
+  200 pairs agreed on the exact input sample, mapping and bytes.
+- **19 Dec, [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100).**
+  A mismatched callsign hid a test gap in PSK Reporter settings. With
+  a valid station the parser accepted a quoted opt-in. All eleven
+  affected switches now require YAML booleans. Handwritten profiles
+  with string switches need unquoted values. The app already writes
+  native booleans.
+- **19 Dec, [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101).**
+  Share YAML's regular-file checks with IQ and award data. Use a
+  nonblocking Unix open and validate the actual descriptor. Linux
+  replay completed 91 reads and rejected 149 pipe substitutions.
+  Existing symlinks to files still work. Windows delete sharing is
+  retained in code and has not been exercised locally.
+- **19 Dec, blocked IC-7760 recovery.** Forced a write failure during
+  the initial PTT release, before any keying. The simulator stayed in
+  receive mode, but the same handle could not confirm release on four
+  retries after the link returned. A new handle reported success on the
+  simulator. The current transport cannot tell whether a failed write
+  sent part of a frame. Untracked release attempts can leave stale
+  acknowledgments behind. Simply clearing the in-flight exchange or
+  reopening a device at the same path could give a false confirmation.
+  Left the unknown-state lockout intact. Safe recovery needs a way to
+  identify the same radio and verify its current state on a synchronized
+  connection. No physical device was used.
+- **19 Dec, short Morse recordings.** A complete 20 WPM K followed by
+  a word gap was absent at both 12 and 24 kHz on main. The replay-only
+  draft recovered 472 of 484 clean short messages across 5–50 WPM.
+  Twelve fast patterns were omitted. None was misidentified and all
+  138 ambiguous or truncated cases were silent. Kept live timing and
+  the existing long-idle path unchanged.
+- **19 Dec, [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52) updated.**
+  Pushed `accd465` after all four local suites passed. Command matching
+  now excludes partial frames begun by an idle poll. The documented
+  serial example read 14,074,000 Hz on a pseudo-terminal. No physical
+  IC-705 was used.
+- **19 Dec, CW replay follow-up.** Accounted for the last captured
+  frame hop and millisecond quantization in the timing fit. The CLI
+  recovered all 484 complete messages at 12 and 24 kHz. All 138
+  ambiguous and clipped cases remained silent. Varying the sample
+  alignment in a separate audio sweep recovered 3,780 of 3,784
+  complete messages. Four fast ET endings were omitted and no spurious
+  characters appeared. Kept the conservative gate.
+- **19 Dec, jt9 startup.** Stop waited 2.03 s for the probe timeout
+  during replay. Passing the session cancellation token through
+  discovery passed the replay and multi-Kiwi regression and the child
+  reaping test. Live band selection still holds controller and transmit
+  configuration locks during discovery. The startup change alone
+  cannot interrupt that path. Investigating it separately.
+- **19 Dec, CI-V framing.** A source byte of `FE` reached callers even
+  though the encoder reserves it for the preamble. Shared the address
+  check. An independent sweep of 194,304 cases found 759 unexpected
+  frames before the change and none afterward. All seven length
+  controls and all following frames survived.
+- **19 Dec, CI.** All ten checks passed on #98 and #99. The
+  [Apple Silicon run on #101](https://github.com/EdmundLimBoEn/tdigi/pull/101/checks)
+  received Close before the fake Kiwi's expected audio acknowledgment
+  at line 149, as on #87. The fixture fix stays in #61. The
+  [AppImage build on #52](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50460582758/job/155698989518)
+  failed to fetch verified WS source after HTTP 503 responses.
+  GitHub declined a retry while the workflow was still active.
+- **19 Dec, [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102).**
+  The desktop already collected failed-slot counts. The existing status
+  and tooltip now show nonzero counts per slice. Checked snapshots
+  from a real controller with a simulated rtl_tcp input and a helper
+  that failed once. Multi-Kiwi totals arrive at completion.
+- **19 Dec, [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103).**
+  Skip complete decimator groups between FFT windows. Keep oscillator
+  phase and enough input history for all filter stages. Measured only
+  spectrum CPU time. The full-span path and the gestures in #39 are
+  untouched. A temporary build that removed the required history
+  failed the new comparison test.
+- **19 Dec, startup and highlights.** All 90 repeated jt9 cancellation
+  tests passed. The replay and multi-Kiwi trace showed two launches
+  and two process-group kills. In a separate trial of 13 serialized
+  decodes the old DXCC highlights disagreed with the country column
+  for KG4ABC, KG4ZZ and OR4TN/P. Reusing the controller result resolved
+  all three discrepancies.
+- **19 Dec, remote checks.** All ten checks passed on #97, #98 and
+  #99. GitHub accepted a retry of the AppImage job on #52 after the
+  other six checks passed. No workflow changes.
+- **19 Dec, award lookup measurements.** All results matched across
+  352 synthetic logbooks and an empty store. In release builds with
+  100,000 distinct contacts, the 500-call batch including index and
+  country lookups fell from 160.56 ms to 75.21 ms median across
+  eleven alternating pairs. Limited per-call state tracking to the
+  calls being queried. Kept confirmations across the whole logbook.
+- **19 Dec, #55 updated at `fc15746`.** Mapped IPv4 addresses now
+  use IPv4 validation and TTL. Rejected the mapped unspecified address,
+  checked multicast options without sending multicast and confirmed
+  two dials and both Close packets on loopback. Repeated the full
+  local checks. Desktop settings have a separate validation path.
+- **19 Dec, live band changes.** A stalled decoder launch held the
+  desktop locks and delayed Stop. Replacing its symlink mid-session
+  also changed the dial to 7.074 MHz despite losing the original
+  decoder. With reuse of the selected path, the virtual receiver
+  stayed at 14.074 MHz and Stop responded during the next probe.
+- **19 Dec, CI.** All ten checks passed on #100. On #101 the
+  Apple Silicon job hit the existing extra-slot fixture failure, as on
+  #87. The fixture repair is separate in #61. On #102 Apple Silicon
+  stopped at the pinned WS source fetch with HTTP 503, the same
+  upstream error seen earlier on #52. Investigating the download
+  path without changing CI or relaxing the digest check.
+- **19 Dec, band and decoder cancellation.** The revised band switch
+  passed 16 simulated Soapy runs under load. The only RF command
+  selected the initial centre. A separate capture test found Stop
+  could still wait two seconds for the second jt9 probe, report a
+  timeout and try another read. Passing the cancellation token into
+  that probe and checking it before accepting or rejecting the
+  request passed 20/20 runs. Traced one launch and one process-group
+  kill. No hardware used.
+- **19 Dec, host load.** Two tests with elapsed-time watchdogs from
+  main failed under load. These were the held spectrum observer and
+  stalled continuous worker covered by #54. Keeping the affected
+  checks open and the PRs independent. Reduced build concurrency.
+- **19 Dec, packaging input caches.** The cancelled 13 December
+  AppImage build saved an incomplete archive. A subsequent #52
+  build restored its exact key. In both explicit save steps the
+  original conditions allowed saving after failure or cancellation.
+  Eight cases failed the test before a change to require success.
+  All 18 expression checks passed after the change. No build,
+  verification step or hash check was removed.
+- **19 Dec, award index.** Interning band and mode labels and
+  aggregating confirmations across distinct combinations passed
+  7,260 independent comparisons after saves, reloads and replacements.
+  With 100,000 contacts and 12,000 combinations, median CPU time for
+  index construction fell from 98.10 to 34.11 ms across 20 alternating
+  pairs. Peak requested heap fell from 1.90 to 0.81 MB. With a unique
+  band and mode label on each row, a 500-call lookup took 75 µs
+  longer even though building and querying together was faster.
+- **19 Dec, [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104).**
+  Track possible states only for calls in the current lookup. Keep
+  confirmed states and missing-data checks across the whole logbook.
+  All local checks passed at `a93816e`. A separate single-CPU run
+  reduced CPU time for the 500-call batch from 265.39 to 129.98 ms.
+  The measurements exclude rendering and time waiting for the lock.
+- **19 Dec, ADIF transaction.** Importing one contact into a synthetic
+  logbook of 100,000 QRZ contacts allocated 41,779,648 extra bytes at
+  peak. One staging copy and buffered output brought this to 20,898,025.
+  Linux reported 1,778 write calls during the import, down from 7,600,095.
+  Forced a final write failure with a process file-size limit. The old
+  bytes and contacts survived, as they also did on a conflicting batch.
+- **19 Dec, CQ display filter.** The CLI and desktop agree on all 25
+  characters accepted immediately after `CQ` across 1,112,064 Unicode
+  scalar values. JS8 metadata overrides the text on both paths. Combined
+  replay kept the two calling stations from four messages with zero
+  dropped slots. The filter must run after UDP forwarding with #55.
+- **19 Dec, duplicate award sources.** Confirmed in core and the desktop
+  that clearing QRZ could silently remove an earlier ADIF contact from
+  a file with the same source name twice. Checking the file reader
+  against equivalent spellings and legacy source names.
+- **19 Dec, saving a damaged logbook.** All 736 name and escape
+  combinations passed with the reader guard. The desktop refused
+  QRZ clear and replacement, leaving the damaged file byte-identical.
+  A clean logbook still retained the ADIF copy after QRZ clear. The
+  existing desktop message suggests checking storage permissions,
+  so the PR will also explain how to identify duplicate keys.
+- **19 Dec, another test timeout.** On the JS8 diagnostic branch,
+  the desktop opt-out test timed out after Apply resumed. Reproduced
+  at the same line on unmodified main by delaying each `fsync` by
+  400 ms. Six syncs and a restart shared a two-second deadline.
+  Isolating this test repair from JS8. Keep the deadline for closing
+  the local gate and verify the file on return from revocation.
+- **19 Dec, opt-out ordering.** The revised desktop regression
+  passed with all ten file and directory syncs delayed by 400 ms
+  apiece. Forty runs across four processes pinned to one CPU passed
+  with no clock-service calls. A deliberate change to acknowledge
+  revocation while the writer still held the file failed all 20
+  trials. Restored the source and rechecked three consent tests.
+  The core test now advances the reporter clock and checks that the
+  next datagram excludes a call queued before revocation.
+- **19 Dec, CI.** All ten checks passed on the current versions of
+  #52, #55 and #103. Reran the #102 Apple Silicon job after its input
+  downloads returned HTTP 503. The CI-V framing branch hit the same
+  unrelated desktop opt-out timeout. Rerunning the whole matrix
+  with an isolated temporary directory on tmpfs and one test thread.
+  No test or workflow change on the CI-V branch.
+- **19 Dec, mixer measurement.** Caching a repeating 1,024-sample
+  oscillator matched every audio bit and sample position across 189
+  inputs. The first version cut median slice CPU by about 4% to 6%
+  at two standard offsets on a 2.048 MS/s stream. It cost up to 22%
+  more CPU at other rates. Holding that version back and measuring
+  a second implementation with the original per-slice state size.
+- **19 Dec, USB mixer decision.** The second implementation also
+  matched all 189 inputs and 21,308,225 IQ samples. It saved 4–7%
+  of median CPU on three high-rate inputs, but 12 kHz and 240 kHz
+  took 11–15% more time. The slowdown affected an input that did
+  not use the table. Compiled FIR loop alignment also changed.
+  Leaving both versions out of the review queue.
+- **19 Dec, WSJT-X.** Checking two fast edits in succession and
+  a busy sender that misses periodic updates. Also checking the
+  receiver list after switching from two slices to one. Old workers
+  can still deliver valid data after capture ends, so only a
+  successful band change should retire the old receivers.
+- **19 Dec, UDP follow-up.** Three new tests failed on #69's
+  first revision. Delaying the fifth UDP send confirmed that a grid
+  edit followed by a destination change, or switching away and
+  back, assigned FT4 to the wrong ID. The correction passed all
+  14 sender tests, 300 repeated checks on one CPU and 625 sequences
+  of four edits. This update awaits its full workspace checks.
+- **19 Dec, band changes.** A listener on main received a 40 m
+  Status and Decode while both old 20 m IDs were still active.
+  With the event fix it first got the last FT4 message and both
+  Close packets. Verified 80 repetitions. The direct queue on main
+  can still drop transitions under saturation. Combine with #69 to
+  keep session boundaries under load.
+- **19 Dec, IQ validation.** Tried three ways to check one block
+  before passing it to several slices. Across 720 paired runs the
+  output stayed identical. Savings of about 5% in an isolated path
+  did not translate into consistent gains in separate executables.
+  No change proposed. Revisit after #60 and #79.
+- **19 Dec, hosted checks.** All ten jobs passed on both #102 and
+  #104, including the Apple Silicon retry on #102. The separate
+  Apple Silicon failures on #87 and #101 remain recorded above.
+- **19 Dec, [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105).** The
+  JS8 setup errors now name the missing helper and its environment
+  variable. The unchanged jt9 diagnostic still identifies jt9. All five
+  extra IQ checks passed, including Olivia and RTTY. After the separate
+  desktop opt-out timeout, the complete debug suite passed with one test
+  thread. Keep the named resolver alongside the cancellation argument from
+  #70 and validation from #67.
+- **19 Dec, contact boundaries.** An ADIF end-of-header marker
+  after a confirmation could erase it before the callsign appeared.
+  A QRZ page could lose its first contact the same way. The two
+  readers previously accepted 896 and 960 of 960 damaged examples,
+  respectively, after the first duplicate-field fix. With the
+  shared header check they accepted none, kept all five controls
+  and left the saved file byte-for-byte intact in nine bad imports.
+  Fifteen focused tests passed. Full checks are queued.
+- **19 Dec, WSJT-X compatibility.** Checked the revised #69 queue
+  together with #89 and the band-change patch in a temporary copy.
+  One test caught an extra Heartbeat on an unchanged configuration.
+  Moved the repeat announcement to the queued configuration path.
+  All 17 combined sender tests then passed.
+- **19 Dec, [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106).**
+  The CI-V parser produced 759 frames with a reserved source byte
+  in 194,304 cases. It now rejects all of them and retains the
+  following valid frame. An unrelated settings test timed out on the
+  first combined release pass. A complete run with one test thread
+  and an isolated temporary directory passed. Keep #52's partial
+  frame tracking alongside the address check.
+- **19 Dec, [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107).**
+  Text batches no longer supersede an in-flight digital award request.
+  Checked the actual IPC code with controlled replies, explicit refresh
+  and eviction from the 500-row history. The first debug run hit
+  main's stalled-worker timeout from #54. The complete repeat passed
+  with one test thread. No Rust or layout changes.
+- **19 Dec, CLI status.** The final receive totals now share the
+  opt-in slice status flag. On virtual hardware, 3,360,000 samples,
+  37 measured losses, one overflow and one gap of unknown size all
+  appeared separately. Disconnecting after 3,001 samples kept the
+  count and returned failure. Default replay output was unchanged.
+  One CLI flag covers both events and counters.
+- **19 Dec, clock status.** A standalone `tdigi m1 clock-status`
+  command shares the desktop observation. The real system query agreed
+  with the CLI. Sixty controlled replies passed. A probe that printed
+  success and stalled was reaped after 3.087 seconds and yielded
+  `unavailable`. This checks the system's flag, not UTC accuracy.
+- **19 Dec, portable calls.** A controlled replay of 33 calls now
+  recovers all 12 Scottish and Spanish matches missed on main,
+  including exact Scottish portable calls. The lookup still excludes
+  mobile suffixes and the exact non-DXCC Shetland entries. All 12,480
+  positional cases passed. These three changes await full checks.
+- **19 Dec, combined Icom check.** Exercised temporary sources from
+  #52, #83 and #106 together. All 34 focused tests, 12 virtual audio
+  and serial cases, 194,304 framing cases, seven length checks and
+  strict core and CLI Clippy passed. On both IC-7760 receivers an
+  LSB switch stopped the stream in under 1.1 seconds. A delayed
+  mode reply left only the balance of the same deadline for frequency.
+  Both idle collisions stopped the next command. No hardware was used
+  and no branch was combined.
+- **19 Dec, [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69).**
+  Updated to `ed3feef`. A change of grid followed by a new listener,
+  or a switch away and back, could send FT4 under the primary FT8 ID.
+  An uninterrupted stream could also starve quiet receivers of their
+  periodic Heartbeat. All three regressions and 14 sender tests passed.
+  A temporary combination with #89 and the pending band-retune change
+  exposed an extra Heartbeat on an unchanged configuration. Moved that
+  forced refresh to the queued update. All 17 combined tests then passed.
+  Repeated the non-desktop release commands on the final commit.
+- **19 Dec, CLI and settings.** All 2,224,128 own-call boundary checks
+  matched the desktop, including the two whitespace exceptions. With
+  the option off, both plain and DX replay matched main byte for byte.
+  A separate schema fix rejected 18 malformed PTT profiles that main
+  silently accepted. Both valid profiles and saved receiver formats
+  1 and 2 still load. These branches await full verification.
+- **19 Dec, awards review.** Reproduced incorrect confirmation transfer
+  in the logbook. An unconfirmed FN31 contact became confirmed when the
+  same contact arrived as confirmed FN32. State and CQ zone showed the
+  same issue. All 48 contradictory imports passed through main. Mixed-case
+  labels in a manually supplied JSON store also made indexed results
+  disagree with direct scans. Normal imports already uppercase the labels.
+  #88 covers the separate race between QRZ sync and key replacement.
+- **19 Dec, [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108).**
+  A live change between two jt9 bands reuses the selected path. Capture
+  validates it before retuning. A changed resource symlink could formerly
+  redirect the session. The original test also blocked Stop for over
+  a second. All four native picker tests passed. An active capture
+  probe can still take two seconds to exit and a first change from
+  CW to jt9 still has to discover a decoder. No physical RF tests.
+- **19 Dec, import verification.** The corrected merge rejected all
+  48 conflicting imports, retained the original file bytes and kept
+  FN31PR when combined with FN31. Checking the desktop error path so
+  a location conflict cannot be mistaken for a disk error.
+- **19 Dec, hosted checks.** All ten checks passed for #105.
+  #106 and #107 were awaiting AppImage builds at the last check.
+  The latest #69 revision and #108 have fresh hosted runs.
+- **19 Dec, combined CLI check.** In temporary sources from #55,
+  #64, #70, #81, #85, #93 and #99, all 28 focused checks, strict
+  CLI Clippy, 192 dial cases and mixed-mode replay passed. Tracing
+  three previews showed no recording opens, receiver connections or
+  UDP writes. A saved explicit Kiwi profile can reach JS8 checks only
+  after a band is chosen. Passing the cancellation token into the
+  band setter stopped all six stalled probes within 94 ms, including
+  preview. The real mixed replay emitted four terminal DX rows and
+  four unadorned UDP decodes on two IDs followed by two Close packets.
+  No branches were combined or changed by this compatibility check.
+- **19 Dec, hosted and offline verification.** All ten hosted checks
+  passed on #106 and #107. Fresh runs on #69 and #108 are in progress.
+  All 24 simulated QRZ location conflicts left the original state,
+  CQ zone and VUCC indicators in place after reload. The compatible
+  update used QRZ's explicit confirmation list even when its ADIF
+  flag disagreed. The import and sync handlers accepted only the
+  specific conflict message across 18 tests.
+- **19 Dec, [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109).**
+  The New DXCC rule now uses the country already displayed for the
+  decode. With W1AW first, KG4ABC stays within the same entity and
+  KG4ZZ correctly counts as new. All six highlight tests, Rust country
+  tests and serialized examples passed. Removed the duplicate JavaScript
+  table and updated the packaged attribution. Imported award databases
+  remain separate. No visual changes.
+- **19 Dec, indexed awards.** A legacy label regression failed on
+  the candidate index. The corrected version agreed with direct
+  scans across all 7,260 additional comparisons. Reran the paired
+  benchmarks. At 100,000 contacts and 12,000 distinct combinations,
+  median build CPU time fell from 86.83 to 30.85 ms. Peak requested
+  heap fell from 1.90 MB to 0.81 MB. With unique names for every
+  band and mode the build alone slowed from 158.10 to 172.72 ms.
+  Total build, lookup and disposal still improved in that stress case.
+- **19 Dec, reporter sessions.** On 16 simulated restarts the original
+  core API sent 64 stale spots and suppressed all 16 first valid
+  spots after restart. Ten corrected IPFIX runs delivered exactly
+  the 32 valid spots each, preserving pending reports across stop.
+  No public reporting service was used. I found no evidence that
+  desktop callers had already leaked data along this path.
+- **19 Dec, combined logbook check.** Used scratch copies of 15
+  independent changes covering ADIF, QRZ, local file handling,
+  the award index and CLI output. All 22 core, seven CLI and 29
+  JavaScript tests in the focused checks passed, along with strict
+  core and CLI Clippy. Real mixed replay labelled both FT8 messages
+  confirmed and both FT4 messages new for that mode. Eight damaged
+  logs failed before helper launch. Explicit DXCC zero, legacy QSL V,
+  custom field payloads and all 72 location conflicts behaved as
+  expected. The QRZ exercise used the desktop conversion and lookup
+  functions offline. No remote sync or combined desktop build.
+- **19 Dec, listening.** A failed band change replaced a speaker
+  error with “tuning” even though the dial stayed put. Reproduced
+  through a monitored session after receiving the audio failure.
+  Testing the dedicated rejection event without a duplicate VFO
+  update. Checking for requested silence during the last replay read.
+- **19 Dec, [#110](https://github.com/EdmundLimBoEn/tdigi/pull/110).**
+  Save input caches only after successful Windows and AppImage steps.
+  Rotated the AppImage key because an incomplete immutable entry
+  survived several builds. Both cold builds still save on success.
+  All build, integrity, smoke and artifact checks remain enabled.
+  The first hosted build will need the upstream downloads.
+- **19 Dec, monitor and UDP verification.** Both audio failure
+  regressions passed 50 times apiece with two test processes and a
+  CPU burner on one CPU. A separate replay check found 8,192 audible
+  frames still queued after Off during the final read. In #69's sender,
+  3,620 of 7,776 sequences mislabelled decodes when station edits
+  overtook the queue. The correction matched all 12,960 messages.
+  A scratch combination with #89, contact matching, retunes and
+  Status delivery passed 25 tests. Retain the generation check on
+  both send paths, immediately before writing the packet.
+- **19 Dec, [#111](https://github.com/EdmundLimBoEn/tdigi/pull/111).**
+  The opt-out test now observes the local gate closing while Apply
+  holds the file. Verify persistence after the operation returns and
+  use a controlled reporter clock for queued data. Kept the two-second
+  responsiveness limit. Production behavior is unchanged.
+- **19 Dec, CI.** Six hosted checks passed for #69 at `ed3feef`,
+  #108 and #109. The AppImage jobs were in progress at this check.
+- **19 Dec, [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112).**
+  Stop now interrupts jt9 launch probes during ordinary and multi-Kiwi
+  startup and on the capture side of a band change. Process traces
+  confirmed child termination. Two focused runs hit the unrelated
+  held-observer timeout on a busy host. The full matrix passed.
+  With #108 keep the monitor binding and send the cancellation
+  token to fallback discovery. Keep #45’s single path resolution.
+- **19 Dec, combined audio check.** Temporary sources with the
+  final-read mute fix, #63, #68, #73, #98, #111, monitor failure
+  recovery and the CW clock and JS8 retune changes passed 33 core
+  and 17 playback tests. A simulated sink recovered from an opening
+  failure, a gap and a rejected band change. A fresh revision played
+  all 8,192 expected samples. Each of four Off and mute variants
+  played zero. This exercised the actual playback code without a
+  physical sound device.
+- **19 Dec, combined decoder check.** Temporary sources from #67,
+  #70, #95, #105, #108 and #112 with three pending decoder fixes
+  passed 38 focused tests, strict Clippy and two CLI trials. The
+  real JS8 helper verified the original two-line payload. Failing
+  that check preserved the two earlier frames as a partial. That
+  partial has the same displayed text as a verified message from
+  another receiver. Checking duplicate suppression across sockets.
+- **19 Dec, hosted checks and next gaps.** All ten checks passed
+  for #69 at `ed3feef`, #108 and #109. #110 and #111 are still
+  building. Checking how a JS8 worker can publish an interrupted
+  message when repeated RF gaps prevent the next full slot.
+- **19 Dec, combined CLI output.** Repeated the CLI check with
+  six additional changes for CQ, own-call matching, ADIF awards,
+  decoder depth, slice status and output errors. All 47 focused
+  tests passed. With the filters active, two decorated CQ lines
+  went to the terminal and all four unmodified FT8/FT4 decodes and
+  both Close packets reached a loopback listener. JS8 metadata,
+  broken pipes, full output devices and unchanged profiles passed.
+  Three traced previews made no connections. Stop interrupted six
+  stalled band probes in at most 105 ms. These were temporary
+  combined sources. No branch depends on the others.
+- **19 Dec, KiwiSDR.** Two local sockets delivered one FT4 slot
+  apiece without drops. The first returned a questionable copy of
+  K1ABC. The second decoded it with confidence, but the listener
+  never saw that copy. Checking the same ordering with an
+  interrupted JS8 message and a verified checksum.
+- **19 Dec, [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69) updated.**
+  `45d627c` preserves queued station edits on both sides of a
+  decode. All 15 sender tests, 400 concurrent checks and 625
+  listener sequences passed again. The additional 7,776 sequences
+  covered station changes, restarts, FT8 and FT4. Coalesce only
+  adjacent changes with no intervening data. The full matrix passed.
+- **19 Dec, [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113).**
+  The desktop and CLI now share serial discovery. Linux lists USB
+  and ACM device names directly because the library can open
+  some ports during enumeration. Kept manual input available.
+- **19 Dec, hosted checks.** All ten passed for #110 and #111.
+  SourceForge returned HTTP 503 on #112 and the new #69 head.
+  Retrying the affected builds and checking the download path.
+- **19 Dec, JS8 and KiwiSDR.** A 900,000-sample stream with two
+  failing slots lost both earlier partials. The corrected version
+  returned all five events with no drops and replay still failed
+  on errors. A separate two-socket test now retains confident FT4
+  copies. All eight JS8 arrival orders passed with the real text
+  helper. A further test reproduced a delayed partial when a gap
+  leaves no next slot. Checking that fix under CPU load.
+- **19 Dec, local builds.** Four alternating runs against a shared
+  Cargo target all selected the first checkout. Separate targets
+  fixed that. Compiling just the core package at optimization level
+  one kept debug assertions and the same 296 passing tests. Test
+  time fell from 1,218 to 169 seconds on this host, with a longer
+  initial compile. Separately, seven smoke launch cases picked the
+  wrong program. Reading the executable from Cargo's build result
+  passed all 12 launch checks. A real desktop run is still due.
+
+## Next
+
+Finish the mute and contact routing checks, test short Morse replay
+and verify the KiwiSDR fix. Exercise the CLI options together with
+the latest UDP sender changes in a disposable checkout.
