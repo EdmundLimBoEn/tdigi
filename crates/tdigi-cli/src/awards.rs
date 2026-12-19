@@ -1,4 +1,4 @@
-use std::{fs::File, io::Read, path::Path};
+use std::path::Path;
 use tdigi_core::{
     Decode, Result, adif,
     awards::{AwardIndex, AwardStore},
@@ -9,21 +9,7 @@ use tdigi_core::{
 };
 
 pub(super) fn load(path: &Path, countries: &CountryFile) -> Result<AwardIndex> {
-    const LIMIT: u64 = 64 * 1024 * 1024;
-    const INVALID_FILE: &str = "Expected a regular file up to 64 MiB.";
-    if !path.metadata()?.is_file() {
-        return Err(INVALID_FILE.into());
-    }
-    let file = File::open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() || metadata.len() > LIMIT {
-        return Err(INVALID_FILE.into());
-    }
-    // Let the parser reject the extra byte if the file grew after the size check.
-    let mut input = String::new();
-    file.take(LIMIT + 1).read_to_string(&mut input)?;
-    let contacts = adif::parse(&input, countries)?;
-    drop(input);
+    let contacts = adif::parse_file(path, countries)?;
     if contacts.is_empty() {
         return Err("No contacts found. Check the ADIF file.".into());
     }
