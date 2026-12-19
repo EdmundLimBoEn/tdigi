@@ -1,4 +1,3 @@
-import entities from "./cty-data.js";
 import { highlightLabels } from "./preferences.js";
 
 const awardLabels = {
@@ -13,48 +12,6 @@ const awardLabels = {
   "unconfirmed": "Unconfirmed",
   "band_mode": "New band and mode"
 };
-
-const exact = new Map(), prefixes = new Map();
-for (const [entity, tokens] of entities) {
-  for (const token of tokens.split(",")) {
-    const lookup = token.startsWith("=") ? exact : prefixes;
-    const key = token.startsWith("=") ? token.slice(1) : token;
-    if (!lookup.has(key)) lookup.set(key, entity);
-  }
-}
-
-export function entityForCall(value) {
-  const call = value.toUpperCase();
-  if (/\/(MM|AM)$/.test(call)) return null;
-  const eligible = entity => entity && !entity.startsWith("*") ? entity : null;
-  if (exact.has(call)) return eligible(exact.get(call));
-  const parts = call.split("/");
-  if (parts.length > 3) return null;
-  const suffix = /^(?:[0-9AMPQR]|QRP|F[DF]|[AM]M|L[HT]|LGT)$/;
-  if (parts.length === 3) {
-    // A recognized portable prefix with a known non-prefix suffix.
-    if (!suffix.test(parts[2])) return null;
-    parts.pop();
-  }
-  let prefix = parts[0];
-  if (parts.length === 2 && !suffix.test(parts[1])) {
-    const fullCall = part => /^[A-Z0-9]*[0-9][A-Z]+$/.test(part);
-    const [first, second] = parts;
-    if (prefixes.has(first) !== prefixes.has(second)) {
-      const [operating, home] = prefixes.has(first) ? [first, second] : [second, first];
-      if (fullCall(home)) return eligible(prefixes.get(operating));
-    }
-    // An operating prefix (VE3, EA8, F) is not a complete callsign.
-    if (fullCall(first) && !fullCall(second)) prefix = second;
-    else if (!fullCall(first) && fullCall(second)) prefix = first;
-    else return null;
-  }
-  while (prefix) {
-    if (prefixes.has(prefix)) return eligible(prefixes.get(prefix));
-    prefix = prefix.slice(0,-1);
-  }
-  return null;
-}
 
 export class HighlightReducer {
   constructor() { this.reset(null); }
@@ -78,7 +35,7 @@ export class HighlightReducer {
       const parsed = record.parsedMessage;
       if (!parsed) continue;
       const grid = parsed.grid?.slice(0,4).toUpperCase();
-      const dxcc = parsed.sender && entityForCall(parsed.sender);
+      const dxcc = parsed.sender && record.dxInfo?.prefix;
       this.flags.set(record.ordinal, { new_grid: Boolean(grid && !this.grids.has(grid)), new_dxcc: Boolean(dxcc && !this.entities.has(dxcc)) });
       if (grid) this.grids.add(grid);
       if (dxcc) this.entities.add(dxcc);

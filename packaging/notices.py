@@ -65,18 +65,13 @@ entire period the binaries are offered.
 
 ## Country/entity data
 
-The Rust country lookup also includes Jim Reisert AD1C's Big CTY, dated
+The Rust country lookup uses Jim Reisert AD1C's Big CTY, dated
 30 November 2026, from https://www.country-files.com/big-cty/ (cty.dat
 SHA-256 `8a965639f47286a58ef518c311f7c7fde8859ab473ae427c92cacb62813c2ca2`).
 TDIGI derives the entity code table from the accompanying cty.csv. The
-permission notice below matches the one included with that distribution.
-
-The receive-activity entity lookup uses the AD1C CTY data distributed in the
-pinned WS 3.2.0 source (cty.dat SHA-256
-`9035018118c2402537d989583feb8d3f724203bd7da96b21804329c0270e95e7`).
-TDIGI retains prefixes and exact exceptions for entity identification only;
-the WAE-only entries are excluded from DXCC novelty. The original notice is
-in `crates/tdigi-app/ui/cty.dat_copyright.txt` and reproduced below.
+DX columns and New DXCC highlights share this lookup. WAE-only entries
+are excluded from DXCC novelty. The original permission notice is in
+`crates/tdigi-app/ui/cty.dat_copyright.txt` and reproduced below.
 
    Copyright © 1994-
 
