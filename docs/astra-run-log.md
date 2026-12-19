@@ -18,7 +18,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | --- | --- |
 | Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92), [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106) |
 | Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75) |
-| Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105) |
+| Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
 | Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107) |
@@ -119,7 +119,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#66 Desktop replay imports](https://github.com/EdmundLimBoEn/tdigi/pull/66) | `7a47238` | 371 | 306 / 64 / 379 | Old listener received Close, imported endpoint stayed silent, local decoder and disk settings survived. 30 loaded runs and four messages with real jt9. |
 | [#67 Decoder record validation](https://github.com/EdmundLimBoEn/tdigi/pull/67) | `7a47238` | 372 | 308 / 63 / 380 | 6,208 mutations, four bad CLI replies rejected and five additional real-helper IQ tests passed. LF remains a record separator. |
 | [#68 Speaker shutdown](https://github.com/EdmundLimBoEn/tdigi/pull/68) | `7a47238` | 371 | 306 / 64 / 379 | A native write blocked in an ALSA FIFO. Finish returned in 1.1 s, drop in 1 s. The driver exited once the reader resumed. |
-| [#69 WSJT-X UDP settings](https://github.com/EdmundLimBoEn/tdigi/pull/69) | `7a47238` | 374 | 306 / 67 / 382 | A full queue used to discard destination changes. With delayed UDP, the old listener received Close and the new listener received on-air data. All 400 stress trials passed. |
+| [#69 WSJT-X listener updates](https://github.com/EdmundLimBoEn/tdigi/pull/69) | `7a47238` | 377 | 306 / 70 / 385 | Delayed sends exposed delivery to a retired listener and loss of the second receiver ID. All 625 four-edit sequences and 300 repeated checks passed on the final change. |
 | [#70 JS8 startup cancellation](https://github.com/EdmundLimBoEn/tdigi/pull/70) | `7a47238` | 371 | 307 / 63 / 379 | Interrupted version, help and WAV probes across three session paths. All 27 trials returned within 31 ms, with no stranded processes. Five additional decoder tests passed. |
 | [#71 PSK Reporter consent](https://github.com/EdmundLimBoEn/tdigi/pull/71) | `7a47238` | 371 | 306 / 64 / 379 | A stale edit re-enabled reporting and sent a 200-byte packet on main. The loopback listener stayed silent after the fix. Correcting a field preserves edits with reporting off. |
 | [#72 USB passband bounds](https://github.com/EdmundLimBoEn/tdigi/pull/72) | `7a47238` | 371 | 307 / 63 / 379 | Six of 37 boundary cases exposed a panic or wrapping. Both builds now match all 37 cases and 512 seeded inputs, including usable edge retunes. |
@@ -158,6 +158,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#105 JS8 helper diagnostics](https://github.com/EdmundLimBoEn/tdigi/pull/105) | `7a47238` | 371 | 307 / 63 / 379 | All 12 failure cases identified the correct executable. Actual JS8 helpers decoded generated IQ at all four speeds. |
 | [#106 CI-V source addresses](https://github.com/EdmundLimBoEn/tdigi/pull/106) | `7a47238` | 371 | 307 / 63 / 379 | 194,304 byte streams and seven size controls. No unexpected frames or lost follow-ups. Simulated only. |
 | [#107 Award refresh during text](https://github.com/EdmundLimBoEn/tdigi/pull/107) | `7a47238` | 370 | 306 / 63 / 378 | 301 lookups fell to one across 100 CW events, one FT8 sender and 200 RTTY events. All 32 JS tests passed. |
+| [#108 Live band changes](https://github.com/EdmundLimBoEn/tdigi/pull/108) | `7a47238` | 370 | 306 / 63 / 379 | The original path let discovery block Stop or replace the decoder. All 16 loaded trials with a stalled or missing decoder kept the original dial and settings. |
 
 ## Progress
 
@@ -1237,10 +1238,45 @@ and the full JavaScript suite. Individual PRs give the test counts.
   mode reply left only the balance of the same deadline for frequency.
   Both idle collisions stopped the next command. No hardware was used
   and no branch was combined.
+- **19 Dec, [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69).**
+  Updated to `ed3feef`. A change of grid followed by a new listener,
+  or a switch away and back, could send FT4 under the primary FT8 ID.
+  An uninterrupted stream could also starve quiet receivers of their
+  periodic Heartbeat. All three regressions and 14 sender tests passed.
+  A temporary combination with #89 and the pending band-retune change
+  exposed an extra Heartbeat on an unchanged configuration. Moved that
+  forced refresh to the queued update. All 17 combined tests then passed.
+  Repeated the non-desktop release commands on the final commit.
+- **19 Dec, CLI and settings.** All 2,224,128 own-call boundary checks
+  matched the desktop, including the two whitespace exceptions. With
+  the option off, both plain and DX replay matched main byte for byte.
+  A separate schema fix rejected 18 malformed PTT profiles that main
+  silently accepted. Both valid profiles and saved receiver formats
+  1 and 2 still load. These branches await full verification.
+- **19 Dec, awards review.** Reproduced incorrect confirmation transfer
+  in the logbook. An unconfirmed FN31 contact became confirmed when the
+  same contact arrived as confirmed FN32. State and CQ zone showed the
+  same issue. All 48 contradictory imports passed through main. Mixed-case
+  labels in a manually supplied JSON store also made indexed results
+  disagree with direct scans. Normal imports already uppercase the labels.
+  #88 covers the separate race between QRZ sync and key replacement.
+- **19 Dec, [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108).**
+  A live change between two jt9 bands reuses the selected path. Capture
+  validates it before retuning. A changed resource symlink could formerly
+  redirect the session. The original test also blocked Stop for over
+  a second. All four native picker tests passed. An active capture
+  probe can still take two seconds to exit and a first change from
+  CW to jt9 still has to discover a decoder. No physical RF tests.
+- **19 Dec, import verification.** The corrected merge rejected all
+  48 conflicting imports, retained the original file bytes and kept
+  FN31PR when combined with FN31. Checking the desktop error path so
+  a location conflict cannot be mistaken for a disk error.
+- **19 Dec, hosted checks.** All ten checks passed for #105.
+  #106 and #107 were awaiting AppImage builds at the last check.
+  The latest #69 revision and #108 have fresh hosted runs.
 
 ## Next
 
-Finish the complete suites for #69, desktop DXCC highlights and live
-band changes. Check own-call detection against real mixed replay
-and simulated live signals. Verify strict settings variants on both
-supported receiver file versions.
+Finish the reporter opt-out and DXCC highlight suites. Verify package
+cache completeness and the CLI combination. Check contradictory
+locations through both local import and simulated QRZ sync.
