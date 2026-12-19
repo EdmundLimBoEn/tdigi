@@ -18,7 +18,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | --- | --- |
 | Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90) |
 | Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75) |
-| Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86) |
+| Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88) |
 | Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89) |
@@ -129,6 +129,7 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#88 Serialize QRZ profile changes](https://github.com/EdmundLimBoEn/tdigi/pull/88) | `7a47238` | 372 | 306 / 65 / 380 | Seven two-process race cases, two private Linux keyring tests and 10,000 altered error messages passed. No public QRZ connection. |
 | [#89 Announce WSJT-X slice IDs](https://github.com/EdmundLimBoEn/tdigi/pull/89) | `7a47238` | 372 | 306 / 65 / 380 | Two loopback IDs over two sessions. All nine focused checks passed, including 60 loaded repetitions of the packet-order regression. |
 | [#90 Hyphenated Hamlib modes](https://github.com/EdmundLimBoEn/tdigi/pull/90) | `7a47238` | 372 | 308 / 63 / 380 | 11 real Hamlib dummy round trips. Main failed 10. All 11 rigctld tests passed with the optional daemon test enabled. |
+| [#91 Quiet RTTY](https://github.com/EdmundLimBoEn/tdigi/pull/91) | `7a47238` | 371 | 307 / 63 / 379 | Minimodem replay recovered the full text at 0, −40 and −80 dB. Silence stayed empty. All 47 negative controls passed. |
 
 ## Progress
 
@@ -766,10 +767,29 @@ and all JavaScript tests (29 on main, 30 on #71).
 - **16 Dec, stream flags.** The upstream [Rust binding change](https://github.com/kevinmehall/rust-soapysdr/pull/44)
   to expose receive flags is still pending. Keeping this blocked. Short
   reads alone do not establish a discontinuity.
+- **19 Dec, resumed.** Restarted the three interrupted workspace checks
+  on the same commits after confirming the base is still `7a47238`.
+  All ten hosted checks passed on #52 through #80. Registry pulls
+  failed on #81 through #90. Retried the Arch check on #90 to see
+  whether the service has recovered. No CI changes.
+- **19 Dec, [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91).**
+  The RTTY power floor rejected quiet IQ even when 1,414 of 1,416
+  windows met the coherence threshold. Retained relative energy and
+  framing. The Olivia, minimodem and JS8 IQ fixtures passed. Mistuning
+  and incorrect baud rates can still produce fragments.
+- **19 Dec, further regressions.** Reload and first Apply now keep the
+  migrated receiver. Three direct regressions, 24 picker tests and 22
+  settings tests passed. Previewing the receive plan passed 192 dial
+  checks and two traced examples. Reject IC-7760 Dual Watch explicitly
+  because the CLI cannot open the second channel. Two rapid band changes
+  reproduced a lost mute while status updates were still in flight.
+  Tracking operator commands independently fixed both schedules and
+  preserved fresh commands on a reused control. All 13 monitor tests
+  passed before the load trial.
 
 ## Next
 
-Finish the RTTY, guarded dial and shared sender checks. Next verify
-desktop preferences, JS8 line breaks and PSK31 gain. Continue testing
-the legacy profile, monitor and receive-plan preview, and recheck
-whether hosted image pulls recover.
+Finish guarded rigctld keying and shared sender checks. Verify desktop
+preferences, JS8 line breaks, PSK31 gain, and monitor commands under
+load. Keep the legacy profile and receive-plan preview in the workspace
+test queue. Follow up on hosted registry access.
