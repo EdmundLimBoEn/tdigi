@@ -363,6 +363,7 @@ denote live values, not placeholder text displayed in the app.
 | tdigi-core/src/settings.rs | Missing saved slice layout; Unsupported saved receiver version | Invalid saved receiver layout metadata. |
 | tdigi-core/src/session.rs | receiver settings differ from retune request | Failed hardware readback diagnostic. |
 | tdigi-core/src/config.rs:341 | the YAML boolean true | YAML SWL field type diagnostic. |
+| tdigi-core/src/settings.rs | a YAML boolean (true or false) | A settings switch contains text or another non-boolean value. |
 | src/audio.rs:54 | Unsupported audio output period | Audio output validation diagnostic. |
 | tdigi-core/src/config.rs | gain must be auto, driver_default or {manual_db: <finite dB>}; SoapySDR is unavailable in this build. Select an IQ file or rtl_tcp. | Imported YAML gain and native-source availability validation. |
 | tdigi-core/src/source.rs | unsupported IQ rate {rate_hz}; use a multiple of 50 Hz between 12000 and 3200000; rtl_tcp rate must be in 225001..=300000 or 900001..=3200000 Hz; RF center must be positive | Sample rate and frequency validation. |
