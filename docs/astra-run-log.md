@@ -16,7 +16,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 
 | Area | Pull requests |
 | --- | --- |
-| Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92) |
+| Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92), [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106) |
 | Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75) |
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99) |
@@ -152,6 +152,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#103 Zoom filter CPU cost](https://github.com/EdmundLimBoEn/tdigi/pull/103) | `7a47238` | 372 | 308 / 63 / 380 | Matched 1,490 rows including their delivery positions. Isolated zoom CPU fell 28.5% to 78.2% across five spans. |
 | [#104 Desktop award state lookups](https://github.com/EdmundLimBoEn/tdigi/pull/104) | `7a47238` | 370 | 306 / 63 / 378 | Matched 352 logbooks and an empty store. A 500-call batch on 100,000 distinct contacts fell from 160.56 to 75.21 ms median. |
 | [#105 JS8 helper diagnostics](https://github.com/EdmundLimBoEn/tdigi/pull/105) | `7a47238` | 371 | 307 / 63 / 379 | All 12 failure cases identified the correct executable. Actual JS8 helpers decoded generated IQ at all four speeds. |
+| [#106 CI-V source addresses](https://github.com/EdmundLimBoEn/tdigi/pull/106) | `7a47238` | 371 | 307 / 63 / 379 | 194,304 byte streams and seven size controls. No unexpected frames or lost follow-ups. Simulated only. |
 
 ## Progress
 
@@ -1181,9 +1182,29 @@ and the full JavaScript suite. Individual PRs give the test counts.
   desktop opt-out timeout, the complete debug suite passed with one test
   thread. Keep the named resolver alongside the cancellation argument from
   #70 and validation from #67.
+- **19 Dec, contact boundaries.** An ADIF end-of-header marker
+  after a confirmation could erase it before the callsign appeared.
+  A QRZ page could lose its first contact the same way. The two
+  readers previously accepted 896 and 960 of 960 damaged examples,
+  respectively, after the first duplicate-field fix. With the
+  shared header check they accepted none, kept all five controls
+  and left the saved file byte-for-byte intact in nine bad imports.
+  Fifteen focused tests passed. Full checks are queued.
+- **19 Dec, WSJT-X compatibility.** Checked the revised #69 queue
+  together with #89 and the band-change patch in a temporary copy.
+  One test caught an extra Heartbeat on an unchanged configuration.
+  Moved the repeat announcement to the queued configuration path.
+  All 17 combined sender tests then passed.
+- **19 Dec, [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106).**
+  The CI-V parser produced 759 frames with a reserved source byte
+  in 194,304 cases. It now rejects all of them and retains the
+  following valid frame. An unrelated settings test timed out on the
+  first combined release pass. A complete run with one test thread
+  and an isolated temporary directory passed. Keep #52's partial
+  frame tracking alongside the address check.
 
 ## Next
 
-Verify the #69 follow-up, award lookup and CI-V framing changes. Check
-ADIF headers with contact fields before the callsign and compare the
-QRZ importer. Measure local DSP test costs.
+Verify the updated #69 and the pending award lookup, DXCC highlight
+and band change branches. Exercise the opt-in CLI capture totals
+with a measured loss, an overflow and a gap of unknown size.
