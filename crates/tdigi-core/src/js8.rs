@@ -155,7 +155,26 @@ struct FrameText {
     cq: bool,
 }
 
+fn valid_payload(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c == '\n' || !c.is_control())
+}
+
 impl FrameText {
+    fn has_valid_text(&self) -> bool {
+        let fields = [
+            &self.compound,
+            &self.from,
+            &self.to,
+            &self.command,
+            &self.extra,
+        ];
+        valid_payload(&self.message)
+            && (self.kind == 4 || !self.message.contains('\n'))
+            && fields
+                .iter()
+                .all(|field| !field.chars().any(char::is_control))
+    }
+
     fn is_standalone_broadcast(&self, flags: u8) -> bool {
         // JS8Call's FrameHeartbeat kind (0) covers both HB and CQ.
         flags & 3 == 3 && self.kind == 0
@@ -283,6 +302,14 @@ impl Pending {
 #[derive(Default)]
 struct Assembly {
     pending: Vec<Pending>,
+}
+
+// JS8Call dictionary entry 69 is LF. It participates in the checksum, so
+// flatten it only when handing a complete or partial decode to consumers.
+fn flatten_line_feeds(message: &mut String) {
+    if message.contains('\n') {
+        *message = message.replace('\n', " ");
+    }
 }
 
 fn partial(mut record: Decode) -> Decode {
@@ -534,7 +561,10 @@ impl Js8Backend {
         self.assembly
             .pending
             .drain(..)
-            .map(|pending| partial(pending.record))
+            .map(|mut pending| {
+                flatten_line_feeds(&mut pending.record.message);
+                partial(pending.record)
+            })
             .collect()
     }
 
@@ -623,7 +653,7 @@ impl Js8Backend {
                 continue;
             }
             let text: FrameText = serde_json::from_str(&text)?;
-            if text.message.is_empty() || text.message.chars().any(char::is_control) {
+            if !text.has_valid_text() {
                 continue;
             }
             signals[i].2 = text.is_standalone_broadcast(frame.flags);
@@ -684,7 +714,7 @@ impl Js8Backend {
                     &record.message[header_len..],
                 ]);
                 let verified = run_decoder(command, &self.text, Duration::from_secs(5), cancel)?;
-                if verified.is_empty() {
+                if !valid_payload(&verified) {
                     true
                 } else {
                     record.message.truncate(header_len);
@@ -701,6 +731,7 @@ impl Js8Backend {
                     df_hz: record.df_hz,
                 });
             } else {
+                flatten_line_feeds(&mut record.message);
                 decodes.push(record);
             }
         }
@@ -971,6 +1002,20 @@ fi"#,
     }
 
     #[test]
+    fn only_data_payloads_allow_lf_and_no_other_controls() {
+        assert!(!data("").has_valid_text());
+        for c in ('\0'..='\u{9f}').filter(|c| c.is_control()) {
+            let mut text = data(&format!("HELLO{c}WORLD"));
+            assert_eq!(text.has_valid_text(), c == '\n', "{c:?}");
+            text.kind = 3;
+            assert!(!text.has_valid_text(), "{c:?}");
+        }
+        let mut text = data("HELLO\nWORLD");
+        text.from = "K1ABC\x1b".into();
+        assert!(!text.has_valid_text());
+    }
+
+    #[test]
     fn continuation_frequency_tracks_the_last_accepted_frame() {
         let utc = datetime!(2026-12-04 12:00 UTC);
         let t1 = utc + time::Duration::seconds(15);
@@ -1069,6 +1114,91 @@ fi"#,
             out.iter().map(|r| r.df_hz).collect::<Vec<_>>(),
             [1500, 1600]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn line_feeds_survive_checksum_verification_but_render_as_spaces() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        // The 16-bit checksum is LV- for HELLO\nWORLD and 5GA for HELLO WORLD.
+        let helper = dir.path().join("js8");
+        std::fs::write(
+            &helper,
+            r#"#!/bin/sh
+case "$1" in
+  -8) ;;
+  --verify)
+    test "$2" = 16 && test "$3" = "$(printf 'HELLO\nWORLD LV-')" || exit 1
+    printf 'HELLO\nWORLD'
+    exit ;;
+  *)
+    case "$3" in
+      Vk64SUuXusa0)
+        printf '%s' '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}'
+        exit ;;
+      tYuLx7kKF+++) message='HELLO\nWORLD' ;;
+      tYuLxFOzoX++) message='HELLO\n\nWORLD' ;;
+      tYuKxaUvG+++) message='HELLO\u001aWORLD' ;;
+      +Gvf59d+++++) message=' LV-' ;;
+      *) exit 1 ;;
+    esac
+    printf '{"kind":4,"message":"%s","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' "$message"
+    exit ;;
+esac
+for wav do :; done
+case "$wav" in
+  *120000.wav)
+    echo '120000  -5  0.0 1500 A  Vk64SUuXusa0         1   '
+    echo '120000  -5  0.0 1600 A  tYuLx7kKF+++         3   '
+    echo '120000  -5  0.0 1700 A  tYuKxaUvG+++         3   '
+    echo '<DecodeFinished>   3' ;;
+  *120015.wav)
+    echo '120015  -5  0.0 1500 A  tYuLx7kKF+++         0   '
+    echo '<DecodeFinished>   1' ;;
+  *120030.wav)
+    echo '120030  -5  0.0 1500 A  +Gvf59d+++++         2   '
+    echo '120030  -5  0.0 1600 A  tYuLxFOzoX++         1   '
+    echo '<DecodeFinished>   2' ;;
+  *) exit 1 ;;
+esac"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut backend = Js8Backend {
+            decoder: helper.clone(),
+            text: helper,
+            dir,
+            mode: Mode::Js8,
+            slice: "js8".into(),
+            dial_hz: 14_078_000,
+            assembly: Assembly::default(),
+        };
+        let mut decode = |second| {
+            let slot = Slot {
+                utc: datetime!(2026-12-04 12:00 UTC) + time::Duration::seconds(second),
+                pcm: vec![0; Mode::Js8.frames_per_slot()],
+                clipped: 0,
+            };
+            let result = backend.decode_slot(slot, &Cancel::new()).unwrap();
+            assert!(result.rejections.is_empty(), "{result:?}");
+            result.decodes
+        };
+        let standalone = decode(0);
+        assert!(decode(15).is_empty());
+        let directed = decode(30);
+        let partial = backend.finish_segment();
+        assert_eq!(standalone.len(), 1, "{standalone:?}");
+        assert_eq!(standalone[0].message, "HELLO WORLD");
+        assert!(standalone[0].js8.as_ref().unwrap().complete);
+        assert_eq!(directed.len(), 1, "{directed:?}");
+        assert_eq!(directed[0].message, "K1ABC: K2ABC MSG HELLO WORLD");
+        let meta = directed[0].js8.as_ref().unwrap();
+        assert!(meta.complete && !directed[0].low_confidence);
+        assert_eq!(meta.frames.len(), 3);
+        assert_eq!(partial.len(), 1, "{partial:?}");
+        assert_eq!(partial[0].message, "HELLO  WORLD");
+        assert!(partial[0].low_confidence);
     }
 
     #[cfg(unix)]
@@ -1446,6 +1576,13 @@ mod iq_tests {
         assert_eq!(meta.sender.as_deref(), Some("K1ABC"));
         assert!(meta.complete);
         assert_eq!(meta.frames.len(), 2);
+        // The encoded checksum covers "TEST\nTEST", with LF still present.
+        let multiline =
+            "4256130142605002667522254654221121154256130716447544722601024463777261244256130";
+        let records = replay_patterns(Mode::Js8, false, OFFSET, Some([directed, multiline]));
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].message, "K1ABC: K2ABC MSG TEST TEST");
+        assert!(records[0].js8.as_ref().unwrap().complete);
         let records = replay_patterns(Mode::Js8, false, OFFSET, Some([compound, ack]));
         assert_eq!(records.len(), 1, "{records:?}");
         assert_eq!(records[0].message, "K1ABC/P: K2ABC/P ACK ");
