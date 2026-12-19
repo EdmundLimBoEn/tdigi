@@ -33,6 +33,26 @@ function formatRange({ minimum, maximum, step }) {
   return step > 0 && minimum !== maximum ? range + " (step " + step.toLocaleString() + ")" : range;
 }
 
+function matchingSoapyDevice(previous, id, devices) {
+  const selected = id && previous?.find(device => device.id === id);
+  if (!selected || !selected.driver?.trim() || !selected.serial?.trim()) return;
+  // Scan IDs expire, and even identical labels can refer to different receivers.
+  const same = device => device.driver === selected.driver && device.serial === selected.serial;
+  if (previous.filter(same).length !== 1) return;
+  const matches = devices.filter(same);
+  if (matches.length === 1) return matches[0];
+}
+
+function replaceDevices(select, options, id, prompt) {
+  if (!id) {
+    const placeholder = new Option(prompt, "");
+    placeholder.disabled = true;
+    options.unshift(placeholder);
+  }
+  select.replaceChildren(...options);
+  select.value = id || "";
+}
+
 export class ReceiverSettings {
   constructor(invoke, getState, render, refresh, onPreferences) {
     this.invoke = invoke;
@@ -43,6 +63,9 @@ export class ReceiverSettings {
     this.revision = 0;
     this.sourceManifestKey = null;
     this.sourceManifests = [];
+    this.soapyDevices = null;
+    this.audioInputs = new Set(["default"]);
+    this.scanRevision = 0;
     this.preferences = new StationPreferences(invoke, action => this.perform(action), onPreferences);
     this.qrz = new QrzSettings(invoke);
     this.pollTimer = null;
@@ -62,11 +85,12 @@ export class ReceiverSettings {
       }
     });
     el("drawer").addEventListener("close", () => {
+      this.scanRevision++;
       clearInterval(this.pollTimer);
       this.pollTimer = null;
       el("settings").focus();
     });
-    el("kind").onchange = () => this.refresh();
+    el("kind").onchange = () => { this.scanRevision++; this.refresh(); };
     this.webSdrEndpoint = el("websdr-url").value.trim();
     this.webSdrConsent = null;
     this.webSdrLayout = "";
@@ -91,6 +115,8 @@ export class ReceiverSettings {
     el("profile").onchange = () => this.refresh();
     el("gain-mode").onchange = () => this.refresh();
     el("scan").onclick = () => this.scan();
+    el("device").onchange = () => { setValue("channel", 0); this.refresh(); };
+    el("ic7760-audio").onchange = () => { setValue("ic7760-channel", 0); this.refresh(); };
     el("ic7760-port").onfocus = async () => {
       const ports = await this.invoke("list_serial_ports");
       el("serial-ports").replaceChildren(...ports.map(port => new Option(port, port)));
@@ -220,6 +246,15 @@ export class ReceiverSettings {
     this.sourceManifests = manifests;
   }
 
+  deviceReady(kind) {
+    if (kind === "soapy") {
+      const id = el("device").value;
+      return !!id && this.soapyDevices?.some(device => device.id === id);
+    }
+    if (kind === "ic7760") return this.audioInputs.has(el("ic7760-audio").value);
+    return true;
+  }
+
   updateControls(receiving, commandPending) {
     const state = this.getState();
     const blocked = !state || receiving || commandPending || this.busy;
@@ -237,7 +272,7 @@ export class ReceiverSettings {
     el("converter-field").hidden = !converter;
     el("converter").disabled = !converter;
     el("scan").disabled = blocked;
-    el("select-source").disabled = blocked || !kind || (kind === "soapy" && !el("device").value)
+    el("select-source").disabled = blocked || !kind || !this.deviceReady(kind)
       || (kind === "webSdr" && !this.webSdrConfirmed());
     const webSdr = state?.requested?.source === "webSdr";
     const driver = state?.requested?.source === "driver";
@@ -272,37 +307,75 @@ export class ReceiverSettings {
     finally { this.busy = false; this.refresh(); }
   }
 
+  async readCatalog(command) {
+    const revision = this.scanRevision;
+    const open = el("drawer").open;
+    const current = () => revision === this.scanRevision && el("drawer").open === open;
+    try {
+      const catalog = await this.invoke(command);
+      if (current()) return catalog;
+    } catch (error) {
+      if (current()) throw error;
+    }
+  }
+
+  setSoapyDevices(devices) {
+    const select = el("device");
+    // Only an initial search can pick a sole receiver automatically. An empty
+    // rescan after a previous choice must still require a choice next time.
+    const first = this.soapyDevices === null && !select.value;
+    const match = first && devices.length === 1 ? devices[0]
+      : matchingSoapyDevice(this.soapyDevices, select.value, devices);
+    if (!first || devices.length) this.soapyDevices = devices;
+    const options = devices.map(device => {
+      const details = [device.driver, device.serial].filter(Boolean).join(" · ");
+      return new Option(device.label + (details ? " · " + details : ""), device.id);
+    });
+    replaceDevices(select, options, match?.id, devices.length ? "Choose a device" : "Scan to find a device");
+    if (!match) setValue("channel", 0);
+  }
+
   scan() {
-    this.perform(async () => {
-      const select = el("device");
-      select.replaceChildren();
-      el("scan-status").textContent = "Scanning…";
-      let devices;
-      try { ({ devices } = await this.invoke("list_sources")); }
-      finally { el("scan-status").textContent = ""; }
-      for (const device of devices) {
-        const details = [device.driver, device.serial].filter(Boolean).join(" · ");
-        select.append(new Option(device.label + (details ? " · " + details : ""), device.id));
+    return this.perform(async () => {
+      const status = el("scan-status");
+      status.textContent = "Scanning…";
+      let scan;
+      try { scan = await this.readCatalog("list_sources"); }
+      finally {
+        status.textContent = "";
+        // Rust expires the previous catalog even when enumeration fails.
+        this.setSoapyDevices(scan?.devices ?? []);
       }
-      el("scan-status").textContent = devices.length
+      if (!scan) return;
+      const { devices } = scan;
+      status.textContent = devices.length
         ? devices.length + (devices.length === 1 ? " device found." : " devices found.")
         : "No local devices found. Check the connection and device permissions, then scan again.";
     });
   }
 
   scanAudio() {
-    this.perform(async () => {
-      const selected = el("ic7760-audio").value;
-      const devices = await this.invoke("list_audio_inputs");
-      el("ic7760-audio").replaceChildren(new Option("System default", "default"),
-        ...devices.map(([id, label]) => new Option(label, id)));
-      el("ic7760-audio").value = devices.some(([id]) => id === selected) ? selected : "default";
+    return this.perform(async () => {
+      const devices = await this.readCatalog("list_audio_inputs");
+      if (!devices) return;
+      const select = el("ic7760-audio");
+      this.audioInputs = new Set(["default"]);
+      const options = [new Option("System default", "default")];
+      for (const [id, label] of devices) {
+        if (!id.trim() || this.audioInputs.has(id)) continue;
+        this.audioInputs.add(id);
+        options.push(new Option(label, id));
+      }
+      const selected = this.audioInputs.has(select.value) ? select.value : "";
+      replaceDevices(select, options, selected, "Choose an audio input");
+      if (!selected) setValue("ic7760-channel", 0);
     });
   }
 
   async selectSource() {
+    const type = el("kind").value;
+    if (!type || !this.deviceReady(type)) return;
     const selected = await this.perform(async () => {
-      const type = el("kind").value;
       let selection;
       if (type === "file") selection = { type, configPath: el("config").value.trim() };
       else if (type === "rtlTcp") {
