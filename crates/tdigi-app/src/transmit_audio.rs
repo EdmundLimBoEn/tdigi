@@ -16,7 +16,7 @@ use std::{
 use tdigi_core::{
     Cancel, Result,
     radio::interfaces::{TxAudioSink, TxAudioStop},
-    transmit::{playback::Playback, resample},
+    transmit::{controller::Controller, playback::Playback, resample, text},
 };
 
 struct Shared {
@@ -29,6 +29,30 @@ struct Shared {
     stop: mpsc::Sender<()>,
     closed: Mutex<bool>,
     closed_signal: Condvar,
+}
+
+impl Shared {
+    fn new(samples: Vec<f32>, stop: mpsc::Sender<()>) -> Result<Self> {
+        Ok(Self {
+            playback: Playback::new(samples)?,
+            stopped: AtomicBool::new(false),
+            started: AtomicBool::new(false),
+            drained: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            drain_nanos: AtomicU64::new(0),
+            stop,
+            closed: Mutex::new(false),
+            closed_signal: Condvar::new(),
+        })
+    }
+
+    fn mark_closed(&self) {
+        *self
+            .closed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = true;
+        self.closed_signal.notify_all();
+    }
 }
 
 impl TxAudioStop for Shared {
@@ -81,11 +105,7 @@ impl CpalTxSink {
                             let _ = stop_rx.recv();
                         }
                         drop(stream);
-                        *shared
-                            .closed
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner()) = true;
-                        shared.closed_signal.notify_all();
+                        shared.mark_closed();
                     }
                     Err(error) => {
                         let _ = ready_tx.send(Err(error));
@@ -94,6 +114,20 @@ impl CpalTxSink {
             })?;
         let shared = ready_rx.recv_timeout(Duration::from_secs(3))??;
         Ok(Self { original, shared })
+    }
+
+    pub(crate) fn transmit(
+        &mut self,
+        controller: &Controller,
+        samples: &[f32],
+        start_at: Instant,
+    ) -> Result<()> {
+        controller.transmit(self, samples, start_at)?;
+        // A callback can fail during stream teardown even when release was confirmed.
+        if self.shared.failed.load(Ordering::Acquire) {
+            return Err(text::FAILED.into());
+        }
+        Ok(())
     }
 }
 
@@ -176,17 +210,7 @@ fn open_stream(
     let ranges = device.supported_output_configs().ok().into_iter().flatten();
     let config = crate::audio::select_config(default, ranges)?;
     let converted = resample::for_device(samples, config.sample_rate())?;
-    let shared = Arc::new(Shared {
-        playback: Playback::new(converted)?,
-        stopped: AtomicBool::new(false),
-        started: AtomicBool::new(false),
-        drained: AtomicBool::new(false),
-        failed: AtomicBool::new(false),
-        drain_nanos: AtomicU64::new(0),
-        stop,
-        closed: Mutex::new(false),
-        closed_signal: Condvar::new(),
-    });
+    let shared = Arc::new(Shared::new(converted, stop)?);
     let stream = build_selected(&device, config, shared.clone())?;
     stream.play()?;
     Ok((shared, stream))
@@ -271,10 +295,66 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
     )?)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use tdigi_core::{radio::loopback::LoopbackTx, settings::Settings, transmit::safety::State};
 
+    fn enabled_controller() -> (LoopbackTx, Controller) {
+        let radio = LoopbackTx::default();
+        let controller = Controller::new(Arc::new(radio.ptt()), Duration::from_secs(3)).unwrap();
+        let mut settings = Settings::default();
+        settings.transmit.enabled = true;
+        settings.station.call = "K0EDL".into();
+        controller.enable(&settings).unwrap();
+        (radio, controller)
+    }
+
+    #[test]
+    fn late_output_error_fails_only_the_current_transmission() {
+        let (radio, controller) = enabled_controller();
+        let samples = [0.25];
+        for fail_on_close in [true, false] {
+            let (stop, stop_rx) = mpsc::channel();
+            let shared = Arc::new(Shared::new(samples.to_vec(), stop).unwrap());
+            let mut sink = CpalTxSink {
+                original: samples.to_vec(),
+                shared: shared.clone(),
+            };
+            let ptt = radio.clone();
+            let worker = thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let mut output = [0.0];
+                while !shared.playback.submitted() {
+                    assert!(Instant::now() < deadline);
+                    shared.playback.render(&mut output, 1).unwrap();
+                    thread::yield_now();
+                }
+                assert_eq!(output, samples);
+                assert!(ptt.is_keyed());
+                shared.drain_nanos.store(1, Ordering::Release);
+                stop_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                assert!(shared.drained.load(Ordering::Acquire));
+                assert!(!ptt.is_keyed());
+                if fail_on_close {
+                    shared.failed.store(true, Ordering::Release);
+                }
+                shared.mark_closed();
+            });
+
+            let result = sink.transmit(&controller, &samples, Instant::now());
+            worker.join().unwrap();
+            assert!(!radio.is_keyed());
+            assert_eq!(controller.state(), State::Ready);
+            if fail_on_close {
+                assert_eq!(result.unwrap_err().to_string(), text::FAILED);
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn alsa_null_output_contracts() {
         use std::{path::Path, process::Command};
@@ -302,6 +382,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires ALSA_CONFIG_PATH pointing to tests/alsa-null.conf"]
     fn null_device_drains_then_stops() {
@@ -315,6 +396,7 @@ mod tests {
         assert!(sink.write_audio(&samples, &cancel, deadline).is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires ALSA_CONFIG_PATH pointing to tests/alsa-null.conf"]
     fn interrupted_output_reports_unconfirmed_buffer_state() {
@@ -327,27 +409,19 @@ mod tests {
         assert!(sink.write_audio(&samples, &cancel, deadline).is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires ALSA_CONFIG_PATH pointing to tests/alsa-null.conf"]
     fn coordinator_keys_and_releases_around_null_device_playback() {
-        use tdigi_core::{
-            radio::loopback::LoopbackTx, settings::Settings, transmit::controller::Controller,
-        };
         let samples = vec![0.25; 1200];
         let mut sink = CpalTxSink::open("default".into(), samples.clone()).unwrap();
-        let radio = LoopbackTx::default();
-        let controller = Controller::new(Arc::new(radio.ptt()), Duration::from_secs(3)).unwrap();
-        let mut settings = Settings::default();
-        settings.transmit.enabled = true;
-        settings.station.call = "K0EDL".into();
-        controller.enable(&settings).unwrap();
-        controller
-            .transmit(
-                &mut sink,
-                &samples,
-                Instant::now() + Duration::from_millis(50),
-            )
-            .unwrap();
+        let (radio, controller) = enabled_controller();
+        sink.transmit(
+            &controller,
+            &samples,
+            Instant::now() + Duration::from_millis(50),
+        )
+        .unwrap();
         assert!(!radio.is_keyed());
     }
 }

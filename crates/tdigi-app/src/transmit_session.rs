@@ -321,7 +321,7 @@ impl TxSession {
         };
         let now = OffsetDateTime::now_utc();
         let schedule = schedule_slot(mode, parity, now, Instant::now())?;
-        controller.transmit(&mut sink, &samples, schedule.audio_start)?;
+        sink.transmit(&controller, &samples, schedule.audio_start)?;
         self.set_state(id, tdigi_core::transmit::text::COMPLETE);
         Ok(())
     }
