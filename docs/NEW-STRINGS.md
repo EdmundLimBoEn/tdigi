@@ -464,7 +464,8 @@ The CLI prefixes errors with `tdigi:`. Existing IQ reader, listening filter, ope
 | Output | Output already exists. Choose a new WAV file. | Protect existing files and links. |
 | Input | The IQ recording is empty. | No samples. |
 | Input | The IQ recording is too short for one audio frame. | Less than one frame at 48 kHz. |
-| Input | The IQ recording changed length during export. | Fewer or more samples than expected. |
+| Input | The IQ recording grew during export. | More IQ pairs than expected. |
+| Input | IQ file ended earlier than expected | Shortened recording. |
 | Input | IQ samples are out of sequence. | Missing or out-of-order samples. |
 | Input | IQ sample is out of range | Extreme float component. |
 | Audio | The audio exceeds the WAV (RIFF) size limit. | Recording too long for a single WAV. |

@@ -322,7 +322,7 @@ fn interruption_and_whole_sample_truncation_discard_in_progress_audio() {
             "cancelled by operator"
         } else {
             input.set_len(0).unwrap();
-            "changed length"
+            "IQ file ended earlier than expected"
         };
         failure(&child.wait_with_output().unwrap(), message);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);

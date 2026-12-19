@@ -157,7 +157,7 @@ pub struct FileSource {
     reader: BufReader<File>,
     info: SourceInfo,
     format: FileFormat,
-    sample_count: u64,
+    samples_at_open: u64,
     next_index: u64,
     raw: Vec<u8>,
 }
@@ -186,7 +186,7 @@ impl FileSource {
             reader: BufReader::new(file),
             info,
             format,
-            sample_count: metadata.len() / format.bytes_per_sample() as u64,
+            samples_at_open: metadata.len() / format.bytes_per_sample() as u64,
             next_index: 0,
             raw: vec![0; BLOCK_SAMPLES * format.bytes_per_sample()],
         })
@@ -194,7 +194,7 @@ impl FileSource {
 
     /// Number of complete IQ samples when this file was opened.
     pub fn sample_count(&self) -> u64 {
-        self.sample_count
+        self.samples_at_open
     }
 }
 

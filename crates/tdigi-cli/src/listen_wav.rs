@@ -13,7 +13,6 @@ use tempfile::NamedTempFile;
 use time::OffsetDateTime;
 
 const AUDIO_RATE: u32 = 48_000;
-const LENGTH_CHANGED: &str = "The IQ recording changed length during export.";
 
 #[derive(Args)]
 pub struct Options {
@@ -99,7 +98,7 @@ impl Options {
             read = read
                 .checked_add(block.samples.len() as u64)
                 .filter(|&end| end <= source.sample_count())
-                .ok_or(LENGTH_CHANGED)?;
+                .ok_or("The IQ recording grew during export.")?;
             // Extreme finite values can overflow the FFT and power detector
             // before the listener's final output limiter.
             const MAX_IQ: f32 = (1_u64 << 40) as f32;
@@ -117,7 +116,7 @@ impl Options {
             return Err(Cancelled.into());
         }
         if read != source.sample_count() {
-            return Err(LENGTH_CHANGED.into());
+            return Err("IQ file ended earlier than expected".into());
         }
         write_audio(&mut sink, &dsp.finish()?, &mut remaining)?;
         if remaining != 0 {
