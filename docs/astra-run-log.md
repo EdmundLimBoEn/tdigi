@@ -1310,10 +1310,31 @@ and the full JavaScript suite. Individual PRs give the test counts.
   heap fell from 1.90 MB to 0.81 MB. With unique names for every
   band and mode the build alone slowed from 158.10 to 172.72 ms.
   Total build, lookup and disposal still improved in that stress case.
+- **19 Dec, reporter sessions.** On 16 simulated restarts the original
+  core API sent 64 stale spots and suppressed all 16 first valid
+  spots after restart. Ten corrected IPFIX runs delivered exactly
+  the 32 valid spots each, preserving pending reports across stop.
+  No public reporting service was used. I found no evidence that
+  desktop callers had already leaked data along this path.
+- **19 Dec, combined logbook check.** Used scratch copies of 15
+  independent changes covering ADIF, QRZ, local file handling,
+  the award index and CLI output. All 22 core, seven CLI and 29
+  JavaScript tests in the focused checks passed, along with strict
+  core and CLI Clippy. Real mixed replay labelled both FT8 messages
+  confirmed and both FT4 messages new for that mode. Eight damaged
+  logs failed before helper launch. Explicit DXCC zero, legacy QSL V,
+  custom field payloads and all 72 location conflicts behaved as
+  expected. The QRZ exercise used the desktop conversion and lookup
+  functions offline. No remote sync or combined desktop build.
+- **19 Dec, listening.** A failed band change replaced a speaker
+  error with “tuning” even though the dial stayed put. Reproduced
+  through a monitored session after receiving the audio failure.
+  Testing the dedicated rejection event without a duplicate VFO
+  update. Checking for requested silence during the last replay read.
 
 ## Next
 
-Check cancellation of the active jt9 probe, reporter opt-out, and
-packaging cache completeness. Remeasure the award index after making
-case handling consistent for saved logbooks. Recheck the live
-reporter API at repeated session boundaries.
+Verify the packaging caches, opt-out test and startup cancellation.
+Check that a live station edit preserves the correct callsign on
+queued UDP traffic. Continue with the receiver and replay fixes,
+including the last audio block and CW end of file.
