@@ -520,11 +520,11 @@ enum CaptureDecoder {
 }
 
 impl CaptureDecoder {
-    fn new(mode: Mode, start: time::OffsetDateTime) -> Result<Self> {
+    fn new(mode: Mode, start: time::OffsetDateTime, is_audio: bool) -> Result<Self> {
         Ok(if mode.period_nanos() == 0 {
             Self::Continuous
         } else {
-            Self::Slotted(SlotFramer::with_mode(start, mode)?)
+            Self::Slotted(SlotFramer::for_source(start, mode, is_audio)?)
         })
     }
 }
@@ -695,7 +695,7 @@ impl SliceCapture {
         })
     }
 
-    fn reanchor(&mut self, info: SourceInfo) -> Result<()> {
+    fn reanchor(&mut self, info: SourceInfo, is_audio: bool) -> Result<()> {
         self.offset_hz = self.dial_hz - info.rf_center_hz;
         self.segment += 1;
         self.anchor = info.start_utc;
@@ -703,7 +703,7 @@ impl SliceCapture {
             return Ok(());
         }
         self.slice = UsbSlice::new(info.rate_hz, self.offset_hz)?;
-        self.capture_decoder = CaptureDecoder::new(self.mode, info.start_utc)?;
+        self.capture_decoder = CaptureDecoder::new(self.mode, info.start_utc, is_audio)?;
         Ok(())
     }
 
@@ -851,11 +851,12 @@ impl Session {
         jt9: &Path,
         depth: Depth,
     ) -> Result<Self> {
-        if source.is_audio() && slices.iter().any(|slice| slice.offset_hz != 0) {
+        let is_audio = source.is_audio();
+        if is_audio && slices.iter().any(|slice| slice.offset_hz != 0) {
             return Err("Audio input requires zero offset. Tune on the radio.".into());
         }
         let progress = Arc::new(SessionProgress::new(slices));
-        let slices = Self::build_slices(source.info(), slices, jt9, depth)?;
+        let slices = Self::build_slices(source.info(), is_audio, slices, jt9, depth)?;
         Ok(Self {
             progress,
             source,
@@ -869,6 +870,7 @@ impl Session {
 
     fn build_slices(
         info: SourceInfo,
+        is_audio: bool,
         slices: &[Slice],
         jt9: &Path,
         depth: Depth,
@@ -888,7 +890,11 @@ impl Session {
                         offset_hz: config.offset_hz,
                         mode: config.mode,
                         slice: UsbSlice::new(info.rate_hz, config.offset_hz)?,
-                        capture_decoder: CaptureDecoder::new(config.mode, info.start_utc)?,
+                        capture_decoder: CaptureDecoder::new(
+                            config.mode,
+                            info.start_utc,
+                            is_audio,
+                        )?,
                         anchor: info.start_utc,
                         last_slot: None,
                         paused: None,
@@ -1080,8 +1086,11 @@ impl Session {
                     progress.register_slices(&request.slices);
                     slices = prepared.slices;
                     for (slice, _) in &mut slices {
-                        slice.capture_decoder =
-                            CaptureDecoder::new(slice.mode, outcome.info.start_utc)?;
+                        slice.capture_decoder = CaptureDecoder::new(
+                            slice.mode,
+                            outcome.info.start_utc,
+                            source.is_audio(),
+                        )?;
                         if outcome.provenance != crate::radio::CentreProvenance::Verified {
                             slice.paused = Some(SlicePhase::CentreUnverified);
                         }
@@ -1249,6 +1258,7 @@ impl Session {
                                         rf_center_hz: request.center_hz,
                                         ..info
                                     },
+                                    source.is_audio(),
                                     &request.slices,
                                     &launchable,
                                     depth,
@@ -1317,7 +1327,7 @@ impl Session {
                             if reanchor {
                                 let info = source.info();
                                 for slice in &mut slices {
-                                    slice.reanchor(info)?;
+                                    slice.reanchor(info, source.is_audio())?;
                                 }
                                 if let Some(spectrum) = &mut spectrum {
                                     spectrum.reset(info.rate_hz);
@@ -1645,6 +1655,7 @@ mod tests {
 
     struct ScriptedSource {
         info: SourceInfo,
+        is_audio: bool,
         steps: VecDeque<(Option<OffsetDateTime>, ReadOutcome)>,
     }
 
@@ -1969,6 +1980,10 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
             self.info
         }
 
+        fn is_audio(&self) -> bool {
+            self.is_audio
+        }
+
         fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
             Err("capture must observe gaps through read_next".into())
         }
@@ -1990,9 +2005,8 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
         check_gaps(true);
     }
 
-    fn check_gaps(multi: bool) {
-        let dir = tempfile::tempdir().unwrap();
-        let decoder = dir.path().join("jt9");
+    fn capture_wavs(dir: &Path) -> std::path::PathBuf {
+        let decoder = dir.join("jt9");
         // Capture the WAVs handed to the decoder; detect a second submission of a UTC.
         fs::write(
             &decoder,
@@ -2007,7 +2021,73 @@ echo '<DecodeFinished> 0 0 0'
         )
         .unwrap();
         fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        decoder
+    }
 
+    #[test]
+    fn only_real_audio_recovers_usb_level_across_a_gap_and_eof() {
+        let start = datetime!(2026-12-04 12:00 UTC);
+        let [_, mut ft4] = test_slices();
+        ft4.offset_hz = 0;
+        let frames = ft4.mode.frames_per_slot();
+        let tone = |n: usize| (std::f32::consts::FRAC_PI_4 * (n % 8) as f32).cos();
+        for (is_audio, expected) in [(true, 12), (false, 6)] {
+            let dir = tempfile::tempdir().unwrap();
+            let decoder = capture_wavs(dir.path());
+            // The 4500 Hz component limits the input peak but is rejected by USB.
+            let strong = (0..frames + 1200)
+                .map(|n| Complex32::new(1.12 * tone(n) - 0.14 * tone(3 * n), 0.0))
+                .collect();
+            let quiet = (0..frames)
+                .map(|n| Complex32::new(12.0 * tone(n) / 32767.0, 0.0))
+                .collect();
+            let block = |samples| {
+                ReadOutcome::Block(IqBlock {
+                    first_index: 0,
+                    samples,
+                })
+            };
+            let gap = ReadOutcome::Gap {
+                kind: GapKind::Overflow,
+                missing_samples: None,
+            };
+            let source = ScriptedSource {
+                info: SourceInfo {
+                    rate_hz: 12_000,
+                    rf_center_hz: 14_080_000,
+                    start_utc: start,
+                },
+                is_audio,
+                steps: [
+                    (None, block(strong)),
+                    (None, gap),
+                    (Some(start + time::Duration::seconds(15)), block(quiet)),
+                ]
+                .into(),
+            };
+            let session =
+                Session::new_multi(Box::new(source), std::slice::from_ref(&ft4), &decoder).unwrap();
+            let stats = session.run(&Cancel::new(), |_| {}).unwrap();
+            assert_eq!(stats.slots_decoded, 2);
+            assert_eq!(stats.clipped_samples, 0);
+            let wav = |name| hound::WavReader::open(dir.path().join(name)).unwrap();
+            let peak = wav("ft4-261204_120000.wav")
+                .samples::<i16>()
+                .map(|v| v.unwrap().unsigned_abs())
+                .max()
+                .unwrap();
+            assert_eq!(peak == 32767, is_audio);
+            let mut tail = wav("ft4-261204_120015.wav");
+            assert_eq!(
+                tail.samples::<i16>().nth(frames / 2).unwrap().unwrap(),
+                expected
+            );
+        }
+    }
+
+    fn check_gaps(multi: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = capture_wavs(dir.path());
         let rate = 12_000;
         let start = datetime!(2026-12-04 12:00 UTC);
         let block = |first_index, seconds, amplitude| {
@@ -2027,6 +2107,7 @@ echo '<DecodeFinished> 0 0 0'
         };
         let later = start + time::Duration::seconds(30);
         let source = ScriptedSource {
+            is_audio: false,
             info: SourceInfo {
                 rate_hz: rate,
                 rf_center_hz: 14_074_000,
@@ -2248,6 +2329,7 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
         fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
         let start = datetime!(2026-12-04 12:00 UTC);
         let source = ScriptedSource {
+            is_audio: false,
             info: SourceInfo {
                 rate_hz: 12_000,
                 rf_center_hz: 14_080_000,
@@ -2281,6 +2363,7 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
     #[test]
     fn full_event_channel_does_not_block_live_queue_or_lose_drop_counts() {
         let source = ScriptedSource {
+            is_audio: false,
             info: SourceInfo {
                 rate_hz: 12_000,
                 rf_center_hz: 14_080_000,
