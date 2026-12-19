@@ -71,7 +71,7 @@ pub trait IqSource: Send {
     fn gain_db(&self) -> Option<f64> {
         None
     }
-    /// On a read error the session can still decode a complete slot buffered
+    /// On a read error the session can still decode a slot or character buffered
     /// in the filter. Return [`CaptureInvalidated`] from this method or
     /// [`Self::read_next`] if previously returned samples are no longer valid.
     fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>>;

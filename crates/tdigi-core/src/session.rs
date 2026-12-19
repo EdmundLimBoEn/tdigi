@@ -730,6 +730,28 @@ impl SliceCapture {
                     return Ok(Vec::new());
                 }
                 if state.audio.len() == AUDIO_QUEUE_CAPACITY {
+                    // A filter tail is part of the last input block. It must
+                    // not evict a full block or cross a discontinuity.
+                    if self.mode != Mode::Cw && self.slice.is_finished() {
+                        if let Some(last) = state.audio.back_mut()
+                            && last.segment == self.segment
+                            && last.block.rate_hz == audio.rate_hz
+                            && last
+                                .block
+                                .first_index
+                                .checked_add(last.block.mono.len() as u64)
+                                == Some(audio.first_index)
+                        {
+                            last.block.mono.extend(audio.mono);
+                        } else {
+                            SessionProgress::count(
+                                &progress.audio_blocks_dropped_by_slice,
+                                &self.name,
+                                1,
+                            );
+                        }
+                        return Ok(Vec::new());
+                    }
                     state.audio.pop_front();
                     progress.audio_blocks_pending.fetch_sub(1, Relaxed);
                     SessionProgress::count(&progress.audio_blocks_dropped_by_slice, &self.name, 1);
@@ -1330,14 +1352,18 @@ impl Session {
                         && capturing
                         && !cancel.is_cancelled()
                     {
-                        // A complete UTC slot can still end inside the USB filter's delay.
-                        // Drain captured time before changing epoch or returning a read
-                        // error. Continuous modes finish only on an ordinary end.
+                        // A slot or character can end inside the USB filter's delay.
+                        // Drain only captured time, still under the original epoch.
                         let eof = read_error.is_none() && matches!(outcome, ReadOutcome::End);
                         for (slice, queue) in slices.iter_mut().zip(&queues) {
-                            if slice.paused.is_some()
-                                || (!eof
-                                    && !matches!(slice.capture_decoder, CaptureDecoder::Slotted(_)))
+                            if slice.paused.is_some() {
+                                continue;
+                            }
+                            // CW needs an ordinary end, and the live event queue
+                            // cannot yet deliver text carrying an RF epoch.
+                            if !eof
+                                && matches!(slice.capture_decoder, CaptureDecoder::Continuous)
+                                && (slice.mode == Mode::Cw || (live && slice.receiver_id.is_some()))
                             {
                                 continue;
                             }
@@ -1546,6 +1572,66 @@ mod delivery_tests {
             SessionEvent::Decode(ReceiveRecord::Digital(record)) if record.provenance == Provenance::Live)).count(), 195);
         assert!(events[195..].iter().all(|event| matches!(event,
             SessionEvent::SliceState(state) if state.phase == SlicePhase::CaptureEnded)));
+    }
+
+    #[test]
+    fn a_text_filter_tail_does_not_evict_queued_audio_or_join_segments() {
+        use crate::source::IqBlock;
+        let info = SourceInfo {
+            rate_hz: 12_000,
+            rf_center_hz: 14_080_000,
+            start_utc: OffsetDateTime::UNIX_EPOCH,
+        };
+        let slices = [Slice {
+            name: "rtty".into(),
+            mode: Mode::Rtty,
+            offset_hz: 0,
+            decoder: "rtty".into(),
+        }];
+        let progress = SessionProgress::new(&slices);
+        let (mut capture, _) =
+            Session::build_slices(info, &slices, Path::new("unused"), Depth::Normal)
+                .unwrap()
+                .pop()
+                .unwrap();
+        let queue = Queue::default();
+        let cancel = Cancel::new();
+        let block = |first_index, len| IqBlock {
+            first_index,
+            samples: vec![num_complex::Complex32::default(); len],
+        };
+        for i in 0..AUDIO_QUEUE_CAPACITY {
+            let audio = capture
+                .slice
+                .push(&block((i * 1200) as u64, 1200))
+                .unwrap()
+                .unwrap();
+            capture
+                .audio(audio, &queue, true, &cancel, &progress)
+                .unwrap();
+        }
+        let end = capture.slice.finish().unwrap().unwrap();
+        capture
+            .audio(end, &queue, true, &cancel, &progress)
+            .unwrap();
+        assert_eq!(progress.snapshot().audio_blocks_dropped_by_slice["rtty"], 0);
+
+        // A short second segment produces only a tail. There is no room for it.
+        capture.reanchor(info).unwrap();
+        assert!(capture.slice.push(&block(0, 48)).unwrap().is_none());
+        let end = capture.slice.finish().unwrap().unwrap();
+        capture
+            .audio(end, &queue, true, &cancel, &progress)
+            .unwrap();
+        assert_eq!(progress.snapshot().audio_blocks_dropped_by_slice["rtty"], 1);
+        let state = queue.0.lock().unwrap();
+        assert_eq!(state.audio.len(), AUDIO_QUEUE_CAPACITY);
+        let mut next = 0;
+        for work in &state.audio {
+            assert_eq!(work.block.first_index, next);
+            next += work.block.mono.len() as u64;
+        }
+        assert_eq!(next, (AUDIO_QUEUE_CAPACITY * 1200) as u64);
     }
 
     #[test]
