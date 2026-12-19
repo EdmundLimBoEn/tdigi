@@ -21,7 +21,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
-| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109) |
+| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114) |
 
 ### When combining changes
 
@@ -151,7 +151,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#95 JS8 line breaks](https://github.com/EdmundLimBoEn/tdigi/pull/95) | `7a47238` | 372 | 308 / 63 / 380 | Three slots through the real JS8 helpers yielded two complete messages. Five extra IQ tests passed. |
 | [#96 Quiet PSK31](https://github.com/EdmundLimBoEn/tdigi/pull/96) | `7a47238` | 372 | 308 / 63 / 380 | Recovered the exact message at −40 and −80 dB in s16le and cf32le. Silence produced no text. |
 | [#97 Reload migrated receivers](https://github.com/EdmundLimBoEn/tdigi/pull/97) | `7a47238` | 373 | 306 / 66 / 381 | Reload, Apply and reopen preserved both slices and the trusted decoder. Missing files left the active receiver alone. |
-| [#98 Listen Off across gaps](https://github.com/EdmundLimBoEn/tdigi/pull/98) | `7a47238` | 378 | 314 / 63 / 386 | After an RF gap Off delivered no PCM and mute delivered 6,504 zero frames. All 80 loaded regression runs passed. |
+| [#98 Listen Off and mute during gaps](https://github.com/EdmundLimBoEn/tdigi/pull/98) | `7a47238` | 379 | 315 / 63 / 387 | Loaded checks passed 90/90 plus 25 final-read runs. Off and mute cleared 8,192 queued frames at EOF. Stale duplicate and playback controls kept all 8,192. |
 | [#99 CLI receive-plan preview](https://github.com/EdmundLimBoEn/tdigi/pull/99) | `7a47238` | 378 | 314 / 63 / 386 | Two traced examples opened no receiver or recording. Verified 96 valid dials and 96 adverse cases. |
 | [#100 YAML switches](https://github.com/EdmundLimBoEn/tdigi/pull/100) | `7a47238` | 372 | 308 / 63 / 380 | 242 CLI imports. Rejected 176 malformed values and preserved all 66 valid switches. |
 | [#101 Local file reads](https://github.com/EdmundLimBoEn/tdigi/pull/101) | `7a47238` | 374 | 309 / 64 / 382 | Main blocked on a swapped replay path. The fix finished 240 attempts and both desktop FIFO startup cases. |
@@ -167,6 +167,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#111 PSK Reporter opt-out ordering](https://github.com/EdmundLimBoEn/tdigi/pull/111) | `7a47238` | 371 | 307 / 63 / 379 | Reproduced with 400 ms per sync. All 40 loaded trials passed. The regression caught a premature acknowledgement in 20 of 20 negative controls. |
 | [#112 Cancel jt9 discovery](https://github.com/EdmundLimBoEn/tdigi/pull/112) | `7a47238` | 374 | 308 / 65 / 382 | A stalled desktop probe fell from 2.03 s to at most 102 ms in 30 runs. Stopping during live requalification reaped the child without rejecting the band. |
 | [#113 Serial port discovery](https://github.com/EdmundLimBoEn/tdigi/pull/113) | `7a47238` | 373 | 309 / 63 / 381 | Linux tracing found no candidate opens or network connections across unplug, missing and empty directory cases. Hardware, macOS and Windows remain untested locally. |
+| [#114 Logged contact IDs](https://github.com/EdmundLimBoEn/tdigi/pull/114) | `7a47238` | 373 | 306 / 66 / 381 | Two receivers in the same mode on different bands. Incorrect IDs fell from 20 of 40 contacts to zero for both QSO Logged and Logged ADIF. |
 
 ## Progress
 
@@ -1426,9 +1427,42 @@ and the full JavaScript suite. Individual PRs give the test counts.
   initial compile. Separately, seven smoke launch cases picked the
   wrong program. Reading the executable from Cargo's build result
   passed all 12 launch checks. A real desktop run is still due.
+- **19 Dec, [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114).**
+  The five-band loopback run checked both receiver orders and a
+  1,022 Hz audio offset. Use the transmit band when exactly one
+  receiver matches. A same-band tie keeps the previous fallback.
+- **19 Dec, WS sources.** The four SourceForge addresses redirected
+  to the same host during a local HEAD check. A real curl replay of
+  the outage reproduced four rapid failures. A delayed fifth request
+  recovered verified bytes. A separate test resumed an interrupted
+  download from byte 153. Checking dates and timeout bounds.
+- **19 Dec, macOS cache.** A temporary cache patch passed offline
+  checks for verified archive reuse and corrupt inputs. Holding it
+  back. GitHub scopes caches from pull requests to each PR, and
+  the macOS workflow does not run on pushes to main. Storing a
+  separate 80 MB archive per PR would do little for initial builds.
+- **19 Dec, [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98) updated.**
+  Both main and the first patch left 8,192 audible frames queued
+  if the final read returned EOF after Listen Off. At `d943467`
+  the monitor consumes pending silence before joining the decoders.
+  Off and mute each passed with and without a superseding stale
+  tune. Both playback controls kept all 8,192 frames.
+- **19 Dec, combined receiver trial.** Added the latest WSJT-X
+  queue, identity, retune and encoding changes to the temporary
+  CLI integration. Passed 53 CLI and 83 core tests, five replay
+  checks and three SoapySDR discovery tests. The old script caught
+  an extra line for incomplete JS8. Required exactly the new
+  warning for partial and low-confidence cases. All other cases
+  kept their original diagnostics. Filtered output still preserved
+  four UDP decodes and two Close packets. Six stalled probes
+  stopped in under 29 ms. No combined branch was published.
+- **19 Dec, build host.** A SIGTERM interrupted the first short
+  Morse run during its release SoapySDR check. Restarted the
+  complete matrix from the same commit.
 
 ## Next
 
-Finish the mute and contact routing checks, test short Morse replay
-and verify the KiwiSDR fix. Exercise the CLI options together with
-the latest UDP sender changes in a disposable checkout.
+Verify Morse replay, retune identities and IPv4-mapped destinations.
+Try delayed mirror recovery in the full build. Check enabling UDP
+after quiet receivers have already started, then continue through
+the pending KiwiSDR, JS8 and CLI changes.
