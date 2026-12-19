@@ -6,7 +6,7 @@ use num_complex::Complex32;
 use std::{
     fs::File,
     io::{self, BufReader, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::TcpStream,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -17,10 +17,11 @@ pub mod kiwi;
 pub mod multi_kiwi;
 #[cfg(feature = "soapy")]
 pub mod soapy;
+mod tcp;
 
 const BLOCK_SAMPLES: usize = 16_384;
 const SOCKET_POLL: Duration = Duration::from_millis(200);
-const SOCKET_IDLE: Duration = Duration::from_secs(5);
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceInfo {
@@ -294,6 +295,58 @@ impl RtlConfig {
             .ok_or("tuner frequency overflow")?;
         u32::try_from(hz).map_err(|_| "tuner frequency outside rtl_tcp u32 range".into())
     }
+
+    fn configure(&self, stream: &mut impl Write, cancel: &Cancel, deadline: Instant) -> Result<()> {
+        let mut command = |id: u8, value: u32| -> Result<()> {
+            let mut bytes = [0; 5];
+            bytes[0] = id;
+            bytes[1..].copy_from_slice(&value.to_be_bytes());
+            let mut pending = bytes.as_slice();
+            while !pending.is_empty() {
+                tcp::check_budget(cancel, deadline)?;
+                let written = stream.write(pending);
+                tcp::check_budget(cancel, deadline)?;
+                match written {
+                    Ok(0) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::WriteZero,
+                            "Receiver connection closed while applying settings.",
+                        )
+                        .into());
+                    }
+                    Ok(n) => pending = &pending[n..],
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::Interrupted
+                                | io::ErrorKind::TimedOut
+                                | io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Ok(())
+        };
+        let direct_q = self.profile == ReceiverProfile::DirectQ;
+        command(0x09, if direct_q { 2 } else { 0 })?;
+        command(0x02, self.rate_hz)?;
+        command(0x01, self.tuner_hz()?)?;
+        if !direct_q {
+            match self.gain {
+                Gain::Auto => command(0x03, 0)?,
+                Gain::Manual(tenths_db) => {
+                    command(0x03, 1)?;
+                    command(0x04, tenths_db as u32)?;
+                }
+            }
+        }
+
+        command(0x05, self.ppm as u32)?;
+        command(0x0e, u32::from(self.bias_tee))
+    }
 }
 
 pub struct RtlSource {
@@ -324,38 +377,37 @@ impl RtlSource {
         }
         let mut stream = connect_endpoint(&config.endpoint, cancel)?;
         stream.set_read_timeout(Some(SOCKET_POLL))?;
-        stream.set_write_timeout(Some(SOCKET_IDLE))?;
+        stream.set_write_timeout(Some(SOCKET_POLL))?;
 
         let mut header = [0; 12];
-        require_block(&mut stream, &mut header, cancel, "rtl_tcp header")?;
+        require_block(
+            &mut stream,
+            &mut header,
+            cancel,
+            Instant::now() + SOCKET_TIMEOUT,
+            "rtl_tcp header",
+        )?;
         if &header[..4] != b"RTL0" {
             return Err("bad rtl_tcp header magic (expected RTL0)".into());
         }
         // Tuner type and gain count are advisory only; neither identifies the HF hardware path.
 
-        let direct_q = config.profile == ReceiverProfile::DirectQ;
-        receiver_command(&mut stream, 0x09, if direct_q { 2 } else { 0 })?;
-        receiver_command(&mut stream, 0x02, config.rate_hz)?;
-        receiver_command(&mut stream, 0x01, config.tuner_hz()?)?;
-        if !direct_q {
-            match config.gain {
-                Gain::Auto => receiver_command(&mut stream, 0x03, 0)?,
-                Gain::Manual(tenths_db) => {
-                    receiver_command(&mut stream, 0x03, 1)?;
-                    receiver_command(&mut stream, 0x04, tenths_db as u32)?;
-                }
-            }
-        }
-
-        receiver_command(&mut stream, 0x05, config.ppm as u32)?;
-        receiver_command(&mut stream, 0x0e, u32::from(config.bias_tee))?;
+        config.configure(&mut stream, cancel, Instant::now() + SOCKET_TIMEOUT)?;
 
         // Discard one second of configured-rate samples as a settling heuristic.
         let mut raw = vec![0; block_samples(config.rate_hz, interactive) * 2];
         let mut remaining = config.rate_hz as usize * 2;
+        // All settling chunks belong to one second of IQ, regardless of block size.
+        let settle_by = Instant::now() + SOCKET_TIMEOUT;
         while remaining > 0 {
             let count = remaining.min(raw.len());
-            require_block(&mut stream, &mut raw[..count], cancel, "startup IQ")?;
+            require_block(
+                &mut stream,
+                &mut raw[..count],
+                cancel,
+                settle_by,
+                "startup IQ",
+            )?;
             remaining -= count;
         }
 
@@ -469,33 +521,13 @@ impl IqSource for RtlSource {
 }
 
 fn connect_endpoint(endpoint: &str, cancel: &Cancel) -> Result<TcpStream> {
-    let mut last_error = None;
-    for address in endpoint.to_socket_addrs()? {
-        if cancel.is_cancelled() {
-            return Err(Cancelled.into());
+    tcp::connect(endpoint.to_owned(), cancel, Instant::now() + SOCKET_TIMEOUT).map_err(|error| {
+        if error.is::<Cancelled>() {
+            error
+        } else {
+            format!("could not connect to rtl_tcp {endpoint}: {error}").into()
         }
-        match TcpStream::connect_timeout(&address, SOCKET_IDLE) {
-            Ok(stream) => return Ok(stream),
-            Err(error) => last_error = Some(error),
-        }
-    }
-    if cancel.is_cancelled() {
-        return Err(Cancelled.into());
-    }
-    Err(format!(
-        "could not connect to rtl_tcp {endpoint}: {}",
-        last_error.map_or("no resolved address".to_string(), |error| error.to_string())
-    )
-    .into())
-}
-
-// This is private and only called with the enumerated receive configuration commands above.
-fn receiver_command(stream: &mut TcpStream, command: u8, value: u32) -> Result<()> {
-    let mut bytes = [0; 5];
-    bytes[0] = command;
-    bytes[1..].copy_from_slice(&value.to_be_bytes());
-    stream.write_all(&bytes)?;
-    Ok(())
+    })
 }
 
 fn read_tcp_block(
@@ -505,7 +537,8 @@ fn read_tcp_block(
     invert: bool,
     cancel: &Cancel,
 ) -> Result<Option<IqBlock>> {
-    let Some(count) = fill_block(stream, raw, cancel, Some(SOCKET_IDLE))? else {
+    let Some(count) = fill_block(stream, raw, cancel, Some(Instant::now() + SOCKET_TIMEOUT))?
+    else {
         return Ok(None);
     };
     if count == 0 {
@@ -544,9 +577,10 @@ fn require_block(
     stream: &mut TcpStream,
     buffer: &mut [u8],
     cancel: &Cancel,
+    deadline: Instant,
     label: &str,
 ) -> Result<()> {
-    match fill_block(stream, buffer, cancel, Some(SOCKET_IDLE))? {
+    match fill_block(stream, buffer, cancel, Some(deadline))? {
         Some(count) if count == buffer.len() => Ok(()),
         Some(_) => Err(format!("rtl_tcp closed during {label}").into()),
         None => Err(Cancelled.into()),
@@ -559,38 +593,35 @@ fn fill_block(
     reader: &mut impl Read,
     buffer: &mut [u8],
     cancel: &Cancel,
-    idle_timeout: Option<Duration>,
+    deadline: Option<Instant>,
 ) -> Result<Option<usize>> {
     let mut filled = 0;
-    let mut last_progress = Instant::now();
     while filled < buffer.len() {
         if cancel.is_cancelled() {
             return Ok(None);
         }
         let read = reader.read(&mut buffer[filled..]);
-        // An operator stop that raced a receiver EOF or error is still a stop.
-        if !matches!(read, Ok(count) if count > 0) && cancel.is_cancelled() {
+        // An operator stop that raced a receiver EOF, error or timeout is still a stop.
+        if cancel.is_cancelled() {
             return Ok(None);
+        }
+        // A trickle of bytes can keep every socket read below its poll timeout.
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(
+                "rtl_tcp read timed out. Check the receiver and network connection.".into(),
+            );
         }
         match read {
             Ok(0) => break,
-            Ok(count) => {
-                filled += count;
-                last_progress = Instant::now();
-            }
+            Ok(count) => filled += count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                ) && idle_timeout.is_some() =>
+                ) && deadline.is_some() =>
             {
-                if cancel.is_cancelled() {
-                    return Ok(None);
-                }
-                if idle_timeout.is_some_and(|timeout| last_progress.elapsed() >= timeout) {
-                    return Err("rtl_tcp read timed out without sample progress".into());
-                }
+                continue;
             }
             Err(error) => return Err(error.into()),
         }
@@ -673,7 +704,39 @@ mod tests {
     }
 
     #[test]
-    fn idle_timeout_and_cancellation() {
+    fn partial_bytes_and_interruptions_cannot_prolong_a_live_read() {
+        struct Slow(usize);
+        impl Read for Slow {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                self.0 += 1;
+                if self.0.is_multiple_of(2) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                thread::sleep(Duration::from_millis(2));
+                buffer[0] = 42;
+                Ok(1)
+            }
+        }
+
+        let cancel = Cancel::default();
+        let mut buffer = [0; 8];
+        let timeout = Duration::from_millis(5);
+        let result = fill_block(
+            &mut Slow(0),
+            &mut buffer,
+            &cancel,
+            Some(Instant::now() + timeout),
+        );
+        assert!(result.unwrap_err().to_string().contains("timed out"));
+        assert_eq!(
+            fill_block(&mut Slow(0), &mut buffer, &cancel, None).unwrap(),
+            Some(8)
+        );
+        assert_eq!(buffer, [42; 8]);
+    }
+
+    #[test]
+    fn read_timeout_and_cancellation() {
         struct Idle(Option<Cancel>);
         impl Read for Idle {
             fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
@@ -684,12 +747,12 @@ mod tests {
             }
         }
         let cancel = Cancel::default();
-        assert!(fill_block(&mut Idle(None), &mut [0; 2], &cancel, Some(Duration::ZERO)).is_err());
+        assert!(fill_block(&mut Idle(None), &mut [0; 2], &cancel, Some(Instant::now())).is_err());
         let cancelled = fill_block(
             &mut Idle(Some(cancel.clone())),
             &mut [0; 2],
             &cancel,
-            Some(SOCKET_IDLE),
+            Some(Instant::now() + SOCKET_TIMEOUT),
         )
         .unwrap();
         assert!(cancelled.is_none());
@@ -710,7 +773,12 @@ mod tests {
         for outcome in [None, Some(io::ErrorKind::ConnectionReset)] {
             let cancel = Cancel::default();
             let mut reader = CancelThen(cancel.clone(), outcome);
-            let result = fill_block(&mut reader, &mut [0; 2], &cancel, Some(SOCKET_IDLE));
+            let result = fill_block(
+                &mut reader,
+                &mut [0; 2],
+                &cancel,
+                Some(Instant::now() + SOCKET_TIMEOUT),
+            );
             assert!(result.unwrap().is_none(), "{outcome:?}");
         }
         let mut eof: &[u8] = &[];
@@ -732,6 +800,119 @@ mod tests {
             ppm: 0,
             origin_override: Some(info().start_utc),
         }
+    }
+
+    #[test]
+    fn rtl_tcp_stop_during_configuration_sends_no_more_bytes() {
+        struct Wire<'a> {
+            bytes: Vec<u8>,
+            stop_after: usize,
+            cancel: &'a Cancel,
+        }
+        impl Write for Wire<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.bytes.push(bytes[0]);
+                if self.bytes.len() == self.stop_after {
+                    self.cancel.cancel();
+                }
+                Ok(1)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut setup = config(&listener, ReceiverProfile::Converter);
+        setup.converter_offset_hz = 125_000_000;
+        setup.gain = Gain::Manual(197);
+        setup.bias_tee = true;
+        setup.ppm = -13;
+        let complete = [
+            [9, 0, 0, 0, 0],
+            [2, 0, 3, 0xa9, 0x80],
+            [1, 8, 0x49, 0xbc, 0x10],
+            [3, 0, 0, 0, 1],
+            [4, 0, 0, 0, 197],
+            [5, 0xff, 0xff, 0xff, 0xf3],
+            [14, 0, 0, 0, 1],
+        ];
+        let complete = complete.as_flattened();
+        for stop_after in 0..=complete.len() {
+            let cancel = Cancel::new();
+            if stop_after == 0 {
+                cancel.cancel();
+            }
+            let mut wire = Wire {
+                bytes: Vec::new(),
+                stop_after,
+                cancel: &cancel,
+            };
+            let result = setup.configure(&mut wire, &cancel, Instant::now() + SOCKET_TIMEOUT);
+            assert_eq!(
+                wire.bytes,
+                complete[..stop_after],
+                "Stop after {stop_after} bytes"
+            );
+            assert!(result.unwrap_err().is::<Cancelled>());
+        }
+    }
+
+    #[test]
+    fn rtl_tcp_configuration_distinguishes_interruptions_from_a_broken_socket() {
+        struct Writer {
+            bytes: Vec<u8>,
+            attempts: usize,
+            terminal: Option<io::ErrorKind>,
+        }
+        impl Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                use io::ErrorKind;
+                self.attempts += 1;
+                match self.attempts {
+                    1 => Err(ErrorKind::Interrupted.into()),
+                    3 => Err(ErrorKind::WouldBlock.into()),
+                    4 => Err(ErrorKind::TimedOut.into()),
+                    _ if self.bytes.len() == 5 => {
+                        self.terminal.map_or(Ok(0), |kind| Err(kind.into()))
+                    }
+                    _ => {
+                        let take = bytes.len().min(2);
+                        self.bytes.extend_from_slice(&bytes[..take]);
+                        Ok(take)
+                    }
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let setup = config(&listener, ReceiverProfile::DirectQ);
+        for terminal in [None, Some(io::ErrorKind::BrokenPipe)] {
+            let mut wire = Writer {
+                bytes: Vec::new(),
+                attempts: 0,
+                terminal,
+            };
+            let error = setup
+                .configure(&mut wire, &Cancel::new(), Instant::now() + SOCKET_TIMEOUT)
+                .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<io::Error>().unwrap().kind(),
+                terminal.unwrap_or(io::ErrorKind::WriteZero)
+            );
+            assert_eq!(wire.bytes, [9, 0, 0, 0, 2]);
+        }
+    }
+
+    #[test]
+    fn rtl_tcp_expired_configuration_does_not_change_the_receiver() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let setup = config(&listener, ReceiverProfile::DirectQ);
+        let mut wire = Vec::new();
+        let result = setup.configure(&mut wire, &Cancel::new(), Instant::now());
+        assert!(wire.is_empty());
+        assert_eq!(result.unwrap_err().to_string(), tcp::TIMEOUT_ERROR);
     }
 
     #[test]
@@ -764,7 +945,7 @@ mod tests {
             ]);
             let server = thread::spawn(move || {
                 let (mut socket, _) = listener.accept().unwrap();
-                socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+                socket.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
                 for fragment in [b"RT".as_slice(), b"L0\0\0\0", b"\x05\0\0\0\x1d"] {
                     socket.write_all(fragment).unwrap();
                 }
@@ -844,7 +1025,7 @@ mod tests {
         let server = thread::spawn(move || {
             for (rf, retained) in [(14_050_000, BLOCK_SAMPLES), (14_170_000, 1920)] {
                 let (mut socket, _) = listener.accept().unwrap();
-                socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+                socket.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
                 socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
                 for (id, value) in [
                     (9, 0),
@@ -915,7 +1096,7 @@ mod tests {
         let config = config(&listener, ReceiverProfile::Tuner);
         let server = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+            socket.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
             socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
             socket.read_exact(&mut [0; 30]).unwrap();
             socket.write_all(&vec![128; 480_000 + 1]).unwrap();
@@ -947,7 +1128,7 @@ mod tests {
         let signal = cancel.clone();
         let server = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+            socket.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
             socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
             socket.read_exact(&mut [0; 30]).unwrap();
             signal.cancel();
@@ -964,7 +1145,7 @@ mod tests {
         let config = config(&listener, ReceiverProfile::Tuner);
         let server = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+            socket.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
             socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
             socket.read_exact(&mut [0; 30]).unwrap();
             socket
