@@ -39,6 +39,33 @@ pub(super) fn select(
     let mut source = settings.source.take().ok_or("expected a receive source")?;
     let enabled =
         |mode| settings.decode.visible(mode) && !disabled.iter().any(|flag| flag.matches(mode));
+    // Filter this session's rows before Kiwi chooses a focus or a wideband
+    // source checks whether the selected dials fit its sampling rate.
+    let kiwi = matches!(source, Source::WebSdr { .. });
+    let rows_for = |focus| {
+        let include = |mode| Some(mode) == focus || enabled(mode);
+        let region = settings.station.iaru_region;
+        let mut rows = settings.effective_rows(region, band.meters);
+        // Unlike FT8 and FT4, Kiwi can include a fallback JS8 dial even when
+        // the profile has no row for it. An explicit disabled row suppresses it.
+        if kiwi
+            && !include(Mode::Js8)
+            && let Some(dial_hz) = band.js8_hz
+            && !rows.iter().any(|r| r.mode == Mode::Js8)
+        {
+            rows.push(WorkingFrequency {
+                region,
+                meters: band.meters,
+                mode: Mode::Js8,
+                dial_hz,
+                enabled: false,
+            });
+        }
+        for row in &mut rows {
+            row.enabled &= include(row.mode);
+        }
+        rows
+    };
     match &mut source {
         Source::File { .. } => return Err("Band presets require a live source".into()),
         Source::Ic7760 { .. } => {
@@ -50,38 +77,31 @@ pub(super) fn select(
         | Source::Soapy { freq_hz, .. }
         | Source::Driver { freq_hz, .. } => *freq_hz = band.center_hz,
         Source::WebSdr { extra_slices, .. } => {
-            // Each extra's first slice becomes its tuning focus during set_band.
-            for extra in extra_slices.iter_mut() {
+            extra_slices.retain_mut(|extra| {
+                if !extra.slices.iter().any(|slice| enabled(slice.mode)) {
+                    return false;
+                }
+                let focus = extra.slices[0].mode;
+                if !enabled(focus) {
+                    // Only a companion that fits the original focus on the new
+                    // band can take over. A missing or disabled dial stays idle.
+                    let js8 =
+                        focus == Mode::Js8 || (enabled(Mode::Js8) && tdigi_core::js8::available());
+                    let mut receiver = settings.clone();
+                    receiver.working_frequencies = rows_for(Some(focus));
+                    let Ok((_, slices)) =
+                        receiver.kiwi_slices(band.meters, Some(focus), 12_000, js8)
+                    else {
+                        return false;
+                    };
+                    extra.slices = slices;
+                }
                 extra.slices.retain(|slice| enabled(slice.mode));
-            }
-            extra_slices.retain(|extra| !extra.slices.is_empty());
+                !extra.slices.is_empty()
+            });
         }
     }
-    // Filter this session's rows before Kiwi chooses a focus or a wideband
-    // source checks whether the selected dials fit its sampling rate.
-    let region = settings.station.iaru_region;
-    settings.working_frequencies = settings.effective_rows(region, band.meters);
-    // Unlike FT8 and FT4, Kiwi can include a fallback JS8 dial even when
-    // the profile has no row for it. An explicit disabled row suppresses it.
-    if matches!(source, Source::WebSdr { .. })
-        && !enabled(Mode::Js8)
-        && let Some(dial_hz) = band.js8_hz
-        && !settings
-            .working_frequencies
-            .iter()
-            .any(|r| r.mode == Mode::Js8)
-    {
-        settings.working_frequencies.push(WorkingFrequency {
-            region,
-            meters: band.meters,
-            mode: Mode::Js8,
-            dial_hz,
-            enabled: false,
-        });
-    }
-    for row in &mut settings.working_frequencies {
-        row.enabled &= enabled(row.mode);
-    }
+    settings.working_frequencies = rows_for(None);
     settings.set_band(source, band.meters)?;
     settings.runtime()
 }
@@ -153,6 +173,109 @@ receive_plan: {kind: explicit, slices: [{name: ft8, mode: FT8, offset_hz: 0, dec
             };
             assert!(extra_slices.is_empty());
         }
+    }
+
+    #[test]
+    fn disabled_kiwi_focus_only_yields_to_a_companion_on_the_requested_band() {
+        let profile = r#"version: 1
+swl: true
+decode: {hidden_modes: [JS8Call]}
+source:
+  type: web_sdr
+  url: "ws://localhost:8073"
+  rate: 12000
+  freq_hz: 14078500
+  opted_in: true
+  extra_slices:
+    - url: "ws://127.0.0.1:8074"
+      center_hz: 14078500
+      slices:
+        - {name: ft4, mode: FT4, decoder: jt9, offset_hz: 1500}
+        - {name: ft8, mode: FT8, decoder: jt9, offset_hz: -4500}
+receive_plan: {kind: kiwi, meters: 20, focus: FT8}
+"#;
+        let hidden = profile.replace("[JS8Call]", "[FT4, JS8Call]").replace(
+            "kind: kiwi, meters: 20, focus: FT8",
+            "kind: explicit, slices: [{name: ft8, mode: FT8, decoder: jt9, offset_hz: -4500}]",
+        );
+        for (yaml, flags) in [(profile, &[ModeArg::Ft4][..]), (hidden.as_str(), &[])] {
+            let settings = Settings::parse(yaml).unwrap();
+            for (meters, dial, custom, overlap) in [
+                (20, 14_074_000, None, true),
+                (40, 7_074_000, None, false),
+                (160, 1_840_000, None, false),
+                (40, 7_074_000, Some(true), true),
+                (40, 7_074_000, Some(false), false),
+            ] {
+                let mut settings = settings.clone();
+                if let Some(enabled) = custom {
+                    settings.working_frequencies.push(WorkingFrequency {
+                        region: settings.station.iaru_region,
+                        meters,
+                        mode: Mode::Ft4,
+                        dial_hz: 7_076_000,
+                        enabled,
+                    });
+                }
+                let plan = select(settings, bands::preset(meters).unwrap(), flags).unwrap();
+                assert_eq!(plan.source.rate_and_center(), (12_000, dial + 1500));
+                assert_eq!(plan.slices.len(), 1);
+                assert_eq!(plan.slices[0].mode, Mode::Ft8);
+                assert_eq!(plan.slices[0].offset_hz, -1500);
+                let Source::WebSdr { extra_slices, .. } = plan.source else {
+                    panic!("expected KiwiSDR");
+                };
+                assert_eq!(
+                    extra_slices.len(),
+                    usize::from(overlap),
+                    "{meters}m {custom:?}"
+                );
+                if let Some(extra) = extra_slices.first() {
+                    assert_eq!(extra.center_hz, dial + 1500);
+                    assert_eq!(extra.slices.len(), 1);
+                    assert_eq!(extra.slices[0].mode, Mode::Ft8);
+                    assert_eq!(extra.slices[0].offset_hz, -1500);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_ft8_cannot_displace_a_visible_ft4_companion() {
+        let settings = Settings::parse(
+            r#"version: 1
+swl: true
+source:
+  type: web_sdr
+  url: "ws://localhost:8073"
+  rate: 12000
+  freq_hz: 14078500
+  opted_in: true
+  extra_slices:
+    - url: "ws://127.0.0.1:8074"
+      center_hz: 14078500
+      slices:
+        - {name: js8, mode: JS8Call, decoder: js8call, offset_hz: -500}
+        - {name: ft4, mode: FT4, decoder: jt9, offset_hz: 1500}
+working_frequencies: [{region: 3, meters: 40, mode: FT4, dial_hz: 7083000, enabled: true}]
+receive_plan: {kind: explicit, slices: [{name: ft4, mode: FT4, decoder: jt9, offset_hz: 1500}]}
+"#,
+        )
+        .unwrap();
+        let plan = select(
+            settings,
+            preset("40").unwrap(),
+            &[ModeArg::Ft8, ModeArg::Js8call],
+        )
+        .unwrap();
+        let Source::WebSdr { extra_slices, .. } = plan.source else {
+            panic!("expected KiwiSDR");
+        };
+        assert_eq!(extra_slices.len(), 1);
+        let extra = &extra_slices[0];
+        assert_eq!(extra.slices.len(), 1);
+        assert_eq!(extra.slices[0].mode, Mode::Ft4);
+        assert_eq!(extra.center_hz + extra.slices[0].offset_hz, 7_083_000);
     }
 
     #[test]
