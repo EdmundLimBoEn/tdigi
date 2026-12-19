@@ -1194,6 +1194,11 @@ fn reload_preserves_legacy_receiver_through_first_apply() {
     controller.configure_startup(path.clone());
     let startup = controller.settings_view();
     check_receiver(&startup.settings);
+    fs::remove_file(&legacy).unwrap();
+    assert_eq!(controller.reload_settings().unwrap_err().code, "Config");
+    assert_eq!(controller.settings_view().revision, startup.revision);
+    check_receiver(&controller.settings_view().settings);
+    fs::write(&legacy, saved.to_string()).unwrap();
     controller.reload_settings().unwrap();
     let mut view = controller.settings_view();
     check_receiver(&view.settings);
