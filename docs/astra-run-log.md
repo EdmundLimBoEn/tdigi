@@ -101,7 +101,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#52 IC-705 CI-V](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 383 | 319 / 63 / 391 | 32 CI-V/Icom tests and a serial pseudo-terminal. All 30 split-frame cases returned the right reply without losing an earlier frame. |
 | [#53 rigctld deadlines](https://github.com/EdmundLimBoEn/tdigi/pull/53) | `7a47238` | 371 | 307 / 63 / 379 | Three slow operations timed out, the next read reconnected, and a real Hamlib dummy round trip passed. |
 | [#54 Stalled-worker test](https://github.com/EdmundLimBoEn/tdigi/pull/54) | `7a47238` | 370 | 306 / 63 / 378 | 10 debug and 80 release runs passed, including 56 on one loaded CPU. Six more loaded runs passed for the held spectrum observer. |
-| [#55 CLI WSJT-X UDP](https://github.com/EdmundLimBoEn/tdigi/pull/55) | `7a47238` | 371 | 314 / 56 / 379 | Matched the four FT8/FT4 messages and status on loopback, saw Close on Ctrl-C and injected send failures. Seven desktop tests moved to core. |
+| [#55 CLI WSJT-X UDP](https://github.com/EdmundLimBoEn/tdigi/pull/55) | `7a47238` | 372 | 315 / 56 / 380 | Four FT8/FT4 decodes, status and Close on loopback. Checked mapped IPv4, TTL 7, Ctrl-C and injected send failures. Seven desktop tests moved to core. |
 | [#56 Loopback timing](https://github.com/EdmundLimBoEn/tdigi/pull/56) | `7a47238` | 371 | 307 / 63 / 379 | All 15 controller tests passed. The panic case passed 100 loaded runs and 10 paired thread-delay trials. |
 | [#57 Stalled audio](https://github.com/EdmundLimBoEn/tdigi/pull/57) | `7a47238` | 372 | 306 / 63 / 380 | A real ALSA input with a stalled FIFO timed out in 5.83 s. Ctrl-C during a blocked read returned in 1.05 s. |
 | [#58 ADIF timestamps](https://github.com/EdmundLimBoEn/tdigi/pull/58) | `7a47238` | 372 | 308 / 63 / 380 | 15,442 date and time cases agreed with Python. An invalid replacement left both the old file and the in-memory contacts intact. |
@@ -1045,9 +1045,25 @@ and the full JavaScript suite. Individual PRs give the test counts.
   country lookups fell from 160.56 ms to 75.21 ms median across
   eleven alternating pairs. Limited per-call state tracking to the
   calls being queried. Kept confirmations across the whole logbook.
+- **19 Dec, #55 updated at `fc15746`.** Mapped IPv4 addresses now
+  use IPv4 validation and TTL. Rejected the mapped unspecified address,
+  checked multicast options without sending multicast and confirmed
+  two dials and both Close packets on loopback. Repeated the full
+  local checks. Desktop settings have a separate validation path.
+- **19 Dec, live band changes.** A stalled decoder launch held the
+  desktop locks and delayed Stop. Replacing its symlink mid-session
+  also changed the dial to 7.074 MHz despite losing the original
+  decoder. With reuse of the selected path, the virtual receiver
+  stayed at 14.074 MHz and Stop responded during the next probe.
+- **19 Dec, CI.** All ten checks passed on #100. On #101 the
+  Apple Silicon job hit the existing extra-slot fixture failure, as on
+  #87. The fixture repair is separate in #61. On #102 Apple Silicon
+  stopped at the pinned WS source fetch with HTTP 503, the same
+  upstream error seen earlier on #52. Investigating the download
+  path without changing CI or relaxing the digest check.
 
 ## Next
 
-Check #55's CLI changes, run the two independent award fixes
-through the workspace and exercise the JS8 setup errors. Revisit
-the failed AppImage download on #52.
+Finish the independent award and JS8 checks. Exercise live band
+changes and capture cancellation, then verify the CI-V address limits.
+Revisit the AppImage download on #52.
