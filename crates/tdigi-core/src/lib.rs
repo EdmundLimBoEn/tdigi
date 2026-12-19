@@ -11,6 +11,7 @@ pub mod dxcc;
 pub mod js8;
 pub mod listen;
 pub mod radio;
+pub mod regular_file;
 pub mod reporter;
 pub mod session;
 pub mod settings;
