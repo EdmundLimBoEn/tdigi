@@ -306,6 +306,7 @@ impl<T: Transport> Ic7760<T> {
 
     /// Read unsolicited CI-V traffic while no command is in flight.
     pub fn poll_broadcast(&mut self, deadline: Instant) -> Result<Option<Frame>> {
+        self.session.ensure_ready()?;
         if let Some(frame) = self.broadcasts.pop_front() {
             return Ok(Some(frame));
         }
@@ -373,13 +374,24 @@ impl<T: Transport> Ic7760<T> {
         }
     }
 
-    fn read(&mut self, command: &[u8]) -> Result<Vec<u8>> {
-        let frame = self.exchange(
-            command,
-            ExpectedReply::Data(command.to_vec()),
-            Instant::now() + Duration::from_secs(2),
-        )?;
-        Ok(frame.body[command.len()..].to_vec())
+    fn read_checked<V>(
+        &mut self,
+        command: &[u8],
+        decode: impl FnOnce(&[u8]) -> Result<V>,
+    ) -> Result<V> {
+        self.read_checked_before(command, Instant::now() + Duration::from_secs(2), decode)
+    }
+
+    fn read_checked_before<V>(
+        &mut self,
+        command: &[u8],
+        deadline: Instant,
+        decode: impl FnOnce(&[u8]) -> Result<V>,
+    ) -> Result<V> {
+        let frame = self.exchange(command, ExpectedReply::Data(command.to_vec()), deadline)?;
+        // A malformed matching frame can precede the real reply. CI-V has no
+        // request ID to distinguish that late answer from the next reading.
+        decode(&frame.body[command.len()..]).inspect_err(|_| self.session.invalidate())
     }
 
     fn set(&mut self, command: &[u8]) -> Result<()> {
@@ -397,45 +409,39 @@ impl<T: Transport> Ic7760<T> {
     }
 
     fn tx_active_before(&mut self, deadline: Instant) -> Result<bool> {
-        let frame = self.exchange(
-            &[0x1c, 0x00],
-            ExpectedReply::Data(vec![0x1c, 0x00]),
-            deadline,
-        )?;
-        match frame.body.as_slice() {
-            [0x1c, 0x00, 0] => Ok(false),
-            [0x1c, 0x00, 1] => Ok(true),
-            _ => Err("invalid IC-7760 transmit status".into()),
-        }
+        self.read_checked_before(&[0x1c, 0x00], deadline, decode_tx_active)
     }
 
     pub fn frequency(&mut self, receiver: &ReceiverId) -> Result<u64> {
-        let bytes = self.read(&[0x25, receiver_byte(receiver)?])?;
-        Ok(civ::decode_frequency(&bytes)?)
+        self.read_checked(&[0x25, receiver_byte(receiver)?], decode_frequency)
     }
 
     pub fn set_frequency_for(&mut self, receiver: &ReceiverId, hz: u64) -> Result<()> {
         let mut cmd = vec![0x25, receiver_byte(receiver)?];
-        cmd.extend(civ::encode_frequency(hz)?);
+        cmd.extend(civ::encode_frequency(receive_frequency(hz)?)?);
         self.set(&cmd)
     }
 
     pub fn read_mode(&mut self, receiver: &ReceiverId) -> Result<ReceiverState> {
-        let bytes = self.read(&[0x26, receiver_byte(receiver)?])?;
-        if bytes.len() != 3 || bytes[1] > 3 || !(1..=3).contains(&bytes[2]) {
-            return Err("invalid IC-7760 mode response".into());
-        }
+        let (mode, data, filter) =
+            self.read_checked(&[0x26, receiver_byte(receiver)?], |bytes| {
+                let [mode, data, filter @ 1..=3] = bytes else {
+                    return Err("invalid IC-7760 mode response".into());
+                };
+                let data = match data {
+                    0 => DataMode::Off,
+                    1 => DataMode::Data1,
+                    2 => DataMode::Data2,
+                    3 => DataMode::Data3,
+                    _ => return Err("invalid IC-7760 mode response".into()),
+                };
+                Ok((mode_name(*mode)?, data, *filter))
+            })?;
         Ok(ReceiverState {
             frequency_hz: self.frequency(receiver)?,
-            mode: mode_name(bytes[0])?.into(),
-            data_mode: Some(match bytes[1] {
-                0 => DataMode::Off,
-                1 => DataMode::Data1,
-                2 => DataMode::Data2,
-                3 => DataMode::Data3,
-                _ => unreachable!(),
-            }),
-            filter: Some(bytes[2]),
+            mode: mode.into(),
+            data_mode: Some(data),
+            filter: Some(filter),
         })
     }
 
@@ -463,11 +469,11 @@ impl<T: Transport> Ic7760<T> {
     }
 
     pub fn dual_watch(&mut self) -> Result<bool> {
-        match self.read(&[0x07, 0xc2])?.as_slice() {
+        self.read_checked(&[0x07, 0xc2], |bytes| match bytes {
             [0] => Ok(false),
             [1] => Ok(true),
             _ => Err("invalid IC-7760 dual-watch status".into()),
-        }
+        })
     }
 
     pub fn select_receiver(&mut self, receiver: &ReceiverId) -> Result<()> {
@@ -475,7 +481,7 @@ impl<T: Transport> Ic7760<T> {
     }
 
     pub fn power(&mut self) -> Result<u8> {
-        let value = decode_level(&self.read(&[0x14, 0x0a])?)?;
+        let value = self.read_checked(&[0x14, 0x0a], decode_level)?;
         u8::try_from(value).map_err(|_| "invalid RF power level".into())
     }
 
@@ -485,11 +491,7 @@ impl<T: Transport> Ic7760<T> {
     }
 
     pub fn tx_active(&mut self) -> Result<bool> {
-        match self.read(&[0x1c, 0x00])?.as_slice() {
-            [0] => Ok(false),
-            [1] => Ok(true),
-            _ => Err("invalid IC-7760 transmit status".into()),
-        }
+        self.read_checked(&[0x1c, 0x00], decode_tx_active)
     }
 
     /// This timeout applies to CI-V-initiated TX, not USB SEND on RTS/DTR.
@@ -612,7 +614,11 @@ impl<T: PttTransport> PttHandle<T> {
                 return Err("radio already reports TX".into());
             }
             radio.configure_civ_timeout(1)?;
-            if radio.read(&[0x1a, 0x05, 0x00, 0x56])?.as_slice() != [1] {
+            let timeout = radio.read_checked(&[0x1a, 0x05, 0x00, 0x56], |bytes| match bytes {
+                [value @ 0..=5] => Ok(*value),
+                _ => Err("CI-V TX timeout was not confirmed".into()),
+            })?;
+            if timeout != 1 {
                 return Err("CI-V TX timeout was not confirmed".into());
             }
             allocate_ptt_controller_id()
@@ -700,10 +706,10 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
             return Err("PTT permit invalidated".into());
         }
         if let Some(expected) = self.inner.expected_dial {
-            let split = radio.exchange(&[0x0f], ExpectedReply::Data(vec![0x0f]), deadline)?;
-            let frequency = radio.exchange(&[0x03], ExpectedReply::Data(vec![0x03]), deadline)?;
-            if split.body.as_slice() != [0x0f, 0]
-                || civ::decode_frequency(&frequency.body[1..])? != expected
+            let split = radio.read_checked_before(&[0x0f], deadline, |bytes| {
+                decode_split(bytes).map_err(|_| crate::transmit::text::BAND_UNAVAILABLE.into())
+            })?;
+            if split || radio.read_checked_before(&[0x03], deadline, decode_frequency)? != expected
             {
                 return Err(crate::transmit::text::BAND_UNAVAILABLE.into());
             }
@@ -748,6 +754,33 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
         }
         self.inner.known_released.store(true, Ordering::Release);
         Ok(())
+    }
+}
+
+fn receive_frequency(hz: u64) -> Result<u64> {
+    if !(30_000..=60_000_000).contains(&hz) {
+        return Err("The IC-7760 receive frequency must be between 30 kHz and 60 MHz.".into());
+    }
+    Ok(hz)
+}
+
+fn decode_frequency(bytes: &[u8]) -> Result<u64> {
+    receive_frequency(civ::decode_frequency(bytes)?)
+}
+
+fn decode_split(bytes: &[u8]) -> Result<bool> {
+    match bytes {
+        [0] => Ok(false),
+        [1] => Ok(true),
+        _ => Err("invalid split setting".into()),
+    }
+}
+
+fn decode_tx_active(bytes: &[u8]) -> Result<bool> {
+    match bytes {
+        [0] => Ok(false),
+        [1] => Ok(true),
+        _ => Err("invalid IC-7760 transmit status".into()),
     }
 }
 
@@ -823,10 +856,11 @@ impl<T: Transport> ReceiverControl for Ic7760<T> {
 
 impl<T: Transport> MeterControl for Ic7760<T> {
     fn meters(&mut self, receiver: &ReceiverId) -> Result<Meters> {
-        let signal = decode_level(&self.read(&[0x29, receiver_byte(receiver)?, 0x15, 0x02])?)?;
-        let power = decode_level(&self.read(&[0x15, 0x11])?)?;
-        let swr = decode_level(&self.read(&[0x15, 0x12])?)?;
-        let alc = decode_level(&self.read(&[0x15, 0x13])?)?;
+        let signal =
+            self.read_checked(&[0x29, receiver_byte(receiver)?, 0x15, 0x02], decode_level)?;
+        let power = self.read_checked(&[0x15, 0x11], decode_level)?;
+        let swr = self.read_checked(&[0x15, 0x12], decode_level)?;
+        let alc = self.read_checked(&[0x15, 0x13], decode_level)?;
         Ok(Meters {
             signal: Some(signal.into()),
             power: Some(power.into()),
@@ -838,17 +872,13 @@ impl<T: Transport> MeterControl for Ic7760<T> {
 
 impl<T: Transport> RigControl for Ic7760<T> {
     fn state(&mut self) -> Result<RigState> {
-        let selected = match self.read(&[0x07, 0xd2])?.as_slice() {
-            [0] => MAIN,
-            [1] => SUB,
-            _ => return Err("invalid selected receiver".into()),
-        };
+        let selected = self.read_checked(&[0x07, 0xd2], |bytes| match bytes {
+            [0] => Ok(MAIN),
+            [1] => Ok(SUB),
+            _ => Err("invalid selected receiver".into()),
+        })?;
         let state = self.read_mode(&ReceiverId(selected.into()))?;
-        let split = match self.read(&[0x0f])?.as_slice() {
-            [0] => false,
-            [1] => true,
-            _ => return Err("invalid split setting".into()),
-        };
+        let split = self.read_checked(&[0x0f], decode_split)?;
         Ok(RigState {
             frequency_hz: state.frequency_hz,
             mode: state.mode,
@@ -862,7 +892,7 @@ impl<T: Transport> RigControl for Ic7760<T> {
     }
     fn set_frequency(&mut self, hz: u64) -> Result<()> {
         let mut cmd = vec![0x05];
-        cmd.extend(civ::encode_frequency(hz)?);
+        cmd.extend(civ::encode_frequency(receive_frequency(hz)?)?);
         self.set(&cmd)
     }
     fn set_mode(&mut self, mode: &str) -> Result<()> {
