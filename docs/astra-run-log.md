@@ -1095,9 +1095,36 @@ and the full JavaScript suite. Individual PRs give the test counts.
   All local checks passed at `a93816e`. A separate single-CPU run
   reduced CPU time for the 500-call batch from 265.39 to 129.98 ms.
   The measurements exclude rendering and time waiting for the lock.
+- **19 Dec, ADIF transaction.** Importing one contact into a synthetic
+  logbook of 100,000 QRZ contacts allocated 41,779,648 extra bytes at
+  peak. One staging copy and buffered output brought this to 20,898,025.
+  Linux reported 1,778 write calls during the import, down from 7,600,095.
+  Forced a final write failure with a process file-size limit. The old
+  bytes and contacts survived, as they also did on a conflicting batch.
+- **19 Dec, CQ display filter.** The CLI and desktop agree on all 25
+  characters accepted immediately after `CQ` across 1,112,064 Unicode
+  scalar values. JS8 metadata overrides the text on both paths. Combined
+  replay kept the two calling stations from four messages with zero
+  dropped slots. The filter must run after UDP forwarding with #55.
+- **19 Dec, duplicate award sources.** Confirmed in core and the desktop
+  that clearing QRZ could silently remove an earlier ADIF contact from
+  a file with the same source name twice. Checking the file reader
+  against equivalent spellings and legacy source names.
+- **19 Dec, saving a damaged logbook.** All 736 name and escape
+  combinations passed with the reader guard. The desktop refused
+  QRZ clear and replacement, leaving the damaged file byte-identical.
+  A clean logbook still retained the ADIF copy after QRZ clear. The
+  existing desktop message suggests checking storage permissions,
+  so the PR will also explain how to identify duplicate keys.
+- **19 Dec, another test timeout.** On the JS8 diagnostic branch,
+  the desktop opt-out test timed out after Apply resumed. Reproduced
+  at the same line on unmodified main by delaying each `fsync` by
+  400 ms. Six syncs and a restart shared a two-second deadline.
+  Isolating this test repair from JS8. Keep the deadline for closing
+  the local gate and verify the file on return from revocation.
 
 ## Next
 
-Verify invalid CI-V address handling, JS8 setup errors and superseded
-award replies in the workspace. Test transaction failure and duplicate
-source names in independent logbook branches.
+Continue the running workspace checks and stress the desktop opt-out
+test with delayed writes and a simulated collector. Next check DXCC
+highlighting and cancellation during jt9 startup.
