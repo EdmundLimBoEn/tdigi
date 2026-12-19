@@ -20,8 +20,8 @@ pub struct HeaderState {
 
 impl HeaderState {
     pub fn observe_field(&mut self, name: &str) {
-        // Reject fields we use for contacts, while accepting unknown header
-        // extensions from other loggers.
+        // QRZ puts its log ID, first confirmation date and current status
+        // on contacts. Unknown header extensions remain valid.
         const CONTACT_FIELDS: &[&str] = &[
             "CALL",
             "QSO_DATE",
@@ -38,6 +38,8 @@ impl HeaderState {
             "CQZ",
             "GRIDSQUARE",
             "APP_QRZLOG_LOGID",
+            "APP_QRZLOG_STATUS",
+            "APP_QRZLOG_QSLDATE",
         ];
         if !self.closed
             && CONTACT_FIELDS
@@ -327,6 +329,8 @@ mod tests {
             lead,
             "<DXCC:1>0",
             "<LoTw_Qsl_Rcvd:1>Y",
+            "<app_qrzlog_status:1>C",
+            "<App_Qrzlog_QslDate:8>20261211",
             "<state:2>CT",
             "<SUBMODE:3>FT4",
         ] {

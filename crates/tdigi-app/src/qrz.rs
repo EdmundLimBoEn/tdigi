@@ -492,6 +492,8 @@ mod tests {
         for first in [
             "<call:4>W1AW",
             "<APP_QRZLOG_LOGID:1>1",
+            "<App_QrzLog_Status:1>C",
+            "<APP_QRZLOG_QSLDATE:8>20261211",
             "<QSL_RCVD:1>Y",
             header,
         ] {
