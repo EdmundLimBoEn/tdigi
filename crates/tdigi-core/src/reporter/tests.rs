@@ -474,6 +474,31 @@ fn dns_error_retry_and_expiry() {
 }
 
 #[test]
+fn re_enabling_does_not_send_spots_pending_at_revocation() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let (reporter, clock) = fake_reporter(Box::new(move || Ok(vec![address])), QUEUE_LIMIT);
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.set_session_live(true);
+    reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE)));
+    assert_eq!(reporter.status().queued, 1);
+    advance(&reporter, &clock, 299);
+    reporter.configure(None).unwrap();
+    assert_eq!(reporter.status().dropped, 1);
+    assert_eq!(reporter.status().queued, 0);
+
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.on_event(&event(0, decode("CQ K2ABC FN31", BASE + 299)));
+    advance(&reporter, &clock, 599);
+    let (packet, _) = receive(&listener);
+    assert!(packet.windows(5).any(|bytes| bytes == b"K2ABC"));
+    assert!(!packet.windows(4).any(|bytes| bytes == b"W1AW"));
+    wait(&reporter, |status| status.sent == 1);
+    assert_eq!(reporter.status().queued, 0);
+}
+
+#[test]
 fn revoke_while_dns_is_blocked() {
     let listener = socket();
     let address = listener.local_addr().unwrap();

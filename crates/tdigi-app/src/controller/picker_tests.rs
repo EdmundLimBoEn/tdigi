@@ -963,9 +963,7 @@ fn dedicated_revoke_wins_during_apply() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("config.yaml");
     let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    listener
-        .set_read_timeout(Some(Duration::from_millis(600)))
-        .unwrap();
+    listener.set_nonblocking(true).unwrap();
     let controller = Controller::default().with_settings_smoke(true);
     controller
         .set_loopback_reporter(listener.local_addr().unwrap())
@@ -994,6 +992,38 @@ fn dedicated_revoke_wins_during_apply() {
         dial_hz: 14_074_000,
         offset_hz: Some(24_000),
     }));
+    assert!(reporter.status().eligible);
+    candidate.station.antenna = "New antenna".into();
+    let (held, writing) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let apply = controller.clone();
+    let writer = thread::spawn(move || {
+        apply.apply_settings_with(2, candidate, || {
+            held.send(()).unwrap();
+            resume.recv().unwrap();
+        })
+    });
+    writing.recv().unwrap();
+
+    let inner = controller.0.lock().unwrap();
+    let revoke = controller.clone();
+    let disabler = thread::spawn(move || revoke.revoke_reporting());
+    // Only closing the local gate is time-sensitive. No disk I/O can start
+    // until this thread lets Apply continue.
+    let (inner, _) = controller
+        .1
+        .wait_timeout_while(inner, Duration::from_secs(2), |inner| {
+            inner.settings.reporting.psk_reporter.enabled
+        })
+        .unwrap();
+    assert!(!inner.settings.reporting.psk_reporter.enabled);
+    assert!(inner.writing_settings);
+    assert!(!disabler.is_finished());
+    drop(inner);
+    assert!(!reporter.status().enabled);
+    assert!(!reporter.status().eligible);
+    // An event from the still-live session must be rejected even while
+    // revocation is waiting for the file.
     reporter.on_event(&SessionEvent::DecodeInEpoch {
         context: RfContext {
             receiver_id: "test".into(),
@@ -1016,48 +1046,30 @@ fn dedicated_revoke_wins_during_apply() {
             js8: None,
         }),
     });
-    assert_eq!(reporter.status().queued, 1);
-    candidate.station.antenna = "New antenna".into();
-    let (held, writing) = std::sync::mpsc::channel();
-    let (release, resume) = std::sync::mpsc::channel();
-    let apply = controller.clone();
-    let writer = thread::spawn(move || {
-        apply.apply_settings_with(2, candidate, || {
-            held.send(()).unwrap();
-            resume.recv().unwrap();
-        })
-    });
-    writing.recv_timeout(Duration::from_secs(2)).unwrap();
-    let revoke = controller.clone();
-    let reopened_path = path.clone();
-    let (done, completed) = std::sync::mpsc::channel();
-    let disabler = thread::spawn(move || {
-        revoke.revoke_reporting().unwrap();
-        let fresh = Controller::default().with_offline_reporter(true);
-        fresh.configure_startup(reopened_path);
-        done.send(fresh.settings_view().reporter.enabled).unwrap();
-    });
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while controller.settings_view().reporter.enabled && Instant::now() < deadline {
-        thread::yield_now();
-    }
-    assert!(!controller.settings_view().reporter.enabled);
-    assert!(completed.recv_timeout(Duration::from_millis(100)).is_err());
+    assert_eq!(reporter.status().queued, 0);
     release.send(()).unwrap();
-    assert!(!completed.recv_timeout(Duration::from_secs(2)).unwrap());
-    disabler.join().unwrap();
+    disabler.join().unwrap().unwrap();
+
+    // Acknowledgement promises a durable opt-out even before joining Apply.
+    let fresh = Controller::default()
+        .with_settings_smoke(true)
+        .with_offline_reporter(true);
+    fresh.configure_startup(path.clone());
+    let reopened = fresh.settings_view();
+    assert!(reopened.error.is_none(), "{:?}", reopened.error);
+    assert_eq!(reopened.settings.station.antenna, "New antenna");
+    assert!(!reopened.settings.reporting.psk_reporter.enabled);
+    assert!(!reopened.reporter.enabled);
     writer.join().unwrap().unwrap();
     assert!(!controller.settings_view().reporter.enabled);
-    assert!(listener.recv(&mut [0; 952]).is_err());
-    assert_eq!(reporter.status().queued, 0);
-    assert!(
-        !SettingsFile::load(&path)
-            .unwrap()
-            .settings
-            .reporting
-            .psk_reporter
-            .enabled
+    assert_eq!(reporter.status().sent, 0);
+    assert_eq!(
+        listener.recv(&mut [0; 952]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
     );
+    let saved = SettingsFile::load(&path).unwrap().settings;
+    assert_eq!(saved.station.antenna, "New antenna");
+    assert!(!saved.reporting.psk_reporter.enabled);
 }
 
 #[test]
