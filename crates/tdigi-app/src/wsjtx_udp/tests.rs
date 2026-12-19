@@ -87,6 +87,71 @@ fn disabled_planner_emits_nothing() {
     assert!(planner.logged(&qso()).is_empty());
 }
 
+fn assert_logged_client(planner: &mut Planner, contact: &LoggedQso, id: &str) {
+    let headers: Vec<_> = planner
+        .logged(contact)
+        .iter()
+        .map(|out| header(&encode::encode(&out.id, &out.message).unwrap()))
+        .collect();
+    assert_eq!(
+        headers,
+        [(2, 5, id.to_owned()), (2, 12, id.to_owned())],
+        "{contact:?}"
+    );
+}
+
+#[test]
+fn logged_packets_follow_the_contact_band_in_either_slice_order() {
+    let mut forty = qso();
+    forty.tx_frequency_hz = 7_075_022;
+    for (first, second, twenty_id, forty_id) in [
+        (14_074_000, 7_074_000, "TDIGI", "TDIGI-2"),
+        (7_074_000, 14_074_000, "TDIGI-2", "TDIGI"),
+    ] {
+        let mut planner = Planner::default();
+        planner.configure(Some(config(target())));
+        planner.begin_session(true);
+        planner.slice("a", first, Mode::Ft8);
+        planner.slice("b", second, Mode::Ft8);
+
+        assert_logged_client(&mut planner, &qso(), twenty_id);
+        assert_logged_client(&mut planner, &forty, forty_id);
+    }
+}
+
+#[test]
+fn logged_packets_keep_the_first_mode_match_for_unknown_or_ambiguous_bands() {
+    let mut planner = Planner::default();
+    planner.configure(Some(config(target())));
+    planner.slice("a", 14_073_000, Mode::Ft8);
+    planner.slice("b", 12_000_000, Mode::Ft8);
+    let mut unknown = qso();
+    unknown.tx_frequency_hz = 12_001_022;
+    assert_logged_client(&mut planner, &unknown, "TDIGI");
+
+    planner.slice("b", 14_074_000, Mode::Ft8);
+    assert_logged_client(&mut planner, &qso(), "TDIGI");
+
+    // Both 20 m candidates now come after the first FT8 slice.
+    planner.slice("a", 7_074_000, Mode::Ft8);
+    planner.slice("c", 14_075_000, Mode::Ft8);
+    assert_logged_client(&mut planner, &qso(), "TDIGI");
+}
+
+#[test]
+fn logged_packets_fall_back_to_mode_then_the_configured_id() {
+    let mut planner = Planner::default();
+    planner.configure(Some(config(target())));
+    planner.slice("a", 14_080_000, Mode::Ft4);
+    planner.slice("b", 7_074_000, Mode::Ft8);
+    assert_logged_client(&mut planner, &qso(), "TDIGI-2");
+
+    let mut cw = qso();
+    cw.mode = Mode::Cw;
+    cw.tx_frequency_hz = 7_030_000;
+    assert_logged_client(&mut planner, &cw, "TDIGI");
+}
+
 #[test]
 fn status_precedes_first_decode_and_follows_dial_changes() {
     let mut planner = Planner::default();
