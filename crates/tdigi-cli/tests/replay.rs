@@ -289,6 +289,11 @@ fn assert_combined_slice_status(config: &Path, jt9: &Path, default: &[u8]) {
     let (states, other): (Vec<_>, Vec<_>) = stderr
         .lines()
         .partition(|line| line.starts_with("slice status:"));
+    let (totals, other) = other.split_last().unwrap();
+    assert_eq!(
+        *totals,
+        "capture: samples=3600000 lost_samples=0 overflows=0 unknown_gaps=0"
+    );
     assert_eq!(other, default.lines().collect::<Vec<_>>());
     assert_eq!(states.len(), 4);
     for (name, dial) in [("ft8", 14_074_000), ("ft4", 14_080_000)] {
@@ -343,13 +348,17 @@ slices:
     assert!(output.stdout.is_empty());
     assert!(!stderr.contains("disabled") && !stderr.contains('\x1b'));
     let lines: Vec<_> = stderr.lines().collect();
-    assert_eq!(lines.len(), 3, "{stderr}");
+    assert_eq!(lines.len(), 4, "{stderr}");
     assert!(lines[1].starts_with(r#"slice status: "A\"\\\n\u{1b}[31m測"#));
     assert!(lines[1].ends_with(r#"…" CW dial=7009500 Hz epoch=0 (Capture ended)"#));
     assert!(lines[1].len() < 512);
     assert_eq!(
         lines[2],
         "SWL: decoded 0 slots, dropped 0, clipped 0 samples"
+    );
+    assert_eq!(
+        lines[3],
+        "capture: samples=0 lost_samples=0 overflows=0 unknown_gaps=0"
     );
 }
 
@@ -380,6 +389,10 @@ fn slice_status_live_reports_capture_end_on_disconnect() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(!output.status.success() && output.stdout.is_empty());
     assert!(stderr.contains("live IQ source disconnected"), "{stderr}");
+    assert!(
+        stderr.contains("capture: samples=1 lost_samples=0 overflows=0 unknown_gaps=0"),
+        "{stderr}"
+    );
     server.join().unwrap();
     // Live delivery can replace a pending Capturing event with Capture ended.
     assert_eq!(

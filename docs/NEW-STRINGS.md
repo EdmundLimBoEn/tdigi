@@ -760,6 +760,7 @@ Historical key tables above now omit the obsolete untranslated-key prefix.
 | WebSDR receiver | `url=[redacted]`, `kiwi{number}` | Startup and connection labels with slice status enabled. |
 | State labels | Capturing, Gap, Capture ended, Outside usable span, Centre unverified | Current capture state for the named slice. |
 | Field markers | `…`, `[redacted]` | Long text is shortened. Recognized URLs and credential fields are hidden. |
+| Capture totals | `capture: samples={received} lost_samples={measured loss} overflows={overflows} unknown_gaps={gaps of unknown length}` | Final input counters with slice status enabled. |
 | Multi-Kiwi warnings | `warning: {diagnostic}` | Reuses the single-receiver warning text with or without the flag. With slice status on, the existing SWL summary also covers multi-Kiwi. |
 
 ## Decode visibility and DX information

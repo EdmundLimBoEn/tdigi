@@ -102,6 +102,13 @@ pub(super) fn summary(stats: &SessionStats, show_status: bool, mut stderr: impl 
             );
         }
     }
+    if show_status {
+        let _ = writeln!(
+            stderr,
+            "capture: samples={} lost_samples={} overflows={} unknown_gaps={}",
+            stats.captured_samples, stats.dropped_samples, stats.overflows, stats.unknown_gaps
+        );
+    }
 }
 
 // Both profile names and helper stderr are untrusted terminal input.
@@ -189,7 +196,7 @@ mod tests {
         delivery_warnings(&stats, true, &mut out);
         summary(&stats, true, &mut out);
         let text = String::from_utf8(out).unwrap();
-        assert_eq!(text.lines().count(), 4);
+        assert_eq!(text.lines().count(), 5);
         assert!(text.contains(r"7 overloaded live CW events on slice CW\nforged"));
         assert!(!text.contains("private"));
         assert!(text.contains("slice [redacted]: dropped 0 queued slots, 1 decoder failures"));

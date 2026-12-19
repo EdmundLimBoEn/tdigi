@@ -511,7 +511,11 @@ fn run(cli: Cli) -> Result<()> {
                 },
                 None,
             );
-            slice_status::delivery_warnings(&progress.snapshot(), show_status, &mut stderr);
+            let observed = progress.snapshot();
+            slice_status::delivery_warnings(&observed, show_status, &mut stderr);
+            if show_status && result.is_err() {
+                slice_status::summary(&observed, true, &mut stderr);
+            }
             result?
         }
     };
