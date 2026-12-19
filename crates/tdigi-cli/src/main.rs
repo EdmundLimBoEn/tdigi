@@ -1,7 +1,7 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{path::PathBuf, process::ExitCode};
 use tdigi_core::{
-    Cancel, Cancelled, Result, Session, SessionStats,
+    Cancel, Cancelled, Decode, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
     decoder::Mode,
     dx_info,
@@ -37,6 +37,9 @@ struct Common {
     disable_modes: Vec<ModeArg>,
     #[arg(long)]
     dx_info: bool,
+    /// Append the slice name, dial frequency and signal frequency to digital decodes
+    #[arg(long)]
+    slice_info: bool,
     #[arg(long, default_value = "")]
     own_grid: String,
     #[arg(long)]
@@ -176,6 +179,23 @@ fn dx_suffix(
     }
 }
 
+fn append_slice_info(fields: &mut String, decode: &Decode) {
+    use std::fmt::Write;
+
+    fields.push_str(" slice=");
+    for byte in decode.slice.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            fields.push(char::from(byte));
+        } else {
+            write!(fields, "%{byte:02X}").unwrap();
+        }
+    }
+    write!(fields, " dial_hz={} rf_hz=", decode.dial_hz).unwrap();
+    if let Some(rf_hz) = decode.dial_hz.checked_add(i64::from(decode.df_hz)) {
+        write!(fields, "{rf_hz}").unwrap();
+    }
+}
+
 impl From<FormatArg> for Format {
     fn from(value: FormatArg) -> Self {
         match value {
@@ -295,19 +315,14 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
+    let disabled = common.disable_modes.clone();
+    let dx_enabled = common.dx_info;
+    let own_grid = common.own_grid.clone();
+    let slice_info = common.slice_info;
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
@@ -389,6 +404,21 @@ fn run(cli: Cli) -> Result<()> {
     }
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
+    let suffix = |decode: &Decode| {
+        let mut fields = String::new();
+        if let Some(countries) = &countries {
+            fields = dx_suffix(
+                &decode.message,
+                decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
+                &own_grid,
+                countries,
+            );
+        }
+        if slice_info {
+            append_slice_info(&mut fields, decode);
+        }
+        fields
+    };
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
@@ -412,18 +442,8 @@ fn run(cli: Cli) -> Result<()> {
             ),
             MultiKiwiEvent::Session(event) => {
                 if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
-                    if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
-                        (&countries, &record)
-                    {
-                        println!(
-                            "{record:?}{}",
-                            dx_suffix(
-                                &decode.message,
-                                decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                &own_grid,
-                                countries
-                            )
-                        );
+                    if let tdigi_core::session::ReceiveRecord::Digital(decode) = &record {
+                        println!("{record:?}{}", suffix(decode));
                     } else {
                         println!("{record:?}");
                     }
@@ -445,19 +465,7 @@ fn run(cli: Cli) -> Result<()> {
                 &cancel,
                 |record| match record {
                     tdigi_core::session::ReceiveRecord::Digital(decode) => {
-                        if let Some(countries) = &countries {
-                            println!(
-                                "{decode}{}",
-                                dx_suffix(
-                                    &decode.message,
-                                    decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                    &own_grid,
-                                    countries
-                                )
-                            );
-                        } else {
-                            println!("{decode}");
-                        }
+                        println!("{decode}{}", suffix(&decode));
                     }
                     tdigi_core::session::ReceiveRecord::Text(record) => println!(
                         "{} {} {} {} {} Hz {}",
@@ -550,6 +558,36 @@ mod tests {
             "rtl_tcp: gain=19.7 dB receiver_profile=converter rate=2048000 Hz rf_center=14050000 Hz tune=139050000 Hz offset=+24000 Hz ppm=13 bias_tee=true converter_offset=125000000 Hz invert=true"
         );
     }
+
+    #[test]
+    fn slice_info_preserves_distinct_labels_and_checks_signal_frequency() {
+        let fields = |name, dial| {
+            let decode = tdigi_core::decoder::parse_jt9(
+                "000000 -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0",
+                time::OffsetDateTime::UNIX_EPOCH,
+                name,
+                dial,
+            )
+            .unwrap()
+            .remove(0);
+            let mut fields = String::new();
+            append_slice_info(&mut fields, &decode);
+            fields
+        };
+        assert_eq!(
+            fields("kiwi2-RX A%20\t\r\n\x1b[0m=é", 7_074_000),
+            " slice=kiwi2-RX%20A%2520%09%0D%0A%1B%5B0m%3D%C3%A9 dial_hz=7074000 rf_hz=7075200"
+        );
+        assert_eq!(
+            fields("RX_A", i64::MAX - 1200),
+            " slice=RX_A dial_hz=9223372036854774607 rf_hz=9223372036854775807"
+        );
+        assert_eq!(
+            fields("RX%20A", i64::MAX),
+            " slice=RX%2520A dial_hz=9223372036854775807 rf_hz="
+        );
+    }
+
     #[test]
     fn dx_flags_keep_default_output_opt_in_and_resolve_portable_call() {
         let parsed = Cli::try_parse_from([

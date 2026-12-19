@@ -773,3 +773,6 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |
+| `cli.slice_info` | `--slice-info` | Optional slice fields for live and replay. |
+| `cli.slice_info_help` | Append the slice name, dial frequency and signal frequency to digital decodes | Help for both commands. |
+| `cli.slice_fields` | `slice={name} dial_hz={dial} rf_hz={signal}` | Percent-encoded slice name, USB dial and signal frequency in Hz. The last value is empty on overflow. |

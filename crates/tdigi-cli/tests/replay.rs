@@ -487,6 +487,78 @@ fn combined_replay_exact_messages() {
 }
 
 #[test]
+fn slice_info_distinguishes_two_ft4_decodes_of_the_same_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wav =
+        hound::WavReader::new(std::io::Cursor::new(include_bytes!("data/ft4-first.wav"))).unwrap();
+    assert_eq!(wav.spec().sample_rate, 12_000);
+    // Keeping even samples multiplies by (1 + (-1)^n) / 2, placing copies at
+    // 0 and -6000 Hz. Tune the lower slice 250 Hz high so the DFs also differ.
+    let mut iq = vec![0_u8; 90_000 * 4];
+    for (frame, sample) in iq
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(wav.samples::<i16>())
+        .step_by(2)
+    {
+        frame[..2].copy_from_slice(&sample.unwrap().to_le_bytes());
+    }
+    fs::write(dir.path().join("two.s16"), iq).unwrap();
+    let config = dir.path().join("two.yaml");
+    fs::write(
+        &config,
+        r#"swl: true
+source:
+  type: file
+  path: two.s16
+  format: s16le
+  rate: 12000
+  freq_hz: 14080000
+  start_utc: "2026-12-04T12:00:00Z"
+slices:
+  - {name: "RX A", mode: FT4, offset_hz: -5750, decoder: jt9}
+  - {name: "RX_A", mode: FT4, offset_hz: 0, decoder: jt9}
+"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "replay", "--slice-info", "--dx-info", "--config"])
+        .arg(config)
+        .arg("--jt9")
+        .arg(support::executable("TDIGI_JT9", "jt9"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut records = parse_terminal(&output.stdout);
+    assert_eq!(records.len(), 2, "{records:?}");
+    records.sort_by_key(|r| r.df_hz);
+    let expected = [
+        ("RX%20A", 14_074_250, 1250, 14_075_500),
+        ("RX_A", 14_080_000, 1500, 14_081_500),
+    ];
+    for (record, (name, dial, df, signal)) in records.iter().zip(expected) {
+        assert_eq!(record.slot, START);
+        assert_eq!(record.mode, "FT4");
+        assert!(record.df_hz.abs_diff(df) <= 4, "{record:?}");
+        let (message, rf) = record.message.rsplit_once(" rf_hz=").unwrap();
+        let rf = rf.parse::<u32>().unwrap();
+        assert!(rf.abs_diff(signal) <= 4, "{record:?}");
+        assert_eq!(rf.checked_sub(dial), Some(record.df_hz));
+        assert_eq!(
+            message,
+            format!(
+                "CQ K2ABC FN31 call=K2ABC dxcc=United_States prefix=K distance_km= bearing_deg= approx=false slice={name} dial_hz={dial}"
+            )
+        );
+    }
+}
+
+#[test]
 fn live_cli_receiver_log_and_wire_settings() {
     for (flags, expected, log) in [
         (
