@@ -320,13 +320,21 @@ impl Planner {
     }
 
     pub fn logged(&mut self, qso: &LoggedQso) -> Vec<Outgoing> {
+        use tdigi_core::adif::band_from_hz;
+
         let Some(config) = &self.config else {
             return Vec::new();
         };
-        let id = self
-            .identities
-            .iter()
-            .find(|i| i.mode == qso.mode)
+        let mut same_mode = self.identities.iter().filter(|i| i.mode == qso.mode);
+        let unique_on_band = band_from_hz(qso.tx_frequency_hz).and_then(|band| {
+            let mut matches = same_mode
+                .clone()
+                .filter(|i| band_from_hz(i.dial_hz) == Some(band));
+            let candidate = matches.next()?;
+            matches.next().is_none().then_some(candidate)
+        });
+        let id = unique_on_band
+            .or_else(|| same_mode.next())
             .map_or_else(|| config.client_id.clone(), |i| i.id.clone());
         vec![
             Outgoing {
