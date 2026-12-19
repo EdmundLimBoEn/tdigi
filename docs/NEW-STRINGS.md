@@ -1233,6 +1233,9 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.awards_empty` | No contacts found. Check the ADIF file. | Empty import, as in `dxcc.empty_import`. |
 | `cli.awards_parse` | ADIF file too large, unterminated ADIF tag, invalid ADIF field, incomplete ADIF record, missing ADIF QSO field, unknown ADIF frequency band | Existing ADIF parser errors shown in `cli.awards_error`. Read and number conversion errors use the system or Rust message. |
 | `cli.awards_merge` | invalid QSO, conflicting DXCC for duplicate QSO | Existing contact validation errors shown in `cli.awards_error`. |
+| `cli.slice_info` | `--slice-info` | Optional slice fields for live and replay. |
+| `cli.slice_info_help` | Append the slice name, dial frequency and signal frequency to digital decodes | Help for both commands. |
+| `cli.slice_fields` | `slice={name} dial_hz={dial} rf_hz={signal}` | Percent-encoded slice name, dial and signal frequency in Hz. The last value is empty on overflow. |
 
 
 ## USB receive input
