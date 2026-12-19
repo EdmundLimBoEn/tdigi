@@ -1,7 +1,7 @@
 //! JS8Call 2.2 WAV receive backend and conservative, per-slice frame assembly.
 use crate::{
     Cancel, Decode, Result,
-    decoder::{Mode, Provenance, resolve_executable, run_decoder},
+    decoder::{Mode, Provenance, resolve_named_executable, run_decoder},
     slice::AUDIO_RATE_HZ,
     slot::Slot,
 };
@@ -19,9 +19,8 @@ const NORMAL_FIRST: &str =
     "4256130662756604151552666571120633554256130674270267562477226415127107544256130";
 
 fn executable(env: &str, default: &str) -> Result<PathBuf> {
-    resolve_executable(Path::new(
-        &std::env::var_os(env).unwrap_or_else(|| default.into()),
-    ))
+    let path = std::env::var_os(env).unwrap_or_else(|| default.into());
+    resolve_named_executable(&format!("{default} ({env})"), Path::new(&path))
 }
 
 // js8 2.2 does not implement --version. Qualify its WAV command interface
@@ -715,6 +714,54 @@ impl Js8Backend {
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[test]
+    fn lookup_errors_identify_the_js8_helper() {
+        use std::{env, fs};
+
+        // Helper lookup caches failures, so each configuration needs its own process.
+        if let Ok(expected) = env::var("TDIGI_TEST_JS8_LOOKUP_ERROR") {
+            let error = Js8Backend::new(Mode::Js8, "rx".into(), 0)
+                .map(drop)
+                .unwrap_err();
+            assert!(error.to_string().starts_with(&expected), "{error}");
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let exe = env::current_exe().unwrap();
+        for (key, name) in [("TDIGI_JS8", "js8"), ("TDIGI_JS8_TEXT", "tdigi-js8-text")] {
+            let path = dir.path().join(format!("custom {key}.exe"));
+            let check = |expected: String| {
+                let result = Command::new(&exe)
+                    .args([
+                        "--exact",
+                        "js8::tests::lookup_errors_identify_the_js8_helper",
+                    ])
+                    .env("TDIGI_JS8", &exe)
+                    .env("TDIGI_JS8_TEXT", &exe)
+                    .env(key, &path)
+                    .env("TDIGI_TEST_JS8_LOOKUP_ERROR", expected)
+                    .output()
+                    .unwrap();
+                assert!(
+                    result.status.success()
+                        && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                    "{result:?}"
+                );
+            };
+            check(format!(
+                "{name} ({key}) executable '{}' was not found",
+                path.display()
+            ));
+            fs::write(&path, b"not executable").unwrap();
+            check(format!(
+                "{name} ({key}) at '{}' is not executable: ",
+                path.display()
+            ));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn both_helper_interfaces_must_qualify() {
