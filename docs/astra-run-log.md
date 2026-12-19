@@ -139,7 +139,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#56 Loopback timing](https://github.com/EdmundLimBoEn/tdigi/pull/56) | `7a47238` | 371 | 307 / 63 / 379 | All 15 controller tests passed. The panic case passed 100 loaded runs and 10 paired thread-delay trials. |
 | [#57 Stalled audio](https://github.com/EdmundLimBoEn/tdigi/pull/57) | `7a47238` | 372 | 306 / 63 / 380 | A real ALSA input with a stalled FIFO timed out in 5.83 s. Ctrl-C during a blocked read returned in 1.05 s. |
 | [#58 ADIF timestamps](https://github.com/EdmundLimBoEn/tdigi/pull/58) | `7a47238` | 372 | 308 / 63 / 380 | 15,442 date and time cases agreed with Python. An invalid replacement left both the old file and the in-memory contacts intact. |
-| [#59 rtl_tcp waits](https://github.com/EdmundLimBoEn/tdigi/pull/59) | `7a47238` | 372 | 308 / 63 / 380 | Three slow peers timed out in 5.02–5.23 s. Ctrl-C during connect returned in 5–7 ms. |
+| [#59 rtl_tcp deadlines and Ctrl-C](https://github.com/EdmundLimBoEn/tdigi/pull/59) | `7a47238` | 375 | 311 / 63 / 383 | Slow peer, DNS and connection bounds. In 15 interrupted CLI setups the number of commands sent after Ctrl-C fell from 46 to zero. |
 | [#60 USB audio filter](https://github.com/EdmundLimBoEn/tdigi/pull/60) | `7a47238` | 371 | 307 / 63 / 379 | Matched the original float hashes at seven rates and decoded the same FT4 messages. Median replay CPU fell 35% at 12 kHz and 26% at 240 kHz. |
 | [#61 Kiwi loopback timing](https://github.com/EdmundLimBoEn/tdigi/pull/61) | `7a47238` | 371 | 307 / 63 / 379 | Passed the loaded IQ tests and 200 socket checks distinguishing an empty setup message from WebSocket Close. |
 | [#62 WSJT-X UTC bounds](https://github.com/EdmundLimBoEn/tdigi/pull/62) | `7a47238` | 375 | 311 / 63 / 383 | 17,274 UTC boundary cases agreed with Python. Invalid QSO times now fail before queueing or encoding. |
@@ -1927,9 +1927,30 @@ and the full JavaScript suite. Individual PRs give the test counts.
   pending request cases and the seven release trials. Put the generation
   increment before the PTT call in the shared release function and
   keep the serialized flag checks together after the successful retry.
+- **19 Dec, [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59) updated to `30dde2d`.**
+  A Stop during a configuration write could leave later commands running.
+  Added a shared write deadline and cancellation checks. The CLI sent
+  no further commands in 15 interrupted loopback setups. A slow peer
+  exhausted the budget after three of seven writes. A command already
+  accepted by the operating system can still take effect. Full local
+  checks passed. Preserve #130's byte counts when combining the changes.
+- **19 Dec, KiwiSDR profile checks.** An antenna-only edit changed
+  receiver tuning on all 12 test profiles containing an explicit second
+  receiver. Guarding the single-receiver upgrade preserved all 12 plans
+  and passed all 23 settings tests. Previously lost settings cannot be
+  recovered from the altered file. Full checks are queued.
+- **19 Dec, radio replies.** The IC-7760 simulator returned a stale
+  7.074 MHz reading after a malformed reply and a move to 14.074 MHz.
+  All seven regressions, 29 focused tests and 3,849 malformed data
+  cases now pass. A separate trial reproduced a fallback PTT OFF
+  acknowledgment hiding a rejected mode change. Treat the two issues
+  independently. No hardware was used.
+- **19 Dec, hosted checks.** #80 and #128 each passed all ten checks.
+  The previously recorded Apple Silicon result for #108 is unchanged.
 
 ## Next
 
-Finish the rtl_tcp cancellation update and the separate Stop checks.
-Verify IC-7760 replies and audio startup, plus the explicit KiwiSDR
-profile migration. Run the smoke script against an external target.
+Finish the transmit Stop and speaker retune checks. Verify IC-7760
+malformed data and fallback OFF replies separately, then time a
+cancelled input startup. Run the desktop smoke script against an
+external Cargo target.
