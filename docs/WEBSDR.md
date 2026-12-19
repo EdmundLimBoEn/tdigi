@@ -272,9 +272,12 @@ latest-wins per socket. Existing bounded per-session decoder queues isolate
 capture from a slow consumer. Cross-socket duplicate detection stores at most
 4096 records and compares mode, decoded text, absolute RF (25 Hz tolerance), and
 UTC (1 second for digital slots, 150 ms for streaming characters). A match is
-suppressed once per contributing socket; repeated characters on a single socket
-and digital messages in later slots are retained. Host-arrival clocks are not
-phase synchronized, so receivers with larger timing/frequency errors may still
+suppressed once per contributing socket. If the first digital decode had low
+confidence, the first confident copy from another socket also reaches the
+listener and becomes the reference for later matches. This lets a complete
+JS8 message through even if an earlier partial had identical text. Repeated
+characters on a single socket and messages in later slots are retained.
+Host-arrival clocks can differ. Larger timing or frequency errors may still
 produce duplicate records. Source identity and epochs remain on retained events.
 
 Explicit receive YAML can include additional independent slices:

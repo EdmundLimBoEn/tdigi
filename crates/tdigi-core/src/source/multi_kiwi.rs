@@ -410,6 +410,7 @@ fn add_stats(total: &mut SessionStats, stats: SessionStats) {
 struct Dedup(VecDeque<Seen>);
 struct Seen {
     origins: u8,
+    low_confidence: bool,
     mode: Mode,
     hz: i64,
     utc: i128,
@@ -441,6 +442,7 @@ impl Dedup {
             ),
         };
         let utc = utc.unix_timestamp_nanos();
+        let low_confidence = matches!(record, ReceiveRecord::Digital(d) if d.low_confidence);
         if let Some(old) = self.0.iter_mut().find(|old| {
             old.origins & (1 << id) == 0
                 && old.mode == mode
@@ -449,6 +451,14 @@ impl Dedup {
                 && (old.utc - utc).abs() <= tolerance
         }) {
             old.origins |= 1 << id;
+            // An incomplete JS8 message can have the same text as the
+            // completed message. Keep the confident copy as the reference.
+            if old.low_confidence && !low_confidence {
+                old.low_confidence = false;
+                old.hz = hz;
+                old.utc = utc;
+                return true;
+            }
             return false;
         }
         if self.0.len() == 4096 {
@@ -456,6 +466,7 @@ impl Dedup {
         }
         self.0.push_back(Seen {
             origins: 1 << id,
+            low_confidence,
             mode,
             hz,
             utc,
