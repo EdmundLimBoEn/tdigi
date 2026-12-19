@@ -38,7 +38,19 @@ impl Shared {
     }
 
     fn release(&self, gate: &mut Gate) -> Result<()> {
+        self.release_with_watchdog(gate, None, Instant::now)
+    }
+
+    fn release_with_watchdog(
+        &self,
+        gate: &mut Gate,
+        watchdog_deadline: Option<Instant>,
+        now: impl FnOnce() -> Instant,
+    ) -> Result<()> {
         let released = self.ptt.release(Instant::now() + RELEASE_TIMEOUT);
+        // The watchdog cannot take the gate here. Check at PTT confirmation,
+        // before the independent audio stop can consume its own timeout.
+        let expired = watchdog_deadline.is_some_and(|deadline| now() >= deadline);
         let audio = match &gate.pending_audio {
             Some(stop) => stop.stop(Instant::now() + RELEASE_TIMEOUT),
             None => Ok(()),
@@ -55,17 +67,24 @@ impl Shared {
                 .transition(Event::Failure(Fault::Audio))
                 .map_err(|_| "invalid audio failure transition")?;
         }
-        let event = if released.is_ok() && audio.is_ok() {
-            Event::Released
-        } else {
-            Event::ReleaseFailed
+        let (event, result) = match released.and(audio) {
+            Err(error) => (Event::ReleaseFailed, Err(error)),
+            Ok(()) if expired => {
+                gate.machine
+                    .transition(Event::Failure(Fault::Watchdog))
+                    .map_err(|_| "invalid release transition")?;
+                (
+                    Event::Released,
+                    Err("The transmit watchdog expired before PTT release was confirmed.".into()),
+                )
+            }
+            Ok(()) => (Event::Released, Ok(())),
         };
         gate.machine
             .transition(event)
             .map_err(|_| "invalid release transition")?;
         gate.active = None;
-        released?;
-        audio
+        result
     }
 
     fn fail(&self, id: u64, reason: Fault) {
@@ -201,13 +220,13 @@ impl Controller {
         }
         let (done, watch) = mpsc::channel();
         let shared = self.shared.clone();
-        let timeout = self.watchdog;
+        let deadline = Instant::now() + self.watchdog;
         thread::spawn(move || {
-            if watch.recv_timeout(timeout).is_err() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if watch.recv_timeout(remaining).is_err() {
                 shared.fail(id, Fault::Watchdog);
             }
         });
-        let deadline = Instant::now() + self.watchdog;
         let result = (|| -> Result<()> {
             self.shared
                 .ptt
@@ -234,7 +253,8 @@ impl Controller {
             gate.machine
                 .transition(Event::AudioFinished)
                 .map_err(|_| "invalid audio transition")?;
-            self.shared.release(&mut gate)
+            self.shared
+                .release_with_watchdog(&mut gate, Some(deadline), Instant::now)
         })();
         guard.finished = result.is_ok();
         if result.is_err() {
@@ -811,6 +831,106 @@ mod tests {
         controller.stop().unwrap();
         controller.reset_fault().unwrap();
         assert_eq!(controller.state(), State::Disabled);
+    }
+
+    fn drained_gate(controller: &Controller, stop: Arc<dyn TxAudioStop>) -> MutexGuard<'_, Gate> {
+        controller.enable(&enabled_settings()).unwrap();
+        let mut gate = controller.shared.lock();
+        for event in [
+            Event::Schedule,
+            Event::BeginKey,
+            Event::Keyed,
+            Event::AudioFinished,
+        ] {
+            gate.machine.transition(event).unwrap();
+        }
+        gate.active = Some(Active {
+            id: 1,
+            cancel: Cancel::new(),
+        });
+        gate.pending_audio = Some(stop);
+        gate
+    }
+
+    #[test]
+    fn watchdog_checks_ptt_confirmation_before_audio_stop() {
+        let watchdog = Duration::from_millis(250);
+        let start = Instant::now();
+        let deadline = start + watchdog;
+        for elapsed in [
+            watchdog - Duration::from_nanos(1),
+            watchdog,
+            Duration::from_millis(380),
+        ] {
+            let radio = LoopbackTx::default();
+            let controller = Controller::new(Arc::new(radio.ptt()), watchdog).unwrap();
+            let stopped = Arc::new(AtomicBool::new(false));
+            let mut gate = drained_gate(&controller, Arc::new(TestAudioStop(stopped.clone())));
+            let permit = radio.ptt().prepare_key().unwrap();
+            let result = controller
+                .shared
+                .release_with_watchdog(&mut gate, Some(deadline), || {
+                    assert_ne!(radio.ptt().prepare_key().unwrap(), permit);
+                    assert!(!stopped.load(Ordering::SeqCst));
+                    start + elapsed
+                });
+            assert!(stopped.load(Ordering::SeqCst));
+            assert!(gate.active.is_none());
+            assert!(gate.pending_audio.is_none());
+            drop(gate);
+            if elapsed < watchdog {
+                result.unwrap();
+                assert_eq!(controller.state(), State::Ready);
+            } else {
+                assert!(result.unwrap_err().to_string().contains("watchdog"));
+                assert_eq!(
+                    controller.state(),
+                    State::Fault {
+                        reason: Fault::Watchdog,
+                        output_stopped: true
+                    }
+                );
+                assert!(controller.enable(&enabled_settings()).is_err());
+                controller.reset_fault().unwrap();
+                assert_eq!(controller.state(), State::Disabled);
+            }
+        }
+    }
+
+    #[test]
+    fn unconfirmed_output_takes_priority_over_watchdog_expiry() {
+        for (fail_ptt, fail_audio) in [(true, false), (false, true), (true, true)] {
+            let radio = LoopbackTx::default();
+            let ptt = Arc::new(FailingRelease {
+                ptt: radio.ptt(),
+                fail: AtomicBool::new(false),
+            });
+            let controller = Controller::new(ptt.clone(), Duration::from_secs(1)).unwrap();
+            let stop = Arc::new(FlakyAudioStop(AtomicBool::new(fail_audio)));
+            let mut gate = drained_gate(&controller, stop);
+            ptt.fail.store(fail_ptt, Ordering::SeqCst);
+            let result = controller.shared.release_with_watchdog(
+                &mut gate,
+                Some(Instant::now()),
+                Instant::now,
+            );
+            assert_eq!(gate.pending_audio.is_some(), fail_audio);
+            drop(gate);
+            let (reason, error) = if fail_ptt {
+                (Fault::Transport, "unconfirmed release")
+            } else {
+                (Fault::Audio, "audio output state unknown")
+            };
+            assert_eq!(result.unwrap_err().to_string(), error);
+            assert_eq!(
+                controller.state(),
+                State::Fault {
+                    reason,
+                    output_stopped: false
+                }
+            );
+            assert!(controller.reset_fault().is_err());
+        }
     }
 
     #[test]
