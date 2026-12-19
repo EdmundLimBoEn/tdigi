@@ -1,4 +1,6 @@
-use crate::{Cancel, Result, decoder_process::ProcessTree, slice::AUDIO_RATE_HZ, slot::Slot};
+use crate::{
+    Cancel, Cancelled, Result, decoder_process::ProcessTree, slice::AUDIO_RATE_HZ, slot::Slot,
+};
 use std::{
     env, fmt, fs,
     io::Read,
@@ -691,13 +693,21 @@ fn check_execute_access(path: &Path) -> std::io::Result<()> {
 
 /// Verify a discovery candidate can actually launch before changing receiver state.
 pub fn probe_executable(path: &Path) -> Result<PathBuf> {
+    probe_executable_cancellable(path, &Cancel::new())
+}
+
+/// Stop searching and reap any running launch probe on cancellation.
+pub fn probe_executable_cancellable(path: &Path, cancel: &Cancel) -> Result<PathBuf> {
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
+    }
     resolve_with(path, |candidate| {
         check_execute_access(candidate)?;
-        launch_probe(candidate)
+        launch_probe(candidate, cancel)
     })
 }
 
-fn launch_probe(executable: &Path) -> Result<()> {
+fn launch_probe(executable: &Path, cancel: &Cancel) -> Result<()> {
     let workdir = tempfile::tempdir()?;
     let mut command = Command::new(executable);
     command
@@ -715,10 +725,14 @@ fn launch_probe(executable: &Path) -> Result<()> {
         use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
+    }
     let (mut child, mut tree) = ProcessTree::spawn(&mut command)?;
     let deadline = Instant::now() + Duration::from_secs(2);
     let completion: Result<()> = loop {
         match tree.has_exited(&mut child) {
+            Ok(_) if cancel.is_cancelled() => break Err(Cancelled.into()),
             Ok(true) => break Ok(()),
             Ok(false) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
             Ok(false) => break Err("jt9 launch probe timed out".into()),
@@ -775,6 +789,7 @@ fn resolve_with(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<Path
             })();
             match checked {
                 Ok(resolved) => return Ok(resolved),
+                Err(error) if error.is::<Cancelled>() => return Err(error),
                 Err(error) => {
                     last_error = Some(format!(
                         "jt9 at '{}' is not executable: {error}",
@@ -971,6 +986,44 @@ mod tests {
         fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
         Jt9Backend::new(&exe, "ft8".into(), 0).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_launch_probe_reaps_the_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = fake_decoder(
+            dir.path(),
+            r#"echo $$ > "$0.pid"
+            : > "$0.ready"
+            exec sleep 30"#,
+        );
+        let path = &decoder.executable;
+        let ready = path.with_extension("ready");
+        let cancel = Cancel::new();
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| probe_executable_cancellable(path, &cancel));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ready.is_file() && !worker.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            cancel.cancel();
+            let error = worker.join().unwrap().unwrap_err();
+            assert!(ready.is_file(), "probe did not start: {error}");
+            assert!(error.is::<Cancelled>(), "{error}");
+        });
+        let pid = fs::read_to_string(path.with_extension("pid"))
+            .unwrap()
+            .trim()
+            .parse::<libc::pid_t>()
+            .unwrap();
+        // SAFETY: Only query the probe's PID, without blocking or requesting status.
+        let result = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+        assert_eq!(result, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
     }
 
     fn silent_slot() -> Slot {

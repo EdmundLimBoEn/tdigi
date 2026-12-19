@@ -454,6 +454,7 @@ fn decoder_for_slices(
     slices: &[tdigi_core::config::Slice],
     resource: &Path,
     fallback: Option<&Path>,
+    cancel: &Cancel,
 ) -> Result<PathBuf, CommandError> {
     let decoder_path = if slices.iter().all(|slice| !slice.mode.is_jt9()) {
         PathBuf::new()
@@ -464,6 +465,7 @@ fn decoder_for_slices(
                 .iter()
                 .flat_map(std::env::split_paths),
             fallback,
+            cancel,
         )
         .map_err(|e| CommandError::new("Decoder", e, Some("fallback")))?
     };
@@ -1354,7 +1356,7 @@ impl Controller {
             .ok_or_else(|| CommandError::new("Config", "Unknown band preset", Some("band")))?;
         let mut inner = self.0.lock().unwrap();
         if inner.state.phase == Phase::Running
-            && inner.monitor.is_some()
+            && let (Some(monitor), Some(cancel)) = (&inner.monitor, &inner.cancel)
             && inner
                 .state
                 .listen
@@ -1396,8 +1398,9 @@ impl Controller {
                 &applied.config.slices,
                 &inner.decoder_resource,
                 inner.decoder_fallback.as_deref(),
+                cancel,
             )?;
-            inner.monitor.as_ref().unwrap().retune_band_with_decoder(
+            monitor.retune_band_with_decoder(
                 CentreRetune {
                     center_hz: requested.center_hz,
                     slices: applied.config.slices.clone(),
@@ -1711,7 +1714,7 @@ impl Controller {
             return self.run_multi_kiwi(generation, plan, fallback, resource, cancel);
         }
         let fallback = fallback.or(plan.decoder_fallback.as_deref());
-        let decoder_path = decoder_for_slices(&plan.config.slices, resource, fallback)?;
+        let decoder_path = decoder_for_slices(&plan.config.slices, resource, fallback, cancel)?;
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
@@ -2049,6 +2052,7 @@ impl Controller {
             &slices,
             resource,
             fallback.or(plan.decoder_fallback.as_deref()),
+            cancel,
         )?;
         let requested = plan.requested();
         {
@@ -2670,6 +2674,44 @@ mod tests {
                     .message
                     .contains("not a regular config file")
             );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_interrupts_jt9_discovery_for_replay_and_multi_kiwi() {
+        let kiwi = r#"swl: true
+source:
+  type: web_sdr
+  url: "ws://127.0.0.1:1"
+  rate: 12000
+  freq_hz: 14050000
+  opted_in: true
+  extra_slices:
+    - url: "ws://127.0.0.2:1"
+      center_hz: 14074000
+      slices: [{name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}]
+slices: [{name: cw, mode: CW, offset_hz: 0, decoder: cw}]"#;
+        for input in [include_str!("../../../examples/m1-file.yaml"), kiwi] {
+            let temp = tempfile::tempdir().unwrap();
+            let config = temp.path().join("receive.yaml");
+            fs::write(&config, input).unwrap();
+            let ready = discovery::tests::stalled_probe(temp.path());
+            let controller = Controller::default().with_offline_reporter(true);
+            let accepted = controller
+                .start(config, None, temp.path().into(), false)
+                .unwrap();
+            wait_until(|| ready.is_file() || controller.status().phase != Phase::Starting);
+            let state = controller.status();
+            let start = Instant::now();
+            let stopping = controller.stop(accepted.session_id);
+            assert_eq!(state.phase, Phase::Starting, "{:?}", state.last_error);
+            assert_eq!(stopping.phase, Phase::Stopping);
+            wait_until(|| !controller.status().phase.active());
+            let state = controller.status();
+            assert_eq!(state.phase, Phase::Idle);
+            assert!(state.last_error.is_none() && state.effective.is_none());
+            assert!(start.elapsed() < Duration::from_secs(1));
         }
     }
 
