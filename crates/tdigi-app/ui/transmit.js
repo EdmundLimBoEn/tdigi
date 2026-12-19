@@ -36,52 +36,69 @@ export class TransmitControls {
     this.state = state;
     this.watchdog = watchdog;
     this.sequence = 0;
+    this.applied = 0;
     this.stopping = false;
     this.stopError = false;
     for (const button of buttons) button.onclick = () => { void this.stop(); };
   }
 
-  render(status) {
+  render(status, error = null) {
+    this.lastStatus = status;
     this.pollFast = Boolean(status.armed || status.active || status.watchdogArmed);
-    const key = JSON.stringify([status, this.stopError]);
+    const key = JSON.stringify([status, this.stopError, error]);
     if (key === this.renderKey) return;
     this.renderKey = key;
     if (typeof document !== "undefined") {
+      const busy = Boolean(status.armed || status.active || this.stopError || status.releaseUnconfirmed);
       for (const id of ["swl", "swl-dialog"]) {
         const banner = document.getElementById(id);
-        if (banner) banner.hidden = Boolean(status.armed || status.active);
+        if (banner) banner.hidden = busy;
       }
       const arm = document.getElementById("tx-arm");
-      if (arm) arm.disabled = !status.hotkeyReady || status.active || status.armed;
+      if (arm) arm.disabled = busy || !status.hotkeyReady;
     }
-    this.state.textContent = this.stopError ? TX_TEXT.releaseUnconfirmed
-      : !status.hotkeyReady && !status.active ? TX_TEXT.hotkeyUnavailable : status.armed ? TX_TEXT.armed : status.state;
+    const warning = this.stopError ? TX_TEXT.releaseUnconfirmed : status.releaseUnconfirmed ? status.state : error;
+    this.state.textContent = warning ?? (!status.hotkeyReady && !status.active
+      ? TX_TEXT.hotkeyUnavailable : status.armed ? TX_TEXT.armed : status.state);
     this.watchdog.textContent = status.watchdogArmed
       ? TX_TEXT.watchdogArmed : TX_TEXT.watchdogIdle;
   }
 
-  async refresh() {
+  refresh() {
+    return this.update("tx_status", undefined, TX_TEXT.statusUnavailable);
+  }
+
+  arm(request) {
+    if (this.stopError || this.lastStatus?.releaseUnconfirmed) return;
+    return this.update("tx_arm", request, TX_TEXT.armRequired);
+  }
+
+  async update(command, args, error) {
     if (this.stopping) return;
     const sequence = ++this.sequence;
     try {
-      const status = await this.invoke("tx_status");
-      if (sequence === this.sequence && !this.stopping) this.render(status);
+      const status = await this.invoke(command, args);
+      // A failed overlapping request supplies no newer session state.
+      if (sequence > this.applied) {
+        this.applied = sequence;
+        this.render(status);
+      }
     } catch (_) {
-      if (sequence === this.sequence) this.state.textContent = TX_TEXT.statusUnavailable;
+      if (sequence === this.sequence) this.render(this.lastStatus ?? {}, error);
     }
   }
 
   async stop() {
     if (this.stopping) return;
     this.stopping = true;
-    ++this.sequence;
+    this.applied = ++this.sequence;
     try {
       const status = await this.invoke("tx_stop");
       this.stopError = false;
       this.render(status);
     } catch (_) {
       this.stopError = true;
-      this.state.textContent = TX_TEXT.releaseUnconfirmed;
+      this.render(this.lastStatus ?? {});
     } finally {
       this.stopping = false;
     }

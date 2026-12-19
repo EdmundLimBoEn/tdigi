@@ -27,20 +27,176 @@ test("status displays the watchdog and stop works from both locations", async ()
   assert.equal(transmitting, false);
 });
 
-test("an unconfirmed stop is not hidden by a later status refresh", async () => {
+test("an identical status restores the display after a failed refresh", async () => {
+  const state = {}, watchdog = {};
+  let fail = false;
+  const invoke = async () => {
+    if (fail) throw new Error("transport failed");
+    return {active: true, hotkeyReady: true, watchdogArmed: true, state: TX_TEXT.transmitting};
+  };
+  const controls = new TransmitControls(invoke, state, watchdog, []);
+  await controls.refresh();
+  assert.equal(state.textContent, TX_TEXT.transmitting);
+  fail = true;
+  await controls.refresh();
+  assert.equal(state.textContent, TX_TEXT.statusUnavailable);
+  assert.equal(watchdog.textContent, TX_TEXT.watchdogArmed);
+  assert.equal(controls.pollFast, true);
+  fail = false;
+  await controls.refresh();
+  assert.equal(state.textContent, TX_TEXT.transmitting);
+});
+
+test("a successful stop retry clears the warning even with the same stopped status", async () => {
+  const state = {};
+  let attempts = 0;
+  const invoke = async command => {
+    if (command === "tx_stop" && ++attempts === 2) throw new Error("transport failed");
+    return {active: false, hotkeyReady: true, watchdogArmed: false, state: TX_TEXT.stopped};
+  };
+  const controls = new TransmitControls(invoke, state, {}, []);
+  await controls.stop();
+  assert.equal(state.textContent, TX_TEXT.stopped);
+  await controls.stop();
+  assert.equal(state.textContent, TX_TEXT.releaseUnconfirmed);
+  await controls.stop();
+  assert.equal(state.textContent, TX_TEXT.stopped);
+  assert.equal(attempts, 3);
+});
+
+test("failed and successful refreshes preserve an unconfirmed stop until stop succeeds", async () => {
   const state = {}, watchdog = {};
   let fail = true;
-  const invoke = async command => {
-    if (command === "tx_stop" && fail) throw new Error("transport failed");
+  const invoke = async () => {
+    if (fail) throw new Error("transport failed");
     return {active: false, hotkeyReady: true, watchdogArmed: false, state: TX_TEXT.idle};
   };
   const controls = new TransmitControls(invoke, state, watchdog, []);
   await controls.stop();
+  assert.equal(state.textContent, TX_TEXT.releaseUnconfirmed);
   await controls.refresh();
   assert.equal(state.textContent, TX_TEXT.releaseUnconfirmed);
   fail = false;
+  await controls.refresh();
+  assert.equal(state.textContent, TX_TEXT.releaseUnconfirmed);
   await controls.stop();
   assert.equal(state.textContent, TX_TEXT.idle);
+});
+
+test("a session release warning survives a failed poll and clears after an external stop", async () => {
+  const state = {}, arm = {};
+  const prior = globalThis.document;
+  globalThis.document = {getElementById: id => id === "tx-arm" ? arm : null};
+  const warning = "Release needs confirmation";
+  let status = {active: true, hotkeyReady: true, watchdogArmed: false, state: warning, releaseUnconfirmed: true};
+  const invoke = async () => {
+    if (!status) throw new Error("transport failed");
+    return status;
+  };
+  try {
+    const controls = new TransmitControls(invoke, state, {}, []);
+    await controls.refresh();
+    assert.equal(state.textContent, warning);
+    assert.equal(arm.disabled, true);
+    status = null;
+    await controls.refresh();
+    assert.equal(state.textContent, warning);
+    status = {active: false, hotkeyReady: true, watchdogArmed: false, state: TX_TEXT.stopped, releaseUnconfirmed: false};
+    await controls.refresh();
+    assert.equal(state.textContent, TX_TEXT.stopped);
+    assert.equal(arm.disabled, false);
+    assert.equal(controls.pollFast, false);
+  } finally {
+    if (prior === undefined) delete globalThis.document;
+    else globalThis.document = prior;
+  }
+});
+
+test("a failed arm clears on the next identical status and stale arm results cannot undo Stop", async () => {
+  const idle = {active: false, armed: false, hotkeyReady: true, state: TX_TEXT.idle};
+  const state = {}, args = {expectedRevision: 7, mode: "FT4", licensed: true};
+  let respond;
+  const invoke = (command, request) => {
+    if (command === "tx_arm") {
+      assert.deepEqual(request, args);
+      return new Promise((resolve, reject) => {
+        respond = success => success ? resolve({...idle, armed: true}) : reject(new Error("busy"));
+      });
+    }
+    return command === "tx_stop" ? {...idle, state: TX_TEXT.stopped} : idle;
+  };
+  const controls = new TransmitControls(invoke, state, {}, []);
+  await controls.refresh();
+  const attempt = controls.arm(args);
+  respond(false);
+  await attempt;
+  assert.equal(state.textContent, TX_TEXT.armRequired);
+  await controls.refresh();
+  assert.equal(state.textContent, TX_TEXT.idle);
+  for (const success of [true, false]) {
+    const delayed = controls.arm(args);
+    await controls.stop();
+    respond(success);
+    await delayed;
+    assert.equal(state.textContent, TX_TEXT.stopped);
+  }
+});
+
+test("a failed overlapping request cannot hide an armed or unconfirmed session", async () => {
+  const elements = {swl: {}, "tx-arm": {}};
+  const prior = globalThis.document;
+  globalThis.document = {getElementById: id => elements[id]};
+  try {
+    const idle = {active: false, armed: false, hotkeyReady: true, state: TX_TEXT.idle};
+    for (const command of ["tx_arm", "tx_status"]) {
+      const accepted = command === "tx_arm"
+        ? {...idle, armed: true}
+        : {...idle, active: true, releaseUnconfirmed: true, state: TX_TEXT.releaseUnconfirmed};
+      for (const olderFirst of [true, false]) {
+        const state = {}, replies = [];
+        const invoke = name => new Promise((resolve, reject) => {
+          replies.push(() => name === command ? resolve(accepted) : reject(new Error("unavailable")));
+        });
+        const controls = new TransmitControls(invoke, state, {}, []);
+        controls.render(idle);
+        const first = command === "tx_arm" ? controls.arm({}) : controls.refresh();
+        const second = command === "tx_arm" ? controls.refresh() : controls.arm({});
+        if (olderFirst) {
+          replies[0]();
+          await first;
+          replies[1]();
+        } else {
+          replies[1]();
+          await second;
+          replies[0]();
+        }
+        await Promise.all([first, second]);
+        assert.equal(elements.swl.hidden, true);
+        assert.equal(elements["tx-arm"].disabled, true);
+        assert.equal(controls.pollFast, true);
+        assert.equal(state.textContent, !accepted.armed ? accepted.state
+          : olderFirst ? TX_TEXT.statusUnavailable : TX_TEXT.armed);
+      }
+    }
+  } finally {
+    if (prior === undefined) delete globalThis.document;
+    else globalThis.document = prior;
+  }
+});
+
+test("a failed Stop invalidates all earlier command and poll results", async () => {
+  const state = {}, deferred = [], watchdog = {};
+  const invoke = command => command === "tx_stop"
+    ? Promise.reject(new Error("timeout"))
+    : new Promise(resolve => deferred.push(resolve));
+  const controls = new TransmitControls(invoke, state, watchdog, []);
+  const poll = controls.refresh();
+  const arm = controls.arm({});
+  await controls.stop();
+  for (const reply of deferred) reply({active: true, armed: true, watchdogArmed: true});
+  await Promise.all([poll, arm]);
+  assert.equal(state.textContent, TX_TEXT.releaseUnconfirmed);
+  assert.equal(watchdog.textContent, TX_TEXT.watchdogIdle);
 });
 
 test("an old status response cannot undo a stop result", async () => {
@@ -93,6 +249,10 @@ test("SWL banner reflects the session rather than persisted configuration", () =
     controls.render(idle);
     assert.equal(elements.swl.hidden, false);
     assert.equal(elements["tx-arm"].disabled, false);
+    controls.render({...idle, releaseUnconfirmed: true, state: TX_TEXT.releaseUnconfirmed});
+    assert.equal(elements.swl.hidden, true);
+    assert.equal(elements["swl-dialog"].hidden, true);
+    assert.equal(elements["tx-arm"].disabled, true);
   } finally {
     if (prior === undefined) delete globalThis.document;
     else globalThis.document = prior;

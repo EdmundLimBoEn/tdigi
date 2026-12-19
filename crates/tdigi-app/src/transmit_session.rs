@@ -30,6 +30,7 @@ pub struct TxStatus {
     pub armed: bool,
     pub hotkey_ready: bool,
     pub watchdog_armed: bool,
+    pub release_unconfirmed: bool,
     pub state: &'static str,
 }
 
@@ -120,6 +121,7 @@ impl TxSession {
             }),
             hotkey_ready: self.hotkey_ready.load(Ordering::Acquire),
             watchdog_armed,
+            release_unconfirmed: state == tdigi_core::transmit::text::RELEASE_UNCONFIRMED,
             state,
         }
     }
@@ -647,9 +649,17 @@ mod tests {
             tdigi_core::transmit::text::RELEASE_UNCONFIRMED
         );
         assert!(session.status().active);
+        assert_eq!(
+            serde_json::to_value(session.status()).unwrap()["releaseUnconfirmed"],
+            true
+        );
         ptt.fail.store(false, Ordering::SeqCst);
         session.stop().unwrap();
         assert!(!session.status().active);
+        assert_eq!(
+            serde_json::to_value(session.status()).unwrap()["releaseUnconfirmed"],
+            false
+        );
     }
 
     #[test]
