@@ -1,6 +1,6 @@
 //! JS8Call 2.2 WAV receive backend and conservative, per-slice frame assembly.
 use crate::{
-    Cancel, Decode, Result,
+    Cancel, Cancelled, Decode, Result,
     decoder::{Mode, Provenance, resolve_executable, run_decoder},
     slice::AUDIO_RATE_HZ,
     slot::Slot,
@@ -8,7 +8,7 @@ use crate::{
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::OnceLock,
+    sync::{Mutex, TryLockError},
     time::Duration,
 };
 use tempfile::TempDir;
@@ -26,18 +26,22 @@ fn executable(env: &str, default: &str) -> Result<PathBuf> {
 
 // js8 2.2 does not implement --version. Qualify its WAV command interface
 // as well as the versioned text protocol; a path alone is not sufficient.
-fn qualify(decoder: PathBuf, text: PathBuf) -> Result<(PathBuf, PathBuf)> {
+fn qualify(decoder: PathBuf, text: PathBuf, cancel: &Cancel) -> Result<(PathBuf, PathBuf)> {
     let probe = tempfile::tempdir()?;
+    let run = |command, path: &Path, timeout| {
+        if cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        run_decoder(command, path, timeout, cancel)
+    };
     let mut command = Command::new(&text);
     command.current_dir(probe.path()).arg("--version");
-    if run_decoder(command, &text, Duration::from_secs(5), &Cancel::new())?.trim()
-        != "tdigi-js8-text 2.2.0 protocol 2"
-    {
+    if run(command, &text, Duration::from_secs(5))?.trim() != "tdigi-js8-text 2.2.0 protocol 2" {
         return Err("JS8 frame helper must be version 2.2.0 protocol 2".into());
     }
     let mut command = Command::new(&decoder);
     command.current_dir(probe.path()).arg("-h");
-    let help = run_decoder(command, &decoder, Duration::from_secs(5), &Cancel::new())?;
+    let help = run(command, &decoder, Duration::from_secs(5))?;
     if ![
         "Reads data from *.wav files.",
         "--js8",
@@ -82,7 +86,7 @@ fn qualify(decoder: PathBuf, text: PathBuf) -> Result<(PathBuf, PathBuf)> {
             "-8", "-b", "A", "-L", "300", "-H", "3000", "-d", "2", "-m", "1", "-w", "0", "-a", ".",
             name,
         ]);
-    let output = run_decoder(command, &decoder, TIMEOUT, &Cancel::new())?;
+    let output = run(command, &decoder, TIMEOUT)?;
     let frames = parse(
         &output,
         time::macros::datetime!(2026-12-04 12:00 UTC),
@@ -98,24 +102,51 @@ fn qualify(decoder: PathBuf, text: PathBuf) -> Result<(PathBuf, PathBuf)> {
     Ok((decoder, text))
 }
 
-fn helpers() -> Result<(PathBuf, PathBuf)> {
-    static HELPERS: OnceLock<std::result::Result<(PathBuf, PathBuf), String>> = OnceLock::new();
-    HELPERS
-        .get_or_init(|| {
-            (|| {
-                qualify(
-                    executable("TDIGI_JS8", "js8")?,
-                    executable("TDIGI_JS8_TEXT", "tdigi-js8-text")?,
-                )
-            })()
-            .map_err(|e| e.to_string())
-        })
-        .clone()
-        .map_err(Into::into)
+fn helpers(cancel: &Cancel) -> Result<(PathBuf, PathBuf)> {
+    type Qualification = std::result::Result<(PathBuf, PathBuf), String>;
+    static HELPERS: Mutex<Option<Qualification>> = Mutex::new(None);
+
+    // Only one receiver probes at a time. Other receivers can stop independently.
+    let mut cache = loop {
+        if cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        match HELPERS.try_lock() {
+            Ok(guard) => break guard,
+            Err(TryLockError::Poisoned(error)) => break error.into_inner(),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    if let Some(result) = &*cache {
+        return result.clone().map_err(Into::into);
+    }
+    let probe = || {
+        qualify(
+            executable("TDIGI_JS8", "js8")?,
+            executable("TDIGI_JS8_TEXT", "tdigi-js8-text")?,
+            cancel,
+        )
+    };
+    let result = probe().map_err(|error| error.to_string());
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
+    }
+    *cache = Some(result.clone());
+    result.map_err(Into::into)
 }
 
 pub fn available() -> bool {
-    helpers().is_ok()
+    helpers(&Cancel::new()).is_ok()
+}
+
+/// A missing optional decoder can be skipped. A cancelled probe must
+/// stop receiver setup before it opens a connection.
+pub fn available_cancellable(cancel: &Cancel) -> Result<bool> {
+    match helpers(cancel) {
+        Ok(_) => Ok(true),
+        Err(error) if error.is::<Cancelled>() => Err(error),
+        Err(_) => Ok(false),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -508,10 +539,19 @@ pub struct Js8Backend {
 
 impl Js8Backend {
     pub fn new(mode: Mode, slice: String, dial_hz: i64) -> Result<Self> {
+        Self::with_cancel(mode, slice, dial_hz, &Cancel::new())
+    }
+
+    pub(crate) fn with_cancel(
+        mode: Mode,
+        slice: String,
+        dial_hz: i64,
+        cancel: &Cancel,
+    ) -> Result<Self> {
         if mode.js8_speed().is_none() {
             return Err("not a JS8 mode".into());
         }
-        let (decoder, text) = helpers()?;
+        let (decoder, text) = helpers(cancel)?;
         let mut builder = tempfile::Builder::new();
         builder.prefix("tdigi-js8-");
         #[cfg(unix)]
@@ -737,9 +777,125 @@ fi"#,
         );
         let text = script("text", "echo 'tdigi-js8-text 2.2.0 protocol 2'");
         let wrong = script("wrong", "echo incompatible");
-        assert!(qualify(decoder.clone(), text.clone()).is_ok());
-        assert!(qualify(wrong.clone(), text).is_err());
-        assert!(qualify(decoder, wrong).is_err());
+        let cancel = Cancel::new();
+        assert!(qualify(decoder.clone(), text.clone(), &cancel).is_ok());
+        assert!(qualify(wrong.clone(), text, &cancel).is_err());
+        assert!(qualify(decoder, wrong, &cancel).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_probes_allow_another_session_to_qualify() {
+        use crate::{
+            Session,
+            config::{open_source, parse_config},
+        };
+        use std::{env, fs, os::unix::fs::PermissionsExt, thread, time::Instant};
+
+        // Isolate the process-wide helper cache and executable overrides.
+        if env::var_os("TDIGI_TEST_JS8_PROBES").is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let helper = dir.path().join("helper");
+            fs::write(
+                &helper,
+                r#"#!/bin/sh
+set -eu
+if test "$(cat "$0.block")" = "$1"; then
+    : > "$0.$1.ready"
+    exec sleep 10
+fi
+case "$1" in
+    --version) echo 'tdigi-js8-text 2.2.0 protocol 2' ;;
+    -h) echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats' ;;
+    -8) echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   '
+        echo '<DecodeFinished>   1' ;;
+esac
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+            let result = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "js8::tests::cancelled_probes_allow_another_session_to_qualify",
+                ])
+                .current_dir(dir.path())
+                .env("TDIGI_TEST_JS8_PROBES", "1")
+                .env("TDIGI_JS8", &helper)
+                .env("TDIGI_JS8_TEXT", &helper)
+                .output()
+                .unwrap();
+            assert!(result.status.success() && !helper.exists(), "{result:?}");
+            return;
+        }
+
+        fs::write("tiny.cf32", [0; 8]).unwrap();
+        let config = parse_config(
+            r#"swl: true
+source:
+  type: file
+  path: tiny.cf32
+  format: cf32le
+  rate: 12000
+  freq_hz: 14078000
+  start_utc: "2026-12-04T12:00:00Z"
+slices: [{name: js8, mode: JS8Call, offset_hz: 0, decoder: js8call}]"#,
+        )
+        .unwrap();
+        let build = |cancel: &Cancel| {
+            let source = open_source(config.source.clone(), cancel)?;
+            Session::new_multi_cancellable(
+                source,
+                &config.slices,
+                Path::new("unused"),
+                config.depth,
+                cancel,
+            )
+        };
+        fs::write(
+            "kiwi.yaml",
+            r#"version: 1
+swl: true
+source: {type: web_sdr, url: "ws://127.0.0.1:1", rate: 12000, freq_hz: 14074000, opted_in: true}
+receive_plan: {kind: kiwi, meters: 20, focus: JS8Call}"#,
+        )
+        .unwrap();
+        for (stage, preset) in [
+            ("--version", false),
+            ("-h", false),
+            ("-8", false),
+            ("-8", true),
+        ] {
+            fs::write("helper.block", stage).unwrap();
+            let ready = PathBuf::from(format!("helper.{stage}.ready"));
+            let cancel = Cancel::new();
+            thread::scope(|scope| {
+                let worker = scope.spawn(|| {
+                    if preset {
+                        crate::config::load_config_cancellable(Path::new("kiwi.yaml"), &cancel)
+                            .map(drop)
+                    } else {
+                        build(&cancel).map(drop)
+                    }
+                });
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !ready.is_file() && !worker.is_finished() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let observed = ready.is_file();
+                let start = Instant::now();
+                cancel.cancel();
+                let error = worker.join().unwrap().expect_err("setup succeeded");
+                assert!(observed, "{stage} did not start: {error}");
+                assert!(error.is::<Cancelled>(), "{stage}: {error}");
+                assert!(start.elapsed() < Duration::from_secs(1), "{stage}");
+            });
+            fs::remove_file(ready).unwrap();
+        }
+        fs::write("helper.block", "").unwrap();
+        build(&Cancel::new()).unwrap();
+        fs::remove_file("helper").unwrap();
+        build(&Cancel::new()).unwrap();
     }
 
     #[test]
@@ -1416,7 +1572,7 @@ mod iq_tests {
     #[test]
     #[ignore = "requires the built tdigi-js8-text helper"]
     fn upstream_cq_classification_survives_assembly() {
-        let (_, helper) = helpers().unwrap();
+        let (_, helper) = helpers(&Cancel::new()).unwrap();
         let mut command = Command::new(&helper);
         command.args(["3", "0", "2URtg4DOPiD1"]);
         let output = run_decoder(command, &helper, Duration::from_secs(5), &Cancel::new()).unwrap();
