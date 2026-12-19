@@ -445,11 +445,6 @@ impl Runtime {
         self.control.0.lock().unwrap().band.take()
     }
 
-    pub(super) fn reject_band(&mut self, error: String, tx: &EventSender<'_>) -> Result<()> {
-        self.state.error = Some(error);
-        self.publish(tx)
-    }
-
     pub(super) fn begin_band(&mut self, center: i64, tx: &EventSender<'_>) -> Result<()> {
         let mut requests = self.control.0.lock().unwrap();
         if let Some(listen) = requests.listen.take() {

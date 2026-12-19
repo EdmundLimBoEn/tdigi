@@ -288,6 +288,62 @@ fn enabling_listener_renders_the_only_iq_block_in_its_revision() {
 }
 
 #[test]
+fn rejected_band_change_preserves_the_audio_failure() {
+    let control = MonitorControl::default();
+    let requests = control.clone();
+    let (failed, observed) = mpsc::channel();
+    let mut read = 0;
+    let source = Source {
+        live: false,
+        read: move |_: &Cancel| {
+            match read {
+                0 => {}
+                1 => {
+                    observed.recv_timeout(TIMEOUT)?;
+                    requests.retune_band(CentreRetune {
+                        center_hz: CENTER - 1,
+                        slices: vec![],
+                    });
+                }
+                _ => return Ok(None),
+            }
+            read += 1;
+            Ok(Some(block(read - 1)))
+        },
+    };
+    let (session, mut monitor) = setup(source, control.clone());
+    control.listen(1, true, monitor.state.plan);
+    monitor.offline_drain = true;
+    monitor.sink = Box::new(|| Err("device busy".into()));
+    let mut latest = None;
+    let mut rejected = None;
+    let mut failed = Some(failed);
+    session
+        .run_monitored(
+            &Cancel::new(),
+            |event| match event {
+                SessionEvent::VfoState(state) => {
+                    if state.phase == "audioUnavailable"
+                        && let Some(failed) = failed.take()
+                    {
+                        failed.send(()).unwrap();
+                    }
+                    latest = Some(state);
+                }
+                SessionEvent::BandRetuneRejected(error) => rejected = Some(error),
+                _ => {}
+            },
+            monitor,
+        )
+        .unwrap();
+    assert!(rejected.unwrap().contains("unsupported"));
+    let latest = latest.unwrap();
+    assert_eq!((latest.center_hz, latest.rf_epoch), (CENTER, 0));
+    assert_eq!(latest.phase, "audioUnavailable");
+    assert_eq!(latest.error.as_deref(), Some("device busy"));
+}
+
+#[test]
 fn audio_failure_survives_source_gaps_until_a_new_listen_revision() {
     let control = MonitorControl::default();
     let source = Source {

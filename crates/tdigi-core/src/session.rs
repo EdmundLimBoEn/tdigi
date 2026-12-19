@@ -1259,9 +1259,10 @@ impl Session {
                         };
                         match prepared {
                             Err(error) => {
+                                // The receiver did not move. Republishing the capture
+                                // state would overwrite the audio worker's status.
                                 capture_tx
                                     .send(SessionEvent::BandRetuneRejected(error.to_string()))?;
-                                runtime.reject_band(error.to_string(), capture_tx)?;
                             }
                             Ok(prepared) => {
                                 runtime.begin_band(request.center_hz, capture_tx)?;
