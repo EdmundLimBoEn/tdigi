@@ -484,6 +484,27 @@ fn combined_replay_exact_messages() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_combined(&parse_terminal(&output.stdout));
+
+    let filtered = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "replay", "--config"])
+        .arg(&config_path)
+        .args(["--first-heard", "grid", "--jt9"])
+        .arg(&jt9)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&filtered.stderr);
+    assert!(filtered.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("SWL: decoded 3 slots, dropped 0"),
+        "{stderr}"
+    );
+    let mut grids = parse_terminal(&filtered.stdout);
+    grids.sort_by(|a, b| a.mode.cmp(&b.mode));
+    let rows: Vec<_> = grids
+        .iter()
+        .map(|r| (r.mode.as_str(), r.message.as_str()))
+        .collect();
+    assert_eq!(rows, [("FT4", "CQ K2ABC FN31"), ("FT8", "CQ K1ABC FN42")]);
 }
 
 #[test]
@@ -730,8 +751,7 @@ fn generate_wide_spectrum_fixture() {
 }
 
 #[cfg(unix)]
-#[test]
-fn js8_checksum_rejection_is_diagnostic_only() {
+fn js8_replay(seconds: u64, args: &[&str]) -> std::process::Output {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let script = |name: &str, body: &str| {
@@ -751,6 +771,14 @@ for wav do :; done
 case "$wav" in
     *_120000.wav) echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   ' ;;
     *_120015.wav) echo '120015  12  0.0 1500 A  uYuMzodwMXfN         2   ' ;;
+    *_120030.wav)
+        echo '120030  12  0.0 1100 A  PartialFrame         0   '
+        echo '120030  12  0.0 1200 A  NoSenderHere         3   '
+        echo '120030  12  0.0 1250 A  BadSender123         3   '
+        echo '120030  12  0.0 1300 A  SenderOnAir1         3   '
+        echo '120030  12  0.0 1400 A  SenderOnAir2         3   '
+        echo '<DecodeFinished>   5'
+        exit ;;
     *) exit 1 ;;
 esac
 echo '<DecodeFinished>   1'
@@ -764,13 +792,22 @@ case "$1" in
     --verify) exit 0 ;;
     1) echo '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}' ;;
     2) echo '{"kind":4,"message":"BAD PAYLOAD CRC","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+    0|3)
+        case "$3" in
+            PartialFrame) from=OR4TN; message='PARTIAL' ;;
+            NoSenderHere) from=''; message='CQ K1ABC FN42' ;;
+            BadSender123) from=K; message='HELLO' ;;
+            SenderOnAir1) from=or4tn/p; message='CQ W1AW FN31' ;;
+            SenderOnAir2) from=OR4TN; message='CQ G2XYZ IO91' ;;
+        esac
+        printf '{"kind":0,"message":"%s","compound":"","from":"%s","to":"","command":"","extra":"","checksum":0,"cq":false}\n' "$message" "$from" ;;
     *) exit 1 ;;
 esac
 "#,
     );
     fs::File::create(dir.path().join("input.cf32"))
         .unwrap()
-        .set_len(30 * 24_000 * 8)
+        .set_len(seconds * 24_000 * 8)
         .unwrap();
     let config = dir.path().join("test.yaml");
     fs::write(
@@ -788,13 +825,36 @@ slices:
 "#,
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+    Command::new(env!("CARGO_BIN_EXE_tdigi"))
         .args(["m1", "replay", "--config"])
         .arg(config)
+        .args(args)
         .env("TDIGI_JS8", decoder)
         .env("TDIGI_JS8_TEXT", text)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn first_heard_js8_uses_complete_frame_senders_and_ignores_text_grids() {
+    let output = js8_replay(45, &["--first-heard", "either", "--dx-info"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("rejected JS8 checksum"), "{stderr}");
+    let rows = parse_terminal(&output.stdout);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].df_hz, 1300);
+    assert_eq!(
+        rows[0].message,
+        "CQ W1AW FN31 call=OR4TN/P dxcc=Antarctica prefix=CE9 distance_km= bearing_deg= approx=true"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn js8_checksum_rejection_is_diagnostic_only() {
+    let output = js8_replay(30, &[]);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(

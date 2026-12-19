@@ -770,6 +770,9 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.no_slices` | No enabled decoder slices remain | CLI error after `--disable-mode` removes all slices. |
 | `cli.own_grid_invalid` | --own-grid must be a four or six character Maidenhead locator | CLI grid validation. |
 | `cli.disable_mode` | --disable-mode | CLI option to skip configured decoder slices. |
+| `cli.first_heard` | `--first-heard <FIRST_HEARD>` | Optional digital display filter for live and replay. |
+| `cli.first_heard_help` | Show only digital decodes from a new grid or DXCC entity this session | Help for both commands. |
+| `cli.first_heard_values` | grid, dxcc, either | Choices shown in help and invalid-value errors. |
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |
