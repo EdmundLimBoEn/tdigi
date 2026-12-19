@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const DEFAULT_RATE_HZ: u32 = 12_000;
+
 /// An additional socket. Offsets are relative to this socket's centre.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -108,7 +110,15 @@ pub enum MultiKiwiEvent {
 }
 
 impl MultiKiwiSource {
-    pub fn new(mut plans: Vec<SlicePlan>, allow_shared_receiver: bool) -> Result<Self> {
+    pub fn new(plans: Vec<SlicePlan>, allow_shared_receiver: bool) -> Result<Self> {
+        Self::with_primary_rate(plans, allow_shared_receiver, DEFAULT_RATE_HZ)
+    }
+
+    fn with_primary_rate(
+        mut plans: Vec<SlicePlan>,
+        allow_shared_receiver: bool,
+        primary_rate: u32,
+    ) -> Result<Self> {
         if plans.is_empty() || plans.len() > 3 {
             return Err("Choose one to three receiver slices.".into());
         }
@@ -126,7 +136,13 @@ impl MultiKiwiSource {
                 return Err("Allow multiple slots on the same receiver, or choose a different receiver address.".into());
             }
             hosts.push(host);
-            validate_slices(&plan.slices, 12_000, plan.receiver.dial_hz)?;
+            // Only the primary has a configured rate. Each session rechecks its negotiated rate.
+            let rate = if id == 0 {
+                primary_rate
+            } else {
+                DEFAULT_RATE_HZ
+            };
+            validate_slices(&plan.slices, rate, plan.receiver.dial_hz)?;
             for slice in &mut plan.slices {
                 slice.name = format!("kiwi{}-{}", id + 1, slice.name);
             }
@@ -139,6 +155,7 @@ impl MultiKiwiSource {
 
     pub fn from_config(source: &Source, slices: &[Slice]) -> Result<Self> {
         let Source::WebSdr {
+            rate,
             extra_slices,
             allow_shared_receiver,
             ..
@@ -164,7 +181,7 @@ impl MultiKiwiSource {
                 slices: extra.slices.clone(),
             });
         }
-        Self::new(plans, *allow_shared_receiver)
+        Self::with_primary_rate(plans, *allow_shared_receiver, *rate)
     }
 
     pub fn plans(&self) -> &[SlicePlan] {
@@ -198,7 +215,7 @@ impl MultiKiwiSource {
                         id,
                         receiver: plan.receiver.url.clone(),
                         center_hz: plan.receiver.dial_hz,
-                        rate_hz: 12_000,
+                        rate_hz: DEFAULT_RATE_HZ,
                         phase: ConnectionPhase::Connecting,
                         attempt: 0,
                         retry_in_ms: None,
