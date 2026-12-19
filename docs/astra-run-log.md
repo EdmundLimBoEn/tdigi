@@ -17,7 +17,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Area | Pull requests |
 | --- | --- |
 | Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92), [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106) |
-| Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75), [#110](https://github.com/EdmundLimBoEn/tdigi/pull/110), [#111](https://github.com/EdmundLimBoEn/tdigi/pull/111) |
+| Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75), [#110](https://github.com/EdmundLimBoEn/tdigi/pull/110), [#111](https://github.com/EdmundLimBoEn/tdigi/pull/111), [#118](https://github.com/EdmundLimBoEn/tdigi/pull/118) |
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112), [#116](https://github.com/EdmundLimBoEn/tdigi/pull/116) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
@@ -171,6 +171,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#115 WSJT-X live retuning](https://github.com/EdmundLimBoEn/tdigi/pull/115) | `7a47238` | 371 | 306 / 64 / 379 | Two old receiver IDs closed after the last FT4 decode. The new 40 m status and decode stayed live across 160 loopback repetitions. |
 | [#116 Short CW replay endings](https://github.com/EdmundLimBoEn/tdigi/pull/116) | `7a47238` | 375 | 311 / 63 / 383 | Recovered all 484 CLI cases. A separate timing sweep missed four complete ET endings, with zero wrong decodes and all 3,784 short gaps silent. |
 | [#117 WSJT-X mapped addresses](https://github.com/EdmundLimBoEn/tdigi/pull/117) | `7a47238` | 372 | 307 / 64 / 380 | Four loopback address forms delivered the expected packets. Checked TTL 7 and multicast loopback without sending to a group. |
+| [#118 WS source recovery](https://github.com/EdmundLimBoEn/tdigi/pull/118) | `7a47238` | 370 | 306 / 63 / 378 | Four local 503s recovered at 30.62 s. A partial transfer resumed at byte 153. Verified 5,013 header cases on two Python versions. |
 
 ## Progress
 
@@ -1521,9 +1522,24 @@ and the full JavaScript suite. Individual PRs give the test counts.
   loopback peer. Switching to HTTP/1.1 on the second attempt
   recovered the correct archive and license. Corrupt bytes and
   404s still failed. No checks or lockfiles were weakened.
+- **19 Dec, [#118](https://github.com/EdmundLimBoEn/tdigi/pull/118).**
+  After immediate failover, allow one delayed attempt on each
+  transiently unavailable source within a shared two-minute limit.
+  Keep length and digest checks mandatory. Persistent outages still
+  fail. All ten hosted jobs passed on #98. The AppImage download on
+  #117 returned four 503s in under two seconds, as on #69 and #116.
+- **19 Dec, final audio.** The desktop worker retained the CW decode
+  through four replays and displayed each of two injected close
+  failures. Each subsequent successful recording cleared the error.
+  All 84 monitored replays on one CPU passed.
+- **19 Dec, receiver attribution.** Two local Kiwi connections returned
+  the same FT4 message on different dials. The optional CLI fields
+  identified the two receivers and frequencies with and without DX
+  data. Mixed FT8 and FT4 replay matched all four expected messages.
+  The original output remained byte-identical with the option off.
 
 ## Next
 
-Run the full matrix on Listen WAV export, the IC-705 changes and
-WS mirror recovery. Continue with UDP identity and KiwiSDR reliability
-and check end-of-replay failures in a real desktop session worker.
+Finish the IC-705 follow-up, Listen WAV and receiver ID checks. Test
+the multicast TTL during ID changes on loopback. Verify the reported
+rigctld reply mix-up and QRZ confirmation loss with offline fixtures.
