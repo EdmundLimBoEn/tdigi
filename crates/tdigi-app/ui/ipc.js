@@ -97,6 +97,7 @@ function showError(error) {
 
 const mhz = hz => groupedFreq(hz);
 const formatRate = rate => rate.toLocaleString() + " S/s";
+const formatSliceCounts = entries => entries.map(([slice, count]) => `${slice} ${count.toLocaleString()}`).join("; ");
 function formatGain(gain) {
   if (gain === "auto") return "Auto";
   if (gain === "driverDefault") return "Driver default";
@@ -222,7 +223,12 @@ function render(snapshot) {
   text("source", selectedPlan ? (selectedPlan.source === "soapy" ? shortDevice : sourceName(selectedPlan)) : label);
   el("source").title = label + next;
   const receiver = selectedPlan?.source === "soapy" ? shortDevice : plan && sourceName(plan);
-  text("receiver-status", [receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s", plan ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent, ...(state.decodingPaused && state.phase === "running" ? ["Requested settings"] : [])].join(" · "));
+  const status = [receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s",
+    plan ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent];
+  if (state.decodingPaused && state.phase === "running") status.push("Requested settings");
+  const failed = Object.entries(state.counters?.slotsFailedBySlice ?? {}).filter(([, count]) => count > 0);
+  if (failed.length) status.unshift("Failed slots: " + formatSliceCounts(failed));
+  text("receiver-status", status.join(" · "));
   el("receiver-status").title = el("receiver-status").textContent;
   const isLive = plan && plan.source !== "file" && plan.live !== false;
   if (effective?.readback === "driver" && selectedPlan) {
@@ -245,8 +251,7 @@ function render(snapshot) {
   const digitalDrops = Object.entries(state.counters?.digitalEventsDropped ?? {}).filter(([, count]) => count > 0);
   const drops = [...cwDrops, ...digitalDrops, ...Object.entries(state.counters?.audioBlocksDroppedBySlice ?? {}).filter(([, count]) => count > 0).map(([slice, count]) => [slice + " audio blocks", count]), ...Object.entries(state.counters?.textEventsDropped ?? {}).filter(([, count]) => count > 0)];
   el("cw-drops").hidden = !drops.length;
-  text("cw-drops", drops.length ? "Dropped live data: " + drops.map(([slice, count]) =>
-    `${slice} ${count.toLocaleString()}`).join("; ") : "");
+  text("cw-drops", drops.length ? "Dropped live data: " + formatSliceCounts(drops) : "");
   updateControls();
   showError(state.lastError);
   if (!state.retuning && state.phase !== "starting") void flushBand();
