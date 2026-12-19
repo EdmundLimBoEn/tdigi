@@ -1142,9 +1142,40 @@ and the full JavaScript suite. Individual PRs give the test counts.
   at two standard offsets on a 2.048 MS/s stream. It cost up to 22%
   more CPU at other rates. Holding that version back and measuring
   a second implementation with the original per-slice state size.
+- **19 Dec, USB mixer decision.** The second implementation also
+  matched all 189 inputs and 21,308,225 IQ samples. It saved 4–7%
+  of median CPU on three high-rate inputs, but 12 kHz and 240 kHz
+  took 11–15% more time. The slowdown affected an input that did
+  not use the table. Compiled FIR loop alignment also changed.
+  Leaving both versions out of the review queue.
+- **19 Dec, WSJT-X.** Checking two fast edits in succession and
+  a busy sender that misses periodic updates. Also checking the
+  receiver list after switching from two slices to one. Old workers
+  can still deliver valid data after capture ends, so only a
+  successful band change should retire the old receivers.
+- **19 Dec, UDP follow-up.** Three new tests failed on #69's
+  first revision. Delaying the fifth UDP send confirmed that a grid
+  edit followed by a destination change, or switching away and
+  back, assigned FT4 to the wrong ID. The correction passed all
+  14 sender tests, 300 repeated checks on one CPU and 625 sequences
+  of four edits. This update awaits its full workspace checks.
+- **19 Dec, band changes.** A listener on main received a 40 m
+  Status and Decode while both old 20 m IDs were still active.
+  With the event fix it first got the last FT4 message and both
+  Close packets. Verified 80 repetitions. The direct queue on main
+  can still drop transitions under saturation. Combine with #69 to
+  keep session boundaries under load.
+- **19 Dec, IQ validation.** Tried three ways to check one block
+  before passing it to several slices. Across 720 paired runs the
+  output stayed identical. Savings of about 5% in an isolated path
+  did not translate into consistent gains in separate executables.
+  No change proposed. Revisit after #60 and #79.
+- **19 Dec, hosted checks.** All ten jobs passed on both #102 and
+  #104, including the Apple Silicon retry on #102. The separate
+  Apple Silicon failures on #87 and #101 remain recorded above.
 
 ## Next
 
-Check whether repeated mixer calculations and validation across several
-slices have a measurable cost in the release build. Continue the active
-workspace suites and qualify the JS8 helper path with generated IQ.
+Finish the active workspace checks, then recheck #69 and the desktop
+decoder startup fixes. Time an optional local command for running DSP
+tests with Rust debug assertions and overflow checks enabled.
