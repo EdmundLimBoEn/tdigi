@@ -60,7 +60,8 @@ impl Rtty {
         let m = energy(&self.history, self.head, &self.mark);
         let s = energy(&self.history, self.head, &self.space);
         let total = self.history.iter().map(|x| x * x).sum::<f64>() * BIT as f64;
-        let present = m.max(s) > 2.0 && (m + s) > total * 0.12;
+        // Both sides scale with gain squared. Strict comparison rejects silence.
+        let present = m + s > total * 0.12;
         let high = m > s;
         let mut result = None;
         if !present {
@@ -133,11 +134,11 @@ mod tests {
     const RATE: u32 = 24000;
     const OFFSET: i64 = 7000;
 
-    struct Fixture(Vec<Complex32>, usize);
+    struct Fixture(Vec<Complex32>, usize, u32);
     impl IqSource for Fixture {
         fn info(&self) -> SourceInfo {
             SourceInfo {
-                rate_hz: RATE,
+                rate_hz: self.2,
                 rf_center_hz: 14_076_000,
                 start_utc: datetime!(2026-12-04 12:00 UTC),
             }
@@ -157,6 +158,17 @@ mod tests {
     }
 
     fn signal(text: &str, baud: f64, shift: f64, noise_only: bool) -> Vec<Complex32> {
+        signal_at(RATE, OFFSET, text, baud, shift, noise_only)
+    }
+
+    fn signal_at(
+        rate: u32,
+        offset: i64,
+        text: &str,
+        baud: f64,
+        shift: f64,
+        noise_only: bool,
+    ) -> Vec<Complex32> {
         let mut figures = false;
         let mut symbols = vec![31];
         for ch in text.bytes() {
@@ -184,10 +196,10 @@ mod tests {
         let mut seed = 373u32;
         for (mark, duration) in bits {
             ticks += duration;
-            let end = (ticks * f64::from(RATE) / baud).round() as usize;
-            let hz = OFFSET as f64 + 1500.0 + if mark { shift / 2.0 } else { -shift / 2.0 };
+            let end = (ticks * f64::from(rate) / baud).round() as usize;
+            let hz = offset as f64 + 1500.0 + if mark { shift / 2.0 } else { -shift / 2.0 };
             while iq.len() < end {
-                phase = (phase + std::f64::consts::TAU * hz / f64::from(RATE))
+                phase = (phase + std::f64::consts::TAU * hz / f64::from(rate))
                     .rem_euclid(std::f64::consts::TAU);
                 let mut noise = || {
                     seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -205,15 +217,22 @@ mod tests {
     }
 
     fn replay(samples: Vec<Complex32>, offset: i64) -> String {
+        replay_at(RATE, offset, samples)
+    }
+
+    fn replay_at(rate: u32, offset: i64, samples: Vec<Complex32>) -> String {
         let slice = Slice {
             name: "rtty".into(),
             mode: Mode::Rtty,
             offset_hz: offset,
             decoder: "rtty".into(),
         };
-        let session =
-            Session::new_multi(Box::new(Fixture(samples, 0)), &[slice], Path::new("unused"))
-                .unwrap();
+        let session = Session::new_multi(
+            Box::new(Fixture(samples, 0, rate)),
+            &[slice],
+            Path::new("unused"),
+        )
+        .unwrap();
         let start = std::time::Instant::now();
         let mut text = String::new();
         session
@@ -256,6 +275,26 @@ mod tests {
         );
         assert!(replay(signal("CQ TEST 73", 45.45, 170.0, false), OFFSET - 1500).is_empty());
     }
+
+    #[test]
+    fn quiet_baudot_iq_and_negative_controls() {
+        let rate = 12_000;
+        let offset = 1_000;
+        let iq = signal_at(rate, offset, "CQ TEST 73", 45.45, 170.0, false);
+        let noise = signal_at(rate, offset, "CQ TEST 73", 45.45, 170.0, true);
+        let decode = |samples: &[Complex32], gain: f32, dial| {
+            replay_at(rate, dial, samples.iter().map(|z| z * gain).collect())
+        };
+        for gain in [1.0, 0.01, 0.0001] {
+            assert_eq!(decode(&iq, gain, offset), "CQ TEST 73", "gain {gain}");
+        }
+        assert!(decode(&iq, 0.0, offset).is_empty());
+        assert!(decode(&noise, 0.01, offset).is_empty());
+        for dial in [offset + 45, offset - 1500] {
+            assert!(decode(&iq, 0.01, dial).is_empty(), "dial {dial}");
+        }
+    }
+
     #[test]
     #[ignore = "requires minimodem, a test-only independent reference"]
     fn minimodem_agrees_on_the_real_usb_slice() {
