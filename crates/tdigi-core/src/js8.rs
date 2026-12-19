@@ -816,6 +816,37 @@ fi"#,
     }
 
     #[test]
+    fn js8_sender_and_cq_come_from_the_frame_not_free_text() {
+        use crate::reporter::ParsedMessage;
+        let mut decode = record(datetime!(2026-12-04 12:00 UTC), 1500);
+        decode.message = "CQ K1ABC FN42".into();
+        for mode in [Mode::Js8, Mode::Js8Fast, Mode::Js8Turbo, Mode::Js8Slow] {
+            decode.mode = mode;
+            for (call, complete, low) in [
+                (None, true, false),
+                (Some("<....>"), true, false),
+                (Some("N2NL/MM dxcc=bogus"), true, false),
+                (Some("N2NL/MM\n"), true, false),
+                (Some("N2NL/MM"), false, false),
+                (Some("N2NL/MM"), true, true),
+            ] {
+                let meta = decode.js8.as_mut().unwrap();
+                meta.sender = call.map(str::to_owned);
+                meta.complete = complete;
+                decode.low_confidence = low;
+                assert_eq!(ParsedMessage::from_decode(&decode), None);
+            }
+            decode.low_confidence = false;
+            let meta = decode.js8.as_mut().unwrap();
+            meta.sender = Some("n2nl/mm".into());
+            let parsed = ParsedMessage::from_decode(&decode).unwrap();
+            assert_eq!(parsed.sender, "N2NL/MM");
+            assert!(!parsed.cq);
+            assert!(parsed.grid.is_none() && parsed.addressee.is_none());
+        }
+    }
+
+    #[test]
     fn directs_only_contiguous_frames_and_compound_sender() {
         let utc = datetime!(2026-12-04 12:00 UTC);
         let t1 = utc + time::Duration::seconds(15);

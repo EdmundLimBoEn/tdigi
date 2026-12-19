@@ -206,7 +206,7 @@ const js8State = { ...state, sliceStates: {js8: {phase: "capturing"}},
     { name: "js8", mode: "JS8Call", dialHz: 14078000, decoder: "js8call", decoderAvailable: true }
   ]}};
 const js8Records = [
-  { ...record, mode: "JS8Call", sequence: 100, message: "K1ABC: @ALLCALL CQ DX FN42", js8: {cq: true, sender: "K1ABC", complete: true} },
+  { ...record, mode: "JS8Call", sequence: 100, message: "K1ABC: @ALLCALL CQ DX FN42", js8: {cq: true, sender: "K1ABC", complete: true}, parsedMessage: {sender: "K1ABC", cq: true} },
   { ...record, mode: "JS8Call", sequence: 101, message: "OTHER TEXT", js8: {cq: false, complete: true} }
 ];
 nodes.filter.value = "cq";
@@ -217,6 +217,17 @@ nodes.filter.value = "all";
 nodes.filter.onchange();
 assert.equal(js8.body.children.length, 2);
 assert(js8.body.children[1].classList.has("cq"));
+assert.equal(js8.body.children[1].children[4].textContent, "K1ABC");
+
+feed.render([
+  { ...record, mode: "JS8Call", sequence: 102, message: "K1ABC: K2ABC MSG", lowConfidence: true,
+    js8: {sender: "K1ABC", complete: false} },
+  { ...record, mode: "JS8Call", sequence: 103, message: "CQ K1ABC FN42", lowConfidence: true,
+    js8: {sender: "K1ABC", complete: true} }
+], js8State);
+assert.deepEqual(js8.body.children.map(row => row.children[4].textContent), ["—", "—"]);
+assert.equal(js8.body.children[1].dataset.partial, "true");
+assert.equal(js8.body.children[1].children.at(-1).textContent, "K1ABC: K2ABC MSG");
 
 assert.equal(waterfallStep(1), 1);
 assert.equal(waterfallStep(1.5), 2);
