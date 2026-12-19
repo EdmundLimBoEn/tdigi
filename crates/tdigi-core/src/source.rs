@@ -295,6 +295,58 @@ impl RtlConfig {
             .ok_or("tuner frequency overflow")?;
         u32::try_from(hz).map_err(|_| "tuner frequency outside rtl_tcp u32 range".into())
     }
+
+    fn configure(&self, stream: &mut impl Write, cancel: &Cancel, deadline: Instant) -> Result<()> {
+        let mut command = |id: u8, value: u32| -> Result<()> {
+            let mut bytes = [0; 5];
+            bytes[0] = id;
+            bytes[1..].copy_from_slice(&value.to_be_bytes());
+            let mut pending = bytes.as_slice();
+            while !pending.is_empty() {
+                tcp::check_budget(cancel, deadline)?;
+                let written = stream.write(pending);
+                tcp::check_budget(cancel, deadline)?;
+                match written {
+                    Ok(0) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::WriteZero,
+                            "Receiver connection closed while applying settings.",
+                        )
+                        .into());
+                    }
+                    Ok(n) => pending = &pending[n..],
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::Interrupted
+                                | io::ErrorKind::TimedOut
+                                | io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Ok(())
+        };
+        let direct_q = self.profile == ReceiverProfile::DirectQ;
+        command(0x09, if direct_q { 2 } else { 0 })?;
+        command(0x02, self.rate_hz)?;
+        command(0x01, self.tuner_hz()?)?;
+        if !direct_q {
+            match self.gain {
+                Gain::Auto => command(0x03, 0)?,
+                Gain::Manual(tenths_db) => {
+                    command(0x03, 1)?;
+                    command(0x04, tenths_db as u32)?;
+                }
+            }
+        }
+
+        command(0x05, self.ppm as u32)?;
+        command(0x0e, u32::from(self.bias_tee))
+    }
 }
 
 pub struct RtlSource {
@@ -325,7 +377,7 @@ impl RtlSource {
         }
         let mut stream = connect_endpoint(&config.endpoint, cancel)?;
         stream.set_read_timeout(Some(SOCKET_POLL))?;
-        stream.set_write_timeout(Some(SOCKET_TIMEOUT))?;
+        stream.set_write_timeout(Some(SOCKET_POLL))?;
 
         let mut header = [0; 12];
         require_block(
@@ -340,22 +392,7 @@ impl RtlSource {
         }
         // Tuner type and gain count are advisory only; neither identifies the HF hardware path.
 
-        let direct_q = config.profile == ReceiverProfile::DirectQ;
-        receiver_command(&mut stream, 0x09, if direct_q { 2 } else { 0 })?;
-        receiver_command(&mut stream, 0x02, config.rate_hz)?;
-        receiver_command(&mut stream, 0x01, config.tuner_hz()?)?;
-        if !direct_q {
-            match config.gain {
-                Gain::Auto => receiver_command(&mut stream, 0x03, 0)?,
-                Gain::Manual(tenths_db) => {
-                    receiver_command(&mut stream, 0x03, 1)?;
-                    receiver_command(&mut stream, 0x04, tenths_db as u32)?;
-                }
-            }
-        }
-
-        receiver_command(&mut stream, 0x05, config.ppm as u32)?;
-        receiver_command(&mut stream, 0x0e, u32::from(config.bias_tee))?;
+        config.configure(&mut stream, cancel, Instant::now() + SOCKET_TIMEOUT)?;
 
         // Discard one second of configured-rate samples as a settling heuristic.
         let mut raw = vec![0; block_samples(config.rate_hz, interactive) * 2];
@@ -491,15 +528,6 @@ fn connect_endpoint(endpoint: &str, cancel: &Cancel) -> Result<TcpStream> {
             format!("could not connect to rtl_tcp {endpoint}: {error}").into()
         }
     })
-}
-
-// This is private and only called with the enumerated receive configuration commands above.
-fn receiver_command(stream: &mut TcpStream, command: u8, value: u32) -> Result<()> {
-    let mut bytes = [0; 5];
-    bytes[0] = command;
-    bytes[1..].copy_from_slice(&value.to_be_bytes());
-    stream.write_all(&bytes)?;
-    Ok(())
 }
 
 fn read_tcp_block(
@@ -772,6 +800,119 @@ mod tests {
             ppm: 0,
             origin_override: Some(info().start_utc),
         }
+    }
+
+    #[test]
+    fn rtl_tcp_stop_during_configuration_sends_no_more_bytes() {
+        struct Wire<'a> {
+            bytes: Vec<u8>,
+            stop_after: usize,
+            cancel: &'a Cancel,
+        }
+        impl Write for Wire<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.bytes.push(bytes[0]);
+                if self.bytes.len() == self.stop_after {
+                    self.cancel.cancel();
+                }
+                Ok(1)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut setup = config(&listener, ReceiverProfile::Converter);
+        setup.converter_offset_hz = 125_000_000;
+        setup.gain = Gain::Manual(197);
+        setup.bias_tee = true;
+        setup.ppm = -13;
+        let complete = [
+            [9, 0, 0, 0, 0],
+            [2, 0, 3, 0xa9, 0x80],
+            [1, 8, 0x49, 0xbc, 0x10],
+            [3, 0, 0, 0, 1],
+            [4, 0, 0, 0, 197],
+            [5, 0xff, 0xff, 0xff, 0xf3],
+            [14, 0, 0, 0, 1],
+        ];
+        let complete = complete.as_flattened();
+        for stop_after in 0..=complete.len() {
+            let cancel = Cancel::new();
+            if stop_after == 0 {
+                cancel.cancel();
+            }
+            let mut wire = Wire {
+                bytes: Vec::new(),
+                stop_after,
+                cancel: &cancel,
+            };
+            let result = setup.configure(&mut wire, &cancel, Instant::now() + SOCKET_TIMEOUT);
+            assert_eq!(
+                wire.bytes,
+                complete[..stop_after],
+                "Stop after {stop_after} bytes"
+            );
+            assert!(result.unwrap_err().is::<Cancelled>());
+        }
+    }
+
+    #[test]
+    fn rtl_tcp_configuration_distinguishes_interruptions_from_a_broken_socket() {
+        struct Writer {
+            bytes: Vec<u8>,
+            attempts: usize,
+            terminal: Option<io::ErrorKind>,
+        }
+        impl Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                use io::ErrorKind;
+                self.attempts += 1;
+                match self.attempts {
+                    1 => Err(ErrorKind::Interrupted.into()),
+                    3 => Err(ErrorKind::WouldBlock.into()),
+                    4 => Err(ErrorKind::TimedOut.into()),
+                    _ if self.bytes.len() == 5 => {
+                        self.terminal.map_or(Ok(0), |kind| Err(kind.into()))
+                    }
+                    _ => {
+                        let take = bytes.len().min(2);
+                        self.bytes.extend_from_slice(&bytes[..take]);
+                        Ok(take)
+                    }
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let setup = config(&listener, ReceiverProfile::DirectQ);
+        for terminal in [None, Some(io::ErrorKind::BrokenPipe)] {
+            let mut wire = Writer {
+                bytes: Vec::new(),
+                attempts: 0,
+                terminal,
+            };
+            let error = setup
+                .configure(&mut wire, &Cancel::new(), Instant::now() + SOCKET_TIMEOUT)
+                .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<io::Error>().unwrap().kind(),
+                terminal.unwrap_or(io::ErrorKind::WriteZero)
+            );
+            assert_eq!(wire.bytes, [9, 0, 0, 0, 2]);
+        }
+    }
+
+    #[test]
+    fn rtl_tcp_expired_configuration_does_not_change_the_receiver() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let setup = config(&listener, ReceiverProfile::DirectQ);
+        let mut wire = Vec::new();
+        let result = setup.configure(&mut wire, &Cancel::new(), Instant::now());
+        assert!(wire.is_empty());
+        assert_eq!(result.unwrap_err().to_string(), tcp::TIMEOUT_ERROR);
     }
 
     #[test]
