@@ -5,7 +5,7 @@ use crate::{
     Cancel, Decode, Result,
     config::{Slice, validate_slices},
     cw::{CwDecoder, CwEvent},
-    decoder::{Depth, Jt9Backend, Mode, Provenance, probe_executable},
+    decoder::{Depth, Jt9Backend, Mode, Provenance, probe_executable_cancellable},
     slice::{AudioBlock, UsbSlice},
     slot::{Slot, SlotFramer},
     source::{GapKind, IqSource, ReadOutcome, SourceInfo},
@@ -1240,7 +1240,7 @@ impl Session {
                             (|| {
                                 let launchable =
                                     if request.slices.iter().any(|slice| slice.mode != Mode::Cw) {
-                                        probe_executable(decoder)?
+                                        probe_executable_cancellable(decoder, cancel)?
                                     } else {
                                         decoder.to_owned()
                                     };
@@ -1257,6 +1257,9 @@ impl Session {
                         } else {
                             Err("fixed or unsupported receiver centre".into())
                         };
+                        if cancel.is_cancelled() {
+                            return Ok(None);
+                        }
                         match prepared {
                             Err(error) => {
                                 capture_tx

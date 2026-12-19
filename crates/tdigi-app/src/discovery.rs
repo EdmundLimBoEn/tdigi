@@ -1,15 +1,7 @@
 use std::path::{Path, PathBuf};
+use tdigi_core::{Cancel, Cancelled};
 
 pub const BASENAME: &str = if cfg!(windows) { "jt9.exe" } else { "jt9" };
-
-fn executable(path: &Path) -> Option<PathBuf> {
-    let result = tdigi_core::decoder::probe_executable(&path.canonicalize().ok()?);
-    #[cfg(test)]
-    if let Err(error) = &result {
-        eprintln!("{error}");
-    }
-    result.ok()
-}
 
 #[cfg(not(windows))]
 fn standard_locations() -> Vec<PathBuf> {
@@ -142,8 +134,9 @@ pub fn discover(
     resource: &Path,
     path: impl IntoIterator<Item = PathBuf>,
     fallback: Option<&Path>,
+    cancel: &Cancel,
 ) -> tdigi_core::Result<PathBuf> {
-    discover_with_locations(resource, path, standard_locations, fallback)
+    discover_with_locations(resource, path, standard_locations, fallback, cancel)
 }
 
 fn discover_with_locations(
@@ -151,18 +144,34 @@ fn discover_with_locations(
     path: impl IntoIterator<Item = PathBuf>,
     standard: impl FnOnce() -> Vec<PathBuf>,
     fallback: Option<&Path>,
+    cancel: &Cancel,
 ) -> tdigi_core::Result<PathBuf> {
-    let bundled = resource.join("decoders/ws").join(BASENAME);
-    executable(&bundled)
-        .or_else(|| {
-            path.into_iter()
-                .filter(|dir| !dir.as_os_str().is_empty()).find_map(|dir| executable(&dir.join(BASENAME)))
-        })
-        .or_else(|| standard().into_iter().filter(|dir| !dir.as_os_str().is_empty()).find_map(|dir| executable(&dir.join(BASENAME))))
-        .or_else(|| fallback.filter(|p| p.is_absolute()).and_then(executable))
-        .ok_or_else(|| {
-            "jt9 not found: install WSJT-X (https://wsjt.sourceforge.io/wsjtx.html), then add its bin directory to PATH or supply the absolute jt9 path in Settings".into()
-        })
+    let mut candidates = std::iter::once(resource.join("decoders/ws"))
+        .chain(path)
+        .chain(std::iter::once_with(standard).flatten())
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| dir.join(BASENAME))
+        .chain(fallback.filter(|p| p.is_absolute()).map(Path::to_owned));
+    loop {
+        if cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        let Some(candidate) = candidates.next() else {
+            break;
+        };
+        let Ok(path) = candidate.canonicalize() else {
+            continue;
+        };
+        match tdigi_core::decoder::probe_executable_cancellable(&path, cancel) {
+            Ok(path) => return Ok(path),
+            Err(error) if error.is::<Cancelled>() => return Err(error),
+            Err(_error) => {
+                #[cfg(test)]
+                eprintln!("{_error}");
+            }
+        }
+    }
+    Err("jt9 not found: install WSJT-X (https://wsjt.sourceforge.io/wsjtx.html), then add its bin directory to PATH or supply the absolute jt9 path in Settings".into())
 }
 
 #[cfg(test)]
@@ -177,7 +186,7 @@ pub(crate) mod tests {
         };
         let root = Path::new(&root);
         assert_eq!(
-            discover_with_locations(root, [], Vec::new, None).unwrap(),
+            discover_with_locations(root, [], Vec::new, None, &Cancel::new()).unwrap(),
             root.join("decoders/ws/jt9").canonicalize().unwrap()
         );
     }
@@ -196,6 +205,62 @@ pub(crate) mod tests {
     }
 
     #[cfg(unix)]
+    pub(crate) fn stalled_probe(resource: &Path) -> PathBuf {
+        let path = create(&resource.join("decoders/ws").join(BASENAME));
+        fs::write(&path, "#!/bin/sh\n: > \"$0.ready\"\nexec sleep 30\n").unwrap();
+        path.with_extension("ready")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_probe_stops_before_the_next_candidate() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let ready = stalled_probe(root);
+        let bin = root.join("bin");
+        let next = create(&bin.join(BASENAME));
+        fs::write(
+            &next,
+            "#!/bin/sh\n: > \"$0.called\"\ntest \"$1\" = --help\n",
+        )
+        .unwrap();
+        let called = next.with_extension("called");
+        let discover = |cancel: &Cancel| {
+            let path = std::iter::once_with(|| {
+                assert!(!cancel.is_cancelled(), "searched PATH after Stop");
+                bin.clone()
+            });
+            discover_with_locations(root, path, Vec::new, None, cancel)
+        };
+        let cancel = Cancel::new();
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| discover(&cancel));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ready.is_file() && !worker.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let observed = ready.is_file();
+            cancel.cancel();
+            let result = worker.join().unwrap();
+            assert!(observed, "probe did not start: {result:?}");
+            assert!(!called.exists());
+            assert!(result.unwrap_err().is::<Cancelled>());
+        });
+
+        fs::write(
+            root.join("decoders/ws").join(BASENAME),
+            "#!/bin/sh\nexit 17\n",
+        )
+        .unwrap();
+        assert_eq!(discover(&Cancel::new()).unwrap(), next);
+        assert!(called.is_file());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn skips_wrapper_with_non_executable_interpreter() {
         use std::os::unix::fs::PermissionsExt;
@@ -210,57 +275,52 @@ pub(crate) mod tests {
         fs::write(&bad, format!("#!{}\n", interpreter.display())).unwrap();
         let bin = temp.path().join("bin");
         let good = create(&bin.join(BASENAME));
+        let cancel = Cancel::new();
         assert_eq!(
-            discover_with_locations(&resources, [bad_bin.clone(), bin], Vec::new, None).unwrap(),
+            discover_with_locations(&resources, [bad_bin.clone(), bin], Vec::new, None, &cancel)
+                .unwrap(),
             good
         );
-        assert!(discover_with_locations(&resources, [bad_bin], Vec::new, None).is_err());
+        assert!(discover_with_locations(&resources, [bad_bin], Vec::new, None, &cancel).is_err());
     }
 
     #[test]
     fn bundled_then_path_then_absolute_fallback() {
+        let cancel = Cancel::new();
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let resources = root.join("resource dir");
         let bin = root.join("path with spaces");
         let fallback = create(&root.join("custom path").join(BASENAME));
         let path = || [root.join("absent"), bin.clone()];
-        assert_eq!(
-            discover_with_locations(&resources, path(), Vec::new, Some(&fallback)).unwrap(),
-            fallback
-        );
+        let discover = |fallback: Option<&Path>| {
+            discover_with_locations(&resources, path(), Vec::new, fallback, &cancel)
+        };
+        assert_eq!(discover(Some(&fallback)).unwrap(), fallback);
         let standard = create(&root.join("standard").join(BASENAME));
         assert_eq!(
             discover_with_locations(
                 &resources,
                 path(),
                 || vec![standard.parent().unwrap().to_owned()],
-                Some(&fallback)
+                Some(&fallback),
+                &cancel,
             )
             .unwrap(),
             standard
         );
         let system = create(&bin.join(BASENAME));
-        assert_eq!(
-            discover_with_locations(&resources, path(), Vec::new, Some(&fallback)).unwrap(),
-            system
-        );
+        assert_eq!(discover(Some(&fallback)).unwrap(), system);
         let bundled = create(&resources.join("decoders/ws").join(BASENAME));
-        assert_eq!(
-            discover_with_locations(&resources, path(), Vec::new, Some(&fallback)).unwrap(),
-            bundled
-        );
+        assert_eq!(discover(Some(&fallback)).unwrap(), bundled);
         fs::remove_file(&bundled).unwrap();
         fs::write(&bundled, b"not an executable").unwrap();
-        assert_eq!(
-            discover_with_locations(&resources, path(), Vec::new, Some(&fallback)).unwrap(),
-            system
-        );
+        assert_eq!(discover(Some(&fallback)).unwrap(), system);
         fs::remove_file(system).unwrap();
-        assert!(
-            discover_with_locations(&resources, path(), Vec::new, Some(Path::new(BASENAME)))
-                .is_err()
-        );
-        assert!(discover_with_locations(&resources, path(), Vec::new, None).is_err());
+        assert!(discover(Some(Path::new(BASENAME))).is_err());
+        let error = discover(None).unwrap_err();
+        assert!(error.to_string().contains("jt9 not found"));
+        cancel.cancel();
+        assert!(discover(Some(&fallback)).unwrap_err().is::<Cancelled>());
     }
 }
