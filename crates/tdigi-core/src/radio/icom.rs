@@ -158,6 +158,11 @@ impl Transport for SerialTransport {
             deadline,
             "serial write deadline elapsed",
             |buf, remaining| {
+                // serialport truncates to milliseconds. A zero COMMTIMEOUTS
+                // constant and multiplier would disable Windows write timeouts.
+                if cfg!(windows) && remaining < Duration::from_millis(1) {
+                    return Err(std::io::ErrorKind::TimedOut.into());
+                }
                 self.port.set_timeout(remaining)?;
                 self.port.write(buf)
             },
@@ -413,16 +418,18 @@ mod tests {
         .unwrap();
         assert_eq!(sent, frame);
 
-        let mut sent = Vec::new();
-        let deadline = Instant::now() + Duration::from_millis(50);
-        let error = write_before(&frame, deadline, "expired", |buf, _| {
-            sent.push(buf[0]);
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-            Ok(1)
-        })
-        .unwrap_err();
-        assert_eq!(error.to_string(), "expired");
-        assert_eq!(sent, [0xfe]);
+        for count in [1, frame.len()] {
+            let mut sent = Vec::new();
+            let deadline = Instant::now() + Duration::from_millis(50);
+            let error = write_before(&frame, deadline, "expired", |buf, _| {
+                sent.extend_from_slice(&buf[..count]);
+                std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                Ok(count)
+            })
+            .unwrap_err();
+            assert_eq!(error.to_string(), "expired");
+            assert_eq!(sent, frame[..count]);
+        }
 
         let deadline = Instant::now() + Duration::from_secs(1);
         assert!(write_before(&frame, deadline, "expired", |_, _| Ok(0)).is_err());

@@ -363,6 +363,7 @@ fn duplex_and_invalid_levels_are_not_reported_as_simplex_or_power() {
     for (split, power) in [
         (0x11, [0, 1]),
         (0x12, [0, 1]),
+        (2, [0, 1]),
         (0, [2, 0x56]),
         (1, [0, 0x1f]),
     ] {
