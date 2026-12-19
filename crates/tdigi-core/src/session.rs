@@ -552,12 +552,17 @@ enum CaptureDecoder {
 }
 
 impl CaptureDecoder {
-    fn new(mode: Mode, start: time::OffsetDateTime, slice: &mut UsbSlice) -> Result<Self> {
+    fn new(
+        mode: Mode,
+        start: time::OffsetDateTime,
+        slice: &mut UsbSlice,
+        is_audio: bool,
+    ) -> Result<Self> {
         Ok(if mode.period_nanos() == 0 {
             Self::Continuous(start)
         } else {
             slice.align_to_slot_clock(start);
-            Self::Slotted(SlotFramer::with_mode(start, mode)?)
+            Self::Slotted(SlotFramer::for_source(start, mode, is_audio)?)
         })
     }
 }
@@ -744,14 +749,15 @@ impl SliceCapture {
         tx.send(self.state(SlicePhase::Gap))
     }
 
-    fn reanchor(&mut self, info: SourceInfo, lower: bool) -> Result<()> {
+    fn reanchor(&mut self, info: SourceInfo, lower: bool, is_audio: bool) -> Result<()> {
         self.offset_hz = self.dial_hz - info.rf_center_hz;
         self.segment += 1;
         if self.paused.is_some() {
             return Ok(());
         }
         self.slice = UsbSlice::for_sideband(info.rate_hz, self.offset_hz, lower)?;
-        self.capture_decoder = CaptureDecoder::new(self.mode, info.start_utc, &mut self.slice)?;
+        self.capture_decoder =
+            CaptureDecoder::new(self.mode, info.start_utc, &mut self.slice, is_audio)?;
         Ok(())
     }
 
@@ -994,7 +1000,8 @@ impl Session {
         depth: Depth,
         cancel: &Cancel,
     ) -> Result<Self> {
-        if source.is_audio() && slices.iter().any(|slice| slice.offset_hz != 0) {
+        let is_audio = source.is_audio();
+        if is_audio && slices.iter().any(|slice| slice.offset_hz != 0) {
             return Err("Audio input requires zero offset. Tune on the radio.".into());
         }
         let progress = Arc::new(SessionProgress::new(slices));
@@ -1002,6 +1009,7 @@ impl Session {
         let slices = Self::build_slices(
             source.info(),
             source.lower_sideband(),
+            is_audio,
             slices,
             jt9,
             depth,
@@ -1022,6 +1030,7 @@ impl Session {
     fn build_slices(
         info: SourceInfo,
         lower: bool,
+        is_audio: bool,
         slices: &[Slice],
         jt9: &Path,
         depth: Depth,
@@ -1045,6 +1054,7 @@ impl Session {
                             config.mode,
                             info.start_utc,
                             &mut slice,
+                            is_audio,
                         )?,
                         slice,
                         last_slot: None,
@@ -1252,6 +1262,7 @@ impl Session {
                             slice.mode,
                             outcome.info.start_utc,
                             &mut slice.slice,
+                            source.is_audio(),
                         )?;
                         if outcome.provenance != crate::radio::CentreProvenance::Verified {
                             slice.paused = Some(SlicePhase::CentreUnverified);
@@ -1457,6 +1468,7 @@ impl Session {
                                         ..info
                                     },
                                     source.lower_sideband(),
+                                    source.is_audio(),
                                     &request.slices,
                                     &launchable,
                                     depth,
@@ -1600,7 +1612,7 @@ impl Session {
                             {
                                 let info = source.info();
                                 for slice in &mut slices {
-                                    slice.reanchor(info, lower)?;
+                                    slice.reanchor(info, lower, source.is_audio())?;
                                 }
                                 if let Some(spectrum) = &mut spectrum {
                                     spectrum.reset(info.rate_hz);
@@ -1694,6 +1706,7 @@ impl Session {
                     let prepared = Self::build_slices(
                         outcome.info,
                         source.lower_sideband(),
+                        source.is_audio(),
                         configs,
                         jt9,
                         depth,
@@ -1781,6 +1794,7 @@ mod delivery_tests {
             let mut slices = Session::build_slices(
                 info,
                 false,
+                false,
                 &[config],
                 &std::env::current_exe().unwrap(),
                 Depth::Normal,
@@ -1790,7 +1804,7 @@ mod delivery_tests {
             let capture = &mut slices[0].0;
             if let Some(new_lead) = reanchor {
                 info.start_utc = boundary - time::Duration::nanoseconds(new_lead);
-                capture.reanchor(info, false).unwrap();
+                capture.reanchor(info, false, false).unwrap();
             }
             let CaptureDecoder::Slotted(framer) = &mut capture.capture_decoder else {
                 panic!("expected FT4 slot framing");
@@ -2062,7 +2076,11 @@ mod delivery_tests {
 
         // A short second segment produces only a tail. There is no room for it.
         capture
-            .reanchor(session.source.info(), session.source.lower_sideband())
+            .reanchor(
+                session.source.info(),
+                session.source.lower_sideband(),
+                session.source.is_audio(),
+            )
             .unwrap();
         let short = IqBlock {
             first_index: 0,
@@ -2333,6 +2351,8 @@ mod tests {
     use time::{OffsetDateTime, macros::datetime};
 
     struct ScriptedSource {
+        is_audio: bool,
+        lower: bool,
         info: SourceInfo,
         steps: VecDeque<(Option<OffsetDateTime>, ReadOutcome)>,
     }
@@ -2915,6 +2935,14 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
             self.info
         }
 
+        fn is_audio(&self) -> bool {
+            self.is_audio
+        }
+
+        fn lower_sideband(&self) -> bool {
+            self.lower
+        }
+
         fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
             Err("capture must observe gaps through read_next".into())
         }
@@ -2939,6 +2967,8 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
 
         let first_packet = datetime!(2026-12-04 12:00 UTC);
         let source = ScriptedSource {
+            is_audio: false,
+            lower: false,
             info: SourceInfo {
                 rate_hz: 12_000,
                 rf_center_hz: 14_074_000,
@@ -2985,6 +3015,73 @@ echo '<DecodeFinished> 0 0 0'
         decoder
     }
 
+    #[test]
+    fn only_real_audio_recovers_usb_level_across_a_gap_and_eof() {
+        let start = datetime!(2026-12-04 12:00 UTC);
+        let [_, mut ft4] = test_slices();
+        ft4.offset_hz = 0;
+        let frames = ft4.mode.frames_per_slot();
+        let tone = |n: usize| (std::f32::consts::FRAC_PI_4 * (n % 8) as f32).cos();
+        for (is_audio, lower, expected) in [
+            (true, false, 12),
+            (true, true, 12),
+            (false, false, 6),
+            (false, true, 6),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let decoder = capture_wavs(dir.path());
+            // The 4500 Hz component limits the input peak but is rejected by the filter.
+            let strong = (0..frames + 1200)
+                .map(|n| Complex32::new(1.12 * tone(n) - 0.14 * tone(3 * n), 0.0))
+                .collect();
+            let quiet = (0..frames)
+                .map(|n| Complex32::new(12.0 * tone(n) / 32767.0, 0.0))
+                .collect();
+            let block = |samples| {
+                ReadOutcome::Block(IqBlock {
+                    first_index: 0,
+                    samples,
+                })
+            };
+            let gap = ReadOutcome::Gap {
+                kind: GapKind::Overflow,
+                missing_samples: None,
+            };
+            let source = ScriptedSource {
+                info: SourceInfo {
+                    rate_hz: 12_000,
+                    rf_center_hz: 14_080_000,
+                    start_utc: start,
+                },
+                is_audio,
+                lower,
+                steps: [
+                    (None, block(strong)),
+                    (None, gap),
+                    (Some(start + time::Duration::seconds(15)), block(quiet)),
+                ]
+                .into(),
+            };
+            let session =
+                Session::new_multi(Box::new(source), std::slice::from_ref(&ft4), &decoder).unwrap();
+            let stats = session.run(&Cancel::new(), |_| {}).unwrap();
+            assert_eq!(stats.slots_decoded, 2);
+            assert_eq!(stats.clipped_samples, 0);
+            let wav = |name| hound::WavReader::open(dir.path().join(name)).unwrap();
+            let peak = wav("ft4-261204_120000.wav")
+                .samples::<i16>()
+                .map(|v| v.unwrap().unsigned_abs())
+                .max()
+                .unwrap();
+            assert_eq!(peak == 32767, is_audio);
+            let mut tail = wav("ft4-261204_120015.wav");
+            assert_eq!(
+                tail.samples::<i16>().nth(frames / 2).unwrap().unwrap(),
+                expected
+            );
+        }
+    }
+
     fn check_gaps(multi: bool) {
         let dir = tempfile::tempdir().unwrap();
         let decoder = capture_wavs(dir.path());
@@ -3011,6 +3108,8 @@ echo '<DecodeFinished> 0 0 0'
         // End one sample short of a third FT4 slot. Draining must not create it.
         let initial = 45 * second / 2 - 1;
         let source = ScriptedSource {
+            is_audio: false,
+            lower: false,
             info: SourceInfo {
                 rate_hz: rate,
                 rf_center_hz: 14_074_000,
@@ -3386,6 +3485,8 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
         fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
         let start = datetime!(2026-12-04 12:00 UTC);
         let source = ScriptedSource {
+            is_audio: false,
+            lower: false,
             info: SourceInfo {
                 rate_hz: 12_000,
                 rf_center_hz: 14_080_000,
@@ -3419,6 +3520,8 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
     #[test]
     fn full_event_channel_does_not_block_live_queue_or_lose_drop_counts() {
         let source = ScriptedSource {
+            is_audio: false,
+            lower: false,
             info: SourceInfo {
                 rate_hz: 12_000,
                 rf_center_hz: 14_080_000,
