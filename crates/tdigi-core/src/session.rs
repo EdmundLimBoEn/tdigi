@@ -1315,7 +1315,12 @@ impl Session {
                     }
                     let outcome = match source.read_next(cancel) {
                         Ok(outcome) => outcome,
-                        Err(error) if error.is::<crate::Cancelled>() => return Err(error),
+                        Err(error)
+                            if error.is::<crate::Cancelled>()
+                                || error.is::<crate::source::CaptureInvalidated>() =>
+                        {
+                            return Err(error);
+                        }
                         Err(error) => {
                             read_error = Some(error);
                             ReadOutcome::End
@@ -2109,10 +2114,11 @@ echo '<DecodeFinished> 0 0 0'
         }
     }
 
-    fn fails_after(samples: Vec<Complex32>, live: bool) -> Box<dyn IqSource> {
+    fn fails_after(samples: Vec<Complex32>, live: bool, error: crate::Error) -> Box<dyn IqSource> {
         struct FailingSource {
             block: Option<IqBlock>,
             live: bool,
+            error: Option<crate::Error>,
         }
 
         impl IqSource for FailingSource {
@@ -2131,10 +2137,8 @@ echo '<DecodeFinished> 0 0 0'
             fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
                 if let Some(block) = self.block.take() {
                     Ok(Some(block))
-                } else if self.live {
-                    Err(crate::source::kiwi::KiwiKick::Backoff("5".into()).into())
                 } else {
-                    Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into())
+                    Err(self.error.take().expect("read after terminal error"))
                 }
             }
         }
@@ -2144,6 +2148,7 @@ echo '<DecodeFinished> 0 0 0'
                 samples,
             }),
             live,
+            error: Some(error),
         })
     }
 
@@ -2161,7 +2166,11 @@ echo '<DecodeFinished> 0 0 0'
                 *sample = Complex32::from_polar(0.5, std::f32::consts::TAU * i as f32 / 8.0);
             }
             let session = Session::new_multi(
-                fails_after(samples, false),
+                fails_after(
+                    samples,
+                    false,
+                    std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into(),
+                ),
                 std::slice::from_ref(&slice),
                 &decoder,
             )
@@ -2189,6 +2198,29 @@ echo '<DecodeFinished> 0 0 0'
     }
 
     #[test]
+    fn hard_read_failure_does_not_finish_a_slot_with_unverified_tuning() {
+        use crate::source::CaptureInvalidated;
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = capture_wavs(dir.path());
+        let mut slice = test_slices()[1].clone();
+        slice.offset_hz = 0;
+        let source = fails_after(
+            vec![Complex32::default(); 90_000],
+            true,
+            CaptureInvalidated("dial changed").into(),
+        );
+        let session = Session::new_multi(source, &[slice], &decoder).unwrap();
+        let progress = session.progress();
+        let error = session
+            .run(&Cancel::new(), |_| panic!("unverified decode"))
+            .unwrap_err();
+        assert!(error.is::<CaptureInvalidated>());
+        assert_eq!(progress.snapshot().captured_samples, 90_000);
+        assert_eq!(progress.snapshot().slots_decoded, 0);
+        assert!(!dir.path().join("ft4-261204_120000.wav").exists());
+    }
+
+    #[test]
     fn hard_read_failure_and_final_decoder_failure_are_both_reported() {
         use crate::source::kiwi::KiwiKick;
         let dir = tempfile::tempdir().unwrap();
@@ -2197,7 +2229,12 @@ echo '<DecodeFinished> 0 0 0'
         let mut slice = test_slices()[1].clone();
         slice.offset_hz = 0;
         for live in [false, true] {
-            let source = fails_after(vec![Complex32::default(); 90_000], live);
+            let failure: crate::Error = if live {
+                KiwiKick::Backoff("5".into()).into()
+            } else {
+                std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into()
+            };
+            let source = fails_after(vec![Complex32::default(); 90_000], live, failure);
             let session =
                 Session::new_multi(source, std::slice::from_ref(&slice), &decoder).unwrap();
             let mut diagnostics = Vec::new();

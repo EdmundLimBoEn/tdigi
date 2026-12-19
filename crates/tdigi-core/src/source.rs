@@ -53,12 +53,27 @@ pub enum ReadOutcome {
     End,
 }
 
+/// The dial or sample clock of the buffered signal can no longer be trusted.
+#[derive(Debug)]
+pub struct CaptureInvalidated(pub &'static str);
+
+impl std::fmt::Display for CaptureInvalidated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for CaptureInvalidated {}
+
 pub trait IqSource: Send {
     /// After a gap, the first good read updates start_utc to that block's origin.
     fn info(&self) -> SourceInfo;
     fn gain_db(&self) -> Option<f64> {
         None
     }
+    /// On a read error the session can still decode a complete slot buffered
+    /// in the filter. Return [`CaptureInvalidated`] from this method or
+    /// [`Self::read_next`] if previously returned samples are no longer valid.
     fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>>;
     fn read_next(&mut self, cancel: &Cancel) -> Result<ReadOutcome> {
         Ok(match self.read_block(cancel)? {
