@@ -16,7 +16,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 
 | Area | Pull requests |
 | --- | --- |
-| Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92), [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106) |
+| Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92), [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106), [#122](https://github.com/EdmundLimBoEn/tdigi/pull/122) |
 | Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75), [#110](https://github.com/EdmundLimBoEn/tdigi/pull/110), [#111](https://github.com/EdmundLimBoEn/tdigi/pull/111), [#118](https://github.com/EdmundLimBoEn/tdigi/pull/118) |
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112), [#116](https://github.com/EdmundLimBoEn/tdigi/pull/116), [#121](https://github.com/EdmundLimBoEn/tdigi/pull/121) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113), [#119](https://github.com/EdmundLimBoEn/tdigi/pull/119) |
@@ -175,6 +175,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#119 CLI Listen WAV export](https://github.com/EdmundLimBoEn/tdigi/pull/119) | `7a47238` | 381 | 317 / 63 / 389 | All six listening modes passed in both IQ formats. Exporting 15 seconds produced 720,000 frames and both expected FT8 messages in jt9. |
 | [#120 Unicode WSJT-X IDs](https://github.com/EdmundLimBoEn/tdigi/pull/120) | `7a47238` | 372 | 307 / 64 / 380 | Rust and JavaScript agreed on 2,264 IDs. Wire checks retained all 128 bytes of a 32-symbol base and the full secondary suffix. |
 | [#121 KiwiSDR confidence upgrades](https://github.com/EdmundLimBoEn/tdigi/pull/121) | `7a47238` | 371 | 307 / 63 / 379 | Two loopback receivers reproduced suppression of a confident FT4 reply. Opposite order, equal confidence and a unique final decode passed. |
+| [#122 Rigctld reply boundaries](https://github.com/EdmundLimBoEn/tdigi/pull/122) | `7a47238` | 372 | 308 / 63 / 380 | A mixed reply left 15,000 Hz in the socket as the next dial. All 888 follow-up reads and 1,000 dummy-daemon state reads passed. |
 
 ## Progress
 
@@ -1625,10 +1626,36 @@ and the full JavaScript suite. Individual PRs give the test counts.
   successful AppImage build and the later #52 packaging success provided
   evidence of download recovery. Reran the failed builds on #69, #116
   and #117. Left the independent KiwiSDR test failures visible.
+- **19 Dec, rigctld recovery.** #122 discards a connection carrying a
+  status after a partial data reply. The 888-case trial kept both valid
+  successes and 97 clean rejections on their original sockets. All 789
+  malformed replies forced a reconnect. Combined with #53 and #90 in a
+  disposable source copy. The guarded PTT client is separate in #92.
+- **19 Dec, CW warnings.** A strong C hid the later uncertain E in a
+  synthetic CQ TEST recording. Stretching its mark from 1 dit to 1.65
+  changed the measured confidence from 0.92 to 0.39. The grouped line
+  now follows the lowest measured character confidence, preserving
+  the text, display rules and original records.
+- **19 Dec, reconnects.** Ran the real desktop controller with a quiet
+  primary KiwiSDR and a loopback receiver sending C, reconnecting and
+  sending Q. The old feed displayed and highlighted a false CQ in six
+  real-time trials. The new feed respects the RF epochs from the
+  controller snapshot. Kept this independent from the confidence fix.
+- **19 Dec, first-heard filter.** Two local KiwiSDR receivers produced
+  eight messages. Five met the grid or DXCC condition on both runs.
+  Real mixed FT8 and FT4 replay matched main with the filter off. Kept
+  desktop behavior for doubtful FT8 and FT4 rows. A doubtful message
+  can claim a location before a clearer one.
+- **19 Dec, JS8 band settings.** A saved wideband plan sent JS8 rows
+  to jt9 and lost the distinction between speeds. With the proposed fix,
+  the real JS8 helpers decoded all four speeds from a minute of synthetic
+  IQ. Each station produced the complete two-frame message at its own
+  dial. All 22 slots completed with zero drops, failures or clipping.
+  Tested a shared dial separately at startup on a loopback rtl_tcp
+  receiver. Default bands and KiwiSDR presets are unchanged.
 
 ## Next
 
-Finish the rigctld reply and Qt timing checks, then verify the existing
-  heartbeat, mute and KiwiSDR fixture PRs on their revised branches.
-  Exercise the first-heard filter across two local receivers and check
-  grouped CW confidence.
+Verify the revised KiwiSDR fixture first because it explains three
+independent macOS failures. Continue with Qt timing, the WSJT-X initial
+heartbeat, Listen Off and the packaging source download.
