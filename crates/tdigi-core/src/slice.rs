@@ -143,6 +143,10 @@ impl UsbSlice {
         Ok(make_audio(first_index, mono))
     }
 
+    pub(crate) fn is_finished(&self) -> bool {
+        self.finished
+    }
+
     /// Flush only captured time. Zero padding drains delay but cannot extend the
     /// capture or manufacture a full FT8 slot when input ends early.
     pub fn finish(&mut self) -> Result<Option<AudioBlock>> {

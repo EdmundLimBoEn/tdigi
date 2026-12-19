@@ -534,6 +534,7 @@ struct AudioWork {
     anchor: time::OffsetDateTime,
     segment: u64,
     context: Option<RfContext>,
+    replay_eof: bool,
 }
 
 const AUDIO_QUEUE_CAPACITY: usize = 8;
@@ -576,6 +577,7 @@ fn continuous_worker(
             anchor,
             segment: source_segment,
             context,
+            replay_eof,
         } = {
             let mut state = queue.0.lock().unwrap();
             while state.audio.is_empty() && !state.closed && !cancel.is_cancelled() {
@@ -609,7 +611,11 @@ fn continuous_worker(
             block.first_index -= origin;
             match receiver.as_mut().unwrap() {
                 ContinuousReceiver::Cw(decoder) => {
-                    for event in decoder.push(block)? {
+                    let mut events = decoder.push(block)?;
+                    if replay_eof && !cancel.is_cancelled() {
+                        decoder.finish_replay(&mut events);
+                    }
+                    for event in events {
                         tx.send(decode_event(
                             context.clone(),
                             ReceiveRecord::Cw(CwRecord {
@@ -740,6 +746,8 @@ impl SliceCapture {
                     anchor: self.anchor,
                     segment: self.segment,
                     context: self.context(),
+                    // Queue closure alone can also mean a failure or retune.
+                    replay_eof: !live && self.slice.is_finished(),
                 });
                 queue.1.notify_all();
                 Ok(Vec::new())
