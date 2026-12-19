@@ -14,11 +14,21 @@ enabled rows against the selected source's center/rate; explicit plans remain
 explicit. The runtime configuration does not persist derived offsets for a band
 plan. Default frequency tables are version-1 data, not mutable network data.
 
-For a `band` plan, an enabled working-frequency row can select `JS8Call`
-(Normal), `JS8Fast`, `JS8Turbo` or `JS8Slow`. Add one row per desired speed.
-Speeds can share a dial. Each has its own decoder and slot timing. Hiding
-JS8Call hides all four speeds. The [JS8 helpers](../helpers/js8/README.md)
-must be installed to receive those rows. The default rows are unchanged.
+For wideband IQ with `receive_plan: {kind: band, meters: 20}`, add one
+`working_frequencies` row per desired JS8 speed in the saved YAML profile.
+For example, two rows can share a dial while keeping separate slot timing.
+
+```yaml
+working_frequencies:
+  - {region: 3, meters: 20, mode: JS8Call, dial_hz: 14078000, enabled: true}
+  - {region: 3, meters: 20, mode: JS8Fast, dial_hz: 14078000, enabled: true}
+```
+
+Use the station’s region and a dial inside the receiver’s passband.
+`JS8Turbo` and `JS8Slow` work the same way. Hiding `JS8Call` hides all
+four speeds. Install the [JS8 helpers](../helpers/js8/README.md) before
+receiving. The default rows, desktop Add button and separate KiwiSDR
+band presets are unchanged.
 
 The public PSK Reporter option is off by default. It requires a saved station
 callsign, Maidenhead locator and explicit opt-in; the confirmation is bound to
