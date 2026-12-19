@@ -32,6 +32,9 @@ function textLines(records) {
     }
     pendingSpaces.delete(record.slice);
     line.message += record.message;
+    if (record.mode === "CW" && record.confidence != null) {
+      line.confidence = Math.min(line.confidence ?? record.confidence, record.confidence);
+    }
     line.lastStamp = stamp;
     line.lastFragment = record.fragmentIndex;
   }
