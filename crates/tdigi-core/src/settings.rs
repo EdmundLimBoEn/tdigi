@@ -279,11 +279,12 @@ impl WsjtxUdpSettings {
     pub const MAX_CLIENT_ID: usize = 32;
 
     pub fn target(&self) -> Result<std::net::SocketAddr> {
-        let ip: std::net::IpAddr = self
+        let ip = self
             .host
             .trim()
-            .parse()
-            .map_err(|_| "WSJT-X UDP host: enter a numeric IP address")?;
+            .parse::<std::net::IpAddr>()
+            .map_err(|_| "WSJT-X UDP host: enter a numeric IP address")?
+            .to_canonical();
         if ip.is_unspecified() || (ip.is_ipv6() && ip.is_multicast()) {
             return Err("WSJT-X UDP host: use a unicast address or an IPv4 multicast group".into());
         }
@@ -1928,6 +1929,25 @@ receive_plan:
         drop(reader);
         active.save(candidate).unwrap();
         assert_eq!(active.settings.station.call, "K1ABC");
+    }
+
+    #[test]
+    fn mapped_ipv4_addresses_follow_the_same_udp_target_rules() {
+        let mut udp = WsjtxUdpSettings::default();
+        for invalid in ["0.0.0.0", "::", "::ffff:0.0.0.0", "::ffff:0:0", "ff02::1"] {
+            udp.host = invalid.into();
+            assert!(udp.target().is_err(), "{invalid}");
+        }
+        for (host, target) in [
+            ("::ffff:127.0.0.1", "127.0.0.1:2237"),
+            ("::ffff:efff:1", "239.255.0.1:2237"),
+            ("::ffff:255.255.255.255", "255.255.255.255:2237"),
+            ("::1", "[::1]:2237"),
+            ("2001:db8::1", "[2001:db8::1]:2237"),
+        ] {
+            udp.host = host.into();
+            assert_eq!(udp.target().unwrap(), target.parse().unwrap(), "{host}");
+        }
     }
 
     #[test]
