@@ -1372,10 +1372,11 @@ impl Controller {
                     None,
                 ));
             }
-            let rate = inner.state.effective.as_ref().unwrap().rate_hz;
-            let (applied, candidate) = Self::band_candidate(&inner, band, rate, focus)?;
+            let effective = inner.state.effective.as_ref().ok_or_else(no_selection)?;
+            let (applied, candidate) =
+                Self::band_candidate(&inner, band, effective.rate_hz, focus)?;
             let requested = applied.requested();
-            if inner.state.effective.as_ref().unwrap().center_hz == requested.center_hz
+            if effective.center_hz == requested.center_hz
                 && inner
                     .applied
                     .as_ref()
@@ -1392,11 +1393,23 @@ impl Controller {
             {
                 return Ok(inner.state.status.clone());
             }
-            let decoder = decoder_for_slices(
-                &applied.config.slices,
-                &inner.decoder_resource,
-                inner.decoder_fallback.as_deref(),
-            )?;
+            // Capture probes the selected executable before changing RF. Rediscovery
+            // under this lock would stall Stop and could silently switch decoders.
+            let decoder = if !effective.decoder_path.as_os_str().is_empty()
+                && applied
+                    .config
+                    .slices
+                    .iter()
+                    .any(|slice| slice.mode.is_jt9())
+            {
+                effective.decoder_path.clone()
+            } else {
+                decoder_for_slices(
+                    &applied.config.slices,
+                    &inner.decoder_resource,
+                    inner.decoder_fallback.as_deref(),
+                )?
+            };
             inner.monitor.as_ref().unwrap().retune_band_with_decoder(
                 CentreRetune {
                     center_hz: requested.center_hz,
