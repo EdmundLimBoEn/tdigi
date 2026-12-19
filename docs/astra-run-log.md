@@ -1459,10 +1459,36 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **19 Dec, build host.** A SIGTERM interrupted the first short
   Morse run during its release SoapySDR check. Restarted the
   complete matrix from the same commit.
+- **19 Dec, second IC-705 pass.** Reproduced an out-of-band dial
+  acceptance on #52, a malformed frame shifting a later answer and a
+  late ACK incorrectly confirming a write. The local revision passed
+  131,140 frequency comparisons, 30 partial-frame splits and 600
+  timing and framing checks on one CPU. A separate review found
+  that a fractional millisecond can become an unlimited Windows
+  serial write. Added a guard and cross-checked the CI-V and serial
+  modules for Windows MSVC. No physical radio or Windows run.
+  Full verification is pending before updating the existing PR.
+- **19 Dec, enabling UDP.** With sharing first disabled, enabling it
+  mid-session previously announced only a Heartbeat. The proposed
+  correction restored both quiet receivers and kept the first live
+  FT4 Decode on the right ID. Five loopback cases passed 25 times,
+  including replay, reverse order and a stale receiver.
+- **19 Dec, packaging.** The mirror test recovered a transfer after
+  four HTTP 503 responses at 30.62 seconds, validated the bytes and
+  reused them offline. Exercised 5,013 headers on two Python versions.
+  The latest hosted run of #69 got past the WS download but lost
+  the Tauri source archive to a separate HTTP/2 cancellation. Reran
+  the affected AppImage job and started a focused reproduction.
+  All ten hosted checks passed for #113.
+- **19 Dec, CLI audio.** The new command exported 15 seconds of mono
+  float WAV from the FT8 fixture. A local test initially reused the
+  old CLI after a test-only source restore preserved its timestamp.
+  Confirmed the stale help text, cleaned just that isolated CLI
+  package and reran the checks. All eleven export tests passed.
 
 ## Next
 
-Verify Morse replay, retune identities and IPv4-mapped destinations.
-Try delayed mirror recovery in the full build. Check enabling UDP
-after quiet receivers have already started, then continue through
-the pending KiwiSDR, JS8 and CLI changes.
+Complete the current retune, short Morse and mapped-address builds.
+Run the IC-705 and mirror fixes through the full matrix. Verify the WAV
+export against all six listening modes and check how the desktop reports
+audio failures at the end of a recording.
