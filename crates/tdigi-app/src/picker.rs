@@ -1,6 +1,15 @@
 use crate::controller::CommandError;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+#[cfg(any(feature = "audio-output", test))]
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
 use tdigi_core::{
     Cancel,
     config::{
@@ -557,6 +566,12 @@ impl Applied {
             } => {
                 #[cfg(feature = "audio-output")]
                 {
+                    use tdigi_core::radio::{
+                        audio_input,
+                        ic7760::{Ic7760, SerialTransport},
+                        interfaces::ReceiverId,
+                    };
+
                     if port.is_empty()
                         || baud == 0
                         || address == 0
@@ -569,29 +584,20 @@ impl Applied {
                             "Invalid radio settings. Check the port, address and baud rate.",
                         ));
                     }
-                    let (rate, channels) =
-                        tdigi_core::radio::audio_input::input_info(&audio_device)
-                            .map_err(config_error)?;
-                    if audio_channel >= channels {
-                        return Err(config_error(
-                            "Invalid audio channel. Choose a channel on this input.",
-                        ));
-                    }
-                    let serial = tdigi_core::radio::ic7760::SerialTransport::open(&port, baud)
-                        .map_err(|_| {
-                            config_error("Radio control failed. Check the CI-V port and address.")
-                        })?;
-                    let mut radio = tdigi_core::radio::ic7760::Ic7760::new(serial, address);
-                    let freq_hz = i64::try_from(
-                        radio
-                            .frequency(&tdigi_core::radio::interfaces::ReceiverId(receiver.clone()))
-                            .map_err(|_| {
-                                config_error(
-                                    "Radio control failed. Check the CI-V port and address.",
-                                )
-                            })?,
-                    )
-                    .map_err(config_error)?;
+                    static PROBING: AtomicBool = AtomicBool::new(false);
+                    let device = audio_device.clone();
+                    let path = port.clone();
+                    let selected = ReceiverId(receiver.clone());
+                    let deadline = Instant::now() + Duration::from_secs(5);
+                    let (rate, freq_hz) = probe_ic7760(
+                        &PROBING,
+                        cancel,
+                        move || deadline.saturating_duration_since(Instant::now()),
+                        audio_channel,
+                        move || audio_input::input_info(&device),
+                        move || SerialTransport::open(&path, baud),
+                        move |serial| Ic7760::new(serial, address).frequency(&selected),
+                    )?;
                     let source = Source::Ic7760 {
                         port,
                         virtual_port,
@@ -897,6 +903,82 @@ impl Applied {
     }
 }
 
+#[cfg(any(feature = "audio-output", test))]
+fn probe_ic7760<Port>(
+    busy: &'static AtomicBool,
+    cancel: &Cancel,
+    time_left: impl Fn() -> Duration + Send + Copy + 'static,
+    channel: usize,
+    input_info: impl FnOnce() -> tdigi_core::Result<(u32, usize)> + Send + 'static,
+    open: impl FnOnce() -> tdigi_core::Result<Port> + Send + 'static,
+    frequency: impl FnOnce(Port) -> tdigi_core::Result<u64> + Send + 'static,
+) -> Result<(u32, i64), CommandError> {
+    const CONTROL_ERROR: &str = "Radio control failed. Check the CI-V port and address.";
+    const WORKER_ERROR: &str = "Could not check the IC-7760. Try again.";
+
+    // Close can be waiting for the configuration guard before it can cancel us.
+    let remaining = move |cancel: &Cancel| {
+        if cancel.is_cancelled() {
+            return Err(config_error(tdigi_core::Cancelled));
+        }
+        let left = time_left();
+        if left.is_zero() {
+            return Err(config_error(
+                "IC-7760 check timed out. Check the audio input and CI-V port.",
+            ));
+        }
+        Ok(left)
+    };
+
+    // Only the worker can release the slot. A native call can outlive the picker.
+    struct Active(&'static AtomicBool);
+    impl Drop for Active {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+    remaining(cancel)?;
+    if busy.swap(true, Ordering::AcqRel) {
+        return Err(config_error(
+            "A previous IC-7760 check is still running. Try again shortly.",
+        ));
+    }
+    let active = Active(busy);
+    let worker_cancel = cancel.clone();
+    let run = move || {
+        let _active = active;
+        remaining(&worker_cancel)?;
+        let (rate, channels) = input_info().map_err(config_error)?;
+        if channel >= channels {
+            return Err(config_error(
+                "Invalid audio channel. Choose a channel on this input.",
+            ));
+        }
+        remaining(&worker_cancel)?;
+        let port = open().map_err(|_| config_error(CONTROL_ERROR))?;
+        remaining(&worker_cancel)?;
+        let dial = frequency(port).map_err(|_| config_error(CONTROL_ERROR))?;
+        Ok((rate, i64::try_from(dial).map_err(config_error)?))
+    };
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("ic7760-probe".into())
+        .spawn(move || {
+            let _ = tx.send(run());
+        })
+        .map_err(|_| config_error(WORKER_ERROR))?;
+    loop {
+        let wait = remaining(cancel)?.min(Duration::from_millis(50));
+        match rx.recv_timeout(wait) {
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            result => {
+                remaining(cancel)?;
+                return result.map_err(|_| config_error(WORKER_ERROR))?;
+            }
+        }
+    }
+}
+
 #[cfg(feature = "soapy")]
 fn native_defaults(caps: &Capabilities) -> Result<(u32, i64, SoapyGain), CommandError> {
     // Rates on the DSP grid are exact integer multiples of 50 Hz. Some
@@ -928,4 +1010,167 @@ fn native_defaults(caps: &Capabilities) -> Result<(u32, i64, SoapyGain), Command
         .find(|c| caps.frequencies.iter().any(|r| r.contains(*c as f64)))
         .ok_or_else(|| config_error("Device has no supported whole-Hz RF center"))?;
     Ok((rate, center, gain))
+}
+
+#[cfg(test)]
+mod ic7760_tests {
+    use super::*;
+
+    const WATCHDOG: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn probe_preserves_input_and_radio_errors() {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        let probe = |input, port, dial| {
+            probe_ic7760(
+                &BUSY,
+                &Cancel::new(),
+                || WATCHDOG,
+                1,
+                move || input,
+                move || port,
+                move |()| dial,
+            )
+            .unwrap_err()
+        };
+        let missing = probe(Err("missing input".into()), Ok(()), Ok(1));
+        assert_eq!(missing.code, "Config");
+        assert_eq!(missing.field, Some("receiver"));
+        assert_eq!(missing.message, "missing input");
+        assert_eq!(
+            probe(Ok((48_000, 1)), Err("open".into()), Ok(1)).message,
+            "Invalid audio channel. Choose a channel on this input."
+        );
+        for error in [
+            probe(Ok((48_000, 2)), Err("open".into()), Ok(1)),
+            probe(Ok((48_000, 2)), Ok(()), Err("read".into())),
+        ] {
+            assert_eq!(
+                error.message,
+                "Radio control failed. Check the CI-V port and address."
+            );
+        }
+    }
+
+    #[test]
+    fn stalled_input_times_out_without_opening_serial_and_retry_recovers() {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        let (resume, gate) = mpsc::channel();
+        let (events, trace) = mpsc::channel();
+        static EXPIRED: AtomicBool = AtomicBool::new(false);
+        let input = events.clone();
+        let result = probe_ic7760(
+            &BUSY,
+            &Cancel::new(),
+            || {
+                if EXPIRED.load(Ordering::Acquire) {
+                    Duration::ZERO
+                } else {
+                    WATCHDOG
+                }
+            },
+            0,
+            move || {
+                input.send("input")?;
+                EXPIRED.store(true, Ordering::Release);
+                gate.recv_timeout(WATCHDOG)?;
+                Ok((48_000, 2))
+            },
+            move || {
+                events.send("open")?;
+                Ok(())
+            },
+            |()| Ok(14_074_000),
+        );
+        assert_eq!(trace.try_recv(), Ok("input"));
+        assert_eq!(
+            result.unwrap_err().message,
+            "IC-7760 check timed out. Check the audio input and CI-V port."
+        );
+        let retry = || {
+            probe_ic7760(
+                &BUSY,
+                &Cancel::new(),
+                || WATCHDOG,
+                1,
+                || Ok((96_000, 2)),
+                || Ok(()),
+                |()| Ok(7_074_000),
+            )
+        };
+        for _ in 0..3 {
+            assert_eq!(
+                retry().unwrap_err().message,
+                "A previous IC-7760 check is still running. Try again shortly."
+            );
+        }
+        resume.send(()).unwrap();
+        assert_eq!(
+            trace.recv_timeout(WATCHDOG),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        let deadline = Instant::now() + WATCHDOG;
+        while BUSY.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert_eq!(retry().unwrap(), (96_000, 7_074_000));
+    }
+
+    #[test]
+    fn cancel_during_open_drops_the_late_port_without_reading() {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        let cancel = Cancel::new();
+        let close = cancel.clone();
+        let (resume, gate) = mpsc::channel();
+        let (port, reads) = mpsc::channel();
+        let result = probe_ic7760(
+            &BUSY,
+            &cancel,
+            || WATCHDOG,
+            0,
+            || Ok((48_000, 1)),
+            move || {
+                close.cancel();
+                gate.recv_timeout(WATCHDOG)?;
+                Ok(port)
+            },
+            |port| {
+                port.send(())?;
+                Ok(14_074_000)
+            },
+        );
+        assert_eq!(
+            result.unwrap_err().message,
+            tdigi_core::Cancelled.to_string()
+        );
+        resume.send(()).unwrap();
+        assert_eq!(
+            reads.recv_timeout(WATCHDOG),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn cancellation_wins_over_a_successful_dial_read() {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        let cancel = Cancel::new();
+        let close = cancel.clone();
+        let result = probe_ic7760(
+            &BUSY,
+            &cancel,
+            || WATCHDOG,
+            0,
+            || Ok((48_000, 1)),
+            || Ok(()),
+            move |()| {
+                close.cancel();
+                Ok(14_074_000)
+            },
+        );
+        assert_eq!(
+            result.unwrap_err().message,
+            tdigi_core::Cancelled.to_string()
+        );
+    }
 }

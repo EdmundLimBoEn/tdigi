@@ -214,6 +214,10 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `ic7760.audio_default` | System default input device. |
 | `ic7760.audio_scan` | Refresh input devices. |
 | `ic7760.audio_channel` | Explicit input channel index. |
+| `ic7760.probe_busy` | A previous source selection is still waiting on a native driver. |
+| `ic7760.probe_cancelled` | The picker received the existing cancellation signal during source selection. |
+| `ic7760.probe_failed` | The picker could not start its worker or the worker exited without a result. |
+| `ic7760.probe_timeout` | The audio input and radio dial check exceeded the shared five-second deadline. |
 | `ic7760.receiver` | Main or Sub receiver selection. |
 | `ic7760.main` | Main receiver option. |
 | `ic7760.sub` | Sub receiver option. |
@@ -615,6 +619,10 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `ic7760.no_iq_controls` | IQ controls unavailable. Tune on the radio. |
 | `ic7760.option` | Icom IC-7760 |
 | `ic7760.port` | Serial port |
+| `ic7760.probe_busy` | A previous IC-7760 check is still running. Try again shortly. |
+| `ic7760.probe_cancelled` | cancelled by operator |
+| `ic7760.probe_failed` | Could not check the IC-7760. Try again. |
+| `ic7760.probe_timeout` | IC-7760 check timed out. Check the audio input and CI-V port. |
 | `ic7760.receiver` | Receiver |
 | `ic7760.sub` | Sub |
 | `ic7760.usb_a` | USB A |
