@@ -16,7 +16,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 
 | Area | Pull requests |
 | --- | --- |
-| Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92), [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106), [#122](https://github.com/EdmundLimBoEn/tdigi/pull/122), [#131](https://github.com/EdmundLimBoEn/tdigi/pull/131) |
+| Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92), [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106), [#122](https://github.com/EdmundLimBoEn/tdigi/pull/122), [#131](https://github.com/EdmundLimBoEn/tdigi/pull/131), [#133](https://github.com/EdmundLimBoEn/tdigi/pull/133) |
 | Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75), [#110](https://github.com/EdmundLimBoEn/tdigi/pull/110), [#111](https://github.com/EdmundLimBoEn/tdigi/pull/111), [#118](https://github.com/EdmundLimBoEn/tdigi/pull/118), [#124](https://github.com/EdmundLimBoEn/tdigi/pull/124), [#132](https://github.com/EdmundLimBoEn/tdigi/pull/132) |
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112), [#116](https://github.com/EdmundLimBoEn/tdigi/pull/116), [#121](https://github.com/EdmundLimBoEn/tdigi/pull/121), [#125](https://github.com/EdmundLimBoEn/tdigi/pull/125), [#128](https://github.com/EdmundLimBoEn/tdigi/pull/128), [#129](https://github.com/EdmundLimBoEn/tdigi/pull/129), [#130](https://github.com/EdmundLimBoEn/tdigi/pull/130) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113), [#119](https://github.com/EdmundLimBoEn/tdigi/pull/119) |
@@ -213,6 +213,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#130 Incomplete rtl_tcp reads](https://github.com/EdmundLimBoEn/tdigi/pull/130) | `7a47238` | 372 | 308 / 63 / 380 | Recovered 12,320 complete pairs and all four jt9 messages from a stream with an odd final byte. Timeout and reset errors stayed visible. |
 | [#131 Stop during transmit preparation](https://github.com/EdmundLimBoEn/tdigi/pull/131) | `7a47238` | 371 | 307 / 63 / 379 | All 2,048 paused requests were rejected after Stop. All 256 fresh loopback requests delivered exactly 30,720 samples. |
 | [#132 Desktop smoke executable](https://github.com/EdmundLimBoEn/tdigi/pull/132) | `7a47238` | 370 | 306 / 63 / 378 | Twelve artifact selection cases and the full desktop smoke run passed with an external Cargo target and no local executable. |
+| [#133 Stop while waiting on settings](https://github.com/EdmundLimBoEn/tdigi/pull/133) | `7a47238` | 371 | 306 / 64 / 379 | Both entry points reject stale requests. The new one-use authorization survived all 256 contention trials. |
 
 ## Progress
 
@@ -1978,9 +1979,26 @@ and the full JavaScript suite. Individual PRs give the test counts.
   load ended with a capture error before the mode change. Both a
   slower synthetic producer and the original producer at normal
   priority passed all 12 scenarios. Real hardware remains untested.
+- **19 Dec, [#133](https://github.com/EdmundLimBoEn/tdigi/pull/133) opened.**
+  An Arm command blocked on settings could survive Stop. Both desktop
+  commands now read the Stop counter before taking the configuration
+  lock. The original test reproduced stale arming. All 256 corrected
+  trials and full local checks passed. No unintended transmission was
+  observed. #131 handles requests already in the core transmitter.
+- **19 Dec, hosted checks.** #129 and #130 passed all ten checks.
+- **19 Dec, address collision.** A CI-V radio and controller at the
+  same address let a simulated write satisfy a dial read. The
+  original session sent 1,259 invalid requests and misread 252
+  dials in 65,536 endpoint trials. With the pending address check,
+  62,750 valid pairs passed and all 2,786 invalid pairs failed
+  before transport access. A pseudo-terminal confirmed that the
+  real CLI stopped addressing E0. Repeating the sweep with #52,
+  #80, #83, #106 and the pending radio patches passed, along with
+  80 focused tests, strict core Clippy and the OFF and malformed
+  reply trials.
 
 ## Next
 
-Complete the desktop Stop and speaker checks. Verify the revised JS8
-startup path, KiwiSDR profile migration and the radio fixes. Check
-the common CI-V address constraint in both frontends.
+Verify the revised JS8 cancellation and updated IC-7760 command
+paths, plus the separate speaker retune and explicit KiwiSDR migration
+changes. Continue checking interaction between the radio fixes.
