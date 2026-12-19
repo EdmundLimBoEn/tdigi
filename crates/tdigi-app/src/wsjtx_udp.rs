@@ -266,6 +266,7 @@ impl Planner {
         self.queue_heartbeat(&id, false, out);
         let config = self.config.as_ref().expect("configured");
         out.push(config.outgoing(id, message));
+        // A failed Status invalidates this provisional announcement before the next Decode.
         self.identities[index].announced = Some(current);
     }
 
@@ -342,9 +343,13 @@ impl Planner {
             *first = FirstHeartbeat::Sent;
         } else if *first == FirstHeartbeat::Planned {
             self.heartbeats.remove(id);
-            if let Some(identity) = self.identities.iter_mut().find(|i| i.id == id) {
-                identity.announced = None;
-            }
+            self.clear_status(id);
+        }
+    }
+
+    fn clear_status(&mut self, id: &str) {
+        if let Some(identity) = self.identities.iter_mut().find(|i| i.id == id) {
+            identity.announced = None;
         }
     }
 
@@ -757,38 +762,53 @@ fn send_all(
     generation: u64,
     outbox: &Mutex<Outbox>,
 ) {
+    send_datagrams(planner, outgoing, outbox, |bytes, datagram| {
+        let target = datagram.target;
+        let ttl = datagram.multicast_ttl;
+        if socket.as_ref().is_none_or(|s| s.0 != target || s.1 != ttl) {
+            *socket = None;
+            let opened = open_socket(target, ttl)?;
+            *socket = Some((target, ttl, opened));
+        }
+        let (_, _, udp) = socket.as_ref().expect("socket open");
+        // A listener change can arrive between Status and Decode, or while opening the socket.
+        if !matches!(datagram.message, Message::Close)
+            && outbox.lock().unwrap().listener_generation != generation
+        {
+            return Ok(None);
+        }
+        udp.send_to(bytes, target).map(Some)
+    });
+}
+
+fn send_datagrams(
+    planner: &mut Planner,
+    outgoing: Vec<Outgoing>,
+    outbox: &Mutex<Outbox>,
+    mut write: impl FnMut(&[u8], &Outgoing) -> std::io::Result<Option<usize>>,
+) {
     for datagram in outgoing {
         // The reference listener reads the version only from the first packet.
         // Close belongs to the previous client even if its ID is reused.
-        if !matches!(datagram.message, Message::Heartbeat(_) | Message::Close)
-            && planner.heartbeats.get(&datagram.id) != Some(&FirstHeartbeat::Sent)
-        {
+        let ready = match datagram.message {
+            Message::Heartbeat(_) | Message::Close => true,
+            _ if planner.heartbeats.get(&datagram.id) != Some(&FirstHeartbeat::Sent) => false,
+            Message::Decode(_) => planner
+                .identities
+                .iter()
+                .any(|i| i.id == datagram.id && i.announced.is_some()),
+            _ => true,
+        };
+        if !ready {
             outbox.lock().unwrap().status.dropped += 1;
             continue;
         }
-        let ttl = datagram.multicast_ttl;
         let result = encode::encode(&datagram.id, &datagram.message)
             .map_err(|e| e.to_string())
             .and_then(|bytes| {
-                if socket
-                    .as_ref()
-                    .is_none_or(|s| s.0 != datagram.target || s.1 != ttl)
-                {
-                    *socket = None;
-                    let opened = open_socket(datagram.target, ttl).map_err(|e| e.to_string())?;
-                    *socket = Some((datagram.target, ttl, opened));
-                }
-                let (_, _, udp) = socket.as_ref().expect("socket open");
-                // A listener change can arrive between Status and Decode,
-                // or while opening the socket. Check just before sending.
-                if !matches!(datagram.message, Message::Close)
-                    && outbox.lock().unwrap().listener_generation != generation
-                {
+                let Some(sent) = write(&bytes, &datagram).map_err(|e| e.to_string())? else {
                     return Ok(false);
-                }
-                let sent = udp
-                    .send_to(&bytes, datagram.target)
-                    .map_err(|e| e.to_string())?;
+                };
                 if sent != bytes.len() {
                     return Err(format!("WSJT-X UDP sent {sent} of {} bytes", bytes.len()));
                 }
@@ -796,6 +816,8 @@ fn send_all(
             });
         if matches!(datagram.message, Message::Heartbeat(_)) {
             planner.heartbeat_result(&datagram.id, matches!(result, Ok(true)));
+        } else if !matches!(result, Ok(true)) && matches!(datagram.message, Message::Status(_)) {
+            planner.clear_status(&datagram.id);
         }
         let status = &mut outbox.lock().unwrap().status;
         match result {

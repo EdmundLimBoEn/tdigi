@@ -572,6 +572,213 @@ fn header(bytes: &[u8]) -> (u32, u32, String) {
     )
 }
 
+#[derive(Default)]
+struct TestSender {
+    planner: Planner,
+    outbox: Mutex<Outbox>,
+    sent: Vec<Vec<u8>>,
+    fail_once: Option<(&'static str, u32, std::io::Result<usize>)>,
+}
+
+impl TestSender {
+    fn enabled() -> Self {
+        let mut sender = Self::default();
+        sender.send(|p| p.configure(Some(config(target()))));
+        sender
+    }
+
+    fn fail_next(&mut self, id: &'static str, kind: u32) {
+        self.fail_once = Some((id, kind, Err(std::io::Error::other("offline"))));
+    }
+
+    fn send(&mut self, plan: impl FnOnce(&mut Planner) -> Vec<Outgoing>) {
+        let outgoing = plan(&mut self.planner);
+        send_datagrams(
+            &mut self.planner,
+            outgoing,
+            &self.outbox,
+            |bytes, packet| {
+                assert_eq!(packet.target, target());
+                let (_, kind, id) = header(bytes);
+                if let Some((_, _, result)) = self
+                    .fail_once
+                    .take_if(|(client, message, _)| id == *client && kind == *message)
+                {
+                    return result.map(Some);
+                }
+                self.sent.push(bytes.to_vec());
+                Ok(Some(bytes.len()))
+            },
+        );
+    }
+
+    fn kinds(&self) -> Vec<(String, u32)> {
+        self.sent
+            .iter()
+            .map(|bytes| {
+                let (_, kind, id) = header(bytes);
+                (id, kind)
+            })
+            .collect()
+    }
+
+    fn counts(&self) -> (u64, u64, u64) {
+        let stats = &self.outbox.lock().unwrap().status;
+        (stats.sent, stats.errors, stats.dropped)
+    }
+}
+
+#[test]
+fn failed_retune_status_drops_only_its_decode_and_retries_before_the_next() {
+    let mut sender = TestSender::enabled();
+    sender.send(|p| p.slice("a", 21_074_000, Mode::Ft8));
+    sender.send(|p| p.slice("b", 7_074_000, Mode::Ft8));
+    let initial = sender.sent.len();
+    assert_status(sender.sent.last().unwrap(), "TDIGI-2", 7_074_000);
+    sender.outbox.get_mut().unwrap().status.last_send_utc = Some(123);
+    sender.fail_next("TDIGI-2", encode::STATUS);
+    sender.send(|p| p.decode(&decode("b", 14_074_000, Mode::Ft8, "CQ LOST")));
+    assert_eq!(sender.counts(), (initial as u64, 1, 1));
+    assert_eq!(
+        sender.outbox.lock().unwrap().status.last_send_utc,
+        Some(123)
+    );
+
+    sender.send(|p| p.decode(&decode("a", 21_074_000, Mode::Ft8, "CQ OTHER")));
+    sender.send(|p| p.decode(&decode("b", 14_074_000, Mode::Ft8, "CQ NEXT")));
+    sender.send(|p| p.decode(&decode("b", 14_074_000, Mode::Ft8, "CQ AGAIN")));
+    let received = &sender.sent[initial..];
+    assert_eq!(received.len(), 4);
+    let other = parse_decode(&received[0]).unwrap().unwrap();
+    assert_eq!(
+        (other.id.as_str(), other.message.as_str()),
+        ("TDIGI", "CQ OTHER")
+    );
+    assert_status(&received[1], "TDIGI-2", 14_074_000);
+    for (bytes, text) in received[2..].iter().zip(["CQ NEXT", "CQ AGAIN"]) {
+        let decoded = parse_decode(bytes).unwrap().unwrap();
+        assert_eq!(
+            (decoded.id.as_str(), decoded.message.as_str()),
+            ("TDIGI-2", text)
+        );
+    }
+    assert_eq!(sender.counts(), (sender.sent.len() as u64, 1, 1));
+    assert_eq!(
+        sender.outbox.lock().unwrap().status.last_error.as_deref(),
+        Some("offline")
+    );
+}
+
+#[test]
+fn short_status_on_heartbeat_invalidates_only_the_affected_receiver() {
+    let mut sender = TestSender::enabled();
+    sender.send(|p| p.slice("a", 7_074_000, Mode::Ft8));
+    sender.send(|p| p.slice("b", 14_074_000, Mode::Ft8));
+    let initial = sender.sent.len();
+    sender.fail_once = Some(("TDIGI", encode::STATUS, Ok(1)));
+    sender.send(Planner::heartbeat);
+    assert_eq!(sender.counts(), (initial as u64 + 3, 1, 0));
+    assert_eq!(
+        sender.outbox.lock().unwrap().status.last_error,
+        Some(format!(
+            "WSJT-X UDP sent 1 of {} bytes",
+            sender.sent[1].len()
+        ))
+    );
+    sender.send(|p| p.decode(&decode("b", 14_074_000, Mode::Ft8, "CQ OTHER")));
+    sender.send(|p| p.decode(&decode("a", 7_074_000, Mode::Ft8, "CQ NEXT")));
+    assert_eq!(
+        &sender.kinds()[initial..],
+        pairs(&[
+            ("TDIGI", 0),
+            ("TDIGI-2", 0),
+            ("TDIGI-2", 1),
+            ("TDIGI-2", 2),
+            ("TDIGI", 1),
+            ("TDIGI", 2),
+        ])
+    );
+    assert_status(&sender.sent[initial + 2], "TDIGI-2", 14_074_000);
+    assert_status(&sender.sent[initial + 4], "TDIGI", 7_074_000);
+    assert_eq!(sender.counts(), (initial as u64 + 6, 1, 0));
+}
+
+#[test]
+fn heartbeat_and_decode_errors_do_not_discard_a_successful_status() {
+    let mut sender = TestSender::enabled();
+    sender.send(|p| p.slice("a", 7_074_000, Mode::Ft8));
+    sender.fail_next("TDIGI", encode::HEARTBEAT);
+    sender.send(Planner::heartbeat);
+    let record = decode("a", 7_074_000, Mode::Ft8, "CQ JA1ABC PM95");
+    sender.fail_next("TDIGI", encode::DECODE);
+    sender.send(|p| p.decode(&record));
+    sender.send(|p| p.decode(&record));
+    assert_eq!(
+        sender.kinds(),
+        pairs(&[("TDIGI", 0), ("TDIGI", 1), ("TDIGI", 1), ("TDIGI", 2)])
+    );
+    assert_eq!(sender.counts(), (4, 2, 0));
+}
+
+#[test]
+fn oversized_status_suppresses_each_decode_but_the_exact_limit_fits() {
+    let send_twice = |name_len| {
+        let mut sender = TestSender::enabled();
+        let slice = "a".repeat(name_len);
+        let record = decode(&slice, 14_074_000, Mode::Ft8, "CQ JA1ABC PM95");
+        sender.send(|p| p.decode(&record));
+        sender.send(|p| p.decode(&record));
+        sender
+    };
+    let max_name = encode::MAX_DATAGRAM - send_twice(0).sent[1].len();
+    let fits = send_twice(max_name);
+    assert_eq!(fits.sent[1].len(), encode::MAX_DATAGRAM);
+    assert_status(&fits.sent[1], "TDIGI", 14_074_000);
+    assert_eq!(
+        fits.kinds(),
+        pairs(&[("TDIGI", 0), ("TDIGI", 1), ("TDIGI", 2), ("TDIGI", 2)])
+    );
+    assert_eq!(fits.counts(), (4, 0, 0));
+
+    let oversized = send_twice(max_name + 1);
+    assert_eq!(oversized.kinds(), pairs(&[("TDIGI", 0)]));
+    assert_eq!(oversized.counts(), (1, 2, 2));
+    assert_eq!(
+        oversized.outbox.lock().unwrap().status.last_error,
+        Some(encode::EncodeError::TooLarge(encode::MAX_DATAGRAM + 1).to_string())
+    );
+}
+
+#[test]
+fn failed_secondary_status_allows_logging_and_close_before_id_reuse() {
+    let mut sender = TestSender::enabled();
+    sender.send(|p| p.slice("a", 7_074_000, Mode::Ft8));
+    let initial = sender.sent.len();
+    sender.fail_next("TDIGI-2", encode::STATUS);
+    sender.send(|p| p.decode(&decode("b", 14_074_000, Mode::Ft8, "CQ LOST")));
+    sender.send(|p| p.logged(&qso()));
+    sender.send(Planner::end_session);
+    sender.send(|p| p.slice("c", 21_074_000, Mode::Ft8));
+    sender.send(|p| p.decode(&decode("d", 14_080_000, Mode::Ft4, "CQ NEXT")));
+    assert_eq!(
+        &sender.kinds()[initial..],
+        pairs(&[
+            ("TDIGI-2", 0),
+            ("TDIGI-2", 5),
+            ("TDIGI-2", 12),
+            ("TDIGI", 6),
+            ("TDIGI-2", 6),
+            ("TDIGI", 0),
+            ("TDIGI", 1),
+            ("TDIGI-2", 0),
+            ("TDIGI-2", 1),
+            ("TDIGI-2", 2),
+        ])
+    );
+    assert_status(&sender.sent[initial + 8], "TDIGI-2", 14_080_000);
+    assert_eq!(sender.counts(), (initial as u64 + 10, 1, 1));
+}
+
 #[test]
 fn enabling_during_live_capture_keeps_decodes_on_air() {
     let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
