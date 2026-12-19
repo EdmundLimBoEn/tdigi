@@ -8,9 +8,12 @@ On edserve, give each checkout its own directory under the shared Cargo
 cache. Two worktrees using the same output directory can run each other’s
 test binaries even if you build them one at a time. Run this in the shell
 you use for the checkout and repeat it when you switch worktrees.
+If Git cannot locate the checkout, stop and check your working directory
+before running Cargo. Avoid cleaning the shared cache or its parent.
 
 ```sh
-export CARGO_TARGET_DIR="$HOME/.cache/cargo-target-shared/tdigi$(git rev-parse --show-toplevel)"
+checkout=$(git rev-parse --show-toplevel) &&
+    export CARGO_TARGET_DIR="$HOME/.cache/cargo-target-shared/tdigi$checkout"
 ```
 
 For repeated local DSP tests, you can optimize just `tdigi-core` while
