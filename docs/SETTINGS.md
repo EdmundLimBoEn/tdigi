@@ -14,6 +14,12 @@ enabled rows against the selected source's center/rate; explicit plans remain
 explicit. The runtime configuration does not persist derived offsets for a band
 plan. Default frequency tables are version-1 data, not mutable network data.
 
+The IC-7760 supplies audio at the dial reported by the selected receiver.
+Its band plan uses only enabled working frequencies on that exact dial.
+For example, selecting the radio at 14.074 MHz on the default 20 m plan
+receives FT8. Tune to 14.080 MHz and select the source again to receive
+FT4. Explicit audio slices still require zero offset.
+
 The public PSK Reporter option is off by default. It requires a saved station
 callsign, Maidenhead locator and explicit opt-in; the confirmation is bound to
 that identity. Imported files cannot grant consent. The exporter only accepts
