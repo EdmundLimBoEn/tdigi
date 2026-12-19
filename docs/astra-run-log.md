@@ -21,7 +21,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
-| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114) |
+| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115) |
 
 ### When combining changes
 
@@ -168,6 +168,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#112 Cancel jt9 discovery](https://github.com/EdmundLimBoEn/tdigi/pull/112) | `7a47238` | 374 | 308 / 65 / 382 | A stalled desktop probe fell from 2.03 s to at most 102 ms in 30 runs. Stopping during live requalification reaped the child without rejecting the band. |
 | [#113 Serial port discovery](https://github.com/EdmundLimBoEn/tdigi/pull/113) | `7a47238` | 373 | 309 / 63 / 381 | Linux tracing found no candidate opens or network connections across unplug, missing and empty directory cases. Hardware, macOS and Windows remain untested locally. |
 | [#114 Logged contact IDs](https://github.com/EdmundLimBoEn/tdigi/pull/114) | `7a47238` | 373 | 306 / 66 / 381 | Two receivers in the same mode on different bands. Incorrect IDs fell from 20 of 40 contacts to zero for both QSO Logged and Logged ADIF. |
+| [#115 WSJT-X live retuning](https://github.com/EdmundLimBoEn/tdigi/pull/115) | `7a47238` | 371 | 306 / 64 / 379 | Two old receiver IDs closed after the last FT4 decode. The new 40 m status and decode stayed live across 160 loopback repetitions. |
 
 ## Progress
 
@@ -1485,10 +1486,15 @@ and the full JavaScript suite. Individual PRs give the test counts.
   old CLI after a test-only source restore preserved its timestamp.
   Confirmed the stale help text, cleaned just that isolated CLI
   package and reran the checks. All eleven export tests passed.
+- **19 Dec, [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115).**
+  A two-slice plan switching to one kept announcing an obsolete
+  receiver. The fix retires it only after a successful retune and
+  keeps the preceding decode. Rejected changes and gaps leave IDs
+  alone. A temporary combination with #69 and #89 passed 17 tests
+  after correcting the separate settings behavior on #69.
 
 ## Next
 
-Complete the current retune, short Morse and mapped-address builds.
-Run the IC-705 and mirror fixes through the full matrix. Verify the WAV
-export against all six listening modes and check how the desktop reports
-audio failures at the end of a recording.
+Verify mirror recovery, the IC-705 revisions, short Morse and mapped
+addresses. Test all six WAV export modes and follow up on the Tauri
+archive failure and final audio drain errors.
