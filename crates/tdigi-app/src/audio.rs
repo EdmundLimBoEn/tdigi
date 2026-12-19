@@ -135,20 +135,29 @@ impl Consumer {
     fn sync_generation(&mut self) {
         let generation = self.queue.generation.load(Ordering::Acquire);
         if generation != self.generation {
-            self.generation = generation;
-            self.ready = false;
-            let read = self.queue.read.load(Ordering::Relaxed);
-            let write = self.queue.write.load(Ordering::Acquire);
-            let stale = (read..write)
-                .take_while(|&i| {
-                    self.queue.slots[i as usize % self.queue.slots.len()]
-                        .generation
-                        .load(Ordering::Relaxed)
-                        != generation
-                })
-                .count();
-            self.discard(stale as u64);
+            self.rebuffer(generation);
         }
+    }
+
+    fn rebuffer(&mut self, generation: u64) {
+        self.ready = false;
+        let read = self.queue.read.load(Ordering::Relaxed);
+        let write = self.queue.write.load(Ordering::Acquire);
+        // Another retune can move the generation boundary across this write
+        // snapshot. Leave the queue intact until the next sync in that case.
+        if generation != self.queue.generation.load(Ordering::Acquire) {
+            return;
+        }
+        self.generation = generation;
+        let stale = (read..write)
+            .take_while(|&i| {
+                self.queue.slots[i as usize % self.queue.slots.len()]
+                    .generation
+                    .load(Ordering::Relaxed)
+                    != generation
+            })
+            .count();
+        self.discard(stale as u64);
     }
 
     fn pop(&mut self) -> Option<f32> {
@@ -156,12 +165,21 @@ impl Consumer {
         if !self.ready {
             return None;
         }
+        self.pop_ready()
+    }
+
+    fn pop_ready(&mut self) -> Option<f32> {
         let read = self.queue.read.load(Ordering::Relaxed);
         if read == self.queue.write.load(Ordering::Acquire) {
             return None;
         }
         let frame = &self.queue.slots[read as usize % self.queue.slots.len()];
         let generation = frame.generation.load(Ordering::Relaxed);
+        // A previously empty queue can refill after the readiness check.
+        if generation != self.generation {
+            self.rebuffer(generation);
+            return None;
+        }
         let value = f32::from_bits(frame.sample.load(Ordering::Relaxed));
         self.queue.read.store(read + 1, Ordering::Release);
         if generation != self.queue.generation.load(Ordering::Acquire) {
@@ -762,6 +780,49 @@ mod tests {
         queue.failed.store(true, Ordering::Release);
         consumer.render(&mut data, 1);
         assert_eq!(data, [0.0; 120]);
+    }
+
+    #[test]
+    fn retune_after_ready_check_preserves_the_first_frames_for_prefill() {
+        let queue = queue(48_000, 480);
+        let mut consumer = Consumer::new(Arc::clone(&queue));
+        let mut prefill = vec![0.5; queue.target];
+        queue.push(&prefill);
+        consumer.render(&mut prefill, 1);
+        assert_eq!(queue.fill(), 0);
+
+        consumer.sync_generation();
+        assert!(consumer.ready);
+        queue.invalidate();
+        prefill[..2].copy_from_slice(&[-0.5, 0.25]);
+        queue.push(&prefill[..queue.target - 1]);
+        assert_eq!(consumer.pop_ready(), None);
+
+        let mut stereo = [1.0_f32; 4];
+        consumer.render(&mut stereo, 2);
+        assert_eq!(stereo, [0.0; 4]);
+        queue.push(&[0.5]);
+        consumer.render(&mut stereo, 2);
+        assert_eq!(stereo, [-0.5, -0.5, 0.25, 0.25]);
+        assert_eq!(queue.dropped.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn second_retune_during_rebuffer_keeps_the_newest_pcm() {
+        let queue = queue(48_000, 480);
+        let mut consumer = Consumer::new(Arc::clone(&queue));
+        queue.push(&[0.5; 320]);
+        queue.invalidate();
+        let observed = queue.generation.load(Ordering::Acquire);
+        queue.invalidate();
+        queue.push(&[-0.5; 240]);
+        consumer.rebuffer(observed);
+
+        let mut stereo = [1.0_f32; 4];
+        consumer.render(&mut stereo, 2);
+        assert_eq!(stereo, [0.0; 4]);
+        assert_eq!(queue.fill(), 240);
+        assert_eq!(queue.dropped.load(Ordering::Relaxed), 320);
     }
 
     #[test]
