@@ -636,6 +636,50 @@ fn every_slice_uses_smart_parser_and_duplicate_receivers_require_opt_in() {
 }
 
 #[test]
+fn a_questionable_decode_cannot_hide_a_confident_copy_from_another_receiver() {
+    let delivered = |markers: [char; 3], frequencies: [u32; 3]| {
+        let mut dedup = Dedup::default();
+        let mut copies = Vec::new();
+        for (id, (marker, hz)) in markers.into_iter().zip(frequencies).enumerate() {
+            let output = format!(
+                "000000 -12 -0.2 {hz:4} ~  {:<36}{marker}\n<DecodeFinished> 0 1 0",
+                "CQ K1ABC FN42"
+            );
+            let mut decode = crate::decoder::parse_jt9(
+                &output,
+                time::OffsetDateTime::UNIX_EPOCH,
+                "ft8",
+                14_074_000,
+            )
+            .unwrap()
+            .pop()
+            .unwrap();
+            decode.provenance = crate::decoder::Provenance::Live;
+            let copy = (id, decode.low_confidence);
+            if dedup.accept(id, &ReceiveRecord::Digital(decode)) {
+                copies.push(copy);
+            }
+        }
+        copies
+    };
+    let same = [1200; 3];
+    assert_eq!(delivered(['?', ' ', ' '], same), [(0, true), (1, false)]);
+    assert_eq!(delivered(['?', '?', ' '], same), [(0, true), (2, false)]);
+    assert_eq!(delivered([' ', '?', ' '], same), [(0, false)]);
+    assert_eq!(delivered(['?', '?', '?'], same), [(0, true)]);
+
+    // The confident copy is at 1225 Hz. Only 1250 is within 25 Hz of it.
+    assert_eq!(
+        delivered(['?', ' ', ' '], [1200, 1225, 1250]),
+        [(0, true), (1, false)]
+    );
+    assert_eq!(
+        delivered(['?', ' ', ' '], [1200, 1225, 1175]),
+        [(0, true), (1, false), (2, false)]
+    );
+}
+
+#[test]
 fn digital_dedup_matches_absolute_frequency_and_slot_not_slice_offset() {
     let make = |dial_hz, df_hz, seconds, message: &str| {
         ReceiveRecord::Digital(crate::Decode {
