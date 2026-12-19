@@ -21,7 +21,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112), [#116](https://github.com/EdmundLimBoEn/tdigi/pull/116) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113), [#119](https://github.com/EdmundLimBoEn/tdigi/pull/119) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
-| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117) |
+| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120) |
 
 ### When combining changes
 
@@ -173,6 +173,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#117 WSJT-X mapped addresses](https://github.com/EdmundLimBoEn/tdigi/pull/117) | `7a47238` | 372 | 307 / 64 / 380 | Four loopback address forms delivered the expected packets. Checked TTL 7 and multicast loopback without sending to a group. |
 | [#118 WS source recovery](https://github.com/EdmundLimBoEn/tdigi/pull/118) | `7a47238` | 370 | 306 / 63 / 378 | Four local 503s recovered at 30.62 s. A partial transfer resumed at byte 153. Verified 5,013 header cases on two Python versions. |
 | [#119 CLI Listen WAV export](https://github.com/EdmundLimBoEn/tdigi/pull/119) | `7a47238` | 381 | 317 / 63 / 389 | All six listening modes passed in both IQ formats. Exporting 15 seconds produced 720,000 frames and both expected FT8 messages in jt9. |
+| [#120 Unicode WSJT-X IDs](https://github.com/EdmundLimBoEn/tdigi/pull/120) | `7a47238` | 372 | 307 / 64 / 380 | Rust and JavaScript agreed on 2,264 IDs. Wire checks retained all 128 bytes of a 32-symbol base and the full secondary suffix. |
 
 ## Progress
 
@@ -1573,8 +1574,37 @@ and the full JavaScript suite. Individual PRs give the test counts.
   tests and strict desktop Clippy. This included failures of the
   first Heartbeat and next Status on one receiver and a listener
   change during startup. No combined branch was published.
+- **19 Dec, WSJT-X IDs.** #120 counts Unicode scalar values after
+  trimming in both preferences and the station loader. Combining
+  marks count separately. A supplementary character no longer
+  consumes two of the 32 positions in the form. Packet checks used
+  local sockets. No visual design or wording changes.
+- **19 Dec, KiwiSDR clock review.** A simulated midstream input rate
+  change can shift interpolation by a fraction of a sample. The
+  [KiwiSDR](https://github.com/jks-prv/KiwiSDR/blob/3b570602a14161188f8c85eede62ab2a70e7ad66/rx/rx_sound.cpp#L243-L245)
+  and [Web-888](https://github.com/RaspSDR/server/blob/6445a00742e35935a4b2e43453b5a1e3afc7699e/rx/rx_sound.cpp#L165-L175)
+  implementations announce the rate during setup. Neither specifies
+  a new rate boundary after IQ begins. Deferred a resampler change
+  until there is a supported example.
+- **19 Dec, header boundaries.** Both readers accepted 128 of 1,088
+  misplaced ADIF headers after the first repair. The omitted fields
+  were QRZ confirmation status and date. Both readers now reject all
+  1,088 and accept five valid controls. Tested the 16 logbook changes
+  together in a disposable copy. All 24 core, nine desktop and seven
+  CLI tests passed along with strict Clippy. Two desktop credential
+  tests remain opt-in. Tested 864 QRZ combinations and 1,000 standard
+  QSL combinations without a real account.
+- **19 Dec, receiver discovery.** The CLI listed five drivers and
+  scanned 19 virtual receivers. A process trace showed that listing
+  loaded no Soapy modules. All 42 malformed or ambiguous selections
+  left devices closed. Two valid probes opened and closed only their
+  selected receivers without starting a stream.
+- **19 Dec, hosted checks.** Apple Silicon on #52 stopped at the same
+  KiwiSDR test handshake as #87 and #101. The peer received an empty
+  message while waiting for SET AR OK. Checking the timing against
+  #61 before considering further fixture changes.
 
 ## Next
 
-Finish Hamlib, KiwiSDR and WSJT-X validation. Recheck the failed
-AppImage downloads when a newer run demonstrates upstream recovery.
+Check for mute delivery during the last decoder run, then verify the
+CLI first-heard filter. Continue the Hamlib, WSJT-X and KiwiSDR suites.
