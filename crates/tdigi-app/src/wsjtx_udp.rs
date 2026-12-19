@@ -246,6 +246,8 @@ impl Planner {
             id: identity.id.clone(),
             message: self.status_message(identity),
         });
+        // The worker sends this batch before planning the next one. A failed
+        // Status clears this entry before a dependent Decode can be sent.
         self.identities[index].announced = Some(current);
     }
 
@@ -502,7 +504,9 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<WsjtxStatus>>, interval: D
             Err(RecvTimeoutError::Disconnected) => (planner.configure(None), true),
         };
         let desired = planner.config().map(|c| (c.target, c.multicast_ttl));
-        send_all(&mut socket, outgoing, desired, &status);
+        send_all(&mut planner, outgoing, &status, |bytes, target| {
+            send_to(&mut socket, desired, bytes, target)
+        });
         status.lock().unwrap().clients = planner.clients();
         if desired.is_none() {
             socket = None;
@@ -515,36 +519,60 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<WsjtxStatus>>, interval: D
 
 type OpenSocket = (SocketAddr, u8, UdpSocket);
 
-fn send_all(
+fn send_to(
     socket: &mut Option<OpenSocket>,
-    outgoing: Vec<Outgoing>,
     desired: Option<(SocketAddr, u8)>,
+    bytes: &[u8],
+    target: SocketAddr,
+) -> std::io::Result<usize> {
+    // Close datagrams for a previous target keep that socket's TTL.
+    let ttl = match desired {
+        Some((current, ttl)) if current == target => ttl,
+        _ => socket.as_ref().map_or(1, |s| s.1),
+    };
+    if socket.as_ref().is_none_or(|s| s.0 != target || s.1 != ttl) {
+        *socket = None;
+        let opened = open_socket(target, ttl)?;
+        *socket = Some((target, ttl, opened));
+    }
+    let (_, _, udp) = socket.as_ref().expect("socket open");
+    udp.send_to(bytes, target)
+}
+
+fn send_all(
+    planner: &mut Planner,
+    outgoing: Vec<Outgoing>,
     status: &Mutex<WsjtxStatus>,
+    mut write: impl FnMut(&[u8], SocketAddr) -> std::io::Result<usize>,
 ) {
     for datagram in outgoing {
-        // Close datagrams for a previous target keep that socket's TTL.
-        let ttl = match desired {
-            Some((target, ttl)) if target == datagram.target => ttl,
-            _ => socket.as_ref().map_or(1, |s| s.1),
-        };
+        if matches!(datagram.message, Message::Decode(_))
+            && !planner
+                .identities
+                .iter()
+                .any(|i| i.id == datagram.id && i.announced.is_some())
+        {
+            status.lock().unwrap().dropped += 1;
+            continue;
+        }
         let result = encode::encode(&datagram.id, &datagram.message)
             .map_err(|e| e.to_string())
             .and_then(|bytes| {
-                if socket
-                    .as_ref()
-                    .is_none_or(|s| s.0 != datagram.target || s.1 != ttl)
-                {
-                    *socket = None;
-                    let opened = open_socket(datagram.target, ttl).map_err(|e| e.to_string())?;
-                    *socket = Some((datagram.target, ttl, opened));
+                let sent = write(&bytes, datagram.target).map_err(|e| e.to_string())?;
+                if sent != bytes.len() {
+                    return Err(format!("WSJT-X UDP sent {sent} of {} bytes", bytes.len()));
                 }
-                let (_, _, udp) = socket.as_ref().expect("socket open");
-                udp.send_to(&bytes, datagram.target)
-                    .map_err(|e| e.to_string())
+                Ok(())
             });
+        if result.is_err()
+            && matches!(datagram.message, Message::Status(_))
+            && let Some(identity) = planner.identities.iter_mut().find(|i| i.id == datagram.id)
+        {
+            identity.announced = None;
+        }
         let mut status = status.lock().unwrap();
         match result {
-            Ok(_) => {
+            Ok(()) => {
                 status.sent += 1;
                 status.last_send_utc = Some(OffsetDateTime::now_utc().unix_timestamp());
             }
