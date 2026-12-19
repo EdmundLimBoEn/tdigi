@@ -313,6 +313,100 @@ fn full_queue_respects_the_new_listener_and_rejects_a_logged_contact() {
     );
 }
 
+fn queued_changes_before_decode(
+    edit: impl FnOnce(&Config, &Config, &mut Outbox),
+    interval: Duration,
+) -> UdpSocket {
+    let listen = || UdpSocket::bind("127.0.0.1:0").unwrap();
+    let first = listen();
+    let other = listen();
+    let original = config(first.local_addr().unwrap());
+    let moved = config(other.local_addr().unwrap());
+    let mut pending = Outbox::default();
+    pending
+        .push(Command::Configure(Some(original.clone())))
+        .unwrap();
+    pending.pop();
+    let mut planner = Planner::default();
+    planner.configure(Some(original.clone()));
+    planner.begin_session(true);
+    planner.slice("ft8", 14_074_000, Mode::Ft8);
+    planner.slice("ft4", 14_080_000, Mode::Ft4);
+
+    edit(&original, &moved, &mut pending);
+    let listener = if pending.config.as_ref().unwrap().target == original.target {
+        first
+    } else {
+        other
+    };
+    pending
+        .push(Command::Decode(Box::new(decode(
+            "ft4",
+            14_080_000,
+            Mode::Ft4,
+            "CQ JA1ABC PM95",
+        ))))
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    drop(tx);
+    run(planner, rx, Arc::new(Mutex::new(pending)), interval);
+    listener.set_nonblocking(true).unwrap();
+    listener
+}
+
+fn check_two_receivers_before_decode(listener: &UdpSocket, grid: &[u8]) {
+    for id in ["TDIGI", "TDIGI-2"] {
+        assert_eq!(header(&receive(listener)), (2, 0, id.into()));
+    }
+    for (id, hz) in [("TDIGI", 14_074_000u64), ("TDIGI-2", 14_080_000)] {
+        let status = receive(listener);
+        assert_eq!(header(&status), (2, 1, id.into()));
+        let start = 16 + id.len();
+        assert_eq!(&status[start..start + 8], &hz.to_be_bytes());
+        assert!(status.windows(grid.len()).any(|bytes| bytes == grid));
+    }
+    let row = parse_decode(&receive(listener)).unwrap().unwrap();
+    assert_eq!(row.id, "TDIGI-2");
+    assert_eq!(row.message, "CQ JA1ABC PM95");
+    assert_eq!(row.off_air, Some(false));
+    for id in ["TDIGI", "TDIGI-2"] {
+        assert_eq!(header(&receive(listener)), (2, 6, id.into()));
+    }
+}
+
+#[test]
+fn grid_then_destination_edit_moves_both_receivers() {
+    let listener = queued_changes_before_decode(
+        |old, new, pending| {
+            for config in [old, new] {
+                let mut updated = config.clone();
+                updated.de_grid = "PM95".into();
+                pending.push(Command::Configure(Some(updated))).unwrap();
+            }
+        },
+        HEARTBEAT_INTERVAL,
+    );
+    check_two_receivers_before_decode(&listener, b"PM95");
+}
+
+#[test]
+fn switching_back_repeats_status_before_the_next_decode() {
+    let listener = queued_changes_before_decode(
+        |old, new, pending| {
+            pending.push(Command::Configure(Some(new.clone()))).unwrap();
+            pending.push(Command::Configure(Some(old.clone()))).unwrap();
+        },
+        HEARTBEAT_INTERVAL,
+    );
+    check_two_receivers_before_decode(&listener, b"OJ11");
+}
+
+#[test]
+fn overdue_heartbeat_reaches_quiet_receiver_without_starving_the_queue() {
+    let listener = queued_changes_before_decode(|_, _, _| {}, Duration::ZERO);
+    check_two_receivers_before_decode(&listener, b"OJ11");
+}
+
 #[test]
 fn station_edit_before_end_keeps_the_queued_contacts_slice_id() {
     let listener = UdpSocket::bind("127.0.0.1:0").unwrap();

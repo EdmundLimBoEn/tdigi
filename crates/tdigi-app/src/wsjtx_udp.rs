@@ -135,11 +135,9 @@ impl Planner {
 
     pub fn configure(&mut self, config: Option<Config>) -> Vec<Outgoing> {
         let mut out = Vec::new();
-        if config == self.config {
-            return out;
-        }
         if Config::same_listener(&self.config, &config) {
-            // Station or TX offset changed: keep identities, re-announce status.
+            // The queue filters no-ops. A switch away and back can suppress
+            // an in-flight Status even if the final settings are identical.
             self.config = config;
             for identity in &mut self.identities {
                 identity.announced = None;
@@ -408,7 +406,7 @@ impl Outbox {
                     }
                     // A coalesced disable/enable or a pending session boundary
                     // must retire the previous identities before announcing any.
-                    self.close_first |= self.reconfigure || boundary.is_some();
+                    self.close_first |= config.is_none() || boundary.is_some();
                     self.commands.extend(boundary);
                     self.status.clients.clear();
                 }
@@ -436,7 +434,7 @@ impl Outbox {
     }
 
     fn pop(&mut self) -> Option<Command> {
-        if std::mem::take(&mut self.close_first) {
+        if std::mem::take(&mut self.close_first) && self.config.is_some() {
             return Some(Command::Configure(None));
         }
         if std::mem::take(&mut self.reconfigure) {
@@ -563,6 +561,18 @@ fn run(mut planner: Planner, wake: Receiver<()>, outbox: Arc<Mutex<Outbox>>, int
                 Err(reason) => Err(reason),
             },
         };
+        // A busy data queue can outlast the heartbeat interval. Refresh
+        // quiet receivers and still process this command in the same turn.
+        if Instant::now() >= next_beat
+            && matches!(
+                command,
+                Ok(Command::Slice(..) | Command::Decode(_) | Command::Logged(_))
+            )
+        {
+            let beat = planner.heartbeat();
+            send_all(&mut socket, beat, planner.config(), generation, &outbox);
+            next_beat = Instant::now() + interval;
+        }
         let (outgoing, stop) = match command {
             Ok(Command::Configure(config)) => {
                 next_beat = Instant::now() + interval;
