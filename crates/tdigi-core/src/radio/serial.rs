@@ -20,8 +20,7 @@ pub fn ports() -> Result<Vec<String>> {
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 fn device_paths(dir: &std::path::Path, macos: bool) -> Result<Vec<String>> {
     let mut paths = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
+    for entry in std::fs::read_dir(dir)?.flatten() {
         let file = entry.file_name();
         let Some(name) = file.to_str() else { continue };
         let candidate = if macos {
