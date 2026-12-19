@@ -102,6 +102,14 @@ impl MonitorControl {
     pub fn view_at(&self, view: ScopeView, epoch: u64) {
         self.0.lock().unwrap().view = Some((view, Some(epoch)));
     }
+
+    fn has_newer_listen(&self, revision: u64) -> bool {
+        let requests = self.0.lock().unwrap();
+        requests
+            .listen
+            .as_ref()
+            .is_some_and(|request| request.revision > revision)
+    }
 }
 
 pub type SinkFactory = Box<dyn FnMut() -> Result<Box<dyn AudioSink>> + Send>;
@@ -216,6 +224,7 @@ impl Runtime {
         let (zoom, zoom_rx, zoom_loss) = tap();
         let current = Arc::new(Mutex::new((config.state.clone(), config.view)));
         let audio_current = Arc::clone(&current);
+        let audio_control = config.control.clone();
         let audio_zoom_loss = Arc::clone(&zoom_loss);
         let zoom_current = Arc::clone(&current);
         let audio_discards = Arc::new(AtomicU64::new(0));
@@ -320,6 +329,7 @@ impl Runtime {
                         audio_loss.load(Relaxed) + discarded.fetch_add(1, Relaxed) + 1;
                     failed.phase = "audioUnavailable";
                     failed.error = Some(error.to_string());
+                    failed.audio_stats = sink.as_ref().map(|s| s.stats());
                     let _ = tx.send(SessionEvent::VfoState(failed));
                     if let Some(mut sink) = sink.take() {
                         let _ = sink.finish();
@@ -329,23 +339,38 @@ impl Runtime {
             }
             if let Some(mut sink) = sink {
                 // The tap may disconnect while the last sink write is in progress.
-                let current_generation = {
-                    let state = &audio_current.lock().unwrap().0;
-                    let key = (state.rf_epoch, state.revision, audio_loss.load(Relaxed));
-                    state.enabled && previous == Some(key)
+                let mut state = audio_current.lock().unwrap().0.clone();
+                let loss = audio_loss.load(Relaxed);
+                let key = (state.rf_epoch, state.revision, loss);
+                let mut active = dsp.filter(|_| state.enabled && previous == Some(key));
+                let tail = match &mut active {
+                    Some(dsp) if !cancel.is_cancelled() => dsp.finish().and_then(|frames| {
+                        if !cancel.is_cancelled() {
+                            sink_drops += sink.write_mono(pcm_epoch, &frames)?.dropped as u64;
+                        }
+                        Ok(())
+                    }),
+                    _ => Ok(()),
                 };
-                if current_generation
-                    && !cancel.is_cancelled()
-                    && let Some(mut dsp) = dsp
-                    && let Ok(frames) = dsp.finish()
-                    && !cancel.is_cancelled()
-                {
-                    let _ = sink.write_mono(pcm_epoch, &frames);
-                }
-                if !current_generation || cancel.is_cancelled() {
+                if active.is_none() || cancel.is_cancelled() {
                     sink.invalidate(pcm_epoch + 1);
                 }
-                let _ = sink.finish();
+                // Always close the sink, even if the tail failed. A newer Listen
+                // request can arrive during the last source read or the drain.
+                if let Err(error) = tail.and(sink.finish())
+                    && active.is_some()
+                    && !audio_control.has_newer_listen(state.revision)
+                    && !cancel.is_cancelled()
+                {
+                    state.phase = "audioUnavailable";
+                    state.error = Some(error.to_string());
+                    state.monitor_drops = loss + discarded.load(Relaxed);
+                    state.pcm_write_drops = sink_drops;
+                    state.zoom_drops = audio_zoom_loss.load(Relaxed);
+                    state.output_rate_hz = Some(sink.rate_hz());
+                    state.audio_stats = Some(sink.stats());
+                    let _ = tx.send(SessionEvent::VfoState(state));
+                }
             }
         });
         let mut observer = config.observer;
