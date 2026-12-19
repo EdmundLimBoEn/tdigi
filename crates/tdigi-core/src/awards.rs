@@ -4,7 +4,7 @@
 //! query [`AwardStore::status`] with an ADIF DXCC code and the individual
 //! decode's band and mode. A confirmed duplicate upgrades an unconfirmed QSO.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de};
 use std::{collections::HashMap, fs, io::Write, path::Path};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,9 +38,37 @@ pub struct AwardStatus {
     pub band_mode_confirmed: bool,
 }
 
+fn deserialize_sources<'de, D: de::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<HashMap<String, Vec<Qso>>, D::Error> {
+    use std::collections::hash_map::Entry;
+
+    struct Sources;
+    impl<'de> de::Visitor<'de> for Sources {
+        type Value = HashMap<String, Vec<Qso>>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a map of contacts with unique source names")
+        }
+
+        fn visit_map<M: de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut sources = HashMap::new();
+            while let Some(name) = map.next_key::<String>()? {
+                let Entry::Vacant(slot) = sources.entry(name) else {
+                    return Err(de::Error::custom("duplicate award source"));
+                };
+                slot.insert(map.next_value()?);
+            }
+            Ok(sources)
+        }
+    }
+    deserializer.deserialize_map(Sources)
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AwardStore {
+    #[serde(deserialize_with = "deserialize_sources")]
     sources: HashMap<String, Vec<Qso>>,
 }
 
@@ -300,6 +328,42 @@ impl Qso {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_source_names_block_qrz_clear_without_rewriting_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let repeated = r#"{"sources":{"adif":[
+            {"call":"W1AW","date":"20261209","time":"1200","band":"20M",
+             "mode":"FT8","dxcc":291,"confirmed":true}
+        ],"adif":[]}}"#;
+        let escaped = r#"{"sources":{"old log":[],"old\u0020log":[]}}"#;
+        for json in [repeated, escaped] {
+            fs::write(&path, json).unwrap();
+            let clear = AwardStore::load(&path)
+                .and_then(|mut store| store.remove_source_and_save(&path, "qrz"));
+            assert!(clear.is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), json);
+            assert!(serde_json::from_str::<AwardStore>(json).is_err());
+        }
+    }
+
+    #[test]
+    fn shared_contacts_and_empty_sources_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let contact = qso("9v1aa", "20m", "ft8", true);
+        let store = AwardStore {
+            sources: HashMap::from([
+                ("adif".into(), vec![contact.clone()]),
+                ("qrz".into(), vec![contact]),
+                ("ADIF".into(), vec![]),
+                ("old log".into(), vec![]),
+            ]),
+        };
+        store.save(&path).unwrap();
+        assert_eq!(AwardStore::load(&path).unwrap().sources, store.sources);
+    }
 
     fn qso(call: &str, band: &str, mode: &str, confirmed: bool) -> Qso {
         Qso {
