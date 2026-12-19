@@ -1,4 +1,5 @@
 """Offline regression test for SourceForge range mirror failover."""
+from contextlib import contextmanager
 import hashlib
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
@@ -46,6 +47,14 @@ class RangeDownloadTest(unittest.TestCase):
             def log_message(self, *_args):
                 pass
 
+        with self.mirrors(Mirror, data) as cache:
+            dest = fetch.fetch(cache, "fixture")
+            receipt = json.loads(dest.with_suffix(".receipt.json").read_text())
+            self.assertTrue(receipt["origin"].startswith("https://downloads.sourceforge.net/"), receipt["origin"])
+            self.assertEqual(dest.read_bytes(), data)
+
+    @contextmanager
+    def mirrors(self, Mirror, data):
         with tempfile.TemporaryDirectory() as tmp:
             endpoint = str(Path(tmp) / "mirror.sock")
             popen = subprocess.Popen
@@ -67,7 +76,7 @@ class RangeDownloadTest(unittest.TestCase):
             item = {"file": "input", "path": "fixture", "bytes": len(data),
                     "sha256": hashlib.sha256(data).hexdigest()}
             with ThreadingUnixStreamServer(endpoint, Mirror) as server:
-                worker = Thread(target=server.serve_forever)
+                worker = Thread(target=server.serve_forever, args=(0.05,))
                 worker.start()
                 try:
                     with (
@@ -77,14 +86,77 @@ class RangeDownloadTest(unittest.TestCase):
                         patch.object(HTTPConnection, "connect", connect),
                         patch.dict(os.environ, {"no_proxy": "*"}),
                     ):
-                        dest = fetch.fetch(Path(tmp) / "cache", "fixture")
+                        yield Path(tmp) / "cache"
                 finally:
                     server.shutdown()
                     worker.join()
 
-            receipt = json.loads(dest.with_suffix(".receipt.json").read_text())
-            self.assertTrue(receipt["origin"].startswith("https://downloads.sourceforge.net/"), receipt["origin"])
-            self.assertEqual(dest.read_bytes(), data)
+    def test_single_stream_mirror_recovery(self):
+        data = b"verified input"
+        now = 0.0
+        attempts = []
+
+        def wait(seconds):
+            nonlocal now
+            now += seconds
+
+        class Mirror(BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                self.send_response(503)
+                self.end_headers()
+
+            def do_GET(self):
+                nonlocal now
+                index = len(attempts)
+                attempts.append(now)
+                if case == "deadline" and index >= 4:
+                    now += 45
+                status, delay = replies[index] if index < len(replies) else (200, None)
+                self.send_response(status)
+                if delay is not None:
+                    self.send_header("Retry-After", delay)
+                self.end_headers()
+                if status == 200:
+                    self.wfile.write(body)
+
+            def log_message(self, *_args):
+                pass
+
+        for case, replies, body, expected_requests in [
+            ("outage", [(503, None)] * 4, data, 5),
+            ("mixed", [(404, None), (503, "3600"), (429, "55"), (403, None)], data, 5),
+            ("permanent", [(404, None)] * 4, data, 4),
+            ("busy", [(503, "3600"), (503, "9" * 400), (503, "9" * 5000),
+                      (503, "Sun, 06 Nov 2095 08:49:37 GMT")], data, 4),
+            ("legacy dates", [(503, "Sun Nov  6 08:49:37 2095")] * 4, data, 4),
+            ("deadline", [(503, None)] * 6, data, 6),
+            ("bad digest", [(502, None)] * 4, data.upper(), 8),
+            ("still down", [(503, None)] * 8, data, 8),
+        ]:
+            now = 0.0
+            attempts.clear()
+            with (
+                self.subTest(case=case),
+                self.mirrors(Mirror, data) as cache,
+                patch.object(fetch, "sleep", wait, create=True),
+                patch.object(fetch, "monotonic", lambda: now, create=True),
+            ):
+                if case in ("outage", "mixed"):
+                    dest = fetch.fetch(cache, "fixture")
+                    self.assertEqual(dest.read_bytes(), data)
+                    receipt = json.loads(dest.with_suffix(".receipt.json").read_text())
+                    if case == "mixed":
+                        self.assertIn("netix.dl.sourceforge.net/", receipt["origin"])
+                        self.assertGreaterEqual(now, 55)
+                    else:
+                        self.assertGreater(now, 0)
+                    self.assertEqual(fetch.fetch(cache, "fixture"), dest)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Unable to download verified"):
+                        fetch.fetch(cache, "fixture")
+                    self.assertFalse(any(p.is_file() for p in cache.rglob("*")))
+                self.assertEqual(len(attempts), expected_requests)
+                self.assertTrue(all(when == 0 for when in attempts[:4]))
 
 
 if __name__ == "__main__":
