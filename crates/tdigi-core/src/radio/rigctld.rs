@@ -101,10 +101,13 @@ fn read_line(
 
 fn reply_error(line: &str) -> std::result::Result<Option<i32>, ProtocolError> {
     match line.strip_prefix("RPRT ") {
-        Some(code) => code
+        Some("0") => Ok(Some(0)),
+        Some(code) if code.starts_with('-') && !code.starts_with("-0") => code
             .parse::<i32>()
             .map(Some)
             .map_err(|_| ProtocolError::Invalid),
+        Some(_) => Err(ProtocolError::Invalid),
+        None if line == "RPRT" => Err(ProtocolError::Invalid),
         None => Ok(None),
     }
 }
@@ -234,14 +237,13 @@ fn request_on(
     for _ in 0..values.max(1) {
         let line = read_line(socket, deadline)?;
         if let Some(code) = reply_error(&line)? {
-            return if code == 0 {
-                if values == 0 {
-                    Ok(lines)
-                } else {
-                    Err(ProtocolError::Invalid)
-                }
-            } else {
-                Err(ProtocolError::Rejected(code))
+            // In the simple protocol an error replaces the entire reply. After
+            // a partial value list the next line may still belong to this command.
+            return match (values, code) {
+                (0, 0) => Ok(lines),
+                (_, 0) => Err(ProtocolError::Invalid),
+                _ if lines.is_empty() => Err(ProtocolError::Rejected(code)),
+                _ => Err(ProtocolError::Invalid),
             };
         }
         if values == 0 {
@@ -605,6 +607,66 @@ mod tests {
         assert!(rig.frequency().is_err());
         assert_eq!(rig.frequency().unwrap(), 14_074_000);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn mixed_status_cannot_shift_a_value_into_the_next_frequency() {
+        for (command, reply) in [
+            ("m\n", "FM\r\nRPRT -9\r\n15000\r\n"),
+            ("s\n", "0\nRPRT -4\n2400\n"),
+            ("s\n", "0\nRPRT\n2400\n"),
+            ("m\n", "RPRT\n2400\n"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = thread::spawn(move || {
+                let (mut first, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&first).read_line(&mut line).unwrap();
+                assert_eq!(line, command);
+                first.write_all(reply.as_bytes()).unwrap();
+
+                // Discarding the unread number may close or reset the first socket.
+                line.clear();
+                if matches!(BufReader::new(&first).read_line(&mut line), Ok(n) if n > 0) {
+                    assert_eq!(line, "f\n");
+                    return;
+                }
+                let (mut next, _) = listener.accept().unwrap();
+                line.clear();
+                BufReader::new(&next).read_line(&mut line).unwrap();
+                assert_eq!(line, "f\n");
+                next.write_all(b"145000000\n").unwrap();
+            });
+            let mut rig = Rigctld::new(address, Duration::from_secs(2)).unwrap();
+            let error = if command == "m\n" {
+                rig.mode().unwrap_err()
+            } else {
+                rig.set_split(true).unwrap_err()
+            };
+            assert_eq!(rig.frequency().unwrap(), 145_000_000);
+            assert!(matches!(
+                error.downcast_ref::<ProtocolError>(),
+                Some(ProtocolError::Invalid)
+            ));
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn malformed_status_is_neither_acknowledgement_nor_radio_rejection() {
+        for code in ["+0", "-0", "00", "1", "+1", "-09", "-2147483649", "0 "] {
+            let (mut rig, server) = one_reply(format!("RPRT {code}\r\n").into_bytes());
+            let error = rig.set_frequency(14_074_000).unwrap_err();
+            assert!(
+                matches!(
+                    error.downcast_ref::<ProtocolError>(),
+                    Some(ProtocolError::Invalid)
+                ),
+                "unexpected error for {code:?}: {error}"
+            );
+            server.join().unwrap();
+        }
     }
 
     #[test]
