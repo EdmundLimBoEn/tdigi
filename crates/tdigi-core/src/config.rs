@@ -315,8 +315,7 @@ impl Source {
             } => {
                 if port.is_empty()
                     || *baud == 0
-                    || *address == 0
-                    || *address >= 0xfc
+                    || !crate::radio::ic7760::valid_address(*address)
                     || !matches!(virtual_port.as_str(), "a" | "b")
                     || !matches!(ptt_method.as_str(), "cat" | "rts" | "dtr")
                     || audio_device.is_empty()
@@ -685,9 +684,38 @@ mod tests {
     use super::*;
     const SOAPY_YAML: &str = include_str!("../../../examples/m2-soapy.yaml");
 
+    fn ic7760_settings(address: u8) -> serde_json::Value {
+        serde_json::json!({
+            "type":"ic7760", "port":"fixture", "virtual_port":"a", "baud":19200,
+            "address":address, "ptt_method":"cat", "audio_device":"fixture", "audio_channel":0,
+            "receiver":"main", "rate":48000, "freq_hz":14074000
+        })
+    }
+
+    #[test]
+    fn ic7760_rejects_broadcast_controller_and_reserved_addresses_before_open() {
+        for address in 0..=u8::MAX {
+            let source: Source = serde_json::from_value(ic7760_settings(address)).unwrap();
+            let valid = !matches!(address, 0 | 0xe0 | 0xfc..=0xff);
+            assert_eq!(source.validate_settings().is_ok(), valid, "{address:02X}");
+            #[cfg(feature = "audio-input")]
+            if !valid {
+                let Err(error) =
+                    crate::radio::registry::open_ic7760_channels(source, &Cancel::new())
+                else {
+                    panic!("opened address {address:02X}")
+                };
+                assert_eq!(
+                    error.to_string(),
+                    "Invalid radio settings. Check the port, address and baud rate."
+                );
+            }
+        }
+    }
+
     #[test]
     fn ic7760_secondary_requires_distinct_receiver_and_audio_channel() {
-        let base = serde_json::json!({"type":"ic7760", "port":"fixture", "virtual_port":"a", "baud":19200, "address":178, "ptt_method":"cat", "audio_device":"fixture", "audio_channel":0, "receiver":"main", "rate":48000, "freq_hz":14074000});
+        let base = ic7760_settings(0xb2);
         let old: Source = serde_json::from_value(base.clone()).unwrap();
         assert!(old.validate_settings().is_ok());
         let mut dual = base.clone();
