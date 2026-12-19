@@ -354,7 +354,7 @@ fn queued_changes_before_decode(
     listener
 }
 
-fn check_two_receivers_before_decode(listener: &UdpSocket, grid: &[u8]) {
+fn check_two_receivers_before_decode(listener: &UdpSocket, expected: &[u8]) {
     for id in ["TDIGI", "TDIGI-2"] {
         assert_eq!(header(&receive(listener)), (2, 0, id.into()));
     }
@@ -363,7 +363,11 @@ fn check_two_receivers_before_decode(listener: &UdpSocket, grid: &[u8]) {
         assert_eq!(header(&status), (2, 1, id.into()));
         let start = 16 + id.len();
         assert_eq!(&status[start..start + 8], &hz.to_be_bytes());
-        assert!(status.windows(grid.len()).any(|bytes| bytes == grid));
+        assert!(
+            status
+                .windows(expected.len())
+                .any(|bytes| bytes == expected)
+        );
     }
     let row = parse_decode(&receive(listener)).unwrap().unwrap();
     assert_eq!(row.id, "TDIGI-2");
@@ -372,6 +376,36 @@ fn check_two_receivers_before_decode(listener: &UdpSocket, grid: &[u8]) {
     for id in ["TDIGI", "TDIGI-2"] {
         assert_eq!(header(&receive(listener)), (2, 6, id.into()));
     }
+}
+
+#[test]
+fn station_changes_follow_decodes_accepted_with_the_previous_call() {
+    let listener = queued_changes_before_decode(
+        |old, _, pending| {
+            pending
+                .push(Command::Decode(Box::new(decode(
+                    "ft4",
+                    14_080_000,
+                    Mode::Ft4,
+                    "CQ W1AW FN31",
+                ))))
+                .unwrap();
+            for call in ["N0CALL", "K1ABC"] {
+                let mut updated = old.clone();
+                updated.de_call = call.into();
+                pending.push(Command::Configure(Some(updated))).unwrap();
+            }
+        },
+        HEARTBEAT_INTERVAL,
+    );
+    let first = receive(&listener);
+    assert_eq!(header(&first), (2, 2, "TDIGI-2".into()));
+    let first = parse_decode(&first).unwrap().unwrap();
+    assert_eq!(
+        (first.id.as_str(), first.message.as_str()),
+        ("TDIGI-2", "CQ W1AW FN31")
+    );
+    check_two_receivers_before_decode(&listener, b"K1ABC");
 }
 
 #[test]

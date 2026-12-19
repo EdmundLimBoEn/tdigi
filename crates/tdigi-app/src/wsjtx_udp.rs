@@ -383,12 +383,29 @@ struct Outbox {
     config: Option<Config>,
     listener_generation: u64,
     close_first: bool,
-    reconfigure: bool,
     commands: VecDeque<Command>,
     status: WsjtxStatus,
 }
 
 impl Outbox {
+    // Coalesce adjacent edits and boundaries, never across accepted data.
+    // At most one of each can sit behind a full queue.
+    fn queue_control(&mut self, command: Command) {
+        let configuring = matches!(command, Command::Configure(_));
+        for queued in self.commands.iter_mut().rev() {
+            let replace = match queued {
+                Command::Configure(_) => configuring,
+                Command::Begin(_) | Command::End => !configuring,
+                _ => break,
+            };
+            if replace {
+                *queued = command;
+                return;
+            }
+        }
+        self.commands.push_back(command);
+    }
+
     fn push(&mut self, command: Command) -> Result<(), &'static str> {
         match command {
             Command::Configure(config) => {
@@ -397,11 +414,12 @@ impl Outbox {
                 }
                 // Never forward queued traffic to a different listener. Keep
                 // the last session boundary, including one received while off.
+                let mut boundary = None;
                 if !Config::same_listener(&self.config, &config) {
                     self.listener_generation = self.listener_generation.wrapping_add(1);
-                    let mut boundary = None;
                     for queued in self.commands.drain(..) {
                         match queued {
+                            Command::Configure(_) => {}
                             Command::Begin(_) | Command::End => boundary = Some(queued),
                             _ => self.status.dropped += 1,
                         }
@@ -409,22 +427,15 @@ impl Outbox {
                     // A coalesced disable/enable or a pending session boundary
                     // must retire the previous identities before announcing any.
                     self.close_first |= config.is_none() || boundary.is_some();
-                    self.commands.extend(boundary);
                     self.status.clients.clear();
                 }
                 self.status.enabled = config.is_some();
                 self.status.target = config.as_ref().map(|c| c.target.to_string());
-                self.config = config;
-                self.reconfigure = true;
+                self.config = config.clone();
+                self.queue_control(Command::Configure(config));
+                self.commands.extend(boundary);
             }
-            Command::Begin(_) | Command::End => {
-                // Consecutive transitions with no intervening traffic need
-                // only one slot, even when the data queue is full.
-                if matches!(self.commands.back(), Some(Command::Begin(_) | Command::End)) {
-                    self.commands.pop_back();
-                }
-                self.commands.push_back(command);
-            }
+            Command::Begin(_) | Command::End => self.queue_control(command),
             _ if self.config.is_none() => return Err(OUTPUT_OFF),
             _ if self.commands.len() >= QUEUE => {
                 self.status.dropped += 1;
@@ -438,9 +449,6 @@ impl Outbox {
     fn pop(&mut self) -> Option<Command> {
         if std::mem::take(&mut self.close_first) && self.config.is_some() {
             return Some(Command::Configure(None));
-        }
-        if std::mem::take(&mut self.reconfigure) {
-            return Some(Command::Configure(self.config.clone()));
         }
         self.commands.pop_front()
     }

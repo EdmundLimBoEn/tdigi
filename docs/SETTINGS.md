@@ -67,9 +67,11 @@ always "not transmitting".
 
 Changing the listener address or client ID, or turning output off, discards
 queued traffic for the previous listener. A socket write already in progress
-can still complete. When the queue is full, logging a contact returns an
-error so you can retry. The counters show local socket sends, dropped work
-and the last socket error. They cannot confirm delivery.
+can still complete. At the same listener, queued decodes keep the station
+callsign and grid in effect when TDIGI accepted them. When the queue is
+full, logging a contact returns an error so you can retry. The counters
+show local socket sends, dropped work and the last socket error. They
+cannot confirm delivery.
 
 ## Scope gaps
 
