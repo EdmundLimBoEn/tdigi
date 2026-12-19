@@ -21,7 +21,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88) |
-| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89) |
+| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93) |
 
 ### When combining changes
 
@@ -131,6 +131,7 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#90 Hyphenated Hamlib modes](https://github.com/EdmundLimBoEn/tdigi/pull/90) | `7a47238` | 372 | 308 / 63 / 380 | 11 real Hamlib dummy round trips. Main failed 10. All 11 rigctld tests passed with the optional daemon test enabled. |
 | [#91 Quiet RTTY](https://github.com/EdmundLimBoEn/tdigi/pull/91) | `7a47238` | 371 | 307 / 63 / 379 | Minimodem replay recovered the full text at 0, −40 and −80 dB. Silence stayed empty. All 47 negative controls passed. |
 | [#92 Guarded rigctld PTT](https://github.com/EdmundLimBoEn/tdigi/pull/92) | `7a47238` | 375 | 311 / 63 / 383 | All 405 malformed replies blocked keying and allowed release. A Hamlib dummy rig passed 100 additional on/off cycles. |
+| [#93 JS8 sender and DX columns](https://github.com/EdmundLimBoEn/tdigi/pull/93) | `7a47238` | 373 | 308 / 64 / 381 | 18 CLI cases and six desktop records. Only three ambiguous JS8 frames identified senders. The same three generated award queries. |
 
 ## Progress
 
@@ -807,10 +808,22 @@ and all JavaScript tests (29 on main, 30 on #71).
   how to show it alongside dropped slots. A regular IQ path replaced
   by a FIFO during open could wait for a writer. Check that replay,
   country data and award storage use the same safeguards as YAML.
+- **19 Dec, [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93).**
+  Both frontends use complete JS8 frame metadata. All six ambiguous
+  messages had the same text. The old CLI reported K1ABC in the US
+  in each case. One came from JA1ABC in Japan. Another was maritime
+  mobile, with no DXCC entity. Three lacked reliable sender data.
+  Preserve #55’s UDP output and #81’s band selection in CLI dispatch.
+  This also addresses the desktop-only lookup candidate.
+- **19 Dec, JS8 and preferences.** Direct three-slot replay with
+  real JS8 helpers recovered both multiline messages, with zero drops
+  or clipping. Before the change only a header reached the CLI. The
+  antenna edit passed eight controller-to-form scenarios, comparing
+  old and new settings behaviour while idle and simulated running.
 
 ## Next
 
-Finish the shared sender checks and verify desktop preferences, JS8 line
-breaks, PSK31 gain and monitor commands under load. Continue with the
-legacy profile, receive-plan preview and remaining independent fixes.
-Follow up on hosted registry access.
+Finish the desktop preferences and JS8 line-break suites. Verify PSK31
+gain, monitor silence, migrated settings and CLI preview independently.
+Check the failed-slot display and nonblocking file opens against live
+session and temporary file fixtures. Track hosted image pulls.
