@@ -59,14 +59,18 @@ pub struct Frame {
     pub body: Vec<u8>,
 }
 
+fn valid_addresses(to: u8, from: u8) -> bool {
+    [to, from]
+        .into_iter()
+        .all(|address| !matches!(address, END | JAM | PREAMBLE))
+}
+
 impl Frame {
     /// CI-V has no escaping for the terminator in an ordinary command frame.
     pub fn encode(&self) -> Result<Vec<u8>, &'static str> {
         if self.body.is_empty()
             || self.body.len() + 2 > MAX_FRAME_BODY
-            || [self.to, self.from]
-                .iter()
-                .any(|b| [END, JAM, PREAMBLE].contains(b))
+            || !valid_addresses(self.to, self.from)
             || self.body.iter().any(|b| [END, JAM].contains(b))
         {
             return Err("invalid CI-V frame");
@@ -118,7 +122,9 @@ impl Parser {
         }
         if byte == END {
             self.collecting = false;
-            let valid = !self.overflow && self.body.len() >= 3;
+            let valid = !self.overflow
+                && self.body.len() >= 3
+                && valid_addresses(self.body[0], self.body[1]);
             self.overflow = false;
             let bytes = std::mem::take(&mut self.body);
             return valid.then(|| {
@@ -449,6 +455,29 @@ mod tests {
     }
 
     #[test]
+    fn reserved_source_bytes_never_produce_frames_or_hide_the_next_one() {
+        for source in 0..=u8::MAX {
+            let mut parser = Parser::default();
+            let wire = [
+                0xfe, 0xfe, 0xe0, source, 0xfb, 0xfd, 0xfe, 0xfe, 0xfe, 0xe0, 0xb2, 0x03, 0xfe,
+                0xfd,
+            ];
+            let actual: Vec<_> = wire.into_iter().filter_map(|b| parser.push(b)).collect();
+            let mut expected = match source {
+                0xfc => vec![Parsed::Collision],
+                0xfd | 0xfe => vec![],
+                _ => vec![Parsed::Frame(Frame {
+                    to: 0xe0,
+                    from: source,
+                    body: vec![0xfb],
+                })],
+            };
+            expected.push(Parsed::Frame(radio(&[0x03, 0xfe])));
+            assert_eq!(actual, expected, "source {source:02X}");
+        }
+    }
+
+    #[test]
     fn parser_short_deterministic_fuzz_and_round_trips() {
         let mut seed = 0x83f4_282au32;
         let mut parser = Parser::default();
@@ -459,6 +488,7 @@ mod tests {
             if let Some(Parsed::Frame(frame)) = parser.push(seed as u8) {
                 assert!(!frame.body.is_empty());
                 assert!(frame.body.len() + 2 <= MAX_FRAME_BODY);
+                assert!(frame.encode().is_ok(), "{frame:?}");
             }
         }
         for hz in (0..10_000_000_000).step_by(7_919_191) {
