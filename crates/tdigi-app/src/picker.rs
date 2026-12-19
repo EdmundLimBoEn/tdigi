@@ -493,17 +493,15 @@ impl Applied {
                         Some("optedIn"),
                     ));
                 }
+                let url = tdigi_core::source::kiwi::receiver_url(&url).map_err(config_error)?;
+                // Even a single receiver can include JS8 on the selected band. Cache
+                // qualification before the controller locks its settings to save it.
+                let js8 = tdigi_core::js8::available_cancellable(cancel).map_err(config_error)?;
                 let extra_slices = extra_slices
                     .into_iter()
                     .map(|extra| {
                         let (center_hz, slices) = Settings::default()
-                            .kiwi_slices(
-                                20,
-                                Some(extra.mode),
-                                12_000,
-                                tdigi_core::js8::available_cancellable(cancel)
-                                    .map_err(config_error)?,
-                            )
+                            .kiwi_slices(20, Some(extra.mode), 12_000, js8)
                             .map_err(config_error)?;
                         Ok(tdigi_core::source::multi_kiwi::KiwiSliceConfig {
                             url: tdigi_core::source::kiwi::receiver_url(&extra.url)
@@ -516,7 +514,7 @@ impl Applied {
                 let source = Source::WebSdr {
                     extra_slices,
                     allow_shared_receiver,
-                    url: tdigi_core::source::kiwi::receiver_url(&url).map_err(config_error)?,
+                    url,
                     password: password
                         .filter(|password| !password.trim().is_empty())
                         .map(Into::into),

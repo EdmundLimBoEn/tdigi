@@ -610,11 +610,25 @@ impl Inner {
     }
 }
 
-struct ProbeReservation {
+pub struct ProbeReservation {
     controller: Controller,
     catalog: Catalog,
     cancel: Cancel,
 }
+
+impl ProbeReservation {
+    pub fn select(self, selection: Selection) -> Result<Status, CommandError> {
+        let applied = Applied::select(selection, &self.catalog, &self.cancel)?;
+        let mut inner = self.controller.0.lock().unwrap();
+        if inner.closing {
+            return Err(CommandError::new("Closing", "Window is closing", None));
+        }
+        let (applied, candidate) = select_runtime(&inner.settings, applied)?;
+        inner.save_apply(applied, candidate)?;
+        Ok(inner.state.status.clone())
+    }
+}
+
 impl Drop for ProbeReservation {
     fn drop(&mut self) {
         self.controller.0.lock().unwrap().probe = None;
@@ -1255,20 +1269,17 @@ impl Controller {
         scan
     }
 
+    #[cfg(test)]
     pub fn select_source(
         &self,
         revision: u64,
         selection: Selection,
     ) -> Result<Status, CommandError> {
-        let probe = self.reserve_probe(Some(revision))?;
-        let applied = Applied::select(selection, &probe.catalog, &probe.cancel)?;
-        let mut inner = self.0.lock().unwrap();
-        if inner.closing {
-            return Err(CommandError::new("Closing", "Window is closing", None));
-        }
-        let (applied, candidate) = select_runtime(&inner.settings, applied)?;
-        inner.save_apply(applied, candidate)?;
-        Ok(inner.state.status.clone())
+        self.reserve_selection(revision)?.select(selection)
+    }
+
+    pub fn reserve_selection(&self, revision: u64) -> Result<ProbeReservation, CommandError> {
+        self.reserve_probe(Some(revision))
     }
 
     #[cfg(test)]

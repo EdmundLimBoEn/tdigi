@@ -400,9 +400,10 @@ async fn select_source(
 ) -> Result<Status, CommandError> {
     let controller = controller.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        with_tx_quiesced(&app, || {
-            controller.select_source(expected_revision, selection)
-        })
+        // The reservation blocks transmit and receive starts while the picker
+        // runs. Release the TX guard so window close can cancel a slow probe.
+        let probe = with_tx_quiesced(&app, || controller.reserve_selection(expected_revision))?;
+        probe.select(selection)
     })
     .await
     .map_err(|e| CommandError::new("Worker", e, None))?

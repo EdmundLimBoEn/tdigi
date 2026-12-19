@@ -1299,6 +1299,62 @@ fn saved_user_edit_preserves_secondary_slices_when_primary_offset_changes() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn closing_cancels_single_kiwi_qualification() {
+    use std::{env, os::unix::fs::PermissionsExt, process::Command};
+
+    // Keep the helper cache and executable overrides local to this test.
+    let Some(ready) = env::var_os("TDIGI_TEST_KIWI_READY") else {
+        let temp = tempfile::tempdir().unwrap();
+        let helper = temp.path().join("helper");
+        let ready = temp.path().join("ready");
+        fs::write(
+            &helper,
+            "#!/bin/sh\n: > \"$TDIGI_TEST_KIWI_READY\"\nexec sleep 10\n",
+        )
+        .unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "controller::picker_tests::closing_cancels_single_kiwi_qualification",
+            ])
+            .env("TDIGI_TEST_KIWI_READY", &ready)
+            .env("TDIGI_JS8", &helper)
+            .env("TDIGI_JS8_TEXT", &helper)
+            .output()
+            .unwrap();
+        assert!(output.status.success() && ready.is_file(), "{output:?}");
+        return;
+    };
+
+    let controller = Controller::default();
+    let selection = Selection::WebSdr {
+        url: "ws://127.0.0.1:8073".into(),
+        password: None,
+        opted_in: true,
+        extra_slices: Vec::new(),
+        allow_shared_receiver: false,
+    };
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| controller.select_source(0, selection));
+        let ready = PathBuf::from(ready);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.is_file() && !worker.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(ready.is_file(), "JS8 helper did not start");
+        controller.close();
+        let Err(error) = worker.join().unwrap() else {
+            panic!("cancelled selection was applied");
+        };
+        assert_eq!(error.message, tdigi_core::Cancelled.to_string());
+    });
+    assert!(!controller.working());
+    assert_eq!(controller.status().config_revision, 0);
+}
+
 #[test]
 fn websdr_requires_opt_in_and_groups_modes() {
     let root = tempfile::tempdir().unwrap();
