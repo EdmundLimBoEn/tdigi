@@ -16,7 +16,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 
 | Area | Pull requests |
 | --- | --- |
-| Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90) |
+| Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92) |
 | Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75) |
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85) |
@@ -130,6 +130,7 @@ and all JavaScript tests (29 on main, 30 on #71).
 | [#89 Announce WSJT-X slice IDs](https://github.com/EdmundLimBoEn/tdigi/pull/89) | `7a47238` | 372 | 306 / 65 / 380 | Two loopback IDs over two sessions. All nine focused checks passed, including 60 loaded repetitions of the packet-order regression. |
 | [#90 Hyphenated Hamlib modes](https://github.com/EdmundLimBoEn/tdigi/pull/90) | `7a47238` | 372 | 308 / 63 / 380 | 11 real Hamlib dummy round trips. Main failed 10. All 11 rigctld tests passed with the optional daemon test enabled. |
 | [#91 Quiet RTTY](https://github.com/EdmundLimBoEn/tdigi/pull/91) | `7a47238` | 371 | 307 / 63 / 379 | Minimodem replay recovered the full text at 0, −40 and −80 dB. Silence stayed empty. All 47 negative controls passed. |
+| [#92 Guarded rigctld PTT](https://github.com/EdmundLimBoEn/tdigi/pull/92) | `7a47238` | 375 | 311 / 63 / 383 | All 405 malformed replies blocked keying and allowed release. A Hamlib dummy rig passed 100 additional on/off cycles. |
 
 ## Progress
 
@@ -786,10 +787,30 @@ and all JavaScript tests (29 on main, 30 on #71).
   Tracking operator commands independently fixed both schedules and
   preserved fresh commands on a reused control. All 13 monitor tests
   passed before the load trial.
+- **19 Dec, [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92).**
+  Require labeled Hamlib replies for the desktop dial check. The
+  missing VFO and a delayed stray number each let an earlier version
+  try to key the dummy rig. All 14 focused tests passed, including
+  reading the dummy state from a separate connection. Short-reply-only
+  daemons cannot pass guarded keying. Release still uses a new connection.
+  The check cannot prevent a separate operator from retuning the radio.
+- **19 Dec, monitor load test.** All eight new tests passed ten times
+  with two test processes and a CPU burner pinned to one core. On an
+  additional synthetic live stream the old worker played 6,504 audible
+  frames after either stop request. With the change, Off delivered no
+  frames and mute delivered 6,504 zero-valued frames.
+- **19 Dec, packaging.** The Arch job passed on #90 without source or
+  CI changes. Retried its image build and began retrying the affected
+  smoke checks on the unchanged heads.
+- **19 Dec, parallel investigations.** A live FT4 timeout increments
+  a per-slice counter that the desktop status ignores. Investigating
+  how to show it alongside dropped slots. A regular IQ path replaced
+  by a FIFO during open could wait for a writer. Check that replay,
+  country data and award storage use the same safeguards as YAML.
 
 ## Next
 
-Finish guarded rigctld keying and shared sender checks. Verify desktop
-preferences, JS8 line breaks, PSK31 gain, and monitor commands under
-load. Keep the legacy profile and receive-plan preview in the workspace
-test queue. Follow up on hosted registry access.
+Finish the shared sender checks and verify desktop preferences, JS8 line
+breaks, PSK31 gain and monitor commands under load. Continue with the
+legacy profile, receive-plan preview and remaining independent fixes.
+Follow up on hosted registry access.
