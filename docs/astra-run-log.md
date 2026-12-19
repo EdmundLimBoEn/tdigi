@@ -17,7 +17,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Area | Pull requests |
 | --- | --- |
 | Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92), [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106) |
-| Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75) |
+| Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75), [#110](https://github.com/EdmundLimBoEn/tdigi/pull/110), [#111](https://github.com/EdmundLimBoEn/tdigi/pull/111) |
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
@@ -163,6 +163,8 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#107 Award refresh during text](https://github.com/EdmundLimBoEn/tdigi/pull/107) | `7a47238` | 370 | 306 / 63 / 378 | 301 lookups fell to one across 100 CW events, one FT8 sender and 200 RTTY events. All 32 JS tests passed. |
 | [#108 Live band changes](https://github.com/EdmundLimBoEn/tdigi/pull/108) | `7a47238` | 370 | 306 / 63 / 379 | The original path let discovery block Stop or replace the decoder. All 16 loaded trials with a stalled or missing decoder kept the original dial and settings. |
 | [#109 DXCC highlight agreement](https://github.com/EdmundLimBoEn/tdigi/pull/109) | `7a47238` | 370 | 306 / 63 / 378 | All 13 serialized decodes matched the expected novelty decisions. The old lookup disagreed on KG4ABC, KG4ZZ and OR4TN/P. Removed 225,708 bytes of duplicate data. |
+| [#110 Complete packaging caches](https://github.com/EdmundLimBoEn/tdigi/pull/110) | `7a47238` | 370 | 306 / 63 / 378 | A cancelled AppImage job saved a 203-byte archive. The workflow evaluator found eight unsafe saves on main and none after the fix. |
+| [#111 PSK Reporter opt-out ordering](https://github.com/EdmundLimBoEn/tdigi/pull/111) | `7a47238` | 371 | 307 / 63 / 379 | Reproduced with 400 ms per sync. All 40 loaded trials passed. The regression caught a premature acknowledgement in 20 of 20 negative controls. |
 
 ## Progress
 
@@ -1331,10 +1333,31 @@ and the full JavaScript suite. Individual PRs give the test counts.
   through a monitored session after receiving the audio failure.
   Testing the dedicated rejection event without a duplicate VFO
   update. Checking for requested silence during the last replay read.
+- **19 Dec, [#110](https://github.com/EdmundLimBoEn/tdigi/pull/110).**
+  Save input caches only after successful Windows and AppImage steps.
+  Rotated the AppImage key because an incomplete immutable entry
+  survived several builds. Both cold builds still save on success.
+  All build, integrity, smoke and artifact checks remain enabled.
+  The first hosted build will need the upstream downloads.
+- **19 Dec, monitor and UDP verification.** Both audio failure
+  regressions passed 50 times apiece with two test processes and a
+  CPU burner on one CPU. A separate replay check found 8,192 audible
+  frames still queued after Off during the final read. In #69's sender,
+  3,620 of 7,776 sequences mislabelled decodes when station edits
+  overtook the queue. The correction matched all 12,960 messages.
+  A scratch combination with #89, contact matching, retunes and
+  Status delivery passed 25 tests. Retain the generation check on
+  both send paths, immediately before writing the packet.
+- **19 Dec, [#111](https://github.com/EdmundLimBoEn/tdigi/pull/111).**
+  The opt-out test now observes the local gate closing while Apply
+  holds the file. Verify persistence after the operation returns and
+  use a controlled reporter clock for queued data. Kept the two-second
+  responsiveness limit. Production behavior is unchanged.
+- **19 Dec, CI.** Six hosted checks passed for #69 at `ed3feef`,
+  #108 and #109. The AppImage jobs were in progress at this check.
 
 ## Next
 
-Verify the packaging caches, opt-out test and startup cancellation.
-Check that a live station edit preserves the correct callsign on
-queued UDP traffic. Continue with the receiver and replay fixes,
-including the last audio block and CW end of file.
+Continue the WSJT-X queue and jt9 discovery checks. Verify the
+CLI serial device listing and finish the final-read mute fix
+alongside the existing #98 request ordering rules.
