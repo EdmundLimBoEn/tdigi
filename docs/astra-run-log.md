@@ -98,7 +98,7 @@ and all JavaScript tests (29 on main, 30 on #71 and 33 on #94).
 | Change | Base | Debug workspace | Release tests | Direct check |
 | --- | --- | ---: | --- | --- |
 | [#51 Run log](https://github.com/EdmundLimBoEn/tdigi/pull/51) | `7a47238` | 370 | 306 / 63 / 378 | Markdown link and log-only diff |
-| [#52 IC-705 CI-V](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 381 | 317 / 63 / 389 | 30 CI-V/Icom tests. The serial example read 14,074,000 Hz on a Linux pseudo-terminal. Both idle collisions blocked a stale frequency reply. |
+| [#52 IC-705 CI-V](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 383 | 319 / 63 / 391 | 32 CI-V/Icom tests and a serial pseudo-terminal. All 30 split-frame cases returned the right reply without losing an earlier frame. |
 | [#53 rigctld deadlines](https://github.com/EdmundLimBoEn/tdigi/pull/53) | `7a47238` | 371 | 307 / 63 / 379 | Three slow operations timed out, the next read reconnected, and a real Hamlib dummy round trip passed. |
 | [#54 Stalled-worker test](https://github.com/EdmundLimBoEn/tdigi/pull/54) | `7a47238` | 370 | 306 / 63 / 378 | 10 debug and 80 release runs passed, including 56 on one loaded CPU. Six more loaded runs passed for the held spectrum observer. |
 | [#55 CLI WSJT-X UDP](https://github.com/EdmundLimBoEn/tdigi/pull/55) | `7a47238` | 371 | 314 / 56 / 379 | Matched the four FT8/FT4 messages and status on loopback, saw Close on Ctrl-C and injected send failures. Seven desktop tests moved to core. |
@@ -970,9 +970,32 @@ and all JavaScript tests (29 on main, 30 on #71 and 33 on #94).
   replay completed 91 reads and rejected 149 pipe substitutions.
   Existing symlinks to files still work. Windows delete sharing is
   retained in code and has not been exercised locally.
+- **19 Dec, blocked IC-7760 recovery.** Forced a write failure during
+  the initial PTT release, before any keying. The simulator stayed in
+  receive mode, but the same handle could not confirm release on four
+  retries after the link returned. A new handle reported success on the
+  simulator. The current transport cannot tell whether a failed write
+  sent part of a frame. Untracked release attempts can leave stale
+  acknowledgments behind. Simply clearing the in-flight exchange or
+  reopening a device at the same path could give a false confirmation.
+  Left the unknown-state lockout intact. Safe recovery needs a way to
+  identify the same radio and verify its current state on a synchronized
+  connection. No physical device was used.
+- **19 Dec, short Morse recordings.** A complete 20 WPM K followed by
+  a word gap was absent at both 12 and 24 kHz on main. The replay-only
+  draft recovered 472 of 484 clean short messages across 5–50 WPM.
+  Twelve fast patterns were omitted. None was misidentified and all
+  138 ambiguous or truncated cases were silent. Kept live timing and
+  the existing long-idle path unchanged.
+- **19 Dec, [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52) updated.**
+  Pushed `accd465` after all four local suites passed. Command matching
+  now excludes partial frames begun by an idle poll. The documented
+  serial example read 14,074,000 Hz on a pseudo-terminal. No physical
+  IC-705 was used.
 
 ## Next
 
-Finish the #52 follow-up. Verify failed-slot status, the zoom filter
-and #55's CLI address handling. Exercise short CW replay and cancelled
-desktop decoder startup with local fixtures.
+Verify failed-slot status, the zoom filter and the CLI address
+handling on #55. Finish the short CW replay checks, cross-check
+the desktop DXCC highlights against serialized records and test
+cancellation while the desktop searches for jt9.
