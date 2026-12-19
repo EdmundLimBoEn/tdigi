@@ -7,6 +7,7 @@ mod wsjtx;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use output::{Console, DecodeOutput, diagnostic};
 use std::{
+    collections::HashSet,
     io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -134,6 +135,9 @@ struct DecoderOptions {
     /// Append the slice name, dial frequency and signal frequency to digital decodes
     #[arg(long)]
     slice_info: bool,
+    /// Show only digital decodes from a new grid or DXCC entity this session
+    #[arg(long, value_enum)]
+    first_heard: Option<FirstHeard>,
     /// Show only CQ calls for FT8, FT4 and JS8Call
     #[arg(long)]
     cq_only: bool,
@@ -482,6 +486,54 @@ fn dx_field(value: &str) -> String {
         },
         "_",
     )
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum FirstHeard {
+    Grid,
+    Dxcc,
+    Either,
+}
+
+#[derive(Default)]
+struct DigitalFilter {
+    cq_only: bool,
+    first_heard: Option<FirstHeard>,
+    grids: HashSet<String>,
+    entities: HashSet<String>,
+}
+
+impl DigitalFilter {
+    fn needs_countries(&self) -> bool {
+        matches!(
+            self.first_heard,
+            Some(FirstHeard::Dxcc | FirstHeard::Either)
+        )
+    }
+
+    fn accepts(&mut self, decode: &Decode, countries: Option<&CountryFile>) -> bool {
+        if self.cq_only && !is_cq(&decode.message, decode.js8.as_ref().map(|meta| meta.cq)) {
+            return false;
+        }
+        let Some(filter) = self.first_heard else {
+            return true;
+        };
+        let Some(parsed) = ParsedMessage::from_decode(decode) else {
+            return false;
+        };
+        // Either must remember both locations, even when the first one is new.
+        let new_grid = !matches!(filter, FirstHeard::Dxcc)
+            && parsed
+                .grid
+                .as_ref()
+                .and_then(|grid| grid.get(..4))
+                .is_some_and(|square| self.grids.insert(square.to_owned()));
+        let new_entity = self.needs_countries()
+            && countries
+                .and_then(|table| table.lookup(&parsed.sender))
+                .is_some_and(|entity| self.entities.insert(entity.prefix));
+        new_grid || new_entity
+    }
 }
 
 fn is_cq(message: &str, js8_cq: Option<bool>) -> bool {
@@ -1143,12 +1195,17 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     let show_spectrum = decoder.spectrum_summary;
     let show_status = decoder.slice_status;
     let slice_info = decoder.slice_info;
-    let cq_only = decoder.cq_only;
+    let mut filter = DigitalFilter {
+        cq_only: decoder.cq_only,
+        first_heard: decoder.first_heard,
+        ..Default::default()
+    };
     let decode_info = decoder.decode_info;
     let dx_enabled = decoder.dx_info;
     let countries = match (&decoder.cty_dat, &decoder.cty_csv) {
         (Some(dat), Some(csv)) => Some(CountryFile::load_big_cty(dat, csv)?),
-        _ => (dx_enabled || decoder.awards_adif.is_some()).then(CountryFile::bundled),
+        _ => (dx_enabled || decoder.awards_adif.is_some() || filter.needs_countries())
+            .then(CountryFile::bundled),
     };
     let awards = decoder
         .awards_adif
@@ -1157,8 +1214,8 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         .map(|(path, countries)| awards::load(path, countries))
         .transpose()
         .map_err(|error| format!("--awards-adif: {error}"))?;
-    let suffix = |decode: &Decode| {
-        if cq_only && !is_cq(&decode.message, decode.js8.as_ref().map(|meta| meta.cq)) {
+    let mut suffix = |decode: &Decode| {
+        if !filter.accepts(decode, countries.as_ref()) {
             return None;
         }
         let mut text = if decode_info {
@@ -1594,7 +1651,7 @@ fn run_session(
     cancel: &Cancel,
     cat: &str,
     output: SessionOutput<'_>,
-    suffix: impl Fn(&Decode) -> Option<String>,
+    mut suffix: impl FnMut(&Decode) -> Option<String>,
 ) -> Result<()> {
     let SessionOutput {
         console,
@@ -2181,6 +2238,96 @@ mod tests {
     }
 
     #[test]
+    fn first_heard_either_updates_both_keys_across_slices_and_resets() {
+        let cli = Cli::try_parse_from(["tdigi", "m1", "live", "--first-heard", "either"]).unwrap();
+        let Command::M1 {
+            command: M1::Live(live),
+        } = cli.command
+        else {
+            panic!("expected live")
+        };
+        let countries = CountryFile::bundled();
+        let table = Some(&countries);
+        let session = || DigitalFilter {
+            first_heard: live.common.decoder.first_heard,
+            ..Default::default()
+        };
+        let mut output = session();
+        let mut first = ft8("CQ W1AW fn31ab");
+        first.low_confidence = true;
+        let mut other = ft8("G2XYZ K2ABC FN31");
+        other.mode = Mode::Ft4;
+        other.slice = "kiwi2-ft4".into();
+        assert!(output.accepts(&first, table));
+        assert!(!output.accepts(&other, table));
+        assert!(output.accepts(&ft8("K2ABC G2XYZ FN31"), table));
+        assert!(output.accepts(&ft8("CQ G2XYZ IO91"), table));
+        assert!(!output.accepts(&ft8("CQ G2XYZ IO91xx"), table));
+        assert!(session().accepts(&other, table));
+    }
+
+    #[test]
+    fn first_heard_dxcc_resolves_portable_and_exact_calls_without_dx_info() {
+        let mut output = DigitalFilter {
+            first_heard: Some(FirstHeard::Dxcc),
+            ..Default::default()
+        };
+        let countries = CountryFile::bundled();
+        for (message, show) in [
+            ("CQ <...> FN42", false),
+            ("CQ W1AW FN42zy", false),
+            ("CQ K0EDL/MM FN42", false),
+            ("CQ IT9ABC JM68", false),
+            ("W1AW OR4TN/P -12", true),
+            ("CQ OR4TN", false),
+            ("CQ ON1ABC", true),
+            ("CQ W1AW", true),
+            ("CQ KG4ABC", false),
+            ("CQ KG4ZZ", true),
+            ("CQ EA8/W1AW/P", true),
+            ("CQ EA8ABC", false),
+        ] {
+            assert_eq!(
+                output.accepts(&ft8(message), Some(&countries)),
+                show,
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_heard_grid_requires_a_valid_locator_and_parsed_sender() {
+        let mut output = DigitalFilter {
+            first_heard: Some(FirstHeard::Grid),
+            ..Default::default()
+        };
+        for message in [
+            "CQ <...> FN42",
+            "CQ K1ABC FN42zy",
+            "K1ABC W1AW RR73",
+            "CQ K1ABC",
+        ] {
+            assert!(!output.accepts(&ft8(message), None), "{message}");
+        }
+        assert!(output.accepts(&ft8("CQ K0EDL/MM FN42"), None));
+        assert!(!output.accepts(&ft8("CQ G2XYZ FN42ab"), None));
+    }
+
+    #[test]
+    fn directed_calls_do_not_claim_locations_in_a_cq_feed() {
+        let mut output = DigitalFilter {
+            cq_only: true,
+            first_heard: Some(FirstHeard::Either),
+            ..Default::default()
+        };
+        let countries = CountryFile::bundled();
+        let table = Some(&countries);
+        assert!(!output.accepts(&ft8("G2XYZ K2ABC FN31"), table));
+        assert!(output.accepts(&ft8("CQ W1AW FN31"), table));
+        assert!(!output.accepts(&ft8("CQ K2ABC FN31"), table));
+    }
+
+    #[test]
     fn dx_flags_keep_default_output_opt_in_and_resolve_portable_call() {
         for subcommand in ["replay", "live"] {
             let cli =
@@ -2194,6 +2341,7 @@ mod tests {
                 } => args.common,
                 _ => panic!("expected m1 command"),
             };
+            assert!(common.decoder.first_heard.is_none());
             assert!(!common.decoder.dx_info);
             assert!(common.decoder.own_grid.is_empty());
         }

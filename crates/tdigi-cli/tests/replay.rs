@@ -920,6 +920,26 @@ fn combined_replay_exact_messages() {
     assert_cq_replay(&config_path, &jt9);
     assert_combined_slice_status(&config_path, &jt9, &output.stderr);
     assert_combined(&parse_terminal(&output.stdout));
+    let filtered = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "replay", "--config"])
+        .arg(&config_path)
+        .args(["--first-heard", "grid", "--jt9"])
+        .arg(&jt9)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&filtered.stderr);
+    assert!(filtered.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("SWL: decoded 3 slots, dropped 0"),
+        "{stderr}"
+    );
+    let mut grids = parse_terminal(&filtered.stdout);
+    grids.sort_by(|a, b| a.mode.cmp(&b.mode));
+    let rows: Vec<_> = grids
+        .iter()
+        .map(|r| (r.mode.as_str(), r.message.as_str()))
+        .collect();
+    assert_eq!(rows, [("FT4", "CQ K2ABC FN31"), ("FT8", "CQ K1ABC FN42")]);
     assert_replay_datagrams(listener);
 }
 
@@ -1591,6 +1611,14 @@ case "$3:$wav" in
         echo '<DecodeFinished>   2'
         exit ;;
     A:*_120030.wav) echo '120030  12  0.0 1500 A  DIRECTED0002         2   ' ;;
+    A:*_120045.wav)
+        echo '120045  12  0.0 1100 A  PartialFrame         0   '
+        echo '120045  12  0.0 1200 A  NoSenderHere         3   '
+        echo '120045  12  0.0 1250 A  BadSender123         3   '
+        echo '120045  12  0.0 1300 A  SenderOnAir1         3   '
+        echo '120045  12  0.0 1400 A  SenderOnAir2         3   '
+        echo '<DecodeFinished>   5'
+        exit ;;
     A:*_120100.wav) echo '120100  12  0.0 1500 A  DIRECTED0001         1   ' ;;
     A:*_120115.wav) echo '120115  12  0.0 1500 A  DIRECTED0002         2   ' ;;
     B:*_120100.wav) echo '120100  12  0.0 1500 B  tYuMzodwMXfN         5   ' ;;
@@ -1612,6 +1640,16 @@ case "$*" in
     "1 0 tYuMzodwMXfN") printf '%s' '{"kind":4,"message":"HELLO WORLD THIS IS A ","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
     "1 0 DIRECTED0001") echo '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}' ;;
     "2 0 DIRECTED0002") echo '{"kind":4,"message":"BAD PAYLOAD CRC","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+    "0 0 "*|"3 0 "*)
+        case "$3" in
+            PartialFrame) from=OR4TN; message='PARTIAL' ;;
+            NoSenderHere) from=''; message='CQ K1ABC FN42' ;;
+            BadSender123) from=K; message='HELLO' ;;
+            SenderOnAir1) from=or4tn/p; message='CQ W1AW FN31' ;;
+            SenderOnAir2) from=OR4TN; message='CQ G2XYZ IO91' ;;
+            *) exit 1 ;;
+        esac
+        printf '{"kind":0,"message":"%s","compound":"","from":"%s","to":"","command":"","extra":"","checksum":0,"cq":false}\n' "$message" "$from" ;;
     "5 1 tYuMzodwMXfN"|"5 4 tYuMzodwMXfN") echo '{"kind":4,"message":"HELLO","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
     "6 1 uYuMzodwMXfN") echo '{"kind":4,"message":" WORLD","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
     *) exit 1 ;;
@@ -1648,6 +1686,22 @@ slices:
         .env("TDIGI_JS8_TEXT", text)
         .output()
         .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn first_heard_js8_uses_complete_frame_senders_and_ignores_text_grids() {
+    let output = js8_replay(45, &["--first-heard", "either", "--dx-info"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(stderr.contains("rejected JS8 checksum"), "{stderr}");
+    let rows = parse_terminal(&output.stdout);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].df_hz, 1300);
+    assert_eq!(
+        rows[0].message,
+        "CQ W1AW FN31 call=OR4TN/P dxcc=Antarctica prefix=CE9 distance_km= bearing_deg= approx=true"
+    );
 }
 
 #[cfg(unix)]
