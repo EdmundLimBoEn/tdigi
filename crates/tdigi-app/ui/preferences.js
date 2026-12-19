@@ -388,8 +388,14 @@ export class StationPreferences {
     if (grid && !validGrid(grid)) this.invalid("my-grid","Invalid locator");
     Object.assign(next.station,{call,grid,iaru_region:Number(value("iaru-region")),antenna:value("station-antenna")});
     next.decode.depth = value("decode-depth");
-    next.decode.hidden_modes = modeChoices.filter((_, index) => !el("mode-visible-" + index).checked);
-    if (next.decode.hidden_modes.length === modeChoices.length) this.invalid("mode-visible-0", "Keep at least one decoder mode visible");
+    const hidden = modeChoices.filter((_, index) => !el("mode-visible-" + index).checked);
+    if (hidden.length === modeChoices.length) this.invalid("mode-visible-0", "Keep at least one decoder mode visible");
+    // The controller compares the ordered list, including imported variants without checkboxes.
+    const saved = next.decode.hidden_modes ?? [];
+    next.decode.hidden_modes = [
+      ...saved.filter(mode => !modeChoices.includes(mode) || hidden.includes(mode)),
+      ...hidden.filter(mode => !saved.includes(mode)),
+    ];
     next.decode.columns = Object.fromEntries(Object.keys(columnChoices).map(name => [name, el("column-" + name).checked]));
     next.audio.listen_output = value("audio-output");
     next.working_frequencies = [...this.frequencyDrafts.values()].map(row => {
