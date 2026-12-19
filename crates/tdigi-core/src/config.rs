@@ -433,6 +433,17 @@ impl Source {
     }
 }
 
+#[derive(Debug)]
+pub struct NoEnabledSlices;
+
+impl std::fmt::Display for NoEnabledSlices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No enabled decoder slices remain")
+    }
+}
+
+impl std::error::Error for NoEnabledSlices {}
+
 impl Config {
     pub fn station_call(&self) -> Option<&str> {
         self._station.as_ref().map(|station| station._call.as_str())
@@ -463,7 +474,7 @@ impl Config {
             extra_slices.retain(|extra| !extra.slices.is_empty());
         }
         if self.slices.is_empty() {
-            return Err("No enabled decoder slices remain".into());
+            return Err(NoEnabledSlices.into());
         }
         Ok(())
     }

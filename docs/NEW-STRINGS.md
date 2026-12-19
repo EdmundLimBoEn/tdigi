@@ -330,6 +330,22 @@ FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existin
 | crates/tdigi-cli/src/main.rs:196 | warning: FT8/FT4 need the PC clock synchronized to UTC within ~1 s (enable NTP) | Live receive timing reminder. |
 | crates/tdigi-cli/src/main.rs:275 | slice: {name} {mode} offset={signed offset} Hz | Report each slice when more than one is configured. |
 
+## CLI receive plan preview
+
+| Key | Text / format | Purpose |
+| --- | --- | --- |
+| `cli.show_plan` | Print the validated receive plan and exit without opening the source | Help for `--show-plan` on live and replay. |
+| `cli.plan_dual_watch` | The CLI cannot preview IC-7760 Dual Watch. Select one receiver. | A profile specifies a second audio channel that the CLI cannot open. |
+| `cli.plan_receiver` | `rate={rate} Hz center={center} Hz` | Sample rate and RF center for each enabled receiver. |
+| `cli.plan_rate` | `planned_rate={rate} Hz center={center} Hz` | Configured KiwiSDR or SoapySDR rate before opening the receiver. |
+| `cli.plan_rigctld` | `rate={rate} Hz center={cat} sideband={cat}` | USB audio or IQ with a dial and sideband supplied at startup. |
+| `cli.plan_tracked_dial` | `dial=unknown` | A tracked slice has no known dial before the radio supplies the center. |
+| `cli.plan_rtl_tcp` | `rtl_tcp tune={frequency} Hz bias_tee={true or false}` | Requested tuner frequency and bias tee setting before live reception. |
+| `cli.plan_antenna_power` | Live reception will request DC power on the antenna input. This preview sends no commands. | Shown once for an rtl_tcp plan with the bias tee enabled. |
+| `cli.plan_slice` | `"{name}" {mode} ({profile}) offset={signed offset} Hz dial={dial} Hz` | Enabled slice with an optional mode profile. |
+| `cli.plan_depth` | `depth={depth}` | FT8 and FT4 decode depth, either `fast`, `normal` or `deep`. |
+| `cli.plan_config_error` | Could not read or validate the receive profile. Check --config. | Avoid quoting paths or private profile content on a failed preview. |
+
 ## CW receive decoder strings
 
 The dedicated CW panel is integrated from the mockup/presets PR.
