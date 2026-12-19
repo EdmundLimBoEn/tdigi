@@ -122,7 +122,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#66 Desktop replay imports](https://github.com/EdmundLimBoEn/tdigi/pull/66) | `7a47238` | 371 | 306 / 64 / 379 | Old listener received Close, imported endpoint stayed silent, local decoder and disk settings survived. 30 loaded runs and four messages with real jt9. |
 | [#67 Decoder record validation](https://github.com/EdmundLimBoEn/tdigi/pull/67) | `7a47238` | 372 | 308 / 63 / 380 | 6,208 mutations, four bad CLI replies rejected and five additional real-helper IQ tests passed. LF remains a record separator. |
 | [#68 Speaker shutdown](https://github.com/EdmundLimBoEn/tdigi/pull/68) | `7a47238` | 371 | 306 / 64 / 379 | A native write blocked in an ALSA FIFO. Finish returned in 1.1 s, drop in 1 s. The driver exited once the reader resumed. |
-| [#69 WSJT-X listener updates](https://github.com/EdmundLimBoEn/tdigi/pull/69) | `7a47238` | 377 | 306 / 70 / 385 | Delayed sends exposed delivery to a retired listener and loss of the second receiver ID. All 625 four-edit sequences and 300 repeated checks passed on the final change. |
+| [#69 WSJT-X listener changes under load](https://github.com/EdmundLimBoEn/tdigi/pull/69) | `7a47238` | 378 | 306 / 71 / 386 | Forced send delays and full queues respected opt-out. All 12,960 messages kept the right station, grid, dial and on-air state across 7,776 edit sequences. |
 | [#70 JS8 startup cancellation](https://github.com/EdmundLimBoEn/tdigi/pull/70) | `7a47238` | 371 | 307 / 63 / 379 | Interrupted version, help and WAV probes across three session paths. All 27 trials returned within 31 ms, with no stranded processes. Five additional decoder tests passed. |
 | [#71 PSK Reporter consent](https://github.com/EdmundLimBoEn/tdigi/pull/71) | `7a47238` | 371 | 306 / 64 / 379 | A stale edit re-enabled reporting and sent a 200-byte packet on main. The loopback listener stayed silent after the fix. Correcting a field preserves edits with reporting off. |
 | [#72 USB passband bounds](https://github.com/EdmundLimBoEn/tdigi/pull/72) | `7a47238` | 371 | 307 / 63 / 379 | Six of 37 boundary cases exposed a panic or wrapping. Both builds now match all 37 cases and 512 seeded inputs, including usable edge retunes. |
@@ -1382,9 +1382,30 @@ and the full JavaScript suite. Individual PRs give the test counts.
   for #69 at `ed3feef`, #108 and #109. #110 and #111 are still
   building. Checking how a JS8 worker can publish an interrupted
   message when repeated RF gaps prevent the next full slot.
+- **19 Dec, combined CLI output.** Repeated the CLI check with
+  six additional changes for CQ, own-call matching, ADIF awards,
+  decoder depth, slice status and output errors. All 47 focused
+  tests passed. With the filters active, two decorated CQ lines
+  went to the terminal and all four unmodified FT8/FT4 decodes and
+  both Close packets reached a loopback listener. JS8 metadata,
+  broken pipes, full output devices and unchanged profiles passed.
+  Three traced previews made no connections. Stop interrupted six
+  stalled band probes in at most 105 ms. These were temporary
+  combined sources. No branch depends on the others.
+- **19 Dec, KiwiSDR.** Two local sockets delivered one FT4 slot
+  apiece without drops. The first returned a questionable copy of
+  K1ABC. The second decoded it with confidence, but the listener
+  never saw that copy. Checking the same ordering with an
+  interrupted JS8 message and a verified checksum.
+- **19 Dec, [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69) updated.**
+  `45d627c` preserves queued station edits on both sides of a
+  decode. All 15 sender tests, 400 concurrent checks and 625
+  listener sequences passed again. The additional 7,776 sequences
+  covered station changes, restarts, FT8 and FT4. Coalesce only
+  adjacent changes with no intervening data. The full matrix passed.
 
 ## Next
 
-Verify the #69 queue and #98 mute updates, CLI serial device
-listing, short CW endings and delivery of verified decodes when
-one receiver first returns a low-confidence copy.
+Verify mute during the last audio read, routing logged contacts to
+the right receiver, CLI serial device listing, short CW endings and
+the KiwiSDR confidence fix. Continue checking gaps in JS8 reception.
