@@ -132,8 +132,13 @@ def copy_release_sources(out, licenses):
         path = Path(tmp)
         for name, entry in entries.items():
             file = path / name
-            subprocess.run(["curl", "-fL", "--retry", "3", "--max-time", "600",
-                            "-o", file, entry["url"]], check=True)
+            args = ["-fL", "--retry", "3", "--max-time", "600", "-o", file, entry["url"]]
+            result = subprocess.run(["curl", *args])
+            # curl's --retry skips HTTP/2 framing and stream errors.
+            if result.returncode in (16, 92):
+                file.unlink(missing_ok=True)
+                result = subprocess.run(["curl", "--http1.1", *args])
+            result.check_returncode()
             assert sha(file) == entry["sha256"], name
             with tarfile.open(file) as release:
                 for suffix in entry["license_files"]:
