@@ -18,11 +18,16 @@ pub struct Slot {
     pub clipped: u64,
 }
 
+enum SlotBuffer {
+    Pcm(Vec<i16>),
+    RealAudio(Vec<f32>),
+}
+
 pub struct SlotFramer {
     expected_index: u64,
     next_slot_index: u64,
     utc: OffsetDateTime,
-    pcm: Vec<i16>,
+    buffer: SlotBuffer,
     clipped: u64,
     mode: Mode,
 }
@@ -33,6 +38,14 @@ impl SlotFramer {
     }
 
     pub fn with_mode(start_utc: OffsetDateTime, mode: Mode) -> Result<Self> {
+        Self::for_source(start_utc, mode, false)
+    }
+
+    pub(crate) fn for_source(
+        start_utc: OffsetDateTime,
+        mode: Mode,
+        is_audio: bool,
+    ) -> Result<Self> {
         if mode.period_nanos() == 0 {
             return Err("streaming mode is not a slotted mode".into());
         }
@@ -45,7 +58,11 @@ impl SlotFramer {
             expected_index: 0,
             next_slot_index: u64::try_from(first)?,
             utc,
-            pcm: Vec::with_capacity(mode.frames_per_slot()),
+            buffer: if is_audio {
+                SlotBuffer::RealAudio(Vec::with_capacity(mode.frames_per_slot()))
+            } else {
+                SlotBuffer::Pcm(Vec::with_capacity(mode.frames_per_slot()))
+            },
             clipped: 0,
             mode,
         })
@@ -72,30 +89,48 @@ impl SlotFramer {
             .min(block.mono.len() as u64);
         let mut slots = Vec::new();
 
-        for value in block.mono.into_iter().skip(skip as usize) {
-            self.clipped += u64::from(!(-1.0..=1.0).contains(&value));
-            self.pcm
-                .push((value.clamp(-1.0, 1.0) * 32767.0).round() as i16);
-            if self.pcm.len() == self.mode.frames_per_slot() {
-                slots.push(Slot {
-                    utc: self.utc,
-                    pcm: std::mem::replace(
-                        &mut self.pcm,
-                        Vec::with_capacity(self.mode.frames_per_slot()),
-                    ),
-                    clipped: std::mem::take(&mut self.clipped),
-                });
-                self.utc = OffsetDateTime::from_unix_timestamp_nanos(
-                    self.utc.unix_timestamp_nanos() + self.mode.period_nanos(),
-                )?;
-                self.next_slot_index = self
-                    .next_slot_index
-                    .checked_add(self.mode.frames_per_slot() as u64)
-                    .ok_or("audio timeline overflow")?;
-            }
+        let mut samples = block.mono.into_iter().skip(skip as usize);
+        while let Some(pcm) = self.fill_slot(&mut samples) {
+            slots.push(Slot {
+                utc: self.utc,
+                pcm,
+                clipped: std::mem::take(&mut self.clipped),
+            });
+            self.utc = OffsetDateTime::from_unix_timestamp_nanos(
+                self.utc.unix_timestamp_nanos() + self.mode.period_nanos(),
+            )?;
+            self.next_slot_index = self
+                .next_slot_index
+                .checked_add(self.mode.frames_per_slot() as u64)
+                .ok_or("audio timeline overflow")?;
         }
         self.expected_index = end;
         Ok(slots)
+    }
+
+    fn fill_slot(&mut self, samples: &mut impl Iterator<Item = f32>) -> Option<Vec<i16>> {
+        let frames = self.mode.frames_per_slot();
+        let mut quantize = |value: f32, gain: f32| {
+            self.clipped += u64::from(!(-1.0..=1.0).contains(&value));
+            ((value * gain).clamp(-1.0, 1.0) * 32767.0).round() as i16
+        };
+        match &mut self.buffer {
+            SlotBuffer::Pcm(pcm) => {
+                pcm.extend(samples.take(frames - pcm.len()).map(|v| quantize(v, 1.0)));
+                (pcm.len() == frames).then(|| std::mem::replace(pcm, Vec::with_capacity(frames)))
+            }
+            SlotBuffer::RealAudio(audio) => {
+                audio.extend(samples.take(frames - audio.len()));
+                if audio.len() < frames {
+                    return None;
+                }
+                // USB keeps only one of real audio's two sidebands. Restore its
+                // level uniformly before rounding, up to the slot's headroom.
+                let peak = audio.iter().fold(0.0_f32, |peak, v| peak.max(v.abs()));
+                let gain = peak.recip().clamp(1.0, 2.0);
+                Some(audio.drain(..).map(|v| quantize(v, gain)).collect())
+            }
+        }
     }
 }
 
@@ -110,6 +145,28 @@ mod tests {
             rate_hz: AUDIO_RATE_HZ,
             mono: vec![value; frames],
         }
+    }
+
+    #[test]
+    fn real_audio_uses_one_gain_per_slot_before_rounding() {
+        let mut framer =
+            SlotFramer::for_source(OffsetDateTime::UNIX_EPOCH, Mode::Ft4, true).unwrap();
+        let n = Mode::Ft4.frames_per_slot();
+        assert!(framer.push(block(0, n - 1, 0.1875)).unwrap().is_empty());
+        let mut tail = block((n - 1) as u64, 2 * n + 1, 0.1875);
+        tail.mono[0] = -0.75;
+        tail.mono[1] = 0.375 / 32767.0;
+        tail.mono[n + 1] = 1.25;
+        let slots = framer.push(tail).unwrap();
+        assert_eq!(slots.len(), 3);
+        assert_eq!(slots[0].pcm[0], 8192);
+        assert_eq!(slots[0].pcm[n - 1], -32767);
+        assert_eq!(&slots[1].pcm[..2], &[1, 12288]);
+        assert_eq!(&slots[2].pcm[..2], &[32767, 6144]);
+        assert_eq!(
+            [slots[0].clipped, slots[1].clipped, slots[2].clipped],
+            [0, 0, 1]
+        );
     }
 
     #[test]
