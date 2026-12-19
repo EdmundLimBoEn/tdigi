@@ -18,7 +18,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | --- | --- |
 | Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92) |
 | Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75) |
-| Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95) |
+| Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94) |
 | Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93) |
@@ -134,6 +134,7 @@ and all JavaScript tests (29 on main, 30 on #71 and 33 on #94).
 | [#93 JS8 sender and DX columns](https://github.com/EdmundLimBoEn/tdigi/pull/93) | `7a47238` | 373 | 308 / 64 / 381 | 18 CLI cases and six desktop records. Only three ambiguous JS8 frames identified senders. The same three generated award queries. |
 | [#94 Hidden mode preferences](https://github.com/EdmundLimBoEn/tdigi/pull/94) | `7a47238` | 370 | 306 / 63 / 378 | An antenna edit kept the same exclusions while idle and during simulated reception. All 16,256 valid transitions passed. |
 | [#95 JS8 line breaks](https://github.com/EdmundLimBoEn/tdigi/pull/95) | `7a47238` | 372 | 308 / 63 / 380 | Three slots through the real JS8 helpers yielded two complete messages. Five extra IQ tests passed. |
+| [#96 Quiet PSK31](https://github.com/EdmundLimBoEn/tdigi/pull/96) | `7a47238` | 372 | 308 / 63 / 380 | Recovered the exact message at −40 and −80 dB in s16le and cf32le. Silence produced no text. |
 
 ## Progress
 
@@ -848,9 +849,27 @@ and all JavaScript tests (29 on main, 30 on #71 and 33 on #94).
   then with the legacy JSON before the first save. Both regressions,
   all 24 picker tests and all 22 core settings tests now pass.
   A running desktop can migrate from JSON to YAML only in that order.
+- **19 Dec, [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96).**
+  For the same signal-to-noise ratio, a fixed power threshold vetoed
+  quiet PSK31 recordings. The normalized detector recovered the full
+  message in both formats. The 102-case sweep also exposed the existing
+  false fragments on 10 Hz noise, mistuning and overlapping signals at
+  low levels. No hardware or on-air recording tested.
+- **19 Dec, hosted verification.** Arch passed on #86, #88 and #89,
+  and Apple Silicon passed on #91. The image build is still running on
+  several branches. #87 still needs the Arch job after its pull failure.
+- **19 Dec, CLI.** Kept the plan preview separate from normal live
+  startup. All eight CLI integration cases and 192 dial checks passed
+  again. Traced both examples with no receiver or IQ file opened.
+- **19 Dec, parser and CLI review.** A quoted consent switch passed
+  when the station identity matched. The old rejection test also had
+  an invalid identity. Check the actual YAML type with valid profiles.
+  Separate reviews found a same-mode QSO attached to the wrong receiver
+  band, a timing value that overflows a Qt float and missing slice
+  diagnostics in the CLI. Verify each independently.
 
 ## Next
 
-Finish PSK31, profile recovery and monitor silence checks. Exercise
-the CLI preview in isolation, then verify failed-slot counts and the
-regular-file opener. Continue tracking image pulls on unchanged heads.
+Finish profile recovery, Listen Off and CLI preview. Verify the status
+counter, file reads and the zoom filter with full Linux suites. Test YAML
+opt-ins, WSJT-X interoperability and CLI capture status in parallel.
