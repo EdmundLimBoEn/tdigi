@@ -79,7 +79,20 @@ impl TxSession {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    pub fn stop_epoch(&self) -> u64 {
+    pub fn request_guard(&self) -> (MutexGuard<'_, ()>, u64) {
+        self.request_guard_with(|| self.configuration_guard())
+    }
+
+    fn request_guard_with<'a>(
+        &'a self,
+        lock: impl FnOnce() -> MutexGuard<'a, ()>,
+    ) -> (MutexGuard<'a, ()>, u64) {
+        // The global Stop shortcut can run while a settings write holds the lock.
+        let epoch = self.stop_epoch();
+        (lock(), epoch)
+    }
+
+    fn stop_epoch(&self) -> u64 {
         self.stop_epoch.load(Ordering::Acquire)
     }
 
@@ -607,6 +620,51 @@ mod tests {
     }
 
     #[test]
+    fn stop_while_waiting_for_configuration_cancels_arm_and_send() {
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let mut settings = Settings::default();
+        settings.station.call = "K0EDL".into();
+        settings.transmit.enabled = true;
+        settings.transmit.output_device = "default".into();
+        settings.transmit.ptt = Some(TransmitPtt::Rigctld {
+            address: "127.0.0.1:4532".into(),
+        });
+
+        let held = session.configuration_guard();
+        let (entered, waiting) = mpsc::sync_channel(0);
+        let pending = session.clone();
+        let request = thread::spawn(move || {
+            let (_guard, epoch) = pending.request_guard_with(|| {
+                entered.send(()).unwrap();
+                pending.configuration_guard()
+            });
+            epoch
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        session.stop().unwrap();
+        drop(held);
+        let stale = request.join().unwrap();
+        assert_eq!(
+            session.arm(&settings, true, stale).unwrap_err().to_string(),
+            tdigi_core::transmit::text::STOPPED
+        );
+        assert!(!session.status().armed);
+        assert!(!session.status().active);
+
+        let (_guard, fresh) = session.request_guard();
+        session.arm(&settings, true, fresh).unwrap();
+        assert!(session.status().armed);
+        let queued = session.queue(context(settings), Mode::Ft8, "CQ K0EDL OJ11", stale);
+        assert_eq!(
+            queued.unwrap_err().to_string(),
+            tdigi_core::transmit::text::STOPPED
+        );
+        assert!(session.status().armed);
+        assert!(!session.status().active);
+    }
+
+    #[test]
     fn stop_invalidates_a_request_before_it_is_queued() {
         let session = TxSession::default();
         session.set_hotkey_ready(true);
@@ -619,10 +677,10 @@ mod tests {
         });
         let stale = session.stop_epoch();
         session.stop().unwrap();
-        assert!(
-            session
-                .queue(context(settings), Mode::Ft8, "CQ K0EDL OJ11", stale)
-                .is_err()
+        let result = session.queue(context(settings), Mode::Ft8, "CQ K0EDL OJ11", stale);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            tdigi_core::transmit::text::STOPPED
         );
         assert!(!session.status().active);
     }

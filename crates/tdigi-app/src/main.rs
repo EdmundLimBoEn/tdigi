@@ -201,8 +201,7 @@ fn tx_arm(
 ) -> Result<serde_json::Value, String> {
     #[cfg(feature = "audio-output")]
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
-        let _configuration = tx.configuration_guard();
-        let epoch = tx.stop_epoch();
+        let (_configuration, epoch) = tx.request_guard();
         let context = controller
             .transmit_context(expected_revision, mode)
             .map_err(|error| error.message)?;
@@ -224,8 +223,7 @@ fn tx_send(
 ) -> Result<serde_json::Value, String> {
     #[cfg(feature = "audio-output")]
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
-        let _configuration = tx.configuration_guard();
-        let epoch = tx.stop_epoch();
+        let (_configuration, epoch) = tx.request_guard();
         let context = controller
             .transmit_context(expected_revision, mode)
             .map_err(|error| error.message)?;
