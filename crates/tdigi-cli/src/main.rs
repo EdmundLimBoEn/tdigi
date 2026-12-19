@@ -575,6 +575,11 @@ mod tests {
         let config = output(&["--wsjtx-udp", "[::1]:2237"]).unwrap().unwrap();
         assert!(config.target.ip().is_loopback());
         assert!(config.de_call.is_empty() && config.de_grid.is_empty());
+        let scoped = output(&["--wsjtx-udp", "[fe80::1%5]:2237"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(scoped.target.to_string(), "[fe80::1%5]:2237");
+        assert!(output(&["--wsjtx-udp", "[::ffff:0.0.0.0]:2237"]).is_err());
     }
 
     #[test]

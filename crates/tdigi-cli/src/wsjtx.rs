@@ -21,9 +21,10 @@ pub(super) struct Options {
 
 impl Options {
     pub(super) fn config(&self) -> Result<Option<Config>> {
-        let Some(target) = self.wsjtx_udp else {
+        let Some(mut target) = self.wsjtx_udp else {
             return Ok(None);
         };
+        target.set_ip(target.ip().to_canonical());
         let mut settings = WsjtxUdpSettings {
             enabled: true,
             host: target.ip().to_string(),
@@ -73,4 +74,32 @@ pub(super) fn finish(output: Broadcaster, result: Result<SessionStats>) -> Resul
         .into());
     }
     Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tdigi_core::wsjt_udp::broadcast::open_socket;
+
+    #[test]
+    fn mapped_ipv4_destinations_use_the_requested_socket_options() {
+        for (address, broadcast) in [
+            ("[::ffff:239.10.0.1]:2237", false),
+            ("[::ffff:255.255.255.255]:2237", true),
+        ] {
+            let options = Options {
+                wsjtx_udp: Some(address.parse().unwrap()),
+                wsjtx_id: None,
+                wsjtx_ttl: Some(7),
+            };
+            let config = options.config().unwrap().unwrap();
+            let socket = open_socket(config.target, config.multicast_ttl).unwrap();
+            assert!(socket.local_addr().unwrap().is_ipv4());
+            if broadcast {
+                assert!(socket.broadcast().unwrap());
+            } else {
+                assert_eq!(socket.multicast_ttl_v4().unwrap(), 7);
+            }
+        }
+    }
 }
