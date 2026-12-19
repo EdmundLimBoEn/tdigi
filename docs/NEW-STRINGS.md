@@ -244,6 +244,17 @@ FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existin
 | crates/tdigi-cli/src/main.rs:275 | slice: {name} {mode} offset={signed offset} Hz | Report each slice when more than one is configured. |
 | crates/tdigi-app/src/main.rs:20 | TDIGI — receive-only FT8/FT4 desktop | Desktop CLI description. |
 
+## CLI receive plan preview
+
+| Key | Text / format | Purpose |
+| --- | --- | --- |
+| `cli.show_plan` | Print the validated receive plan and exit without opening the source | Help for `--show-plan` on live and replay. |
+| `cli.plan_dual_watch` | The CLI cannot preview IC-7760 Dual Watch. Select one receiver. | A profile specifies a second audio channel that the CLI cannot open. |
+| `cli.plan_receiver` | `rate={rate} Hz center={center} Hz` | Sample rate and RF center for each enabled receiver. |
+| `cli.plan_slice` | `"{name}" {mode} ({profile}) offset={signed offset} Hz dial={dial} Hz` | Enabled slice with an optional mode profile. |
+| `cli.plan_depth` | `depth={depth}` | FT8 and FT4 decode depth, either `fast`, `normal` or `deep`. |
+| `cli.plan_config_error` | Could not read or validate the receive profile. Check --config. | Avoid quoting paths or private profile content on a failed preview. |
+
 ## CW receive decoder strings
 
 The dedicated CW panel is integrated from the mockup/presets PR.
