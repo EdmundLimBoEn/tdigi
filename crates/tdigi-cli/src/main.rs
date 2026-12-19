@@ -14,6 +14,7 @@ use tdigi_core::{
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
+mod listen_wav;
 mod spectrum;
 
 #[derive(Parser)]
@@ -73,6 +74,8 @@ enum M1 {
     Live(Box<Live>),
     /// Export peak levels for each spectrum bin in an IQ recording as CSV
     Spectrum(spectrum::Options),
+    /// Demodulate an IQ file to a 48 kHz mono float WAV
+    ListenWav(Box<listen_wav::Options>),
 }
 
 #[derive(Args)]
@@ -681,6 +684,7 @@ fn run(cli: Cli) -> Result<()> {
 fn receive(command: M1, cancel: Cancel) -> Result<()> {
     let common = match &command {
         M1::Spectrum(args) => return args.run(),
+        M1::ListenWav(args) => return args.run(),
         M1::Replay(args) => &args.common,
         M1::Live(args) => &args.common,
     };
@@ -879,7 +883,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
             };
             (common.with_depth(config), jt9, true)
         }
-        M1::Spectrum(_) => unreachable!("spectrum returns before receiver setup"),
+        M1::Spectrum(_) | M1::ListenWav(_) => unreachable!("exports return before receiver setup"),
     };
     filter_modes(&mut config, &disabled)?;
     validate(&config, live)?;

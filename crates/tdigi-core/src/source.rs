@@ -286,6 +286,15 @@ impl FileSource {
     pub fn sample_count(&self) -> u64 {
         self.samples_at_open
     }
+
+    /// Check the same file handle again before publishing an export.
+    pub fn check_length(&self) -> Result<()> {
+        let expected = self.samples_at_open * self.format.bytes_per_sample() as u64;
+        if self.reader.get_ref().metadata()?.len() != expected {
+            return Err("IQ file length changed".into());
+        }
+        Ok(())
+    }
 }
 
 impl IqSource for FileSource {
@@ -869,6 +878,23 @@ mod tests {
             assert_eq!(block.first_index, 0);
             assert_eq!(block.samples, vec![expected]);
             assert!(source.read_block(&cancel).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn check_length_detects_partial_and_whole_pair_changes() {
+        for format in [FileFormat::Cf32le, FileFormat::S16le] {
+            let file = write_file(&[0; 16]);
+            let source = FileSource::open(file.path(), format, info()).unwrap();
+            assert_eq!(source.sample_count(), 16 / format.bytes_per_sample() as u64);
+            source.check_length().unwrap();
+            for bytes in [8, 15, 17, 24] {
+                file.as_file().set_len(bytes).unwrap();
+                assert_eq!(
+                    source.check_length().unwrap_err().to_string(),
+                    "IQ file length changed"
+                );
+            }
         }
     }
 

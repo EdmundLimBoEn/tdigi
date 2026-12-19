@@ -15,6 +15,7 @@ clap = { version = "4.6", features = ["derive"] }
 time.workspace = true
 ctrlc = "3"
 serde_json = "1"
+tempfile.workspace = true
 
 [features]
 soapy = ["tdigi-core/soapy"]
@@ -23,7 +24,6 @@ soapy = ["tdigi-core/soapy"]
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 num-complex.workspace = true
 hound.workspace = true
-tempfile.workspace = true
 rustfft = "=6.4.1"
 rand = "=0.8.5"
 rand_chacha = "=0.3.1"
