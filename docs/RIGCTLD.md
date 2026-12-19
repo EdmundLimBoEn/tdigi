@@ -14,4 +14,27 @@ Run the dummy-rig test with Hamlib installed:
 cargo test -p tdigi-core radio::rigctld::tests::hamlib_dummy_supports_frequency_and_mode_round_trip --lib -- --ignored --exact
 ```
 
+## Dial check before PTT
+
+The desktop uses `RigctldPtt::for_dial`. It requires Hamlib's
+[Extended Response Protocol](https://manpages.debian.org/trixie/libhamlib-utils/rigctld.1.en.html#Extended_Response_Protocol)
+with the default newline separator and no `--vfo`. The split query
+(`+s`), frequency query (`+f`) and PTT request (`+T 1`) share one
+connection and one deadline. Each reply must carry the right command
+name, labeled values and a successful final status.
+
+TDIGI requires split off, a recognized TX VFO name and the expected
+frequency in Hz. A missing field, wrong command or timeout stops the
+check. A daemon that only implements the short replies cannot pass it.
+Release always uses `T 0` on a fresh connection, even after a failed
+check. The unguarded `RigctldPtt::new` API still uses short replies.
+
+The queries do not lock the rig. Another client or the operator can still
+change its state between commands. The dummy test exercises the protocol
+without a physical radio.
+
+```sh
+cargo test --locked -p tdigi-core --lib transmit::rigctld::tests::real_rigctld_dummy_reports_key_and_release -- --ignored --exact
+```
+
 Hamlib's [rigctld protocol documentation](https://hamlib.sourceforge.net/html/rigctld.1.html) describes the wire commands and supported daemon options. The adapter speaks that protocol and does not link or bundle Hamlib. Hamlib is LGPL-2.1-or-later; distribution of the daemon or its libraries has separate licence requirements. The daemon has no built-in authentication. Keep it on a trusted interface or use a secured tunnel.
