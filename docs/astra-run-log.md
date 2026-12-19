@@ -925,10 +925,34 @@ and all JavaScript tests (29 on main, 30 on #71 and 33 on #94).
   and the pseudo-terminal example passed. A lone idle preamble can
   still make an indistinguishable response time out. Verifying the
   full workspace before updating the open PR.
+- **19 Dec, slice status.** Reproduced a missing decoder diagnostic
+  in multi-Kiwi. The proposed CLI change now emits one warning per
+  failed slot. A local receiver disconnected and returned at epoch 2.
+  Status mode also keeps the configured receiver URL out of the final
+  summary. Other diagnostics and decode output can contain user data.
+  Replay output with and without DX details matched the original byte
+  for byte. Ten focused tests and CLI Clippy passed.
+- **19 Dec, follow-up checks.** The Arch retry on #87 passed. Its
+  separate Apple Silicon issue remains. The ten hosted checks passed
+  for all other code PRs from #52 through #96 on the heads checked.
+  Repeated the zoom comparison on 178 streams with 695 matching rows.
+  On this host the existing full-span path varied by 2.2% in the long
+  run. Zoomed paths used 28.5% to 78.2% less CPU in this run.
+- **19 Dec, CLI destination checks.** Reproduced both the unspecified
+  address and skipped IPv4 socket settings on #55. After the fix,
+  the CLI rejected the bad address before opening a file. The socket
+  reported TTL 7 and the broadcast option worked without a test send.
+  Loopback received four decodes on two dials and both Close packets.
+  Injected send failures exited with an error. Neither the desktop
+  fix nor this CLI follow-up depends on the other.
+- **19 Dec, spectrum timing.** An additional seeded run fed each
+  version 100,248,577 samples one at a time. All 795 rows across
+  200 pairs agreed on the exact input sample, mapping and bytes.
 
 ## Next
 
 Finish verification for #52, YAML switches and regular file handling.
-Run the failed-slot counter and zoom filter through full checks. Check
-that CLI slice warnings and summaries escape input consistently and
-test whether a complete short CW character is lost at replay EOF.
+Run the failed-slot counter and zoom filter through full checks. Apply
+the IPv4 destination check to the CLI's separate option parser on #55.
+Check the proposed recovery of short Morse characters at clean replay
+EOF against ambiguous tones and live input.
