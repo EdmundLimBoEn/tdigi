@@ -1,6 +1,6 @@
 //! Explicitly mapped audio capture channels sharing one device clock.
 use crate::{
-    Cancel, Result,
+    Cancel, Cancelled, Result,
     radio::interfaces::{AudioBlock, AudioSource, ReceiverBank, ReceiverDescriptor, ReceiverId},
     source::IqSource,
 };
@@ -16,11 +16,20 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const CHANNEL_ERROR: &str = "Invalid audio channel. Choose a channel on this input.";
 const CAPTURE_ERROR: &str = "Audio capture failed. Check the input and permissions.";
+
+pub(super) fn capture_error(error: crate::Error) -> crate::Error {
+    if error.is::<Cancelled>() {
+        error
+    } else {
+        CAPTURE_ERROR.into()
+    }
+}
 
 pub fn devices() -> Vec<(String, String)> {
     cpal::default_host()
@@ -38,13 +47,16 @@ pub fn devices() -> Vec<(String, String)> {
 }
 
 pub fn input_info(device_id: &str) -> Result<(u32, usize)> {
-    let device = input_device(device_id)?;
+    let device = input_device(device_id, None)?;
     let config = device.default_input_config()?;
     Ok((config.sample_rate(), usize::from(config.channels())))
 }
 
-fn input_device(device_id: &str) -> Result<cpal::Device> {
+fn input_device(device_id: &str, startup: Option<&Startup>) -> Result<cpal::Device> {
     let host = cpal::default_host();
+    if let Some(startup) = startup {
+        startup.check()?;
+    }
     let device = if device_id == "default" {
         host.default_input_device()
     } else {
@@ -128,7 +140,7 @@ impl ReceiverBank for AudioBank {
         cancel: &Cancel,
     ) -> Result<Box<dyn AudioSource>> {
         if cancel.is_cancelled() {
-            return Err("Audio capture cancelled. Start again to resume.".into());
+            return Err(Cancelled.into());
         }
         Ok(Box::new(
             self.channels
@@ -163,6 +175,17 @@ impl AudioSource for CaptureChannel {
 
 /// The selected indices are explicit: no radio-specific L/R mapping is assumed.
 pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<CaptureChannel>> {
+    open_channels_with_cancel(device_id, channels, &Cancel::new())
+}
+
+pub(super) fn open_channels_with_cancel(
+    device_id: String,
+    channels: Vec<usize>,
+    cancel: &Cancel,
+) -> Result<Vec<CaptureChannel>> {
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
+    }
     if channels.is_empty()
         || channels.iter().copied().collect::<HashSet<_>>().len() != channels.len()
     {
@@ -177,28 +200,11 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
     }
     let failed = Arc::new(AtomicBool::new(false));
     let worker_failed = failed.clone();
-    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-    let (stop_tx, stop_rx) = mpsc::channel();
-    let worker = thread::Builder::new()
-        .name("receiver-audio-input".into())
-        .spawn(
-            move || match start_input(&device_id, channels, senders, worker_failed) {
-                Ok((rate, started_utc, stream)) => {
-                    if ready_tx.send(Ok((rate, started_utc))).is_ok() {
-                        let _ = stop_rx.recv();
-                    }
-                    drop(stream);
-                }
-                Err(error) => {
-                    let _ = ready_tx.send(Err(error));
-                }
-            },
-        )?;
-    let (rate, started_utc) = ready_rx.recv_timeout(Duration::from_secs(5))??;
-    let owner = Arc::new(CaptureOwner {
-        stop: stop_tx,
-        thread: Some(worker),
-    });
+    let (rate, started_utc, owner) = start_capture(
+        cancel,
+        move |startup| build_input(&device_id, channels, senders, worker_failed, startup),
+        |stream| Ok(stream.play()?),
+    )?;
     Ok(receivers
         .into_iter()
         .map(|received| CaptureChannel {
@@ -211,14 +217,105 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
         .collect())
 }
 
-fn start_input(
+#[derive(Clone)]
+pub(super) struct Startup {
+    cancel: Cancel,
+    deadline: Option<Instant>,
+}
+
+impl Startup {
+    pub(super) fn new(cancel: &Cancel, deadline: Option<Instant>) -> Self {
+        Self {
+            cancel: cancel.clone(),
+            deadline,
+        }
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        if self.cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        if self.deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(mpsc::RecvTimeoutError::Timeout.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn wait<T>(&self, ready: mpsc::Receiver<Result<T>>) -> Result<T> {
+        const POLL: Duration = Duration::from_millis(50);
+        loop {
+            self.check()?;
+            let wait = self.deadline.map_or(POLL, |end| {
+                POLL.min(end.saturating_duration_since(Instant::now()))
+            });
+            match ready.recv_timeout(wait) {
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                result => {
+                    self.check()?;
+                    return result?;
+                }
+            }
+        }
+    }
+
+    fn play(&self, play: impl FnOnce() -> Result<()>) -> Result<time::OffsetDateTime> {
+        let started_utc = time::OffsetDateTime::now_utc();
+        self.check()?;
+        play()?;
+        Ok(started_utc)
+    }
+}
+
+fn start_capture<S: 'static>(
+    cancel: &Cancel,
+    open: impl FnOnce(&Startup) -> Result<(u32, S)> + Send + 'static,
+    play: impl FnOnce(&S) -> Result<()> + Send + 'static,
+) -> Result<(u32, time::OffsetDateTime, Arc<CaptureOwner>)> {
+    let startup = Startup::new(cancel, Some(Instant::now() + OPEN_TIMEOUT));
+    startup.check()?;
+    let worker_startup = startup.clone();
+    let start = move || -> Result<_> {
+        worker_startup.check()?;
+        let (rate, stream) = open(&worker_startup)?;
+        let started_utc = worker_startup.play(|| play(&stream))?;
+        Ok((rate, started_utc, stream))
+    };
+    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let worker = thread::Builder::new()
+        .name("receiver-audio-input".into())
+        .spawn(move || match start() {
+            Ok((rate, started_utc, stream)) => {
+                if ready_tx.send(Ok((rate, started_utc))).is_ok() {
+                    let _ = stop_rx.recv();
+                }
+                drop(stream);
+            }
+            Err(error) => {
+                let _ = ready_tx.send(Err(error));
+            }
+        })?;
+    // Construct the joining owner only after startup succeeds. A native open
+    // can outlive this wait and must discard its stream on the worker.
+    let (rate, started_utc) = startup.wait(ready_rx)?;
+    let owner = Arc::new(CaptureOwner {
+        stop: stop_tx,
+        thread: Some(worker),
+    });
+    Ok((rate, started_utc, owner))
+}
+
+fn build_input(
     device_id: &str,
     channels: Vec<usize>,
     senders: Vec<mpsc::SyncSender<AudioBlock>>,
     failed: Arc<AtomicBool>,
-) -> Result<(u32, time::OffsetDateTime, cpal::Stream)> {
-    let device = input_device(device_id)?;
+    startup: &Startup,
+) -> Result<(u32, cpal::Stream)> {
+    let device = input_device(device_id, Some(startup))?;
+    startup.check()?;
     let config = device.default_input_config()?;
+    startup.check()?;
     let count = usize::from(config.channels());
     if channels.iter().any(|&channel| channel >= count) {
         return Err(CHANNEL_ERROR.into());
@@ -231,9 +328,7 @@ fn start_input(
         SampleFormat::U16 => build::<u16>(&device, &stream_config, channels, senders, failed)?,
         _ => return Err("Unsupported audio format. Choose another input.".into()),
     };
-    let started_utc = time::OffsetDateTime::now_utc();
-    stream.play()?;
-    Ok((rate, started_utc, stream))
+    Ok((rate, stream))
 }
 
 fn build<T: SizedSample + Copy>(
@@ -303,6 +398,139 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_startup_cancelled_before_device_lookup() {
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let error = open_channels_with_cancel("missing-device".into(), vec![1, 0], &cancel)
+            .err()
+            .unwrap();
+        assert!(error.is::<Cancelled>(), "{error}");
+
+        let mut bank = AudioBank {
+            ids: Vec::new(),
+            channels: HashMap::new(),
+        };
+        let error = bank
+            .open_audio(&ReceiverId("main".into()), &cancel)
+            .err()
+            .unwrap();
+        assert!(error.is::<Cancelled>(), "{error}");
+    }
+
+    #[test]
+    fn audio_startup_stop_releases_caller_and_discards_late_stream_without_playing() {
+        let cancel = Cancel::new();
+        let session = cancel.child();
+        let (opening, entered) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let (stream, played) = mpsc::channel();
+        let (returned, result) = mpsc::channel();
+        let caller = thread::spawn(move || {
+            let ready = start_capture(
+                &session,
+                move |_| {
+                    opening.send(())?;
+                    blocked.recv_timeout(Duration::from_secs(10))?;
+                    Ok((48_000, stream))
+                },
+                |stream| Ok(stream.send(())?),
+            );
+            returned.send(ready.map(|_| ())).unwrap();
+        });
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        cancel.cancel();
+        let stopped = result.recv_timeout(Duration::from_secs(2));
+        release.send(()).unwrap();
+        caller.join().unwrap();
+        let error = stopped.unwrap().unwrap_err();
+        assert!(error.is::<Cancelled>(), "{error}");
+        // The only sender is the synthetic stream. A message means play ran,
+        // disconnection means the worker released the unopened stream.
+        assert_eq!(
+            played.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn audio_startup_stop_releases_a_stream_that_finishes_playing_late() {
+        struct Stream(mpsc::Sender<thread::ThreadId>);
+        impl Drop for Stream {
+            fn drop(&mut self) {
+                self.0.send(thread::current().id()).unwrap();
+            }
+        }
+
+        let cancel = Cancel::new();
+        let session = cancel.child();
+        let (playing, entered) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let (stream, dropped) = mpsc::channel();
+        let (returned, result) = mpsc::channel();
+        let caller = thread::spawn(move || {
+            let ready = start_capture(
+                &session,
+                move |_| Ok((48_000, Stream(stream))),
+                move |_| {
+                    playing.send(thread::current().id())?;
+                    blocked.recv_timeout(Duration::from_secs(10))?;
+                    Ok(())
+                },
+            );
+            returned.send(ready.map(|_| ())).unwrap();
+        });
+        let worker = entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        cancel.cancel();
+        let stopped = result.recv_timeout(Duration::from_secs(2));
+        release.send(()).unwrap();
+        caller.join().unwrap();
+        assert!(stopped.unwrap().unwrap_err().is::<Cancelled>());
+        assert_eq!(
+            dropped.recv_timeout(Duration::from_secs(5)).unwrap(),
+            worker
+        );
+    }
+
+    #[test]
+    fn audio_startup_stop_wins_over_readiness_and_driver_errors() {
+        for result in [Ok(()), Err(CAPTURE_ERROR.into())] {
+            let cancel = Cancel::new();
+            let stop = cancel.clone();
+            let error = start_capture(
+                &cancel,
+                |_| Ok((48_000, ())),
+                move |_| {
+                    stop.cancel();
+                    result
+                },
+            )
+            .map_err(capture_error)
+            .err()
+            .unwrap();
+            assert!(error.is::<Cancelled>(), "{error}");
+        }
+        assert_eq!(
+            capture_error(CHANNEL_ERROR.into()).to_string(),
+            CAPTURE_ERROR
+        );
+    }
+
+    #[test]
+    fn audio_startup_expired_deadline_rejects_play_and_late_readiness() {
+        let startup = Startup::new(&Cancel::new(), Some(Instant::now()));
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(())).unwrap();
+        let late = startup.play(|| panic!("played after deadline"));
+        for error in [late.unwrap_err(), startup.wait(rx).unwrap_err()] {
+            assert_eq!(
+                error.downcast_ref::<mpsc::RecvTimeoutError>(),
+                Some(&mpsc::RecvTimeoutError::Timeout)
+            );
+        }
+    }
+
     #[test]
     fn split_channels_keep_one_timeline_and_detect_overflow() {
         let (left, lrx) = mpsc::sync_channel(1);

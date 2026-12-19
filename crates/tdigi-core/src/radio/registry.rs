@@ -235,6 +235,9 @@ pub fn validate_driver(source: &Source) -> Result<()> {
 
 #[cfg(feature = "audio-input")]
 fn open_ic7760(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+    if cancel.is_cancelled() {
+        return Err(crate::Cancelled.into());
+    }
     if matches!(
         &source,
         Source::Ic7760 {
@@ -253,6 +256,11 @@ pub fn open_ic7760_channels(
     source: Source,
     cancel: &Cancel,
 ) -> Result<Vec<(crate::radio::interfaces::ReceiverId, Box<dyn IqSource>)>> {
+    use crate::radio::{audio_input, ic7760, interfaces::AudioSource};
+
+    if cancel.is_cancelled() {
+        return Err(crate::Cancelled.into());
+    }
     let Source::Ic7760 {
         port,
         baud,
@@ -294,18 +302,11 @@ pub fn open_ic7760_channels(
     {
         return Err("Invalid input channels. Choose separate channels for each receiver.".into());
     }
-    let serial = crate::radio::ic7760::SerialTransport::open(&port, baud)
-        .map_err(|_| "Radio control failed. Check the CI-V port and address.")?;
-    let mut radio = crate::radio::ic7760::Ic7760::new(serial, address);
-    crate::radio::ic7760::prepare_audio_receivers(&mut radio, &mappings)?;
-    if cancel.is_cancelled() {
-        return Err("Audio capture cancelled. Start again to resume.".into());
-    }
+    let radio = ic7760::open_audio_radio(port, baud, address, &mappings, cancel)?;
     let channels = mappings.iter().map(|(_, channel, _)| *channel).collect();
-    let audio = crate::radio::audio_input::open_channels(audio_device, channels)
-        .map_err(|_| "Audio capture failed. Check the input and permissions.")?;
-    let radio = crate::radio::ic7760::SharedRadio::new(radio);
-    use crate::radio::interfaces::AudioSource;
+    let audio = audio_input::open_channels_with_cancel(audio_device, channels, cancel)
+        .map_err(audio_input::capture_error)?;
+    let radio = ic7760::SharedRadio::new(radio);
     let mut result = Vec::with_capacity(mappings.len());
     for ((receiver, _, freq_hz), audio) in mappings.into_iter().zip(audio) {
         let started_utc = audio.started_utc();
@@ -319,7 +320,7 @@ pub fn open_ic7760_channels(
             crate::radio::CentreProvenance::Verified,
             true,
         )?;
-        let source = crate::radio::ic7760::RadioAudioSource::new(
+        let source = ic7760::RadioAudioSource::new(
             audio,
             radio.clone(),
             receiver.clone(),
@@ -412,6 +413,34 @@ fn open_web_sdr(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[cfg(feature = "audio-input")]
+    #[test]
+    fn audio_startup_cancelled_before_serial_open() {
+        let source = Source::Ic7760 {
+            port: "missing-serial-port".into(),
+            virtual_port: "a".into(),
+            baud: 19_200,
+            address: crate::radio::ic7760::ADDRESS,
+            ptt_method: "cat".into(),
+            audio_device: "missing-device".into(),
+            audio_channel: 0,
+            receiver: "main".into(),
+            rate: 48_000,
+            freq_hz: 14_074_000,
+            secondary: None,
+        };
+        let cancel = Cancel::new();
+        cancel.cancel();
+        for error in [
+            crate::config::open_source(source.clone(), &cancel)
+                .err()
+                .unwrap(),
+            open_ic7760_channels(source, &cancel).err().unwrap(),
+        ] {
+            assert!(error.is::<crate::Cancelled>(), "{error}");
+        }
+    }
 
     #[test]
     fn registry_opens_file_and_preserves_samples_and_metadata() {

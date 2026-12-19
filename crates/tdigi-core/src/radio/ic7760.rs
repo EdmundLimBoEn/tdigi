@@ -268,6 +268,83 @@ pub struct Ic7760<T: Transport> {
     broadcasts: VecDeque<Frame>,
 }
 
+#[cfg(feature = "audio-input")]
+pub(super) fn open_audio_radio(
+    port: String,
+    baud: u32,
+    address: u8,
+    mappings: &[(ReceiverId, usize, i64)],
+    cancel: &crate::Cancel,
+) -> Result<Ic7760<SerialTransport>> {
+    use super::audio_input::Startup;
+    use std::{sync::mpsc, thread};
+
+    // Serial open can block inside the driver. Keep the existing per-command
+    // CI-V deadlines separate from the subsequent audio device deadline.
+    let startup = Startup::new(cancel, None);
+    startup.check()?;
+    let worker_startup = startup.clone();
+    let mappings = mappings.to_vec();
+    let open = move || -> Result<_> {
+        worker_startup.check()?;
+        let serial = SerialTransport::open(&port, baud).map_err(|_| CONTROL_ERROR)?;
+        verify_audio_radio(serial, address, &mappings, &worker_startup)
+    };
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("receiver-radio-control".into())
+        .spawn(move || {
+            let _ = tx.send(open());
+        })
+        .map_err(|_| CONTROL_ERROR)?;
+    startup.wait(rx)
+}
+
+#[cfg(feature = "audio-input")]
+fn verify_audio_radio<T: Transport>(
+    transport: T,
+    address: u8,
+    mappings: &[(ReceiverId, usize, i64)],
+    startup: &super::audio_input::Startup,
+) -> Result<Ic7760<T>> {
+    struct Opening<'a, T> {
+        inner: T,
+        startup: &'a super::audio_input::Startup,
+    }
+
+    impl<T: Transport> Transport for Opening<'_, T> {
+        fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+            self.startup.check()?;
+            self.inner.write_frame(bytes, deadline)
+        }
+
+        fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+            self.startup.check()?;
+            self.inner.read_byte(deadline)
+        }
+    }
+
+    let mut radio = Ic7760::new(
+        Opening {
+            inner: transport,
+            startup,
+        },
+        address,
+    );
+    let result = prepare_audio_receivers(&mut radio, mappings);
+    startup.check()?;
+    result?;
+    // Keep the bus and buffered data, but never let a startup cancellation
+    // interrupt a later PTT release.
+    Ok(Ic7760 {
+        transport: radio.transport.inner,
+        address: radio.address,
+        parser: radio.parser,
+        session: radio.session,
+        broadcasts: radio.broadcasts,
+    })
+}
+
 /// Enable dual watch when needed and verify each configured dial before capture.
 #[cfg(any(feature = "audio-input", test))]
 pub(crate) fn prepare_audio_receivers<T: Transport>(
@@ -915,6 +992,61 @@ mod tests {
             .is_err()
         );
         assert!(!shared.with_radio(|radio| radio.tx_active()).unwrap());
+    }
+
+    #[cfg(feature = "audio-input")]
+    #[test]
+    fn audio_startup_stop_during_dual_watch_prevents_further_commands() {
+        struct StopOnWrite(Simulator, crate::Cancel);
+
+        impl Transport for StopOnWrite {
+            fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+                assert!(!self.1.is_cancelled(), "sent a command after Stop");
+                self.0.write_frame(bytes, deadline)?;
+                self.1.cancel();
+                Ok(())
+            }
+
+            fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+                assert!(!self.1.is_cancelled(), "waited for a reply after Stop");
+                self.0.read_byte(deadline)
+            }
+        }
+
+        let cancel = crate::Cancel::new();
+        let transport = StopOnWrite(Simulator::default(), cancel.clone());
+        let startup = crate::radio::audio_input::Startup::new(&cancel, None);
+        let mappings = [
+            (ReceiverId(MAIN.into()), 0, 14_074_000),
+            (ReceiverId(SUB.into()), 1, 7_074_000),
+        ];
+        let error = verify_audio_radio(transport, ADDRESS, &mappings, &startup)
+            .err()
+            .unwrap();
+        assert!(error.is::<crate::Cancelled>(), "{error}");
+    }
+
+    #[cfg(feature = "audio-input")]
+    #[test]
+    fn audio_startup_token_does_not_interfere_with_later_ptt_release() {
+        let cancel = crate::Cancel::new();
+        let startup = crate::radio::audio_input::Startup::new(&cancel, None);
+        let mappings = [(ReceiverId(MAIN.into()), 0, 14_074_000)];
+        let mut simulator = Simulator::default();
+        simulator.queue_broadcast(&[0x00, 0x00, 0x40, 0x07, 0x14, 0x00]);
+        let mut radio = verify_audio_radio(simulator, ADDRESS, &mappings, &startup).unwrap();
+        assert_eq!(
+            radio.next_broadcast().unwrap().body,
+            [0x00, 0x00, 0x40, 0x07, 0x14, 0x00]
+        );
+        let shared = SharedRadio::new(radio);
+        let ptt = PttHandle::enable_shared(shared.clone(), PttKind::Cat).unwrap();
+        let deadline = || Instant::now() + Duration::from_secs(1);
+        ptt.key(ptt.prepare_key().unwrap(), deadline()).unwrap();
+        assert!(shared.with_radio(|r| r.tx_active()).unwrap());
+        cancel.cancel();
+        ptt.release(deadline()).unwrap();
+        assert!(!shared.with_radio(|r| r.tx_active()).unwrap());
     }
 
     #[test]
