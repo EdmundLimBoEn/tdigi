@@ -19,7 +19,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92), [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106) |
 | Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75), [#110](https://github.com/EdmundLimBoEn/tdigi/pull/110), [#111](https://github.com/EdmundLimBoEn/tdigi/pull/111) |
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112) |
-| CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99) |
+| CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
 | Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109) |
 
@@ -166,6 +166,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#110 Complete packaging caches](https://github.com/EdmundLimBoEn/tdigi/pull/110) | `7a47238` | 370 | 306 / 63 / 378 | A cancelled AppImage job saved a 203-byte archive. The workflow evaluator found eight unsafe saves on main and none after the fix. |
 | [#111 PSK Reporter opt-out ordering](https://github.com/EdmundLimBoEn/tdigi/pull/111) | `7a47238` | 371 | 307 / 63 / 379 | Reproduced with 400 ms per sync. All 40 loaded trials passed. The regression caught a premature acknowledgement in 20 of 20 negative controls. |
 | [#112 Cancel jt9 discovery](https://github.com/EdmundLimBoEn/tdigi/pull/112) | `7a47238` | 374 | 308 / 65 / 382 | A stalled desktop probe fell from 2.03 s to at most 102 ms in 30 runs. Stopping during live requalification reaped the child without rejecting the band. |
+| [#113 Serial port discovery](https://github.com/EdmundLimBoEn/tdigi/pull/113) | `7a47238` | 373 | 309 / 63 / 381 | Linux tracing found no candidate opens or network connections across unplug, missing and empty directory cases. Hardware, macOS and Windows remain untested locally. |
 
 ## Progress
 
@@ -1403,9 +1404,31 @@ and the full JavaScript suite. Individual PRs give the test counts.
   listener sequences passed again. The additional 7,776 sequences
   covered station changes, restarts, FT8 and FT4. Coalesce only
   adjacent changes with no intervening data. The full matrix passed.
+- **19 Dec, [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113).**
+  The desktop and CLI now share serial discovery. Linux lists USB
+  and ACM device names directly because the library can open
+  some ports during enumeration. Kept manual input available.
+- **19 Dec, hosted checks.** All ten passed for #110 and #111.
+  SourceForge returned HTTP 503 on #112 and the new #69 head.
+  Retrying the affected builds and checking the download path.
+- **19 Dec, JS8 and KiwiSDR.** A 900,000-sample stream with two
+  failing slots lost both earlier partials. The corrected version
+  returned all five events with no drops and replay still failed
+  on errors. A separate two-socket test now retains confident FT4
+  copies. All eight JS8 arrival orders passed with the real text
+  helper. A further test reproduced a delayed partial when a gap
+  leaves no next slot. Checking that fix under CPU load.
+- **19 Dec, local builds.** Four alternating runs against a shared
+  Cargo target all selected the first checkout. Separate targets
+  fixed that. Compiling just the core package at optimization level
+  one kept debug assertions and the same 296 passing tests. Test
+  time fell from 1,218 to 169 seconds on this host, with a longer
+  initial compile. Separately, seven smoke launch cases picked the
+  wrong program. Reading the executable from Cargo's build result
+  passed all 12 launch checks. A real desktop run is still due.
 
 ## Next
 
-Verify mute during the last audio read, routing logged contacts to
-the right receiver, CLI serial device listing, short CW endings and
-the KiwiSDR confidence fix. Continue checking gaps in JS8 reception.
+Finish the mute and contact routing checks, test short Morse replay
+and verify the KiwiSDR fix. Exercise the CLI options together with
+the latest UDP sender changes in a disposable checkout.
