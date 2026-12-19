@@ -157,8 +157,13 @@ fn extra_awards(
     let mut zones = HashMap::<u8, bool>::new();
     let mut grids = HashMap::<(String, String), bool>::new();
     let mut missing_grids = HashSet::new();
-    let mut states = HashMap::<String, bool>::new();
-    let mut calls = HashMap::<String, HashSet<String>>::new();
+    let mut states = HashMap::<&str, bool>::new();
+    // State confirmations apply to everyone, but only queried calls need
+    // their possible states tracked individually.
+    let mut calls: HashMap<_, HashSet<&str>> = queries
+        .iter()
+        .map(|query| (query.call.to_ascii_uppercase(), HashSet::new()))
+        .collect();
     let mut missing_zone = false;
     let mut missing_state = false;
     const STATES: &str = " AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY ";
@@ -189,11 +194,10 @@ fn extra_awards(
             missing_state = true;
         }
         if let Some(state) = valid_state {
-            *states.entry(state.clone()).or_default() |= qso.confirmed;
-            calls
-                .entry(qso.call.clone())
-                .or_default()
-                .insert(state.clone());
+            *states.entry(state).or_default() |= qso.confirmed;
+            if let Some(values) = calls.get_mut(&qso.call) {
+                values.insert(state);
+            }
         }
     }
     queries
@@ -221,7 +225,7 @@ fn extra_awards(
                         && values
                             .iter()
                             .next()
-                            .is_some_and(|state| states.get(state) == Some(&false))
+                            .is_some_and(|state| states.get(*state) == Some(&false))
                 });
             AwardExtras {
                 waz_possible,
@@ -315,6 +319,26 @@ mod extra_tests {
         let mut other = query();
         other.grid = Some("FN32".into());
         assert!(extra_awards(&store, &[other], &countries)[0].vucc_grid_needed);
+        let mut lower = query();
+        lower.call = "w1aw".into();
+        let mut other = query();
+        other.call = "K1XYZ".into();
+        let results = extra_awards(&store, &[lower, other, query()], &countries);
+        assert!(results[0].was_unconfirmed_possible);
+        assert!(!results[1].was_unconfirmed_possible);
+        assert!(results[2].was_unconfirmed_possible);
+        let mut elsewhere = qso.clone();
+        elsewhere.state = Some("MA".into());
+        elsewhere.time = "1235".into();
+        let mut ambiguous = store.clone();
+        ambiguous.merge([elsewhere]).unwrap();
+        assert!(!extra_awards(&ambiguous, &[query()], &countries)[0].was_unconfirmed_possible);
+        let mut confirmed = qso.clone();
+        confirmed.call = "K1XYZ".into();
+        confirmed.confirmed = true;
+        let mut worked = store.clone();
+        worked.merge([confirmed]).unwrap();
+        assert!(!extra_awards(&worked, &[query()], &countries)[0].was_unconfirmed_possible);
         qso.call = "K1ABC".into();
         qso.cq_zone = None;
         qso.grid = None;
