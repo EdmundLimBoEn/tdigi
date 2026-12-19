@@ -188,7 +188,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#105 JS8 helper diagnostics](https://github.com/EdmundLimBoEn/tdigi/pull/105) | `7a47238` | 371 | 307 / 63 / 379 | All 12 failure cases identified the correct executable. Actual JS8 helpers decoded generated IQ at all four speeds. |
 | [#106 CI-V source addresses](https://github.com/EdmundLimBoEn/tdigi/pull/106) | `7a47238` | 371 | 307 / 63 / 379 | 194,304 byte streams and seven size controls. No unexpected frames or lost follow-ups. Simulated only. |
 | [#107 Award refresh during text](https://github.com/EdmundLimBoEn/tdigi/pull/107) | `7a47238` | 370 | 306 / 63 / 378 | 301 lookups fell to one across 100 CW events, one FT8 sender and 200 RTTY events. All 32 JS tests passed. |
-| [#108 Live band changes](https://github.com/EdmundLimBoEn/tdigi/pull/108) | `7a47238` | 370 | 306 / 63 / 379 | The original path let discovery block Stop or replace the decoder. All 16 loaded trials with a stalled or missing decoder kept the original dial and settings. |
+| [#108 Live band decoder selection](https://github.com/EdmundLimBoEn/tdigi/pull/108) | `7a47238` | 370 | 306 / 63 / 380 | Stop responded in all 48 blocked-lookup trials without changing RF. A successful CW to FT8 change and decoder path replacement were verified. |
 | [#109 DXCC highlight agreement](https://github.com/EdmundLimBoEn/tdigi/pull/109) | `7a47238` | 370 | 306 / 63 / 378 | All 13 serialized decodes matched the expected novelty decisions. The old lookup disagreed on KG4ABC, KG4ZZ and OR4TN/P. Removed 225,708 bytes of duplicate data. |
 | [#110 Complete packaging caches](https://github.com/EdmundLimBoEn/tdigi/pull/110) | `7a47238` | 370 | 306 / 63 / 378 | A cancelled AppImage job saved a 203-byte archive. The workflow evaluator found eight unsafe saves on main and none after the fix. |
 | [#111 PSK Reporter opt-out ordering](https://github.com/EdmundLimBoEn/tdigi/pull/111) | `7a47238` | 371 | 307 / 63 / 379 | Reproduced with 400 ms per sync. All 40 loaded trials passed. The regression caught a premature acknowledgement in 20 of 20 negative controls. |
@@ -1869,9 +1869,27 @@ and the full JavaScript suite. Individual PRs give the test counts.
   in the temporary combination, all 18 live loopback trials passed,
   including previously hidden preset receivers. Nineteen combined
   CLI tests, strict Clippy and the four rate trials passed as well.
+- **19 Dec, [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108) updated.**
+  Pushed `b77b45a`. Capture now does the first jt9 lookup after a
+  CW-only start. The controller and transmit configuration locks are
+  available for Stop while checking the decoder. All 48 interrupted
+  trials kept the 14.050 MHz center. #112 handles prompt teardown
+  during a running helper probe.
+- **19 Dec, Stop during preparation.** Reusing a core controller let an
+  old audio request survive Stop and re-enable before it obtained a
+  permit. The test captured the cancelled audio on main. With a
+  generation check, 2,048 requests held at the rate and stop-handle
+  callbacks were rejected. The 256 fresh requests delivered exactly
+  30,720 samples. These were in-memory loopback checks. The desktop
+  currently creates a controller for each job.
+- **19 Dec, status recovery.** Reproduced old Arm replies overriding
+  Stop and failed polls hiding the release warning through the desktop
+  handlers with simulated IPC. The revised status ordering passed
+  all 33 JavaScript tests. Testing the serialized release flag, worker
+  cleanup and late audio error path independently. No RF tests.
 
 ## Next
 
-Check #108, mono receive levels, partial rtl_tcp reads and cancellation.
-Keep checking the desktop smoke test and the remaining receiver fixes.
-Verify the #81 revision independently before publishing it.
+Verify mono receive levels, partial rtl_tcp reads and connection
+cancellation. Finish the desktop smoke test with an external Cargo target.
+Continue simulated Stop, watchdog and release checks.
