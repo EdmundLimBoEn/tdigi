@@ -35,17 +35,32 @@ pub trait AudioSink: Send {
     fn invalidate(&mut self, epoch: u64);
     fn finish(&mut self) -> Result<()>;
 
+    /// Sinks that wait for buffered playback should poll for Stop or mute
+    /// while draining. Immediate finalizers need no extra work.
+    fn finish_interruptible(&mut self, _stop: &mut dyn FnMut() -> bool) -> Result<()> {
+        self.finish()
+    }
+
     /// At EOF the filter tail may be larger than a playback queue's remaining space.
     fn finish_with_tail(&mut self, epoch: u64, frames: &[f32], cancel: &Cancel) -> Result<()> {
-        let write = if cancel.is_cancelled() {
+        self.finish_with_tail_interruptible(epoch, frames, &mut || cancel.is_cancelled())
+    }
+
+    fn finish_with_tail_interruptible(
+        &mut self,
+        epoch: u64,
+        frames: &[f32],
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<()> {
+        let write = if stop() {
             Ok(())
         } else {
             self.write_mono(epoch, frames).map(drop)
         };
-        if cancel.is_cancelled() {
+        if stop() {
             self.invalidate(epoch.saturating_add(1));
         }
-        write.and(self.finish())
+        write.and(self.finish_interruptible(stop))
     }
 }
 
