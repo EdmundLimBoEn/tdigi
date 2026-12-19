@@ -114,21 +114,87 @@ fn sample_decode() -> Decode {
     }
 }
 
-#[test]
-fn decode_exact_bytes() {
+// Schema 2 Decode verified against Qt 6.4.2 QDataStream (Qt_5_2).
+fn decode_packet(dt: [u8; 8]) -> Vec<u8> {
     let mut expected = header(2, "TDIGI");
     expected.push(1);
     expected.extend([0x02, 0xAE, 0xDF, 0xD8]); // 12:30:15.000
     expected.extend([0xFF, 0xFF, 0xFF, 0xEF]); // -17
-    expected.extend([0x3F, 0xD3, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33]); // 0.3 as double
+    expected.extend(dt);
     be32(&mut expected, 1234);
     qstr(&mut expected, "~");
     qstr(&mut expected, "CQ JA1ABC PM95");
     expected.extend([0, 0]);
+    expected
+}
+
+#[test]
+fn decode_exact_bytes() {
+    let expected = decode_packet([0x3F, 0xD3, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33]); // 0.3 as double
     assert_eq!(
         encode("TDIGI", &Message::Decode(sample_decode())).unwrap(),
         expected
     );
+}
+
+// First positive double read as infinity by Qt 6.4.2 QDataStream >> float.
+// The preceding double still rounds to f32::MAX.
+const QT_FLOAT_OVERFLOW: f64 = f64::from_bits(0x47ef_ffff_f000_0000);
+
+fn decode_dt_cases() -> impl Iterator<Item = f64> {
+    let limits = [
+        1e99,
+        0.3,
+        f64::from_bits(1),
+        f64::from(f32::MAX),
+        QT_FLOAT_OVERFLOW.next_down(),
+        QT_FLOAT_OVERFLOW,
+        f64::MAX,
+        f64::NAN,
+    ];
+    // Exercise every binary64 exponent, including zero and infinity, with both signs.
+    let exponents = (0..=2047).map(|e| f64::from_bits(e << 52));
+    limits.into_iter().chain(exponents).flat_map(|d| [d, -d])
+}
+
+#[test]
+fn decode_dt_encode_checks_float_range_without_rounding() {
+    for dt_s in decode_dt_cases() {
+        let message = Message::Decode(Decode {
+            dt_s,
+            ..sample_decode()
+        });
+        let encoded = encode("TDIGI", &message);
+        if dt_s.abs() < QT_FLOAT_OVERFLOW {
+            let expected = decode_packet(dt_s.to_be_bytes());
+            assert_eq!(encoded.unwrap(), expected, "{dt_s:e}");
+        } else {
+            assert_eq!(encoded, Err(EncodeError::InvalidField("dt")), "{dt_s:e}");
+        }
+    }
+}
+
+#[test]
+fn decode_dt_parse_checks_float_range_without_rounding() {
+    use crate::wsjt_udp::{ParseError, parse_decode};
+
+    for dt_s in decode_dt_cases() {
+        let mut packet = decode_packet(dt_s.to_be_bytes());
+        for schema in [2_u32, 3] {
+            packet[4..8].copy_from_slice(&schema.to_be_bytes());
+            let parsed = parse_decode(&packet);
+            if dt_s.abs() < QT_FLOAT_OVERFLOW {
+                let dt = parsed.unwrap().unwrap().dt_s;
+                assert_eq!(dt.to_bits(), dt_s.to_bits(), "schema {schema}, {dt_s:e}");
+            } else {
+                assert_eq!(
+                    parsed,
+                    Err(ParseError::InvalidField("dt")),
+                    "schema {schema}, {dt_s:e}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

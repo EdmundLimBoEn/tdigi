@@ -1,7 +1,7 @@
 //! Encoders for the WSJT-X UDP message protocol (NetworkMessage.hpp).
 //!
 //! Every datagram is a big-endian Qt QDataStream: magic, schema, type, client
-//! id, then the type's fields. Schema 2 (Qt 5.0 stream) and schema 3 (Qt 5.4
+//! id, then the type's fields. Schema 2 (Qt 5.2 stream) and schema 3 (Qt 5.4
 //! stream) serialise these types identically; TDIGI sends schema 2 like an
 //! unnegotiated WSJT-X client and advertises schema 3 in its heartbeat.
 //! No socket is created here.
@@ -9,7 +9,7 @@
 use std::{error::Error, fmt};
 use time::{OffsetDateTime, UtcOffset};
 
-use super::MAGIC;
+use super::{MAGIC, valid_decode_dt};
 
 /// Schema number written in every header.
 pub const SCHEMA: u32 = 2;
@@ -277,7 +277,7 @@ pub fn encode(id: &str, message: &Message) -> Encoded<Vec<u8>> {
         Message::Decode(decode) => {
             required("mode", &decode.mode)?;
             required("message", &decode.message)?;
-            if !decode.dt_s.is_finite() {
+            if !valid_decode_dt(decode.dt_s) {
                 return Err(EncodeError::InvalidField("dt"));
             }
             out.bool(decode.new);
