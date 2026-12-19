@@ -608,6 +608,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `ic7760.control_failed` | Radio control failed. Check the CI-V port and address. |
 | `ic7760.dual_watch_failed` | Dual Watch failed. Check both receivers. |
 | `ic7760.frequency_changed` | Radio frequency changed. Select the receiver again. |
+| `ic7760.frequency_range` | The IC-7760 receive frequency must be between 30 kHz and 60 MHz. |
 | `ic7760.invalid_channels` | Invalid input channels. Choose separate channels for each receiver. |
 | `ic7760.invalid_settings` | Invalid radio settings. Check the port, address and baud rate. |
 | `ic7760.main` | Main |
