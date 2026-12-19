@@ -99,8 +99,11 @@ impl AwardStore {
             .unwrap_or(Path::new("."));
         fs::create_dir_all(parent)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(&mut file, self)?;
-        file.flush()?;
+        {
+            let mut writer = std::io::BufWriter::new(&mut file);
+            serde_json::to_writer(&mut writer, self)?;
+            writer.flush()?;
+        }
         file.as_file().sync_all()?;
         file.persist(path)?;
         Ok(())
