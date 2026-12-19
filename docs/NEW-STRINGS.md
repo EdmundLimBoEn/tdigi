@@ -200,6 +200,8 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 
 ## IC-7760 receiver settings
 
+CLI help for `tdigi m1 live --list-serial-ports` reads “List local serial port names without opening them, then exit”.
+
 | Key | Context |
 | --- | --- |
 | `ic7760.option` | Radio source label in the source picker. |
