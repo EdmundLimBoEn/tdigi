@@ -556,11 +556,29 @@ impl Inner {
     }
 
     fn configure_reporter(&mut self) -> Result<(), CommandError> {
-        self.wsjtx.configure(if self.closing {
+        let config = if self.closing {
             None
         } else {
             crate::wsjtx_udp::Config::from_settings(&self.settings)
-        });
+        };
+        let enabling = config.is_some() && !self.wsjtx.status().enabled;
+        self.wsjtx.configure(config);
+        if enabling
+            && self.state.phase == Phase::Running
+            && let Some(session) = &self.state.session_requested
+        {
+            // While off, the worker can miss both Begin and the initial slice events.
+            // Restore current state in session order before a decode can claim an ID.
+            self.wsjtx.begin_session(session.source != "file");
+            for requested in &session.slices {
+                if let Some(slice) = self.state.slice_states.get(&requested.name)
+                    && slice.session_id == self.state.session_id
+                {
+                    self.wsjtx
+                        .on_event(&SessionEvent::SliceState(slice.clone()));
+                }
+            }
+        }
         let station = &self.settings.station;
         let consent = &self.settings.reporting.psk_reporter;
         let enabled = !self.closing && consent.eligible(station);

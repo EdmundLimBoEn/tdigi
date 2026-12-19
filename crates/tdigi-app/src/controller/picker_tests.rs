@@ -793,6 +793,101 @@ fn settings_apply_resolves_ft4_only_and_rejects_empty_or_invalid_plan() {
 }
 
 #[test]
+fn enabling_wsjtx_mid_session_announces_quiet_slices_in_session_order() {
+    use tdigi_core::{
+        decoder::{Mode, Provenance},
+        session::SlicePhase,
+        wsjt_udp::{encode, parse_decode},
+    };
+
+    let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let receive = || {
+        let mut buf = [0; 2048];
+        let len = listener.recv(&mut buf).expect("WSJT-X datagram");
+        buf[..len].to_vec()
+    };
+    let controller = Controller::default().with_offline_reporter(true);
+    let selected = controller
+        .select_source(0, rtl("127.0.0.1:1234".into()))
+        .unwrap();
+    // The actual centre differs from the request. Map order would put FT4 first.
+    let slices = [
+        ("ft8", Mode::Ft8, 14_074_500, "TDIGI"),
+        ("ft4", Mode::Ft4, 14_080_500, "TDIGI-2"),
+    ];
+    let (udp, mut settings) = {
+        let mut inner = controller.0.lock().unwrap();
+        inner.state.phase = Phase::Running;
+        inner.state.session_id = 1;
+        inner.state.session_requested = selected.requested;
+        inner.wsjtx = crate::wsjtx_udp::Broadcaster::with_interval(Duration::from_secs(60));
+        inner.wsjtx.begin_session(true);
+        for (name, mode, dial_hz, _) in slices {
+            let slice = SliceState {
+                slice: name.into(),
+                mode,
+                phase: SlicePhase::Capturing,
+                receiver_id: "default".into(),
+                session_id: 1,
+                rf_epoch: 0,
+                dial_hz,
+                offset_hz: Some(dial_hz - 14_050_500),
+            };
+            inner
+                .wsjtx
+                .on_event(&SessionEvent::SliceState(slice.clone()));
+            inner.state.slice_states.insert(name.into(), slice);
+        }
+        (inner.wsjtx.clone(), inner.settings.clone())
+    };
+    settings.reporting.wsjtx_udp.port = listener.local_addr().unwrap().port();
+    settings.reporting.wsjtx_udp.enabled = true;
+    controller
+        .apply_settings(selected.config_revision, settings.clone())
+        .unwrap();
+
+    for (_, mode, dial_hz, id) in slices {
+        let mut packet = receive();
+        if packet[8..12] == encode::HEARTBEAT.to_be_bytes() {
+            packet = receive();
+        }
+        let mut status = encode::Writer::default();
+        status.u32(encode::STATUS);
+        status.utf8(Some(id)).unwrap();
+        status.u64(dial_hz as u64);
+        status.utf8(Some(&mode.to_string())).unwrap();
+        assert!(packet[8..].starts_with(&status.into_bytes()), "{id} {mode}");
+    }
+
+    // Applying an unrelated preference must leave the announced IDs in place.
+    settings.highlights.cq.enabled = false;
+    controller
+        .apply_settings(controller.status().config_revision, settings)
+        .unwrap();
+    udp.on_event(&SessionEvent::Decode(ReceiveRecord::Digital(Decode {
+        slot_utc: time::OffsetDateTime::UNIX_EPOCH,
+        slice: "ft4".into(),
+        mode: Mode::Ft4,
+        dial_hz: 14_080_500,
+        df_hz: 1200,
+        snr_db: -10,
+        dt_s: 0.0,
+        message: "CQ W1AW FN31".into(),
+        low_confidence: false,
+        off_air: None,
+        provenance: Provenance::Live,
+        js8: None,
+    })));
+    let first = parse_decode(&receive()).unwrap().unwrap();
+    assert_eq!(first.id, "TDIGI-2");
+    assert_eq!(first.mode, Mode::Ft4);
+    assert_eq!(first.off_air, Some(false));
+}
+
+#[test]
 fn settings_consent_is_identity_bound_and_revoked_even_when_save_fails() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("config.yaml");
