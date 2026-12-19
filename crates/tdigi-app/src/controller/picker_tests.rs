@@ -1222,6 +1222,31 @@ fn reload_preserves_legacy_receiver_through_first_apply() {
         assert_eq!(settings.station.antenna, "Dipole");
         check_receiver(&settings);
     }
+
+    // Once saved, a missing YAML file must not resurrect the older JSON
+    // or clear the receiver, even just after the first Apply.
+    for (instance, keep_legacy) in [(&controller, true), (&reopened, false)] {
+        if !keep_legacy {
+            fs::remove_file(&legacy).unwrap();
+        }
+        let before = instance.settings_view();
+        let requested = serde_json::json!(instance.status().requested);
+        let backup = path.with_extension("bak");
+        fs::rename(&path, &backup).unwrap();
+        let mut draft = before.settings;
+        draft.station.antenna = "Loop".into();
+        assert!(instance.apply_settings(before.revision, draft).is_err());
+        assert_eq!(instance.reload_settings().unwrap_err().code, "Config");
+        let after = instance.settings_view();
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.settings.station.antenna, "Dipole");
+        check_receiver(&after.settings);
+        assert_eq!(serde_json::json!(instance.status().requested), requested);
+        assert!(!path.exists());
+        fs::rename(&backup, &path).unwrap();
+        instance.reload_settings().unwrap();
+        check_receiver(&instance.settings_view().settings);
+    }
 }
 
 #[test]
