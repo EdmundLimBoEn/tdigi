@@ -2,7 +2,9 @@ use super::*;
 use std::net::UdpSocket;
 use tdigi_core::{
     decoder::Provenance,
+    radio::{CentreProvenance, RetuneOutcome},
     session::{ReceiveRecord, RfContext, SessionEvent, SlicePhase, SliceState},
+    source::SourceInfo,
     wsjt_udp::parse_decode,
 };
 use time::macros::datetime;
@@ -224,6 +226,97 @@ fn multicast_socket_uses_configured_ttl() {
     assert!(socket.multicast_loop_v4().unwrap());
     let unicast = open_socket(target(), 4).unwrap();
     assert!(unicast.local_addr().unwrap().is_ipv4());
+}
+
+#[test]
+fn loopback_band_retune_retires_old_slices_after_their_last_decode() {
+    let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let broadcaster = Broadcaster::with_interval(Duration::from_secs(60));
+    broadcaster.configure(Some(config(listener.local_addr().unwrap())));
+    broadcaster.begin_session(true);
+    let slice = |name: &str, mode, dial_hz, rf_epoch| SliceState {
+        slice: name.into(),
+        mode,
+        phase: SlicePhase::Capturing,
+        receiver_id: "default".into(),
+        session_id: 1,
+        rf_epoch,
+        dial_hz,
+        offset_hz: None,
+    };
+    let send_decode = |state: &SliceState, message: &str| {
+        broadcaster.on_event(&SessionEvent::DecodeInEpoch {
+            context: RfContext {
+                receiver_id: state.receiver_id.clone(),
+                session_id: state.session_id,
+                rf_epoch: state.rf_epoch,
+                slice_id: state.slice.clone(),
+            },
+            record: ReceiveRecord::Digital(decode(
+                &state.slice,
+                state.dial_hz,
+                state.mode,
+                message,
+            )),
+        });
+    };
+    let ft8 = slice("ft8", Mode::Ft8, 14_074_000, 0);
+    let ft4 = slice("ft4", Mode::Ft4, 14_080_000, 0);
+    for (state, id) in [(&ft8, "TDIGI"), (&ft4, "TDIGI-2")] {
+        broadcaster.on_event(&SessionEvent::SliceState(state.clone()));
+        let mut packet = header(&receive(&listener));
+        if packet.1 == 0 {
+            assert_eq!(packet.2, id);
+            packet = header(&receive(&listener));
+        }
+        assert_eq!(packet, (2, 1, id.into()));
+    }
+
+    broadcaster.on_event(&SessionEvent::BandRetuneRejected(
+        "unsupported centre".into(),
+    ));
+    for phase in [SlicePhase::Gap, SlicePhase::CaptureEnded] {
+        for state in [&ft8, &ft4] {
+            broadcaster.on_event(&SessionEvent::SliceState(SliceState {
+                phase,
+                rf_epoch: 1,
+                ..state.clone()
+            }));
+        }
+    }
+    send_decode(&ft4, "CQ W1AW FN31");
+    broadcaster.on_event(&SessionEvent::BandRetuned(RetuneOutcome {
+        info: SourceInfo {
+            rate_hz: 240_000,
+            rf_center_hz: 7_050_000,
+            start_utc: datetime!(2026-12-13 04:00:15 UTC),
+        },
+        provenance: CentreProvenance::Verified,
+        discarded_samples: 0,
+    }));
+    let next = slice("ft8", Mode::Ft8, 7_074_000, 1);
+    broadcaster.on_event(&SessionEvent::SliceState(next.clone()));
+    send_decode(&next, "CQ JA1ABC PM95");
+
+    let drained = parse_decode(&receive(&listener)).unwrap().unwrap();
+    assert_eq!(drained.id, "TDIGI-2");
+    assert_eq!(drained.message, "CQ W1AW FN31");
+    assert_eq!(drained.off_air, Some(false));
+    let mut closed = [header(&receive(&listener)), header(&receive(&listener))];
+    closed.sort_unstable();
+    assert_eq!(closed, [(2, 6, "TDIGI".into()), (2, 6, "TDIGI-2".into())]);
+    assert_eq!(header(&receive(&listener)), (2, 0, "TDIGI".into()));
+    let status = receive(&listener);
+    assert_eq!(header(&status), (2, 1, "TDIGI".into()));
+    assert_eq!(&status[21..29], &7_074_000u64.to_be_bytes());
+    let decoded = parse_decode(&receive(&listener)).unwrap().unwrap();
+    assert_eq!(decoded.id, "TDIGI");
+    assert_eq!(decoded.message, "CQ JA1ABC PM95");
+    assert_eq!(decoded.off_air, Some(false));
+    assert_eq!(broadcaster.status().clients, ["TDIGI"]);
 }
 
 fn receive(socket: &UdpSocket) -> Vec<u8> {

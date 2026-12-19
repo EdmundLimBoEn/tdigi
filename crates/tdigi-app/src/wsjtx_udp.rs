@@ -445,13 +445,17 @@ impl Broadcaster {
         self.submit(Command::End);
     }
 
-    /// Feed one session event; only slice state and digital decodes matter.
+    /// Feed one session event to the output worker.
     pub fn on_event(&self, event: &tdigi_core::session::SessionEvent) {
         use tdigi_core::session::{ReceiveRecord, SessionEvent};
         if !self.status.lock().unwrap().enabled {
             return;
         }
         match event {
+            // Old decoders can still emit records after CaptureEnded. On
+            // success they have drained. End retires the IDs and keeps
+            // the on-air flag for the new band.
+            SessionEvent::BandRetuned(_) => self.end_session(),
             SessionEvent::SliceState(slice) if encode::status_mode(slice.mode).is_some() => {
                 self.submit(Command::Slice(
                     slice.slice.clone(),
