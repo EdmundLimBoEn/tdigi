@@ -1232,18 +1232,23 @@ impl Session {
                 let mut segment_first = 0;
                 while !cancel.is_cancelled() {
                     if let Some(runtime) = monitor.as_mut()
-                        && let Some((request, decoder_path)) = runtime.take_band()
+                        && let Some((request, decoder)) = runtime.take_band()
                     {
                         let info = source.info();
                         let prepared = if source.tuning_capability().can_tune(request.center_hz) {
-                            let decoder = decoder_path.as_deref().unwrap_or(jt9);
                             (|| {
-                                let launchable =
-                                    if request.slices.iter().any(|slice| slice.mode != Mode::Cw) {
-                                        probe_executable(decoder)?
-                                    } else {
-                                        decoder.to_owned()
-                                    };
+                                let launchable = match decoder {
+                                    monitor::BandDecoder::Discover(find) => find(cancel)?,
+                                    monitor::BandDecoder::Selected(path) => {
+                                        let path = path.as_deref().unwrap_or(jt9);
+                                        if request.slices.iter().any(|slice| slice.mode != Mode::Cw)
+                                        {
+                                            probe_executable(path)?
+                                        } else {
+                                            path.to_owned()
+                                        }
+                                    }
+                                };
                                 Self::build_slices(
                                     SourceInfo {
                                         rf_center_hz: request.center_hz,
@@ -1257,6 +1262,9 @@ impl Session {
                         } else {
                             Err("fixed or unsupported receiver centre".into())
                         };
+                        if cancel.is_cancelled() {
+                            return Ok(None);
+                        }
                         match prepared {
                             Err(error) => {
                                 capture_tx

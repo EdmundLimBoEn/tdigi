@@ -48,9 +48,16 @@ pub struct VfoState {
 #[derive(Clone, Default)]
 pub struct MonitorControl(Arc<Mutex<Requests>>);
 
+type Discover = Box<dyn FnOnce(&Cancel) -> Result<std::path::PathBuf> + Send>;
+
+pub(super) enum BandDecoder {
+    Selected(Option<std::path::PathBuf>),
+    Discover(Discover),
+}
+
 #[derive(Default)]
 struct Requests {
-    band: Option<(CentreRetune, Option<std::path::PathBuf>)>,
+    band: Option<(CentreRetune, BandDecoder)>,
     listen: Option<ListenCommand>,
     view: Option<(ScopeView, Option<u64>)>,
 }
@@ -71,8 +78,19 @@ impl MonitorControl {
         request: CentreRetune,
         path: Option<std::path::PathBuf>,
     ) {
-        self.0.lock().unwrap().band = Some((request, path));
+        self.0.lock().unwrap().band = Some((request, BandDecoder::Selected(path)));
     }
+
+    /// Discover and launch-probe a decoder on the capture worker before retuning.
+    /// The callback must return the qualified executable, or an error to reject the band.
+    pub fn retune_band_with_discovery(
+        &self,
+        request: CentreRetune,
+        discover: impl FnOnce(&Cancel) -> Result<std::path::PathBuf> + Send + 'static,
+    ) {
+        self.0.lock().unwrap().band = Some((request, BandDecoder::Discover(Box::new(discover))));
+    }
+
     pub fn listen(&self, revision: u64, enabled: bool, plan: VfoPlan) {
         self.0.lock().unwrap().listen = Some(ListenCommand {
             revision,
@@ -426,7 +444,7 @@ impl Runtime {
         self.publish(tx)
     }
 
-    pub(super) fn take_band(&mut self) -> Option<(CentreRetune, Option<std::path::PathBuf>)> {
+    pub(super) fn take_band(&mut self) -> Option<(CentreRetune, BandDecoder)> {
         self.control.0.lock().unwrap().band.take()
     }
 

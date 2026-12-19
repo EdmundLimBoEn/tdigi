@@ -651,13 +651,25 @@ mod native {
 
     #[test]
     fn stop_during_live_band_decoder_discovery() {
+        check_band_probe(
+            false,
+            "controller::picker_tests::native::stop_during_live_band_decoder_discovery",
+        );
+    }
+
+    #[test]
+    fn stop_during_first_band_decoder_discovery() {
+        check_band_probe(
+            true,
+            "controller::picker_tests::native::stop_during_first_band_decoder_discovery",
+        );
+    }
+
+    fn check_band_probe(start_on_cw: bool, test: &str) {
         let Some(dir) = env::var_os("TDIGI_TEST_SOAPY_DIR") else {
             let temp = tempfile::tempdir().unwrap();
             fs::write(temp.path().join("sample.cf32"), vec![0u8; 3001 * 8]).unwrap();
-            fixture::run_isolated(
-                temp.path(),
-                "controller::picker_tests::native::stop_during_live_band_decoder_discovery",
-            );
+            fixture::run_isolated(temp.path(), test);
             return;
         };
         let dir = Path::new(&dir);
@@ -689,37 +701,62 @@ echo '<DecodeFinished> 0 0 0'
         let selected = controller
             .select_source(0, soapy(device["id"].as_str().unwrap()))
             .unwrap();
+        let controller = if start_on_cw {
+            let mut cw = Applied::restore(&profile, &Cancel::new()).unwrap().unwrap();
+            cw.config.slices.truncate(1);
+            cw.config.slices[0].mode = tdigi_core::decoder::Mode::Cw;
+            cw.config.slices[0].decoder = "cw".into();
+            cw.persist(&profile).unwrap();
+            let restored = Controller::default().with_offline_reporter(true);
+            restored.configure_startup(profile.clone());
+            restored.auto_start(dir.into()).unwrap();
+            restored
+        } else {
+            controller
+                .start_selected(selected.config_revision, None, dir.into())
+                .unwrap();
+            controller
+        };
         let saved = fs::read(&profile).unwrap();
-        controller
-            .start_selected(selected.config_revision, None, dir.into())
-            .unwrap();
         let running = wait_for(&controller, Phase::Running);
         let revision = running.config_revision;
-        assert_eq!(running.effective.as_ref().unwrap().decoder_path, decoder);
-        // A new decoder appearing at the discovery location must not take
-        // over a running session when its selected executable disappears.
-        fs::remove_file(&bundled).unwrap();
-        discovery::tests::create(&bundled);
-        let backup = dir.join("saved-helper");
-        fs::rename(&decoder, &backup).unwrap();
-        controller.select_band(revision, 40).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while controller.status().retuning {
-            assert!(Instant::now() < deadline);
-            thread::sleep(Duration::from_millis(5));
+        if start_on_cw {
+            assert!(
+                running
+                    .effective
+                    .as_ref()
+                    .unwrap()
+                    .decoder_path
+                    .as_os_str()
+                    .is_empty()
+            );
+        } else {
+            assert_eq!(running.effective.as_ref().unwrap().decoder_path, decoder);
+            // A new decoder appearing at the discovery location must not take
+            // over a running session when its selected executable disappears.
+            fs::remove_file(&bundled).unwrap();
+            discovery::tests::create(&bundled);
+            let backup = dir.join("saved-helper");
+            fs::rename(&decoder, &backup).unwrap();
+            controller.select_band(revision, 40).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while controller.status().retuning {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+            let rejected = controller.status();
+            assert_eq!(rejected.phase, Phase::Running);
+            assert_eq!(rejected.effective.as_ref().unwrap().dial_hz, 14_074_000);
+            assert!(rejected.last_error.unwrap().message.contains("active-jt9"));
+            assert_eq!(fs::read(&profile).unwrap(), saved);
+            fs::rename(backup, &decoder).unwrap();
+            #[cfg(feature = "audio-output")]
+            assert!(
+                controller
+                    .transmit_context(revision, tdigi_core::decoder::Mode::Ft8)
+                    .is_ok()
+            );
         }
-        let rejected = controller.status();
-        assert_eq!(rejected.phase, Phase::Running);
-        assert_eq!(rejected.effective.as_ref().unwrap().dial_hz, 14_074_000);
-        assert!(rejected.last_error.unwrap().message.contains("active-jt9"));
-        assert_eq!(fs::read(&profile).unwrap(), saved);
-        fs::rename(backup, &decoder).unwrap();
-        #[cfg(feature = "audio-output")]
-        assert!(
-            controller
-                .transmit_context(revision, tdigi_core::decoder::Mode::Ft8)
-                .is_ok()
-        );
         let marker = decoder.with_extension("ready");
         fs::write(decoder.with_extension("hold"), []).unwrap();
         let (ready, started) = std::sync::mpsc::channel();
