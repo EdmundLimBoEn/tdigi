@@ -157,7 +157,9 @@ pub struct FileSource {
     reader: BufReader<File>,
     info: SourceInfo,
     format: FileFormat,
+    samples_at_open: u64,
     next_index: u64,
+    failure: Option<String>,
     raw: Vec<u8>,
 }
 
@@ -185,7 +187,9 @@ impl FileSource {
             reader: BufReader::new(file),
             info,
             format,
+            samples_at_open: metadata.len() / format.bytes_per_sample() as u64,
             next_index: 0,
+            failure: None,
             raw: vec![0; BLOCK_SAMPLES * format.bytes_per_sample()],
         })
     }
@@ -204,21 +208,41 @@ impl IqSource for FileSource {
     }
 
     fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>> {
-        let Some(count) = fill_block(&mut self.reader, &mut self.raw, cancel, None)? else {
-            return Ok(None);
-        };
-        if count == 0 {
-            return Ok(None);
+        if self.failure.is_none() {
+            let Some(count) = fill_block(&mut self.reader, &mut self.raw, cancel, None)? else {
+                return Ok(None);
+            };
+            let width = self.format.bytes_per_sample();
+            let mut samples = Vec::with_capacity(count / width);
+            for bytes in self.raw[..count].chunks_exact(width) {
+                match self.format.decode(bytes) {
+                    Ok(value) => samples.push(value),
+                    Err(error) => {
+                        self.failure = Some(error.to_string());
+                        break;
+                    }
+                }
+            }
+            if self.failure.is_none() && count < self.raw.len() {
+                // A short fill reached EOF. Growth since open is allowed.
+                if !count.is_multiple_of(width) {
+                    self.failure = Some("trailing partial IQ sample".into());
+                } else if self.samples_at_open.saturating_sub(self.next_index)
+                    > samples.len() as u64
+                {
+                    self.failure = Some("IQ file ended earlier than expected".into());
+                }
+            }
+            // Deliver every complete pair before the fault, regardless of block size.
+            // The reader may already be past the bad pair, so never resume after it.
+            if !samples.is_empty() && !cancel.is_cancelled() {
+                return make_block(&mut self.next_index, samples).map(Some);
+            }
         }
-        let bytes_per_sample = self.format.bytes_per_sample();
-        if !count.is_multiple_of(bytes_per_sample) {
-            return Err("trailing partial IQ sample".into());
+        match self.failure.as_deref() {
+            Some(error) if !cancel.is_cancelled() => Err(error.into()),
+            _ => Ok(None),
         }
-        let samples = self.raw[..count]
-            .chunks_exact(bytes_per_sample)
-            .map(|bytes| self.format.decode(bytes))
-            .collect::<Result<Vec<_>>>()?;
-        make_block(&mut self.next_index, samples).map(Some)
     }
 }
 
@@ -833,6 +857,140 @@ mod tests {
             second.samples.len() + first.samples.len(),
             BLOCK_SAMPLES + 1
         );
+    }
+
+    #[test]
+    fn replay_delivers_only_complete_pairs_before_a_truncation_after_open() {
+        let cancel = Cancel::default();
+        let stopped = Cancel::default();
+        stopped.cancel();
+        for format in [FileFormat::Cf32le, FileFormat::S16le] {
+            let width = format.bytes_per_sample();
+            let original = (BLOCK_SAMPLES + 9) * width;
+            for remaining in [0, 1, 8] {
+                for fragment in 0..width {
+                    let file = write_file(&vec![0; original]);
+                    let mut source = FileSource::open(file.path(), format, info()).unwrap();
+                    let first = source.read_block(&cancel).unwrap().unwrap();
+                    assert_eq!(first.samples.len(), BLOCK_SAMPLES);
+
+                    let shortened = (BLOCK_SAMPLES + remaining) * width + fragment;
+                    file.as_file().set_len(shortened as u64).unwrap();
+                    assert!(source.read_block(&stopped).unwrap().is_none());
+                    if remaining != 0 {
+                        let tail = source.read_block(&cancel).unwrap().unwrap();
+                        assert_eq!(tail.first_index, BLOCK_SAMPLES as u64);
+                        assert_eq!(tail.samples, vec![Complex32::default(); remaining]);
+                    }
+                    let expected = if fragment == 0 {
+                        "IQ file ended earlier than expected"
+                    } else {
+                        "trailing partial IQ sample"
+                    };
+                    let error = source.read_block(&cancel).unwrap_err();
+                    assert_eq!(error.to_string(), expected);
+                    // Bytes added after a known gap cannot restore continuity.
+                    file.as_file().set_len(original as u64).unwrap();
+                    assert!(source.read_block(&stopped).unwrap().is_none());
+                    assert_eq!(
+                        source.read_block(&cancel).unwrap_err().to_string(),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn replay_reports_the_first_bad_pair_before_a_short_tail() {
+        let mut bytes = vec![0; 8];
+        bytes.extend_from_slice(&f32::NAN.to_le_bytes());
+        bytes.resize(24, 0);
+        let file = write_file(&bytes);
+        let mut source = FileSource::open(file.path(), FileFormat::Cf32le, info()).unwrap();
+        file.as_file().set_len(23).unwrap();
+        let cancel = Cancel::default();
+        let good = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(good.samples, [Complex32::default()]);
+        assert_eq!(
+            source.read_block(&cancel).unwrap_err().to_string(),
+            "nonfinite IQ sample"
+        );
+    }
+
+    #[test]
+    fn file_accepts_empty_and_growing_recordings() {
+        let cancel = Cancel::default();
+        for format in [FileFormat::Cf32le, FileFormat::S16le] {
+            let mut file = write_file(&[]);
+            let mut source = FileSource::open(file.path(), format, info()).unwrap();
+            assert!(source.read_block(&cancel).unwrap().is_none());
+            file.write_all(&[0; 8]).unwrap();
+            file.flush().unwrap();
+            let block = source.read_block(&cancel).unwrap().unwrap();
+            assert_eq!(block.first_index, 0);
+            assert_eq!(block.samples.len(), 8 / format.bytes_per_sample());
+            assert!(source.read_block(&cancel).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn replay_keeps_the_same_valid_prefix_across_block_sizes() {
+        let info = SourceInfo {
+            rate_hz: 12_600,
+            ..info()
+        };
+        // The bad pair falls inside a short final read, or exactly on an interactive boundary.
+        let expected: Vec<_> = (0..191_000)
+            .map(|i| Complex32::new(i as f32, -(i as f32) - 0.5))
+            .collect();
+        let bytes: Vec<_> = expected
+            .iter()
+            .flat_map(|sample| [sample.re, sample.im])
+            .chain([f32::NAN, 0.25])
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let file = write_file(&bytes);
+        let cancel = Cancel::default();
+        for (interactive, size) in [(false, BLOCK_SAMPLES), (true, 100)] {
+            let mut source = FileSource::open(file.path(), FileFormat::Cf32le, info).unwrap();
+            source.set_interactive(interactive);
+            for (i, chunk) in expected.chunks(size).enumerate() {
+                let block = source.read_block(&cancel).unwrap().unwrap();
+                assert_eq!(block.first_index, (i * size) as u64);
+                assert_eq!(block.samples, chunk);
+            }
+            let error = source.read_block(&cancel).unwrap_err();
+            assert_eq!(error.to_string(), "nonfinite IQ sample");
+            assert_eq!(source.next_index, expected.len() as u64);
+        }
+    }
+
+    #[test]
+    fn replay_cannot_resume_past_a_bad_pair() {
+        let mut bytes = [0.25, -0.5, 0.0, f32::INFINITY]
+            .map(f32::to_le_bytes)
+            .concat();
+        bytes.resize((BLOCK_SAMPLES + 2) * 8, 0);
+        let cancel = Cancel::default();
+        let stopped = Cancel::default();
+        stopped.cancel();
+        for (offset, interactive) in [(0, false), (0, true), (8, false), (8, true)] {
+            let file = write_file(&bytes[offset..]);
+            let mut source = FileSource::open(file.path(), FileFormat::Cf32le, info()).unwrap();
+            source.set_interactive(interactive);
+            if offset == 0 {
+                let block = source.read_block(&cancel).unwrap().unwrap();
+                assert_eq!(block.samples, [Complex32::new(0.25, -0.5)]);
+            }
+            assert!(source.read_block(&stopped).unwrap().is_none());
+            let error = source.read_block(&cancel).unwrap_err();
+            assert_eq!(error.to_string(), "nonfinite IQ sample");
+            source.set_interactive(!interactive);
+            assert!(source.read_block(&stopped).unwrap().is_none());
+            let retry = source.read_next(&cancel).unwrap_err();
+            assert_eq!(retry.to_string(), "nonfinite IQ sample");
+        }
     }
 
     #[test]

@@ -361,6 +361,7 @@ denote live values, not placeholder text displayed in the app.
 | ui/feed.js | {grouped Hz} · {count} decodes; {grouped Hz} · Inactive; No decoded messages yet.; No CQ messages in retained activity | Per-mode activity headers and empty-state copy. |
 | src/picker.rs; src/controller.rs | Invalid config path; missing pending receive plan | Saved receiver and retune diagnostics. |
 | tdigi-core/src/settings.rs | Missing saved slice layout; Unsupported saved receiver version | Invalid saved receiver layout metadata. |
+| tdigi-core/src/source.rs | IQ file ended earlier than expected | Replay reached EOF before reading the number of complete IQ samples present when the file was opened. |
 | tdigi-core/src/session.rs | receiver settings differ from retune request | Failed hardware readback diagnostic. |
 | tdigi-core/src/config.rs:341 | the YAML boolean true | YAML SWL field type diagnostic. |
 | src/audio.rs:54 | Unsupported audio output period | Audio output validation diagnostic. |
