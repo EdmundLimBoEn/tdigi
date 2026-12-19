@@ -167,14 +167,7 @@ impl FileSource {
         if info.rf_center_hz <= 0 {
             return Err("RF center must be positive".into());
         }
-        if !std::fs::metadata(path)?.is_file() {
-            return Err(format!("not a regular IQ file: {}", path.display()).into());
-        }
-        let file = File::open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() {
-            return Err(format!("not a regular IQ file: {}", path.display()).into());
-        }
+        let (file, metadata) = crate::regular_file::open(path, "IQ file")?;
         if !metadata
             .len()
             .is_multiple_of(format.bytes_per_sample() as u64)
@@ -670,6 +663,24 @@ mod tests {
         assert_eq!(second.samples.len(), 1);
         cancel.cancel();
         assert!(source.read_block(&cancel).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn file_opens_an_empty_symlink_target_with_nonblocking_io() {
+        use std::os::{fd::AsRawFd, unix::fs::symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("empty"), []).unwrap();
+        let link = dir.path().join("recording");
+        symlink("empty", &link).unwrap();
+        let mut source = FileSource::open(&link, FileFormat::S16le, info()).unwrap();
+        // Check the actual replay descriptor without racing a symlink replacement.
+        // SAFETY: the reader owns a live descriptor and F_GETFL takes no extra argument.
+        let flags = unsafe { libc::fcntl(source.reader.get_ref().as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0, "{}", io::Error::last_os_error());
+        assert_ne!(flags & libc::O_NONBLOCK, 0);
+        assert!(source.read_block(&Cancel::default()).unwrap().is_none());
     }
 
     #[test]

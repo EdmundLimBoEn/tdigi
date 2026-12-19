@@ -84,7 +84,7 @@ impl AwardStore {
     }
     /// Missing files represent an empty store. Other I/O and format errors are returned.
     pub fn load(path: &Path) -> crate::Result<Self> {
-        match fs::read(path) {
+        match crate::regular_file::read(path) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.into()),
@@ -314,6 +314,16 @@ mod tests {
             cq_zone: Some(28),
             grid: Some("OJ11".into()),
         }
+    }
+
+    #[test]
+    fn only_a_missing_file_opens_as_a_new_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        assert!(!AwardStore::load(&path).unwrap().is_initialized());
+        fs::write(&path, []).unwrap();
+        assert!(AwardStore::load(&path).is_err());
+        assert!(AwardStore::load(dir.path()).is_err());
     }
 
     #[test]

@@ -565,31 +565,7 @@ pub fn parse_config(input: &str) -> Result<Config> {
 
 pub(crate) fn read_file(path: &Path) -> Result<String> {
     use std::io::Read;
-    let not_regular = || format!("not a regular config file: {}", path.display());
-    if !path.metadata()?.is_file() {
-        return Err(not_regular().into());
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    // A reader that omits FILE_SHARE_DELETE makes MoveFileEx(REPLACE_EXISTING)
-    // fail with ERROR_ACCESS_DENIED. Share delete so a load cannot block a save.
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_SHARE_READ: u32 = 1;
-        const FILE_SHARE_WRITE: u32 = 2;
-        const FILE_SHARE_DELETE: u32 = 4;
-        options.share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE);
-    }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(not_regular().into());
-    }
+    let (file, _) = crate::regular_file::open(path, "config file")?;
     let mut input = String::new();
     file.take(crate::settings::MAX_CONFIG_BYTES as u64 + 1)
         .read_to_string(&mut input)?;
@@ -811,6 +787,19 @@ mod tests {
             .unwrap();
         assert_eq!(file.slices[0].offset_hz, -3_000);
     }
+    #[test]
+    fn config_file_accepts_exactly_the_byte_limit() {
+        use crate::settings::MAX_CONFIG_BYTES;
+        let file = tempfile::NamedTempFile::new().unwrap();
+        file.as_file().set_len(MAX_CONFIG_BYTES as u64).unwrap();
+        assert_eq!(read_file(file.path()).unwrap().len(), MAX_CONFIG_BYTES);
+        file.as_file().set_len(MAX_CONFIG_BYTES as u64 + 1).unwrap();
+        assert_eq!(
+            read_file(file.path()).unwrap_err().to_string(),
+            "config file exceeds size limit"
+        );
+    }
+
     #[test]
     fn rejects_non_regular_config_paths() {
         let temp = tempfile::tempdir().unwrap();

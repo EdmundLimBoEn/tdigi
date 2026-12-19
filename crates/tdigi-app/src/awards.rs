@@ -37,7 +37,7 @@ impl AwardService {
     pub fn open(path: PathBuf) -> Self {
         let store = AwardStore::load(&path).ok();
         let country_path = path.with_file_name("cty.json");
-        let countries = fs::read(&country_path)
+        let countries = tdigi_core::regular_file::read(&country_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<CountryFiles>(&bytes).ok())
             .and_then(|files| CountryFile::parse_with_csv(&files.dat, &files.csv).ok())
@@ -324,5 +324,60 @@ mod extra_tests {
         assert!(!results[0].waz_unconfirmed_possible);
         assert!(!results[0].vucc_grid_unconfirmed);
         assert!(!results[0].was_unconfirmed_possible);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_rejects_writerless_fifos() {
+        use std::{
+            env,
+            process::{Command, Stdio},
+            thread,
+            time::{Duration, Instant},
+        };
+
+        const CHILD_PATH: &str = "TDIGI_TEST_AWARDS_FIFO";
+        if let Some(path) = env::var_os(CHILD_PATH) {
+            let data = AwardService::open(path.into()).inner.into_inner().unwrap();
+            assert!(data.store.is_none());
+            assert_eq!(data.countries.lookup("W1AW").unwrap().dxcc_code, Some(291));
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .arg(dir.path().join("cty.json"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        // Keep a blocking open in either reader from hanging the test suite.
+        let mut child = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "awards::extra_tests::startup_rejects_writerless_fifos",
+            ])
+            .env(CHILD_PATH, path)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                child.wait().unwrap();
+                panic!("award startup blocked on a FIFO");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
     }
 }
