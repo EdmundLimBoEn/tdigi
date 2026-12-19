@@ -1046,6 +1046,20 @@ impl Drop for SettingsLock {
 }
 
 impl SettingsFile {
+    /// Load the owned desktop profile, migrating its trusted predecessor in memory.
+    /// Callers importing an arbitrary file must use `Settings::load(path, false)`.
+    pub fn load_desktop(path: &Path) -> Result<Self> {
+        let mut file = Self::load(path)?;
+        // Use the same snapshot as save's conflict check, even if YAML changes now.
+        if file.loaded.is_none() && path.ends_with("config.yaml") {
+            let legacy = path.with_file_name("last-receiver.json");
+            if legacy.try_exists()? {
+                file.settings = Settings::load_legacy_desktop(&legacy)?;
+            }
+        }
+        Ok(file)
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let loaded = read_optional(path)?;
         let mut settings = match &loaded {

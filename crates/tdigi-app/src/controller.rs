@@ -997,7 +997,7 @@ impl Controller {
             .settings_path
             .clone()
             .ok_or_else(|| settings_error("No settings file to reload"))?;
-        let mut file = SettingsFile::load(&path).map_err(settings_error)?;
+        let mut file = SettingsFile::load_desktop(&path).map_err(settings_error)?;
         let applied = if file.settings.source.is_some() {
             Some(Applied::from_settings(&file.settings, &probe.cancel)?)
         } else {
@@ -1448,23 +1448,9 @@ impl Controller {
 
     pub fn configure_startup(&self, settings_path: PathBuf) {
         let mut inner = self.0.lock().unwrap();
-        match SettingsFile::load(&settings_path) {
+        match SettingsFile::load_desktop(&settings_path) {
             Ok(file) => {
                 inner.settings = file.settings.clone();
-                // The pre-versioned desktop remembered its source as JSON.
-                if !settings_path.exists()
-                    && settings_path
-                        .file_name()
-                        .is_some_and(|n| n == "config.yaml")
-                {
-                    let legacy = settings_path.with_file_name("last-receiver.json");
-                    if legacy.exists() {
-                        match Settings::load_legacy_desktop(&legacy) {
-                            Ok(settings) => inner.settings = settings,
-                            Err(e) => inner.settings_error = Some(e.to_string()),
-                        }
-                    }
-                }
                 inner.settings_file = Some(file);
                 if let Err(e) = inner.configure_reporter() {
                     inner.settings_error = Some(e.message);
