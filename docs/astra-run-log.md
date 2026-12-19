@@ -1061,9 +1061,36 @@ and the full JavaScript suite. Individual PRs give the test counts.
   stopped at the pinned WS source fetch with HTTP 503, the same
   upstream error seen earlier on #52. Investigating the download
   path without changing CI or relaxing the digest check.
+- **19 Dec, band and decoder cancellation.** The revised band switch
+  passed 16 simulated Soapy runs under load. The only RF command
+  selected the initial centre. A separate capture test found Stop
+  could still wait two seconds for the second jt9 probe, report a
+  timeout and try another read. Passing the cancellation token into
+  that probe and checking it before accepting or rejecting the
+  request passed 20/20 runs. Traced one launch and one process-group
+  kill. No hardware used.
+- **19 Dec, host load.** Two tests with elapsed-time watchdogs from
+  main failed under load. These were the held spectrum observer and
+  stalled continuous worker covered by #54. Keeping the affected
+  checks open and the PRs independent. Reduced build concurrency.
+- **19 Dec, packaging input caches.** The cancelled 13 December
+  AppImage build saved an incomplete archive. A subsequent #52
+  build restored its exact key. In both explicit save steps the
+  original conditions allowed saving after failure or cancellation.
+  Eight cases failed the test before a change to require success.
+  All 18 expression checks passed after the change. No build,
+  verification step or hash check was removed.
+- **19 Dec, award index.** Interning band and mode labels and
+  aggregating confirmations across distinct combinations passed
+  7,260 independent comparisons after saves, reloads and replacements.
+  With 100,000 contacts and 12,000 combinations, median CPU time for
+  index construction fell from 98.10 to 34.11 ms across 20 alternating
+  pairs. Peak requested heap fell from 1.90 to 0.81 MB. With a unique
+  band and mode label on each row, a 500-call lookup took 75 µs
+  longer even though building and querying together was faster.
 
 ## Next
 
-Finish the independent award and JS8 checks. Exercise live band
-changes and capture cancellation, then verify the CI-V address limits.
-Revisit the AppImage download on #52.
+Finish the independent workspace checks. Compare the new award index
+with direct queries after replacing a source. Check interrupted imports,
+duplicate source keys in saved logs and the CI-V frame address limits.
