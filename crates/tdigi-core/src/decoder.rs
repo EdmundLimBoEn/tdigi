@@ -1073,11 +1073,17 @@ mod tests {
             case();
             return;
         }
-        let result = Command::new(env::current_exe().unwrap())
-            .args(["--exact", name, "--nocapture"])
-            .env(KEY, name)
-            .output()
-            .unwrap();
+        // Use the decoder's spawn lock on macOS so the harness cannot
+        // inherit another test's pipe before FD_CLOEXEC is set.
+        let (child, _) = ProcessTree::spawn(
+            Command::new(env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env(KEY, name)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )
+        .unwrap();
+        let result = child.wait_with_output().unwrap();
         assert!(result.status.success(), "{result:?}");
         assert!(
             String::from_utf8_lossy(&result.stdout).contains("1 passed"),
@@ -1099,9 +1105,14 @@ mod tests {
         use std::{io::Write, os::fd::OwnedFd, sync::mpsc};
 
         let long = Duration::from_secs(10);
-        for (script, timeout, cancel, expected) in [
+        for (script, timeout, flood, expected) in [
             ("exit 0", long, false, "decoder output pipes did not close"),
-            ("exec sleep 5", long, true, "decoder cancelled"),
+            (
+                "while :; do printf '%4096s' ''; printf '%4096s' '' >&2; done",
+                long,
+                true,
+                "decoder cancelled",
+            ),
             ("exec sleep 5", Duration::ZERO, false, "decoder timed out"),
         ] {
             // Keep copies of the wrapper's writers outside its process group.
@@ -1117,15 +1128,29 @@ mod tests {
             child.stdout = Some(OwnedFd::from(out).into());
             child.stderr = Some(OwnedFd::from(err).into());
             let signal = Cancel::new();
-            if cancel {
-                signal.cancel();
-            }
+            let writer = flood.then(|| {
+                let signal = signal.clone();
+                let mut out = stdout.try_clone().unwrap();
+                let mut err = stderr.try_clone().unwrap();
+                thread::spawn(move || {
+                    // Verify that both streams are draining before cancelling
+                    // the continuously writing helper.
+                    for _ in 0..64 {
+                        out.write_all(&[1; 4096]).unwrap();
+                        err.write_all(&[2; 4096]).unwrap();
+                    }
+                    signal.cancel();
+                })
+            });
             let (tx, rx) = mpsc::channel();
             let worker = thread::spawn(move || {
                 let _ = tx.send(collect_decoder(child, tree, timeout, &signal));
             });
             let result = rx.recv_timeout(Duration::from_secs(3)).unwrap();
             worker.join().unwrap();
+            if let Some(writer) = writer {
+                writer.join().unwrap();
+            }
             let error = result.unwrap_err().to_string();
             assert!(error.starts_with(expected), "{error}");
             let writes =
