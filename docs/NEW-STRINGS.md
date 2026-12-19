@@ -581,6 +581,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `dxcc.band` | New band |
 | `dxcc.band_mode` | New band and mode |
 | `dxcc.country_csv` | Country list (CSV) |
+| `dxcc.conflicting_locations` | Duplicate contacts disagree on location. Check the logbook. |
 | `dxcc.country_dat` | Country prefixes (DAT) |
 | `dxcc.country_error` | Import failed. Check both country files and the 5 MB limit. |
 | `dxcc.country_import` | Import countries |

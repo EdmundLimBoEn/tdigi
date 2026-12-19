@@ -1,4 +1,5 @@
 import { KiwiSlices } from "./kiwi-slices.js";
+import { LOCATION_CONFLICT } from "./qrz.js";
 import { awardQuery, bandFor, sessionPlan, displayPlan, groupedFreq } from "./modes.js";
 import { Feed } from "./feed.js";
 import { Scope } from "./spectrum.js";
@@ -74,8 +75,9 @@ el("adif-import").onclick = async () => {
     await invoke("import_adif", {input: await file.text()});
     text("adif-status", "Log imported.");
     await refreshAwards();
-  } catch (_) { text("adif-status", "Import failed. Check the ADIF file and storage permissions."); }
-  finally { el("adif-import").disabled = false; }
+  } catch (error) {
+    text("adif-status", error === LOCATION_CONFLICT ? error : "Import failed. Check the ADIF file and storage permissions.");
+  } finally { el("adif-import").disabled = false; }
 };
 el("country-import").onclick = async () => {
   const dat = el("country-dat").files[0], csv = el("country-csv").files[0];

@@ -151,7 +151,7 @@ impl QrzService {
                 .as_mut()
                 .ok_or(CACHE_ERROR)?
                 .replace_source_and_save(&path, "qrz", qsos)
-                .map_err(|_| CACHE_ERROR)?;
+                .map_err(|err| crate::awards::contact_error(err, CACHE_ERROR))?;
         }
         let _ = app.emit_to("main", "tdigi-awards-changed", ());
         let path = cache_path(app)?;
