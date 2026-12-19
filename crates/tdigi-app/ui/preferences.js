@@ -267,7 +267,8 @@ export class StationPreferences {
     if (!this.frequencyDrafts) return;
     const container = el("frequency-rows");
     container.replaceChildren();
-    for (const row of this.rows()) {
+    const rows = this.rows();
+    for (const row of rows) {
       const node = document.createElement("div");
       node.className = "frequency-row";
       node.dataset.mode = row.mode;
@@ -308,12 +309,17 @@ export class StationPreferences {
       container.append(node);
       if (this.receiving || this.busy) for (const control of [input,checkbox,remove]) control.disabled = true;
     }
-    el("frequency-add").disabled = this.receiving || this.busy || this.rows().length >= 3;
+    el("frequency-add").disabled = !this.nextFrequencyMode(rows);
+  }
+
+  nextFrequencyMode(rows) {
+    if (!this.draft || this.receiving || this.busy) return;
+    const used = new Set((rows ?? this.rows()).map(row => row.mode));
+    return ["FT8","FT4","CW"].find(mode => !used.has(mode));
   }
 
   addRow() {
-    const used = new Set(this.rows().map(row => row.mode));
-    const mode = ["FT8","FT4","CW"].find(mode => !used.has(mode));
+    const mode = this.nextFrequencyMode();
     if (!mode) return;
     const row = { region: Number(value("iaru-region")), meters: Number(value("frequency-band")), mode, dial_hz: 0, enabled: true, mhzInput: "" };
     this.frequencyDrafts.set(key(row), row);
@@ -363,7 +369,7 @@ export class StationPreferences {
     for (const id of ["iaru-region","decode-depth","frequency-reset","audio-output"]) el(id).disabled = receiving || busy;
     for (const [index] of modeChoices.entries()) el("mode-visible-" + index).disabled = receiving || busy;
     for (const node of el("frequency-rows").querySelectorAll("input,button")) node.disabled = receiving || busy;
-    el("frequency-add").disabled = receiving || busy || this.rowsIfReady().length >= 3;
+    el("frequency-add").disabled = !this.nextFrequencyMode();
     el("preferences-apply").disabled = busy || !this.draft;
     el("settings-reload").disabled = busy || receiving;
     if (!busy && this.errorFocus) {
@@ -371,8 +377,6 @@ export class StationPreferences {
       this.errorFocus = null;
     }
   }
-
-  rowsIfReady() { return this.frequencyDrafts ? this.rows() : []; }
 
   invalid(id, message) {
     const node = el(id);
