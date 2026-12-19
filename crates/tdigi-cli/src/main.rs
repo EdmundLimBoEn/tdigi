@@ -10,6 +10,8 @@ use tdigi_core::{
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
+mod plan;
+
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
 struct Cli {
@@ -41,6 +43,9 @@ struct Common {
     own_grid: String,
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Print the validated receive plan and exit without opening the source
+    #[arg(long)]
+    show_plan: bool,
     #[arg(long)]
     jt9: Option<PathBuf>,
     #[arg(long)]
@@ -222,6 +227,17 @@ fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
 }
 
 impl Common {
+    fn load_profile(&self, path: &std::path::Path) -> Result<Config> {
+        // YAML and filesystem diagnostics can quote private fields or paths.
+        load_config(path).map_err(|error| {
+            if self.show_plan {
+                "Could not read or validate the receive profile. Check --config.".into()
+            } else {
+                error
+            }
+        })
+    }
+
     fn flags_present(&self) -> bool {
         self.rate.is_some() || self.center.is_some() || self.offset.is_some()
     }
@@ -295,22 +311,17 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
+    let disabled = common.disable_modes.clone();
+    let dx_enabled = common.dx_info;
+    let own_grid = common.own_grid.clone();
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
+    let show_plan = common.show_plan;
     let (mut config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
@@ -323,7 +334,7 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config(path)?
+                common.load_profile(path)?
             } else {
                 let source = Source::File {
                     path: required(args.iq, "iq")?,
@@ -353,7 +364,7 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config(path)?
+                common.load_profile(path)?
             } else {
                 required(args.source, "source")?;
                 let source = Source::RtlTcp {
@@ -388,6 +399,9 @@ fn run(cli: Cli) -> Result<()> {
         return Err("No enabled decoder slices remain".into());
     }
     validate(&config, live)?;
+    if show_plan {
+        return plan::print(&config);
+    }
     let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
