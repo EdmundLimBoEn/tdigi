@@ -29,9 +29,11 @@ Each branch stands alone. These notes come from inspecting the patches and
 pairwise Git conflict checks. The test results below are for individual
 branches. No PRs have been merged.
 
-- **IC-705 and IC-7760 (#52, #83).** Keep the shared CI-V bus. Put the
-  deadline-aware read on the bus and pass one deadline through mode and
-  frequency queries. Keep the USB check on both IC-7760 receivers.
+- **IC-705 and IC-7760 (#52, #83, #106).** Keep the shared CI-V bus,
+  including idle broadcast and collision handling. Put the deadline-aware
+  read on that bus and pass one deadline through mode and frequency
+  queries. Keep the USB check on both IC-7760 receivers and the new
+  source address checks in the CI-V parser.
 - **WSJT-X (#55, #69, #89).** #55 moves the broadcaster and its tests
   into core. Keep #69’s queued messages separate from the wake-up channel.
   On CLI exit, drain the queue before sending Close for each ID. Disabling
@@ -40,8 +42,10 @@ branches. No PRs have been merged.
 - **Audio (#68, #73).** Retain both the replay drain and bounded driver
   shutdown. Remove the obsolete `stream_thread` field from the extracted
   replay test helper. Check stalled output and cancellation together.
-- **JS8 (#67, #70).** Keep both record validation and cancellable helper
-  qualification, including the separate tests for each.
+- **JS8 (#67, #70, #105).** Keep record validation and cancellable
+  qualification. Pass the helper name to the resolver so an unavailable
+  JS8 helper still identifies the right executable and environment
+  variable. Preserve the separate tests for each behavior.
 - **Band selection (#70, #78, #81).** Carry the cancellation token through
   profile loading and band resolution. Preserve the saved Kiwi focus until
   the new dials are known. Check a hidden FT4 receiver moving from 20 m
@@ -1209,9 +1213,34 @@ and the full JavaScript suite. Individual PRs give the test counts.
   and eviction from the 500-row history. The first debug run hit
   main's stalled-worker timeout from #54. The complete repeat passed
   with one test thread. No Rust or layout changes.
+- **19 Dec, CLI status.** The final receive totals now share the
+  opt-in slice status flag. On virtual hardware, 3,360,000 samples,
+  37 measured losses, one overflow and one gap of unknown size all
+  appeared separately. Disconnecting after 3,001 samples kept the
+  count and returned failure. Default replay output was unchanged.
+  One CLI flag covers both events and counters.
+- **19 Dec, clock status.** A standalone `tdigi m1 clock-status`
+  command shares the desktop observation. The real system query agreed
+  with the CLI. Sixty controlled replies passed. A probe that printed
+  success and stalled was reaped after 3.087 seconds and yielded
+  `unavailable`. This checks the system's flag, not UTC accuracy.
+- **19 Dec, portable calls.** A controlled replay of 33 calls now
+  recovers all 12 Scottish and Spanish matches missed on main,
+  including exact Scottish portable calls. The lookup still excludes
+  mobile suffixes and the exact non-DXCC Shetland entries. All 12,480
+  positional cases passed. These three changes await full checks.
+- **19 Dec, combined Icom check.** Exercised temporary sources from
+  #52, #83 and #106 together. All 34 focused tests, 12 virtual audio
+  and serial cases, 194,304 framing cases, seven length checks and
+  strict core and CLI Clippy passed. On both IC-7760 receivers an
+  LSB switch stopped the stream in under 1.1 seconds. A delayed
+  mode reply left only the balance of the same deadline for frequency.
+  Both idle collisions stopped the next command. No hardware was used
+  and no branch was combined.
 
 ## Next
 
-Verify the updated #69, DXCC highlights and live band switch. Exercise
-the opt-in CLI capture totals on a virtual receiver. Check whether
-the desktop clock observation can be exposed safely on the CLI.
+Finish the complete suites for #69, desktop DXCC highlights and live
+band changes. Check own-call detection against real mixed replay
+and simulated live signals. Verify strict settings variants on both
+supported receiver file versions.
