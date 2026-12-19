@@ -114,7 +114,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#58 ADIF timestamps](https://github.com/EdmundLimBoEn/tdigi/pull/58) | `7a47238` | 372 | 308 / 63 / 380 | 15,442 date and time cases agreed with Python. An invalid replacement left both the old file and the in-memory contacts intact. |
 | [#59 rtl_tcp waits](https://github.com/EdmundLimBoEn/tdigi/pull/59) | `7a47238` | 372 | 308 / 63 / 380 | Three slow peers timed out in 5.02–5.23 s. Ctrl-C during connect returned in 5–7 ms. |
 | [#60 USB audio filter](https://github.com/EdmundLimBoEn/tdigi/pull/60) | `7a47238` | 371 | 307 / 63 / 379 | Matched the original float hashes at seven rates and decoded the same FT4 messages. Median replay CPU fell 35% at 12 kHz and 26% at 240 kHz. |
-| [#61 KiwiSDR loopback pacing](https://github.com/EdmundLimBoEn/tdigi/pull/61) | `7a47238` | 370 | 306 / 63 / 378 | Both loaded baseline runs failed. Eight loaded runs passed after pacing the server and waiting for the actual reconnection. |
+| [#61 Kiwi loopback timing](https://github.com/EdmundLimBoEn/tdigi/pull/61) | `7a47238` | 371 | 307 / 63 / 379 | Passed the loaded IQ tests and 200 socket checks distinguishing an empty setup message from WebSocket Close. |
 | [#62 WSJT-X UTC bounds](https://github.com/EdmundLimBoEn/tdigi/pull/62) | `7a47238` | 375 | 311 / 63 / 383 | 17,274 UTC boundary cases agreed with Python. Invalid QSO times now fail before queueing or encoding. |
 | [#63 Capture shutdown on panic](https://github.com/EdmundLimBoEn/tdigi/pull/63) | `7a47238` | 374 | 310 / 63 / 382 | All 120 loaded fault injections returned without rescue. A stalled CLI replay returned the decoder error. |
 | [#64 CLI audio discovery](https://github.com/EdmundLimBoEn/tdigi/pull/64) | `7a47238` | 372 | 308 / 63 / 380 | Listed and probed a virtual ALSA input. A simulated IC-7760 rejected a one-hertz mismatch, then stopped cleanly at the correct frequency. |
@@ -151,7 +151,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#95 JS8 line breaks](https://github.com/EdmundLimBoEn/tdigi/pull/95) | `7a47238` | 372 | 308 / 63 / 380 | Three slots through the real JS8 helpers yielded two complete messages. Five extra IQ tests passed. |
 | [#96 Quiet PSK31](https://github.com/EdmundLimBoEn/tdigi/pull/96) | `7a47238` | 372 | 308 / 63 / 380 | Recovered the exact message at −40 and −80 dB in s16le and cf32le. Silence produced no text. |
 | [#97 Reload migrated receivers](https://github.com/EdmundLimBoEn/tdigi/pull/97) | `7a47238` | 373 | 306 / 66 / 381 | Reload, Apply and reopen preserved both slices and the trusted decoder. Missing files left the active receiver alone. |
-| [#98 Listen Off and mute during gaps](https://github.com/EdmundLimBoEn/tdigi/pull/98) | `7a47238` | 379 | 315 / 63 / 387 | Loaded checks passed 90/90 plus 25 final-read runs. Off and mute cleared 8,192 queued frames at EOF. Stale duplicate and playback controls kept all 8,192. |
+| [#98 Listen Off and mute](https://github.com/EdmundLimBoEn/tdigi/pull/98) | `7a47238` | 381 | 316 / 64 / 389 | An accepted Off discarded all 8,192 delayed frames. A mute during speaker drain discarded the remaining 192. All 75 loaded checks passed. |
 | [#99 CLI receive-plan preview](https://github.com/EdmundLimBoEn/tdigi/pull/99) | `7a47238` | 378 | 314 / 63 / 386 | Two traced examples opened no receiver or recording. Verified 96 valid dials and 96 adverse cases. |
 | [#100 YAML switches](https://github.com/EdmundLimBoEn/tdigi/pull/100) | `7a47238` | 372 | 308 / 63 / 380 | 242 CLI imports. Rejected 176 malformed values and preserved all 66 valid switches. |
 | [#101 Local file reads](https://github.com/EdmundLimBoEn/tdigi/pull/101) | `7a47238` | 374 | 309 / 64 / 382 | Main blocked on a swapped replay path. The fix finished 240 attempts and both desktop FIFO startup cases. |
@@ -1675,9 +1675,37 @@ and the full JavaScript suite. Individual PRs give the test counts.
   it at 12 counts. Unconditional doubling clipped 22,499 samples on a
   bounded two-tone input. Capping gain per slot avoided this clipping.
   Testing more levels before proposing the change.
+- **19 Dec, Kiwi fixture.** Updated #61 with a regression for a
+  reasonless WebSocket Close. The fixture had treated it as an empty
+  setup command. It now accepts the disconnect while still rejecting
+  wrong commands. All ten multi-receiver tests and 200 loaded socket
+  trials passed. The Apple Silicon failures on #52, #87 and #101 show
+  an empty command but lack the frame type. No production change.
+- **19 Dec, final Listen commands.** Updated #98 to handle Off and
+  mute during a final read or while decoders and playback are finishing.
+  Verified the same outcome with a failed read and with clean EOF.
+  Passed 75 more checks on one CPU. The last applied revision travels
+  to the audio worker once, when capture hands over the final drain.
+- **19 Dec, hosted results.** All ten checks passed on #69 and
+  #116 through #123. The earlier Apple Silicon failures on #52, #87
+  and #101 are still visible. The fixture correction stays on #61.
+- **19 Dec, damaged IQ files.** Keep the first file error until replay
+  stops. An incomplete pair, a missing sample and a bad float can all
+  leave good samples earlier in the same read. One reader change covers
+  those cases. The 512-file sweep returned all 8,096,657 valid pairs,
+  then stopped at 256 nonfinite values, 208 partial samples and 48
+  whole-sample truncations. With the session drain, WAV export and
+  clock checks in a local copy, 18 additional CLI trials kept every
+  complete FT8 slot and reported the original error.
+- **19 Dec, audio level checks.** At 17 stepped input levels the installed
+  jt9 decoded the test FT4 call at seven levels before and eleven after
+  the proposed mono correction. The ordinary IQ path matched all
+  17,034,000 PCM samples and clipping counts from main. The threshold
+  is specific to this recording and decoder.
 
 ## Next
 
-Complete #61 and #98 verification, then check AppImage source retrieval,
-replay audio errors and WSJT-X sender failures. Continue damaged IQ
-replay and mono input checks. Record any integration limits separately.
+Finish the full checks for AppImage source retrieval, final replay
+audio errors and WSJT-X Status delivery. Verify the complete-slot fix
+on hard read errors, then the independent reader and mono changes.
+Check the same incomplete-pair failure on a local rtl_tcp connection.
