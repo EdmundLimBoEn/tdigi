@@ -51,6 +51,7 @@ pub fn try_devices() -> Result<Vec<(String, String)>> {
 pub fn input_info(device_id: &str) -> Result<(u32, usize)> {
     let device = input_device(device_id)?;
     let config = device.default_input_config()?;
+    input_builder(config.sample_format())?;
     Ok((config.sample_rate(), usize::from(config.channels())))
 }
 
@@ -359,29 +360,37 @@ fn start_input(
     {
         stream_config.buffer_size = cpal::BufferSize::Fixed((rate / 100).clamp(min, max));
     }
-    macro_rules! build {
-        ($ty:ty) => {
-            build::<$ty>(&device, &stream_config, channels, senders, failure)?
-        };
-    }
-    let stream = match config.sample_format() {
-        SampleFormat::F32 => build!(f32),
-        SampleFormat::F64 => build!(f64),
-        SampleFormat::I8 => build!(i8),
-        SampleFormat::I16 => build!(i16),
-        SampleFormat::I24 => build!(cpal::I24),
-        SampleFormat::I32 => build!(i32),
-        SampleFormat::I64 => build!(i64),
-        SampleFormat::U8 => build!(u8),
-        SampleFormat::U16 => build!(u16),
-        SampleFormat::U24 => build!(cpal::U24),
-        SampleFormat::U32 => build!(u32),
-        SampleFormat::U64 => build!(u64),
-        _ => return Err("Unsupported audio format. Choose another input.".into()),
-    };
+    let build = input_builder(config.sample_format())?;
+    let stream = build(&device, &stream_config, channels, senders, failure)?;
     let started_utc = time::OffsetDateTime::now_utc();
     stream.play()?;
     Ok((rate, started_utc, stream))
+}
+
+type InputBuilder = fn(
+    &cpal::Device,
+    &cpal::StreamConfig,
+    Vec<usize>,
+    Vec<mpsc::SyncSender<AudioBlock>>,
+    Arc<OnceLock<&'static str>>,
+) -> Result<cpal::Stream>;
+
+fn input_builder(format: SampleFormat) -> Result<InputBuilder> {
+    Ok(match format {
+        SampleFormat::F32 => build::<f32>,
+        SampleFormat::F64 => build::<f64>,
+        SampleFormat::I8 => build::<i8>,
+        SampleFormat::I16 => build::<i16>,
+        SampleFormat::I24 => build::<cpal::I24>,
+        SampleFormat::I32 => build::<i32>,
+        SampleFormat::I64 => build::<i64>,
+        SampleFormat::U8 => build::<u8>,
+        SampleFormat::U16 => build::<u16>,
+        SampleFormat::U24 => build::<cpal::U24>,
+        SampleFormat::U32 => build::<u32>,
+        SampleFormat::U64 => build::<u64>,
+        _ => return Err("Unsupported audio format. Choose another input.".into()),
+    })
 }
 
 fn build<T: SizedSample + Copy + 'static>(
@@ -393,6 +402,8 @@ fn build<T: SizedSample + Copy + 'static>(
 ) -> Result<cpal::Stream>
 where
     f32: FromSample<T>,
+    i32: FromSample<T>,
+    u32: FromSample<T>,
 {
     let mut input = capture_callback::<T>(*config, channels, senders, failure.clone());
     Ok(device.build_input_stream(
@@ -405,7 +416,7 @@ where
     )?)
 }
 
-fn capture_callback<T: Copy>(
+fn capture_callback<T: SizedSample>(
     config: cpal::StreamConfig,
     channels: Vec<usize>,
     senders: Vec<mpsc::SyncSender<AudioBlock>>,
@@ -413,6 +424,8 @@ fn capture_callback<T: Copy>(
 ) -> impl FnMut(&[T], InputStreamTimestamp)
 where
     f32: FromSample<T>,
+    i32: FromSample<T>,
+    u32: FromSample<T>,
 {
     let count = usize::from(config.channels);
     let mut first = 0;
@@ -454,7 +467,7 @@ where
     }
 }
 
-pub(crate) fn dispatch<T: Copy>(
+pub(crate) fn dispatch<T: SizedSample>(
     data: &[T],
     count: usize,
     channels: &[usize],
@@ -463,6 +476,8 @@ pub(crate) fn dispatch<T: Copy>(
 ) -> Result<()>
 where
     f32: FromSample<T>,
+    i32: FromSample<T>,
+    u32: FromSample<T>,
 {
     if count == 0 || !data.len().is_multiple_of(count) {
         return Err(CAPTURE_ERROR.into());
@@ -473,7 +488,13 @@ where
     for (&channel, sender) in channels.iter().zip(senders) {
         let samples = data
             .chunks_exact(count)
-            .map(|frame| f32::from_sample(frame[channel]))
+            .map(|frame| match T::FORMAT {
+                // CPAL's 24-bit PCM occupies the low three bytes. Widening
+                // first shifts out any padding left by the input driver.
+                SampleFormat::I24 => i32::from_sample(frame[channel]).to_sample::<f32>(),
+                SampleFormat::U24 => u32::from_sample(frame[channel]).to_sample::<f32>(),
+                _ => f32::from_sample(frame[channel]),
+            })
             .collect();
         match sender.try_send(AudioBlock {
             first_index: *first,
@@ -601,6 +622,41 @@ mod tests {
             stopping.try_recv(),
             Err(mpsc::TryRecvError::Disconnected)
         ));
+    }
+
+    #[test]
+    fn pcm_channels_keep_their_levels_and_ignore_24_bit_padding() {
+        fn check<T: SizedSample>(data: [T; 4])
+        where
+            f32: FromSample<T>,
+            i32: FromSample<T>,
+            u32: FromSample<T>,
+        {
+            let (left, lrx) = mpsc::sync_channel(1);
+            let (right, rrx) = mpsc::sync_channel(1);
+            let mut first = 19;
+            dispatch(&data, 2, &[1, 0], &[right, left], &mut first).unwrap();
+            let l = lrx.try_recv().unwrap();
+            let r = rrx.try_recv().unwrap();
+            assert_eq!((l.first_index, l.samples), (19, vec![-1., -0.5]));
+            assert_eq!((r.first_index, r.samples), (19, vec![0.25, 0.]));
+            assert_eq!(first, 21);
+        }
+
+        check([-128i8, 32, -64, 0]);
+        check([0u8, 160, 64, 128]);
+        check([i32::MIN, 1 << 29, -(1 << 30), 0]);
+        check([0u32, 5 << 29, 1 << 30, 1 << 31]);
+        check([i64::MIN, 1 << 61, -(1 << 62), 0]);
+        check([0u64, 5 << 61, 1 << 62, 1 << 63]);
+        check([-1f64, 0.25, -0.5, 0.]);
+        // Reproduce the raw four-byte words passed through by ALSA.
+        // Checked constructors would reject the noncanonical padding.
+        for pad in 0..=255 {
+            let words = [0x80_0000, 0x20_0000, 0xc0_0000, 0].map(|v| (pad << 24) | v);
+            check(words.map(cpal::I24::new_unchecked));
+            check(words.map(|w| cpal::U24::new_unchecked(w ^ 0x80_0000)));
+        }
     }
 
     #[test]
