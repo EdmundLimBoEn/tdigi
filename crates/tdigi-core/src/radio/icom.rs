@@ -16,6 +16,35 @@ pub trait Transport: Send {
     fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>>;
 }
 
+// A short write or EINTR must not restart the original timeout.
+fn write_before(
+    mut bytes: &[u8],
+    deadline: Instant,
+    expired: &'static str,
+    mut write: impl FnMut(&[u8], Duration) -> std::io::Result<usize>,
+) -> Result<()> {
+    while !bytes.is_empty() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(expired.into());
+        }
+        match write(bytes, remaining) {
+            Ok(0) => {
+                return Err(
+                    "CI-V could not send the complete command. Reconnect and try again.".into(),
+                );
+            }
+            Ok(n) => bytes = &bytes[n..],
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if Instant::now() >= deadline {
+        return Err(expired.into());
+    }
+    Ok(())
+}
+
 pub struct SerialTransport {
     port: Box<dyn serialport::SerialPort>,
 }
@@ -33,12 +62,15 @@ impl TcpTransport {
 
 impl Transport for TcpTransport {
     fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or("TCP write deadline elapsed")?;
-        self.0.set_write_timeout(Some(remaining))?;
-        self.0.write_all(bytes)?;
-        Ok(())
+        write_before(
+            bytes,
+            deadline,
+            "TCP write deadline elapsed",
+            |buf, remaining| {
+                self.0.set_write_timeout(Some(remaining))?;
+                self.0.write(buf)
+            },
+        )
     }
 
     fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
@@ -121,12 +153,15 @@ impl SerialTransport {
 
 impl Transport for SerialTransport {
     fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or("serial write deadline elapsed")?;
-        self.port.set_timeout(remaining)?;
-        self.port.write_all(bytes)?;
-        Ok(())
+        write_before(
+            bytes,
+            deadline,
+            "serial write deadline elapsed",
+            |buf, remaining| {
+                self.port.set_timeout(remaining)?;
+                self.port.write(buf)
+            },
+        )
     }
 
     fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
@@ -216,14 +251,13 @@ impl<T: Transport> Bus<T> {
         // the unsolicited queue, but never match it to this command.
         let mut from_poll = self.parser.in_progress();
         self.transport.write_frame(&frame.encode()?, deadline)?;
-        loop {
-            if Instant::now() >= deadline {
-                self.session.tick(Instant::now());
-                return Err("CI-V response timeout; reconnect before another command".into());
-            }
+        while Instant::now() < deadline {
             let Some(byte) = self.transport.read_byte(deadline)? else {
                 continue;
             };
+            if Instant::now() >= deadline {
+                break;
+            }
             let parsed = self.parser.push(byte);
             let idle_frame = from_poll;
             from_poll &= self.parser.in_progress();
@@ -248,6 +282,8 @@ impl<T: Transport> Bus<T> {
                 _ => {}
             }
         }
+        self.session.tick(Instant::now());
+        Err("CI-V response timeout; reconnect before another command".into())
     }
 
     pub(super) fn read(&mut self, command: &[u8]) -> Result<Vec<u8>> {
@@ -320,6 +356,76 @@ mod tests {
             assert_eq!(bus.parser.push(byte), None);
         }
         bus
+    }
+
+    #[test]
+    fn late_ack_terminator_cannot_confirm_a_write() {
+        struct LateAck {
+            reply: std::array::IntoIter<u8, 6>,
+            writes: usize,
+        }
+
+        impl Transport for LateAck {
+            fn write_frame(&mut self, _: &[u8], _: Instant) -> Result<()> {
+                self.writes += 1;
+                Ok(())
+            }
+
+            fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+                let byte = self.reply.next();
+                if byte == Some(0xfd) {
+                    // A blocking read may return data just as its timeout expires.
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                }
+                Ok(byte)
+            }
+        }
+
+        let mut bus = Bus::new(
+            LateAck {
+                reply: [0xfe, 0xfe, 0xe0, 0xa4, 0xfb, 0xfd].into_iter(),
+                writes: 0,
+            },
+            0xa4,
+        );
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let error = bus
+            .set_before(&[0x05, 0, 0x40, 7, 0x14, 0], deadline)
+            .unwrap_err();
+        assert!(error.to_string().contains("timeout"));
+        assert!(bus.set(&[0x06, 0x01]).is_err());
+        assert_eq!(bus.transport.writes, 1);
+    }
+
+    #[test]
+    fn interrupted_and_partial_writes_respect_one_deadline() {
+        let frame = [0xfe, 0xfe, 0xa4, 0xe0, 0x03, 0xfd];
+        let mut sent = Vec::new();
+        let mut interrupt = true;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        write_before(&frame, deadline, "expired", |buf, _| {
+            if std::mem::take(&mut interrupt) {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            sent.extend_from_slice(&buf[..2]);
+            Ok(2)
+        })
+        .unwrap();
+        assert_eq!(sent, frame);
+
+        let mut sent = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let error = write_before(&frame, deadline, "expired", |buf, _| {
+            sent.push(buf[0]);
+            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            Ok(1)
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "expired");
+        assert_eq!(sent, [0xfe]);
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        assert!(write_before(&frame, deadline, "expired", |_, _| Ok(0)).is_err());
     }
 
     #[test]
