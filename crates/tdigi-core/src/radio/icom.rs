@@ -212,6 +212,9 @@ impl<T: Transport> Bus<T> {
         else {
             unreachable!()
         };
+        // A poll may have stopped partway through a frame. Finish it for
+        // the unsolicited queue, but never match it to this command.
+        let mut from_poll = self.parser.in_progress();
         self.transport.write_frame(&frame.encode()?, deadline)?;
         loop {
             if Instant::now() >= deadline {
@@ -221,12 +224,14 @@ impl<T: Transport> Bus<T> {
             let Some(byte) = self.transport.read_byte(deadline)? else {
                 continue;
             };
-            let Some(parsed) = self.parser.push(byte) else {
-                continue;
-            };
+            let parsed = self.parser.push(byte);
+            let idle_frame = from_poll;
+            from_poll &= self.parser.in_progress();
             let event = match parsed {
-                Parsed::Collision => self.session.collision(),
-                Parsed::Frame(frame) => self.session.receive(frame),
+                None => continue,
+                Some(Parsed::Collision) => self.session.collision(),
+                Some(Parsed::Frame(frame)) if idle_frame => Some(Event::Other(frame)),
+                Some(Parsed::Frame(frame)) => self.session.receive(frame),
             };
             match event {
                 Some(Event::Reply(reply)) => return Ok(reply),
@@ -278,4 +283,76 @@ pub(super) fn decode_level(bytes: &[u8]) -> Result<u16> {
         return Err("Invalid CI-V level. Check the radio response.".into());
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Peer(std::vec::IntoIter<u8>);
+
+    impl Transport for Peer {
+        fn write_frame(&mut self, _: &[u8], _: Instant) -> Result<()> {
+            Ok(())
+        }
+
+        fn read_byte(&mut self, _: Instant) -> Result<Option<u8>> {
+            self.0.next().map(Some).ok_or_else(|| "no reply".into())
+        }
+    }
+
+    fn interrupted(address: u8, idle: &[u8], at: usize, reply: &[u8]) -> Bus<Peer> {
+        let rest = [&idle[at..], reply].concat();
+        let mut bus = Bus::new(Peer(rest.into_iter()), address);
+        // Stop at an exact byte as if poll_broadcast reached its deadline.
+        for &byte in &idle[..at] {
+            assert_eq!(bus.parser.push(byte), None);
+        }
+        bus
+    }
+
+    #[test]
+    fn partial_idle_ack_or_rejection_cannot_settle_a_new_write() {
+        for address in [0xa4, 0xb2] {
+            for (old, actual) in [(0xfb, 0xfa), (0xfa, 0xfb)] {
+                let idle = [0xfe, 0xfe, 0xe0, address, old, 0xfd];
+                let reply = [0xfe, 0xfe, 0xe0, address, actual, 0xfd];
+                for at in 1..idle.len() {
+                    let mut bus = interrupted(address, &idle, at, &reply);
+                    let result = bus.set(&[0x05, 0, 0x40, 7, 0x14, 0]);
+                    if actual == 0xfa {
+                        assert_eq!(result.unwrap_err().to_string(), "CI-V command rejected");
+                    } else {
+                        result.unwrap();
+                    }
+                    assert_eq!(bus.next_broadcast().unwrap().body, [old]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_idle_frequency_cannot_replace_the_requested_reading() {
+        for address in [0xa4, 0xb2] {
+            let idle = [0xfe, 0xfe, 0xe0, address, 3, 0, 0x40, 7, 7, 0, 0xfd];
+            let reply = [0xfe, 0xfe, 0xe0, address, 3, 0, 0x40, 7, 0x14, 0, 0xfd];
+            for at in 1..idle.len() {
+                let mut bus = interrupted(address, &idle, at, &reply);
+                assert_eq!(
+                    civ::decode_frequency(&bus.read(&[3]).unwrap()).unwrap(),
+                    14_074_000
+                );
+                let queued = bus.next_broadcast().unwrap();
+                assert_eq!(civ::decode_frequency(&queued.body[1..]).unwrap(), 7_074_000);
+            }
+            for noise in [&[0xfe, 0u8][..], &[0xfe, 0xfe, 0xe0, 0xfd]] {
+                let mut bus = interrupted(address, noise, noise.len() - 1, &reply);
+                assert_eq!(
+                    civ::decode_frequency(&bus.read(&[3]).unwrap()).unwrap(),
+                    14_074_000
+                );
+                assert!(bus.next_broadcast().is_none());
+            }
+        }
+    }
 }

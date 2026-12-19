@@ -97,6 +97,10 @@ pub enum Parsed {
 }
 
 impl Parser {
+    pub(crate) fn in_progress(&self) -> bool {
+        self.collecting || self.preamble != 0
+    }
+
     pub fn push(&mut self, byte: u8) -> Option<Parsed> {
         if byte == JAM {
             *self = Self::default();

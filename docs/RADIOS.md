@@ -106,6 +106,10 @@ fn read_dial(port: &str, baud: u32) -> tdigi_core::Result<u64> {
 - Commands have a two-second deadline and no retries. A timed-out write
   may have reached the radio. Reconnect and resynchronize before reading back
   state after a timeout, collision or transport error.
+- A frame already started by an idle poll goes to the unsolicited queue
+  even if it finishes during a command. CI-V has no transaction ID. A
+  response that shares its preamble with stray idle bytes can therefore
+  cause a timeout.
 - Linux tests use simulated byte streams, a pseudo-terminal and TCP loopback.
   Run `cargo test --locked -p tdigi-core --lib radio::ic705`. No physical
   IC-705, firmware version, USB connection, audio route or RF operation has
