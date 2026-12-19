@@ -18,7 +18,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | --- | --- |
 | Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92), [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106), [#122](https://github.com/EdmundLimBoEn/tdigi/pull/122) |
 | Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75), [#110](https://github.com/EdmundLimBoEn/tdigi/pull/110), [#111](https://github.com/EdmundLimBoEn/tdigi/pull/111), [#118](https://github.com/EdmundLimBoEn/tdigi/pull/118), [#124](https://github.com/EdmundLimBoEn/tdigi/pull/124) |
-| Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112), [#116](https://github.com/EdmundLimBoEn/tdigi/pull/116), [#121](https://github.com/EdmundLimBoEn/tdigi/pull/121), [#125](https://github.com/EdmundLimBoEn/tdigi/pull/125) |
+| Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112), [#116](https://github.com/EdmundLimBoEn/tdigi/pull/116), [#121](https://github.com/EdmundLimBoEn/tdigi/pull/121), [#125](https://github.com/EdmundLimBoEn/tdigi/pull/125), [#128](https://github.com/EdmundLimBoEn/tdigi/pull/128) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113), [#119](https://github.com/EdmundLimBoEn/tdigi/pull/119) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
 | Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120), [#123](https://github.com/EdmundLimBoEn/tdigi/pull/123), [#126](https://github.com/EdmundLimBoEn/tdigi/pull/126), [#127](https://github.com/EdmundLimBoEn/tdigi/pull/127) |
@@ -208,6 +208,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#125 Final replay audio failures](https://github.com/EdmundLimBoEn/tdigi/pull/125) | `7a47238` | 372 | 308 / 63 / 380 | 84 stress replays passed. Four controller runs retained their CW decode, showed both simulated close failures and cleared the errors on success. |
 | [#126 WSJT-X Status delivery](https://github.com/EdmundLimBoEn/tdigi/pull/126) | `7a47238` | 374 | 306 / 67 / 382 | At the UDP size limit both Decodes arrived. One byte over caused two Status retries and no misattributed Decodes. |
 | [#127 Enabling UDP mid-session](https://github.com/EdmundLimBoEn/tdigi/pull/127) | `7a47238` | 371 | 306 / 64 / 379 | Five loopback cases passed 25 repetitions, including replay, stale receivers and reversed receiver order. |
+| [#128 Damaged replay files](https://github.com/EdmundLimBoEn/tdigi/pull/128) | `7a47238` | 375 | 311 / 63 / 383 | All 512 cases kept the valid prefix. CLI replay recovered the preceding FT8 slot and reported both kinds of truncation. |
 
 ## Progress
 
@@ -1827,9 +1828,36 @@ and the full JavaScript suite. Individual PRs give the test counts.
   were locked. The old #70 applied the selection even though the window
   was closing. The new test cancels it and keeps the revision unchanged.
   Verifying the desktop command with both guards in place.
+- **19 Dec, desktop close and KiwiSDR negotiation.** Tested the guarded
+  close command under Xvfb with a stalled helper. The prior #70 took
+  5.007 s and committed the cancelled settings. All ten revised trials
+  kept revision zero and reaped the helper. Closing returned in 28–46 µs,
+  excluding startup and cleanup. Separately, both receivers connected
+  when the primary offered 20,250 or 24,000 Hz. An initial 12 kHz offer
+  rejected the wide passband while CW kept running. Six trials of all
+  four rate scenarios passed.
+- **19 Dec, combining receive plans.** With #78, #81 and #99 together,
+  hiding FT4 on the second receiver produced two FT8 plans on 20, 40
+  and 160 m. The extra receiver's original FT4 dial was lost before
+  the new band was resolved. Checking independent CLI behavior and
+  working-frequency overrides. The primary rate correction also means
+  the #99 preview test should accept +4 kHz at 24 kHz and continue to
+  reject it on a 12 kHz extra receiver.
+- **19 Dec, #128.** Verified 8,096,657 valid pairs, nonfinite values in
+  either component, odd-byte and whole-sample truncation, cancellation
+  and later growth. A paused CLI replay now fails on a whole-sample
+  short read in both formats. Same-length edits can still go undetected.
+  The latest #98 and #125 revisions also passed all ten hosted jobs.
+- **19 Dec, combined KiwiSDR trial.** A regression preview failed before
+  checking companions on the target band. After checking, all ten
+  previews matched, including two custom working frequencies. Across
+  ten combined branches, 61 core and 17 CLI tests passed, as did
+  strict CLI Clippy, four rate trials and 24 slot-consent checks. The
+  trial used a temporary source export. Its combined history is not
+  part of any PR.
 
 ## Next
 
-Finish the replay IQ checks and fresh suites for #80, #108 and #59.
-Continue with the mono input level and partial network reads, then the
-remaining speaker, KiwiSDR and desktop cancellation tests.
+Finish the updated #80 and #108 checks. Verify mono input levels and
+partial network reads, then the desktop and KiwiSDR changes. Check #81
+independently with CLI mode flags and a saved explicit receiver plan.
