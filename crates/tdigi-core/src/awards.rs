@@ -223,8 +223,10 @@ impl AwardIndex {
             return id;
         }
         let id = self.labels.len();
-        self.labels.insert(label.into(), id);
-        id
+        *self
+            .labels
+            .entry(label.to_ascii_uppercase().into_boxed_str())
+            .or_insert(id)
     }
 
     pub fn status(&self, dxcc: u16, band: &str, mode: &str) -> AwardStatus {
@@ -435,6 +437,14 @@ mod tests {
             )
             .unwrap();
 
+        // Saved logbooks can contain raw labels that have not gone through merge.
+        store.sources.insert(
+            "legacy".into(),
+            vec![
+                qso("9V1GG", "15m", "ft4", true),
+                qso("9V1HH", "6m", "cW", false),
+            ],
+        );
         let index = store.index();
         for code in [381, 291, 0] {
             for band in ["20m", "40M", "15m", "6m"] {
@@ -449,5 +459,7 @@ mod tests {
         }
         drop(store);
         assert!(index.status(381, "40m", "FT8").band_mode_confirmed);
+        assert!(index.status(381, "15M", "FT4").band_mode_confirmed);
+        assert!(index.status(381, "6m", "cw").band_mode_worked);
     }
 }
