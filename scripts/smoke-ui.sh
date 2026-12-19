@@ -22,10 +22,28 @@ while (( $# )); do
   esac
 done
 if [[ -z "$app" ]]; then
-  cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol,soapy
-  app="$root/target/release/tdigi-desktop"
+  # Cargo may place this build outside the checkout, leaving an older local binary.
+  app="$(
+    cargo +1.100.1 build --locked --release -p tdigi-app --features custom-protocol,soapy \
+      --message-format=json-render-diagnostics | python3 -c '
+import json, sys
+apps = [
+    item["executable"] for item in map(json.loads, sys.stdin)
+    if item["reason"] == "compiler-artifact"
+    and item["target"]["name"] == "tdigi-desktop"
+    and "bin" in item["target"]["kind"]
+    and item["executable"]
+]
+if len(apps) != 1:
+    sys.exit("Expected one tdigi-desktop executable from Cargo.")
+print(apps[0])
+'
+  )"
 fi
-[[ -x "$app" ]]
+if [[ ! -f "$app" || ! -x "$app" ]]; then
+  printf 'Cannot run desktop executable %s\n' "$app" >&2
+  exit 1
+fi
 command -v xvfb-run xauth xdotool dbus-run-session python3 c++ import identify convert
 if [[ -z "$fixture" ]]; then command -v jt9 ft8sim cc; fi
 tmp="$(mktemp -d)"
