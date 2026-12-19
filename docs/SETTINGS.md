@@ -78,7 +78,7 @@ follow TDIGI live. It is off by default and imported files cannot turn it on.
 Messages sent: Heartbeat (0) every 15 s and on enable, Status (1) before a
 client's first decode, on dial/mode change and with every heartbeat, Decode (2)
 for every FT8/FT4 decode (`~` / `+`; replays are flagged off-air), Close (6)
-when output is turned off, reconfigured or a session ends, and QSO Logged (5)
+when output stops, a session ends or the target or ID changes, and QSO Logged (5)
 plus Logged ADIF (12) when a contact is logged through the `wsjtx_log_qso`
 command. Each FT8/FT4 slice is its own client: the first slice in a session uses
 the client ID and later ones add `-2`, `-3`… so listeners keep per-band state.
@@ -88,6 +88,11 @@ CW, RTTY, PSK31, Olivia and JS8 decodes are not sent; WSJT-X listeners cannot
 parse them. TDIGI never reads datagrams sent back (Reply, Halt Tx, Free Text,
 Location…), so click-to-call from GridTracker does nothing. Status TX fields are
 always "not transmitting".
+
+When you change the target or client ID, TDIGI sends Close using the previous
+target and multicast TTL before announcing the new configuration. Changing
+only the TTL keeps the client IDs and refreshes Heartbeat and Status with
+the new TTL.
 
 Each client starts with a Heartbeat. If the first one fails locally,
 TDIGI skips that client's dependent packets and tries the Heartbeat again
