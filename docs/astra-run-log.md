@@ -21,7 +21,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112), [#116](https://github.com/EdmundLimBoEn/tdigi/pull/116), [#121](https://github.com/EdmundLimBoEn/tdigi/pull/121) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113), [#119](https://github.com/EdmundLimBoEn/tdigi/pull/119) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
-| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120) |
+| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120), [#123](https://github.com/EdmundLimBoEn/tdigi/pull/123) |
 
 ### When combining changes
 
@@ -142,7 +142,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#86 Detect gaps when audio resumes](https://github.com/EdmundLimBoEn/tdigi/pull/86) | `7a47238` | 372 | 306 / 63 / 380 | Virtual ALSA input and serial peer. A 1.85 s pause now stops capture. A 250 ms pause and continuous input finish normally. |
 | [#87 Check SoapySDR after activation](https://github.com/EdmundLimBoEn/tdigi/pull/87) | `7a47238` | 370 | 306 / 63 / 378 | Startup and retune refused both wrong settings. All 18 bad CLI readbacks closed the device without reading IQ. |
 | [#88 Serialize QRZ profile changes](https://github.com/EdmundLimBoEn/tdigi/pull/88) | `7a47238` | 372 | 306 / 65 / 380 | Seven two-process race cases, two private Linux keyring tests and 10,000 altered error messages passed. No public QRZ connection. |
-| [#89 Announce WSJT-X slice IDs](https://github.com/EdmundLimBoEn/tdigi/pull/89) | `7a47238` | 372 | 306 / 65 / 380 | Two loopback IDs over two sessions. All nine focused checks passed, including 60 loaded repetitions of the packet-order regression. |
+| [#89 WSJT-X receiver announcements](https://github.com/EdmundLimBoEn/tdigi/pull/89) | `7a47238` | 374 | 306 / 67 / 382 | Forced the first secondary Heartbeat to fail on Linux. Only a successful retry unlocked further reports. All 240 loaded checks passed. |
 | [#90 Hyphenated Hamlib modes](https://github.com/EdmundLimBoEn/tdigi/pull/90) | `7a47238` | 372 | 308 / 63 / 380 | 11 real Hamlib dummy round trips. Main failed 10. All 11 rigctld tests passed with the optional daemon test enabled. |
 | [#91 Quiet RTTY](https://github.com/EdmundLimBoEn/tdigi/pull/91) | `7a47238` | 371 | 307 / 63 / 379 | Minimodem replay recovered the full text at 0, −40 and −80 dB. Silence stayed empty. All 47 negative controls passed. |
 | [#92 Guarded rigctld PTT](https://github.com/EdmundLimBoEn/tdigi/pull/92) | `7a47238` | 375 | 311 / 63 / 383 | All 405 malformed replies blocked keying and allowed release. A Hamlib dummy rig passed 100 additional on/off cycles. |
@@ -176,6 +176,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#120 Unicode WSJT-X IDs](https://github.com/EdmundLimBoEn/tdigi/pull/120) | `7a47238` | 372 | 307 / 64 / 380 | Rust and JavaScript agreed on 2,264 IDs. Wire checks retained all 128 bytes of a 32-symbol base and the full secondary suffix. |
 | [#121 KiwiSDR confidence upgrades](https://github.com/EdmundLimBoEn/tdigi/pull/121) | `7a47238` | 371 | 307 / 63 / 379 | Two loopback receivers reproduced suppression of a confident FT4 reply. Opposite order, equal confidence and a unique final decode passed. |
 | [#122 Rigctld reply boundaries](https://github.com/EdmundLimBoEn/tdigi/pull/122) | `7a47238` | 372 | 308 / 63 / 380 | A mixed reply left 15,000 Hz in the socket as the next dial. All 888 follow-up reads and 1,000 dummy-daemon state reads passed. |
+| [#123 WSJT-X timing conversion](https://github.com/EdmundLimBoEn/tdigi/pull/123) | `7a47238` | 372 | 308 / 63 / 380 | The reader and writer matched Qt on all 32,768 packets, including overflow boundaries and tiny offsets. |
 
 ## Progress
 
@@ -1653,9 +1654,30 @@ and the full JavaScript suite. Individual PRs give the test counts.
   dial. All 22 slots completed with zero drops, failures or clipping.
   Tested a shared dial separately at startup on a loopback rtl_tcp
   receiver. Default bands and KiwiSDR presets are unchanged.
+- **19 Dec, WSJT-X interoperability.** #123 rejects a time offset if
+  the receiver's float conversion would produce infinity. The original
+  parser and encoder each disagreed with Qt on 14,726 inputs in a
+  32,768-packet trial. The accepted values keep their original bits.
+  Used Qt on Linux with synthetic packets and no external listener.
+- **19 Dec, WSJT-X announcements.** Revised #89 after a real local
+  socket error showed that a planned Heartbeat could allow Status and
+  Decode through even when the initial send failed. The listener now
+  gets the retried Heartbeat first. Independent IDs remain usable.
+  Passed all 11 sender tests and 80 loaded repetitions of three checks.
+- **19 Dec, replay input.** Reproduced two losses at a damaged IQ pair.
+  The reader discards earlier good samples in its last read, and a hard
+  error skips complete slots held in the USB filter. A trial for #80
+  recovered four messages from 15 seconds with real jt9. A recording
+  one sample short yielded only the first FT4 message. Checking the
+  reader separately with truncation and malformed pairs.
+- **19 Dec, mono capture.** An attenuated FT4 fixture disappeared at a
+  WAV peak of six counts. Compensating for the removed sideband restored
+  it at 12 counts. Unconditional doubling clipped 22,499 samples on a
+  bounded two-tone input. Capping gain per slot avoided this clipping.
+  Testing more levels before proposing the change.
 
 ## Next
 
-Verify the revised KiwiSDR fixture first because it explains three
-independent macOS failures. Continue with Qt timing, the WSJT-X initial
-heartbeat, Listen Off and the packaging source download.
+Complete #61 and #98 verification, then check AppImage source retrieval,
+replay audio errors and WSJT-X sender failures. Continue damaged IQ
+replay and mono input checks. Record any integration limits separately.
