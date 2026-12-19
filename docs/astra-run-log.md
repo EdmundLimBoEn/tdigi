@@ -21,7 +21,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112), [#116](https://github.com/EdmundLimBoEn/tdigi/pull/116), [#121](https://github.com/EdmundLimBoEn/tdigi/pull/121), [#125](https://github.com/EdmundLimBoEn/tdigi/pull/125) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113), [#119](https://github.com/EdmundLimBoEn/tdigi/pull/119) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
-| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120), [#123](https://github.com/EdmundLimBoEn/tdigi/pull/123), [#126](https://github.com/EdmundLimBoEn/tdigi/pull/126) |
+| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120), [#123](https://github.com/EdmundLimBoEn/tdigi/pull/123), [#126](https://github.com/EdmundLimBoEn/tdigi/pull/126), [#127](https://github.com/EdmundLimBoEn/tdigi/pull/127) |
 
 ### When combining changes
 
@@ -36,7 +36,7 @@ branches. No PRs have been merged.
   source address checks in the CI-V parser. A failed CI-V check, a
   changed mode or dial, and a lost clock must all invalidate pending
   audio before #80 can submit a final slot.
-- **WSJT-X (#55, #69, #89, #126).** #55 moves the broadcaster and its tests
+- **WSJT-X (#55, #69, #89, #126, #127).** #55 moves the broadcaster and its tests
   into core. Keep #69’s queued messages separate from the wake-up channel.
   On CLI exit, drain the queue before sending Close for each ID. Disabling
   reporting during a session still discards queued data for that listener.
@@ -46,7 +46,9 @@ branches. No PRs have been merged.
   active identities. Check both contact packet types after reversing
   the receiver order (#114). On a local Status failure (#126), clear
   only the affected receiver’s Status. Keep a successful Heartbeat on
-  record and wait for a valid Status before the next Decode.
+  record and wait for a valid Status before the next Decode. When sharing
+  starts during reception (#127), use current receiver states in session
+  order to announce even the quiet receivers.
 - **Audio (#68, #73, #98, #125).** Retain both the replay drain and bounded driver
   shutdown. Remove the obsolete `stream_thread` field from the extracted
   replay test helper. Apply #98’s final Off or mute while the decoder
@@ -205,6 +207,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#124 AppImage source downloads](https://github.com/EdmundLimBoEn/tdigi/pull/124) | `7a47238` | 370 | 306 / 63 / 378 | Reproduced curl exit 92 with a local TLS peer. One HTTP/1.1 fallback recovered the pinned archive. Bad bytes and missing licenses still failed. |
 | [#125 Final replay audio failures](https://github.com/EdmundLimBoEn/tdigi/pull/125) | `7a47238` | 372 | 308 / 63 / 380 | 84 stress replays passed. Four controller runs retained their CW decode, showed both simulated close failures and cleared the errors on success. |
 | [#126 WSJT-X Status delivery](https://github.com/EdmundLimBoEn/tdigi/pull/126) | `7a47238` | 374 | 306 / 67 / 382 | At the UDP size limit both Decodes arrived. One byte over caused two Status retries and no misattributed Decodes. |
+| [#127 Enabling UDP mid-session](https://github.com/EdmundLimBoEn/tdigi/pull/127) | `7a47238` | 371 | 306 / 64 / 379 | Five loopback cases passed 25 repetitions, including replay, stale receivers and reversed receiver order. |
 
 ## Progress
 
@@ -1787,9 +1790,46 @@ and the full JavaScript suite. Individual PRs give the test counts.
   seven commands through. The new budget stopped after three. These
   were private loopback trials. Already accepted commands remain in
   effect. Full verification is pending.
+- **19 Dec, [#127](https://github.com/EdmundLimBoEn/tdigi/pull/127).**
+  With UDP initially off, the old sender missed the receiver state and
+  could mark a live FT4 decode as off-air. Enabling sharing now announces
+  quiet receivers in session order and skips stale slices. A listener
+  received both dials before the first decode and preserved the FT4 ID.
+  Five loopback cases passed 25 times on one CPU. No historical contacts
+  are sent. The bounded queue can still saturate.
+- **19 Dec, hosted checks.** All ten passed on #61 and #124. The
+  existing failures on #52, #87 and #101 share the separate KiwiSDR
+  fixture issue. The AppImage builds on #98 and #125 were still running.
+- **19 Dec, receiver boundaries.** A combined KiwiSDR backoff and a
+  1 Hz tuning change bypassed the first #80 guard. The new check gives
+  the tuning fault priority. Twelve malformed or changed clock and dial
+  cases passed. Two loopback tests also passed ten repetitions. A scratch
+  combination of the updated #59 and #80 with #57, #65, #79, #86, #101,
+  #119 and three pending receive fixes passed 39 focused tests, the
+  incomplete-read and late-byte trials, 15 interrupted setups, the
+  command deadline test, six serial scenarios and strict Clippy.
+  With #57 and #86, the stalled-input test must use the shared failure
+  cell. A separate ALSA restart simulation confirmed #86 kept resumed
+  samples off the old clock in all eight trials.
+- **19 Dec, retuning speakers.** An interrupted callback could play a
+  fresh frame before prefill. A second retune could discard all 240 new
+  frames along with 320 old ones. Both races reproduced in the actual
+  consumer code. Debug and optimized checks each preserved 554,400
+  stereo pairs over 240 retunes after the fix. Physical audio is untested.
+- **19 Dec, KiwiSDR profiles.** Two spellings of one IP address could
+  request additional receiver slots without consent. Twenty-four saved
+  profile checks now distinguish shared hosts from exact password
+  endpoints. Separately, a wide 30 m primary was checked at 12 kHz
+  when another receiver was configured. Both 20,250 and 24,000 Hz
+  failed before the first connection. Testing the narrow-server case.
+- **19 Dec, closing Settings.** A single KiwiSDR selection could trigger
+  the first JS8 helper check while the controller and TX configuration
+  were locked. The old #70 applied the selection even though the window
+  was closing. The new test cancels it and keeps the revision unchanged.
+  Verifying the desktop command with both guards in place.
 
 ## Next
 
-Finish mid-session WSJT-X and replay IQ checks, then verify the additional
-#80, #108 and #59 changes. Check mono decoder gain with real fixtures and
-recheck interrupted rtl_tcp streams.
+Finish the replay IQ checks and fresh suites for #80, #108 and #59.
+Continue with the mono input level and partial network reads, then the
+remaining speaker, KiwiSDR and desktop cancellation tests.
