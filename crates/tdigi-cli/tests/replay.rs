@@ -730,8 +730,7 @@ fn generate_wide_spectrum_fixture() {
 }
 
 #[cfg(unix)]
-#[test]
-fn js8_checksum_rejection_is_diagnostic_only() {
+fn js8_replay(seconds: u64) -> std::process::Output {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let script = |name: &str, body: &str| {
@@ -770,7 +769,7 @@ esac
     );
     fs::File::create(dir.path().join("input.cf32"))
         .unwrap()
-        .set_len(30 * 24_000 * 8)
+        .set_len(seconds * 24_000 * 8)
         .unwrap();
     let config = dir.path().join("test.yaml");
     fs::write(
@@ -784,17 +783,48 @@ source:
   freq_hz: 14071000
   start_utc: "2026-12-04T12:00:00Z"
 slices:
-  - {name: js8, mode: JS8Call, offset_hz: 7000, decoder: js8call}
+  - {name: "js8\nweak", mode: JS8Call, offset_hz: 7000, decoder: js8call}
 "#,
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+    Command::new(env!("CARGO_BIN_EXE_tdigi"))
         .args(["m1", "replay", "--config"])
         .arg(config)
         .env("TDIGI_JS8", decoder)
         .env("TDIGI_JS8_TEXT", text)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn js8_incomplete_header_is_marked_on_stderr() {
+    let output = js8_replay(15);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1);
+    assert!(
+        stdout.trim_end().ends_with("JS8Call K1ABC: K2ABC MSG"),
+        "{stdout}"
+    );
+    let mut warnings = stderr
+        .lines()
+        .filter(|line| line.starts_with("Incomplete JS8"));
+    let warning = warnings.next().expect("missing partial message warning");
+    assert!(
+        warning.contains(r"js8\nweak")
+            && warning.contains("12:00:00")
+            && warning.contains("1500 Hz"),
+        "{warning}"
+    );
+    assert_eq!(warnings.next(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn js8_checksum_rejection_is_diagnostic_only() {
+    let output = js8_replay(30);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(
@@ -803,4 +833,5 @@ slices:
         String::from_utf8_lossy(&output.stdout)
     );
     assert!(stderr.contains("rejected JS8 checksum"), "{stderr}");
+    assert!(!stderr.contains("Incomplete JS8"), "{stderr}");
 }

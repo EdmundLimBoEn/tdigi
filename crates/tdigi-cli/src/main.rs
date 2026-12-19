@@ -450,7 +450,7 @@ fn run(cli: Cli) -> Result<()> {
                             let _ = writeln!(
                                 std::io::stderr().lock(),
                                 "Incomplete JS8 message on {} at {} ({} Hz).",
-                                decode.slice,
+                                decode.slice.escape_debug(),
                                 decode.slot_utc,
                                 decode.df_hz
                             );
