@@ -11,6 +11,7 @@
 
 use serde::Serialize;
 use std::{
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     sync::{
         Arc, Mutex,
@@ -91,12 +92,19 @@ struct Identity {
     announced: Option<(u64, Mode)>,
 }
 
-/// Pure ordering and identity logic; returns the datagrams to send.
+#[derive(Debug, PartialEq, Eq)]
+enum FirstHeartbeat {
+    Planned,
+    Sent,
+}
+
+/// The worker sends each batch before planning the next one.
 #[derive(Debug, Default)]
 pub struct Planner {
     config: Option<Config>,
     live: bool,
     identities: Vec<Identity>,
+    heartbeats: HashMap<String, FirstHeartbeat>,
 }
 
 impl Planner {
@@ -117,6 +125,9 @@ impl Planner {
     fn close_all(&mut self, out: &mut Vec<Outgoing>) {
         if let Some(config) = &self.config {
             for id in self.clients() {
+                if !self.heartbeats.contains_key(&id) {
+                    continue;
+                }
                 out.push(Outgoing {
                     target: config.target,
                     id,
@@ -125,6 +136,7 @@ impl Planner {
             }
         }
         self.identities.clear();
+        self.heartbeats.clear();
     }
 
     pub fn configure(&mut self, config: Option<Config>) -> Vec<Outgoing> {
@@ -168,14 +180,8 @@ impl Planner {
         let mut out = Vec::new();
         if !self.identities.is_empty() {
             self.close_all(&mut out);
-            if let Some(config) = &self.config {
-                // The base id stays announced while output is enabled.
-                out.push(Outgoing {
-                    target: config.target,
-                    id: config.client_id.clone(),
-                    message: self.heartbeat_message(),
-                });
-            }
+            // The base id stays announced while output is enabled.
+            out.extend(self.heartbeat());
         }
         out
     }
@@ -237,20 +243,13 @@ impl Planner {
         if !after_heartbeat && identity.announced == Some(current) {
             return;
         }
-        let target = self.config.as_ref().expect("configured").target;
-        // The reference server reads version and revision only on an ID's first packet.
-        // The base ID was announced on enable, and refreshes cover every ID.
-        if !after_heartbeat && index != 0 && identity.announced.is_none() {
-            out.push(Outgoing {
-                target,
-                id: identity.id.clone(),
-                message: self.heartbeat_message(),
-            });
-        }
+        let id = identity.id.clone();
+        let message = self.status_message(identity);
+        self.queue_heartbeat(&id, false, out);
         out.push(Outgoing {
-            target,
-            id: identity.id.clone(),
-            message: self.status_message(identity),
+            target: self.config.as_ref().expect("configured").target,
+            id,
+            message,
         });
         self.identities[index].announced = Some(current);
     }
@@ -298,26 +297,42 @@ impl Planner {
         out
     }
 
-    fn heartbeat_message(&self) -> Message {
-        Message::Heartbeat(Heartbeat {
-            max_schema: encode::MAX_SCHEMA,
-            version: env!("CARGO_PKG_VERSION").into(),
-            revision: option_env!("TDIGI_REVISION").unwrap_or("").into(),
-        })
+    fn queue_heartbeat(&mut self, id: &str, refresh: bool, out: &mut Vec<Outgoing>) {
+        if !refresh && self.heartbeats.contains_key(id) {
+            return;
+        }
+        self.heartbeats
+            .entry(id.to_owned())
+            .or_insert(FirstHeartbeat::Planned);
+        out.push(Outgoing {
+            target: self.config.as_ref().expect("configured").target,
+            id: id.to_owned(),
+            message: Message::Heartbeat(Heartbeat {
+                max_schema: encode::MAX_SCHEMA,
+                version: env!("CARGO_PKG_VERSION").into(),
+                revision: option_env!("TDIGI_REVISION").unwrap_or("").into(),
+            }),
+        });
+    }
+
+    fn heartbeat_result(&mut self, id: &str, sent: bool) {
+        let Some(first) = self.heartbeats.get_mut(id) else {
+            return;
+        };
+        if sent {
+            *first = FirstHeartbeat::Sent;
+        } else if *first == FirstHeartbeat::Planned {
+            self.heartbeats.remove(id);
+            if let Some(identity) = self.identities.iter_mut().find(|i| i.id == id) {
+                identity.announced = None;
+            }
+        }
     }
 
     pub fn heartbeat(&mut self) -> Vec<Outgoing> {
         let mut out = Vec::new();
-        let Some(config) = &self.config else {
-            return out;
-        };
-        let target = config.target;
         for id in self.clients() {
-            out.push(Outgoing {
-                target,
-                id,
-                message: self.heartbeat_message(),
-            });
+            self.queue_heartbeat(&id, true, &mut out);
         }
         for index in 0..self.identities.len() {
             self.announce(index, true, &mut out);
@@ -334,18 +349,20 @@ impl Planner {
             .iter()
             .find(|i| i.mode == qso.mode)
             .map_or_else(|| config.client_id.clone(), |i| i.id.clone());
-        vec![
-            Outgoing {
-                target: config.target,
-                id: id.clone(),
-                message: qso.message(),
-            },
-            Outgoing {
-                target: config.target,
-                id,
-                message: Message::LoggedAdif(qso.adif(env!("CARGO_PKG_VERSION"))),
-            },
-        ]
+        let target = config.target;
+        let mut out = Vec::new();
+        self.queue_heartbeat(&id, false, &mut out);
+        out.push(Outgoing {
+            target,
+            id: id.clone(),
+            message: qso.message(),
+        });
+        out.push(Outgoing {
+            target,
+            id,
+            message: Message::LoggedAdif(qso.adif(env!("CARGO_PKG_VERSION"))),
+        });
+        out
     }
 }
 
@@ -507,10 +524,9 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<WsjtxStatus>>, interval: D
             }
             Err(RecvTimeoutError::Disconnected) => (planner.configure(None), true),
         };
-        let desired = planner.config().map(|c| (c.target, c.multicast_ttl));
-        send_all(&mut socket, outgoing, desired, &status);
+        send_all(&mut socket, outgoing, &mut planner, &status);
         status.lock().unwrap().clients = planner.clients();
-        if desired.is_none() {
+        if planner.config().is_none() {
             socket = None;
         }
         if stop {
@@ -524,10 +540,19 @@ type OpenSocket = (SocketAddr, u8, UdpSocket);
 fn send_all(
     socket: &mut Option<OpenSocket>,
     outgoing: Vec<Outgoing>,
-    desired: Option<(SocketAddr, u8)>,
+    planner: &mut Planner,
     status: &Mutex<WsjtxStatus>,
 ) {
+    let desired = planner.config().map(|c| (c.target, c.multicast_ttl));
     for datagram in outgoing {
+        // The reference listener reads the version only from the first packet.
+        // Close belongs to the previous client even if its ID is reused.
+        if !matches!(datagram.message, Message::Heartbeat(_) | Message::Close)
+            && planner.heartbeats.get(&datagram.id) != Some(&FirstHeartbeat::Sent)
+        {
+            status.lock().unwrap().dropped += 1;
+            continue;
+        }
         // Close datagrams for a previous target keep that socket's TTL.
         let ttl = match desired {
             Some((target, ttl)) if target == datagram.target => ttl,
@@ -545,9 +570,17 @@ fn send_all(
                     *socket = Some((datagram.target, ttl, opened));
                 }
                 let (_, _, udp) = socket.as_ref().expect("socket open");
-                udp.send_to(&bytes, datagram.target)
-                    .map_err(|e| e.to_string())
+                let sent = udp
+                    .send_to(&bytes, datagram.target)
+                    .map_err(|e| e.to_string())?;
+                if sent != bytes.len() {
+                    return Err(format!("WSJT-X UDP sent {sent} of {} bytes", bytes.len()));
+                }
+                Ok(())
             });
+        if matches!(datagram.message, Message::Heartbeat(_)) {
+            planner.heartbeat_result(&datagram.id, result.is_ok());
+        }
         let mut status = status.lock().unwrap();
         match result {
             Ok(_) => {

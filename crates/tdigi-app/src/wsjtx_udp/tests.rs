@@ -416,6 +416,94 @@ fn assert_status(bytes: &[u8], id: &str, dial_hz: u64) {
     assert_eq!(&payload[..8], &dial_hz.to_be_bytes());
 }
 
+fn send_with_heartbeat_error(
+    mut packets: Vec<Outgoing>,
+    planner: &mut Planner,
+    fail: Option<&str>,
+    counts: (u64, u64, u64),
+) {
+    if let Some(id) = fail {
+        let beat = packets
+            .iter_mut()
+            .find_map(|packet| match &mut packet.message {
+                Message::Heartbeat(beat) if packet.id == id => Some(beat),
+                _ => None,
+            })
+            .expect("initial or periodic Heartbeat");
+        beat.revision = "x".repeat(encode::MAX_DATAGRAM);
+    }
+    let stats = Mutex::new(WsjtxStatus::default());
+    send_all(&mut None, packets, planner, &stats);
+    let stats = stats.into_inner().unwrap();
+    assert_eq!((stats.sent, stats.errors, stats.dropped), counts);
+}
+
+fn local_receiver() -> UdpSocket {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    socket
+}
+
+#[test]
+fn failed_initial_heartbeat_is_retried_before_a_logged_contact() {
+    let listener = local_receiver();
+    let mut p = Planner::default();
+    let initial = p.configure(Some(config(listener.local_addr().unwrap())));
+    send_with_heartbeat_error(initial, &mut p, Some("TDIGI"), (0, 1, 0));
+    send_with_heartbeat_error(p.logged(&qso()), &mut p, Some("TDIGI"), (0, 1, 2));
+    send_with_heartbeat_error(p.logged(&qso()), &mut p, None, (3, 0, 0));
+    assert_heartbeat(&receive(&listener), "TDIGI");
+    assert_eq!(header(&receive(&listener)).1, 5);
+    assert_eq!(header(&receive(&listener)).1, 12);
+}
+
+#[test]
+fn failed_initial_heartbeat_blocks_only_its_own_packets_until_retry() {
+    let listener = local_receiver();
+    let mut p = Planner::default();
+    let initial = p.configure(Some(config(listener.local_addr().unwrap())));
+    send_with_heartbeat_error(initial, &mut p, None, (1, 0, 0));
+    send_with_heartbeat_error(p.slice("a", 14_074_000, Mode::Ft8), &mut p, None, (1, 0, 0));
+    assert_heartbeat(&receive(&listener), "TDIGI");
+    assert_status(&receive(&listener), "TDIGI", 14_074_000);
+
+    let next = decode("b", 14_080_000, Mode::Ft4, "CQ K1ABC FN42");
+    let fault = Some("TDIGI-2");
+    send_with_heartbeat_error(p.decode(&next), &mut p, fault, (0, 1, 2));
+    send_with_heartbeat_error(p.heartbeat(), &mut p, fault, (2, 1, 1));
+    assert_heartbeat(&receive(&listener), "TDIGI");
+    assert_status(&receive(&listener), "TDIGI", 14_074_000);
+    send_with_heartbeat_error(p.decode(&next), &mut p, None, (3, 0, 0));
+    assert_heartbeat(&receive(&listener), "TDIGI-2");
+    assert_status(&receive(&listener), "TDIGI-2", 14_080_000);
+    assert_eq!(
+        parse_decode(&receive(&listener)).unwrap().unwrap().id,
+        "TDIGI-2"
+    );
+
+    // A failed refresh cannot undo the first successful Heartbeat.
+    send_with_heartbeat_error(p.heartbeat(), &mut p, fault, (3, 1, 0));
+    assert_heartbeat(&receive(&listener), "TDIGI");
+    assert_status(&receive(&listener), "TDIGI", 14_074_000);
+    assert_status(&receive(&listener), "TDIGI-2", 14_080_000);
+    send_with_heartbeat_error(p.decode(&next), &mut p, None, (1, 0, 0));
+    assert_eq!(
+        parse_decode(&receive(&listener)).unwrap().unwrap().id,
+        "TDIGI-2"
+    );
+
+    let other = local_receiver();
+    let moved = p.configure(Some(config(other.local_addr().unwrap())));
+    send_with_heartbeat_error(moved, &mut p, Some("TDIGI"), (4, 1, 1));
+    assert_eq!(header(&receive(&listener)).1, 6);
+    assert_eq!(header(&receive(&listener)).1, 6);
+    assert_heartbeat(&receive(&other), "TDIGI-2");
+    assert_status(&receive(&other), "TDIGI-2", 14_080_000);
+    assert_eq!(kinds(&p.configure(None)), pairs(&[("TDIGI-2", 6)]));
+}
+
 #[test]
 fn loopback_initial_heartbeat_precedes_status_and_decode_for_each_id() {
     let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
