@@ -1163,6 +1163,145 @@ fn stale_writer_can_reload_and_reapply() {
 }
 
 #[test]
+fn reload_preserves_legacy_receiver_through_first_apply() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let legacy = temp.path().join("last-receiver.json");
+    let imported = temp.path().join("import.yaml");
+    let decoder = temp.path().join("local-jt9");
+    let saved = serde_json::json!({
+        "version": 2, "slice_layout": {"kind": "yaml_import"},
+        "path": imported, "decoder_fallback": decoder,
+        "config": {"swl": true,
+            "source": {"type": "rtl_tcp", "endpoint": "127.0.0.1:1234", "rate": 240000,
+                "freq_hz": 7010000, "receiver_profile": "tuner", "gain": "auto"},
+            "slices": [
+                {"name": "custom-ft8", "mode": "FT8", "offset_hz": 64000, "decoder": "jt9"},
+                {"name": "custom-ft4", "mode": "FT4", "offset_hz": 37500, "decoder": "jt9"}
+            ]}
+    });
+    fs::write(&legacy, saved.to_string()).unwrap();
+    let check_receiver = |settings: &Settings| {
+        assert_eq!(settings.imported_config.as_ref(), Some(&imported));
+        assert_eq!(settings.decode.fallback_path.as_ref(), Some(&decoder));
+        let config = settings.runtime().unwrap();
+        let rtl = config.source.rtl_config().unwrap();
+        assert_eq!(rtl.endpoint, "127.0.0.1:1234");
+        assert_eq!(rtl.rf_center_hz, 7_010_000);
+        assert_eq!(serde_json::json!(config.slices), saved["config"]["slices"]);
+    };
+    let controller = Controller::default().with_settings_smoke(true);
+    controller.configure_startup(path.clone());
+    let startup = controller.settings_view();
+    check_receiver(&startup.settings);
+    fs::remove_file(&legacy).unwrap();
+    assert_eq!(controller.reload_settings().unwrap_err().code, "Config");
+    assert_eq!(controller.settings_view().revision, startup.revision);
+    check_receiver(&controller.settings_view().settings);
+    fs::write(&legacy, saved.to_string()).unwrap();
+    controller.reload_settings().unwrap();
+    let mut view = controller.settings_view();
+    check_receiver(&view.settings);
+    let requested = controller.status().requested.unwrap();
+    assert_eq!(requested.decoder_fallback.as_ref(), Some(&decoder));
+    assert_eq!(requested.slices.len(), 2);
+    assert_eq!(
+        controller
+            .apply_settings(startup.revision, startup.settings)
+            .unwrap_err()
+            .code,
+        "StaleRevision"
+    );
+    assert!(!path.exists());
+    view.settings.station.antenna = "Dipole".into();
+    controller
+        .apply_settings(view.revision, view.settings)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), saved.to_string());
+    let reopened = Controller::default().with_settings_smoke(true);
+    reopened.configure_startup(path.clone());
+    for settings in [
+        SettingsFile::load(&path).unwrap().settings,
+        reopened.settings_view().settings,
+    ] {
+        assert_eq!(settings.station.antenna, "Dipole");
+        check_receiver(&settings);
+    }
+
+    // Once saved, a missing YAML file must not resurrect the older JSON
+    // or clear the receiver, even just after the first Apply.
+    for (instance, keep_legacy) in [(&controller, true), (&reopened, false)] {
+        if !keep_legacy {
+            fs::remove_file(&legacy).unwrap();
+        }
+        let before = instance.settings_view();
+        let requested = serde_json::json!(instance.status().requested);
+        let backup = path.with_extension("bak");
+        fs::rename(&path, &backup).unwrap();
+        let mut draft = before.settings;
+        draft.station.antenna = "Loop".into();
+        assert!(instance.apply_settings(before.revision, draft).is_err());
+        assert_eq!(instance.reload_settings().unwrap_err().code, "Config");
+        let after = instance.settings_view();
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.settings.station.antenna, "Dipole");
+        check_receiver(&after.settings);
+        assert_eq!(serde_json::json!(instance.status().requested), requested);
+        assert!(!path.exists());
+        fs::rename(&backup, &path).unwrap();
+        instance.reload_settings().unwrap();
+        check_receiver(&instance.settings_view().settings);
+    }
+}
+
+#[test]
+fn reload_rejects_malformed_legacy_receiver_without_clearing_startup_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    fs::write(temp.path().join("last-receiver.json"), "{").unwrap();
+    let controller = Controller::default().with_settings_smoke(true);
+    controller.configure_startup(path.clone());
+    let startup = controller.settings_view();
+    assert!(startup.error.is_some());
+    assert_eq!(controller.reload_settings().unwrap_err().code, "Config");
+    let view = controller.settings_view();
+    assert_eq!(view.error, startup.error);
+    assert_eq!(view.revision, startup.revision);
+    assert!(
+        controller
+            .apply_settings(view.revision, view.settings)
+            .is_err()
+    );
+    assert!(!path.exists());
+
+    fs::write(&path, "version: 1\nswl: true\nstation: {antenna: Loop}\n").unwrap();
+    controller.reload_settings().unwrap();
+    let recovered = controller.settings_view();
+    assert!(recovered.error.is_none());
+    assert_eq!(recovered.settings.station.antenna, "Loop");
+}
+
+#[test]
+fn reload_ignores_legacy_receiver_for_existing_yaml_and_other_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("last-receiver.json"), "{").unwrap();
+    let path = temp.path().join("config.yaml");
+    fs::write(&path, "version: 1\nswl: true\nstation: {antenna: Dipole}\n").unwrap();
+    for (profile, antenna) in [
+        (path, "Dipole"),
+        (temp.path().join("other-config.yaml"), ""),
+    ] {
+        let controller = Controller::default().with_settings_smoke(true);
+        controller.configure_startup(profile);
+        assert!(controller.settings_view().error.is_none());
+        controller.reload_settings().unwrap();
+        let view = controller.settings_view();
+        assert_eq!(view.settings.station.antenna, antenna);
+        assert!(view.settings.source.is_none());
+    }
+}
+
+#[test]
 fn saved_preset_layouts_upgrade_but_explicit_layouts_are_preserved() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("saved.json");

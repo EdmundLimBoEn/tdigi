@@ -1026,6 +1026,13 @@ enum PersistStep {
     DirectorySync,
 }
 
+/// A desktop can migrate from the legacy receiver to YAML, never the reverse.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DesktopDocument {
+    LegacyReceiver,
+    Yaml,
+}
+
 /// Tracks the bytes loaded under a stable sibling lock so a second desktop cannot
 /// overwrite a more recent profile. The fingerprint is the exact bounded document bytes.
 pub struct SettingsFile {
@@ -1046,6 +1053,38 @@ impl Drop for SettingsLock {
 }
 
 impl SettingsFile {
+    pub fn desktop_document(&self) -> Option<DesktopDocument> {
+        if self.loaded.is_some() {
+            Some(DesktopDocument::Yaml)
+        } else {
+            // Before the first save only a migrated receiver has a source.
+            self.settings
+                .source
+                .as_ref()
+                .map(|_| DesktopDocument::LegacyReceiver)
+        }
+    }
+
+    /// Load the owned desktop profile, migrating its trusted predecessor in memory.
+    /// Callers importing an arbitrary file must use `Settings::load(path, false)`.
+    pub fn load_desktop(path: &Path, previous: Option<DesktopDocument>) -> Result<Self> {
+        let mut file = Self::load(path)?;
+        // Use the same snapshot as save's conflict check, even if YAML changes now.
+        if file.loaded.is_some() {
+            return Ok(file);
+        }
+        let legacy = path.with_file_name("last-receiver.json");
+        if previous != Some(DesktopDocument::Yaml)
+            && path.ends_with("config.yaml")
+            && legacy.try_exists()?
+        {
+            file.settings = Settings::load_legacy_desktop(&legacy)?;
+        } else if previous.is_some() {
+            return Err("No settings file to reload".into());
+        }
+        Ok(file)
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let loaded = read_optional(path)?;
         let mut settings = match &loaded {
