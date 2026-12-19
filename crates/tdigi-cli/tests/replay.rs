@@ -273,6 +273,124 @@ fn assert_combined(records: &[Record]) {
     );
 }
 
+fn assert_combined_slice_status(config: &Path, jt9: &Path, default: &[u8]) {
+    let default = String::from_utf8_lossy(default);
+    assert!(!default.contains("slice status:"));
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "replay", "--slice-status", "--config"])
+        .arg(config)
+        .arg("--jt9")
+        .arg(jt9)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert_combined(&parse_terminal(&output.stdout));
+    let (states, other): (Vec<_>, Vec<_>) = stderr
+        .lines()
+        .partition(|line| line.starts_with("slice status:"));
+    assert_eq!(other, default.lines().collect::<Vec<_>>());
+    assert_eq!(states.len(), 4);
+    for (name, dial) in [("ft8", 14_074_000), ("ft4", 14_080_000)] {
+        let mode = name.to_ascii_uppercase();
+        let prefix = format!(r#"slice status: "{name}" {mode} dial={dial} Hz epoch=0 "#);
+        let phases: Vec<_> = states
+            .iter()
+            .filter_map(|s| s.strip_prefix(&prefix))
+            .collect();
+        assert_eq!(phases, ["(Capturing)", "(Capture ended)"]);
+    }
+}
+
+#[test]
+fn slice_status_escapes_names_and_only_reports_observed_states() {
+    let temp = tempfile::tempdir().unwrap();
+    let config = temp.path().join("test.yaml");
+    fs::write(temp.path().join("empty.cf32"), []).unwrap();
+    fs::write(
+        &config,
+        format!(
+            r#"swl: true
+source:
+  type: file
+  path: empty.cf32
+  format: cf32le
+  rate: 12000
+  freq_hz: 7010000
+  start_utc: "2026-12-04T12:00:00Z"
+slices:
+  - {{name: disabled, mode: FT8, offset_hz: 0, decoder: jt9}}
+  - {{name: "A\"\\\n\x1b[31m{}", mode: CW, offset_hz: -500, decoder: cw}}
+"#,
+            "測".repeat(1024)
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args([
+            "m1",
+            "replay",
+            "--slice-status",
+            "--disable-mode",
+            "ft8",
+            "--config",
+        ])
+        .arg(config)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{stderr}");
+    assert!(output.stdout.is_empty());
+    assert!(!stderr.contains("disabled") && !stderr.contains('\x1b'));
+    let lines: Vec<_> = stderr.lines().collect();
+    assert_eq!(lines.len(), 3, "{stderr}");
+    assert!(lines[1].starts_with(r#"slice status: "A\"\\\n\u{1b}[31m測"#));
+    assert!(lines[1].ends_with(r#"…" CW dial=7009500 Hz epoch=0 (Capture ended)"#));
+    assert!(lines[1].len() < 512);
+    assert_eq!(
+        lines[2],
+        "SWL: decoded 0 slots, dropped 0, clipped 0 samples"
+    );
+}
+
+#[test]
+fn slice_status_live_reports_capture_end_on_disconnect() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = listener.local_addr().unwrap().to_string();
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let timeout = Some(Duration::from_secs(10));
+        socket.set_read_timeout(timeout).unwrap();
+        socket.set_write_timeout(timeout).unwrap();
+        socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
+        socket.read_exact(&mut [0; 6 * 5]).unwrap();
+        // One second of settling IQ, then a single retained sample before EOF.
+        socket
+            .write_all(&vec![128; 2 * (RATE as usize + 1)])
+            .unwrap();
+    });
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "live", "--slice-status", "--source", "rtl_tcp"])
+        .args(["--endpoint", &endpoint, "--profile", "tuner"])
+        .args(["--rate", &RATE.to_string(), "--center", &CENTER.to_string()])
+        .args(["--offset", &OFFSET.to_string(), "--jt9"])
+        .arg(support::executable("TDIGI_JT9", "jt9"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success() && output.stdout.is_empty());
+    assert!(stderr.contains("live IQ source disconnected"), "{stderr}");
+    server.join().unwrap();
+    // Live delivery can replace a pending Capturing event with Capture ended.
+    assert_eq!(
+        stderr
+            .matches(r#"slice status: "ft8" FT8 dial=14074000 Hz epoch=0 (Capture ended)"#)
+            .count(),
+        1,
+        "{stderr}"
+    );
+}
+
 #[test]
 fn listening_preserves_combined_replay_and_isolates_a_stalled_monitor() {
     use std::sync::{
@@ -483,6 +601,7 @@ fn combined_replay_exact_messages() {
         "combined YAML replay failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert_combined_slice_status(&config_path, &jt9, &output.stderr);
     assert_combined(&parse_terminal(&output.stdout));
 }
 
@@ -788,19 +907,30 @@ slices:
 "#,
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
-        .args(["m1", "replay", "--config"])
-        .arg(config)
-        .env("TDIGI_JS8", decoder)
-        .env("TDIGI_JS8_TEXT", text)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
-    assert!(
-        output.stdout.is_empty(),
-        "{:?}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    assert!(stderr.contains("rejected JS8 checksum"), "{stderr}");
+    for flags in [&[][..], &["--slice-status"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+            .args(["m1", "replay", "--config"])
+            .arg(&config)
+            .args(flags)
+            .env("TDIGI_JS8", &decoder)
+            .env("TDIGI_JS8_TEXT", &text)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert!(output.stdout.is_empty());
+        if !flags.is_empty() {
+            assert!(
+                stderr.contains(r#""js8" JS8Call (Normal) dial=14078000 Hz"#),
+                "{stderr}"
+            );
+        }
+        assert_eq!(
+            stderr
+                .matches("warning: slice js8: rejected JS8 checksum")
+                .count(),
+            1,
+            "{stderr}"
+        );
+    }
 }

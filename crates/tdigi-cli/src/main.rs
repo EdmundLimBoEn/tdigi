@@ -1,5 +1,9 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
@@ -7,8 +11,11 @@ use tdigi_core::{
     dx_info,
     dxcc::CountryFile,
     reporter::parse_message,
+    session::ReceiveRecord,
     source::{Gain, ReceiverProfile, RtlConfig},
 };
+
+mod slice_status;
 
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
@@ -37,6 +44,9 @@ struct Common {
     disable_modes: Vec<ModeArg>,
     #[arg(long)]
     dx_info: bool,
+    /// Show slice state changes on stderr
+    #[arg(long)]
+    slice_status: bool,
     #[arg(long, default_value = "")]
     own_grid: String,
     #[arg(long)]
@@ -238,7 +248,7 @@ impl Common {
     }
 }
 
-fn log_source(source: &Source, offset: i64) -> Result<()> {
+fn log_source(source: &Source, offset: i64, slice_status: bool) -> Result<()> {
     match source {
         Source::File { rate, freq_hz, .. } => {
             eprintln!(
@@ -263,7 +273,9 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
         Source::WebSdr {
             url, rate, freq_hz, ..
         } => {
-            eprintln!(
+            let url = if slice_status { "[redacted]" } else { url };
+            let _ = writeln!(
+                io::stderr().lock(),
                 "web SDR requested: url={url} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
@@ -295,19 +307,14 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
+    let disabled = common.disable_modes.clone();
+    let dx_enabled = common.dx_info;
+    let own_grid = common.own_grid.clone();
+    let show_status = common.slice_status;
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
@@ -393,27 +400,44 @@ fn run(cli: Cli) -> Result<()> {
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
-    log_source(&config.source, config.slices[0].offset_hz)?;
+    log_source(&config.source, config.slices[0].offset_hz, show_status)?;
     if config.slices.len() > 1 {
         for slice in &config.slices {
-            eprintln!(
+            let name = slice_status::label(&slice.name, show_status);
+            let _ = writeln!(
+                io::stderr().lock(),
                 "slice: {} {} offset={:+} Hz",
-                slice.name, slice.mode, slice.offset_hz
+                name,
+                slice.mode,
+                slice.offset_hz
             );
         }
     }
-    if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
+    let multi_kiwi =
+        matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty());
+    let mut stderr = io::stderr();
+    let mut receive = |event| slice_status::handle(event, show_status, multi_kiwi, &mut stderr);
+    if multi_kiwi {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
         let source = MultiKiwiSource::from_config(&config.source, &config.slices)?;
         let stats = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
-            MultiKiwiEvent::Status(status) => eprintln!(
-                "{} {} Hz: {:?} {:?}",
-                status.receiver, status.center_hz, status.phase, status.error
-            ),
+            MultiKiwiEvent::Status(mut status) => {
+                if show_status {
+                    status.receiver = format!("kiwi{}", status.id + 1);
+                    status.error = status.error.as_deref().map(slice_status::field);
+                }
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "{} {} Hz: {:?} {:?}",
+                    status.receiver,
+                    status.center_hz,
+                    status.phase,
+                    status.error
+                );
+            }
             MultiKiwiEvent::Session(event) => {
-                if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
-                    if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
-                        (&countries, &record)
+                if let Some(record) = receive(*event) {
+                    if let (Some(countries), ReceiveRecord::Digital(decode)) = (&countries, &record)
                     {
                         println!(
                             "{record:?}{}",
@@ -431,7 +455,12 @@ fn run(cli: Cli) -> Result<()> {
             }
             _ => {}
         })?;
-        eprintln!("{stats:?}");
+        if show_status {
+            slice_status::delivery_warnings(&stats, true, &mut stderr);
+            slice_status::summary(&stats, true, &mut stderr);
+        } else {
+            eprintln!("{stats:?}");
+        }
         return Ok(());
     }
     let stats = match open_source(config.source, &cancel) {
@@ -441,10 +470,10 @@ fn run(cli: Cli) -> Result<()> {
             let session =
                 Session::new_multi_with_depth(source, &config.slices, &jt9, config.depth)?;
             let progress = session.progress();
-            let result = session.run_received(
+            let result = session.run_events(
                 &cancel,
-                |record| match record {
-                    tdigi_core::session::ReceiveRecord::Digital(decode) => {
+                |event| match receive(event) {
+                    Some(ReceiveRecord::Digital(decode)) => {
                         if let Some(countries) = &countries {
                             println!(
                                 "{decode}{}",
@@ -459,7 +488,7 @@ fn run(cli: Cli) -> Result<()> {
                             println!("{decode}");
                         }
                     }
-                    tdigi_core::session::ReceiveRecord::Text(record) => println!(
+                    Some(ReceiveRecord::Text(record)) => println!(
                         "{} {} {} {} {} Hz {}",
                         record.event.utc,
                         record.mode,
@@ -468,7 +497,7 @@ fn run(cli: Cli) -> Result<()> {
                         record.event.audio_hz,
                         record.event.text
                     ),
-                    tdigi_core::session::ReceiveRecord::Cw(record) => println!(
+                    Some(ReceiveRecord::Cw(record)) => println!(
                         "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
                         record.event.utc,
                         record.slice,
@@ -478,40 +507,15 @@ fn run(cli: Cli) -> Result<()> {
                         record.event.confidence,
                         record.event.text
                     ),
+                    None => {}
                 },
-                |diagnostic| eprintln!("warning: {diagnostic}"),
                 None,
             );
-            let delivery_stats = progress.snapshot();
-            for (kind, drops) in [
-                ("CW", delivery_stats.cw_events_dropped),
-                ("audio block", delivery_stats.audio_blocks_dropped_by_slice),
-                ("text", delivery_stats.text_events_dropped),
-                ("digital", delivery_stats.digital_events_dropped),
-            ] {
-                for (slice, count) in drops {
-                    if count > 0 {
-                        eprintln!(
-                            "warning: dropped {count} overloaded live {kind} events on slice {slice}"
-                        );
-                    }
-                }
-            }
+            slice_status::delivery_warnings(&progress.snapshot(), show_status, &mut stderr);
             result?
         }
     };
-    eprintln!(
-        "SWL: decoded {} slots, dropped {}, clipped {} samples",
-        stats.slots_decoded, stats.slots_dropped, stats.clipped_samples
-    );
-    for (slice, dropped) in &stats.slots_dropped_by_slice {
-        let failed = stats.slots_failed_by_slice[slice];
-        if *dropped > 0 || failed > 0 {
-            eprintln!(
-                "SWL: slice {slice}: dropped {dropped} queued slots, {failed} decoder failures"
-            );
-        }
-    }
+    slice_status::summary(&stats, show_status, &mut stderr);
     Ok(())
 }
 
