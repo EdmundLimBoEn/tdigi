@@ -405,6 +405,7 @@ mod tests {
             "MM/P",
             "AM/1",
             "MM/AM",
+            "MM/DJ6OZ", // Exact non-DXCC Shetland entry takes precedence over Scotland.
             "AM/K0EDL/MM",
             "K0EDL/AM/P",
             "N2NL/MM",
