@@ -1668,9 +1668,12 @@ impl Controller {
             inner.reporter.clear_session();
             inner.wsjtx.end_session();
             inner.monitor = None;
+            let finished = inner.state.phase == Phase::Finished;
             if let Some(listen) = &mut inner.state.listen {
                 listen.enabled = false;
-                listen.phase = "disabled";
+                if !finished || listen.phase != "audioUnavailable" {
+                    listen.phase = "disabled";
+                }
             }
             if let Some(cancel) = inner.cancel.take() {
                 cancel.cancel();

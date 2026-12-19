@@ -226,6 +226,7 @@ export class ListenControls {
     const current = this.target;
     if (!current?.plan) {
       el("listen-status").textContent = "";
+      el("listen-status").title = "";
       el("listen-toggle").setAttribute("aria-pressed", "false");
       el("listen-settings").textContent = "Audio ▾";
       return;
@@ -254,10 +255,19 @@ export class ListenControls {
     const radio = this.radio;
     const phaseLabels = {tuning: "Tuning", listening: "Listening", settling: "Settling",
       audioUnavailable: "Audio unavailable", disabled: ""};
-    const status = this.commandError ?? radio?.error?.message ?? radio?.error
-      ?? (radio?.requestedCenterHz != null && !radio.centreVerified ? "Centre unverified" : phaseLabels[radio?.phase] ?? "");
-    el("listen-status").textContent = this.live ? status : "";
-    el("listen-status").title = this.live ? status : "";
+    const error = radio?.error?.message ?? radio?.error;
+    let status = "";
+    if (this.live) {
+      status = this.commandError ?? error
+        ?? (radio?.requestedCenterHz != null && !radio.centreVerified ? "Centre unverified" : phaseLabels[radio?.phase] ?? "");
+      if (!this.commandError && radio?.phase === "audioUnavailable" && radio.audioStats?.deviceError) {
+        status += " · Turn Listen off and on to retry";
+      }
+    } else if (this.getState()?.phase === "finished" && radio?.phase === "audioUnavailable") {
+      status = error ?? phaseLabels.audioUnavailable;
+    }
+    el("listen-status").textContent = status;
+    el("listen-status").title = status;
     el("listen-settings").textContent = p.mode + " · " + (p.dialHz / 1e6).toFixed(6) + " ▾";
     if (radio?.tuningCapability === "fixed") {
       const [low, high] = bounds(p, radio);

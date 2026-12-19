@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import test from "node:test";
 import {parseMhz, zoomViewport, clampView, frequencyAt, adjustEdge, LatestCommand, ListenControls} from "../ui/listen.js";
 import {rfViewport, levelForPixel} from "../ui/spectrum.js";
 
@@ -72,3 +73,41 @@ phase = {...phase, retuning:true};
 assert.equal(gesture.live,false);
 gesture.setView({centerHz:14000000,spanHz:30000},sourceFrame);
 assert.equal(views.length,n);
+
+test("a finished replay keeps only the final audio failure visible", t => {
+  const nodes = {};
+  const previous = globalThis.document;
+  const element = id => nodes[id] ??= {options: [], setAttribute() {}, querySelectorAll: () => []};
+  globalThis.document = {getElementById: element};
+  t.after(() => { globalThis.document = previous; });
+  const controls = Object.create(ListenControls.prototype);
+  const listen = {...radio, enabled: true, plan: {mode: "USB", dialHz: 14074000}, phase: "listening"};
+  const state = {sessionId: radio.sessionId, phase: "running", listen};
+  controls.getState = () => state;
+  controls.listenCommands = controls.viewCommands = {clear() {}};
+  controls.overlay = () => {};
+  controls.update(state);
+  const status = element("listen-status");
+  assert.equal(status.textContent, "Listening");
+  Object.assign(listen, {phase: "audioUnavailable", error: "Audio output unavailable", audioStats: {deviceError:true}});
+  controls.update(state);
+  assert.match(status.textContent, /Turn Listen off and on/);
+  controls.commandError = "old command error";
+  state.phase = "finished";
+  listen.enabled = false;
+  controls.update(state);
+  assert.equal(status.textContent, "Audio output unavailable");
+  assert.equal(status.title, status.textContent);
+  Object.assign(listen, {audioStats: null, error: "speaker disconnected"});
+  controls.update(state);
+  assert.equal(status.textContent, listen.error);
+  assert.equal(status.title, listen.error);
+  assert.equal(element("listen-toggle").disabled, true);
+  for (const phase of ["idle", "stopping", "failed", "finished"]) {
+    state.phase = phase;
+    if (phase === "finished") listen.phase = "disabled";
+    controls.update(state);
+    assert.equal(status.textContent, "");
+    assert.equal(status.title, "");
+  }
+});

@@ -167,6 +167,127 @@ fn file_capture_with_listen_off_finishes_reading_while_scope_is_held() {
     assert_eq!(stats.captured_samples, 32 * BLOCK as u64);
 }
 
+fn replay_with_eof_sink(
+    fail_tail: bool,
+    finish: impl Fn(&Cancel, &MonitorControl) -> Result<()> + Send + 'static,
+) -> Vec<String> {
+    use crate::listen::{AudioSink, WriteReport};
+
+    struct Sink<F> {
+        writes: usize,
+        fail_tail: bool,
+        close: F,
+    }
+    impl<F: Fn(usize) -> Result<()> + Send> AudioSink for Sink<F> {
+        fn rate_hz(&self) -> u32 {
+            48_000
+        }
+        fn write_mono(&mut self, _: u64, frames: &[f32]) -> Result<WriteReport> {
+            assert!(!frames.is_empty());
+            self.writes += 1;
+            if self.writes == 2 && self.fail_tail {
+                return Err("tail write failed".into());
+            }
+            Ok(WriteReport {
+                written: frames.len(),
+                dropped: 0,
+            })
+        }
+        fn invalidate(&mut self, _: u64) {}
+        fn finish(&mut self) -> Result<()> {
+            (self.close)(self.writes)
+        }
+    }
+
+    // Four 60 ms dots spell H. A single IQ block makes the second write the filter tail.
+    let mut iq = Some(IqBlock {
+        first_index: 0,
+        samples: (0..RATE)
+            .map(|n| match n / (RATE * 60 / 1000) {
+                1 | 3 | 5 | 7 => num_complex::Complex32::from_polar(
+                    0.5,
+                    std::f32::consts::TAU * 700.0 * n as f32 / RATE as f32,
+                ),
+                _ => num_complex::Complex32::default(),
+            })
+            .collect(),
+    });
+    let source = Source {
+        live: false,
+        read: move |_: &Cancel| Ok(iq.take()),
+    };
+    let control = MonitorControl::default();
+    let (session, mut monitor) = setup(source, control.clone());
+    control.listen(1, true, monitor.state.plan);
+    let cancel = Cancel::new();
+    let stop = cancel.clone();
+    let (closed, calls) = mpsc::channel();
+    let mut sink = Some(Sink {
+        writes: 0,
+        fail_tail,
+        close: move |writes| {
+            closed.send(writes)?;
+            finish(&stop, &control)
+        },
+    });
+    monitor.sink = Box::new(move || Ok(Box::new(sink.take().unwrap())));
+    monitor.offline_drain = true;
+    let mut text = String::new();
+    let mut errors = Vec::new();
+    let stats = session
+        .run_monitored(
+            &cancel,
+            |event| match event {
+                SessionEvent::VfoState(state) if state.phase == "audioUnavailable" => {
+                    assert!(state.enabled);
+                    assert_eq!(state.session_id, 1);
+                    assert_eq!((state.revision, state.rf_epoch), (1, 0));
+                    assert_eq!(state.monitor_drops, 0);
+                    errors.push(state.error.unwrap());
+                }
+                SessionEvent::DecodeInEpoch {
+                    record: ReceiveRecord::Cw(record),
+                    ..
+                } => text.push_str(&record.event.text),
+                _ => {}
+            },
+            monitor,
+        )
+        .unwrap();
+    assert_eq!(calls.try_iter().collect::<Vec<_>>(), [2]);
+    assert_eq!(stats.captured_samples, u64::from(RATE));
+    assert_eq!(stats.dropped_samples, 0);
+    assert_eq!(text, "H");
+    errors
+}
+
+#[test]
+fn eof_reports_the_first_audio_failure_once_and_keeps_the_decode() {
+    for (fail_tail, expected) in [(false, "close failed"), (true, "tail write failed")] {
+        let errors = replay_with_eof_sink(fail_tail, |_, _| Err("close failed".into()));
+        assert_eq!(errors, [expected]);
+    }
+    let errors = replay_with_eof_sink(true, |_, _| Ok(()));
+    assert_eq!(errors, ["tail write failed"]);
+    assert!(replay_with_eof_sink(false, |_, _| Ok(())).is_empty());
+}
+
+#[test]
+fn eof_ignores_audio_errors_after_stop_disable_or_a_newer_tune() {
+    let errors = replay_with_eof_sink(true, |cancel, _| {
+        cancel.cancel();
+        Err("cancelled drain".into())
+    });
+    assert!(errors.is_empty());
+    for enabled in [false, true] {
+        let errors = replay_with_eof_sink(false, move |_, control| {
+            control.listen(2, enabled, VfoPlan::new(CENTER, ListenMode::Cw));
+            Err("obsolete drain".into())
+        });
+        assert!(errors.is_empty());
+    }
+}
+
 #[test]
 fn unavailable_new_decoder_rejects_band_before_ending_cw_capture_or_tuning() {
     let control = MonitorControl::default();

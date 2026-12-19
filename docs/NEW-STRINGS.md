@@ -438,7 +438,8 @@ Palette follows mockup 1 exactly (Edmund t612u). The permanent SWL banner wordin
 | `crates/tdigi-app/ui/listen.js:255–261` | Tuning; Listening; Settling; Audio unavailable; Centre unverified; {backend error}; {mode} · {dial MHz} ▾ | Actual listener state and compact settings summary. |
 | `crates/tdigi-app/ui/listen.js:264` | {min MHz}–{max MHz} MHz | Fixed-source tuning bound tooltip. |
 | `crates/tdigi-app/ui/ipc.js:349,379` | Gesture timeout: {description}; Screenshot timeout: {stage} | Smoke-only Xvfb diagnostics. |
-| `crates/tdigi-app/src/audio.rs:385` | Audio output unavailable; disable and enable Listen to retry | Device error and retry action. |
+| `crates/tdigi-app/src/audio.rs` | Audio output unavailable | The device failed during playback or the final audio drain. |
+| `crates/tdigi-app/ui/listen.js` | {error} · Turn Listen off and on to retry | Offer the retry action only while the listening control is available. |
 | `crates/tdigi-app/src/audio.rs:473–524` | No audio output device; No supported mono or stereo PCM audio output configuration; Unsupported PCM audio output format; {CPAL backend error} | Honest error states for missing, incompatible or failed audio output. |
 | `crates/tdigi-app/ui/feed.js:78–88` | Outside usable span; Centre unverified; ~{measured WPM} WPM | Measured CW speed and honest paused decoder state. |
 | `crates/tdigi-app/src/controller.rs` (set_listen / set_scope_view) | Receive session changed; Scope viewport changed; Receiver not running; Listening plan changed; Fixed source: frequency outside usable RF span; Invalid scope viewport; Audio output unavailable in this build | Session, coordinate and revision validation and capability errors. |

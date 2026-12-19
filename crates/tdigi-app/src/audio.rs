@@ -110,6 +110,13 @@ impl PcmQueue {
             dropped,
         }
     }
+
+    fn check_device(&self) -> Result<()> {
+        if self.failed.load(Ordering::Acquire) {
+            return Err("Audio output unavailable".into());
+        }
+        Ok(())
+    }
 }
 
 struct Consumer {
@@ -391,9 +398,7 @@ impl AudioSink for CpalSink {
     }
 
     fn write_mono(&mut self, epoch: u64, frames: &[f32]) -> Result<WriteReport> {
-        if self.queue.failed.load(Ordering::Acquire) {
-            return Err("Audio output unavailable; disable and enable Listen to retry".into());
-        }
+        self.queue.check_device()?;
         if self.epoch.is_none_or(|old| epoch > old) {
             self.invalidate(epoch);
         }
@@ -445,7 +450,7 @@ impl AudioSink for CpalSink {
             thread::sleep(Duration::from_millis(2));
         }
         self.stop();
-        Ok(())
+        self.queue.check_device()
     }
 }
 
@@ -686,7 +691,8 @@ mod tests {
         queue.failed.store(true, Ordering::Release);
         assert!(sink.write_mono(3, &[0.5; 64]).is_err());
         assert!(sink.stats().device_error);
-        sink.stop();
+        assert!(sink.finish().is_err());
+        assert!(queue.stopped.load(Ordering::Acquire));
         consumer.render(&mut data, 1);
         assert_eq!(data, [0.0; 64]);
     }
