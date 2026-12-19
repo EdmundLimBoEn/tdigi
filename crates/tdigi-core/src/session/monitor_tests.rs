@@ -73,6 +73,108 @@ fn setup(source: impl IqSource + 'static, control: MonitorControl) -> (Session, 
     (session, monitor)
 }
 
+fn held_sink(
+    entered: mpsc::Sender<()>,
+    held: mpsc::Receiver<()>,
+    drained: mpsc::Sender<(u64, f32)>,
+) -> Box<dyn crate::listen::AudioSink> {
+    use crate::listen::{AudioSink, WriteReport};
+
+    struct HeldSink {
+        queued: NullSink,
+        entered: Option<mpsc::Sender<()>>,
+        release: mpsc::Receiver<()>,
+        drained: mpsc::Sender<(u64, f32)>,
+    }
+    impl AudioSink for HeldSink {
+        fn rate_hz(&self) -> u32 {
+            self.queued.rate_hz()
+        }
+        fn write_mono(&mut self, epoch: u64, frames: &[f32]) -> Result<WriteReport> {
+            let report = self.queued.write_mono(epoch, frames)?;
+            if let Some(entered) = self.entered.take() {
+                assert!(self.queued.peak() > 0.001);
+                entered.send(())?;
+                self.release.recv_timeout(TIMEOUT)?;
+            }
+            Ok(report)
+        }
+        fn invalidate(&mut self, epoch: u64) {
+            self.queued.invalidate(epoch);
+        }
+        fn finish(&mut self) -> Result<()> {
+            let stats = self.queued.stats();
+            self.drained
+                .send((stats.observed_frames, stats.observed_peak.unwrap()))?;
+            Ok(())
+        }
+    }
+    Box::new(HeldSink {
+        queued: NullSink::new(48_000),
+        entered: Some(entered),
+        release: held,
+        drained,
+    })
+}
+
+#[test]
+fn listen_off_or_mute_during_the_final_read_discards_pending_audio() {
+    for (revision, enabled, volume, stale_tune, audible) in [
+        (2, false, 0.5, false, false),
+        (2, true, 0.0, false, false),
+        (2, false, 0.5, true, false),
+        (2, true, 0.0, true, false),
+        (1, false, 0.5, false, true), // already applied revision
+        (2, true, 0.5, false, true),
+    ] {
+        let control = MonitorControl::default();
+        let requests = control.clone();
+        let plan = VfoPlan::new(CENTER, ListenMode::Usb);
+        control.listen(1, true, plan);
+        let (entered, waiting) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let (drained, output) = mpsc::channel();
+        let mut next = Some(IqBlock {
+            first_index: 0,
+            samples: tone(),
+        });
+        let source = Source {
+            live: false,
+            read: move |_: &Cancel| {
+                if let Some(block) = next.take() {
+                    return Ok(Some(block));
+                }
+                waiting.recv_timeout(TIMEOUT)?;
+                requests.listen(revision, enabled, VfoPlan { volume, ..plan });
+                if stale_tune {
+                    requests.listen_at(revision + 1, true, plan, 99, None);
+                }
+                release.send(())?;
+                Ok(None)
+            },
+        };
+        let (session, mut monitor) = setup(source, control);
+        let mut sink = Some(held_sink(entered, held, drained));
+        monitor.sink = Box::new(move || Ok(sink.take().unwrap()));
+        monitor.offline_drain = true;
+        session
+            .run_monitored(&Cancel::new(), |_| {}, monitor)
+            .unwrap();
+        let (frames, peak) = output.try_recv().unwrap();
+        assert!(output.try_recv().is_err());
+        if audible {
+            assert_eq!(frames, BLOCK as u64 * 4);
+            assert!(peak > 0.001);
+        } else {
+            assert_eq!(
+                (frames, peak),
+                (0, 0.0),
+                "enabled={enabled}, volume={volume}"
+            );
+        }
+    }
+}
+
 #[test]
 fn live_capture_reads_through_vfo_changes_with_subscriber_held() {
     let control = MonitorControl::default();
@@ -553,46 +655,10 @@ fn enabling_listener_renders_the_only_iq_block_in_its_revision() {
 
 #[test]
 fn disconnect_after_gap_and_disable_discards_held_audio() {
-    use crate::listen::{AudioSink, WriteReport};
-
-    struct HeldSink {
-        queued: NullSink,
-        entered: Option<mpsc::Sender<()>>,
-        release: mpsc::Receiver<()>,
-        drained: mpsc::Sender<(u64, f32)>,
-    }
-    impl AudioSink for HeldSink {
-        fn rate_hz(&self) -> u32 {
-            self.queued.rate_hz()
-        }
-        fn write_mono(&mut self, epoch: u64, frames: &[f32]) -> Result<WriteReport> {
-            let report = self.queued.write_mono(epoch, frames)?;
-            if let Some(entered) = self.entered.take() {
-                assert!(self.queued.peak() > 0.001);
-                entered.send(())?;
-                self.release.recv_timeout(TIMEOUT)?;
-            }
-            Ok(report)
-        }
-        fn invalidate(&mut self, epoch: u64) {
-            self.queued.invalidate(epoch);
-        }
-        fn finish(&mut self) -> Result<()> {
-            let stats = self.queued.stats();
-            self.drained
-                .send((stats.observed_frames, stats.observed_peak.unwrap()))?;
-            Ok(())
-        }
-    }
     let (entered, waiting) = mpsc::channel();
     let (release, held) = mpsc::channel();
     let (drained, output) = mpsc::channel();
-    let mut sink = Some(HeldSink {
-        queued: NullSink::new(48_000),
-        entered: Some(entered),
-        release: held,
-        drained,
-    });
+    let mut sink = Some(held_sink(entered, held, drained));
     let mut source = Source {
         live: true,
         read: |_: &Cancel| Ok(None),
@@ -604,7 +670,7 @@ fn disconnect_after_gap_and_disable_discards_held_audio() {
         control: control.clone(),
         view: state.scope_view,
         state,
-        sink: Box::new(move || Ok(Box::new(sink.take().unwrap()))),
+        sink: Box::new(move || Ok(sink.take().unwrap())),
         observer: Box::new(|_, _, _, _, _| {}),
         offline_drain: false,
     };

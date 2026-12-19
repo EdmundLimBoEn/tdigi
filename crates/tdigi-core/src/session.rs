@@ -1395,7 +1395,12 @@ impl Session {
                                 progress.unknown_gaps.fetch_add(1, Relaxed);
                             }
                         }
-                        ReadOutcome::End => break,
+                        ReadOutcome::End => {
+                            if let Some(monitor) = monitor.as_mut() {
+                                monitor.end_input();
+                            }
+                            break;
+                        }
                     }
                 }
                 if !cancel.is_cancelled() && !reanchor {

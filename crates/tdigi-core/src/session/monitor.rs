@@ -682,6 +682,22 @@ impl Runtime {
         Ok(Some(outcome.provenance))
     }
 
+    pub(super) fn end_input(&mut self) {
+        // A silence request can arrive during the last read. Invalidate
+        // queued audio before the decoders drain, without applying a tune.
+        let pending = self
+            .control
+            .0
+            .lock()
+            .unwrap()
+            .take_listen(&mut self.listen_revision);
+        if let Some((_, Some(_))) = pending {
+            let state = &mut self.current.lock().unwrap().0;
+            state.revision = state.revision.saturating_add(1);
+            state.enabled = false;
+        }
+    }
+
     pub(super) fn block(
         &mut self,
         block: Arc<IqBlock>,
