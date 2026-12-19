@@ -21,7 +21,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100) |
-| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93) |
+| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104) |
 
 ### When combining changes
 
@@ -150,6 +150,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#101 Local file reads](https://github.com/EdmundLimBoEn/tdigi/pull/101) | `7a47238` | 374 | 309 / 64 / 382 | Main blocked on a swapped replay path. The fix finished 240 attempts and both desktop FIFO startup cases. |
 | [#102 Desktop decoder failures](https://github.com/EdmundLimBoEn/tdigi/pull/102) | `7a47238` | 370 | 306 / 63 / 378 | A loopback FT4 failure stayed visible through recovery and idle. Starting a new session cleared it. The drop counter stayed zero. |
 | [#103 Zoom filter CPU cost](https://github.com/EdmundLimBoEn/tdigi/pull/103) | `7a47238` | 372 | 308 / 63 / 380 | Matched 1,490 rows including their delivery positions. Isolated zoom CPU fell 28.5% to 78.2% across five spans. |
+| [#104 Desktop award state lookups](https://github.com/EdmundLimBoEn/tdigi/pull/104) | `7a47238` | 370 | 306 / 63 / 378 | Matched 352 logbooks and an empty store. A 500-call batch on 100,000 distinct contacts fell from 160.56 to 75.21 ms median. |
 
 ## Progress
 
@@ -1088,9 +1089,15 @@ and the full JavaScript suite. Individual PRs give the test counts.
   pairs. Peak requested heap fell from 1.90 to 0.81 MB. With a unique
   band and mode label on each row, a 500-call lookup took 75 µs
   longer even though building and querying together was faster.
+- **19 Dec, [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104).**
+  Track possible states only for calls in the current lookup. Keep
+  confirmed states and missing-data checks across the whole logbook.
+  All local checks passed at `a93816e`. A separate single-CPU run
+  reduced CPU time for the 500-call batch from 265.39 to 129.98 ms.
+  The measurements exclude rendering and time waiting for the lock.
 
 ## Next
 
-Finish the independent workspace checks. Compare the new award index
-with direct queries after replacing a source. Check interrupted imports,
-duplicate source keys in saved logs and the CI-V frame address limits.
+Verify invalid CI-V address handling, JS8 setup errors and superseded
+award replies in the workspace. Test transaction failure and duplicate
+source names in independent logbook branches.
