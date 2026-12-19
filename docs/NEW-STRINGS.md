@@ -448,6 +448,31 @@ Palette follows mockup 1 exactly (Edmund t612u). The permanent SWL banner wordin
 | `crates/tdigi-core/src/radio.rs`, `source.rs`, `source/soapy.rs` | fixed source: hardware retune unavailable; fixed source: frequency outside usable RF span; VFO passband outside usable RF span; no supported RX centre fits VFO passband; RTL RX centre transition failed; reopen receiver; Soapy RX stream unavailable after failed centre transition | RX centre transition and source capability errors. |
 | `crates/tdigi-core/src/session.rs:777` | fixed or unsupported receiver centre | Reject a band retune before invalidating the current RF epoch. |
 
+## CLI listening audio export
+
+The CLI prefixes errors with `tdigi:`. Existing IQ reader, listening filter, operating system and WAV writer errors also reach stderr.
+
+| Location | Text | Purpose |
+| --- | --- | --- |
+| `m1 listen-wav` | Demodulate an IQ file to a 48 kHz mono float WAV | Command help. |
+| `--iq` | Raw interleaved IQ recording | Input file, with `--format cf32le` or `--format s16le`. |
+| `--rate` | IQ sample rate | Input samples per second. |
+| `--center` | Recorded RF center frequency | Frequency in Hz. |
+| `--offset` | Listening dial relative to the RF center | Signed frequency difference in Hz. |
+| `--mode` | `am`, `nfm`, `wfm`, `usb`, `lsb`, `cw` | Available listening modes. |
+| `--output` | New WAV file to create without overwriting an existing path | Destination. |
+| Output | Output already exists. Choose a new WAV file. | Protect existing files and links. |
+| Input | The IQ recording is empty. | No samples. |
+| Input | The IQ recording is too short for one audio frame. | Less than one frame at 48 kHz. |
+| Input | The IQ recording changed length during export. | Fewer or more samples than expected. |
+| Input | IQ samples are out of sequence. | Missing or out-of-order samples. |
+| Input | IQ sample is out of range | Extreme float component. |
+| Audio | The audio exceeds the WAV (RIFF) size limit. | Recording too long for a single WAV. |
+| Audio | The audio contains a non-finite sample. | Invalid demodulated audio. |
+| Audio | Unexpected WAV audio length. | Too many output frames. |
+| Audio | Incomplete WAV audio. | Missing or dropped frames. |
+| Ctrl-C | cancelled by operator | Discard unfinished output. |
+
 ## Receive settings and highlighting (PR E)
 
 WS labels below are from the pinned WS 3.2.0 inner `ws.tgz` (SHA-256
