@@ -50,7 +50,7 @@ follow TDIGI live. It is off by default and imported files cannot turn it on.
 | `reporting.wsjtx_udp.enabled` | `false` | |
 | `host` | `127.0.0.1` | Numeric IPv4/IPv6 unicast, or an IPv4 multicast group such as `224.0.0.1` or `239.255.0.1`. No DNS lookups. |
 | `port` | `2237` | |
-| `client_id` | `TDIGI` | 1–32 characters. |
+| `client_id` | `TDIGI` | 1–32 Unicode characters after trimming surrounding whitespace. Combining marks count separately. Control characters are rejected. |
 | `multicast_ttl` | `1` | IPv4 multicast only; 1 stays on the local network. |
 
 Messages sent: Heartbeat (0) every 15 s and on enable, Status (1) before a

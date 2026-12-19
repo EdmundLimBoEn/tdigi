@@ -298,7 +298,7 @@ impl WsjtxUdpSettings {
         self.client_id = self.client_id.trim().to_owned();
         self.target()?;
         if self.client_id.is_empty()
-            || self.client_id.len() > Self::MAX_CLIENT_ID
+            || self.client_id.chars().count() > Self::MAX_CLIENT_ID
             || self.client_id.chars().any(char::is_control)
         {
             return Err("WSJT-X UDP client ID: expected 1 to 32 characters".into());
@@ -1993,6 +1993,32 @@ receive_plan:
                 .enabled
         );
     }
+
+    #[test]
+    fn wsjtx_unicode_client_ids_survive_profile_round_trips() {
+        let mut settings = Settings::parse(REPLAY_YAML).unwrap();
+        for id in [
+            "📻".repeat(32),
+            "é".repeat(32),
+            "e\u{301}".repeat(16),
+            "\u{feff}shack".into(),
+        ] {
+            settings.reporting.wsjtx_udp.client_id = format!(" \u{85}{id}\u{2003}");
+            settings.normalize_validate().unwrap();
+            let saved = Settings::parse(&encoded(&settings)).unwrap();
+            assert_eq!(saved.reporting.wsjtx_udp.client_id, id);
+        }
+        for id in [
+            "📻".repeat(33),
+            "e\u{301}".repeat(16) + "A",
+            "\u{85}".into(),
+            "a\u{85}b".into(),
+        ] {
+            settings.reporting.wsjtx_udp.client_id = id;
+            assert!(settings.normalize_validate().is_err());
+        }
+    }
+
     #[test]
     fn decode_preferences_round_trip_and_old_files_load() {
         let old = r#"{"version":1,"swl":true,"decode":{"depth":"normal"}}"#;
