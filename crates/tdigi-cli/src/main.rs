@@ -7,7 +7,6 @@ use tdigi_core::{
     dx_info,
     dxcc::CountryFile,
     reporter::parse_message,
-    settings::DecodeSettings,
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
@@ -133,6 +132,25 @@ enum ModeArg {
     Psk31,
 }
 
+fn filter_modes(config: &mut Config, disabled: &[ModeArg]) -> Result<()> {
+    let filter = tdigi_core::settings::DecodeSettings {
+        hidden_modes: disabled.iter().copied().map(Mode::from).collect(),
+        ..Default::default()
+    };
+    let visible = |slice: &Slice| filter.visible(slice.mode);
+    config.slices.retain(visible);
+    if config.slices.is_empty() {
+        return Err("No enabled decoder slices remain".into());
+    }
+    if let Source::WebSdr { extra_slices, .. } = &mut config.source {
+        extra_slices.retain_mut(|extra| {
+            extra.slices.retain(visible);
+            !extra.slices.is_empty()
+        });
+    }
+    Ok(())
+}
+
 impl From<ModeArg> for Mode {
     fn from(value: ModeArg) -> Self {
         match value {
@@ -230,13 +248,6 @@ fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
 }
 
 impl Common {
-    fn mode_filter(&self) -> DecodeSettings {
-        DecodeSettings {
-            hidden_modes: self.disable_modes.iter().copied().map(Mode::from).collect(),
-            ..Default::default()
-        }
-    }
-
     fn flags_present(&self) -> bool {
         self.rate.is_some() || self.center.is_some() || self.offset.is_some()
     }
@@ -308,30 +319,21 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
     Ok(())
 }
 
-fn filter_modes(config: &mut Config, filter: &DecodeSettings) -> Result<()> {
-    let visible = |slice: &Slice| filter.visible(slice.mode);
-    config.slices.retain(visible);
-    if config.slices.is_empty() {
-        return Err("No enabled decoder slices remain".into());
-    }
-    if let Source::WebSdr { extra_slices, .. } = &mut config.source {
-        extra_slices.retain_mut(|extra| {
-            extra.slices.retain(visible);
-            !extra.slices.is_empty()
-        });
-    }
-    Ok(())
-}
-
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let common = match &command {
-        M1::Replay(args) => &args.common,
-        M1::Live(args) => &args.common,
+    let (disabled, dx_enabled, own_grid) = match &command {
+        M1::Replay(args) => (
+            &args.common.disable_modes,
+            args.common.dx_info,
+            args.common.own_grid.clone(),
+        ),
+        M1::Live(args) => (
+            &args.common.disable_modes,
+            args.common.dx_info,
+            args.common.own_grid.clone(),
+        ),
     };
-    let filter = common.mode_filter();
-    let dx_enabled = common.dx_info;
-    let own_grid = common.own_grid.clone();
+    let disabled = disabled.clone();
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
@@ -397,7 +399,7 @@ fn run(cli: Cli) -> Result<()> {
             (config, jt9, true)
         }
     };
-    filter_modes(&mut config, &filter)?;
+    filter_modes(&mut config, &disabled)?;
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
@@ -537,7 +539,7 @@ fn main() -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
+mod disable_mode_tests {
     use super::*;
     use tdigi_core::config::parse_config;
 
@@ -590,7 +592,7 @@ receive_plan:
                 panic!("expected live")
             };
             let mut plan = config.clone();
-            filter_modes(&mut plan, &live.common.mode_filter())?;
+            filter_modes(&mut plan, &live.common.disable_modes)?;
             validate(&plan, true)?;
             Ok(plan)
         };
@@ -673,6 +675,12 @@ receive_plan:
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), yaml);
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tdigi_core::config::parse_config;
 
     #[test]
     fn live_config_receiver_log() {
@@ -715,7 +723,7 @@ receive_plan:
         else {
             panic!("expected replay")
         };
-        assert!(!replay.common.mode_filter().visible(Mode::Js8Fast));
+        assert_eq!(Mode::from(replay.common.disable_modes[0]), Mode::Js8);
         assert!(replay.common.dx_info);
         let countries = CountryFile::bundled();
         let suffix = dx_suffix("CQ 9V1/K0EDL OJ11", None, "OJ11", &countries);
