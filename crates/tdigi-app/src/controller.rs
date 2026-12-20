@@ -2322,17 +2322,15 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn listener_rejects_stale_views_and_fixed_off_edge_requests() {
-        use tdigi_core::{
-            listen::ListenMode,
-            source::{IqBlock, IqSource},
-        };
-        struct Fixed;
+    use tdigi_core::listen::ListenMode;
+
+    fn fixed_listener(center_hz: i64, dial_hz: i64) -> Controller {
+        use tdigi_core::source::{IqBlock, IqSource};
+        struct Fixed(i64);
         impl IqSource for Fixed {
             fn info(&self) -> SourceInfo {
                 SourceInfo {
-                    rf_center_hz: 14_050_000,
+                    rf_center_hz: self.0,
                     rate_hz: 240_000,
                     start_utc: time::OffsetDateTime::UNIX_EPOCH,
                 }
@@ -2346,10 +2344,53 @@ mod tests {
             let mut inner = controller.0.lock().unwrap();
             inner.state.phase = Phase::Running;
             inner.state.session_id = 7;
-            inner.state.listen = Some(VfoState::initial(&Fixed, 7, 14_074_000));
-            inner.state.scope_view = Some(ScopeView::full(14_050_000, 240_000));
+            inner.state.listen = Some(VfoState::initial(&Fixed(center_hz), 7, dial_hz));
+            inner.state.scope_view = Some(ScopeView::full(center_hz, 240_000));
             inner.monitor = Some(MonitorControl::default());
         }
+        controller
+    }
+
+    #[test]
+    fn listener_rejects_nonpositive_rf_before_acknowledgement() {
+        let request = |dial_hz| ListenRequest {
+            receiver_id: "default".into(),
+            vfo_id: "listen".into(),
+            session_id: 7,
+            base_vfo_revision: 0,
+            rf_epoch: 0,
+            base_view_revision: Some(0),
+            request_id: 1,
+            enabled: true,
+            plan: VfoPlan::new(dial_hz, ListenMode::Lsb),
+        };
+        for capability in ["fixed", "verified", "requestedOnly"] {
+            let controller = fixed_listener(50_000, 50_000);
+            {
+                let mut inner = controller.0.lock().unwrap();
+                inner.state.listen.as_mut().unwrap().tuning_capability = capability;
+            }
+            let before = controller.status();
+            for dial in [2_000, 2_800] {
+                assert!(
+                    controller
+                        .set_listen(request(dial))
+                        .is_err_and(|e| e.code == "Listen")
+                );
+                let after = controller.status();
+                assert_eq!(after.listen_request_id, None);
+                assert_eq!(after.sequence, before.sequence);
+                assert_eq!(after.listen, before.listen);
+            }
+            let accepted = controller.set_listen(request(2_801)).unwrap();
+            assert_eq!(accepted.listen_request_id, Some(1));
+            assert_eq!(accepted.listen.unwrap().revision, 1);
+        }
+    }
+
+    #[test]
+    fn listener_rejects_stale_views_and_fixed_off_edge_requests() {
+        let controller = fixed_listener(14_050_000, 14_074_000);
         let request = |request_id, revision, rf_epoch, base_view_revision, dial_hz| ListenRequest {
             receiver_id: "default".into(),
             vfo_id: "listen".into(),

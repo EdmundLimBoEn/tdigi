@@ -91,8 +91,12 @@ pub fn usable_half_width(rate_hz: u32) -> i64 {
     (i64::from(rate_hz) * 45 / 100).min(900_000)
 }
 
+pub(crate) fn valid_rf_edges(low_hz: i64, high_hz: i64) -> bool {
+    low_hz > 0 && low_hz <= high_hz
+}
+
 fn centre_interval(half_width: i64, f: RfFootprint) -> Option<(i64, i64)> {
-    if half_width <= 0 || f.low_hz <= 0 || f.low_hz > f.high_hz {
+    if half_width <= 0 || !valid_rf_edges(f.low_hz, f.high_hz) {
         return None;
     }
     let low = f.high_hz.checked_sub(half_width)?.max(1);
