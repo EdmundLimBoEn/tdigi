@@ -751,6 +751,15 @@ slice ID, attempt number, retry delay, sample rate, receiver address, RF context
 records and session counters. These are diagnostics, not receive controls.
 Historical key tables above now omit the obsolete untranslated-key prefix.
 
+## CLI spectrum summary
+
+| Where | Wording | Context |
+| --- | --- | --- |
+| `--spectrum-summary` | Report each receiver's strongest IQ bin on stderr at exit. Audio-only inputs have no IQ spectrum. | Replay and live help |
+| Peak | `spectrum: receiver={id} rows={count} bin={bin} level={level} rf_hz={frequency} center_hz={center} rate_hz={rate}` | Strongest observed bin per receiver |
+| Display floor | `spectrum: receiver={id} rows={count} level=0 (all bins at the display floor) center_hz={center} rate_hz={rate}` | All observed levels were zero |
+| No rows | `spectrum: receiver={id} rows=0 (no complete IQ rows)` | No complete row arrived |
+
 ## Decode visibility and DX information
 
 Working English placeholders for the new advanced settings, decode headings, tooltip, CLI flags, and validation.
