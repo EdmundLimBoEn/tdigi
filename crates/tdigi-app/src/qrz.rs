@@ -251,6 +251,7 @@ fn parse_adif(input: &str) -> Result<Vec<(u64, String)>, Error> {
     let mut pos = 0;
     let mut record_start = 0;
     let mut header = tdigi_core::adif::HeaderState::default();
+    let mut header_fields = std::collections::HashSet::new();
     let mut logid = None;
     let mut has_fields = false;
     let mut records = Vec::new();
@@ -298,6 +299,10 @@ fn parse_adif(input: &str) -> Result<Vec<(u64, String)>, Error> {
             .checked_add(len)
             .filter(|end| *end <= input.len() && input.is_char_boundary(*end))
             .ok_or(Error::Malformed)?;
+        // The core reader checks every contact but never sees a stripped page header.
+        if record_start == 0 && !header_fields.insert(name.trim().to_ascii_uppercase()) {
+            return Err(Error::Malformed);
+        }
         header.observe_field(name.trim());
         if name.eq_ignore_ascii_case("APP_QRZLOG_LOGID") {
             if logid.is_some() {
@@ -491,6 +496,7 @@ mod tests {
         );
         for first in [
             "<call:4>W1AW",
+            "Log <PROGRAMID:1>A<programid:1>B",
             "<APP_QRZLOG_LOGID:1>1",
             "<App_QrzLog_Status:1>C",
             "<APP_QRZLOG_QSLDATE:8>20261211",

@@ -110,6 +110,11 @@ These keys need Edmund's wording before the adapter is exposed in the UI.
 
 ## DXCC logbook
 
+The file reader uses these messages for malformed ADIF boundaries.
+
+- Repeated ADIF field. Check for a missing record separator.
+- Unexpected ADIF header ending. Check the record boundaries.
+
 | Pending key | Context |
 | --- | --- |
 | `dxcc.adif_file` | Label for the operator's ADIF file selector. |
@@ -578,8 +583,6 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | Key | Placeholder |
 | --- | --- |
 | `dxcc.adif_file` | ADIF log |
-| `tdigi-core/src/adif.rs` | Repeated ADIF field. Check for a missing record separator. |
-| `tdigi-core/src/adif.rs` | Unexpected ADIF header ending. Check the record boundaries. |
 | `dxcc.band` | New band |
 | `dxcc.band_mode` | New band and mode |
 | `dxcc.country_csv` | Country list (CSV) |
