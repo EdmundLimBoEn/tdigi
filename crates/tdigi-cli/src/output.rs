@@ -1,12 +1,13 @@
+use super::psk_reporter;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fmt,
     io::{self, Write},
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     thread,
     time::Duration,
 };
-use tdigi_core::{Cancel, Result};
+use tdigi_core::{Cancel, Result, reporter::Reporter};
 
 // A closed diagnostics pipe must not abort capture or hide a valid decode.
 macro_rules! diagnostic {
@@ -24,10 +25,17 @@ enum Stream {
     Diagnostic,
 }
 
+struct FinalOutput {
+    spots: psk_reporter::Summary,
+    session: Vec<u8>,
+}
+
 pub(super) struct Console {
     cancel: Cancel,
     lines: SyncSender<(Stream, String)>,
     replies: Receiver<io::Result<()>>,
+    pub(super) reporter: Reporter,
+    closing: RefCell<Option<FinalOutput>>,
     abandoned: Cell<bool>,
 }
 
@@ -57,14 +65,39 @@ impl Console {
             cancel: Cancel::new(),
             lines,
             replies,
+            reporter: Reporter::default(),
+            closing: RefCell::new(None),
             abandoned: Cell::new(false),
         })
     }
 
     pub(super) fn install_interrupt_handler(&self) -> Result<()> {
-        let interrupt = self.cancel.clone();
-        ctrlc::set_handler(move || interrupt.cancel())?;
+        ctrlc::set_handler(psk_reporter::interrupt(
+            self.cancel.clone(),
+            self.reporter.clone(),
+        ))?;
         Ok(())
+    }
+
+    pub(super) fn defer_summary(&self, spots: psk_reporter::Summary) {
+        self.closing.replace(Some(FinalOutput {
+            spots,
+            session: Vec::new(),
+        }));
+    }
+
+    pub(super) fn final_message(&self, line: fmt::Arguments<'_>) {
+        if let Some(output) = self.closing.borrow_mut().as_mut() {
+            let _ = writeln!(output.session, "{line}");
+        } else {
+            self.diagnostic(line);
+        }
+    }
+
+    pub(super) fn finish(self) {
+        if let Some(output) = self.closing.into_inner() {
+            output.spots.write_to(io::stderr(), output.session);
+        }
     }
 
     pub(super) fn session_cancel(&self) -> Cancel {
@@ -120,6 +153,7 @@ impl<'a> DecodeOutput<'a> {
         {
             self.error = Some(error);
             self.console.cancel.cancel();
+            let _ = self.console.reporter.configure(None);
         }
     }
 

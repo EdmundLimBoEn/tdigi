@@ -1135,6 +1135,49 @@ impl Settings {
         document.session_runtime(cancel, visibility, None)
     }
 
+    /// Resolve one live profile and confirm this invocation's receiver identity
+    /// against the same file contents. No permission or antenna is imported.
+    pub fn load_for_spotting(
+        path: &Path,
+        call: &str,
+        grid: &str,
+        band: Option<bands::BandPreset>,
+        cancel: &Cancel,
+        visibility: impl Fn(Mode) -> Option<bool>,
+    ) -> Result<(Config, crate::reporter::Receiver)> {
+        let mut settings = config::read_file(path)
+            .and_then(|input| Self::parse_document(&input))
+            .map_err(|_| "PSK Reporter requires a readable, valid settings profile")?;
+        // Check before plan resolution can remove hidden secondary receivers.
+        match &settings.source {
+            // Radio audio alone cannot verify the sideband used for spot frequencies.
+            Some(Source::Soapy { .. }) => {}
+            Some(Source::WebSdr { extra_slices, .. }) if extra_slices.is_empty() => {}
+            _ => {
+                return Err("PSK Reporter requires one SoapySDR or KiwiSDR receiver".into());
+            }
+        }
+        if !valid_call(call) || !valid_grid(grid) {
+            return Err("PSK Reporter requires a valid receiving-site callsign and locator".into());
+        }
+        settings.reporting.psk_reporter = PskReporterSettings {
+            enabled: true,
+            confirmed_call: call.into(),
+            confirmed_grid: grid.into(),
+        };
+        settings.normalize_and_resolve(cancel, &|mode| visibility(mode) != Some(false))?;
+        let config = settings.session_runtime(cancel, visibility, band)?;
+        let confirmed = settings.reporting.psk_reporter;
+        Ok((
+            config,
+            crate::reporter::Receiver {
+                call: confirmed.confirmed_call,
+                grid: confirmed.confirmed_grid,
+                antenna: String::new(),
+            },
+        ))
+    }
+
     /// Validate the whole saved profile, including consent for receivers the
     /// session will filter out. Keep the original secondary tuning references.
     pub fn load_band_session(

@@ -13,6 +13,21 @@
 ## Windows receiver scan
 
 When the native runtime is missing or incompatible, show “TDIGI could not load SoapySDR 0.8. Repair the Windows installation or set SOAPY_SDR_ROOT to a compatible 64-bit installation and restart TDIGI.”
+## CLI public PSK Reporter spots
+
+| String | Context |
+| --- | --- |
+| `--psk-reporter <CALL> <GRID>` | Live CLI option requiring `--config`. |
+| PSK Reporter will publicly share the receiving site's call, locator and received stations for this run. Match the saved CALL and GRID. For KiwiSDR use the receiver's locator. | Live help. |
+| `--psk-reporter requires CALL and GRID` | Missing or extra identity values. |
+| PSK Reporter requires a readable, valid settings profile | Profile read or parse failed. |
+| PSK Reporter requires one SoapySDR or KiwiSDR receiver | Unsupported source or multiple receivers. |
+| PSK Reporter requires a valid receiving-site callsign and locator | Invalid command-line identity. |
+| PSK Reporter: valid My Call and My Grid and explicit confirmation required | Existing settings validation when the saved identity differs. |
+| PSK Reporter requires an enabled FT8 or FT4 slice | No eligible mode remains. |
+| PSK Reporter requires verified live tuning | The opened source failed the live or frequency check. |
+| `PSK Reporter: {sent} sent (UDP), {unsent} unsent, {duplicates} duplicates` | Per-run spot counts on stderr. |
+| `tdigi: {error}` | Existing CLI error format also used for a failed decode or warning write. |
 
 ## Transmit controls
 
