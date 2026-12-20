@@ -3,8 +3,7 @@ use std::{path::PathBuf, process::ExitCode};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{
-        Config, Format, Js8Policy, Profile, Slice, Source, load_config_for_session, open_source,
-        validate,
+        Config, Format, Profile, Slice, Source, load_config_for_session, open_source, validate,
     },
     decoder::Mode,
     dx_info,
@@ -225,8 +224,12 @@ impl Common {
     fn flags_present(&self) -> bool {
         self.rate.is_some() || self.center.is_some() || self.offset.is_some()
     }
+    fn enabled(&self, mode: Mode) -> bool {
+        !self.disable_modes.iter().any(|flag| flag.matches(mode))
+    }
+
     fn config(self, source: Source) -> Result<Config> {
-        Ok(Config::new(
+        let mut config = Config::new(
             source,
             vec![Slice {
                 name: "ft8".into(),
@@ -234,7 +237,9 @@ impl Common {
                 decoder: "jt9".into(),
                 offset_hz: required(self.offset, "offset")?,
             }],
-        ))
+        );
+        config.retain_modes(|mode| self.enabled(mode))?;
+        Ok(config)
     }
 }
 
@@ -295,28 +300,16 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
-    let js8 = if disabled.iter().any(|mode| mode.matches(Mode::Js8)) {
-        Js8Policy::Disabled
-    } else {
-        Js8Policy::Auto
-    };
+    let dx_enabled = common.dx_info;
+    let own_grid = common.own_grid.clone();
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
-    let (mut config, jt9, live) = match command {
+    let (config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
             let jt9 = common.jt9.clone();
@@ -328,7 +321,7 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config_for_session(path, js8)?
+                load_config_for_session(path, |mode| common.enabled(mode))?
             } else {
                 let source = Source::File {
                     path: required(args.iq, "iq")?,
@@ -358,7 +351,7 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config_for_session(path, js8)?
+                load_config_for_session(path, |mode| common.enabled(mode))?
             } else {
                 required(args.source, "source")?;
                 let source = Source::RtlTcp {
@@ -378,7 +371,6 @@ fn run(cli: Cli) -> Result<()> {
             (config, jt9, true)
         }
     };
-    config.retain_modes(|mode| !disabled.iter().any(|flag| flag.matches(mode)))?;
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();

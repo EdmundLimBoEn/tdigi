@@ -13,10 +13,7 @@ use std::{
 use support::{CENTER, OFFSET, RATE, START};
 use tdigi_core::{
     Cancel, Session,
-    config::{
-        Config, Js8Policy, Slice, Source, load_config, load_config_for_session, open_source,
-        validate,
-    },
+    config::{Config, Slice, Source, load_config, load_config_for_session, open_source, validate},
     decoder::{Mode, Provenance},
     source::{Gain, ReceiverProfile, RtlConfig, RtlSource},
 };
@@ -751,7 +748,7 @@ fn load_without_js8(yaml: &str) -> tdigi_core::Result<Config> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("kiwi.yaml");
     fs::write(&path, yaml).unwrap();
-    let config = load_config_for_session(&path, Js8Policy::Disabled);
+    let config = load_config_for_session(&path, |mode| mode.js8_speed().is_none());
     assert_eq!(fs::read_to_string(path).unwrap(), yaml);
     config
 }
@@ -796,6 +793,20 @@ fn disabled_js8_drops_empty_extras_only_after_validation() {
     assert!(error.contains("Allow multiple slots"), "{error}");
 }
 
+#[test]
+fn disabled_js8_still_validates_legacy_slices() {
+    let legacy = include_str!("../../../examples/m1-file.yaml");
+    for second in [
+        "name: extra, offset_hz: 0, decoder: jt9",
+        "name: ft8, offset_hz: 0, decoder: js8call",
+        "name: extra, offset_hz: 240000, decoder: js8call",
+    ] {
+        let yaml = legacy.replace("}]", &format!("}}, {{mode: JS8Call, {second}}}]"));
+        assert!(tdigi_core::config::parse_config(&yaml).is_ok());
+        assert!(load_without_js8(&yaml).is_err(), "{second}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn disabled_js8_skips_helper_probes_but_keeps_kiwi_consent_checks() {
@@ -806,7 +817,17 @@ fn disabled_js8_skips_helper_probes_but_keeps_kiwi_consent_checks() {
     fs::write(&path, JS8_KIWI.replace("opted_in: true", "opted_in: false")).unwrap();
     let helper = dir.path().join("helper");
     let marker = dir.path().join("probed");
-    fs::write(&helper, "#!/bin/sh\n: > \"$PROBED\"\nexit 1\n").unwrap();
+    // Use a separate writer so a concurrent fork cannot inherit the
+    // open executable and make the probe fail with ETXTBSY.
+    assert!(
+        Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$2" > "$1""#, "write-probe"])
+            .arg(&helper)
+            .arg("#!/bin/sh\n: > \"$PROBED\"\nexit 1\n")
+            .status()
+            .unwrap()
+            .success()
+    );
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
     let run = |command: &str, disabled: &str| {
         let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
@@ -826,6 +847,16 @@ fn disabled_js8_skips_helper_probes_but_keeps_kiwi_consent_checks() {
         assert!(disabled.contains("Confirm permission"), "{disabled}");
         assert!(!marker.exists());
     }
+    fs::write(
+        &path,
+        format!("{JS8_KIWI}decode: {{hidden_modes: [JS8Call]}}\n")
+            .replace("opted_in: true", "opted_in: false"),
+    )
+    .unwrap();
+    let hidden = run("live", "ft4");
+    assert!(hidden.contains("Confirm permission"), "{hidden}");
+    assert!(!marker.exists());
+    fs::write(&path, JS8_KIWI.replace("opted_in: true", "opted_in: false")).unwrap();
     let visible = run("live", "ft4");
     assert!(visible.contains("JS8Call needs"), "{visible}");
     assert!(marker.exists());

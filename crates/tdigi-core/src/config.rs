@@ -572,7 +572,7 @@ pub(crate) fn parse_legacy_config(input: &str) -> Result<Config> {
 }
 
 pub fn parse_config(input: &str) -> Result<Config> {
-    crate::settings::Settings::parse_runtime(input, Js8Policy::Auto)
+    crate::settings::Settings::parse_runtime(input, &|_| true)
 }
 
 pub(crate) fn read_file(path: &Path) -> Result<String> {
@@ -612,19 +612,21 @@ pub(crate) fn read_file(path: &Path) -> Result<String> {
 }
 
 pub fn load_config(path: &Path) -> Result<Config> {
-    load_config_for_session(path, Js8Policy::Auto)
+    read_config(path, &|_| true)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Js8Policy {
-    Auto,
-    Disabled,
+/// Plan with the session's mode choices, then filter the validated receivers.
+pub fn load_config_for_session(path: &Path, enabled: impl Fn(Mode) -> bool) -> Result<Config> {
+    let mut config = read_config(path, &enabled)?;
+    // Legacy profiles have only validated their source at this point.
+    validate(&config, config.source.is_live())?;
+    config.retain_modes(enabled)?;
+    Ok(config)
 }
 
-/// Disabling JS8 skips helper discovery but keeps its dial in the Kiwi tuning calculation.
-pub fn load_config_for_session(path: &Path, js8: Js8Policy) -> Result<Config> {
+fn read_config(path: &Path, enabled: &dyn Fn(Mode) -> bool) -> Result<Config> {
     let input = read_file(path)?;
-    let mut config = crate::settings::Settings::parse_runtime(&input, js8)?;
+    let mut config = crate::settings::Settings::parse_runtime(&input, enabled)?;
     if let Source::File { path: iq, .. } = &mut config.source {
         *iq = path.parent().unwrap_or(Path::new(".")).join(&*iq);
     }
