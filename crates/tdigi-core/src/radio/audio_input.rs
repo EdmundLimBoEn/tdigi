@@ -11,7 +11,7 @@ use cpal::{
 use std::{
     collections::{HashMap, HashSet},
     sync::{
-        Arc,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -175,46 +175,138 @@ impl AudioSource for CaptureChannel {
 
 /// The selected indices are explicit: no radio-specific L/R mapping is assumed.
 pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<CaptureChannel>> {
-    open_channels_with_cancel(device_id, channels, &Cancel::new())
+    PendingInput::reserve(device_id, &Cancel::new())?.open(channels)
 }
 
-pub(super) fn open_channels_with_cancel(
+pub(super) struct PendingInput {
     device_id: String,
-    channels: Vec<usize>,
-    cancel: &Cancel,
-) -> Result<Vec<CaptureChannel>> {
-    if cancel.is_cancelled() {
-        return Err(Cancelled.into());
-    }
-    if channels.is_empty()
-        || channels.iter().copied().collect::<HashSet<_>>().len() != channels.len()
-    {
-        return Err(CHANNEL_ERROR.into());
-    }
-    let mut senders = Vec::with_capacity(channels.len());
-    let mut receivers = Vec::with_capacity(channels.len());
-    for _ in &channels {
-        let (tx, rx) = mpsc::sync_channel(32);
-        senders.push(tx);
-        receivers.push(rx);
-    }
-    let failed = Arc::new(AtomicBool::new(false));
-    let worker_failed = failed.clone();
-    let (rate, started_utc, owner) = start_capture(
-        cancel,
-        move |startup| build_input(&device_id, channels, senders, worker_failed, startup),
-        |stream| Ok(stream.play()?),
-    )?;
-    Ok(receivers
-        .into_iter()
-        .map(|received| CaptureChannel {
-            rate,
-            started_utc,
-            received,
-            failed: failed.clone(),
-            _owner: owner.clone(),
+    opening: Opening,
+    cancel: Cancel,
+}
+
+impl PendingInput {
+    pub(super) fn reserve(device_id: String, cancel: &Cancel) -> Result<Self> {
+        let opening = Startup::new(cancel, None).reserve(Device::Input(device_id.clone()))?;
+        Ok(Self {
+            device_id,
+            opening,
+            cancel: cancel.clone(),
         })
-        .collect())
+    }
+
+    pub(super) fn open(self, channels: Vec<usize>) -> Result<Vec<CaptureChannel>> {
+        if channels.is_empty()
+            || channels.iter().copied().collect::<HashSet<_>>().len() != channels.len()
+        {
+            return Err(CHANNEL_ERROR.into());
+        }
+        let mut senders = Vec::with_capacity(channels.len());
+        let mut receivers = Vec::with_capacity(channels.len());
+        for _ in &channels {
+            let (tx, rx) = mpsc::sync_channel(32);
+            senders.push(tx);
+            receivers.push(rx);
+        }
+        let failed = Arc::new(AtomicBool::new(false));
+        let worker_failed = failed.clone();
+        let (rate, started_utc, owner) = self.start(
+            move |device_id, startup| {
+                build_input(device_id, channels, senders, worker_failed, startup)
+            },
+            |stream| Ok(stream.play()?),
+        )?;
+        Ok(receivers
+            .into_iter()
+            .map(|received| CaptureChannel {
+                rate,
+                started_utc,
+                received,
+                failed: failed.clone(),
+                _owner: owner.clone(),
+            })
+            .collect())
+    }
+
+    fn start<S: 'static>(
+        self,
+        open: impl FnOnce(&str, &Startup) -> Result<(u32, S)> + Send + 'static,
+        play: impl FnOnce(&S) -> Result<()> + Send + 'static,
+    ) -> Result<(u32, time::OffsetDateTime, Arc<CaptureOwner>)> {
+        let Self {
+            device_id,
+            opening,
+            cancel,
+        } = self;
+        let startup = Startup::new(&cancel, Some(Instant::now() + OPEN_TIMEOUT));
+        let worker_startup = startup.clone();
+        let start = move || -> Result<_> {
+            worker_startup.check()?;
+            let (rate, stream) = open(&device_id, &worker_startup)?;
+            let started_utc = worker_startup.play(|| play(&stream))?;
+            Ok((rate, started_utc, stream))
+        };
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (accepted, handoff) = mpsc::channel();
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("receiver-audio-input".into())
+            .spawn(move || {
+                match start() {
+                    Ok((rate, started_utc, stream)) => {
+                        // If the caller cancelled during play, retain the reservation
+                        // through stream destruction. A live stream owns its own handle.
+                        if ready_tx.send(Ok((rate, started_utc))).is_ok() && handoff.recv().is_ok()
+                        {
+                            drop(opening);
+                            let _ = stop_rx.recv();
+                        }
+                        drop(stream);
+                    }
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(error));
+                    }
+                }
+            })?;
+        // Construct the joining owner only after startup succeeds. A native open
+        // can outlive this wait and must discard its stream on the worker.
+        let (rate, started_utc) = startup.wait(ready_rx)?;
+        accepted.send(())?;
+        let owner = Arc::new(CaptureOwner {
+            stop: stop_tx,
+            thread: Some(worker),
+        });
+        Ok((rate, started_utc, owner))
+    }
+}
+
+// Stop can return before a driver call does. Do not let a retry compete
+// with that call for the same device or consume its outstanding CI-V reply.
+#[derive(Clone, Eq, PartialEq)]
+enum Device {
+    Input(String),
+    Serial(std::path::PathBuf),
+}
+
+static STARTING: Mutex<Vec<(Device, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+static FINISHED: Condvar = Condvar::new();
+
+pub(super) struct Opening {
+    device: Device,
+    failed: Arc<AtomicBool>,
+}
+
+impl Opening {
+    pub(super) fn fail_waiters(&self) {
+        self.failed.store(true, Ordering::Release);
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        let mut active = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+        active.retain(|(device, _)| device != &self.device);
+        FINISHED.notify_all();
+    }
 }
 
 #[derive(Clone)]
@@ -224,6 +316,40 @@ pub(super) struct Startup {
 }
 
 impl Startup {
+    const POLL: Duration = Duration::from_millis(50);
+
+    fn reserve(&self, device: Device) -> Result<Opening> {
+        let deadline = self
+            .deadline
+            .unwrap_or_else(|| Instant::now() + OPEN_TIMEOUT);
+        let mut active = STARTING.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            self.check()?;
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(mpsc::RecvTimeoutError::Timeout.into());
+            }
+            let Some((_, failed)) = active.iter().find(|(other, _)| *other == device) else {
+                let failed = Arc::new(AtomicBool::new(false));
+                active.push((device.clone(), failed.clone()));
+                return Ok(Opening { device, failed });
+            };
+            let failed = failed.clone();
+            active = FINISHED
+                .wait_timeout(active, remaining.min(Self::POLL))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+            if failed.load(Ordering::Acquire) {
+                return Err(mpsc::RecvTimeoutError::Disconnected.into());
+            }
+        }
+    }
+
+    pub(super) fn reserve_serial(&self, path: &str) -> Result<Opening> {
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+        self.reserve(Device::Serial(path))
+    }
+
     pub(super) fn new(cancel: &Cancel, deadline: Option<Instant>) -> Self {
         Self {
             cancel: cancel.clone(),
@@ -242,11 +368,10 @@ impl Startup {
     }
 
     pub(super) fn wait<T>(&self, ready: mpsc::Receiver<Result<T>>) -> Result<T> {
-        const POLL: Duration = Duration::from_millis(50);
         loop {
             self.check()?;
-            let wait = self.deadline.map_or(POLL, |end| {
-                POLL.min(end.saturating_duration_since(Instant::now()))
+            let wait = self.deadline.map_or(Self::POLL, |end| {
+                Self::POLL.min(end.saturating_duration_since(Instant::now()))
             });
             match ready.recv_timeout(wait) {
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
@@ -264,45 +389,6 @@ impl Startup {
         play()?;
         Ok(started_utc)
     }
-}
-
-fn start_capture<S: 'static>(
-    cancel: &Cancel,
-    open: impl FnOnce(&Startup) -> Result<(u32, S)> + Send + 'static,
-    play: impl FnOnce(&S) -> Result<()> + Send + 'static,
-) -> Result<(u32, time::OffsetDateTime, Arc<CaptureOwner>)> {
-    let startup = Startup::new(cancel, Some(Instant::now() + OPEN_TIMEOUT));
-    startup.check()?;
-    let worker_startup = startup.clone();
-    let start = move || -> Result<_> {
-        worker_startup.check()?;
-        let (rate, stream) = open(&worker_startup)?;
-        let started_utc = worker_startup.play(|| play(&stream))?;
-        Ok((rate, started_utc, stream))
-    };
-    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-    let (stop_tx, stop_rx) = mpsc::channel();
-    let worker = thread::Builder::new()
-        .name("receiver-audio-input".into())
-        .spawn(move || match start() {
-            Ok((rate, started_utc, stream)) => {
-                if ready_tx.send(Ok((rate, started_utc))).is_ok() {
-                    let _ = stop_rx.recv();
-                }
-                drop(stream);
-            }
-            Err(error) => {
-                let _ = ready_tx.send(Err(error));
-            }
-        })?;
-    // Construct the joining owner only after startup succeeds. A native open
-    // can outlive this wait and must discard its stream on the worker.
-    let (rate, started_utc) = startup.wait(ready_rx)?;
-    let owner = Arc::new(CaptureOwner {
-        stop: stop_tx,
-        thread: Some(worker),
-    });
-    Ok((rate, started_utc, owner))
 }
 
 fn build_input(
@@ -403,7 +489,7 @@ mod tests {
     fn audio_startup_cancelled_before_device_lookup() {
         let cancel = Cancel::new();
         cancel.cancel();
-        let error = open_channels_with_cancel("missing-device".into(), vec![1, 0], &cancel)
+        let error = PendingInput::reserve("missing-device".into(), &cancel)
             .err()
             .unwrap();
         assert!(error.is::<Cancelled>(), "{error}");
@@ -428,15 +514,16 @@ mod tests {
         let (stream, played) = mpsc::channel();
         let (returned, result) = mpsc::channel();
         let caller = thread::spawn(move || {
-            let ready = start_capture(
-                &session,
-                move |_| {
-                    opening.send(())?;
-                    blocked.recv_timeout(Duration::from_secs(10))?;
-                    Ok((48_000, stream))
-                },
-                |stream| Ok(stream.send(())?),
-            );
+            let ready = PendingInput::reserve("blocked-open".into(), &session)
+                .unwrap()
+                .start(
+                    move |_, _| {
+                        opening.send(())?;
+                        blocked.recv_timeout(Duration::from_secs(10))?;
+                        Ok((48_000, stream))
+                    },
+                    |stream| Ok(stream.send(())?),
+                );
             returned.send(ready.map(|_| ())).unwrap();
         });
         entered.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -470,15 +557,16 @@ mod tests {
         let (stream, dropped) = mpsc::channel();
         let (returned, result) = mpsc::channel();
         let caller = thread::spawn(move || {
-            let ready = start_capture(
-                &session,
-                move |_| Ok((48_000, Stream(stream))),
-                move |_| {
-                    playing.send(thread::current().id())?;
-                    blocked.recv_timeout(Duration::from_secs(10))?;
-                    Ok(())
-                },
-            );
+            let ready = PendingInput::reserve("blocked-play".into(), &session)
+                .unwrap()
+                .start(
+                    move |_, _| Ok((48_000, Stream(stream))),
+                    move |_| {
+                        playing.send(thread::current().id())?;
+                        blocked.recv_timeout(Duration::from_secs(10))?;
+                        Ok(())
+                    },
+                );
             returned.send(ready.map(|_| ())).unwrap();
         });
         let worker = entered.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -494,21 +582,76 @@ mod tests {
     }
 
     #[test]
+    fn audio_startup_retry_waits_for_the_old_stream_to_close() {
+        struct Stream(Arc<AtomicBool>);
+        impl Drop for Stream {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        let closed = Arc::new(AtomicBool::new(false));
+        let old = Stream(closed.clone());
+        let cancel = Cancel::new();
+        let session = cancel.child();
+        let (playing, entered) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let first = thread::spawn(move || {
+            PendingInput::reserve("reopen".into(), &session)
+                .unwrap()
+                .start(
+                    move |_, _| Ok((48_000, old)),
+                    move |_| {
+                        playing.send(())?;
+                        blocked.recv_timeout(Duration::from_secs(10))?;
+                        Ok(())
+                    },
+                )
+        });
+        entered.recv_timeout(Duration::from_secs(5)).unwrap();
+        cancel.cancel();
+        assert!(first.join().unwrap().err().unwrap().is::<Cancelled>());
+
+        let (opened, observed) = mpsc::channel();
+        let retry = thread::spawn(move || {
+            PendingInput::reserve("reopen".into(), &Cancel::new())
+                .unwrap()
+                .start(
+                    move |_, _| {
+                        opened.send(closed.load(Ordering::Acquire))?;
+                        Ok((48_000, ()))
+                    },
+                    |_| Ok(()),
+                )
+        });
+        // An unrelated input is usable while the first device is still busy.
+        let other = PendingInput::reserve("separate".into(), &Cancel::new())
+            .unwrap()
+            .start(|_, _| Ok((24_000, ())), |_| Ok(()))
+            .unwrap();
+        assert_eq!(other.0, 24_000);
+        release.send(()).unwrap();
+        assert!(observed.recv_timeout(Duration::from_secs(5)).unwrap());
+        assert_eq!(retry.join().unwrap().unwrap().0, 48_000);
+    }
+
+    #[test]
     fn audio_startup_stop_wins_over_readiness_and_driver_errors() {
         for result in [Ok(()), Err(CAPTURE_ERROR.into())] {
             let cancel = Cancel::new();
             let stop = cancel.clone();
-            let error = start_capture(
-                &cancel,
-                |_| Ok((48_000, ())),
-                move |_| {
-                    stop.cancel();
-                    result
-                },
-            )
-            .map_err(capture_error)
-            .err()
-            .unwrap();
+            let error = PendingInput::reserve("driver-error".into(), &cancel)
+                .unwrap()
+                .start(
+                    |_, _| Ok((48_000, ())),
+                    move |_| {
+                        stop.cancel();
+                        result
+                    },
+                )
+                .map_err(capture_error)
+                .err()
+                .unwrap();
             assert!(error.is::<Cancelled>(), "{error}");
         }
         assert_eq!(

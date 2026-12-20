@@ -302,10 +302,12 @@ pub fn open_ic7760_channels(
     {
         return Err("Invalid input channels. Choose separate channels for each receiver.".into());
     }
+    // Wait for any cancelled input startup before verifying the radio dial.
+    let input = audio_input::PendingInput::reserve(audio_device, cancel)
+        .map_err(audio_input::capture_error)?;
     let radio = ic7760::open_audio_radio(port, baud, address, &mappings, cancel)?;
     let channels = mappings.iter().map(|(_, channel, _)| *channel).collect();
-    let audio = audio_input::open_channels_with_cancel(audio_device, channels, cancel)
-        .map_err(audio_input::capture_error)?;
+    let audio = input.open(channels).map_err(audio_input::capture_error)?;
     let radio = ic7760::SharedRadio::new(radio);
     let mut result = Vec::with_capacity(mappings.len());
     for ((receiver, _, freq_hz), audio) in mappings.into_iter().zip(audio) {

@@ -111,6 +111,14 @@ impl SerialTransport {
     /// `path` is the OS port for controller USB virtual port A or B.
     /// USB B must be configured for CI-V if virtual port B is selected.
     pub fn open(path: &str, baud: u32) -> Result<Self> {
+        #[cfg(feature = "audio-input")]
+        let _opening = super::audio_input::Startup::new(&crate::Cancel::new(), None)
+            .reserve_serial(path)
+            .map_err(|_| CONTROL_ERROR)?;
+        Self::open_port(path, baud)
+    }
+
+    fn open_port(path: &str, baud: u32) -> Result<Self> {
         #[cfg(unix)]
         if is_pty(path) {
             return Self::open_pty(path, baud);
@@ -284,11 +292,23 @@ pub(super) fn open_audio_radio(
     let startup = Startup::new(cancel, None);
     startup.check()?;
     let worker_startup = startup.clone();
+    let stop = cancel.clone();
     let mappings = mappings.to_vec();
     let open = move || -> Result<_> {
+        let opening = worker_startup
+            .reserve_serial(&port)
+            .map_err(|_| CONTROL_ERROR)?;
         worker_startup.check()?;
-        let serial = SerialTransport::open(&port, baud).map_err(|_| CONTROL_ERROR)?;
-        verify_audio_radio(serial, address, &mappings, &worker_startup)
+        let serial = SerialTransport::open_port(&port, baud).map_err(|_| CONTROL_ERROR)?;
+        let mut radio = Ic7760::new(serial, address);
+        let result = prepare_audio_receivers(&mut radio, &mappings, &stop);
+        // A retry that was already waiting cannot assume a timed-out
+        // transaction is now safe to repeat.
+        if radio.session.ensure_ready().is_err() {
+            opening.fail_waiters();
+        }
+        result?;
+        Ok((radio, opening))
     };
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
@@ -297,73 +317,41 @@ pub(super) fn open_audio_radio(
             let _ = tx.send(open());
         })
         .map_err(|_| CONTROL_ERROR)?;
-    startup.wait(rx)
+    // On cancellation, drop the serial handle before releasing its reservation.
+    startup.wait(rx).map(|(radio, _)| radio)
 }
 
-#[cfg(feature = "audio-input")]
-fn verify_audio_radio<T: Transport>(
-    transport: T,
-    address: u8,
-    mappings: &[(ReceiverId, usize, i64)],
-    startup: &super::audio_input::Startup,
-) -> Result<Ic7760<T>> {
-    struct Opening<'a, T> {
-        inner: T,
-        startup: &'a super::audio_input::Startup,
-    }
-
-    impl<T: Transport> Transport for Opening<'_, T> {
-        fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
-            self.startup.check()?;
-            self.inner.write_frame(bytes, deadline)
-        }
-
-        fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
-            self.startup.check()?;
-            self.inner.read_byte(deadline)
-        }
-    }
-
-    let mut radio = Ic7760::new(
-        Opening {
-            inner: transport,
-            startup,
-        },
-        address,
-    );
-    let result = prepare_audio_receivers(&mut radio, mappings);
-    startup.check()?;
-    result?;
-    // Keep the bus and buffered data, but never let a startup cancellation
-    // interrupt a later PTT release.
-    Ok(Ic7760 {
-        transport: radio.transport.inner,
-        address: radio.address,
-        parser: radio.parser,
-        session: radio.session,
-        broadcasts: radio.broadcasts,
-    })
-}
-
-/// Enable dual watch when needed and verify each configured dial before capture.
+/// Check Stop between commands. A CI-V reply has no transaction number,
+/// so let the worker consume the current reply before releasing the port.
 #[cfg(any(feature = "audio-input", test))]
-pub(crate) fn prepare_audio_receivers<T: Transport>(
+fn prepare_audio_receivers<T: Transport>(
     radio: &mut Ic7760<T>,
     mappings: &[(ReceiverId, usize, i64)],
+    cancel: &crate::Cancel,
 ) -> Result<()> {
+    let check = || -> Result<()> {
+        if cancel.is_cancelled() {
+            Err(crate::Cancelled.into())
+        } else {
+            Ok(())
+        }
+    };
     if mappings.len() == 2 {
+        check()?;
         radio.set_dual_watch(true).map_err(|_| CONTROL_ERROR)?;
+        check()?;
         if !radio.dual_watch().map_err(|_| CONTROL_ERROR)? {
             return Err("Dual Watch failed. Check both receivers.".into());
         }
     }
     for (receiver, _, freq_hz) in mappings {
+        check()?;
         let observed = radio.frequency(receiver).map_err(|_| CONTROL_ERROR)?;
         if i64::try_from(observed).ok() != Some(*freq_hz) {
             return Err(FREQUENCY_CHANGED.into());
         }
     }
-    Ok(())
+    check()
 }
 
 impl<T: Transport> Ic7760<T> {
@@ -1008,33 +996,32 @@ mod tests {
             }
 
             fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
-                assert!(!self.1.is_cancelled(), "waited for a reply after Stop");
                 self.0.read_byte(deadline)
             }
         }
 
         let cancel = crate::Cancel::new();
         let transport = StopOnWrite(Simulator::default(), cancel.clone());
-        let startup = crate::radio::audio_input::Startup::new(&cancel, None);
         let mappings = [
             (ReceiverId(MAIN.into()), 0, 14_074_000),
             (ReceiverId(SUB.into()), 1, 7_074_000),
         ];
-        let error = verify_audio_radio(transport, ADDRESS, &mappings, &startup)
-            .err()
-            .unwrap();
+        let mut radio = Ic7760::new(transport, ADDRESS);
+        let error = prepare_audio_receivers(&mut radio, &mappings, &cancel).unwrap_err();
         assert!(error.is::<crate::Cancelled>(), "{error}");
+        // No echo or OK may be left for the next session to consume.
+        assert_eq!(radio.transport.read_byte(Instant::now()).unwrap(), None);
     }
 
     #[cfg(feature = "audio-input")]
     #[test]
     fn audio_startup_token_does_not_interfere_with_later_ptt_release() {
         let cancel = crate::Cancel::new();
-        let startup = crate::radio::audio_input::Startup::new(&cancel, None);
         let mappings = [(ReceiverId(MAIN.into()), 0, 14_074_000)];
         let mut simulator = Simulator::default();
         simulator.queue_broadcast(&[0x00, 0x00, 0x40, 0x07, 0x14, 0x00]);
-        let mut radio = verify_audio_radio(simulator, ADDRESS, &mappings, &startup).unwrap();
+        let mut radio = Ic7760::new(simulator, ADDRESS);
+        prepare_audio_receivers(&mut radio, &mappings, &cancel).unwrap();
         assert_eq!(
             radio.next_broadcast().unwrap().body,
             [0x00, 0x00, 0x40, 0x07, 0x14, 0x00]
@@ -1056,14 +1043,14 @@ mod tests {
             (ReceiverId(MAIN.into()), 0, 14_074_000),
             (ReceiverId(SUB.into()), 1, 7_074_000),
         ];
-        prepare_audio_receivers(&mut radio, &mappings).unwrap();
+        prepare_audio_receivers(&mut radio, &mappings, &crate::Cancel::new()).unwrap();
         assert!(radio.dual_watch().unwrap());
         let bad = [
             (ReceiverId(MAIN.into()), 0, 14_074_000),
             (ReceiverId(SUB.into()), 1, 7_075_000),
         ];
         assert_eq!(
-            prepare_audio_receivers(&mut radio, &bad)
+            prepare_audio_receivers(&mut radio, &bad, &crate::Cancel::new())
                 .unwrap_err()
                 .to_string(),
             "Radio frequency changed. Select the receiver again."
