@@ -2,25 +2,23 @@ use std::{
     fs,
     io::ErrorKind,
     net::TcpListener,
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
 };
 
 fn preview(command: &str) -> Command {
     let mut cli = Command::new(env!("CARGO_BIN_EXE_tdigi"));
-    cli.args(["m1", command, "--show-plan"]);
+    cli.args(["m1", command, "--show-plan"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     cli
 }
 
 #[track_caller]
-fn assert_plan(cli: &mut Command, expected: &str) {
+fn run_preview(cli: &mut Command) -> Output {
     // A regression that starts a multi-Kiwi session would retry indefinitely.
-    let mut child = cli
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = cli.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {
@@ -30,7 +28,12 @@ fn assert_plan(cli: &mut Command, expected: &str) {
         }
         thread::sleep(Duration::from_millis(10));
     }
-    let output = child.wait_with_output().unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[track_caller]
+fn assert_plan(cli: &mut Command, expected: &str) {
+    let output = run_preview(cli);
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
     assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
@@ -38,7 +41,7 @@ fn assert_plan(cli: &mut Command, expected: &str) {
 
 #[track_caller]
 fn rejected(cli: &mut Command) -> String {
-    let output = cli.output().unwrap();
+    let output = run_preview(cli);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     String::from_utf8(output.stderr).unwrap()
@@ -159,11 +162,39 @@ receive_plan:
         "rate=24000 Hz center=14078500 Hz\n  \"main\" FT8 offset=-4500 Hz dial=14074000 Hz depth=deep\n",
     );
     assert!(rejected(command().args(["--disable-mode", "ft8"])).contains("No enabled"));
-    // Fits the primary's configured 24 kHz but fails multi-Kiwi's 12 kHz validation.
+    // Removing the last extra receiver leaves a 24 kHz primary. The same
+    // positive offset exceeds the passband when either receiver uses 12 kHz.
     fs::write(&path, profile.replace("-4500", "4000")).unwrap();
-    assert!(rejected(&mut command()).contains("Nyquist"));
+    assert_plan(
+        command().args(["--disable-mode", "ft4"]),
+        "rate=24000 Hz center=14078500 Hz\n  \"main\" FT8 offset=+4000 Hz dial=14082500 Hz depth=deep\n",
+    );
+    fs::write(
+        &path,
+        profile
+            .replace("rate: 24000", "rate: 12000")
+            .replace("-4500", "4000"),
+    )
+    .unwrap();
+    assert!(rejected(&mut command()).contains("--config"));
+    fs::write(&path, profile.replace("-4500", "12001")).unwrap();
+    assert!(rejected(&mut command()).contains("--config"));
     fs::write(&path, profile.replace("-2500", "4000")).unwrap();
     assert!(rejected(&mut command()).contains("--config"));
+    fs::write(
+        &path,
+        profile.replace(
+            "allow_shared_receiver: true",
+            "allow_shared_receiver: false",
+        ),
+    )
+    .unwrap();
+    let error = rejected(&mut command());
+    assert!(
+        error.contains("--config")
+            && !error.contains("secret")
+            && !error.contains(&address.to_string())
+    );
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 
