@@ -92,6 +92,8 @@ pub struct Record {
     mode: String,
     dial_hz: i64,
     df_hz: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    band: Option<&'static str>,
     snr_db: Option<i32>,
     dt_s: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -124,6 +126,7 @@ impl Record {
         decode: Decode,
         parsed_message: Option<ParsedMessage>,
     ) -> Self {
+        let df_hz = decode.rf_offset_hz();
         Self {
             session_id,
             sequence,
@@ -131,10 +134,15 @@ impl Record {
             rf_context: None,
             slot_utc: decode.slot_utc.format(&Rfc3339).unwrap_or_default(),
             mark_start_utc: None,
-            df_hz: decode.rf_offset_hz(),
+            df_hz,
             slice: decode.slice,
             mode: decode.mode.to_string(),
             dial_hz: decode.dial_hz,
+            band: decode
+                .dial_hz
+                .checked_add(df_hz)
+                .and_then(|hz| u64::try_from(hz).ok())
+                .and_then(tdigi_core::adif::band_from_hz),
             snr_db: Some(decode.snr_db),
             dt_s: Some(decode.dt_s),
             wpm: None,
@@ -166,6 +174,7 @@ impl Record {
             mode: record.mode.to_string(),
             dial_hz: record.dial_hz,
             df_hz: i64::from(record.event.audio_hz) * if record.lower_sideband { -1 } else { 1 },
+            band: None,
             snr_db: None,
             dt_s: None,
             wpm: None,
@@ -198,6 +207,7 @@ impl Record {
             mode: "CW".into(),
             dial_hz: record.dial_hz,
             df_hz: record.event.tone_hz.round() as i64 * if record.lower_sideband { -1 } else { 1 },
+            band: None,
             snr_db: None,
             dt_s: None,
             wpm: Some(record.event.wpm),
@@ -3053,6 +3063,40 @@ mod tests {
         assert_eq!(js8["message"], "CQ K1ABC FN42");
         assert!(js8["parsedMessage"].is_null());
         assert!(js8["dxInfo"].is_null());
+    }
+
+    #[test]
+    fn award_band_uses_the_received_frequency_including_df() {
+        let mut state = Snapshot::default();
+        for (dial_hz, lower_sideband, band) in [
+            (53_999_000, false, Some("6m")),
+            (53_999_001, false, Some("5m")),
+            (54_001_000, true, Some("6m")),
+            (222_099_000, false, Some("1.25m")),
+            (432_173_000, false, Some("70cm")),
+            (24_099_999_000, false, Some("1.25cm")),
+            (122_499_999_000, false, Some("2.5mm")),
+            (450_000_000, false, None),
+            (i64::MAX, false, None),
+        ] {
+            state.record_decode(Decode {
+                slot_utc: time::OffsetDateTime::UNIX_EPOCH,
+                slice: "custom".into(),
+                mode: tdigi_core::decoder::Mode::Ft8,
+                dial_hz,
+                lower_sideband,
+                df_hz: 1000,
+                snr_db: -10,
+                dt_s: 0.1,
+                message: "CQ JA1ABC PM95".into(),
+                low_confidence: false,
+                off_air: None,
+                provenance: tdigi_core::decoder::Provenance::Replay,
+                js8: None,
+            });
+            let json = serde_json::to_value(state.records.back().unwrap()).unwrap();
+            assert_eq!(json["band"].as_str(), band, "{dial_hz}");
+        }
     }
 
     #[test]
