@@ -6,6 +6,86 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 
+function receiverDrawer(t, state) {
+  const nodes = new Map(), sent = [];
+  const el = id => {
+    if (!nodes.has(id)) nodes.set(id, {
+      value: "", options: [], checked: false, querySelectorAll: () => [],
+      get valueAsNumber() { return this.value === "" ? NaN : Number(this.value); },
+      addEventListener() {}, append() {}, replaceChildren() {}, removeAttribute() {},
+      close() { this.open = false; },
+    });
+    return nodes.get(id);
+  };
+  globalThis.document = { getElementById: el, createElement: () => ({}) };
+  t.after(() => { delete globalThis.document; });
+  const refresh = () => drawer.updateControls(state.phase === "running", false);
+  const drawer = new ReceiverSettings(async (command, args) => {
+    sent.push({ command, args });
+    return state;
+  }, () => state, () => {}, refresh);
+  drawer.preferences.refresh = async () => {};
+  drawer.loadReceiver(state);
+  el("drawer").open = true;
+  refresh();
+  const tuning = () => ["rate-input", "center-input", "offset-input"].map(id => el(id).valueAsNumber);
+  return { drawer, el, refresh, sent, tuning };
+}
+
+test("open WebSDR settings follow reconnects and Stop without losing a fallback draft", t => {
+  const requested = { source: "webSdr", rateHz: 12000, centerHz: 14078500, offsetHz: -4500 };
+  const state = { configRevision: 7, enabledSourceTypes: ["webSdr"], requested, phase: "running",
+    sessionRequested: { ...requested, rateHz: 20250 } };
+  const { el, refresh, tuning } = receiverDrawer(t, state);
+  assert.deepEqual(tuning(), [20250, 14078500, -4500]);
+  el("fallback").value = "/draft/jt9";
+  el("kind").value = "webSdr";
+  el("websdr-url").value = "https://other.example";
+  el("websdr-url").oninput();
+  state.sessionRequested = { ...requested, rateHz: 24000 };
+  refresh();
+  assert.deepEqual(tuning(), [24000, 14078500, -4500]);
+  state.phase = "idle";
+  refresh();
+  assert.deepEqual(tuning(), [12000, 14078500, -4500]);
+  assert.equal(el("fallback").value, "/draft/jt9");
+  assert.equal(el("websdr-url").value, "https://other.example");
+  assert.equal(el("websdr-opt-in").checked, false);
+  assert.equal(el("select-source").disabled, true);
+});
+
+test("applying a WebSDR fallback after Stop sends the saved rate, center and offset", async t => {
+  const requested = { source: "webSdr", rateHz: 12000, centerHz: 10139500, offsetHz: -3500 };
+  const state = { configRevision: 9, enabledSourceTypes: ["webSdr"], requested, phase: "running",
+    sessionRequested: { ...requested, rateHz: 20250, centerHz: 10136500, offsetHz: -500 } };
+  const { drawer, el, refresh, sent, tuning } = receiverDrawer(t, state);
+  assert.deepEqual(tuning(), [20250, 10136500, -500]);
+  el("fallback").value = "/draft/jt9";
+  state.phase = "idle";
+  refresh();
+  const stopped = tuning();
+  await drawer.applyReceiver();
+  assert.deepEqual(sent, [{ command: "set_receiver", args: {
+    receiver: { rateHz: 12000, centerHz: 10139500, offsetHz: -3500, gain: null },
+    fallback: "/draft/jt9", expectedRevision: 9,
+  } }]);
+  assert.deepEqual(stopped, [12000, 10139500, -3500]);
+  assert.equal(el("draft-dial").value, "10.136000 MHz");
+});
+
+test("receiver status updates leave editable tuning drafts alone", t => {
+  const requested = { source: "rtlTcp", rateHz: 240000, centerHz: 14050000, offsetHz: 24000 };
+  const state = { configRevision: 3, enabledSourceTypes: ["rtlTcp"], requested, phase: "running",
+    sessionRequested: requested };
+  const { el, refresh, tuning } = receiverDrawer(t, state);
+  el("center-input").value = "7050000";
+  el("offset-input").value = "25000";
+  el("rate-input").value = "480000";
+  state.phase = "idle";
+  refresh();
+  assert.deepEqual(tuning(), [480000, 7050000, 25000]);
+});
+
 test("WebSDR consent and password are reset on endpoint changes", async () => {
   const elements = new Map();
   const element = id => {

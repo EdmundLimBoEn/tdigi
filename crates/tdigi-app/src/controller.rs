@@ -26,7 +26,10 @@ use tdigi_core::{
         ParsedMessage, Receiver as ReportReceiver, Reporter, ReporterStatus, parse_message,
     },
     settings::{DurabilityUncertain, ReceivePlan, Settings, SettingsFile, WorkingFrequency},
-    source::SourceInfo,
+    source::{
+        SourceInfo,
+        multi_kiwi::{ConnectionPhase, KiwiSliceStatus},
+    },
     spectrum::{ScopeView, SpectrumMapping},
 };
 use time::format_description::well_known::Rfc3339;
@@ -319,7 +322,7 @@ pub struct Status {
     counters: Option<Counters>,
     decoded_records: u64,
     slice_states: BTreeMap<String, SliceState>,
-    kiwi_slices: BTreeMap<usize, tdigi_core::source::multi_kiwi::KiwiSliceStatus>,
+    kiwi_slices: BTreeMap<usize, KiwiSliceStatus>,
     kiwi_spectra: BTreeMap<usize, Vec<u8>>,
     spectrum_produced: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -331,6 +334,74 @@ pub struct Status {
     pub spectrum_sequence: u64,
     pub last_error: Option<CommandError>,
 }
+
+impl Status {
+    fn begin_multi_kiwi(
+        &mut self,
+        requested: Requested,
+        config_path: Option<PathBuf>,
+        decoder_path: PathBuf,
+    ) {
+        self.effective = Some(Effective {
+            source: "webSdr",
+            config_path,
+            timing_source: "hostArrivalUtc",
+            readback: "requested",
+            gain_db: None,
+            rate_hz: requested.rate_hz,
+            center_hz: requested.center_hz,
+            offset_hz: requested.offset_hz,
+            dial_hz: requested.dial_hz,
+            decoder_path,
+        });
+        self.session_requested = Some(requested);
+        self.listen = None;
+        self.phase = Phase::Running;
+        self.sequence += 1;
+    }
+
+    fn update_kiwi_slice(&mut self, status: KiwiSliceStatus) {
+        use ConnectionPhase::{Connected, Connecting, Reconnecting};
+
+        let (Some(plan), Some(effective)) = (&mut self.session_requested, &mut self.effective)
+        else {
+            return;
+        };
+        if plan.source != "webSdr" || effective.source != "webSdr" {
+            return;
+        }
+        let connected = status.phase == Connected;
+        if let Some(previous) = self.kiwi_slices.get(&status.id) {
+            if status.receiver != previous.receiver || status.attempt < previous.attempt {
+                return;
+            }
+            if status.attempt == previous.attempt
+                && matches!(status.phase, Connecting | Reconnecting | Connected)
+                && !matches!(previous.phase, Connecting | Reconnecting)
+            {
+                return;
+            }
+        }
+        // A failed open can already carry a new rate. Only a successful
+        // primary connection describes the live readout for this fixed plan.
+        if status.id == 0 && connected {
+            plan.rate_hz = status.rate_hz;
+            effective.rate_hz = status.rate_hz;
+        }
+        let prefix = format!("kiwi{}-", status.id + 1);
+        for slice in &mut plan.slices {
+            if slice.name.starts_with(&prefix) {
+                slice.decoder_available = connected;
+            }
+        }
+        if !connected {
+            self.kiwi_spectra.remove(&status.id);
+        }
+        self.kiwi_slices.insert(status.id, status);
+        self.sequence += 1;
+    }
+}
+
 #[derive(Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -1662,7 +1733,7 @@ impl Controller {
                 }
             }
             for status in inner.state.kiwi_slices.values_mut() {
-                status.phase = tdigi_core::source::multi_kiwi::ConnectionPhase::Stopped;
+                status.phase = ConnectionPhase::Stopped;
                 status.retry_in_ms = None;
             }
             inner.reporter.clear_session();
@@ -2031,7 +2102,7 @@ impl Controller {
         resource: &Path,
         cancel: &Cancel,
     ) -> Result<SessionStats, CommandError> {
-        use tdigi_core::source::multi_kiwi::{ConnectionPhase, MultiKiwiEvent, MultiKiwiSource};
+        use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
         let mut config_source = plan.config.source.clone();
         if let tdigi_core::config::Source::WebSdr { callsign, .. } = &mut config_source
             && let Some(call) = plan.config.station_call().filter(|call| !call.is_empty())
@@ -2056,22 +2127,9 @@ impl Controller {
             if cancel.is_cancelled() || inner.state.session_id != generation {
                 return Ok(SessionStats::default());
             }
-            inner.state.session_requested = Some(requested.clone());
-            inner.state.effective = Some(Effective {
-                source: "webSdr",
-                config_path: plan.path.clone(),
-                timing_source: "hostArrivalUtc",
-                readback: "requested",
-                gain_db: None,
-                rate_hz: requested.rate_hz,
-                center_hz: requested.center_hz,
-                offset_hz: requested.offset_hz,
-                dial_hz: requested.dial_hz,
-                decoder_path: decoder.clone(),
-            });
-            inner.state.listen = None;
-            inner.state.phase = Phase::Running;
-            inner.state.sequence += 1;
+            inner
+                .state
+                .begin_multi_kiwi(requested, plan.path, decoder.clone());
             inner.reporter.set_session_live(true);
             inner.wsjtx.begin_session(true);
         }
@@ -2082,22 +2140,7 @@ impl Controller {
                     return;
                 }
                 match event {
-                    MultiKiwiEvent::Status(status) => {
-                        let prefix = format!("kiwi{}-", status.id + 1);
-                        if let Some(plan) = &mut inner.state.session_requested {
-                            for slice in &mut plan.slices {
-                                if slice.name.starts_with(&prefix) {
-                                    slice.decoder_available =
-                                        status.phase == ConnectionPhase::Connected;
-                                }
-                            }
-                        }
-                        if status.phase != ConnectionPhase::Connected {
-                            inner.state.kiwi_spectra.remove(&status.id);
-                        }
-                        inner.state.kiwi_slices.insert(status.id, status);
-                        inner.state.sequence += 1;
-                    }
+                    MultiKiwiEvent::Status(status) => inner.state.update_kiwi_slice(status),
                     MultiKiwiEvent::Session(event) => {
                         let event = *event;
                         let parsed = match &event {
