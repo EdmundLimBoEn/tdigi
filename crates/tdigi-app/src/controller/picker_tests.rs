@@ -592,7 +592,11 @@ mod native {
 
         // A mismatched hardware readback invalidates the old live state but
         // keeps the attempted band as the next editable request.
-        let bad = Controller::default();
+        let profile = dir.join("failed-retune/config.yaml");
+        let bad = Controller::default()
+            .with_settings_smoke(true)
+            .with_offline_reporter(true);
+        bad.configure_startup(profile.clone());
         let scan = serde_json::to_value(bad.list_sources().unwrap()).unwrap();
         let id = scan["devices"]
             .as_array()
@@ -603,7 +607,25 @@ mod native {
             .as_str()
             .unwrap();
         let selected = bad.select_source(0, soapy(id)).unwrap();
-        bad.start_selected(selected.config_revision, None, dir.into())
+        let mut identity = bad.settings_view().settings;
+        identity.station.call = "N1DQ".into();
+        identity.station.grid = "FN42".into();
+        bad.apply_settings(selected.config_revision, identity)
+            .unwrap();
+        let mut consent = bad.settings_view();
+        consent.settings.reporting.psk_reporter.enabled = true;
+        bad.apply_settings(consent.revision, consent.settings)
+            .unwrap();
+        let saved = || SettingsFile::load(&profile).unwrap().settings;
+        let receiver_fields = |s: &Settings| serde_json::json!([s.source, s.receive_plan]);
+        let good = saved();
+        let saved_receiver = receiver_fields(&good);
+        assert!(good.reporting.psk_reporter.eligible(&good.station));
+        assert!(matches!(
+            good.receive_plan,
+            Some(ReceivePlan::Band { meters: 20 })
+        ));
+        bad.start_selected(bad.status().config_revision, None, dir.into())
             .unwrap();
         let running = wait_for(&bad, Phase::Running);
         bad.select_band(running.config_revision, 40).unwrap();
@@ -619,12 +641,43 @@ mod native {
                 .all(|s| !s.decoder_available)
         );
         assert_eq!(failed.requested.as_ref().unwrap().dial_hz, 7_074_000);
-        bad.start_selected(failed.config_revision, None, dir.into())
+        assert_eq!(receiver_fields(&saved()), saved_receiver);
+
+        let mut preferences = bad.settings_view();
+        preferences.settings.station.antenna = "Dipole".into();
+        bad.apply_settings(preferences.revision, preferences.settings)
+            .unwrap();
+        let updated = saved();
+        assert_eq!(updated.station.antenna, "Dipole");
+        assert!(updated.reporting.psk_reporter.eligible(&updated.station));
+        assert_eq!(receiver_fields(&updated), saved_receiver);
+
+        bad.revoke_reporting().unwrap();
+        let revoked = saved();
+        assert_eq!(revoked.reporting.psk_reporter, Default::default());
+        assert_eq!(receiver_fields(&revoked), saved_receiver);
+        let preferences = bad.settings_view();
+        assert!(!preferences.reporter.enabled);
+        assert!(matches!(
+            preferences.settings.receive_plan,
+            Some(ReceivePlan::Band { meters: 40 })
+        ));
+
+        bad.start_selected(bad.status().config_revision, None, dir.into())
             .unwrap();
         let retry = wait_for(&bad, Phase::Running);
         assert_eq!(retry.effective.as_ref().unwrap().dial_hz, 7_074_000);
         bad.stop(retry.session_id);
-        wait_for(&bad, Phase::Idle);
+        let idle = wait_for(&bad, Phase::Idle);
+        bad.set_receiver(idle.config_revision, receiver(240_000, 7_050_000))
+            .unwrap();
+        let applied = saved();
+        assert!(matches!(
+            applied.receive_plan,
+            Some(ReceivePlan::Band { meters: 40 })
+        ));
+        assert_eq!(applied.source.unwrap().rate_and_center().1, 7_050_000);
+        assert_eq!(applied.reporting.psk_reporter, Default::default());
 
         // Missing saved device: retain the selection on disk, fail once, no fallback or retry.
         fs::write(dir.join("autostart-none"), []).unwrap();
