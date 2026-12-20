@@ -111,6 +111,8 @@ fn alsa_inspection_preserves_listed_ids_and_direction() {
         namehint.pcm.2 "sink|Playback only|IOIDOutput"
         namehint.pcm.3 "alias:CARD=USB|Playback only|IOIDOutput"
         namehint.pcm.4 "alias:CARD=OTHER,DEV=0|Another input|IOIDInput"
+        namehint.pcm.5 "alias:CARD=DUAL,DEV=0|Speaker|IOIDOutput"
+        namehint.pcm.6 "alias:CARD=DUAL,DEV=0|Microphone|IOIDInput"
         "#,
     ).unwrap();
     let run = |args: &[&str]| {
@@ -134,6 +136,10 @@ fn alsa_inspection_preserves_listed_ids_and_direction() {
         "alsa:alias:USB,0",
         "alsa:alias:OTHER,0",
         "alsa:alias:CARD=OTHER,DEV=0",
+        "alsa:alias:OTHER",
+        "alsa:alias:CARD=DUAL,DEV=0",
+        "alsa:alias:DUAL,0",
+        "alsa:alias:DUAL",
         "default",
     ] {
         let result = run(&["--audio-input-info", id]);

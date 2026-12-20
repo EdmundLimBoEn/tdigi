@@ -59,24 +59,27 @@ fn input_device(device_id: &str) -> Result<cpal::Device> {
     let device = if device_id == "default" {
         host.default_input_device()
     } else {
-        let id = device_id.parse::<cpal::DeviceId>()?;
-        // CPAL can add DEV=0 to a missing named ID and open a different PCM.
-        // Only permit alias lookup for positional forms such as hw:USB,0.
-        let mut exact = host
+        let mut id = device_id.parse::<cpal::DeviceId>()?;
+        // A hint may have separate input and output entries with the same ID.
+        // CPAL resolves a positional ALSA alias to the first one, in either direction.
+        let devices: Vec<_> = host
             .devices()?
-            .filter(|device| device.id().ok().as_ref() == Some(&id))
-            .peekable();
-        if exact.peek().is_some() {
-            exact.find(DeviceTrait::supports_input)
-        } else if id
-            .id()
-            .split_once(':')
-            .is_some_and(|(_, args)| !args.is_empty() && !args.contains('='))
+            .filter_map(|device| Some((device.id().ok()?, device)))
+            .collect();
+
+        // Adding DEV=0 to an absent named hint can open a different PCM.
+        if !devices.iter().any(|(key, _)| *key == id)
+            && id
+                .id()
+                .split_once(':')
+                .is_some_and(|(_, args)| !args.is_empty() && !args.contains('='))
+            && let Some(alias) = host.device_by_id(&id)
         {
-            host.device_by_id(&id).filter(DeviceTrait::supports_input)
-        } else {
-            None
+            id = alias.id()?;
         }
+        devices
+            .into_iter()
+            .find_map(|(key, device)| (key == id && device.supports_input()).then_some(device))
     };
     device.ok_or_else(|| "Audio input missing. Select an available input.".into())
 }
