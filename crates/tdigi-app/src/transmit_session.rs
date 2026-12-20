@@ -26,6 +26,7 @@ use time::OffsetDateTime;
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TxStatus {
+    pub sequence: u64,
     pub active: bool,
     pub armed: bool,
     pub hotkey_ready: bool,
@@ -59,6 +60,7 @@ enum PttTarget {
 
 #[derive(Default)]
 struct Inner {
+    status_sequence: u64,
     next_id: u64,
     arm: Option<(Instant, u64)>,
     job: Option<Job>,
@@ -100,7 +102,9 @@ impl TxSession {
     }
 
     pub fn status(&self) -> TxStatus {
-        let inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        // A poll can read the session before an earlier Arm command acquires it.
+        inner.status_sequence = inner.status_sequence.saturating_add(1);
         let controller_state = inner
             .job
             .as_ref()
@@ -115,6 +119,7 @@ impl TxSession {
             inner.state
         };
         TxStatus {
+            sequence: inner.status_sequence,
             active: inner.job.is_some(),
             armed: inner.arm.is_some_and(|(expiry, epoch)| {
                 expiry > Instant::now() && epoch == self.stop_epoch()
@@ -587,11 +592,17 @@ mod tests {
             address: "127.0.0.1:4532".into(),
         });
         assert!(session.arm(&settings, false, session.stop_epoch()).is_err());
-        assert!(!session.status().armed);
+        let idle = session.status();
+        assert!(!idle.armed);
         session.arm(&settings, true, session.stop_epoch()).unwrap();
-        assert!(session.status().armed);
+        let armed = serde_json::to_value(session.clone().status()).unwrap();
+        assert_eq!(armed["armed"], true);
+        let observed = armed["sequence"].as_u64().unwrap();
+        assert!(observed > idle.sequence);
         session.inner.lock().unwrap().arm = Some((Instant::now(), session.stop_epoch()));
-        assert!(!session.status().armed);
+        let expired = session.status();
+        assert!(!expired.armed);
+        assert!(expired.sequence > observed);
         let result = session.queue(
             context(settings.clone()),
             Mode::Ft8,

@@ -35,8 +35,8 @@ export class TransmitControls {
     this.invoke = invoke;
     this.state = state;
     this.watchdog = watchdog;
-    this.sequence = 0;
-    this.applied = 0;
+    this.request = 0;
+    this.lastStop = 0;
     this.stopping = false;
     this.stopError = false;
     for (const button of buttons) button.onclick = () => { void this.stop(); };
@@ -45,7 +45,8 @@ export class TransmitControls {
   render(status, error = null) {
     this.lastStatus = status;
     this.pollFast = Boolean(status.armed || status.active || status.watchdogArmed);
-    const key = JSON.stringify([status, this.stopError, error]);
+    const {sequence, ...display} = status;
+    const key = JSON.stringify([display, this.stopError, error]);
     if (key === this.renderKey) return;
     this.renderKey = key;
     if (typeof document !== "undefined") {
@@ -75,23 +76,23 @@ export class TransmitControls {
 
   async update(command, args, error) {
     if (this.stopping) return;
-    const sequence = ++this.sequence;
+    const request = ++this.request;
     try {
       const status = await this.invoke(command, args);
-      // A failed overlapping request supplies no newer session state.
-      if (sequence > this.applied) {
-        this.applied = sequence;
-        this.render(status);
-      }
+      // Stop invalidates older requests even if its reply was lost. Otherwise
+      // the session lock determines which snapshot is newer.
+      if (request <= this.lastStop) return;
+      if ((status.sequence ?? 0) < (this.lastStatus?.sequence ?? 0)) return;
+      this.render(status);
     } catch (_) {
-      if (sequence === this.sequence) this.render(this.lastStatus ?? {}, error);
+      if (request === this.request) this.render(this.lastStatus ?? {}, error);
     }
   }
 
   async stop() {
     if (this.stopping) return;
     this.stopping = true;
-    this.applied = ++this.sequence;
+    this.lastStop = ++this.request;
     try {
       const status = await this.invoke("tx_stop");
       this.stopError = false;

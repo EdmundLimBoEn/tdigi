@@ -184,6 +184,50 @@ test("a failed overlapping request cannot hide an armed or unconfirmed session",
   }
 });
 
+test("Arm and a concurrent poll use the session observation order in both reply orders", async t => {
+  const elements = {swl: {}, "swl-dialog": {}, "tx-arm": {}};
+  const prior = globalThis.document;
+  globalThis.document = {getElementById: id => elements[id]};
+  t.after(() => {
+    if (prior === undefined) delete globalThis.document;
+    else globalThis.document = prior;
+  });
+  const idle = {active: false, armed: false, hotkeyReady: true, state: TX_TEXT.idle};
+  const armed = {...idle, armed: true, sequence: 2};
+  const stopped = {...idle, state: TX_TEXT.stopped, sequence: 3};
+  for (const snapshot of [{...idle, sequence: 1}, stopped]) {
+    for (const armFirst of [true, false]) {
+      const state = {}, replies = {};
+      const invoke = command => new Promise(resolve => { replies[command] = resolve; });
+      const controls = new TransmitControls(invoke, state, {}, []);
+      controls.render(idle);
+      const arm = controls.arm({});
+      const poll = controls.refresh();
+      if (armFirst) {
+        replies.tx_arm(armed);
+        await arm;
+        replies.tx_status(snapshot);
+      } else {
+        replies.tx_status(snapshot);
+        await poll;
+        replies.tx_arm(armed);
+      }
+      await Promise.all([arm, poll]);
+      const stillArmed = snapshot !== stopped;
+      assert.equal(state.textContent, stillArmed ? TX_TEXT.armed : TX_TEXT.stopped);
+      assert.equal(elements.swl.hidden, stillArmed);
+      assert.equal(elements["swl-dialog"].hidden, stillArmed);
+      assert.equal(elements["tx-arm"].disabled, stillArmed);
+      assert.equal(controls.pollFast, stillArmed);
+      const next = controls.refresh();
+      replies.tx_status({...stopped, sequence: 4});
+      await next;
+      assert.equal(state.textContent, TX_TEXT.stopped);
+      assert.equal(controls.pollFast, false);
+    }
+  }
+});
+
 test("a failed Stop invalidates all earlier command and poll results", async () => {
   const state = {}, deferred = [], watchdog = {};
   const invoke = command => command === "tx_stop"
@@ -219,8 +263,8 @@ test("unchanged idle TX status skips DOM writes while active status stays curren
   const state = { set textContent(value) { writes++; this.value = value; } };
   const controls = new TransmitControls(async () => {}, state, {}, []);
   const idle = {active:false, armed:false, hotkeyReady:true, watchdogArmed:false, state:TX_TEXT.idle};
-  controls.render(idle);
-  controls.render({...idle});
+  controls.render({...idle, sequence: 5});
+  controls.render({...idle, sequence: 6});
   assert.equal(writes, 1);
   assert.equal(controls.pollFast, false);
   controls.render({...idle, active:true, state:TX_TEXT.transmitting});
