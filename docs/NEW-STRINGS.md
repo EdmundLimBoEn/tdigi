@@ -1199,6 +1199,8 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.dx_info` | `--dx-info` | Append DX fields to digital decodes using bundled or local Big CTY data |
 | `cli.cty_dat` | `--cty-dat <FILE>` | Use a local Big CTY DAT file with --cty-csv and --dx-info |
 | `cli.cty_csv` | `--cty-csv <FILE>` | Use the matching Big CTY CSV file with --cty-dat and --dx-info |
+| `cli.text_lines` | --text-lines | Replay option for continuous text. |
+| `cli.text_lines_help` | Group CW, RTTY, PSK31 and Olivia text into lines per slice | Help for `tdigi m1 replay --text-lines`. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |
 | `cli.awards_adif` | `--awards-adif <FILE>` | Append DXCC and 6 m/2 m VUCC status from a local ADIF log to digital decodes |
