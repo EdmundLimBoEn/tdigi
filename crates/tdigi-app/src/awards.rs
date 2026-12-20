@@ -69,7 +69,7 @@ impl AwardService {
             .as_mut()
             .ok_or(STORE_ERROR)?
             .replace_source_and_save(&path, "qrz", qsos)
-            .map_err(|err| contact_error(err, STORE_ERROR))
+            .map_err(|_| STORE_ERROR)
     }
 
     pub fn clear_qrz(&self) -> Result<(), &'static str> {
