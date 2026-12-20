@@ -473,6 +473,7 @@ pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
 #[derive(Clone, Debug)]
 pub(crate) struct KiwiPreset {
     meters: u16,
+    primary_rate: u32,
     focus: Option<Mode>,
     extra_foci: Vec<Mode>,
     rows: Vec<WorkingFrequency>,
@@ -544,9 +545,24 @@ impl KiwiPreset {
         cancel: &crate::Cancel,
     ) -> Result<Vec<Slice>> {
         let info = source.info();
-        let (center, slices) = self.negotiated(id, info.rate_hz, requested, jt9)?;
+        let (mut center, mut slices) = self.negotiated(id, info.rate_hz, requested, jt9)?;
         if slices.is_empty() {
             return Err("No enabled decoder slices remain".into());
+        }
+        // A second SET discards confirmed IQ and needs a fresh acknowledgment.
+        // Widening with no new active dial never requires that interruption.
+        let requested_rate = if id == 0 { self.primary_rate } else { 12_000 };
+        if info.rate_hz > requested_rate
+            && slices.len() == requested.len()
+            && slices.iter().zip(requested).all(|(new, old)| {
+                old.mode == new.mode
+                    && info.rf_center_hz.checked_add(old.offset_hz) == Some(center + new.offset_hz)
+            })
+        {
+            center = info.rf_center_hz;
+            for (new, old) in slices.iter_mut().zip(requested) {
+                new.offset_hz = old.offset_hz;
+            }
         }
         config::validate_slices(&slices, info.rate_hz, center)?;
         if center != info.rf_center_hz {
@@ -896,6 +912,7 @@ impl Settings {
                 };
                 let mut preset = KiwiPreset {
                     meters: *meters,
+                    primary_rate: *rate,
                     focus: *focus,
                     extra_foci: Vec::new(),
                     rows: self.effective_rows(self.station.iaru_region, *meters),
@@ -1694,6 +1711,7 @@ receive_plan:
         });
         let mut preset = KiwiPreset {
             meters: 30,
+            primary_rate: 12_000,
             focus: Some(Mode::Ft8),
             extra_foci: vec![],
             rows: settings.effective_rows(3, 30),
@@ -1727,6 +1745,7 @@ receive_plan:
         let settings = Settings::default();
         let preset = KiwiPreset {
             meters: 30,
+            primary_rate: 12_000,
             focus: Some(Mode::Js8),
             extra_foci: vec![],
             rows: settings.effective_rows(3, 30),

@@ -1708,47 +1708,51 @@ mod tests {
     }
 
     #[test]
-    fn negotiated_kiwi_preset_keeps_fixed_cuts_when_the_server_is_wider() {
+    fn negotiated_kiwi_preset_keeps_confirmed_iq_when_no_new_slice_can_use_wider_bandwidth() {
         use crate::{config, decoder::Mode};
 
         let _ = crate::js8::available();
-        let mock = serve(|socket| {
-            read_text(socket)?;
-            read_text(socket)?;
-            send_msg(socket, "badp=0 audio_rate=20250 sample_rate=20250")?;
-            assert_eq!(read_text(socket)?, "SET AR OK in=20250 out=48000");
-            assert_eq!(
-                read_text(socket)?,
-                "SET mod=iq low_cut=-4500 high_cut=4500 freq=14077.000"
-            );
-            for _ in 0..5 {
+        for (cut, wire) in [(4500, 4500), (5000, 8712)] {
+            let mock = serve(move |socket| {
                 read_text(socket)?;
-            }
-            push(socket, Message::binary(snd(0x8c, 1, &[(10, 20); 512])))?;
-            push(socket, Message::binary(snd(0x8c, 2, &[(30, 40); 512])))
-        });
-        let document = serde_json::json!({
-            "version": 1, "swl": true, "station": {"iaru_region": 3},
-            "source": {"type": "web_sdr", "url": config(mock.port).url, "rate": 12_000,
-                       "freq_hz": 14_074_000, "callsign": "N0CALL", "opted_in": true,
-                       "low_cut_hz": -4500, "high_cut_hz": 4500},
-            "receive_plan": {"kind": "kiwi", "meters": 20, "focus": "FT8"},
-            "working_frequencies": [{"region": 3, "meters": 20, "mode": "FT4",
-                                      "dial_hz": 14_087_000, "enabled": true}],
-            "decode": {"hidden_modes": ["JS8Call"]}
-        });
-        let mut plan = config::parse_config(&document.to_string()).unwrap();
-        plan.retain_modes(|mode| mode != Mode::Ft4).unwrap();
-        let cancel = Cancel::new();
-        let mut source = config::open_source(plan.source.clone(), &cancel).unwrap();
-        plan.apply_kiwi_rate(&mut *source, std::path::Path::new("jt9"), &cancel)
-            .unwrap();
-        assert_eq!(source.info().rate_hz, 20_250);
-        assert_eq!(source.info().rf_center_hz, 14_077_000);
-        assert_eq!(plan.slices.len(), 1);
-        assert_eq!(plan.slices[0].offset_hz, -3_000);
-        drop(source);
-        assert_eq!(finish(mock), 1);
+                read_text(socket)?;
+                send_msg(socket, "badp=0 audio_rate=20250 sample_rate=20250")?;
+                assert_eq!(read_text(socket)?, "SET AR OK in=20250 out=48000");
+                assert_eq!(
+                    read_text(socket)?,
+                    format!("SET mod=iq low_cut=-{wire} high_cut={wire} freq=14077.000")
+                );
+                for _ in 0..5 {
+                    read_text(socket)?;
+                }
+                push(socket, Message::binary(snd(0x8c, 1, &[(10, 20); 512])))?;
+                push(socket, Message::binary(snd(0x8c, 2, &[(30, 40); 512])))
+            });
+            let document = serde_json::json!({
+                "version": 1, "swl": true, "station": {"iaru_region": 3},
+                "source": {"type": "web_sdr", "url": config(mock.port).url, "rate": 12_000,
+                           "freq_hz": 14_074_000, "callsign": "N0CALL", "opted_in": true,
+                           "low_cut_hz": -cut, "high_cut_hz": cut},
+                "receive_plan": {"kind": "kiwi", "meters": 20, "focus": "FT8"},
+                "working_frequencies": [{"region": 3, "meters": 20, "mode": "FT4",
+                                          "dial_hz": 14_087_000, "enabled": true}],
+                "decode": {"hidden_modes": ["JS8Call"]}
+            });
+            let mut plan = config::parse_config(&document.to_string()).unwrap();
+            plan.retain_modes(|mode| mode != Mode::Ft4).unwrap();
+            let cancel = Cancel::new();
+            let mut source = config::open_source(plan.source.clone(), &cancel).unwrap();
+            plan.apply_kiwi_rate(&mut *source, std::path::Path::new("jt9"), &cancel)
+                .unwrap();
+            assert_eq!(source.info().rate_hz, 20_250);
+            assert_eq!(source.info().rf_center_hz, 14_077_000);
+            assert_eq!(plan.slices.len(), 1);
+            assert_eq!(plan.slices[0].offset_hz, -3_000);
+            let first = source.read_block(&cancel).unwrap().unwrap();
+            assert!(near(first.samples[0], 10, 20));
+            drop(source);
+            assert_eq!(finish(mock), 1);
+        }
     }
 
     #[test]
