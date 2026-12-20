@@ -472,6 +472,8 @@ fn dispatch(item: DeliveryItem, consume: &mut impl FnMut(SessionEvent)) {
 #[derive(Default)]
 struct Pending {
     slots: VecDeque<(Slot, Option<RfContext>, u64)>,
+    // A segment ends at the gap, but the next one starts only on reanchor.
+    ended_through: Option<u64>,
     audio: VecDeque<AudioWork>,
     closed: bool,
 }
@@ -693,6 +695,14 @@ impl SliceCapture {
             rf_epoch: self.rf_epoch,
             slice_id: self.name.clone(),
         })
+    }
+
+    fn notify_gap(&self, queue: &Queue, tx: &EventSender<'_>) -> Result<()> {
+        if self.mode.js8_speed().is_some() {
+            queue.0.lock().unwrap().ended_through = Some(self.segment);
+            queue.1.notify_one();
+        }
+        tx.send(self.state(SlicePhase::Gap))
     }
 
     fn reanchor(&mut self, info: SourceInfo) -> Result<()> {
@@ -1162,10 +1172,19 @@ impl Session {
                         let result = (|| {
                             let mut last_segment = None;
                             let mut context: Option<RfContext> = None;
-                            loop {
+                            'worker: loop {
                                 let (slot, slot_context, segment) = {
                                     let mut state = queue.0.lock().unwrap();
                                     while state.slots.is_empty() && !state.closed && !cancel.is_cancelled() {
+                                        // Queued slots already carry their segment and must drain first.
+                                        if let Some(last) = last_segment
+                                            && state.ended_through.is_some_and(|end| last <= end)
+                                        {
+                                            drop(state);
+                                            last_segment = None;
+                                            tx.digital(slice.clone(), context.take(), decoder.finish_segment())?;
+                                            continue 'worker;
+                                        }
                                         state = queue.1.wait_timeout(state, std::time::Duration::from_millis(100)).unwrap().0;
                                     }
                                     if cancel.is_cancelled() { break; }
@@ -1286,9 +1305,9 @@ impl Session {
                     if let Some(monitor) = monitor.as_mut()
                         && let Some(provenance) =
                             monitor.commands(source, &footprints, cancel, capture_tx, |epoch| {
-                                for slice in &mut slices {
+                                for (slice, queue) in slices.iter_mut().zip(&queues) {
                                     slice.rf_epoch = epoch;
-                                    capture_tx.send(slice.state(SlicePhase::Gap))?;
+                                    slice.notify_gap(queue, capture_tx)?;
                                 }
                                 Ok(())
                             })?
@@ -1373,8 +1392,8 @@ impl Session {
                                     slice.rf_epoch = monitor.state.rf_epoch;
                                 }
                             }
-                            for slice in &slices {
-                                capture_tx.send(slice.state(SlicePhase::Gap))?;
+                            for (slice, queue) in slices.iter().zip(&queues) {
+                                slice.notify_gap(queue, capture_tx)?;
                             }
                             if let (Some(spectrum), Some(observer)) =
                                 (&mut spectrum, &mut *observer)
@@ -1646,6 +1665,207 @@ mod tests {
     struct ScriptedSource {
         info: SourceInfo,
         steps: VecDeque<(Option<OffsetDateTime>, ReadOutcome)>,
+    }
+
+    #[test]
+    fn js8_gap_drains_queued_slots_and_flushes_before_stop() {
+        use std::{env, process::Command};
+
+        // The helper paths and qualification cache are process-wide.
+        let Some(gate) = env::var_os("TDIGI_TEST_JS8_GATE") else {
+            let dir = tempfile::tempdir().unwrap();
+            let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/js8-gap.sh");
+            let gate = dir.path().join("gate");
+            let result = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "session::tests::js8_gap_drains_queued_slots_and_flushes_before_stop",
+                ])
+                .env("TDIGI_JS8", &helper)
+                .env("TDIGI_JS8_TEXT", &helper)
+                .env("TDIGI_TEST_JS8_GATE", &gate)
+                .output()
+                .unwrap();
+            assert!(result.status.success() && gate.exists(), "{result:?}");
+            return;
+        };
+
+        check_js8_gap(gate.clone(), false);
+        check_js8_gap(gate, true);
+    }
+
+    fn check_js8_gap(gate: std::ffi::OsString, retune: bool) {
+        use crate::{
+            listen::{ListenMode, NullSink, VfoPlan},
+            radio::{CentreProvenance, RetuneOutcome, TuningCapability, TuningRange},
+        };
+        use std::{io::Write, os::unix::fs::OpenOptionsExt, time::Duration};
+
+        const NEW_DIAL: i64 = 7_078_000;
+        struct Source {
+            info: SourceInfo,
+            step: u8,
+            gate: std::ffi::OsString,
+            delivered: mpsc::Receiver<()>,
+            retune: Option<MonitorControl>,
+        }
+        impl IqSource for Source {
+            fn info(&self) -> SourceInfo {
+                self.info
+            }
+            fn is_live(&self) -> bool {
+                true
+            }
+            fn tuning_capability(&self) -> TuningCapability {
+                TuningCapability::Verified(vec![TuningRange {
+                    minimum_hz: 7_000_000,
+                    maximum_hz: 15_000_000,
+                    step_hz: 0,
+                }])
+            }
+            fn set_rx_center(&mut self, hz: i64, _: &Cancel) -> Result<RetuneOutcome> {
+                self.info.rf_center_hz = hz;
+                self.info.start_utc += time::Duration::seconds(8);
+                Ok(RetuneOutcome {
+                    info: self.info,
+                    provenance: CentreProvenance::Verified,
+                    discarded_samples: 0,
+                })
+            }
+            fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+                unreachable!()
+            }
+            fn read_next(&mut self, cancel: &Cancel) -> Result<ReadOutcome> {
+                let block = |seconds: usize| {
+                    ReadOutcome::Block(IqBlock {
+                        first_index: 0,
+                        samples: vec![Complex32::default(); seconds * 12_000],
+                    })
+                };
+                let gap = ReadOutcome::Gap {
+                    kind: GapKind::Overflow,
+                    missing_samples: None,
+                };
+                let wait = || self.delivered.recv_timeout(Duration::from_secs(10));
+                self.step += 1;
+                Ok(match self.step {
+                    1 => block(13),
+                    2 | 3 | 5 => gap,
+                    4 => block(1), // Advance the segment without queuing a slot.
+                    6 => {
+                        // Keep the second slot queued until capture has crossed all three gaps.
+                        let mut gate = fs::OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .custom_flags(libc::O_NONBLOCK)
+                            .open(&self.gate)?;
+                        gate.write_all(b"go\n")?;
+                        wait().map_err(|_| "queued JS8 partial stalled at gap")?;
+                        self.info.start_utc += time::Duration::seconds(12);
+                        block(7)
+                    }
+                    7 => {
+                        // The orphan LAST confirms the next FIRST has been accepted.
+                        wait().map_err(|_| "missing orphan after gap")?;
+                        if let Some(control) = &self.retune {
+                            control.listen(1, true, VfoPlan::new(NEW_DIAL, ListenMode::Usb));
+                            // The command runs between reads. Keep this final old-centre block contiguous.
+                            ReadOutcome::Block(IqBlock {
+                                first_index: 7 * 12_000,
+                                samples: vec![Complex32::default(); 12_000],
+                            })
+                        } else {
+                            gap
+                        }
+                    }
+                    8 if self.retune.is_some() => {
+                        if !VfoPlan::new(NEW_DIAL, ListenMode::Usb)
+                            .fits(self.info.rf_center_hz, self.info.rate_hz)
+                        {
+                            return Err("Listen did not retune the source".into());
+                        }
+                        // The original JS8 slice is now outside the usable span.
+                        block(1)
+                    }
+                    _ => {
+                        wait().map_err(|_| "idle JS8 partial stalled at gap or Listen retune")?;
+                        cancel.cancel();
+                        ReadOutcome::End
+                    }
+                })
+            }
+        }
+
+        let (delivered, received) = mpsc::channel();
+        let start = datetime!(2026-12-04 12:00:06 UTC);
+        let control = MonitorControl::default();
+        let source = Source {
+            info: SourceInfo {
+                rate_hz: 12_000,
+                rf_center_hz: 14_078_000,
+                start_utc: start,
+            },
+            step: 0,
+            gate,
+            delivered: received,
+            retune: retune.then(|| control.clone()),
+        };
+        let state = VfoState::initial(&source, 42, source.info.rf_center_hz);
+        let monitor = Monitor {
+            view: state.scope_view,
+            state,
+            control,
+            sink: Box::new(|| Ok(Box::new(NullSink::new(48_000)))),
+            observer: Box::new(|_, _, _, _, _| {}),
+            offline_drain: false,
+        };
+        let slice = Slice {
+            name: "js8".into(),
+            mode: Mode::Js8Turbo,
+            offset_hz: 0,
+            decoder: "js8call".into(),
+        };
+        let session = Session::new_multi(Box::new(source), &[slice], Path::new("unused")).unwrap();
+        let mut records = Vec::new();
+        let mut diagnostics = Vec::new();
+        let stats = session
+            .run_monitored(
+                &Cancel::new(),
+                |event| match event {
+                    SessionEvent::DecodeInEpoch {
+                        context,
+                        record: ReceiveRecord::Digital(record),
+                    } => {
+                        records.push((context, record));
+                        let _ = delivered.send(());
+                    }
+                    SessionEvent::Diagnostic(diagnostic) => diagnostics.push(diagnostic),
+                    _ => {}
+                },
+                monitor,
+            )
+            .unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(
+            (stats.slots_decoded, stats.slots_dropped, stats.overflows),
+            (3, 0, if retune { 3 } else { 4 })
+        );
+        assert_eq!(records.len(), 3, "{records:?}");
+        for ((context, record), (epoch, seconds, message, frames)) in records.iter().zip([
+            (0, 0, "FIRST0000001MIDDLE000001", 2),
+            (3, 12, "LAST00000001", 1),
+            (3, 12, "NEXT00000001", 1),
+        ]) {
+            assert_eq!((context.session_id, context.rf_epoch), (42, epoch));
+            assert_eq!(context.slice_id, "js8");
+            assert_eq!(record.provenance, Provenance::Live);
+            assert_eq!(record.dial_hz, 14_078_000);
+            assert_eq!(record.slot_utc, start + time::Duration::seconds(seconds));
+            assert_eq!(record.message, message);
+            let meta = record.js8.as_ref().unwrap();
+            assert!(record.low_confidence && !meta.complete);
+            assert_eq!(meta.frames.len(), frames);
+        }
     }
 
     #[test]
