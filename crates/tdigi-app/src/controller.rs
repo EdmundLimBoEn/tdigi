@@ -31,6 +31,8 @@ use tdigi_core::{
 };
 use time::format_description::well_known::Rfc3339;
 
+mod warnings;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Phase {
@@ -1975,7 +1977,10 @@ impl Controller {
                             state.listen = Some(vfo);
                             state.sequence += 1;
                         }
-                        SessionEvent::Diagnostic(diagnostic) => eprintln!("warning: {diagnostic}"),
+                        SessionEvent::Diagnostic(diagnostic) => {
+                            drop(inner);
+                            warnings::submit(diagnostic);
+                        }
                         _ => {}
                     }
                 },
@@ -2119,7 +2124,8 @@ impl Controller {
                                 inner.state.sequence += 1;
                             }
                             SessionEvent::Diagnostic(diagnostic) => {
-                                eprintln!("warning: {diagnostic}")
+                                drop(inner);
+                                warnings::submit(diagnostic);
                             }
                             _ => {}
                         }
