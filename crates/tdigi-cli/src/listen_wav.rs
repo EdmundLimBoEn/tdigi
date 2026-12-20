@@ -81,8 +81,8 @@ impl Options {
             Mode::Lsb => ListenMode::Lsb,
             Mode::Cw => ListenMode::Cw,
         };
-        let mut dsp =
-            Demodulator::new(self.rate, self.center, VfoPlan::new(dial, mode), AUDIO_RATE)?;
+        let plan = VfoPlan::default_for_rate(dial, mode, self.rate);
+        let mut dsp = Demodulator::new(self.rate, self.center, plan, AUDIO_RATE)?;
         let parent = self
             .output
             .parent()

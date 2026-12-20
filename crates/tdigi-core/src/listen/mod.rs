@@ -87,6 +87,23 @@ impl VfoPlan {
         }
     }
 
+    /// Fit the default AM or NFM filter to a centered signal at a supported rate.
+    /// An explicit dial still needs to fit the recording without shifting it.
+    pub fn default_for_rate(dial_hz: i64, mode: ListenMode, rate_hz: u32) -> Self {
+        let mut plan = Self::new(dial_hz, mode);
+        let min_rate = match mode {
+            ListenMode::Am => 12_000,
+            ListenMode::Nfm => 15_000,
+            _ => return plan,
+        };
+        if rate_hz >= min_rate {
+            let half = crate::radio::usable_half_width(rate_hz) as i32 - mode.transition_hz();
+            plan.high_hz = plan.high_hz.min(half);
+            plan.low_hz = -plan.high_hz;
+        }
+        plan
+    }
+
     pub fn validate(&self, rate_hz: u32) -> Result<()> {
         validate_rate(rate_hz)?;
         let low = i64::from(self.low_hz);

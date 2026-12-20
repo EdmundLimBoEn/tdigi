@@ -32,6 +32,16 @@ fn failure(result: &Output, message: &str) {
     assert!(error.contains(message), "{error}");
 }
 
+fn tone_level(audio: &[f32], hz: f64) -> f64 {
+    audio[2_400..12_000]
+        .iter()
+        .enumerate()
+        .map(|(n, &x)| Complex64::from_polar(f64::from(x), TAU * hz * n as f64 / 48_000.))
+        .sum::<Complex64>()
+        .norm()
+        / 9_600.
+}
+
 #[test]
 fn signed_offsets_select_the_right_sideband_and_drain_the_last_block() {
     for (format, mode, offset, wanted, rejected) in [
@@ -70,18 +80,56 @@ fn signed_offsets_select_the_right_sideband_and_drain_the_last_block() {
         let audio: Vec<_> = wav.samples::<f32>().map(Result::unwrap).collect();
         assert_eq!(audio.len(), 12_001);
         assert!(audio.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
-        let amplitude = |hz| {
-            audio[2_400..12_000]
-                .iter()
-                .enumerate()
-                .map(|(n, &x)| Complex64::from_polar(f64::from(x), TAU * hz * n as f64 / 48_000.))
-                .sum::<Complex64>()
-                .norm()
-                / 9_600.
-        };
-        assert!(amplitude(wanted) > 0.02, "{mode}");
-        assert!(amplitude(rejected) < amplitude(wanted) * 0.01, "{mode}");
+        assert!(tone_level(&audio, wanted) > 0.02, "{mode}");
+        assert!(
+            tone_level(&audio, rejected) < tone_level(&audio, wanted) * 0.01,
+            "{mode}"
+        );
     }
+}
+
+fn low_rate_export(rate: u32, mode: &str, modulate: impl Fn(f64) -> Complex64) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut iq = Vec::new();
+    for n in 0..rate / 4 {
+        let sample = modulate(TAU * 1_000. * f64::from(n) / f64::from(rate));
+        for x in [sample.re, sample.im] {
+            iq.extend((x as f32).to_le_bytes());
+        }
+    }
+    fs::write(dir.path().join("input.iq"), iq).unwrap();
+    let run = |offset| {
+        listen(dir.path(), "cf32le", rate, offset, mode)
+            .args(["--output", "audio.wav"])
+            .output()
+            .unwrap()
+    };
+    // At the minimum rate, even 1 Hz off center puts one transition outside the capture.
+    for offset in [-1, 1] {
+        failure(&run(offset), "outside usable IQ span");
+    }
+    let result = run(0);
+    assert!(result.status.success(), "{result:?}");
+    let mut wav = hound::WavReader::open(dir.path().join("audio.wav")).unwrap();
+    assert_eq!(wav.duration(), 12_000);
+    let audio: Vec<_> = wav.samples::<f32>().map(Result::unwrap).collect();
+    let wanted = tone_level(&audio, 1_000.);
+    assert!(wanted > 0.02, "{mode} tone level {wanted}");
+    assert!(tone_level(&audio, 1_700.) < wanted * 0.01);
+}
+
+#[test]
+fn low_rate_am_recovers_the_envelope() {
+    low_rate_export(12_000, "am", |phase| {
+        Complex64::new(0.5 + 0.2 * phase.sin(), 0.)
+    });
+}
+
+#[test]
+fn low_rate_nfm_recovers_the_modulation() {
+    low_rate_export(15_000, "nfm", |phase| {
+        Complex64::from_polar(0.5, -2. * phase.cos())
+    });
 }
 
 #[test]
@@ -223,6 +271,7 @@ fn rejects_invalid_tuning() {
     for (rate, offset, mode, message) in [
         (0, 0, "am", "unsupported IQ rate"),
         (96_000, 0, "wfm", "WFM requires"),
+        (14_950, 0, "nfm", "outside usable IQ span"),
         (96_000, i64::MAX, "am", "frequency overflow"),
         (96_000, 42_000, "usb", "outside usable IQ span"),
         (96_000, 0, "ft8", "invalid value"),
