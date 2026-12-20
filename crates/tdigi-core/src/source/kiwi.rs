@@ -483,7 +483,9 @@ impl KiwiIqSource {
         }
         let frame = decode_snd(bytes)?;
         let count = frame.samples.len();
-        if count == 0 {
+        // Only a new batch of samples is activity. The servers increment the
+        // sequence for each batch, including across a frequency change.
+        if count == 0 || self.last_frame.is_some_and(|(seq, ..)| seq == frame.seq) {
             return Ok(());
         }
         self.last_iq = Instant::now();
@@ -1693,11 +1695,59 @@ mod tests {
         for flags in [0x80, 0x98] {
             assert!(source.ingest_snd(&snd(flags, 1, &[])).is_err());
         }
+        source.ingest_snd(&snd(0x8c, 1, &[(100, -100)])).unwrap();
         assert_eq!(source.last_iq, expired);
         assert_eq!(
             source.read_next(&cancel).unwrap_err().to_string(),
             TIMEOUT_ERROR
         );
+        drop(source);
+        assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
+    fn websdr_duplicate_snd_preserves_the_stream_across_wrap_and_calibration() {
+        let mock = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "14074.000",
+            )?;
+            push(
+                socket,
+                Message::binary(snd(0x8c, u32::MAX, &[(100, -100); 8])),
+            )?;
+            push(socket, Message::binary(snd(0x88, u32::MAX, &[(800, -800)])))?;
+            push(socket, Message::binary(snd(0x88, 0, &[(200, -200); 8])))?;
+            send_msg(socket, "sample_rate=12300")?;
+            push(socket, Message::binary(snd(0x8c, 0, &[(800, -800); 8])))?;
+            push(socket, Message::binary(snd(0x88, 2, &[(300, -300); 8])))
+        });
+        let cancel = Cancel::default();
+        let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+        let first = source.read_block(&cancel).unwrap().unwrap();
+        let origin = source.info().start_utc;
+        let next = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(next.first_index, first.samples.len() as u64);
+        assert_eq!(source.info().start_utc, origin);
+        // The fractional input clock leaves the last sample of frame MAX
+        // waiting for its neighbour in frame zero.
+        let (boundary, rest) = next.samples.split_first().unwrap();
+        assert!((100.0..101.0).contains(&(boundary.re * 32768.0)));
+        assert_eq!(rest.len(), 7);
+        assert!(rest.iter().all(|&sample| near(sample, 200, -200)));
+        // The two accepted frames around the hole have different rates.
+        assert!(matches!(
+            source.read_next(&cancel).unwrap(),
+            ReadOutcome::Gap {
+                missing_samples: None,
+                ..
+            }
+        ));
+        let after_gap = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(after_gap.first_index, 0);
+        assert!(near(after_gap.samples[0], 300, -300));
         drop(source);
         assert_eq!(finish(mock), 1);
     }
