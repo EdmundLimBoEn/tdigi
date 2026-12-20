@@ -1,4 +1,7 @@
 mod support;
+#[cfg(all(test, unix))]
+#[path = "../../test-support/script.rs"]
+mod test_script;
 
 use std::{
     fs,
@@ -791,12 +794,10 @@ fn generate_wide_spectrum_fixture() {
 
 #[cfg(unix)]
 fn js8_replay(seconds: u64) -> std::process::Output {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let script = |name: &str, body: &str| {
         let path = dir.path().join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        test_script::write(&path, format!("#!/bin/sh\n{body}\n"));
         path
     };
     let decoder = script(

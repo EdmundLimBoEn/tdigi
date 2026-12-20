@@ -18,6 +18,9 @@ pub mod slice;
 pub mod slot;
 pub mod source;
 pub mod spectrum;
+#[cfg(all(test, unix))]
+#[path = "../../test-support/script.rs"]
+mod test_script;
 pub mod text;
 pub mod transmit;
 pub mod wsjt_udp;

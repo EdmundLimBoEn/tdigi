@@ -2353,8 +2353,9 @@ mod delivery_tests {
 mod tests {
     use super::*;
     use crate::source::{IqBlock, SourceInfo};
+    use crate::test_script;
     use num_complex::Complex32;
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::fs;
     use time::{OffsetDateTime, macros::datetime};
 
     struct ScriptedSource {
@@ -2726,9 +2727,7 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let decoder = dir.path().join("jt9");
-        fs::write(
-            &decoder,
-            r#"#!/bin/sh
+        let script = r#"#!/bin/sh
 [ "$1" = --help ] && exit 0
 for wav do :; done
 dest="$(dirname "$0")/$wav"
@@ -2743,13 +2742,9 @@ fi
 test "$6" = -d && test "$7" = 3 || exit 13
 utc=$(printf '%s' "$wav" | cut -c8-13)
 printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
-"#,
-        )
-        .unwrap();
-        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
-        let retuned_decoder = dir.path().join("jt9-retuned");
-        fs::copy(&decoder, &retuned_decoder).unwrap();
-        fs::set_permissions(retuned_decoder, fs::Permissions::from_mode(0o700)).unwrap();
+"#;
+        test_script::write(&decoder, script);
+        test_script::write(&dir.path().join("jt9-retuned"), script);
         let control = MonitorControl::default();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let source = TaggedSource {
@@ -2969,8 +2964,7 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
     fn first_packet_time_sets_the_slot_clock() {
         let dir = tempfile::tempdir().unwrap();
         let decoder = dir.path().join("jt9");
-        fs::write(&decoder, "#!/bin/sh\necho '<DecodeFinished> 0 0 0'\n").unwrap();
-        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        test_script::write(&decoder, "#!/bin/sh\necho '<DecodeFinished> 0 0 0'\n");
 
         let first_packet = datetime!(2026-12-04 12:00 UTC);
         let source = ScriptedSource {
@@ -3006,7 +3000,7 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
     fn capture_wavs(dir: &Path) -> std::path::PathBuf {
         let decoder = dir.join("jt9");
         // Capture the WAVs handed to the decoder; detect a second submission of a UTC.
-        fs::write(
+        test_script::write(
             &decoder,
             r#"#!/bin/sh
 mode="$1"
@@ -3016,9 +3010,7 @@ dest="$(dirname "$0")/$wav_prefix$wav"
 test ! -e "$dest" && cp "$wav" "$dest" || exit 1
 echo '<DecodeFinished> 0 0 0'
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         decoder
     }
 
@@ -3273,7 +3265,7 @@ echo '<DecodeFinished> 0 0 0'
         use crate::source::kiwi::KiwiKick;
         let dir = tempfile::tempdir().unwrap();
         let decoder = capture_wavs(dir.path());
-        fs::write(&decoder, "#!/bin/sh\nexit 7\n").unwrap();
+        test_script::write(&decoder, "#!/bin/sh\nexit 7\n");
         let mut slice = test_slices()[1].clone();
         slice.offset_hz = 0;
         for live in [false, true] {
@@ -3343,7 +3335,7 @@ echo '<DecodeFinished> 0 0 0'
 
         let dir = tempfile::tempdir().unwrap();
         let decoder = dir.path().join("jt9");
-        fs::write(
+        test_script::write(
             &decoder,
             r#"#!/bin/sh
 mode="$1"
@@ -3361,9 +3353,7 @@ fi
 utc=$(printf '%s' "$wav" | cut -c8-13)
 printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$symbol"
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        );
 
         let rate = 240_000;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3488,8 +3478,7 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
     fn replay_decoder_failure_is_fatal_and_attributed() {
         let dir = tempfile::tempdir().unwrap();
         let decoder = dir.path().join("jt9");
-        fs::write(&decoder, "#!/bin/sh\nexit 7\n").unwrap();
-        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        test_script::write(&decoder, "#!/bin/sh\nexit 7\n");
         let start = datetime!(2026-12-04 12:00 UTC);
         let source = ScriptedSource {
             is_audio: false,
@@ -3617,16 +3606,14 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
         }
         let dir = tempfile::tempdir().unwrap();
         let decoder = dir.path().join("jt9");
-        fs::write(
+        test_script::write(
             &decoder,
             r#"#!/bin/sh
 for wav do :; done
 utc=$(printf '%s' "$wav" | cut -c8-13)
 printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let mut slices = test_slices();
         slices[1] = Slice {
             name: "psk".into(),
@@ -3715,7 +3702,7 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
 
         let dir = tempfile::tempdir().unwrap();
         let decoder = dir.path().join("jt9");
-        fs::write(
+        test_script::write(
             &decoder,
             r#"#!/bin/sh
 mode="$1"
@@ -3728,9 +3715,7 @@ else
 fi
 echo '<DecodeFinished> 0 0 0'
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let source = PacedSource {
             directory: dir.path().into(),
             blocks: 0,

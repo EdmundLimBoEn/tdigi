@@ -654,13 +654,12 @@ fn eof_ignores_audio_errors_after_stop_disable_or_a_newer_tune() {
 #[cfg(unix)]
 #[test]
 fn stop_during_band_probe_does_not_reject_the_request_or_change_epoch() {
-    use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
+    use std::time::Instant;
 
     let dir = tempfile::tempdir().unwrap();
     let decoder = dir.path().join("slow-jt9");
     let ready = decoder.with_extension("ready");
-    fs::write(&decoder, "#!/bin/sh\n: > \"$0.ready\"\nexec sleep 30\n").unwrap();
-    fs::set_permissions(&decoder, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_script::write(&decoder, "#!/bin/sh\n: > \"$0.ready\"\nexec sleep 30\n");
     let control = MonitorControl::default();
     control.retune_band_with_decoder(
         CentreRetune {
@@ -711,6 +710,7 @@ fn unavailable_new_decoder_rejects_band_before_ending_cw_capture_or_tuning() {
     let control = MonitorControl::default();
     let dir = tempfile::tempdir().unwrap();
     let decoder = dir.path().join("unusable-jt9");
+    #[cfg(not(unix))]
     std::fs::write(&decoder, b"#!/bin/sh\nexit 0\n").unwrap();
     #[cfg(unix)]
     {
@@ -719,8 +719,7 @@ fn unavailable_new_decoder_rejects_band_before_ending_cw_capture_or_tuning() {
         let interpreter = dir.path().join("non-executable-interpreter");
         std::fs::write(&interpreter, b"#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&interpreter, std::fs::Permissions::from_mode(0o644)).unwrap();
-        std::fs::write(&decoder, format!("#!{}\n", interpreter.display())).unwrap();
-        std::fs::set_permissions(&decoder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script::write(&decoder, format!("#!{}\n", interpreter.display()));
     }
     control.retune_band_with_decoder(
         CentreRetune {
@@ -860,7 +859,7 @@ fn built_in_text_band_retunes_without_jt9() {
 #[cfg(unix)]
 #[test]
 fn js8_band_retune_with_and_without_jt9_slices() {
-    use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+    use std::{env, fs, process::Command};
 
     // Isolate the process-wide JS8 helper cache and executable overrides.
     let Some(jt9) = env::var_os("TDIGI_TEST_JS8_RETUNE") else {
@@ -879,15 +878,7 @@ case "$1" in
     *) exit 1 ;;
 esac
 "#;
-        // The writer must not be inherited by another test's concurrent fork.
-        let status = Command::new("/bin/sh")
-            .args(["-c", r#"printf '%s' "$2" > "$1""#, "write-fixture"])
-            .arg(&helper)
-            .arg(script)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_script::write(&helper, script);
         let result = Command::new(env::current_exe().unwrap())
             .args([
                 "--exact",

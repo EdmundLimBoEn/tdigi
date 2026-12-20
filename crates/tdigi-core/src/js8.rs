@@ -913,17 +913,18 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        crate::test_script::write(&path, format!("#!/bin/sh\n{body}\n"));
+        path
+    }
+
+    #[cfg(unix)]
     #[test]
     fn both_helper_interfaces_must_qualify() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let script = |name, body: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
         let decoder = script(
+            dir.path(),
             "js8",
             r#"if test "$1" = "-h"; then
 echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats'
@@ -933,6 +934,7 @@ echo '<DecodeFinished>   1'
 fi"#,
         );
         let text = script(
+            dir.path(),
             "text",
             r#"if test "$1" = "--version"; then
     printf 'tdigi-js8-text 2.2.0 protocol 2\r\n'
@@ -963,7 +965,7 @@ fi"#,
             );
         }
         std::fs::write(reply, format!("{reference}\r\n")).unwrap();
-        let wrong = script("wrong", "echo incompatible");
+        let wrong = script(dir.path(), "wrong", "echo incompatible");
         assert!(qualify(decoder.clone(), text.clone(), &cancel).is_ok());
         assert!(qualify(wrong.clone(), text, &cancel).is_err());
         assert!(qualify(decoder, wrong, &cancel).is_err());
@@ -976,13 +978,13 @@ fi"#,
             Session,
             config::{open_source, parse_config},
         };
-        use std::{env, fs, os::unix::fs::PermissionsExt, thread, time::Instant};
+        use std::{env, fs, thread, time::Instant};
 
         // Isolate the process-wide helper cache and executable overrides.
         if env::var_os("TDIGI_TEST_JS8_PROBES").is_none() {
             let dir = tempfile::tempdir().unwrap();
             let helper = dir.path().join("helper");
-            fs::write(
+            crate::test_script::write(
                 &helper,
                 r#"#!/bin/sh
 set -eu
@@ -1000,9 +1002,7 @@ case "$1" in
     *) exit 1 ;;
 esac
 "#,
-            )
-            .unwrap();
-            fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+            );
             let result = Command::new(env::current_exe().unwrap())
                 .args([
                     "--exact",
@@ -1645,14 +1645,12 @@ receive_plan: {kind: kiwi, meters: 20, focus: JS8Call}"#,
     #[cfg(unix)]
     #[test]
     fn line_feeds_survive_checksum_verification_but_render_as_spaces() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         // The 16-bit checksum is LV- for HELLO\nWORLD and 5GA for HELLO WORLD.
-        let helper = dir.path().join("js8");
-        std::fs::write(
-            &helper,
-            r#"#!/bin/sh
-case "$1" in
+        let helper = script(
+            dir.path(),
+            "js8",
+            r#"case "$1" in
   -8) ;;
   --verify)
     test "$2" = 16 && test "$3" = "$(printf 'HELLO\nWORLD LV-')" || exit 1
@@ -1688,9 +1686,7 @@ case "$wav" in
     echo '<DecodeFinished>   2' ;;
   *) exit 1 ;;
 esac"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
         let mut backend = Js8Backend {
             decoder: helper.clone(),
             text: helper,
@@ -1730,15 +1726,9 @@ esac"#,
     #[cfg(unix)]
     #[test]
     fn nearby_cq_and_heartbeat_do_not_block_a_join_in_decode_slot() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let script = |name: &str, body: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
         let decoder = script(
+            dir.path(),
             "js8",
             r#"for wav do :; done
 stamp=${wav#*_}
@@ -1758,6 +1748,7 @@ printf '%s  -5  0.0 %s A  %s         %s   \n' "$stamp" "$df" "$token" "$flags"
 printf '%s\n' '<DecodeFinished>   2'"#,
         );
         let text = script(
+            dir.path(),
             "text",
             r#"case "$3" in
   DATA00000001) printf '%s\n' '{"kind":4,"message":"HELLO ","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
@@ -1863,17 +1854,10 @@ esac"#,
 
     #[cfg(unix)]
     fn fake_backend(decoder: &str, text: &str) -> Js8Backend {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let script = |name: &str, body: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
         Js8Backend {
-            decoder: script("js8", decoder),
-            text: script("text", text),
+            decoder: script(dir.path(), "js8", decoder),
+            text: script(dir.path(), "text", text),
             dir,
             mode: Mode::Js8,
             slice: "js8".into(),
@@ -2105,17 +2089,11 @@ esac"#,
                 .permissions(std::fs::Permissions::from_mode(0o700))
                 .tempdir()
                 .unwrap();
-            let decoder = dir.path().join("js8");
-            // Keep the writable executable out of concurrent test forks.
-            let status = Command::new("/bin/sh")
-                .args(["-c", r#"printf '%s\n' "$1" > "$0" && chmod 700 "$0""#])
-                .arg(&decoder)
-                .arg(format!(
-                    "#!/bin/sh\nset -eu\nfor wav do :; done\ntest -s \"$wav\"\n{body}"
-                ))
-                .status()
-                .unwrap();
-            assert!(status.success());
+            let decoder = script(
+                dir.path(),
+                "js8",
+                &format!("set -eu\nfor wav do :; done\ntest -s \"$wav\"\n{body}"),
+            );
             let mut backend = Js8Backend {
                 decoder,
                 text: PathBuf::new(),

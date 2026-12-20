@@ -201,23 +201,31 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(windows)]
     pub(crate) fn create(path: &Path) -> PathBuf {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        #[cfg(windows)]
         fs::copy(std::env::current_exe().unwrap(), path).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        path.canonicalize().unwrap()
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn create(path: &Path) -> PathBuf {
+        script(path, "#!/bin/sh\nexit 0\n")
+    }
+
+    #[cfg(unix)]
+    fn script(path: &Path, contents: &str) -> PathBuf {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::test_script::write(path, contents);
         path.canonicalize().unwrap()
     }
 
     #[cfg(unix)]
     pub(crate) fn stalled_probe(resource: &Path) -> PathBuf {
-        let path = create(&resource.join("decoders/ws").join(BASENAME));
-        fs::write(&path, "#!/bin/sh\n: > \"$0.ready\"\nexec sleep 30\n").unwrap();
+        let path = script(
+            &resource.join("decoders/ws").join(BASENAME),
+            "#!/bin/sh\n: > \"$0.ready\"\nexec sleep 30\n",
+        );
         path.with_extension("ready")
     }
 
@@ -232,12 +240,10 @@ pub(crate) mod tests {
         let root = temp.path();
         let ready = stalled_probe(root);
         let bin = root.join("bin");
-        let next = create(&bin.join(BASENAME));
-        fs::write(
-            &next,
+        let next = script(
+            &bin.join(BASENAME),
             "#!/bin/sh\n: > \"$0.called\"\ntest \"$1\" = --help\n",
-        )
-        .unwrap();
+        );
         let called = next.with_extension("called");
         let discover = |cancel: &Cancel| {
             let path = std::iter::once_with(|| {
@@ -261,11 +267,10 @@ pub(crate) mod tests {
             assert!(result.unwrap_err().is::<Cancelled>());
         });
 
-        fs::write(
-            root.join("decoders/ws").join(BASENAME),
+        crate::test_script::write(
+            &root.join("decoders/ws").join(BASENAME),
             "#!/bin/sh\nexit 17\n",
-        )
-        .unwrap();
+        );
         assert_eq!(discover(&Cancel::new()).unwrap(), next);
         assert!(called.is_file());
     }
@@ -278,11 +283,10 @@ pub(crate) mod tests {
         let resources = temp.path().join("resources");
         let bad_bin = temp.path().join("bad-bin");
         let bad = bad_bin.join(BASENAME);
-        create(&bad);
         let interpreter = temp.path().join("interpreter");
         fs::write(&interpreter, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o644)).unwrap();
-        fs::write(&bad, format!("#!{}\n", interpreter.display())).unwrap();
+        script(&bad, &format!("#!{}\n", interpreter.display()));
         let bin = temp.path().join("bin");
         let good = create(&bin.join(BASENAME));
         let cancel = Cancel::new();
