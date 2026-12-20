@@ -14,6 +14,7 @@ use std::{
 use tdigi_core::spectrum::BINS;
 use tdigi_core::{
     Cancel, Decode, Session, SessionStats,
+    dxcc::CountryFile,
     session::{
         CentreRetune, CwRecord, Monitor, MonitorControl, ReceiveRecord, RfContext, SessionEvent,
         SessionProgress, SliceState, TextRecord, VfoState,
@@ -336,6 +337,8 @@ pub struct Status {
 pub struct Snapshot {
     #[serde(flatten)]
     pub status: Status,
+    #[serde(skip)]
+    countries: Option<Arc<CountryFile>>,
     pub records: VecDeque<Arc<Record>>,
     pub spectrum: Option<Arc<SpectrumFrame>>,
     pub spectrum_history: VecDeque<Arc<SpectrumFrame>>,
@@ -402,9 +405,9 @@ impl Snapshot {
             .map(|m| m.sender.as_str())
             .or_else(|| record.js8.as_ref().and_then(|m| m.sender.as_deref()))
         {
-            static COUNTRIES: std::sync::OnceLock<tdigi_core::dxcc::CountryFile> =
-                std::sync::OnceLock::new();
-            let countries = COUNTRIES.get_or_init(tdigi_core::dxcc::CountryFile::bundled);
+            let countries = self
+                .countries
+                .get_or_insert_with(|| Arc::new(CountryFile::bundled()));
             record.dx_info = tdigi_core::dx_info::for_call(
                 countries,
                 call,
@@ -875,6 +878,10 @@ impl Controller {
             self.0.lock().unwrap().reporter = Reporter::offline();
         }
         self
+    }
+
+    pub fn set_countries(&self, countries: Arc<CountryFile>) {
+        self.0.lock().unwrap().state.countries = Some(countries);
     }
 
     pub fn set_loopback_reporter(&self, endpoint: std::net::SocketAddr) -> tdigi_core::Result<()> {
@@ -2407,6 +2414,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::awards::{AwardService, save_country_files};
     use std::{
         fs,
         net::TcpListener,
@@ -2466,6 +2474,117 @@ mod tests {
         assert_eq!(json["mode"], "FT4");
         assert_eq!(json["slice"], "ft4-custom");
         assert_eq!(json["dialHz"], 14_080_000);
+    }
+
+    fn open_awards(dir: &Path) -> (Controller, AwardService) {
+        let controller = Controller::default().with_offline_reporter(true);
+        let awards = AwardService::open_for_controller(dir.join("awards.json"), &controller);
+        (controller, awards)
+    }
+
+    fn country_files(prefix: &str) -> (String, String) {
+        use std::fmt::Write;
+
+        let mut dat = format!("Test Reef: 14: 27: EU: 51.5: 1: 0: {prefix}:\n {prefix},=W1AW;\n");
+        let mut csv = format!("{prefix},Test Reef,500\n");
+        for n in 1..300 {
+            writeln!(dat, "Entity {n}: 14: 27: EU: 0: 0: 0: X{n}:\n X{n};").unwrap();
+            writeln!(csv, "X{n},Entity {n},{n}").unwrap();
+        }
+        (dat, csv)
+    }
+
+    fn receive_w1aw(controller: &Controller) -> tdigi_core::dx_info::DxInfo {
+        let decode = tdigi_core::decoder::parse_jt9(
+            "000000 -12 -0.2 1200 ~  CQ W1AW\n<DecodeFinished> 0 1 0",
+            time::OffsetDateTime::UNIX_EPOCH,
+            "ft8",
+            14_074_000,
+        )
+        .unwrap()
+        .remove(0);
+        let parsed = tdigi_core::reporter::parse_message(&decode.message);
+        let mut inner = controller.0.lock().unwrap();
+        inner
+            .state
+            .record_received_at(ReceiveRecord::Digital(decode), None, parsed, "FN31");
+        inner.state.records.back().unwrap().dx_info.clone().unwrap()
+    }
+
+    #[test]
+    fn country_import_changes_only_future_decodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, awards) = open_awards(dir.path());
+        let before = receive_w1aw(&controller);
+        assert_eq!(before.prefix, "K");
+        let old_row = controller.snapshot().records[0].clone();
+
+        let (dat, csv) = country_files("ZX");
+        save_country_files(&awards, &controller, dat, csv).unwrap();
+        let after = receive_w1aw(&controller);
+        assert_eq!(after.prefix, "ZX");
+        assert_eq!(after.entity, "Test Reef");
+        assert!(after.approximate);
+        assert_eq!(after.bearing_deg, Some(52));
+        assert_eq!(after.distance_km, Some(5393));
+        let snapshot = controller.snapshot();
+        assert!(Arc::ptr_eq(&snapshot.records[0], &old_row));
+        assert_eq!(snapshot.records[0].dx_info.as_ref(), Some(&before));
+        assert!(Arc::ptr_eq(
+            snapshot.countries.as_ref().unwrap(),
+            &awards.inner.lock().unwrap().countries
+        ));
+    }
+
+    #[test]
+    fn country_import_failures_preserve_previous_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, awards) = open_awards(dir.path());
+        let (dat, csv) = country_files("ZX");
+        save_country_files(&awards, &controller, dat, csv).unwrap();
+        let (dat, csv) = country_files("ZY");
+        assert!(save_country_files(&awards, &controller, dat.clone(), String::new()).is_err());
+        assert_eq!(receive_w1aw(&controller).prefix, "ZX");
+
+        let path = dir.path().join("cty.json");
+        fs::rename(&path, dir.path().join("previous.json")).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(save_country_files(&awards, &controller, dat, csv).is_err());
+        assert_eq!(receive_w1aw(&controller).prefix, "ZX");
+        let data = awards.inner.lock().unwrap();
+        assert_eq!(data.countries.lookup("W1AW").unwrap().prefix, "ZX");
+    }
+
+    #[test]
+    fn country_reload_rejects_a_parseable_but_incomplete_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cty.json");
+        let saved = serde_json::json!({
+            "dat": "Test Reef: 14: 27: EU: 51.5: 1: 0: ZX:\n ZX,=W1AW;\n",
+            "csv": "ZX,Test Reef,500\n"
+        })
+        .to_string();
+        fs::write(&path, &saved).unwrap();
+        let (controller, awards) = open_awards(dir.path());
+        assert_eq!(receive_w1aw(&controller).prefix, "K");
+        let data = awards.inner.lock().unwrap();
+        assert_eq!(data.countries.lookup("W1AW").unwrap().prefix, "K");
+        assert_eq!(fs::read_to_string(&path).unwrap(), saved);
+    }
+
+    #[test]
+    fn country_reload_uses_saved_data_or_falls_back_when_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let (controller, awards) = open_awards(dir.path());
+        let (dat, csv) = country_files("ZX");
+        save_country_files(&awards, &controller, dat, csv).unwrap();
+
+        let (restarted, _) = open_awards(dir.path());
+        assert_eq!(receive_w1aw(&restarted).prefix, "ZX");
+        fs::write(dir.path().join("cty.json"), r#"{"dat":"bad","csv":"bad"}"#).unwrap();
+        let (fallback, _) = open_awards(dir.path());
+        assert_eq!(receive_w1aw(&fallback).prefix, "K");
+        assert_eq!(receive_w1aw(&restarted).prefix, "ZX");
     }
 
     #[cfg(feature = "audio-output")]

@@ -1,10 +1,11 @@
+use crate::controller::Controller;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 use tdigi_core::{
     adif,
@@ -21,7 +22,7 @@ pub struct AwardService {
 }
 
 pub struct AwardData {
-    pub countries: CountryFile,
+    pub countries: Arc<CountryFile>,
     pub store: Option<AwardStore>,
     pub path: PathBuf,
     pub country_path: PathBuf,
@@ -33,18 +34,38 @@ struct CountryFiles {
     csv: String,
 }
 
+impl CountryFiles {
+    fn parse(&self) -> Result<CountryFile, &'static str> {
+        if self.dat.len() > 5_000_000 || self.csv.len() > 5_000_000 {
+            return Err(COUNTRY_ERROR);
+        }
+        let countries =
+            CountryFile::parse_with_csv(&self.dat, &self.csv).map_err(|_| COUNTRY_ERROR)?;
+        if countries.entity_count() < 300 {
+            return Err(COUNTRY_ERROR);
+        }
+        Ok(countries)
+    }
+}
+
 impl AwardService {
+    pub fn open_for_controller(path: PathBuf, controller: &Controller) -> Self {
+        let mut service = Self::open(path);
+        controller.set_countries(service.inner.get_mut().unwrap().countries.clone());
+        service
+    }
+
     pub fn open(path: PathBuf) -> Self {
         let store = AwardStore::load(&path).ok();
         let country_path = path.with_file_name("cty.json");
         let countries = fs::read(&country_path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<CountryFiles>(&bytes).ok())
-            .and_then(|files| CountryFile::parse_with_csv(&files.dat, &files.csv).ok())
+            .and_then(|files| files.parse().ok())
             .unwrap_or_else(CountryFile::bundled);
         Self {
             inner: Mutex::new(AwardData {
-                countries,
+                countries: Arc::new(countries),
                 store,
                 path,
                 country_path,
@@ -84,26 +105,34 @@ impl AwardService {
 #[tauri::command]
 pub fn import_country_files(
     service: tauri::State<'_, AwardService>,
+    controller: tauri::State<'_, Controller>,
     dat: String,
     csv: String,
 ) -> Result<(), &'static str> {
-    if dat.len() > 5_000_000 || csv.len() > 5_000_000 {
-        return Err(COUNTRY_ERROR);
-    }
-    let countries = CountryFile::parse_with_csv(&dat, &csv).map_err(|_| COUNTRY_ERROR)?;
-    if countries.entity_count() < 300 {
-        return Err(COUNTRY_ERROR);
-    }
+    save_country_files(&service, &controller, dat, csv)
+}
+
+pub(crate) fn save_country_files(
+    service: &AwardService,
+    controller: &Controller,
+    dat: String,
+    csv: String,
+) -> Result<(), &'static str> {
+    let files = CountryFiles { dat, csv };
+    let countries = files.parse()?;
     let mut data = service.inner.lock().map_err(|_| STORE_ERROR)?;
     let parent = data.country_path.parent().ok_or(COUNTRY_ERROR)?;
     fs::create_dir_all(parent).map_err(|_| COUNTRY_ERROR)?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| COUNTRY_ERROR)?;
-    serde_json::to_writer(&mut file, &CountryFiles { dat, csv }).map_err(|_| COUNTRY_ERROR)?;
+    serde_json::to_writer(&mut file, &files).map_err(|_| COUNTRY_ERROR)?;
     file.flush()
         .and_then(|_| file.as_file().sync_all())
         .map_err(|_| COUNTRY_ERROR)?;
     file.persist(&data.country_path)
         .map_err(|_| COUNTRY_ERROR)?;
+    // Keep concurrent imports in persistence order. Receive callbacks only use their own Arc.
+    let countries = Arc::new(countries);
+    controller.set_countries(countries.clone());
     data.countries = countries;
     Ok(())
 }
