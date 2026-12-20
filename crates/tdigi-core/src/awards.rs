@@ -239,6 +239,24 @@ impl AwardIndex {
     }
 }
 
+// Older stores may contain malformed extensions. Only complete Maidenhead
+// pairs can establish a location or increase its precision.
+fn grid_prefix(grid: &str) -> &str {
+    let mut end = 0;
+    let (pairs, _) = grid.as_bytes().as_chunks::<2>();
+    for (i, pair) in pairs.iter().take(6).enumerate() {
+        if !pair.iter().all(|b| match i {
+            0 => matches!(b.to_ascii_uppercase(), b'A'..=b'R'),
+            2 | 4 => matches!(b.to_ascii_uppercase(), b'A'..=b'X'),
+            _ => b.is_ascii_digit(),
+        }) {
+            break;
+        }
+        end += 2;
+    }
+    &grid[..end]
+}
+
 impl Qso {
     fn key(&self) -> (String, String, String, String, String) {
         (
@@ -254,10 +272,8 @@ impl Qso {
         if self.dxcc.zip(other.dxcc).is_some_and(|(a, b)| a != b) {
             return Err(LocationConflict("conflicting DXCC for duplicate QSO").into());
         }
-        // A confirmation applies to the whole contact. Never transfer it
-        // between locations just because the call, time, band and mode match.
-        // A longer Maidenhead locator may add precision to a shorter one.
-        let current = self.grid.as_deref().unwrap_or_default();
+        // A confirmation applies to the whole contact, including its location.
+        let current = grid_prefix(self.grid.as_deref().unwrap_or_default());
         let incoming = other.grid.as_deref().unwrap_or_default();
         if self.cq_zone.zip(other.cq_zone).is_some_and(|(a, b)| a != b)
             || self
@@ -272,7 +288,7 @@ impl Qso {
         {
             return Err(LocationConflict("conflicting location for duplicate QSO").into());
         }
-        if incoming.len() > current.len() {
+        if !incoming.is_empty() && incoming.len() >= current.len() {
             self.grid = other.grid;
         }
         self.confirmed |= other.confirmed;
@@ -323,10 +339,7 @@ impl Qso {
                 .state
                 .as_ref()
                 .is_some_and(|s| s.len() > 16 || !s.bytes().all(|c| c.is_ascii_alphanumeric()))
-            || self
-                .grid
-                .as_ref()
-                .is_some_and(|s| s.len() > 12 || !s.bytes().all(|c| c.is_ascii_alphanumeric()))
+            || self.grid.as_deref().is_some_and(|s| grid_prefix(s) != s)
         {
             return Err("invalid QSO".into());
         }
@@ -468,6 +481,84 @@ mod tests {
                 .unwrap();
             assert_eq!(AwardStore::load(&path).unwrap().qsos().count(), 2);
         }
+    }
+
+    #[test]
+    fn malformed_grid_cannot_displace_a_valid_square_or_block_a_later_confirmation() {
+        let mut store = AwardStore::default();
+        let mut contact = qso("W1AW", "6M", "FT8", false);
+        contact.dxcc = Some(291);
+        contact.cq_zone = Some(5);
+        contact.grid = Some("FN31".into());
+        store.merge([contact.clone()]).unwrap();
+        for grid in [
+            "SN",
+            "FN3",
+            "FN3A",
+            "FN31ZZ",
+            "FN31PR0X",
+            "FN31PR00A9",
+            "FN31PR00XXZZ",
+        ] {
+            let mut bad = contact.clone();
+            bad.grid = Some(grid.into());
+            let error = store.merge([bad]).unwrap_err();
+            assert!(!error.is::<LocationConflict>(), "{grid}");
+            assert!(store.qsos().eq([&contact]));
+        }
+        contact.grid = Some("fn31pr".into());
+        contact.confirmed = true;
+        store.merge([contact.clone()]).unwrap();
+        let saved = store.qsos().next().unwrap();
+        assert!(saved.confirmed);
+        assert_eq!(saved.grid.as_deref(), Some("FN31PR"));
+        for grid in ["FN", "FN31PR09", "FN31PR09ax", "FN31PR09AX56"] {
+            contact.grid = Some(grid.into());
+            store.merge([contact.clone()]).unwrap();
+        }
+        assert_eq!(
+            store.qsos().next().unwrap().grid.as_deref(),
+            Some("FN31PR09AX56")
+        );
+    }
+
+    #[test]
+    fn legacy_invalid_suffix_keeps_its_square_and_accepts_a_correction() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let mut old = qso("W1AW", "6M", "FT8", false);
+        old.dxcc = Some(291);
+        old.cq_zone = Some(5);
+        old.grid = Some("FN31ZZ".into());
+        let mut store = AwardStore::default();
+        store.sources.insert("adif".into(), vec![old.clone()]);
+        store.save(&path).unwrap();
+        let mut store = AwardStore::load(&path).unwrap();
+        let mut confirmed = old.clone();
+        confirmed.confirmed = true;
+        confirmed.grid = Some("FN32".into());
+        assert!(
+            store
+                .merge_and_save(&path, [confirmed.clone()])
+                .unwrap_err()
+                .is::<LocationConflict>()
+        );
+        assert!(store.qsos().eq([&old]));
+        confirmed.grid = Some("FN31PR".into());
+        store.merge_and_save(&path, [confirmed.clone()]).unwrap();
+        assert!(AwardStore::load(&path).unwrap().qsos().eq([&confirmed]));
+
+        // A corrupt extension does not erase a known subsquare.
+        old.grid = Some("FN31PRZZ".into());
+        store.sources.insert("adif".into(), vec![old.clone()]);
+        confirmed.grid = Some("FN31PS".into());
+        assert!(
+            store
+                .merge([confirmed])
+                .unwrap_err()
+                .is::<LocationConflict>()
+        );
+        assert!(store.qsos().eq([&old]));
     }
 
     #[test]
