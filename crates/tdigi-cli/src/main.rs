@@ -196,6 +196,12 @@ fn parse_civ(text: &str) -> std::result::Result<u8, String> {
 struct Live {
     #[command(flatten)]
     common: Common,
+    /// List playback device IDs and names as JSON
+    #[arg(long, exclusive = true)]
+    list_audio_outputs: bool,
+    /// Show the preferred format as JSON for a playback device ID or default
+    #[arg(long, exclusive = true, value_name = "ID")]
+    audio_output_info: Option<String>,
     #[arg(long, value_enum)]
     source: Option<LiveSource>,
     /// Zero-based TCI receiver (default 0).
@@ -562,6 +568,40 @@ impl Common {
     }
 }
 
+#[cfg(feature = "audio-output")]
+fn describe_audio_outputs(device: Option<&str>) -> Result<()> {
+    use serde_json::json;
+    use tdigi_core::listen::output;
+
+    let result = match device {
+        Some(id) => {
+            let config = output::resolve(id)
+                .map_err(|error| format!("Could not inspect audio output: {error}"))?
+                .preferred;
+            json!({
+                "audio_device": id,
+                "rate": config.sample_rate(),
+                "channels": config.channels(),
+                "format": config.sample_format().to_string(),
+            })
+        }
+        None => output::devices()
+            .map_err(|error| format!("Could not list audio outputs: {error}"))?
+            .into_iter()
+            .map(|(id, name)| json!({"audio_device": id, "name": name}))
+            .collect(),
+    };
+    let mut out = std::io::stdout().lock();
+    serde_json::to_writer(&mut out, &result)?;
+    writeln!(out)?;
+    Ok(())
+}
+
+#[cfg(not(feature = "audio-output"))]
+fn describe_audio_outputs(_: Option<&str>) -> Result<()> {
+    Err("Build tdigi-cli with --features audio-output to inspect audio outputs.".into())
+}
+
 fn log_source(source: &Source, offset: i64) -> Result<()> {
     match source {
         Source::File { rate, freq_hz, .. } => {
@@ -868,6 +908,11 @@ fn run(cli: Cli) -> Result<()> {
         Command::TciCat(args) => return args.run(),
         Command::TciSend(args) => return args.run(),
         Command::AudioInputs { json, info } => return describe_audio_inputs(json, info.as_deref()),
+        Command::M1 {
+            command: M1::Live(args),
+        } if args.list_audio_outputs || args.audio_output_info.is_some() => {
+            return describe_audio_outputs(args.audio_output_info.as_deref());
+        }
         Command::M1 { command } => command,
     };
     // A saved KiwiSDR preset can qualify the JS8 helpers during loading.
