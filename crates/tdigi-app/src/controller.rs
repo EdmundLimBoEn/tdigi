@@ -480,6 +480,7 @@ struct Inner {
     monitor: Option<MonitorControl>,
     next_progress: Option<Instant>,
     cancel: Option<Cancel>,
+    primary_capture: tdigi_core::session::CaptureWatch,
     ptt_provider: Option<Arc<dyn tdigi_core::radio::interfaces::PttProvider>>,
     closing: bool,
     null_audio: bool,
@@ -795,8 +796,9 @@ impl Controller {
         }
         let cancel = inner
             .cancel
-            .clone()
+            .as_ref()
             .filter(|cancel| !cancel.is_cancelled())
+            .and_then(|_| inner.primary_capture.current())
             .ok_or_else(|| {
                 CommandError::new(
                     "Transmit",
@@ -1799,6 +1801,7 @@ impl Controller {
             inner.reporter.set_session_live(requested.source != "file");
             inner.wsjtx.begin_session(requested.source != "file");
             inner.progress = Some(session.progress());
+            inner.primary_capture = session.capture_watch();
             inner.monitor = Some(control.clone());
             inner.ptt_provider = ptt_provider;
             inner.decoder_resource = resource.to_owned();
@@ -2070,6 +2073,7 @@ impl Controller {
                 decoder_path: decoder.clone(),
             });
             inner.state.listen = None;
+            inner.primary_capture = source.primary_capture();
             inner.state.phase = Phase::Running;
             inner.state.sequence += 1;
             inner.reporter.set_session_live(true);
@@ -2471,13 +2475,37 @@ mod tests {
     #[cfg(feature = "audio-output")]
     #[test]
     fn transmit_context_requires_current_live_receiver_and_mode() {
-        use tdigi_core::decoder::Mode;
+        verify_transmit_context(false);
+        verify_transmit_context(true);
+    }
+
+    #[cfg(feature = "audio-output")]
+    fn verify_transmit_context(stop: bool) {
+        use tdigi_core::{decoder::Mode, radio::loopback::LoopbackRadio};
         let controller = Controller::default();
         assert!(controller.transmit_context(0, Mode::Ft8).is_err());
         let cancel = Cancel::new();
+        let source = LoopbackRadio::new(
+            SourceInfo {
+                rate_hz: 12_000,
+                rf_center_hz: 14_074_000,
+                start_utc: time::OffsetDateTime::UNIX_EPOCH,
+            },
+            vec![Default::default(); BINS],
+        )
+        .unwrap();
+        let session = Session::new(
+            Box::new(source),
+            "ft8".into(),
+            0,
+            &std::env::current_exe().unwrap(),
+        )
+        .unwrap();
         {
             let mut inner = controller.0.lock().unwrap();
             inner.cancel = Some(cancel.clone());
+            inner.primary_capture = session.capture_watch();
+            inner.state.session_id = 3;
             inner.state.phase = Phase::Running;
             inner.state.config_revision = 7;
             inner.state.plan_revision = 2;
@@ -2518,12 +2546,27 @@ mod tests {
                 decoder_path: PathBuf::from("jt9"),
             });
         }
-        assert!(controller.transmit_context(6, Mode::Ft8).is_err());
-        assert!(controller.transmit_context(7, Mode::Ft4).is_err());
-        let context = controller.transmit_context(7, Mode::Ft8).unwrap();
-        assert!(!context.receiver_cancel.is_cancelled());
-        cancel.cancel();
-        assert!(context.receiver_cancel.is_cancelled());
+        assert!(controller.transmit_context(7, Mode::Ft8).is_err());
+        let mut queued = None;
+        session
+            .run_events(
+                &cancel,
+                |_| {},
+                Some(&mut |_, _| {
+                    assert!(controller.transmit_context(6, Mode::Ft8).is_err());
+                    assert!(controller.transmit_context(7, Mode::Ft4).is_err());
+                    let context = controller.transmit_context(7, Mode::Ft8).unwrap();
+                    assert!(!context.receiver_cancel.is_cancelled());
+                    if stop {
+                        controller.stop(3);
+                        assert!(context.receiver_cancel.is_cancelled());
+                    }
+                    queued = Some(context.receiver_cancel);
+                }),
+            )
+            .unwrap();
+        assert_eq!(cancel.is_cancelled(), stop);
+        assert!(queued.unwrap().is_cancelled());
         assert!(controller.transmit_context(7, Mode::Ft8).is_err());
     }
 

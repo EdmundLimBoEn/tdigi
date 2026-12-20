@@ -6,7 +6,7 @@ use crate::{
     Cancel, Result, Session, SessionStats,
     config::{Slice, Source, validate_slices},
     decoder::{Depth, Mode},
-    session::{ReceiveRecord, RfContext, SessionEvent},
+    session::{CaptureWatch, ReceiveRecord, RfContext, SessionEvent},
     source::{IqSource, SourceInfo},
     spectrum::BINS,
 };
@@ -37,6 +37,7 @@ pub struct SlicePlan {
 /// Validated, normalized plan; use distinct public receivers by default.
 pub struct MultiKiwiSource {
     plans: Vec<SlicePlan>,
+    primary_capture: CaptureWatch,
     retry: RetryPolicy,
 }
 
@@ -133,6 +134,7 @@ impl MultiKiwiSource {
         }
         Ok(Self {
             plans,
+            primary_capture: CaptureWatch::default(),
             retry: RetryPolicy::default(),
         })
     }
@@ -171,6 +173,10 @@ impl MultiKiwiSource {
         &self.plans
     }
 
+    pub fn primary_capture(&self) -> CaptureWatch {
+        self.primary_capture.clone()
+    }
+
     /// Callbacks run on the caller thread. Decode delivery is bounded and applies
     /// backpressure only to delivery workers, never to another socket's capture.
     /// Spectrum/status are latest-wins, independently per socket.
@@ -193,6 +199,7 @@ impl MultiKiwiSource {
                 let tx = tx.clone();
                 let latest = latest.clone();
                 let retry = self.retry;
+                let capture = (id == 0).then(|| self.primary_capture.clone());
                 workers.push(scope.spawn(move || {
                     let mut status = KiwiSliceStatus {
                         id,
@@ -221,12 +228,15 @@ impl MultiKiwiSource {
                             let source = KiwiIqSource::connect(plan.receiver.clone(), &attempt)?;
                             status.center_hz = source.info().rf_center_hz;
                             status.rate_hz = source.info().rate_hz;
-                            let session = Session::new_multi_with_depth(
+                            let mut session = Session::new_multi_with_depth(
                                 Box::new(source),
                                 &plan.slices,
                                 decoder,
                                 depth,
                             )?;
+                            if let Some(capture) = &capture {
+                                session.capture = capture.clone();
+                            }
                             status.phase = ConnectionPhase::Connected;
                             status.error = None;
                             latest.lock().unwrap().statuses.push(status.clone());

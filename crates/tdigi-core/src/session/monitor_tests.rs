@@ -74,6 +74,126 @@ fn setup(source: impl IqSource + 'static, control: MonitorControl) -> (Session, 
 }
 
 #[test]
+fn capture_watch_revokes_before_gap_delivery_and_requires_fresh_samples() {
+    struct Feed {
+        center: i64,
+        waiting: mpsc::Sender<()>,
+        reads: mpsc::Receiver<ReadOutcome>,
+    }
+    impl IqSource for Feed {
+        fn info(&self) -> SourceInfo {
+            SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: self.center,
+                start_utc: time::OffsetDateTime::UNIX_EPOCH,
+            }
+        }
+        fn is_live(&self) -> bool {
+            true
+        }
+        fn tuning_capability(&self) -> TuningCapability {
+            TuningCapability::Verified(vec![TuningRange {
+                minimum_hz: CENTER,
+                maximum_hz: CENTER + 100_000,
+                step_hz: 1,
+            }])
+        }
+        fn set_rx_center(&mut self, hz: i64, _: &Cancel) -> Result<crate::radio::RetuneOutcome> {
+            self.center = hz;
+            Ok(crate::radio::RetuneOutcome {
+                info: self.info(),
+                provenance: crate::radio::CentreProvenance::Verified,
+                discarded_samples: 0,
+            })
+        }
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            unreachable!()
+        }
+        fn read_next(&mut self, _: &Cancel) -> Result<ReadOutcome> {
+            self.waiting.send(())?;
+            Ok(self.reads.recv_timeout(TIMEOUT)?)
+        }
+    }
+
+    let (waiting, ready) = mpsc::channel();
+    let (send, reads) = mpsc::channel();
+    let control = MonitorControl::default();
+    let (session, monitor) = setup(
+        Feed {
+            center: CENTER,
+            waiting,
+            reads,
+        },
+        control.clone(),
+    );
+    let capture = session.capture_watch();
+    let parent = Cancel::new();
+    let (resume, held) = mpsc::channel();
+    let attempt = parent.child();
+    let worker = thread::spawn(move || {
+        let mut held = Some(held);
+        session.run_monitored(
+            &attempt,
+            |_| {
+                if let Some(held) = held.take() {
+                    held.recv_timeout(TIMEOUT).unwrap();
+                }
+            },
+            monitor,
+        )
+    });
+    let step = |read| {
+        send.send(read).unwrap();
+        ready.recv_timeout(TIMEOUT).unwrap();
+    };
+    ready.recv_timeout(TIMEOUT).unwrap();
+    assert!(capture.current().is_none());
+    step(ReadOutcome::Block(IqBlock {
+        first_index: 0,
+        samples: Vec::new(),
+    }));
+    assert!(
+        capture.current().is_none(),
+        "empty IQ made capture available"
+    );
+    step(ReadOutcome::Block(block(0)));
+    let queued = capture.current().unwrap();
+    capture.current().unwrap().cancel();
+    control.listen(1, false, VfoPlan::new(CENTER, ListenMode::Cw));
+    step(ReadOutcome::Block(block(1)));
+    assert!(!queued.is_cancelled());
+    step(ReadOutcome::Gap {
+        kind: GapKind::Discontinuity,
+        missing_samples: None,
+    });
+    assert!(queued.is_cancelled());
+    assert!(capture.current().is_none());
+    step(ReadOutcome::Block(block(0)));
+    let recovered = capture.current().unwrap();
+    assert!(!recovered.is_cancelled());
+    assert!(queued.is_cancelled());
+    control.listen(2, true, VfoPlan::new(CENTER + 6_000, ListenMode::Cw));
+    step(ReadOutcome::Block(block(1)));
+    assert!(recovered.is_cancelled());
+    assert!(capture.current().is_none());
+    step(ReadOutcome::Block(block(0)));
+    let retuned = capture.current().unwrap();
+    control.listen(3, true, VfoPlan::new(CENTER + 20_000, ListenMode::Cw));
+    step(ReadOutcome::Block(block(1)));
+    assert!(retuned.is_cancelled());
+    step(ReadOutcome::Block(block(0)));
+    assert!(
+        capture.current().is_none(),
+        "only decoder is outside the RF span"
+    );
+    send.send(ReadOutcome::End).unwrap();
+    resume.send(()).unwrap();
+    assert!(worker.join().unwrap().is_err());
+    assert!(capture.current().is_none());
+    assert!(!parent.is_cancelled());
+}
+
+#[test]
 fn live_capture_reads_through_vfo_changes_with_subscriber_held() {
     let control = MonitorControl::default();
     let commands = control.clone();

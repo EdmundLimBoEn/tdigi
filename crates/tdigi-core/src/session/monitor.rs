@@ -504,7 +504,7 @@ impl Runtime {
         slices: &[RfFootprint],
         cancel: &Cancel,
         tx: &EventSender<'_>,
-        mut before_retune: impl FnMut(u64) -> Result<()>,
+        begin_retune: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<Option<CentreProvenance>> {
         let (view_request, listen_request) = {
             let mut queue = self.control.0.lock().unwrap();
@@ -577,8 +577,7 @@ impl Runtime {
             return Ok(None);
         }
         self.state.requested_center_hz = Some(center);
-        self.gap(tx)?;
-        before_retune(self.state.rf_epoch)?;
+        begin_retune(self)?;
         let outcome = crate::radio::RadioControl::set_rx_center(source, center, cancel)?;
         self.state.phase = "tuning";
         self.state.intentional_discard_samples += outcome.discarded_samples;

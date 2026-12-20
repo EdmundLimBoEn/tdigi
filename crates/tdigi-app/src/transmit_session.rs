@@ -201,7 +201,7 @@ impl TxSession {
                     .checked_add(1)
                     .ok_or(tdigi_core::transmit::text::BUSY)?;
                 let id = inner.next_id;
-                let cancel = Cancel::new();
+                let cancel = receiver_cancel.child();
                 inner.job = Some(Job {
                     id,
                     cancel: cancel.clone(),
@@ -293,10 +293,13 @@ impl TxSession {
             job.ptt = Some(ptt.clone());
             job.ptt_unconfirmed = true;
         }
-        let controller = Arc::new(Controller::new(
-            ptt,
-            Duration::from_secs(u64::from(settings.transmit.watchdog_seconds)),
-        )?);
+        let controller = Arc::new(
+            Controller::new(
+                ptt,
+                Duration::from_secs(u64::from(settings.transmit.watchdog_seconds)),
+            )?
+            .with_parent_cancel(cancel),
+        );
         controller.enable(&settings)?;
         {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());

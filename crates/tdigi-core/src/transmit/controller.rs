@@ -82,6 +82,7 @@ impl Shared {
 pub struct Controller {
     shared: Arc<Shared>,
     watchdog: Duration,
+    parent_cancel: Option<Cancel>,
 }
 
 impl Controller {
@@ -99,7 +100,13 @@ impl Controller {
                 gate: Mutex::new(Gate::default()),
             }),
             watchdog,
+            parent_cancel: None,
         })
+    }
+
+    pub fn with_parent_cancel(mut self, cancel: Cancel) -> Self {
+        self.parent_cancel = Some(cancel);
+        self
     }
 
     pub fn state(&self) -> State {
@@ -159,9 +166,13 @@ impl Controller {
             return Err("invalid transmit waveform or timing".into());
         }
         let audio_stop = sink.stop_handle();
-        let (id, permit, cancel) = {
+        let cancel = self
+            .parent_cancel
+            .as_ref()
+            .map_or_else(Cancel::new, Cancel::child);
+        let (id, permit) = {
             let mut gate = self.shared.lock();
-            if gate.machine.state() != State::Ready {
+            if gate.machine.state() != State::Ready || cancel.is_cancelled() {
                 return Err("transmit is not ready".into());
             }
             let permit = self.shared.ptt.prepare_key()?;
@@ -170,13 +181,12 @@ impl Controller {
                 .map_err(|_| "invalid transmit schedule")?;
             gate.next_id = gate.next_id.wrapping_add(1);
             let id = gate.next_id;
-            let cancel = Cancel::new();
             gate.active = Some(Active {
                 id,
                 cancel: cancel.clone(),
             });
             gate.pending_audio = Some(audio_stop);
-            (id, permit, cancel)
+            (id, permit)
         };
         let mut guard = TxGuard {
             shared: self.shared.clone(),
@@ -209,6 +219,9 @@ impl Controller {
         });
         let deadline = Instant::now() + self.watchdog;
         let result = (|| -> Result<()> {
+            if cancel.is_cancelled() {
+                return Err("transmit cancelled".into());
+            }
             self.shared
                 .ptt
                 .key(permit, deadline.min(Instant::now() + RELEASE_TIMEOUT))?;
@@ -902,6 +915,65 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn revoked_capture_cancels_a_scheduled_slot_without_waiting_for_stop() {
+        struct ObservedPtt {
+            ptt: LoopbackPtt,
+            prepared: mpsc::Sender<()>,
+            key_attempted: AtomicBool,
+        }
+        impl PttControl for ObservedPtt {
+            fn kind(&self) -> PttKind {
+                self.ptt.kind()
+            }
+            fn prepare_key(&self) -> Result<PttPermit> {
+                let permit = self.ptt.prepare_key()?;
+                self.prepared.send(())?;
+                Ok(permit)
+            }
+            fn key(&self, _: PttPermit, _: Instant) -> Result<()> {
+                self.key_attempted.store(true, Ordering::SeqCst);
+                Err("transmit cancelled".into())
+            }
+            fn release(&self, deadline: Instant) -> Result<()> {
+                self.ptt.release(deadline)
+            }
+        }
+
+        let radio = LoopbackTx::default();
+        let (prepared, ready) = mpsc::channel();
+        let ptt = Arc::new(ObservedPtt {
+            ptt: radio.ptt(),
+            prepared,
+            key_attempted: AtomicBool::new(false),
+        });
+        let receiver = Cancel::new();
+        let capture = receiver.child();
+        let controller = Controller::new(ptt.clone(), Duration::from_secs(2))
+            .unwrap()
+            .with_parent_cancel(capture.child());
+        controller.enable(&enabled_settings()).unwrap();
+        let before = radio.ptt().prepare_key().unwrap();
+        let mut sink = radio.audio_sink(12_000).unwrap();
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                controller.transmit(
+                    &mut sink,
+                    &[0.2; 120],
+                    Instant::now() + Duration::from_secs(30),
+                )
+            });
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(controller.state(), State::Scheduled);
+            capture.cancel();
+            assert!(worker.join().unwrap().is_err());
+        });
+        assert!(!ptt.key_attempted.load(Ordering::SeqCst));
+        assert_ne!(radio.ptt().prepare_key().unwrap(), before);
+        assert!(radio.captured_audio().unwrap().is_empty());
+        assert!(!receiver.is_cancelled());
     }
 
     #[test]
