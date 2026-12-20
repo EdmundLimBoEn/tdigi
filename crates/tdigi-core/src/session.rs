@@ -855,7 +855,12 @@ impl Session {
             return Err("Audio input requires zero offset. Tune on the radio.".into());
         }
         let progress = Arc::new(SessionProgress::new(slices));
-        let slices = Self::build_slices(source.info(), slices, jt9, depth)?;
+        let mut slices = Self::build_slices(source.info(), slices, jt9, depth)?;
+        if source.has_unverified_retune() {
+            for (slice, _) in &mut slices {
+                slice.paused = Some(SlicePhase::CentreUnverified);
+            }
+        }
         Ok(Self {
             progress,
             source,
