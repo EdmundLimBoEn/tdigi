@@ -294,7 +294,15 @@ fn replay_wav_decodes_pcm_and_float_at_the_recorded_rate() {
         write_ft4(&path, rate);
         let mut command = wav_cli(&path, start, "ft4");
         if rate == 48_000 {
-            command.args(["--dx-info", "--own-grid", "OJ11", "--disable-mode", "ft8"]);
+            command.args([
+                "--dx-info",
+                "--own-grid",
+                "OJ11",
+                "--disable-mode",
+                "ft8",
+                "--slice-status",
+                "--receiver-status",
+            ]);
         }
         let output = command.arg("--jt9").arg(&jt9).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -314,6 +322,9 @@ fn replay_wav_decodes_pcm_and_float_at_the_recorded_rate() {
         assert!(fields[3].parse::<u32>().unwrap().abs_diff(1500) <= 4);
         assert_eq!(&fields[4..8], ["FT4", "CQ", "K2ABC", "FN31"]);
         if rate == 48_000 {
+            assert!(stderr.contains("receiver status: receiver=1 source=file state=opened readback=fileMetadata rf_center_hz=14080000 rate_hz=48000 timing=fileUtc"), "{stderr}");
+            assert!(stderr.contains("slice status: \"1\" FT4 "), "{stderr}");
+            assert!(!stderr.contains("recorded audio.wav"), "{stderr}");
             assert!(stdout.contains(" call=K2ABC "), "{stdout}");
         } else {
             assert_eq!(fields.len(), 8, "{stdout}");
