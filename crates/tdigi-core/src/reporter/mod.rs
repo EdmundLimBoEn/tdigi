@@ -11,7 +11,7 @@ use crate::{
 pub use message::{ParsedMessage, normalize_grid, parse_message, valid_call};
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     hash::{BuildHasher, RandomState},
     io,
     net::{SocketAddr, ToSocketAddrs, UdpSocket},
@@ -26,6 +26,7 @@ const CACHE_LIMIT: usize = 8192;
 const MIN_INTERVAL: Duration = Duration::from_secs(300);
 const REPEAT_INTERVAL: Duration = Duration::from_secs(3600);
 const EXPIRE: Duration = Duration::from_secs(900);
+const CLOCK_RECHECK: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Receiver {
@@ -110,6 +111,10 @@ impl Spot {
         wire::valid_spot(&spot).then_some(spot)
     }
 
+    fn too_old(&self, utc: u32) -> bool {
+        u64::from(utc.saturating_sub(self.utc)) > EXPIRE.as_secs()
+    }
+
     fn band(&self) -> u16 {
         // ADIF 3.0.6 nominal bands as listed in WS 3.2.0
         // models/Bands.cpp:13-48. This is a deduplication category, not
@@ -158,6 +163,43 @@ impl Spot {
 struct Pending {
     spot: Spot,
     admitted: Duration,
+    newer: Option<Spot>,
+}
+
+impl Pending {
+    // DNS, jitter and retries can all move the actual export past the deadline.
+    // Keep the first observation and at most one alternative in its queue slot.
+    fn remember(&mut self, spot: Spot, utc: u32) {
+        // Prefer a ready observation. If both are ahead, keep the one due first.
+        if spot.utc > self.spot.utc
+            && self.newer.as_ref().is_none_or(|old| {
+                if old.utc > utc {
+                    spot.utc < old.utc
+                } else {
+                    spot.utc <= utc && spot.utc > old.utc
+                }
+            })
+        {
+            self.newer = Some(spot);
+        }
+    }
+
+    fn expired(&mut self, now: Duration, utc: Option<u32>) -> bool {
+        if now.saturating_sub(self.admitted) >= EXPIRE {
+            return true;
+        }
+        let Some(utc) = utc else {
+            return false;
+        };
+        if !self.spot.too_old(utc) {
+            return false;
+        }
+        let Some(newer) = self.newer.take() else {
+            return true;
+        };
+        self.spot = newer;
+        self.spot.too_old(utc)
+    }
 }
 
 struct Sent {
@@ -174,7 +216,7 @@ struct State {
     status: ReporterStatus,
     slices: HashMap<(String, u64, String), SliceState>,
     epochs: HashMap<(String, u64), u64>,
-    pending: VecDeque<Pending>,
+    pending: Vec<Pending>,
     pending_calls: HashSet<String>,
     sent: HashMap<String, Sent>,
     deadline: Duration,
@@ -196,29 +238,28 @@ impl State {
             });
     }
 
-    fn expire(&mut self, now: Duration) {
+    fn expire(&mut self, now: Duration, utc: Option<u32>) {
         self.sent
             .retain(|_, s| now.saturating_sub(s.at) < REPEAT_INTERVAL);
-        while self
-            .pending
-            .front()
-            .is_some_and(|p| now.saturating_sub(p.admitted) >= EXPIRE)
-        {
-            let p = self.pending.pop_front().unwrap();
+        // Observation times need not follow admission order.
+        for p in self.pending.extract_if(.., |p| p.expired(now, utc)) {
             self.pending_calls.remove(&p.spot.call);
             self.status.expired += 1;
         }
         self.status.queued = self.pending.len();
     }
 
-    fn admit(&mut self, spot: Spot, now: Duration, limit: usize) {
-        self.expire(now);
-        if self.pending_calls.contains(&spot.call)
-            || self.sent.get(&spot.call).is_some_and(|prev| {
-                let age = now.saturating_sub(prev.at);
-                age < MIN_INTERVAL || (prev.band == spot.band() && prev.mode == spot.mode)
-            })
-        {
+    fn admit(&mut self, spot: Spot, now: Duration, utc: u32, limit: usize) {
+        self.expire(now, Some(utc));
+        if self.sent.get(&spot.call).is_some_and(|prev| {
+            let age = now.saturating_sub(prev.at);
+            age < MIN_INTERVAL || (prev.band == spot.band() && prev.mode == spot.mode)
+        }) {
+            self.status.deduplicated += 1;
+        } else if self.pending_calls.contains(&spot.call) {
+            if let Some(p) = self.pending.iter_mut().find(|p| p.spot.call == spot.call) {
+                p.remember(spot, utc);
+            }
             self.status.deduplicated += 1;
         } else if self.pending.len() >= limit
             || (!self.sent.contains_key(&spot.call)
@@ -227,17 +268,40 @@ impl State {
             self.status.dropped += 1;
         } else {
             self.pending_calls.insert(spot.call.clone());
-            self.pending.push_back(Pending {
+            self.pending.push(Pending {
                 spot,
                 admitted: now,
+                newer: None,
             });
             self.status.queued = self.pending.len();
         }
     }
 
+    // After expiry, wait only until the next spot becomes eligible or expires.
+    fn batch_timing(&self, now: Duration, utc: u32) -> (usize, Duration) {
+        let mut ready = 0;
+        let mut wait = EXPIRE;
+        for p in &self.pending {
+            let seconds = if p.spot.utc > utc {
+                u64::from(p.spot.utc - utc)
+            } else {
+                ready += 1;
+                EXPIRE.as_secs() + 1 - u64::from(utc - p.spot.utc)
+            };
+            wait = wait
+                .min(Duration::from_secs(seconds))
+                .min(EXPIRE - now.saturating_sub(p.admitted));
+        }
+        (ready, wait)
+    }
+
     fn accepted(&mut self, count: usize, now: Duration, utc: u32, interval: Duration) {
-        for _ in 0..count {
-            let spot = self.pending.pop_front().unwrap().spot;
+        for p in self
+            .pending
+            .extract_if(.., |p| p.spot.utc <= utc)
+            .take(count)
+        {
+            let spot = p.spot;
             self.pending_calls.remove(&spot.call);
             let band = spot.band();
             self.sent.insert(
@@ -569,16 +633,15 @@ impl Reporter {
                 }) else {
                     return;
                 };
-                let (now, utc) = (shared.clock)();
+                let (now, Some(utc)) = (shared.clock)() else {
+                    return;
+                };
                 // Reject stale or implausibly future reception times (no
                 // decoder DD/DT heuristics and no local time invention).
-                if utc.is_none_or(|utc| {
-                    spot.utc > utc.saturating_add(15)
-                        || utc.saturating_sub(spot.utc) > EXPIRE.as_secs() as u32
-                }) {
+                if spot.utc > utc.saturating_add(15) || spot.too_old(utc) {
                     return;
                 }
-                state.admit(spot, now, shared.limit);
+                state.admit(spot, now, utc, shared.limit);
                 shared.changed.notify_one();
             }
             _ => {}
@@ -652,7 +715,7 @@ fn run(shared: Arc<Shared>) {
             connection = None;
         }
         let (now, utc) = (shared.clock)();
-        state.expire(now);
+        state.expire(now, utc);
         if state.receiver.is_none() || state.pending.is_empty() {
             state = shared.changed.wait(state).unwrap();
             continue;
@@ -661,16 +724,18 @@ fn run(shared: Arc<Shared>) {
             Some(utc) => utc,
             None => {
                 state.failed("invalid UTC clock for reporter", now, None);
-                state = shared
-                    .changed
-                    .wait_timeout(state, Duration::from_secs(1))
-                    .unwrap()
-                    .0;
+                state = shared.changed.wait_timeout(state, CLOCK_RECHECK).unwrap().0;
                 continue;
             }
         };
-        if now < state.retry_at {
-            let wait = (state.retry_at - now).min(EXPIRE);
+        let (ready, mut wait) = state.batch_timing(now, utc);
+        if ready == 0 || now < state.retry_at {
+            if now < state.retry_at {
+                wait = wait.min(state.retry_at - now);
+            } else {
+                // A clock correction cannot wake the worker when every slot is in the future.
+                wait = wait.min(CLOCK_RECHECK);
+            }
             state = shared.changed.wait_timeout(state, wait).unwrap().0;
             continue;
         }
@@ -680,7 +745,11 @@ fn run(shared: Arc<Shared>) {
             .map_or((0, 0), |c| (c.domain, c.sequence));
         let encoded = wire::encode(
             state.receiver.as_ref().unwrap(),
-            state.pending.iter().map(|p| &p.spot),
+            state
+                .pending
+                .iter()
+                .map(|p| &p.spot)
+                .filter(|s| s.utc <= utc),
             utc,
             sequence,
             domain,
@@ -693,8 +762,8 @@ fn run(shared: Arc<Shared>) {
                 continue;
             }
         };
-        if now < state.deadline && count == state.pending.len() {
-            let wait = (state.deadline - now).min(EXPIRE);
+        if now < state.deadline && count == ready {
+            let wait = (state.deadline - now).min(wait);
             state = shared.changed.wait_timeout(state, wait).unwrap().0;
             continue;
         }

@@ -96,9 +96,9 @@ fn fake_reporter_with_sender(
     )
 }
 
-fn advance(reporter: &Reporter, clock: &AtomicU64, sec: u64) {
+fn advance(reporter: &Reporter, clock: &AtomicU64, ticks: u64) {
     let _state = reporter.shared().state.lock().unwrap();
-    clock.store(sec, Ordering::Relaxed);
+    clock.store(ticks, Ordering::Relaxed);
     reporter.shared().changed.notify_one();
 }
 
@@ -298,19 +298,25 @@ fn partial_tail_holds_after_overflow_and_first_three_packets_have_templates() {
 
 #[test]
 fn rate_limit_and_dedupe_from_successful_send() {
+    fn admit(state: &mut State, mut spot: Spot, seconds: u32) {
+        let utc = BASE + seconds;
+        spot.utc = utc;
+        state.admit(spot, Duration::from_secs(seconds.into()), utc, QUEUE_LIMIT);
+    }
+
     let mut state = State::default();
     let one = spot("W1AW");
-    state.admit(one.clone(), Duration::ZERO, QUEUE_LIMIT);
-    state.admit(one.clone(), Duration::ZERO, QUEUE_LIMIT);
+    admit(&mut state, one.clone(), 0);
+    admit(&mut state, one.clone(), 0);
     assert_eq!(state.status.deduplicated, 1);
     state.accepted(1, Duration::from_secs(300), BASE + 300, MIN_INTERVAL);
     let changed_mode = Spot {
         mode: Mode::Ft4,
         ..one.clone()
     };
-    state.admit(changed_mode.clone(), Duration::from_secs(599), QUEUE_LIMIT);
+    admit(&mut state, changed_mode.clone(), 599);
     assert_eq!(state.status.queued, 0);
-    state.admit(changed_mode.clone(), Duration::from_secs(600), QUEUE_LIMIT);
+    admit(&mut state, changed_mode.clone(), 600);
     assert_eq!(state.status.queued, 1);
     state.accepted(1, Duration::from_secs(601), BASE + 601, MIN_INTERVAL);
     let jitter = Spot {
@@ -318,18 +324,18 @@ fn rate_limit_and_dedupe_from_successful_send() {
         snr_db: -11,
         ..changed_mode.clone()
     };
-    state.admit(jitter.clone(), Duration::from_secs(4200), QUEUE_LIMIT);
+    admit(&mut state, jitter.clone(), 4200);
     assert_eq!(state.status.queued, 0);
-    state.admit(jitter, Duration::from_secs(4201), QUEUE_LIMIT);
+    admit(&mut state, jitter, 4201);
     assert_eq!(state.status.queued, 1);
     state.accepted(1, Duration::from_secs(4201), BASE + 4201, MIN_INTERVAL);
-    state.admit(
+    admit(
+        &mut state,
         Spot {
             frequency_hz: 7_075_350,
             ..changed_mode
         },
-        Duration::from_secs(4501),
-        QUEUE_LIMIT,
+        4501,
     );
     assert_eq!(state.status.queued, 1);
 }
@@ -543,6 +549,261 @@ fn send_error_reconnect_does_not_replay_accepted_datagrams() {
     assert!(second.windows(5).any(|w| w == b"W2ABC"));
     assert_eq!(reporter.status().datagrams, 2);
     assert_eq!(reporter.status().queued, 0);
+}
+
+fn expect_spots(listener: &UdpSocket, export: u32, seq: u32, spots: &[(&str, u32)]) {
+    let (packet, _) = receive(listener);
+    let expected: Vec<_> = spots
+        .iter()
+        .map(|&(call, utc)| Spot { utc, ..spot(call) })
+        .collect();
+    let (bytes, count) =
+        wire::encode(&receiver(), &expected, export, seq, domain(&packet), true).unwrap();
+    assert_eq!(count, spots.len());
+    assert_eq!(packet, bytes);
+}
+
+#[test]
+fn observation_age_checked_before_dedupe_and_after_dns() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let (called, started) = std::sync::mpsc::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let gate = Mutex::new(gate);
+    let (reporter, clock) = fake_reporter(
+        Box::new(move || {
+            called.send(()).unwrap();
+            gate.lock().unwrap().recv().unwrap();
+            Ok(vec![address])
+        }),
+        4,
+    );
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.set_session_live(true);
+    reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE)));
+    reporter.on_event(&event(0, decode("CQ W2ABC FN31", BASE - 600)));
+    reporter.on_event(&event(0, decode("CQ W3ABC FN31", BASE - 595)));
+    reporter.on_event(&event(0, decode("CQ W4ABC FN31", BASE - 589)));
+    advance(&reporter, &clock, 300);
+    started.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(reporter.status().queued, 4);
+
+    advance(&reporter, &clock, 301);
+    reporter.on_event(&event(0, decode("CQ W2ABC FN31", BASE + 301)));
+    let status = reporter.status();
+    assert_eq!(status.expired, 1);
+    assert_eq!(status.queued, 4);
+    assert_eq!(status.deduplicated, 0);
+    assert_eq!(status.dropped, 0);
+
+    // W3ABC is 906 seconds old at export. W4ABC is exactly 900.
+    advance(&reporter, &clock, 311);
+    release.send(()).unwrap();
+    expect_spots(
+        &listener,
+        BASE + 311,
+        0,
+        &[("W1AW", BASE), ("W4ABC", BASE - 589), ("W2ABC", BASE + 301)],
+    );
+    let status = reporter.status();
+    assert_eq!(status.expired, 2);
+    assert_eq!(status.sent, 3);
+    assert_eq!(status.datagrams, 1);
+    assert_eq!(status.queued, 0);
+}
+
+#[test]
+fn future_spot_waits_without_blocking_a_ready_sender() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let (reporter, clock) = fake_reporter(Box::new(move || Ok(vec![address])), 2);
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.set_session_live(true);
+    reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+    advance(&reporter, &clock, 299);
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE + 314)));
+    reporter.on_event(&event(0, decode("CQ W2ABC FN31", BASE + 299)));
+    advance(&reporter, &clock, 300);
+    expect_spots(&listener, BASE + 300, 0, &[("W2ABC", BASE + 299)]);
+    assert_eq!(reporter.status().queued, 1);
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE + 300)));
+    assert_eq!(reporter.status().deduplicated, 1);
+    advance(&reporter, &clock, 600);
+    expect_spots(&listener, BASE + 600, 1, &[("W1AW", BASE + 314)]);
+    let status = reporter.status();
+    assert_eq!(status.sent, 2);
+    assert_eq!(status.queued, 0);
+    assert_eq!(status.expired, 0);
+    assert_eq!(status.last_error, None);
+}
+
+#[test]
+fn fractional_send_jitter_can_push_a_queued_observation_past_expiry() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let clock = Arc::new(AtomicU64::new(0));
+    let elapsed_ms = clock.clone();
+    let reporter = Reporter::new(
+        Box::new(move || {
+            let ms = elapsed_ms.load(Ordering::Relaxed);
+            (
+                Duration::from_millis(ms),
+                Some(BASE + ((ms + 800) / 1000) as u32),
+            )
+        }),
+        Box::new(move || Ok(vec![address])),
+        Duration::from_millis(300_500),
+        2,
+        false,
+    );
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.set_session_live(true);
+    reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE - 600)));
+    reporter.on_event(&event(0, decode("CQ W2ABC FN31", BASE - 599)));
+    advance(&reporter, &clock, 15_000);
+    for call in ["W1AW", "W2ABC"] {
+        reporter.on_event(&event(0, decode(&format!("CQ {call} FN31"), BASE + 15)));
+    }
+    // Scheduling at UTC +0.8 s puts the first export at +301.3 s.
+    // Only the first original has crossed the 900-second limit.
+    advance(&reporter, &clock, 300_500);
+    expect_spots(
+        &listener,
+        BASE + 301,
+        0,
+        &[("W1AW", BASE + 15), ("W2ABC", BASE - 599)],
+    );
+    let status = reporter.status();
+    assert_eq!(status.deduplicated, 2);
+    assert_eq!(status.expired, 0);
+    assert_eq!(status.queued, 0);
+}
+
+#[test]
+fn a_new_decode_can_outlive_an_unsent_duplicate() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let attempts = AtomicU32::new(0);
+    let (reporter, clock) = fake_reporter_with_sender(
+        Box::new(move || Ok(vec![address])),
+        5,
+        Box::new(move |socket, bytes| {
+            if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Err(io::Error::other("local send failed"));
+            }
+            socket.send(bytes)
+        }),
+    );
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.set_session_live(true);
+    reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE - 600)));
+    reporter.on_event(&event(0, decode("CQ W2ABC FN31", BASE - 601)));
+    reporter.on_event(&event(0, decode("CQ W3ABC FN31", BASE)));
+    reporter.on_event(&event(0, decode("CQ W4ABC FN31", BASE - 600)));
+    reporter.on_event(&event(0, decode("CQ W5ABC FN31", BASE - 601)));
+    advance(&reporter, &clock, 15);
+    // W2ABC expires before the batch. W4ABC will only expire during the retry.
+    for call in ["W2ABC", "W4ABC"] {
+        reporter.on_event(&event(0, decode(&format!("CQ {call} FN31"), BASE + 15)));
+    }
+    // A newer reading can be slightly ahead of the receiver's clock.
+    for call in ["W4ABC", "W5ABC"] {
+        reporter.on_event(&event(0, decode(&format!("CQ {call} FN31"), BASE + 30)));
+    }
+    advance(&reporter, &clock, 300);
+    wait(&reporter, |s| s.last_error.is_some());
+    // W1AW was valid at the failed send but cannot survive the backoff.
+    for call in ["W1AW", "W3ABC"] {
+        reporter.on_event(&event(0, decode(&format!("CQ {call} FN31"), BASE + 300)));
+    }
+    advance(&reporter, &clock, 330);
+    expect_spots(
+        &listener,
+        BASE + 330,
+        0,
+        &[
+            ("W1AW", BASE + 300),
+            ("W2ABC", BASE + 15),
+            ("W3ABC", BASE),
+            ("W4ABC", BASE + 15),
+            ("W5ABC", BASE + 30),
+        ],
+    );
+    let status = reporter.status();
+    assert_eq!(status.deduplicated, 6);
+    assert_eq!(status.expired, 0);
+    assert_eq!(status.dropped, 0);
+    assert_eq!(status.sent, 5);
+    assert_eq!(status.queued, 0);
+}
+
+#[test]
+fn retry_rechecks_utc_and_preserves_the_residence_limit() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let clock = Arc::new(AtomicU64::new(0));
+    let seconds = clock.clone();
+    let (sample, sampled) = std::sync::mpsc::channel();
+    let attempts = AtomicU32::new(0);
+    let reporter = Reporter::with_sender(
+        Box::new(move || {
+            let t = seconds.load(Ordering::Relaxed);
+            let utc = match t {
+                300 => BASE + 300,
+                330 => {
+                    sample.send(()).unwrap();
+                    BASE - 1_000
+                }
+                900 => BASE + 15,
+                _ => BASE,
+            };
+            (Duration::from_secs(t), Some(utc))
+        }),
+        Box::new(move || Ok(vec![address])),
+        Box::new(move |socket, bytes| {
+            if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Ok(0);
+            }
+            socket.send(bytes)
+        }),
+        MIN_INTERVAL,
+        2,
+        false,
+    );
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.set_session_live(true);
+    reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE + 15)));
+    reporter.on_event(&event(0, decode("CQ W2ABC FN31", BASE)));
+    advance(&reporter, &clock, 300);
+    wait(&reporter, |s| s.last_error.is_some());
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE + 300)));
+    let failed = reporter.status();
+    assert_eq!(failed.deduplicated, 1);
+    assert_eq!(failed.last_error.as_deref(), Some("partial UDP datagram"));
+    assert_eq!(failed.last_error_utc, Some(BASE + 300));
+    assert_eq!(failed.queued, 2);
+    assert_eq!(failed.sent, 0);
+    assert_eq!(failed.datagrams, 0);
+
+    // UTC went backwards during backoff. Both spots are still in the future.
+    advance(&reporter, &clock, 330);
+    sampled.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(reporter.status(), failed);
+    // A correction to the wall clock does not notify the reporter.
+    clock.store(331, Ordering::Relaxed);
+    expect_spots(&listener, BASE, 0, &[("W2ABC", BASE)]);
+    assert_eq!(reporter.status().queued, 1);
+    advance(&reporter, &clock, 900);
+    wait(&reporter, |s| s.expired == 1);
+    let status = reporter.status();
+    assert_eq!(status.queued, 0);
+    assert_eq!(status.sent, 1);
+    assert_eq!(status.datagrams, 1);
 }
 
 #[test]
