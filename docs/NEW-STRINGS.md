@@ -17,7 +17,8 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core
 | `tx.arm_required` | Arm TX before sending. | Send attempted without a valid arm. |
 | `tx.status_unavailable` | Transmit status unavailable. | Transmit status cannot be retrieved. |
 | `tx.hotkey_unavailable` | Transmit unavailable: the stop shortcut could not be registered. | The global stop hotkey could not be registered, so transmit is unavailable. |
-| `tx.release_unconfirmed` | PTT release not confirmed. Press Stop again. | PTT release or audio stop could not be confirmed; retry stop. |
+| `tx.release_unconfirmed` | PTT release not confirmed. Press Stop again. | PTT release is uncertain, including when both outputs are uncertain or the Stop command failed to respond. |
+| `tx.audio_stop_unconfirmed` | Audio stop not confirmed. Transmit remains blocked. | PTT release was confirmed, but the audio output could not confirm that it stopped. |
 | `tx.transmitting` | Transmitting | PTT keying or audio transmission is in progress. |
 | `tx.stopped` | Stopped | The operator stopped the transmission. |
 | `tx.busy` | A transmission is already active. | A transmission is already active. |

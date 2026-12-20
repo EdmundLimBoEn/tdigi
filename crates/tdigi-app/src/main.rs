@@ -185,8 +185,7 @@ fn tx_status(_app: AppHandle) -> serde_json::Value {
 fn tx_stop(app: AppHandle) -> Result<serde_json::Value, String> {
     #[cfg(feature = "audio-output")]
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
-        tx.stop()
-            .map_err(|_| tdigi_core::transmit::text::RELEASE_UNCONFIRMED.to_owned())?;
+        tx.stop().map_err(str::to_owned)?;
     }
     Ok(tx_status(app))
 }
@@ -251,13 +250,8 @@ fn with_tx_quiesced<T>(
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
         let _configuration = tx.configuration_guard();
         if tx.status().active || tx.status().armed {
-            tx.stop().map_err(|_| {
-                CommandError::new(
-                    "Transmit",
-                    tdigi_core::transmit::text::RELEASE_UNCONFIRMED,
-                    None,
-                )
-            })?;
+            tx.stop()
+                .map_err(|message| CommandError::new("Transmit", message, None))?;
         }
         return operation();
     }

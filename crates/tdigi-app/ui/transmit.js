@@ -11,6 +11,7 @@ export const TX_TEXT = Object.freeze({
   statusUnavailable: "Transmit status unavailable.",
   hotkeyUnavailable: "Transmit unavailable: the stop shortcut could not be registered.",
   releaseUnconfirmed: "PTT release not confirmed. Press Stop again.",
+  audioStopUnconfirmed: "Audio stop not confirmed. Transmit remains blocked.",
   transmitting: "Transmitting",
   stopped: "Stopped",
   busy: "A transmission is already active.",
@@ -30,6 +31,8 @@ export const TX_TEXT = Object.freeze({
   invalidPttPort: "Invalid PTT serial port.",
 });
 
+const stopWarning = value => value === TX_TEXT.releaseUnconfirmed || value === TX_TEXT.audioStopUnconfirmed;
+
 export class TransmitControls {
   constructor(invoke, state, watchdog, buttons) {
     this.invoke = invoke;
@@ -37,25 +40,41 @@ export class TransmitControls {
     this.watchdog = watchdog;
     this.sequence = 0;
     this.stopping = false;
-    this.stopError = false;
+    this.stopError = null;
+    this.lostStop = false;
     for (const button of buttons) button.onclick = () => { void this.stop(); };
+  }
+
+  showState(message, status) {
+    this.state.textContent = message;
+    this.state.title = message;
+    const warning = globalThis.document?.getElementById("tx-stop-warning");
+    if (warning) warning.textContent = this.stopError ?? "";
+    const busy = Boolean(status?.armed || status?.active || this.stopError);
+    const arm = globalThis.document?.getElementById("tx-arm");
+    if (arm) arm.disabled = busy || !status?.hotkeyReady;
+    if (status || this.stopError) {
+      for (const id of ["swl", "swl-dialog"]) {
+        const banner = globalThis.document?.getElementById(id);
+        if (banner) banner.hidden = busy;
+      }
+    }
   }
 
   render(status) {
     this.pollFast = Boolean(status.armed || status.active || status.watchdogArmed);
+    // Only a successful Stop can clear a missing Stop response. A known
+    // device warning can change on a retry through the global hotkey.
+    if (!this.lostStop) {
+      if (status.releaseUnconfirmed) this.stopError = status.state;
+      else if (!status.active && !status.armed) this.stopError = null;
+    }
     const key = JSON.stringify([status, this.stopError]);
     if (key === this.renderKey) return;
     this.renderKey = key;
-    if (typeof document !== "undefined") {
-      for (const id of ["swl", "swl-dialog"]) {
-        const banner = document.getElementById(id);
-        if (banner) banner.hidden = Boolean(status.armed || status.active);
-      }
-      const arm = document.getElementById("tx-arm");
-      if (arm) arm.disabled = !status.hotkeyReady || status.active || status.armed;
-    }
-    this.state.textContent = this.stopError ? TX_TEXT.releaseUnconfirmed
-      : !status.hotkeyReady && !status.active ? TX_TEXT.hotkeyUnavailable : status.armed ? TX_TEXT.armed : status.state;
+    const message = !status.hotkeyReady && !status.active
+      ? TX_TEXT.hotkeyUnavailable : status.armed ? TX_TEXT.armed : status.state;
+    this.showState(this.stopError ?? message, status);
     this.watchdog.textContent = status.watchdogArmed
       ? TX_TEXT.watchdogArmed : TX_TEXT.watchdogIdle;
   }
@@ -67,7 +86,9 @@ export class TransmitControls {
       const status = await this.invoke("tx_status");
       if (sequence === this.sequence && !this.stopping) this.render(status);
     } catch (_) {
-      if (sequence === this.sequence) this.state.textContent = TX_TEXT.statusUnavailable;
+      if (sequence !== this.sequence) return;
+      this.renderKey = null;
+      this.showState(this.stopError ?? TX_TEXT.statusUnavailable);
     }
   }
 
@@ -77,11 +98,14 @@ export class TransmitControls {
     ++this.sequence;
     try {
       const status = await this.invoke("tx_stop");
-      this.stopError = false;
+      this.stopError = null;
+      this.lostStop = false;
       this.render(status);
-    } catch (_) {
-      this.stopError = true;
-      this.state.textContent = TX_TEXT.releaseUnconfirmed;
+    } catch (error) {
+      this.renderKey = null;
+      this.lostStop = !stopWarning(error);
+      this.stopError = this.lostStop ? TX_TEXT.releaseUnconfirmed : error;
+      this.showState(this.stopError);
     } finally {
       this.stopping = false;
     }

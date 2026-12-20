@@ -6,6 +6,7 @@ pub const ARM_REQUIRED: &str = "Arm TX before sending.";
 pub const HOTKEY_UNAVAILABLE: &str =
     "Transmit unavailable: the stop shortcut could not be registered.";
 pub const RELEASE_UNCONFIRMED: &str = "PTT release not confirmed. Press Stop again.";
+pub const AUDIO_STOP_UNCONFIRMED: &str = "Audio stop not confirmed. Transmit remains blocked.";
 pub const TRANSMITTING: &str = "Transmitting";
 pub const STOPPED: &str = "Stopped";
 pub const BUSY: &str = "A transmission is already active.";
@@ -30,6 +31,7 @@ const ALL: &[&str] = &[
     ARM_REQUIRED,
     HOTKEY_UNAVAILABLE,
     RELEASE_UNCONFIRMED,
+    AUDIO_STOP_UNCONFIRMED,
     TRANSMITTING,
     STOPPED,
     BUSY,
