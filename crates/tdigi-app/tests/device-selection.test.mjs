@@ -82,6 +82,89 @@ test("Soapy keeps a unique driver and serial across reorder and submits the new 
   assert.deepEqual(sent, [{ selection: { type: "soapy", id: "2/2", channel: 2 }, expectedRevision: 7 }]);
 });
 
+test("an RTL-SDR model change requires a fresh choice even with the same unique serial", async t => {
+  const p = picker(t, "soapy");
+  const blog = (id, model) => ({ ...sdr(id, "00000001"), model });
+  await p.scan([blog("1/0", "blogV4"), sdr("1/1", "B")]);
+  p.choose("1/0");
+  p.channel.value = "1";
+  await p.scan([blog("2/0", "blogV4Lite")]);
+  assert.equal(p.device.value, "");
+  assert.equal(p.submit.disabled, true);
+  await p.settings.selectSource();
+  assert.deepEqual(p.sent, []);
+  p.choose("2/0");
+  await p.settings.selectSource();
+  assert.deepEqual(p.sent[0].selection, { type: "soapy", id: "2/0", channel: 0 });
+});
+
+test("first Soapy scan keeps the saved RX channel only for a unique matching receiver", async t => {
+  const source = { type: "soapy", driver: "lime", serial: "A", channel: 1 };
+  const device = { ...sdr("1/0", "A", "lime"), model: "other" };
+  const other = { ...device, serial: "B", id: "1/1" };
+  const p = picker(t, "soapy");
+  p.settings.preferences.snapshot = { revision: 7, settings: { source }, soapyModel: "other" };
+  await p.scan([other, device]);
+  await p.settings.selectSource();
+  assert.deepEqual(p.sent[0].selection, { type: "soapy", id: "1/0", channel: 1 });
+  for (const [devices, revision] of [
+    [[other], 7], [[device, { ...device, id: "1/1" }], 7], [[device], 6],
+    [[{ ...device, model: "blogV4" }], 7],
+  ]) {
+    const q = picker(t, "soapy");
+    q.settings.preferences.snapshot = { revision, settings: { source }, soapyModel: "other" };
+    await q.scan(devices);
+    assert.equal(q.submit.disabled, true);
+    await q.settings.selectSource();
+    assert.deepEqual(q.sent, []);
+  }
+});
+
+test("an active receiver with no current settings snapshot cannot silently switch devices", async t => {
+  for (const kind of ["soapy", "ic7760"]) {
+    const p = picker(t, kind);
+    p.el("supported-rates").replaceChildren = () => {};
+    p.el("gain-mode").options = [];
+    p.el("gain-input").removeAttribute = () => {};
+    const state = p.settings.getState();
+    state.requested = { source: kind, centerHz: 14_074_000, offsetHz: 0, rateHz: 48_000 };
+    p.settings.loadReceiver(state);
+    await p.scan(kind === "soapy" ? [sdr("1/0", "B")] : [["usb-b", "Codec"]]);
+    assert.equal(p.device.value, "");
+    assert.equal(p.submit.disabled, true);
+    await p.settings.selectSource();
+    assert.deepEqual(p.sent, []);
+  }
+});
+
+test("first IC-7760 input refresh preserves the saved mapping or requires a new choice", async t => {
+  for (const id of ["default", "usb-b", "missing"]) {
+    const p = picker(t, "ic7760");
+    const source = { type: "ic7760", audio_device: id, audio_channel: 1 };
+    p.settings.preferences.snapshot = { revision: 7, settings: { source } };
+    p.settings.loadReceiver(p.settings.getState());
+    p.settings.updateControls(false, false);
+    if (id !== "default") {
+      assert.equal(p.device.value, "");
+      await p.settings.selectSource();
+      assert.deepEqual(p.sent, []);
+    }
+    await p.scan([["usb-a", "Codec"], ["usb-b", "Codec"]]);
+    await p.settings.selectSource();
+    if (id === "missing") {
+      assert.deepEqual(p.sent, []);
+      assert.equal(p.submit.disabled, true);
+      await p.scan([["missing", "Codec"]]);
+      assert.equal(p.device.value, "");
+      p.choose("missing");
+      assert.equal(p.channel.valueAsNumber, 0);
+    } else {
+      assert.equal(p.sent[0].selection.audioDevice, id);
+      assert.equal(p.sent[0].selection.audioChannel, 1);
+    }
+  }
+});
+
 test("losing a Soapy device never falls back to another device, even after another scan", async t => {
   const { settings, scan, choose, device, channel, submit, sent } = picker(t, "soapy");
   await scan([]);

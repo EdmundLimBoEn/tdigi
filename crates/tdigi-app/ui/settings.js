@@ -33,14 +33,13 @@ function formatRange({ minimum, maximum, step }) {
   return step > 0 && minimum !== maximum ? range + " (step " + step.toLocaleString() + ")" : range;
 }
 
-function matchingSoapyDevice(previous, id, devices) {
-  const selected = id && previous?.find(device => device.id === id);
+function matchingSoapyDevice(selected, previous, devices) {
   if (!selected || !selected.driver?.trim() || !selected.serial?.trim()) return;
   // Scan IDs expire, and even identical labels can refer to different receivers.
   const same = device => device.driver === selected.driver && device.serial === selected.serial;
-  if (previous.filter(same).length !== 1) return;
+  if (previous && previous.filter(same).length !== 1) return;
   const matches = devices.filter(same);
-  if (matches.length === 1) return matches[0];
+  if (matches.length === 1 && matches[0].model === selected.model) return matches[0];
 }
 
 function replaceDevices(select, options, id, prompt) {
@@ -64,7 +63,8 @@ export class ReceiverSettings {
     this.sourceManifestKey = null;
     this.sourceManifests = [];
     this.soapyDevices = null;
-    this.audioInputs = new Set(["default"]);
+    this.audioInputs = null;
+    this.initialAudio = null;
     this.scanRevision = 0;
     this.preferences = new StationPreferences(invoke, action => this.perform(action), onPreferences);
     this.qrz = new QrzSettings(invoke);
@@ -153,6 +153,7 @@ export class ReceiverSettings {
     await this.perform(async () => {
       if (this.sourceManifestKey === null) this.setSourceManifests(await this.invoke("radio_manifests"));
       await this.preferences.open();
+      this.restoreInput();
     });
     if (el("drawer").open) this.pollTimer = setInterval(() => {
       this.preferences.showStatus();
@@ -160,8 +161,22 @@ export class ReceiverSettings {
     }, 4000);
   }
 
+  restoreInput() {
+    if (this.audioInputs || this.initialAudio) return;
+    const snapshot = this.preferences.snapshot;
+    const saved = snapshot?.settings?.source;
+    if (saved?.type !== "ic7760" && this.getState()?.requested?.source !== "ic7760") return;
+    if (saved?.type === "ic7760" && snapshot.revision === this.revision) {
+      this.initialAudio = saved.audio_device;
+      setValue("ic7760-channel", saved.audio_channel);
+    }
+    const selected = this.initialAudio === "default" ? "default" : "";
+    replaceDevices(el("ic7760-audio"), [new Option("System default", "default")], selected, "Choose an audio input");
+  }
+
   loadReceiver(state) {
     this.revision = state.configRevision;
+    this.restoreInput();
     const plan = state.phase === "running" && state.sessionRequested?.source === "webSdr" ? state.sessionRequested : state.requested;
     setValue("fallback", plan?.decoderFallback);
     el("settings-form").hidden = !plan;
@@ -251,7 +266,10 @@ export class ReceiverSettings {
       const id = el("device").value;
       return !!id && this.soapyDevices?.some(device => device.id === id);
     }
-    if (kind === "ic7760") return this.audioInputs.has(el("ic7760-audio").value);
+    if (kind === "ic7760") {
+      const id = el("ic7760-audio").value;
+      return this.audioInputs ? this.audioInputs.has(id) : id === "default";
+    }
     return true;
   }
 
@@ -324,14 +342,21 @@ export class ReceiverSettings {
     // Only an initial search can pick a sole receiver automatically. An empty
     // rescan after a previous choice must still require a choice next time.
     const first = this.soapyDevices === null && !select.value;
-    const match = first && devices.length === 1 ? devices[0]
-      : matchingSoapyDevice(this.soapyDevices, select.value, devices);
-    if (!first || devices.length) this.soapyDevices = devices;
+    const snapshot = this.preferences.snapshot;
+    const source = snapshot?.settings?.source;
+    const saved = first && (source?.type === "soapy" || this.getState()?.requested?.source === "soapy");
+    const selected = saved && source?.type === "soapy" && snapshot.revision === this.revision
+      ? { ...source, model: snapshot.soapyModel }
+      : this.soapyDevices?.find(device => device.id === select.value);
+    const match = first && !saved && devices.length === 1 ? devices[0]
+      : matchingSoapyDevice(selected, this.soapyDevices, devices);
+    if (saved || !first || devices.length) this.soapyDevices = devices;
     const options = devices.map(device => {
       const details = [device.driver, device.serial].filter(Boolean).join(" · ");
       return new Option(device.label + (details ? " · " + details : ""), device.id);
     });
     replaceDevices(select, options, match?.id, devices.length ? "Choose a device" : "Scan to find a device");
+    if (match && saved) setValue("channel", selected.channel);
     if (!match) setValue("channel", 0);
   }
 
@@ -366,7 +391,9 @@ export class ReceiverSettings {
         this.audioInputs.add(id);
         options.push(new Option(label, id));
       }
-      const selected = this.audioInputs.has(select.value) ? select.value : "";
+      const id = select.value || this.initialAudio;
+      this.initialAudio = null;
+      const selected = this.audioInputs.has(id) ? id : "";
       replaceDevices(select, options, selected, "Choose an audio input");
       if (!selected) setValue("ic7760-channel", 0);
     });
