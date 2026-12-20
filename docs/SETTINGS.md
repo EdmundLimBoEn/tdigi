@@ -32,9 +32,10 @@ exporter retries with backoff and drops each spot after 15 minutes in the
 queue, even if the system clock moves backwards. At each send it also checks
 that the observation is no more than 15 minutes old in UTC. A slot up to
 15 seconds ahead of the clock can enter the queue, but waits until its
-observation time before it can be sent. If a sender's first queued spot
-would be too old at the scheduled send or retry, a newer eligible decode
-can replace it without extending its time in the queue.
+observation time before it can be sent. Each queued sender keeps the first
+observation and at most one newer alternative. If the original is too old
+at export, the newer observation can take its place without extending the
+queue time. Only one report per queued sender can be sent.
 
 Protocol references: [PSK Reporter developer guide](https://pskreporter.info/pskdev.html),
 [RFC 7011](https://www.rfc-editor.org/rfc/rfc7011), pinned WS 3.2.0

@@ -96,9 +96,9 @@ fn fake_reporter_with_sender(
     )
 }
 
-fn advance(reporter: &Reporter, clock: &AtomicU64, sec: u64) {
+fn advance(reporter: &Reporter, clock: &AtomicU64, ticks: u64) {
     let _state = reporter.shared().state.lock().unwrap();
-    clock.store(sec, Ordering::Relaxed);
+    clock.store(ticks, Ordering::Relaxed);
     reporter.shared().changed.notify_one();
 }
 
@@ -639,13 +639,56 @@ fn future_spot_waits_without_blocking_a_ready_sender() {
 }
 
 #[test]
+fn fractional_send_jitter_can_push_a_queued_observation_past_expiry() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let clock = Arc::new(AtomicU64::new(0));
+    let elapsed_ms = clock.clone();
+    let reporter = Reporter::new(
+        Box::new(move || {
+            let ms = elapsed_ms.load(Ordering::Relaxed);
+            (
+                Duration::from_millis(ms),
+                Some(BASE + ((ms + 800) / 1000) as u32),
+            )
+        }),
+        Box::new(move || Ok(vec![address])),
+        Duration::from_millis(300_500),
+        2,
+        false,
+    );
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.set_session_live(true);
+    reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE - 600)));
+    reporter.on_event(&event(0, decode("CQ W2ABC FN31", BASE - 599)));
+    advance(&reporter, &clock, 15_000);
+    for call in ["W1AW", "W2ABC"] {
+        reporter.on_event(&event(0, decode(&format!("CQ {call} FN31"), BASE + 15)));
+    }
+    // Scheduling at UTC +0.8 s puts the first export at +301.3 s.
+    // Only the first original has crossed the 900-second limit.
+    advance(&reporter, &clock, 300_500);
+    expect_spots(
+        &listener,
+        BASE + 301,
+        0,
+        &[("W1AW", BASE + 15), ("W2ABC", BASE - 599)],
+    );
+    let status = reporter.status();
+    assert_eq!(status.deduplicated, 2);
+    assert_eq!(status.expired, 0);
+    assert_eq!(status.queued, 0);
+}
+
+#[test]
 fn a_new_decode_can_outlive_an_unsent_duplicate() {
     let listener = socket();
     let address = listener.local_addr().unwrap();
     let attempts = AtomicU32::new(0);
     let (reporter, clock) = fake_reporter_with_sender(
         Box::new(move || Ok(vec![address])),
-        3,
+        5,
         Box::new(move |socket, bytes| {
             if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
                 return Err(io::Error::other("local send failed"));
@@ -660,9 +703,17 @@ fn a_new_decode_can_outlive_an_unsent_duplicate() {
     reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE - 600)));
     reporter.on_event(&event(0, decode("CQ W2ABC FN31", BASE - 601)));
     reporter.on_event(&event(0, decode("CQ W3ABC FN31", BASE)));
+    reporter.on_event(&event(0, decode("CQ W4ABC FN31", BASE - 600)));
+    reporter.on_event(&event(0, decode("CQ W5ABC FN31", BASE - 601)));
     advance(&reporter, &clock, 15);
-    // W2ABC will already be too old when the first batch is due.
-    reporter.on_event(&event(0, decode("CQ W2ABC FN31", BASE + 15)));
+    // W2ABC expires before the batch. W4ABC will only expire during the retry.
+    for call in ["W2ABC", "W4ABC"] {
+        reporter.on_event(&event(0, decode(&format!("CQ {call} FN31"), BASE + 15)));
+    }
+    // A newer reading can be slightly ahead of the receiver's clock.
+    for call in ["W4ABC", "W5ABC"] {
+        reporter.on_event(&event(0, decode(&format!("CQ {call} FN31"), BASE + 30)));
+    }
     advance(&reporter, &clock, 300);
     wait(&reporter, |s| s.last_error.is_some());
     // W1AW was valid at the failed send but cannot survive the backoff.
@@ -674,13 +725,19 @@ fn a_new_decode_can_outlive_an_unsent_duplicate() {
         &listener,
         BASE + 330,
         0,
-        &[("W1AW", BASE + 300), ("W2ABC", BASE + 15), ("W3ABC", BASE)],
+        &[
+            ("W1AW", BASE + 300),
+            ("W2ABC", BASE + 15),
+            ("W3ABC", BASE),
+            ("W4ABC", BASE + 15),
+            ("W5ABC", BASE + 30),
+        ],
     );
     let status = reporter.status();
-    assert_eq!(status.deduplicated, 3);
+    assert_eq!(status.deduplicated, 6);
     assert_eq!(status.expired, 0);
     assert_eq!(status.dropped, 0);
-    assert_eq!(status.sent, 3);
+    assert_eq!(status.sent, 5);
     assert_eq!(status.queued, 0);
 }
 
@@ -724,7 +781,9 @@ fn retry_rechecks_utc_and_preserves_the_residence_limit() {
     reporter.on_event(&event(0, decode("CQ W2ABC FN31", BASE)));
     advance(&reporter, &clock, 300);
     wait(&reporter, |s| s.last_error.is_some());
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE + 300)));
     let failed = reporter.status();
+    assert_eq!(failed.deduplicated, 1);
     assert_eq!(failed.last_error.as_deref(), Some("partial UDP datagram"));
     assert_eq!(failed.last_error_utc, Some(BASE + 300));
     assert_eq!(failed.queued, 2);

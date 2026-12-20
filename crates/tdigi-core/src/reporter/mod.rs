@@ -163,6 +163,43 @@ impl Spot {
 struct Pending {
     spot: Spot,
     admitted: Duration,
+    newer: Option<Spot>,
+}
+
+impl Pending {
+    // DNS, jitter and retries can all move the actual export past the deadline.
+    // Keep the first observation and at most one alternative in its queue slot.
+    fn remember(&mut self, spot: Spot, utc: u32) {
+        // Prefer a ready observation. If both are ahead, keep the one due first.
+        if spot.utc > self.spot.utc
+            && self.newer.as_ref().is_none_or(|old| {
+                if old.utc > utc {
+                    spot.utc < old.utc
+                } else {
+                    spot.utc <= utc && spot.utc > old.utc
+                }
+            })
+        {
+            self.newer = Some(spot);
+        }
+    }
+
+    fn expired(&mut self, now: Duration, utc: Option<u32>) -> bool {
+        if now.saturating_sub(self.admitted) >= EXPIRE {
+            return true;
+        }
+        let Some(utc) = utc else {
+            return false;
+        };
+        if !self.spot.too_old(utc) {
+            return false;
+        }
+        let Some(newer) = self.newer.take() else {
+            return true;
+        };
+        self.spot = newer;
+        self.spot.too_old(utc)
+    }
 }
 
 struct Sent {
@@ -205,9 +242,7 @@ impl State {
         self.sent
             .retain(|_, s| now.saturating_sub(s.at) < REPEAT_INTERVAL);
         // Observation times need not follow admission order.
-        for p in self.pending.extract_if(.., |p| {
-            now.saturating_sub(p.admitted) >= EXPIRE || utc.is_some_and(|utc| p.spot.too_old(utc))
-        }) {
+        for p in self.pending.extract_if(.., |p| p.expired(now, utc)) {
             self.pending_calls.remove(&p.spot.call);
             self.status.expired += 1;
         }
@@ -222,15 +257,8 @@ impl State {
         }) {
             self.status.deduplicated += 1;
         } else if self.pending_calls.contains(&spot.call) {
-            // Keep the first spot unless it would age out before the scheduled
-            // send. A substitute keeps its queue position and residence limit.
-            let wait = self.deadline.max(self.retry_at).saturating_sub(now);
-            if spot.utc <= utc
-                && let Some(p) = self.pending.iter_mut().find(|p| p.spot.call == spot.call)
-                && p.spot.utc < spot.utc
-                && u64::from(utc - p.spot.utc) + wait.as_secs() > EXPIRE.as_secs()
-            {
-                p.spot = spot;
+            if let Some(p) = self.pending.iter_mut().find(|p| p.spot.call == spot.call) {
+                p.remember(spot, utc);
             }
             self.status.deduplicated += 1;
         } else if self.pending.len() >= limit
@@ -243,6 +271,7 @@ impl State {
             self.pending.push(Pending {
                 spot,
                 admitted: now,
+                newer: None,
             });
             self.status.queued = self.pending.len();
         }
