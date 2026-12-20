@@ -1,7 +1,6 @@
 mod receiver_status;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use receiver_status::Detail;
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -420,12 +419,13 @@ fn run(command: M1) -> Result<()> {
         config.slices[0].offset_hz,
         show_receiver,
     )?;
+    let labels = receiver_status::Labels::new(&config.slices, show_receiver);
     if config.slices.len() > 1 {
         for slice in &config.slices {
             let _ = writeln!(
                 stderr,
                 "slice: {} {} offset={:+} Hz",
-                Detail(&slice.name, show_receiver),
+                labels.name(&slice.name),
                 slice.mode,
                 slice.offset_hz
             );
@@ -512,7 +512,7 @@ fn run(command: M1) -> Result<()> {
                     ),
                 },
                 |diagnostic| {
-                    let _ = writeln!(stderr, "warning: {}", Detail(diagnostic, show_receiver));
+                    let _ = writeln!(stderr, "warning: {}", labels.diagnostic(diagnostic));
                 },
                 None,
             );
@@ -525,7 +525,7 @@ fn run(command: M1) -> Result<()> {
             ] {
                 for (slice, count) in drops {
                     if count > 0 {
-                        let slice = Detail(slice, show_receiver);
+                        let slice = labels.name(&slice);
                         let _ = writeln!(
                             stderr,
                             "warning: dropped {count} overloaded live {kind} events on slice {slice}"
@@ -544,7 +544,7 @@ fn run(command: M1) -> Result<()> {
     for (slice, dropped) in &stats.slots_dropped_by_slice {
         let failed = stats.slots_failed_by_slice[slice];
         if *dropped > 0 || failed > 0 {
-            let slice = Detail(slice, show_receiver);
+            let slice = labels.name(slice);
             let _ = writeln!(
                 stderr,
                 "SWL: slice {slice}: dropped {dropped} queued slots, {failed} decoder failures"
@@ -555,7 +555,25 @@ fn run(command: M1) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    let Command::M1 { command } = Cli::parse().command;
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // Clap can echo the offending value, even if it appeared before the flag.
+        Err(error)
+            if error.use_stderr()
+                && std::env::args_os().skip(1).any(|arg| {
+                    arg == "--receiver-status"
+                        || arg.as_encoded_bytes().starts_with(b"--receiver-status=")
+                }) =>
+        {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "tdigi: Invalid arguments. Use --help to check the options."
+            );
+            return ExitCode::from(2);
+        }
+        Err(error) => error.exit(),
+    };
+    let Command::M1 { command } = cli.command;
     let show_receiver = command.common().receiver_status;
     match run(command) {
         Ok(()) => ExitCode::SUCCESS,

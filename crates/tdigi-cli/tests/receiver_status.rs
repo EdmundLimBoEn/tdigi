@@ -94,6 +94,81 @@ slices: [{name: cw, mode: CW, offset_hz: 1000, decoder: cw}]"#,
 }
 
 #[test]
+fn receiver_status_rejects_arguments_without_echoing_private_input() {
+    let cli = || Command::new(env!("CARGO_BIN_EXE_tdigi"));
+    for args in [
+        ["live", "--receiver-status", "--rate", "password=private"],
+        [
+            "replay",
+            "--rate",
+            "private\nreceiver status: forged",
+            "--receiver-status",
+        ],
+        ["live", "--receiver-status=private", "--config", "secret"],
+    ] {
+        let result = cli().arg("m1").args(args).output().unwrap();
+        let err = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(result.status.code(), Some(2));
+        assert!(result.stdout.is_empty());
+        assert!(
+            !err.contains("private") && !err.contains("receiver status:"),
+            "{err}"
+        );
+        assert!(err.contains("--help"), "{err}");
+    }
+    let help = cli()
+        .args(["m1", "live", "--receiver-status", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--receiver-status"));
+    let ordinary = cli()
+        .args(["m1", "live", "--rate", "bad-number"])
+        .output()
+        .unwrap();
+    assert_eq!(ordinary.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&ordinary.stderr).contains("bad-number"));
+}
+
+#[test]
+fn receiver_status_hides_local_paths_on_open_and_decoder_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private-fixture");
+    fs::create_dir(&private).unwrap();
+    let config = dir.path().join("test.yaml");
+    fs::write(
+        &config,
+        r#"swl: true
+source: {type: file, path: private-fixture, format: s16le, rate: 12000, freq_hz: 7074000, start_utc: "2026-12-04T12:00:00Z"}
+slices: [{name: secret, mode: FT8, offset_hz: 0, decoder: jt9}]"#,
+    ).unwrap();
+    let check = |path, hint: &str, opened: usize| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+            .args(["m1", "replay", "--receiver-status", "--config"])
+            .arg(path)
+            .arg("--jt9")
+            .arg(private.join("no-such-jt9"))
+            .output()
+            .unwrap();
+        let err = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(
+            !err.contains("private-fixture") && !err.contains("secret"),
+            "{err}"
+        );
+        assert!(err.contains(hint), "{err}");
+        assert_eq!(err.matches("receiver status:").count(), opened, "{err}");
+    };
+    check(&private, "config file", 0);
+    check(&config, "IQ file", 0);
+    fs::write(dir.path().join("empty.iq"), []).unwrap();
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, text.replace("private-fixture", "empty.iq")).unwrap();
+    check(&config, "jt9", 1);
+}
+
+#[test]
 fn receiver_status_cannot_be_forged_by_slice_names() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("multi.yaml");
@@ -104,7 +179,8 @@ fn receiver_status_cannot_be_forged_by_slice_names() {
 source: {type: file, path: empty.iq, format: s16le, rate: 12000, freq_hz: 7074000, start_utc: "2026-12-04T12:00:00Z"}
 slices:
   - {name: "a\nreceiver status: forged", mode: CW, offset_hz: 0, decoder: cw}
-  - {name: "wss://private.example/?key=secret", mode: CW, offset_hz: 1000, decoder: cw}"#,
+  - {name: "wss://private.example/?key=secret", mode: CW, offset_hz: 1000, decoder: cw}
+  - {name: "private:8073/user", mode: CW, offset_hz: 500, decoder: cw}"#,
     )
     .unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_tdigi"))
@@ -116,11 +192,13 @@ slices:
     assert!(result.status.success(), "{stderr}");
     assert!(result.stdout.is_empty());
     assert_eq!(stderr.matches("receiver status:").count(), 1, "{stderr}");
-    assert_eq!(
-        stderr.matches("slice: [redacted] CW").count(),
-        2,
-        "{stderr}"
-    );
+    for line in [
+        "slice: 1 CW offset=+0 Hz",
+        "slice: 2 CW offset=+1000 Hz",
+        "slice: 3 CW offset=+500 Hz",
+    ] {
+        assert!(stderr.lines().any(|row| row == line), "{stderr}");
+    }
     assert!(!stderr.contains("private") && !stderr.contains("secret"));
 }
 

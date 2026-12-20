@@ -735,7 +735,9 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | Multi-Kiwi shutdown | `receiver totals: captured_samples={n} dropped_samples={n} overflows={n} unknown_gaps={n} slots_decoded={n} slots_dropped={n} decoder_failures={n} clipped_samples={n} cw_events_dropped={n} audio_blocks_dropped={n} text_events_dropped={n} digital_events_dropped={n}` | Numeric totals across all receivers, with no slice names. |
 | Connection errors | `Couldn't read that receiver address. Try host:8073.`, `Could not connect to rtl_tcp. Check the host and port.` | Avoid private connection details. |
 | Device selection | `No matching SoapySDR receiver. Check the driver and serial number.`, `More than one SoapySDR receiver matches. Select a unique device.`, `RTL-SDR receivers need distinct serial numbers.` | The device names and serial numbers stay private. |
-| Hidden details | `[redacted]`, `url=[redacted]`, `serial=[redacted]`, `slice: [redacted]`, `warning: [redacted]`, `tdigi: [redacted]` | Replaces private startup labels and potentially sensitive or oversized diagnostic fields when enabled. |
+| Hidden details | `[redacted]`, `url=[redacted]`, `serial=[redacted]`, `slice: {number}` | Receiver status hides selectors and uses one-based slice numbers in startup lines, warnings and counters. |
+| Argument and file errors | `Invalid arguments. Use --help to check the options.`, `Choose a regular IQ file.`, `Choose a regular config file.`, `Check the jt9 executable or specify it with --jt9.` | Avoid printing raw values or local paths. |
+| Other failures | `Session failed. Run locally without --receiver-status for details.` | Fallback for a private or oversized diagnostic. |
 
 ## Multi-slice KiwiSDR — working English for owner review
 

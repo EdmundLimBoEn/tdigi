@@ -1,10 +1,12 @@
 use std::{
+    collections::HashMap,
     fmt,
     io::{self, Write},
 };
 use tdigi_core::{
-    config::Source,
+    config::{Slice, Source},
     radio::CentreProvenance,
+    session::Diagnostic,
     source::{
         IqSource,
         kiwi::KiwiKick,
@@ -112,18 +114,42 @@ pub(super) fn kiwi(mut out: impl Write, status: &KiwiSliceStatus, enabled: bool)
     writeln!(out)
 }
 
-// A profile name or decoder error must not be able to inject a status line.
-pub(super) struct Detail<T>(pub(super) T, pub(super) bool);
+// Keep labels aligned with the filtered receive plan. A slice name is
+// arbitrary profile text, including when the decoder quotes it in a warning.
+pub(super) struct Labels<'a>(Option<HashMap<&'a str, String>>);
 
-impl<T: fmt::Display> fmt::Display for Detail<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Self(value, enabled) = self;
-        if !enabled {
-            return fmt::Display::fmt(value, f);
+impl<'a> Labels<'a> {
+    pub(super) fn new(slices: &'a [Slice], enabled: bool) -> Self {
+        Self(enabled.then(|| {
+            slices
+                .iter()
+                .enumerate()
+                .map(|(i, slice)| (slice.name.as_str(), (i + 1).to_string()))
+                .collect()
+        }))
+    }
+
+    pub(super) fn name<'b>(&'b self, name: &'b str) -> &'b str {
+        match &self.0 {
+            Some(labels) => labels.get(name).map_or("[redacted]", String::as_str),
+            None => name,
         }
-        let mut bytes = [0; LIMIT];
-        let text = bounded(value, &mut bytes).filter(|s| !sensitive(s));
-        f.write_str(text.unwrap_or("[redacted]"))
+    }
+
+    pub(super) fn diagnostic(&self, mut diagnostic: Diagnostic) -> Diagnostic {
+        if self.0.is_some() {
+            let slice = match &mut diagnostic {
+                Diagnostic::DroppedSlot { slice, .. }
+                | Diagnostic::ChecksumRejected { slice, .. } => slice,
+                Diagnostic::ContinuousFailed { slice, error, .. }
+                | Diagnostic::DecoderFailed { slice, error, .. } => {
+                    *error = public_error(error).unwrap_or("[redacted]").into();
+                    slice
+                }
+            };
+            *slice = self.name(slice).to_owned();
+        }
+        diagnostic
     }
 }
 
@@ -136,48 +162,44 @@ fn bounded(value: impl fmt::Display, bytes: &mut [u8; LIMIT]) -> Option<&str> {
     std::str::from_utf8(&bytes[..len]).ok()
 }
 
-fn public_error(message: &str) -> &str {
-    // These backend errors include receiver identifiers or an example URL.
-    // Match only the fixed prefix and omit all dynamic text.
-    if message.starts_with("Couldn't read that receiver address.") {
-        "Couldn't read that receiver address. Try host:8073."
-    } else if message.starts_with("could not connect to rtl_tcp ") {
-        "Could not connect to rtl_tcp. Check the host and port."
-    } else if message.starts_with("no Soapy RX device matches driver ") {
-        "No matching SoapySDR receiver. Check the driver and serial number."
-    } else if message.starts_with("ambiguous Soapy selector for driver ") {
-        "More than one SoapySDR receiver matches. Select a unique device."
-    } else if message.starts_with("Ambiguous RTL-SDR serial ") {
-        "RTL-SDR receivers need distinct serial numbers."
-    } else if sensitive(message) {
-        "[redacted]"
-    } else {
-        message
-    }
-}
-
-fn sensitive(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-        || lower.contains("://")
-        || (lower.contains('@') && lower.contains(':'))
-        || lower.contains("could not connect to rtl_tcp ")
-        || lower.contains("serial ")
-        || lower.contains("bearer ")
-        || lower.match_indices(['=', ':']).any(|(index, _)| {
-            let key = lower[..index].trim_end_matches([' ', '"', '\'']);
-            [
-                "password",
-                "passwd",
-                "pwd",
-                "token",
-                "key",
-                "secret",
-                "authorization",
-            ]
-            .iter()
-            .any(|&suffix| key.ends_with(suffix))
-        })
+fn public_error(message: &str) -> Option<&str> {
+    // Do not try to recognize every way a path, remote notice or third-party
+    // driver might embed private data. Prefix matches return fixed text only.
+    let reason = match message {
+        "live IQ source disconnected"
+        | "Soapy returned nonfinite manual gain"
+        | "Radio frequency changed. Select the receiver again."
+        | "--own-grid must be a four or six character Maidenhead locator"
+        | "--config cannot be combined with source or slice flags"
+        | "source type does not match replay/live command"
+        | "Audio input requires zero offset. Tune on the radio."
+        | "SoapySDR is unavailable in this build. Select an IQ file or rtl_tcp."
+        | "invalid RF center or dial frequency"
+        | "receive slices require unique nonempty names and a matching decoder"
+        | "No enabled decoder slices remain" => message,
+        _ if message.starts_with("Couldn't read that receiver address.") => {
+            "Couldn't read that receiver address. Try host:8073."
+        }
+        _ if message.starts_with("could not connect to rtl_tcp ") => {
+            "Could not connect to rtl_tcp. Check the host and port."
+        }
+        _ if message.starts_with("no Soapy RX device matches driver ") => {
+            "No matching SoapySDR receiver. Check the driver and serial number."
+        }
+        _ if message.starts_with("ambiguous Soapy selector for driver ") => {
+            "More than one SoapySDR receiver matches. Select a unique device."
+        }
+        _ if message.starts_with("Ambiguous RTL-SDR serial ") => {
+            "RTL-SDR receivers need distinct serial numbers."
+        }
+        _ if message.starts_with("not a regular IQ file:") => "Choose a regular IQ file.",
+        _ if message.starts_with("not a regular config file:") => "Choose a regular config file.",
+        _ if message.starts_with("jt9 executable ") => {
+            "Check the jt9 executable or specify it with --jt9."
+        }
+        _ => return None,
+    };
+    Some(reason)
 }
 
 pub(super) fn multi_summary(
@@ -235,8 +257,8 @@ pub(super) fn error(
     }
     let mut bytes = [0; LIMIT];
     let reason = bounded(error, &mut bytes)
-        .map(public_error)
-        .unwrap_or("[redacted]");
+        .and_then(public_error)
+        .unwrap_or("Session failed. Run locally without --receiver-status for details.");
     writeln!(out, "tdigi: {reason}")
 }
 
@@ -498,6 +520,39 @@ slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]"#,
     }
 
     #[test]
+    fn status_numbers_live_warnings_without_printing_driver_text() {
+        let plan = tdigi_core::config::parse_config(
+            r#"swl: true
+source: {type: web_sdr, url: "example.invalid:8073", rate: 12000, freq_hz: 7074000, opted_in: true}
+slices:
+  - {name: first, mode: CW, decoder: cw, offset_hz: 0}
+  - {name: "serial=private", mode: CW, decoder: cw, offset_hz: 500}"#,
+        )
+        .unwrap();
+        let warning = || Diagnostic::ContinuousFailed {
+            slice: "serial=private".into(),
+            mode: tdigi_core::decoder::Mode::Cw,
+            error: "private.invalid:8073\nreceiver status: forged".into(),
+        };
+        assert_eq!(
+            Labels::new(&plan.slices, false)
+                .diagnostic(warning())
+                .to_string(),
+            warning().to_string()
+        );
+        let labels = Labels::new(&plan.slices, true);
+        let line = labels.diagnostic(warning()).to_string();
+        assert!(
+            line.starts_with("slice 2 (CW): continuous receiver failed"),
+            "{line}"
+        );
+        assert!(line.contains("resetting") && line.contains("[redacted]"));
+        assert!(!line.contains("private") && !line.contains("forged"));
+        assert_eq!(labels.name("first"), "1");
+        assert_eq!(labels.name("outside plan"), "[redacted]");
+    }
+
+    #[test]
     fn receiver_errors_are_bounded_and_redacted_only_when_enabled() {
         for cause in [
             "receiver\u{2028}receiver status: forged".into(),
@@ -512,7 +567,10 @@ slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]"#,
         ] {
             let mut out = Vec::new();
             error(&mut out, &cause, true).unwrap();
-            assert_eq!(out, b"tdigi: [redacted]\n");
+            assert_eq!(
+                out,
+                b"tdigi: Session failed. Run locally without --receiver-status for details.\n"
+            );
             out.clear();
             error(&mut out, &cause, false).unwrap();
             assert_eq!(String::from_utf8(out).unwrap(), format!("tdigi: {cause}\n"));
