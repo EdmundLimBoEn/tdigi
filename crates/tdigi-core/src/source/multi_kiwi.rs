@@ -108,6 +108,38 @@ pub enum MultiKiwiEvent {
     },
 }
 
+// System resolvers also accept the legacy one- to four-part IPv4 notation.
+// Only the sharing check needs these aliases. Never rewrite a connection URL.
+fn legacy_ipv4(host: &str) -> Option<std::net::Ipv4Addr> {
+    fn number(field: &str) -> Option<u32> {
+        if let Some(hex) = field
+            .strip_prefix("0x")
+            .or_else(|| field.strip_prefix("0X"))
+        {
+            u32::from_str_radix(hex, 16).ok()
+        } else if field.starts_with('0') {
+            u32::from_str_radix(field, 8).ok()
+        } else {
+            field.parse().ok()
+        }
+    }
+
+    // Every leading field is one octet. The last fills the remaining bits.
+    let mut fields = host.split('.');
+    let tail = number(fields.next_back()?)?;
+    let mut prefix = 0u32;
+    let mut bits = 32;
+    for field in fields {
+        if bits == 8 {
+            return None;
+        }
+        bits -= 8;
+        let byte = u8::try_from(number(field)?).ok()?;
+        prefix |= u32::from(byte) << bits;
+    }
+    (u64::from(tail) < 1u64 << bits).then(|| (prefix | tail).into())
+}
+
 impl MultiKiwiSource {
     pub fn new(mut plans: Vec<SlicePlan>, allow_shared_receiver: bool) -> Result<Self> {
         if plans.is_empty() || plans.len() > 3 {
@@ -121,7 +153,9 @@ impl MultiKiwiSource {
             let host = uri.host().unwrap_or_default().trim_end_matches('.');
             let host = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
                 Ok(ip) => ip.to_canonical().to_string(),
-                Err(_) => host.to_ascii_lowercase(),
+                Err(_) => {
+                    legacy_ipv4(host).map_or_else(|| host.to_ascii_lowercase(), |ip| ip.to_string())
+                }
             };
             if hosts.contains(&host) && !allow_shared_receiver {
                 return Err("Allow multiple slots on the same receiver, or choose a different receiver address.".into());
