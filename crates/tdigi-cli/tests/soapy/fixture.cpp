@@ -145,6 +145,23 @@ public:
                 return SOAPY_SDR_TIMEOUT;
             }
             size_t count = std::min(n, shortRead);
+            // Resume ordinary reads after six seconds so a broken deadline cannot hang the test.
+            if (sample < 120 && ((serial == "retune-trickle-1" && activations == 1) ||
+                                 (serial == "retune-trickle-2" && activations == 2))) {
+                if (activations == 2 && sample == 60 && faults == 0) {
+                    ++faults;
+                    return SOAPY_SDR_OVERFLOW;
+                }
+                std::this_thread::sleep_for(50ms);
+                count = 1;
+            }
+            const bool late = serial == "retune-late" && activations == 2;
+            if (late) {
+                // Pace one second of discarded IQ, then overrun the poll timeout.
+                // The first usable read is late only if the exact discard counts.
+                if (sample < rate) count = std::min(count, rate - sample);
+                else if (sample == rate) std::this_thread::sleep_for(4200ms);
+            }
             auto *out = static_cast<std::complex<float> *>(buffers[0]);
             for (size_t i = 0; i < count; ++i) {
                 // Inject recognizably OLD samples throughout a full second of
@@ -153,7 +170,8 @@ public:
                 out[i] = {stale ? -1.0f : static_cast<float>(center), static_cast<float>(sample + i)};
             }
             sample += count;
-            if (std::getenv("TDIGI_TEST_SOAPY_PACED")) std::this_thread::sleep_for(std::chrono::microseconds(count * 1000000 / rate));
+            if (late || std::getenv("TDIGI_TEST_SOAPY_PACED"))
+                std::this_thread::sleep_for(std::chrono::microseconds(count * 1000000 / rate));
             return static_cast<int>(count);
         }
         if (serial == "v4l" && agc && (reads == 1 || reads == 3)) return SOAPY_SDR_OVERFLOW;
@@ -230,7 +248,8 @@ SoapySDR::Device *makeDevice(const SoapySDR::Kwargs &args) {
 SoapySDR::KwargsList findBlog(const SoapySDR::Kwargs &args) {
     SoapySDR::KwargsList found;
     if (std::getenv("TDIGI_TEST_SOAPY_DIR") && (std::ifstream(root() + "/autostart-none") || std::ifstream(root() + "/enumerate-none"))) return found;
-    for (const auto &serial : {"v4l", "shared", "shared", "retune-ok", "retune-bad", "retune-stall"}) {
+    for (const auto &serial : {"v4l", "shared", "shared", "retune-ok", "retune-bad", "retune-stall",
+                               "retune-trickle-1", "retune-trickle-2", "retune-late"}) {
         if (args.count("serial") && args.at("serial") != serial) continue;
         found.push_back({{"driver", "rtlsdr"}, {"serial", serial}, {"manufacturer", "RTLSDRBlog"},
                          {"product", "Blog V4L"}, {"rtl", std::to_string(found.size())},
