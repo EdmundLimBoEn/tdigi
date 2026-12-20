@@ -1,5 +1,11 @@
+mod text_lines;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
@@ -55,6 +61,9 @@ struct Common {
 struct Replay {
     #[command(flatten)]
     common: Common,
+    /// Group CW, RTTY, PSK31 and Olivia text into lines per slice
+    #[arg(long)]
+    text_lines: bool,
     #[arg(long)]
     iq: Option<PathBuf>,
     #[arg(long, value_enum)]
@@ -295,6 +304,7 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
+    let group_text = matches!(&command, M1::Replay(args) if args.text_lines);
     let (disabled, dx_enabled, own_grid) = match &command {
         M1::Replay(args) => (
             &args.common.disable_modes,
@@ -441,12 +451,21 @@ fn run(cli: Cli) -> Result<()> {
             let session =
                 Session::new_multi_with_depth(source, &config.slices, &jt9, config.depth)?;
             let progress = session.progress();
+            let mut output_error = None;
+            let mut output = text_lines::Output::new(group_text, |line| {
+                if output_error.is_none()
+                    && let Err(error) = writeln!(io::stdout().lock(), "{line}")
+                {
+                    output_error = Some(error);
+                    cancel.cancel();
+                }
+            });
             let result = session.run_received(
                 &cancel,
                 |record| match record {
                     tdigi_core::session::ReceiveRecord::Digital(decode) => {
                         if let Some(countries) = &countries {
-                            println!(
+                            output.digital(format_args!(
                                 "{decode}{}",
                                 dx_suffix(
                                     &decode.message,
@@ -454,34 +473,23 @@ fn run(cli: Cli) -> Result<()> {
                                     &own_grid,
                                     countries
                                 )
-                            );
+                            ));
                         } else {
-                            println!("{decode}");
+                            output.digital(format_args!("{decode}"));
                         }
                     }
-                    tdigi_core::session::ReceiveRecord::Text(record) => println!(
-                        "{} {} {} {} {} Hz {}",
-                        record.event.utc,
-                        record.mode,
-                        record.slice,
-                        record.dial_hz,
-                        record.event.audio_hz,
-                        record.event.text
-                    ),
-                    tdigi_core::session::ReceiveRecord::Cw(record) => println!(
-                        "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
-                        record.event.utc,
-                        record.slice,
-                        record.dial_hz,
-                        record.event.tone_hz,
-                        record.event.wpm,
-                        record.event.confidence,
-                        record.event.text
-                    ),
+                    tdigi_core::session::ReceiveRecord::Text(record) => output.text(record),
+                    tdigi_core::session::ReceiveRecord::Cw(record) => output.cw(record),
                 },
                 |diagnostic| eprintln!("warning: {diagnostic}"),
                 None,
             );
+            output.finish();
+            if let Some(error) = output_error
+                && error.kind() != io::ErrorKind::BrokenPipe
+            {
+                return Err(format!("Could not write decoded output: {error}").into());
+            }
             let delivery_stats = progress.snapshot();
             for (kind, drops) in [
                 ("CW", delivery_stats.cw_events_dropped),
@@ -529,6 +537,24 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use tdigi_core::config::parse_config;
+
+    #[test]
+    fn text_lines_is_opt_in_and_replay_only() {
+        for enabled in [false, true] {
+            let mut args = vec!["tdigi", "m1", "replay", "--config", "test.yaml"];
+            if enabled {
+                args.push("--text-lines");
+            }
+            let Command::M1 {
+                command: M1::Replay(replay),
+            } = Cli::try_parse_from(args).unwrap().command
+            else {
+                panic!("expected replay")
+            };
+            assert_eq!(replay.text_lines, enabled);
+        }
+        assert!(Cli::try_parse_from(["tdigi", "m1", "live", "--text-lines"]).is_err());
+    }
 
     #[test]
     fn live_config_receiver_log() {

@@ -247,6 +247,50 @@ fn replay_expected_messages() {
     assert_golden(&replay_tcp(&iq, &jt9), "usb");
 }
 
+#[test]
+fn text_lines_replay_flushes_the_last_cw_word() {
+    let dir = tempfile::tempdir().unwrap();
+    // C and Q at 20 WPM with a seven-dit word space. Each # is one keyed dit.
+    let pattern = b"###.#.###.#.......###.###.#.###";
+    let mut iq = vec![0; 6_000 * 4];
+    for n in 0..42_000 {
+        let on = pattern.get(n / 720) == Some(&b'#');
+        let phase = std::f64::consts::TAU * 700.0 * n as f64 / 12_000.0;
+        for value in [phase.cos(), phase.sin()] {
+            let sample = if on { (value * 15_000.0) as i16 } else { 0 };
+            iq.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+    fs::write(dir.path().join("cw.iq"), iq).unwrap();
+    fs::write(
+        dir.path().join("cw.yaml"),
+        r#"swl: true
+source: {type: file, path: cw.iq, format: s16le, rate: 12000, freq_hz: 14074000, start_utc: "2026-12-04T12:00:00Z"}
+slices: [{name: key, mode: CW, decoder: cw, offset_hz: 0}]
+"#,
+    )
+    .unwrap();
+    let mut replay = Command::new(env!("CARGO_BIN_EXE_tdigi"));
+    replay
+        .current_dir(dir.path())
+        .args(["m1", "replay", "--config", "cw.yaml"]);
+    let raw = replay.output().unwrap();
+    assert!(raw.status.success(), "{raw:?}");
+    let raw = String::from_utf8(raw.stdout).unwrap();
+    assert_eq!(raw.lines().count(), 3, "{raw}");
+    let grouped = replay.arg("--text-lines").output().unwrap();
+    assert!(grouped.status.success(), "{grouped:?}");
+    let text = String::from_utf8(grouped.stdout).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains(" CW key 14074000 700 Hz "), "{text}");
+    assert!(text.trim_end().ends_with(" C Q"), "{text}");
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let closed = replay.stdout(writer).output().unwrap();
+    assert!(closed.status.success(), "{closed:?}");
+}
+
 fn assert_combined(records: &[Record]) {
     let mut expected_count = 0;
     for row in include_str!("data/combined-expected.tsv").lines().skip(1) {
