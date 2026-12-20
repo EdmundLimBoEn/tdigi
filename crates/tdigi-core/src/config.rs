@@ -436,6 +436,21 @@ impl Config {
         self._station.as_ref().map(|station| station._call.as_str())
     }
 
+    /// Filter a session after tuning, dropping extra receivers with no remaining slices.
+    pub fn retain_modes(&mut self, enabled: impl Fn(Mode) -> bool) -> Result<()> {
+        self.slices.retain(|slice| enabled(slice.mode));
+        if let Source::WebSdr { extra_slices, .. } = &mut self.source {
+            for extra in extra_slices.iter_mut() {
+                extra.slices.retain(|slice| enabled(slice.mode));
+            }
+            extra_slices.retain(|extra| !extra.slices.is_empty());
+        }
+        if self.slices.is_empty() {
+            return Err("No enabled decoder slices remain".into());
+        }
+        Ok(())
+    }
+
     /// Construct a receive-only configuration from already parsed command-line fields.
     pub fn new(source: Source, slices: Vec<Slice>) -> Self {
         Self {
@@ -564,15 +579,7 @@ pub(crate) fn parse_legacy_config(input: &str) -> Result<Config> {
 }
 
 pub fn parse_config(input: &str) -> Result<Config> {
-    parse_config_cancellable(input, &Cancel::new())
-}
-
-fn parse_config_cancellable(input: &str, cancel: &Cancel) -> Result<Config> {
-    if crate::settings::version(input)?.is_some() {
-        return crate::settings::Settings::parse_cancellable(input, cancel)?
-            .runtime_cancellable(cancel);
-    }
-    parse_legacy_config(input)
+    crate::settings::Settings::parse_runtime(input, &Cancel::new(), &|_| true)
 }
 
 pub(crate) fn read_file(path: &Path) -> Result<String> {
@@ -592,8 +599,25 @@ pub fn load_config(path: &Path) -> Result<Config> {
 }
 
 pub fn load_config_cancellable(path: &Path, cancel: &Cancel) -> Result<Config> {
+    read_config(path, cancel, &|_| true)
+}
+
+/// Plan with the session's mode choices, then filter the validated receivers.
+pub fn load_config_for_session(
+    path: &Path,
+    cancel: &Cancel,
+    enabled: impl Fn(Mode) -> bool,
+) -> Result<Config> {
+    let mut config = read_config(path, cancel, &enabled)?;
+    // Legacy profiles have only validated their source at this point.
+    validate(&config, config.source.is_live())?;
+    config.retain_modes(enabled)?;
+    Ok(config)
+}
+
+fn read_config(path: &Path, cancel: &Cancel, enabled: &dyn Fn(Mode) -> bool) -> Result<Config> {
     let input = read_file(path)?;
-    let mut config = parse_config_cancellable(&input, cancel)?;
+    let mut config = crate::settings::Settings::parse_runtime(&input, cancel, enabled)?;
     if let Source::File { path: iq, .. } = &mut config.source {
         *iq = path.parent().unwrap_or(Path::new(".")).join(&*iq);
     }

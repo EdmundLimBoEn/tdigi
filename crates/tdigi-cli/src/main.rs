@@ -5,7 +5,7 @@ use std::{io::Write, path::PathBuf, process::ExitCode};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{
-        Config, Format, Profile, Slice, Source, load_config_cancellable, open_source, validate,
+        Config, Format, Profile, Slice, Source, load_config_for_session, open_source, validate,
     },
     decoder::Mode,
     dx_info,
@@ -315,21 +315,6 @@ impl ModeArg {
     }
 }
 
-fn filter_modes(config: &mut Config, disabled: &[ModeArg]) -> Result<()> {
-    let visible = |slice: &Slice| !disabled.iter().any(|flag| flag.matches(slice.mode));
-    config.slices.retain(visible);
-    if config.slices.is_empty() {
-        return Err("No enabled decoder slices remain".into());
-    }
-    if let Source::WebSdr { extra_slices, .. } = &mut config.source {
-        extra_slices.retain_mut(|extra| {
-            extra.slices.retain(visible);
-            !extra.slices.is_empty()
-        });
-    }
-    Ok(())
-}
-
 impl From<ModeArg> for Mode {
     fn from(value: ModeArg) -> Self {
         match value {
@@ -429,15 +414,21 @@ impl Common {
     fn flags_present(&self) -> bool {
         self.rate.is_some() || self.center.is_some() || self.offset.is_some()
     }
+    fn enabled(&self, mode: Mode) -> bool {
+        !self.disable_modes.iter().any(|flag| flag.matches(mode))
+    }
+
     fn config(&self, source: Source) -> Result<Config> {
-        Ok(Config::new(
+        let mut config = Config::new(
             source,
             vec![
                 self.mode
                     .unwrap_or(DirectMode::Ft8)
                     .slice(required(self.offset, "offset")?),
             ],
-        ))
+        );
+        config.retain_modes(|mode| self.enabled(mode))?;
+        Ok(config)
     }
 
     fn with_depth(&self, mut config: Config) -> Config {
@@ -688,14 +679,13 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
         M1::Replay(args) => &args.common,
         M1::Live(args) => &args.common,
     };
-    let disabled = common.disable_modes.clone();
     let dx_enabled = common.dx_info;
     let own_grid = common.own_grid.clone();
     let udp = common.wsjtx.config()?;
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
-    let (mut config, jt9, live) = match command {
+    let (config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
             let jt9 = common.jt9.clone();
@@ -707,7 +697,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config_cancellable(path, &cancel)?
+                load_config_for_session(path, &cancel, |mode| common.enabled(mode))?
             } else {
                 let source = Source::File {
                     path: required(args.iq, "iq")?,
@@ -775,7 +765,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config_cancellable(path, &cancel)?
+                load_config_for_session(path, &cancel, |mode| common.enabled(mode))?
             } else if hpsdr {
                 if rtl_flags || usb_flags {
                     return Err("Select only OpenHPSDR options.".into());
@@ -885,7 +875,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
         }
         M1::Spectrum(_) | M1::ListenWav(_) => unreachable!("exports return before receiver setup"),
     };
-    filter_modes(&mut config, &disabled)?;
+
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
@@ -1111,7 +1101,7 @@ receive_plan:
                 panic!("expected live")
             };
             let mut plan = config.clone();
-            filter_modes(&mut plan, &live.common.disable_modes)?;
+            plan.retain_modes(|mode| live.common.enabled(mode))?;
             validate(&plan, true)?;
             Ok(plan)
         };
