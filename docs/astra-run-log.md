@@ -136,8 +136,8 @@ branches. No PRs have been merged.
 
 #### File conflicts in the published branches
 
-Checked 5,460 pairs across the 105 code PRs through #156 on 20 December.
-Git reported 74 conflicting pairs. Only documentation conflicted in 7.
+Checked 5,565 pairs across the 106 code PRs through #157 on 20 December.
+Git reported 76 conflicting pairs. Only documentation conflicted in 7.
 The table lists each pair against every affected file. Changes in disjoint
 paths were skipped. A clean text result still needs a build and a behavior
 check. This used temporary Git objects and left all branches unchanged.
@@ -165,7 +165,7 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-core/src/listen/audio.rs` | #73 + #98 |
 | `crates/tdigi-core/src/radio/audio_input.rs` | #57 + #143, #57 + #147, #64 + #147, #86 + #143, #86 + #147, #143 + #147 |
 | `crates/tdigi-core/src/radio/ic7760.rs` | #52 + #83, #52 + #137, #52 + #141, #52 + #142, #52 + #147, #80 + #83, #83 + #137, #83 + #147, #137 + #141, #141 + #142 |
-| `crates/tdigi-core/src/session.rs` | #70 + #129, #72 + #112, #72 + #129, #80 + #98, #80 + #129, #108 + #112 |
+| `crates/tdigi-core/src/session.rs` | #70 + #129, #70 + #157, #72 + #112, #72 + #129, #80 + #98, #80 + #129, #108 + #112, #129 + #157 |
 | `crates/tdigi-core/src/session/monitor.rs` | #73 + #125, #98 + #125 |
 | `crates/tdigi-core/src/session/monitor_tests.rs` | #112 + #125 |
 | `crates/tdigi-core/src/settings.rs` | #70 + #78 |
@@ -242,7 +242,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | Change | Base | Debug workspace | Release tests | Direct check |
 | --- | --- | ---: | --- | --- |
 | [#51 Run log](https://github.com/EdmundLimBoEn/tdigi/pull/51) | `7a47238` | 370 | 306 / 63 / 378 | Markdown link and log-only diff |
-| [#52 Native IC-705 CI-V](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 391 | 327 / 63 / 399 | All 20,480 mode and filter cases, 131,140 frequency checks and 40 focused tests passed. Simulated control only. |
+| [#52 Native IC-705 CI-V control](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 395 | 331 / 63 / 403 | The serial simulator and TCP loopback rejected stale input before requests. Tested both VFOs, mode, meter and status replies, 30 byte splits, 400 repeated cases and Stop at the final IC-7760 input check. No IC-705 audio, PTT or hardware test. |
 | [#53 rigctld deadlines](https://github.com/EdmundLimBoEn/tdigi/pull/53) | `7a47238` | 371 | 307 / 63 / 379 | Three slow operations timed out, the next read reconnected, and a real Hamlib dummy round trip passed. |
 | [#54 Stalled-worker test](https://github.com/EdmundLimBoEn/tdigi/pull/54) | `7a47238` | 370 | 306 / 63 / 378 | 10 debug and 80 release runs passed, including 56 on one loaded CPU. Six more loaded runs passed for the held spectrum observer. |
 | [#55 CLI WSJT-X UDP](https://github.com/EdmundLimBoEn/tdigi/pull/55) | `7a47238` | 372 | 315 / 56 / 380 | Four FT8/FT4 decodes, status and Close on loopback. Checked mapped IPv4, TTL 7, Ctrl-C and injected send failures. Seven desktop tests moved to core. |
@@ -2237,7 +2237,13 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **20 Dec, hosted checks.** All ten checks passed on #120 and #153.
 - **20 Dec, [#157](https://github.com/EdmundLimBoEn/tdigi/pull/157).** Transferring a generic SoapySDR or rtl_tcp source to a new session used to lose its unverified retune state. Keep frequency-labeled decoders paused while leaving the listener available. Initial rtl_tcp connections still decode. Checked the loopback case 20 more times on one CPU. The virtual driver released every activation and stream in the 72-case matrix. Custom source wrappers must forward the new method if they support unconfirmed retunes.
 - **20 Dec, SoapySDR settling.** With one sample per 50 ms at 240 kS/s, startup would discard IQ for 3 h 20 min. The bounded test receiver resumes after six seconds. Main accepted that startup and two late retunes. At `93c068d`, the native contract and 12 extra trials passed. Slow trickles timed out after 5.03–5.21 seconds including setup. Faster recovery delivered index zero at the exact new center, and cancellation and late native errors remained distinct. A driver can still block inside a native call.
+- **20 Dec, QRZ status.** A failed STATUS response showed a service error. The [QRZ status documentation](https://docs.qrz.com/development/logbook-api/#status-action) identifies a failed key check. The candidate at `b94e489` gives the existing key advice only at STATUS, leaving both FETCH errors unchanged. Offline checks covered 10,000 mutated inputs, 10,240 encodings and ten settings messages. No real key or remote logbook was used.
+- **20 Dec, blocked pipes.** Handling a closed reader still left the CLI stuck on an open, full pipe through two interrupts. In the revised prototype all ten interrupt trials exited before the reader drained. A further nine cases exercised resumption, reader closure and Stop at the first output, startup diagnostic and final statistics line. After a write stalls through cancellation, skip further output and let the process exit.
+- **20 Dec, CLI spectrum.** Two local KiwiSDRs produced the expected peaks at 14,075,500 Hz and 7,072,500 Hz in four interrupted sessions. `aea241c` also passed 50 tone cases and a mirror-frequency tie. The FT8 fixture produced the original two messages and one new 120-row summary on stderr.
+- **20 Dec, Kiwi settings.** Custom cuts can put a generated dial entirely outside the commanded IQ filter. Separately, a hidden JS8Call focus still tries to start helpers. A 30 m experiment showed that removing focus can move the center by 5 kHz and introduce a second decoder. Preserve the selected tuning reference while fixing unnecessary probes.
+- **20 Dec, [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52) updated.** `1432799` separates queued traffic from new commands. The previous head returned a stale 7.074 MHz for a 14.074 MHz request, accepted a duplicate ACK for a rejected split change and lost a rejection after a stray preamble. The first fix could wait on an unfinished frame. The final version passed 30 TCP split points and rechecks the IC-7760 transmit permit after the last drain. Passed 58 focused tests, 400 repetitions, 20,480 mode and 131,140 frequency comparisons, the workspace and release checks. CI-V has no transaction ID. A delayed response arriving after the empty-buffer check remains indistinguishable from a new one.
+- **20 Dec, hosted checks and overlap.** All ten checks passed on #101, #154 and #156. Of 5,565 branch pairs through #157, 76 have textual conflicts and seven of those involve only documentation. Keep the source’s unverified-retune flag when combining #157 with #70’s cancellation and #129’s mono input handling. Against the 17 pre-existing PRs the only new file conflict remains #112 with #45.
 
 ## Next
 
-Finish the IC-705 and saved band checks. Continue independent verification of the CLI output, reporter timing, smoke cleanup, SoapySDR settling and QRZ paths.
+Run the standalone Linux desktop smoke path after its full suite. Finish the CLI band revision, rerun CLI output cancellation and check PSK Reporter timing. Verify hidden JS8Call and custom filter behavior with saved Kiwi profiles.
