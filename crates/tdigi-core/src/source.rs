@@ -5,7 +5,7 @@ use crate::{
 use num_complex::Complex32;
 use std::{
     fs::File,
-    io::{self, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::{TcpStream, ToSocketAddrs},
     path::Path,
     sync::Arc,
@@ -156,6 +156,7 @@ impl FileFormat {
 pub struct FileSource {
     reader: BufReader<File>,
     info: SourceInfo,
+    clock_limit: u64,
     format: FileFormat,
     next_index: u64,
     raw: Vec<u8>,
@@ -172,15 +173,13 @@ pub(crate) fn replay_utc(start: OffsetDateTime) -> Result<OffsetDateTime> {
         .ok_or_else(|| REPLAY_CLOCK_ERROR.into())
 }
 
-fn check_replay_clock(info: SourceInfo, samples: u64) -> Result<()> {
-    let last = i128::from(samples.saturating_sub(1));
+fn replay_sample_limit(info: SourceInfo) -> Result<u64> {
     let end =
-        info.start_utc.unix_timestamp_nanos() + last * 1_000_000_000 / i128::from(info.rate_hz);
-    let end = OffsetDateTime::from_unix_timestamp_nanos(end).map_err(|_| REPLAY_CLOCK_ERROR)?;
-    if end.year() > 9999 {
-        return Err(REPLAY_CLOCK_ERROR.into());
-    }
-    Ok(())
+        time::macros::datetime!(9999-12-31 23:59:59 UTC).unix_timestamp_nanos() + 1_000_000_000;
+    let remaining = u128::try_from(end - info.start_utc.unix_timestamp_nanos())?;
+    // Sample zero starts at the anchor. Count every sample starting before the exclusive end.
+    let samples = (remaining * u128::from(info.rate_hz)).div_ceil(1_000_000_000);
+    Ok(u64::try_from(samples)?)
 }
 
 impl FileSource {
@@ -204,10 +203,14 @@ impl FileSource {
         {
             return Err("trailing partial IQ sample".into());
         }
-        check_replay_clock(info, metadata.len() / format.bytes_per_sample() as u64)?;
+        let clock_limit = replay_sample_limit(info)?;
+        if metadata.len() / format.bytes_per_sample() as u64 > clock_limit {
+            return Err(REPLAY_CLOCK_ERROR.into());
+        }
         Ok(Self {
             reader: BufReader::new(file),
             info,
+            clock_limit,
             format,
             next_index: 0,
             raw: vec![0; BLOCK_SAMPLES * format.bytes_per_sample()],
@@ -228,7 +231,19 @@ impl IqSource for FileSource {
     }
 
     fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>> {
-        let Some(count) = fill_block(&mut self.reader, &mut self.raw, cancel, None)? else {
+        // A growing file can cross the UTC boundary in the middle of a block.
+        // Keep the valid prefix and leave any excess buffered for the next read.
+        let remaining = self.clock_limit - self.next_index;
+        if remaining == 0 {
+            if !cancel.is_cancelled() && !self.reader.fill_buf()?.is_empty() {
+                return Err(REPLAY_CLOCK_ERROR.into());
+            }
+            return Ok(None);
+        }
+        let available = remaining.saturating_mul(self.format.bytes_per_sample() as u64);
+        let len = available.min(self.raw.len() as u64) as usize;
+        let buffer = &mut self.raw[..len];
+        let Some(count) = fill_block(&mut self.reader, buffer, cancel, None)? else {
             return Ok(None);
         };
         if count == 0 {
@@ -242,10 +257,7 @@ impl IqSource for FileSource {
             .chunks_exact(bytes_per_sample)
             .map(|bytes| self.format.decode(bytes))
             .collect::<Result<Vec<_>>>()?;
-        let block = make_block(&mut self.next_index, samples)?;
-        // A recording can grow after the initial metadata check.
-        check_replay_clock(self.info, self.next_index)?;
-        Ok(Some(block))
+        make_block(&mut self.next_index, samples).map(Some)
     }
 }
 
@@ -699,6 +711,51 @@ mod tests {
             file.as_file().set_len((12_001 * bytes) as u64).unwrap();
             assert!(FileSource::open(file.path(), format, info).is_err());
             assert!(source.read_block(&Cancel::default()).is_err());
+        }
+    }
+
+    #[test]
+    fn replay_clock_growth_keeps_the_last_in_range_samples_before_the_error() {
+        for (format, width) in [(FileFormat::S16le, 4), (FileFormat::Cf32le, 8)] {
+            for (rate_hz, start_utc, length) in [
+                (12_000, datetime!(9999-12-31 23:59:45 UTC), 180_000),
+                (12_050, datetime!(9999-12-31 23:59:59.5 UTC), 6_025),
+                (3_200_000, datetime!(9999-12-31 23:59:59.999999687 UTC), 2),
+                (3_200_000, datetime!(9999-12-31 23:59:59.999999688 UTC), 1),
+            ] {
+                let info = SourceInfo {
+                    rate_hz,
+                    start_utc,
+                    ..info()
+                };
+                let file = write_file(&vec![0; length * width]);
+                let mut source = FileSource::open(file.path(), format, info).unwrap();
+                let cancel = Cancel::new();
+                let mut received = 0;
+                if length > BLOCK_SAMPLES {
+                    let first = source.read_block(&cancel).unwrap().unwrap();
+                    assert_eq!(first.first_index, 0);
+                    received += first.samples.len();
+                }
+                file.as_file()
+                    .set_len(((length + 1) * width) as u64)
+                    .unwrap();
+                assert!(FileSource::open(file.path(), format, info).is_err());
+                while received < length {
+                    let block = source.read_block(&cancel).unwrap().unwrap();
+                    assert_eq!(block.first_index, received as u64);
+                    assert!(!block.samples.is_empty());
+                    received += block.samples.len();
+                }
+                assert_eq!(received, length);
+                for interactive in [false, true] {
+                    source.set_interactive(interactive);
+                    let err = source.read_block(&cancel).unwrap_err();
+                    assert!(err.to_string().contains("UTC date range"));
+                }
+                cancel.cancel();
+                assert!(source.read_block(&cancel).unwrap().is_none());
+            }
         }
     }
 
