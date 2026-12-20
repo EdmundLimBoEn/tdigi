@@ -715,18 +715,20 @@ impl Js8Backend {
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[cfg(unix)]
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        crate::test_script::write(&path, format!("#!/bin/sh\n{body}\n"));
+        path
+    }
+
     #[cfg(unix)]
     #[test]
     fn both_helper_interfaces_must_qualify() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let script = |name, body: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
         let decoder = script(
+            dir.path(),
             "js8",
             r#"if test "$1" = "-h"; then
 echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats'
@@ -735,8 +737,8 @@ echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   '
 echo '<DecodeFinished>   1'
 fi"#,
         );
-        let text = script("text", "echo 'tdigi-js8-text 2.2.0 protocol 2'");
-        let wrong = script("wrong", "echo incompatible");
+        let text = script(dir.path(), "text", "echo 'tdigi-js8-text 2.2.0 protocol 2'");
+        let wrong = script(dir.path(), "wrong", "echo incompatible");
         assert!(qualify(decoder.clone(), text.clone()).is_ok());
         assert!(qualify(wrong.clone(), text).is_err());
         assert!(qualify(decoder, wrong).is_err());
@@ -1074,15 +1076,9 @@ fi"#,
     #[cfg(unix)]
     #[test]
     fn nearby_cq_and_heartbeat_do_not_block_a_join_in_decode_slot() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let script = |name: &str, body: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
         let decoder = script(
+            dir.path(),
             "js8",
             r#"for wav do :; done
 stamp=${wav#*_}
@@ -1102,6 +1098,7 @@ printf '%s  -5  0.0 %s A  %s         %s   \n' "$stamp" "$df" "$token" "$flags"
 printf '%s\n' '<DecodeFinished>   2'"#,
         );
         let text = script(
+            dir.path(),
             "text",
             r#"case "$3" in
   DATA00000001) printf '%s\n' '{"kind":4,"message":"HELLO ","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
@@ -1208,15 +1205,9 @@ esac"#,
     #[cfg(unix)]
     #[test]
     fn checksum_rejection_is_not_a_public_decode() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let script = |name: &str, body: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
         let decoder = script(
+            dir.path(),
             "js8",
             r#"wav=
 for arg in "$@"; do wav=$arg; done
@@ -1229,6 +1220,7 @@ case "$wav" in
 esac"#,
         );
         let text = script(
+            dir.path(),
             "text",
             r#"if [ "$1" = "--verify" ]; then exit 0; fi
 case "$3" in

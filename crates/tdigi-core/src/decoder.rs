@@ -563,7 +563,6 @@ fn appimage_paths_exclude_gui_and_empty_entries() {
 #[cfg(all(test, target_os = "linux"))]
 #[test]
 fn appimage_fallback_child_uses_host_modules() {
-    use std::os::unix::fs::PermissionsExt;
     // A separate test process prevents environment changes from affecting
     // other concurrently running tests.
     if env::var_os("TDIGI_TEST_FALLBACK_CHILD").is_some() {
@@ -588,7 +587,7 @@ fn appimage_fallback_child_uses_host_modules() {
     let gui = root.join("usr/lib");
     let host = dir.path().join("host");
     let fallback = dir.path().join("jt9");
-    fs::write(
+    crate::test_script::write(
         &fallback,
         format!(
             r#"#!/bin/sh
@@ -612,9 +611,7 @@ echo host-only
 "#,
             host = host.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&fallback, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let mixed = env::join_paths([&gui, &host]).unwrap();
     let result = Command::new(env::current_exe().unwrap())
         .args([
@@ -965,11 +962,8 @@ mod tests {
 
     #[cfg(unix)]
     fn fake_decoder(dir: &Path, script: &str) -> Jt9Backend {
-        use std::os::unix::fs::PermissionsExt;
-
         let exe = dir.join("fake decoder with spaces");
-        fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_script::write(&exe, format!("#!/bin/sh\n{script}\n"));
         Jt9Backend::new(&exe, "ft8".into(), 0).unwrap()
     }
 
@@ -984,14 +978,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn configured_depth_reaches_jt9_for_both_digital_modes() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         for mode in [Mode::Ft8, Mode::Ft4] {
             for (depth, expected) in [(Depth::Fast, "1"), (Depth::Normal, "2"), (Depth::Deep, "3")]
             {
                 let exe = dir.path().join(format!("decoder-{mode}-{expected}"));
-                fs::write(&exe, format!("#!/bin/sh\ntest \"$6\" = -d && test \"$7\" = {expected} || exit 12\necho '<DecodeFinished> 0 0 0'\n")).unwrap();
-                fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+                crate::test_script::write(
+                    &exe,
+                    format!(
+                        "#!/bin/sh\ntest \"$6\" = -d && test \"$7\" = {expected} || exit 12\necho '<DecodeFinished> 0 0 0'\n"
+                    ),
+                );
                 let mut backend =
                     Jt9Backend::with_depth(&exe, "slice".into(), 14_074_000, mode, depth).unwrap();
                 let slot = Slot {

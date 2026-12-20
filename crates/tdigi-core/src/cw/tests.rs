@@ -384,7 +384,6 @@ fn failed_decoder_does_not_cancel_another_receiver() {
         multichannel::{ChannelEvent, ChannelIdentity, DecodeChannel, run_channels},
     };
     use std::{
-        os::unix::fs::PermissionsExt,
         sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -414,8 +413,7 @@ fn failed_decoder_does_not_cancel_another_receiver() {
 
     let temp = tempfile::tempdir().unwrap();
     let decoder = temp.path().join("jt9-fails");
-    std::fs::write(&decoder, "#!/bin/sh\nexit 1\n").unwrap();
-    std::fs::set_permissions(&decoder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_script::write(&decoder, "#!/bin/sh\nexit 1\n");
     let info = SourceInfo {
         rate_hz: RATE,
         rf_center_hz: 7_000_000,
@@ -768,7 +766,7 @@ fn reacquires_tone_and_timing_between_stations() {
 #[cfg(unix)]
 #[test]
 fn paused_live_cw_consumer_does_not_stall_ft8() {
-    use std::{fs, os::unix::fs::PermissionsExt, sync::mpsc, thread, time::Duration as Wait};
+    use std::{sync::mpsc, thread, time::Duration as Wait};
 
     struct LiveSource {
         samples: Vec<Complex32>,
@@ -835,7 +833,7 @@ fn paused_live_cw_consumer_does_not_stall_ft8() {
 
     let dir = tempfile::tempdir().unwrap();
     let jt9 = dir.path().join("jt9");
-    fs::write(
+    crate::test_script::write(
         &jt9,
         r#"#!/bin/sh
 for wav do :; done
@@ -847,9 +845,7 @@ while test "$i" -lt 65; do
 done
 echo '<DecodeFinished> 0 65 0'
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&jt9, fs::Permissions::from_mode(0o700)).unwrap();
+    );
 
     let expected = "E".repeat(260);
     let samples = iq(&expected, 40., OFFSET as f32 + 700., f32::INFINITY, 0.);
