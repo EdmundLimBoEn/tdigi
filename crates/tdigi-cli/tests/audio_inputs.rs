@@ -110,6 +110,7 @@ fn alsa_inspection_preserves_listed_ids_and_direction() {
         namehint.pcm.1 "alias:CARD=USB,DEV=0|TDIGI alias|IOIDInput"
         namehint.pcm.2 "sink|Playback only|IOIDOutput"
         namehint.pcm.3 "alias:CARD=USB|Playback only|IOIDOutput"
+        namehint.pcm.4 "alias:CARD=OTHER,DEV=0|Another input|IOIDInput"
         "#,
     ).unwrap();
     let run = |args: &[&str]| {
@@ -131,6 +132,8 @@ fn alsa_inspection_preserves_listed_ids_and_direction() {
     for id in [
         card["audio_device"].as_str().unwrap(),
         "alsa:alias:USB,0",
+        "alsa:alias:OTHER,0",
+        "alsa:alias:CARD=OTHER,DEV=0",
         "default",
     ] {
         let result = run(&["--audio-input-info", id]);
@@ -140,8 +143,13 @@ fn alsa_inspection_preserves_listed_ids_and_direction() {
         assert_eq!(info["rate"], 48_000);
         assert_eq!(info["channels"], 2);
     }
-    // Canonicalizing the second output ID would silently select the input at DEV=0.
-    for id in ["alsa:sink", "alsa:alias:CARD=USB"] {
+    // Adding DEV=0 can select another input when the named ID is absent or output-only.
+    for id in [
+        "alsa:sink",
+        "alsa:alias:CARD=USB",
+        "alsa:alias:CARD=OTHER",
+        "ALSA:alias:CARD=OTHER",
+    ] {
         let sink = run(&["--audio-input-info", id]);
         assert_eq!(sink.status.code(), Some(1), "{sink:?}");
         assert!(sink.stdout.is_empty());
