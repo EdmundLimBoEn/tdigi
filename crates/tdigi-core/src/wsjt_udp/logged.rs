@@ -65,7 +65,8 @@ pub fn adif_mode(mode: Mode) -> (&'static str, Option<&'static str>) {
         Mode::Cw => ("CW", None),
         Mode::Rtty => ("RTTY", None),
         Mode::Psk31 => ("PSK", Some("PSK31")),
-        Mode::Olivia | Mode::Olivia16 => ("OLIVIA", None),
+        Mode::Olivia => ("OLIVIA", Some("OLIVIA 8/500")),
+        Mode::Olivia16 => ("OLIVIA", Some("OLIVIA 16/500")),
         Mode::Js8 | Mode::Js8Fast | Mode::Js8Turbo | Mode::Js8Slow => ("MFSK", Some("JS8")),
     }
 }
@@ -73,6 +74,7 @@ pub fn adif_mode(mode: Mode) -> (&'static str, Option<&'static str>) {
 /// Mode name as WSJT-X writes it in Status and QSO Logged.
 pub fn wsjtx_mode(mode: Mode) -> &'static str {
     match adif_mode(mode) {
+        ("OLIVIA", _) => "OLIVIA",
         (_, Some(sub)) => sub,
         (main, None) => main,
     }
@@ -240,6 +242,35 @@ mod tests {
             assert_eq!(row.mode, expected);
             assert_eq!(row.grid.as_deref(), Some("PM95"));
             assert_eq!(row.dxcc, Some(339));
+        }
+    }
+
+    #[test]
+    fn olivia_profiles_survive_logged_adif_without_changing_the_type5_mode() {
+        let countries = CountryFile::bundled();
+        let mut store = crate::awards::AwardStore::default();
+        for (mode, tag) in [
+            (Mode::Olivia, "<mode:6>OLIVIA <submode:12>OLIVIA 8/500 "),
+            (Mode::Olivia16, "<mode:6>OLIVIA <submode:13>OLIVIA 16/500 "),
+        ] {
+            let contact = qso(mode);
+            let logged = encode("TDIGI", &contact.message()).unwrap();
+            let mut expected = 14_075_512u64.to_be_bytes().to_vec();
+            expected.extend(b"\0\0\0\x06OLIVIA");
+            assert!(logged.windows(expected.len()).any(|w| w == expected));
+
+            let text = contact.adif("0.1.0");
+            assert!(text.contains(tag), "{text}");
+            let packet = encode("TDIGI", &Message::LoggedAdif(text)).unwrap();
+            // Magic, schema, message type, five-byte client ID and text length.
+            let payload = std::str::from_utf8(&packet[25..]).unwrap();
+            store
+                .merge(adif::parse(payload, &countries).unwrap())
+                .unwrap();
+        }
+        assert_eq!(store.qsos().count(), 2);
+        for mode in ["OLIVIA 8/500", "OLIVIA 16/500", "Olivia"] {
+            assert!(store.index().status(339, "20m", mode).band_mode_worked);
         }
     }
 

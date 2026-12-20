@@ -69,6 +69,21 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
     Ok(records)
 }
 
+// ADIF 3.1.6 submodes with separators outside the ordinary mode alphabet.
+// Keep the full value in the contact key, even when the receiver queries
+// the parent mode (for example, Olivia at either tone count).
+pub(crate) fn extended_submode_parent(mode: &str) -> Option<&'static str> {
+    match mode {
+        "OLIVIA 4/125" | "OLIVIA 4/250" | "OLIVIA 8/250" | "OLIVIA 8/500" | "OLIVIA 16/500"
+        | "OLIVIA 16/1000" | "OLIVIA 32/1000" => Some("OLIVIA"),
+        "JT9E FAST" | "JT9F FAST" | "JT9G FAST" | "JT9H FAST" => Some("JT9"),
+        "SCAMP_FAST" | "SCAMP_SLOW" | "SCAMP_VSLOW" => Some("FSK"),
+        "SCAMP_OO" | "SCAMP_OO_SLW" => Some("MTONE"),
+        "VARA HF" | "VARA SATELLITE" | "VARA FM 1200" | "VARA FM 9600" => Some("DYNAMIC"),
+        _ => None,
+    }
+}
+
 fn to_qso(fields: &HashMap<String, String>, countries: &CountryFile) -> crate::Result<Qso> {
     let required = |name: &str| {
         fields
@@ -82,11 +97,17 @@ fn to_qso(fields: &HashMap<String, String>, countries: &CountryFile) -> crate::R
         Some(code) => Some(code.parse::<u16>()?),
         None => countries.lookup(&call).and_then(|entity| entity.dxcc_code),
     };
-    let mode = fields
-        .get("SUBMODE")
-        .filter(|v| !v.is_empty())
-        .cloned()
-        .unwrap_or(required("MODE")?);
+    let main = required("MODE")?;
+    let submode = fields.get("SUBMODE").filter(|v| !v.is_empty());
+    let mode = submode.unwrap_or(&main);
+    // Check the new spellings before the award key drops the parent mode.
+    if mode.len() <= 32
+        && mode.contains([' ', '_'])
+        && let Some(parent) = extended_submode_parent(&mode.to_ascii_uppercase())
+        && !parent.eq_ignore_ascii_case(&main)
+    {
+        return Err("ADIF submode does not match the contact mode".into());
+    }
     let band = match fields.get("BAND").filter(|v| !v.is_empty()) {
         Some(band) => band.clone(),
         None => band_from_frequency(&required("FREQ")?)
@@ -105,7 +126,7 @@ fn to_qso(fields: &HashMap<String, String>, countries: &CountryFile) -> crate::R
         date: required("QSO_DATE")?,
         time: required("TIME_ON")?,
         band,
-        mode,
+        mode: submode.cloned().unwrap_or(main),
         dxcc,
         confirmed,
         state: fields.get("STATE").cloned(),
@@ -197,6 +218,23 @@ mod tests {
         store.merge(contacts).unwrap();
         assert!(store.status(291, "20M", "FT8").band_mode_confirmed);
         assert!(!store.status(381, "20M", "FT8").entity_worked);
+    }
+
+    #[test]
+    fn separated_submodes_must_match_the_declared_mode() {
+        let countries = CountryFile::bundled();
+        let prefix = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m";
+        let valid = format!("{prefix}<MODE:6>olivia<SUBMODE:12>Olivia 8/500<EOR>");
+        assert_eq!(parse(&valid, &countries).unwrap()[0].mode, "Olivia 8/500");
+        for invalid in [
+            "<MODE:3>FT8<SUBMODE:12>OLIVIA 8/500",
+            "<MODE:12>OLIVIA 8/500",
+            "<MODE:3>FSK<SUBMODE:8>SCAMP_OO",
+            "<MODE:3>JT9<SUBMODE:7>VARA HF",
+        ] {
+            let input = format!("{valid}{prefix}{invalid}<QSL_RCVD:1>Y<EOR>");
+            assert!(parse_records(&input, &countries).is_err(), "{invalid}");
+        }
     }
 
     #[test]
