@@ -94,6 +94,11 @@ target and multicast TTL before announcing the new configuration. Changing
 only the TTL keeps the client IDs and refreshes Heartbeat and Status with
 the new TTL.
 
+If a KiwiSDR disconnects during a multi-receiver session, TDIGI sends Close
+for that receiver’s active clients after its queued decodes. Other receivers
+keep their client IDs and dials. The configured ID stays available for logging,
+and a reconnected receiver can reuse a free ID with fresh Status.
+
 Each client starts with a Heartbeat. If the first one fails locally,
 TDIGI skips that client's dependent packets and tries the Heartbeat again
 on the next event for that client or the next periodic refresh. If TDIGI

@@ -129,10 +129,10 @@ impl Planner {
 
     pub fn clients(&self) -> Vec<String> {
         let mut ids: Vec<_> = self.identities.iter().map(|i| i.id.clone()).collect();
-        if ids.is_empty()
-            && let Some(config) = &self.config
+        if let Some(config) = &self.config
+            && !ids.contains(&config.client_id)
         {
-            ids.push(config.client_id.clone());
+            ids.insert(0, config.client_id.clone());
         }
         ids
     }
@@ -204,6 +204,30 @@ impl Planner {
         out
     }
 
+    fn end_receiver(&mut self, id: usize, keep_base: bool) -> Vec<Outgoing> {
+        let mut out = Vec::new();
+        let Some(config) = &self.config else {
+            return out;
+        };
+        let prefix = format!("kiwi{}-", id + 1);
+        let mut closed_base = false;
+        self.identities.retain(|identity| {
+            if !identity.slice.starts_with(&prefix) {
+                return true;
+            }
+            if self.heartbeats.remove(&identity.id).is_some() {
+                out.push(config.outgoing(identity.id.clone(), Message::Close));
+            }
+            closed_base |= identity.id == config.client_id;
+            false
+        });
+        // The configured ID remains available for logging while no slice owns it.
+        if closed_base && keep_base {
+            self.queue_heartbeat(&config.client_id.clone(), false, &mut out);
+        }
+        out
+    }
+
     fn identity(&mut self, slice: &str, dial_hz: u64, mode: Mode) -> Option<usize> {
         let config = self.config.as_ref()?;
         encode::status_mode(mode)?;
@@ -213,10 +237,13 @@ impl Planner {
             identity.mode = mode;
             return Some(index);
         }
-        let id = match self.identities.len() {
-            0 => config.client_id.clone(),
-            n => format!("{}-{}", config.client_id, n + 1),
-        };
+        // A disconnected receiver can leave holes. Keep the other IDs stable.
+        let mut id = config.client_id.clone();
+        let mut suffix = 2;
+        while self.identities.iter().any(|identity| identity.id == id) {
+            id = format!("{}-{suffix}", config.client_id);
+            suffix += 1;
+        }
         self.identities.push(Identity {
             slice: slice.to_owned(),
             id,
@@ -419,6 +446,7 @@ enum Command {
     Configure(Option<Config>),
     Begin(bool),
     End,
+    EndReceiver(usize),
     Slice(PendingSlice),
     Decode(Box<Decode>),
     Logged(Box<LoggedQso>),
@@ -482,6 +510,7 @@ impl Outbox {
         self.listener_generation = self.listener_generation.wrapping_add(1);
         self.status.clients.clear();
         let mut boundary = None;
+        let mut ended = Vec::new();
         let mut slices: Vec<PendingSlice> = Vec::new();
         for queued in self.commands.drain(..) {
             let update = match queued {
@@ -489,7 +518,22 @@ impl Outbox {
                 Command::Begin(_) | Command::End => {
                     self.status.dropped += slices.iter().filter(|s| !s.from_decode).count() as u64;
                     slices.clear();
+                    ended.clear();
                     boundary = Some(queued);
+                    continue;
+                }
+                Command::EndReceiver(id) => {
+                    let prefix = format!("kiwi{}-", id + 1);
+                    slices.retain(|s| {
+                        let retired = s.name.starts_with(&prefix);
+                        if retired && !s.from_decode {
+                            self.status.dropped += 1;
+                        }
+                        !retired
+                    });
+                    if enabled && boundary.is_none() && !ended.contains(&id) {
+                        ended.push(id);
+                    }
                     continue;
                 }
                 Command::Slice(slice) if enabled => slice,
@@ -518,6 +562,9 @@ impl Outbox {
                 slices.push(update);
             }
         }
+        // Retire the old planner's identities before carrying its active slices to the new listener.
+        self.commands
+            .extend(ended.into_iter().map(Command::EndReceiver));
         self.close_first |= !enabled || boundary.is_some();
         (boundary, slices)
     }
@@ -547,6 +594,21 @@ impl Outbox {
             }
             Command::Begin(_) | Command::End => self.queue_control(command),
             _ if self.config.is_none() => return Err(OUTPUT_OFF),
+            Command::EndReceiver(id) => {
+                // A disconnect follows accepted decodes even when the data queue is full.
+                // Coalesce repeats until the receiver contributes another slice or decode.
+                let prefix = format!("kiwi{}-", id + 1);
+                for item in self.commands.iter().rev() {
+                    match item {
+                        Command::EndReceiver(old) if *old == id => return Ok(()),
+                        Command::Begin(_) | Command::End => return Ok(()),
+                        Command::Slice(s) if s.name.starts_with(&prefix) => break,
+                        Command::Decode(d) if d.slice.starts_with(&prefix) => break,
+                        _ => {}
+                    }
+                }
+                self.commands.push_back(command);
+            }
             _ if self.commands.len() >= QUEUE => {
                 self.status.dropped += 1;
                 return Err(QUEUE_FULL);
@@ -654,6 +716,10 @@ impl Broadcaster {
         let _ = self.submit(Command::End);
     }
 
+    pub fn end_receiver(&self, id: usize) {
+        let _ = self.submit(Command::EndReceiver(id));
+    }
+
     /// Feed one session event to the output worker.
     pub fn on_event(&self, event: &tdigi_core::session::SessionEvent) {
         use tdigi_core::session::{ReceiveRecord, SessionEvent};
@@ -724,6 +790,11 @@ fn run(mut planner: Planner, wake: Receiver<()>, outbox: Arc<Mutex<Outbox>>, int
             }
             Ok(Command::Begin(live)) => (planner.begin_session(live), false),
             Ok(Command::End) => (planner.end_session(), false),
+            Ok(Command::EndReceiver(id)) => {
+                let keep_base =
+                    Config::same_listener(&planner.config, &outbox.lock().unwrap().config);
+                (planner.end_receiver(id, keep_base), false)
+            }
             Ok(Command::Slice(slice)) => {
                 (planner.slice(&slice.name, slice.dial_hz, slice.mode), false)
             }
