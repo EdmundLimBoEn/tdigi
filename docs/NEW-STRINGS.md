@@ -751,6 +751,18 @@ slice ID, attempt number, retry delay, sample rate, receiver address, RF context
 records and session counters. These are diagnostics, not receive controls.
 Historical key tables above now omit the obsolete untranslated-key prefix.
 
+## CLI slice status
+
+| Where | Working English | Context |
+| --- | --- | --- |
+| `--slice-status` | Show slice state changes on stderr | Optional for `m1 replay` and `m1 live`. |
+| Slice state | `slice status: "{slice}" {mode} dial={frequency} Hz epoch={epoch} ({state})` | One line per delivered state. Includes the existing mode profile when available, such as `JS8Call (Fast)`. |
+| WebSDR receiver | `url=[redacted]`, `kiwi{number}` | Startup and connection labels with slice status enabled. |
+| State labels | Capturing, Gap, Capture ended, Outside usable span, Centre unverified | Current capture state for the named slice. |
+| Field markers | `…`, `[redacted]`, `kiwi{number}-[redacted]` | Long text is shortened. Recognized URLs and credential fields are hidden. Receiver numbers remain visible on status and warning lines. |
+| Capture totals | `capture: samples={received} lost_samples={measured loss} overflows={overflows} unknown_gaps={gaps of unknown length}` | Final input counters with slice status enabled. |
+| Multi-Kiwi warnings | `warning: {diagnostic}` | Reuses the single-receiver warning text with or without the flag. With slice status on, the existing SWL summary also covers multi-Kiwi. |
+
 ## Decode visibility and DX information
 
 Working English placeholders for the new advanced settings, decode headings, tooltip, CLI flags, and validation.
