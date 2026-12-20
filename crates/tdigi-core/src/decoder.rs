@@ -3,7 +3,7 @@ use std::{
     env, fmt, fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -13,6 +13,7 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 const STDOUT_LIMIT: usize = 128 * 1024;
 const STDERR_LIMIT: usize = 8 * 1024;
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(250);
+const PIPE_DRAIN_ERROR: &str = "decoder output pipes did not close after process tree termination";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -330,19 +331,28 @@ pub(crate) fn run_decoder(
         .stderr(Stdio::piped());
     #[cfg(target_os = "linux")]
     isolate_host_decoder(&mut command, executable);
-    let (mut child, mut tree) = ProcessTree::spawn(&mut command)
+    let (child, tree) = ProcessTree::spawn(&mut command)
         .map_err(|error| format!("could not start {}: {error}", executable.display()))?;
-    // Drain both pipes concurrently: waiting on a full child pipe would deadlock.
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
+    collect_decoder(child, tree, timeout, cancel)
+}
+
+fn collect_decoder(
+    mut child: Child,
+    mut tree: ProcessTree,
+    timeout: Duration,
+    cancel: &Cancel,
+) -> Result<String> {
     #[cfg(unix)]
-    let pipes = {
-        use std::os::fd::AsFd;
-        // Keep the read ends valid for the deadline check even if a reader exits.
-        [stdout.as_fd(), stderr.as_fd()].map(|fd| fd.try_clone_to_owned())
+    let mut pipes = DecoderPipes::default();
+    #[cfg(windows)]
+    let (stdout_reader, stderr_reader) = {
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        (
+            thread::spawn(move || read_bounded(stdout, STDOUT_LIMIT)),
+            thread::spawn(move || read_bounded(stderr, STDERR_LIMIT)),
+        )
     };
-    let stdout_reader = thread::spawn(move || read_bounded(stdout, STDOUT_LIMIT));
-    let stderr_reader = thread::spawn(move || read_bounded(stderr, STDERR_LIMIT));
     let start = Instant::now();
     let completion: Result<()> = loop {
         match tree.has_exited(&mut child) {
@@ -356,6 +366,11 @@ pub(crate) fn run_decoder(
         if start.elapsed() >= timeout {
             break Err(format!("decoder timed out after {:?}", timeout).into());
         }
+        #[cfg(unix)]
+        if let Err(error) = pipes.poll(&mut child, false) {
+            break Err(error);
+        }
+        #[cfg(windows)]
         thread::sleep(Duration::from_millis(10));
     };
     if tree.reaped() {
@@ -372,49 +387,45 @@ pub(crate) fn run_decoder(
     }
     let status = child.wait()?;
     let deadline = Instant::now() + PIPE_DRAIN_GRACE;
+    #[cfg(windows)]
     while !(stdout_reader.is_finished() && stderr_reader.is_finished()) && Instant::now() < deadline
     {
         thread::sleep(Duration::from_millis(5));
     }
     completion?;
     terminated?;
-    let drained = stdout_reader.is_finished() && stderr_reader.is_finished();
-    // An unscheduled reader can still have buffered output to collect. Once both
-    // writers are gone, joining cannot block on a surviving descendant.
     #[cfg(unix)]
-    let drained = drained
-        || pipes.iter().all(|pipe| {
-            use std::os::fd::AsRawFd;
-            let Ok(pipe) = pipe else { return false };
-            let mut poll = libc::pollfd {
-                fd: pipe.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: the owned descriptor and pollfd are live for the call.
-            unsafe { libc::poll(&mut poll, 1, 0) == 1 && poll.revents & libc::POLLHUP != 0 }
-        });
-    if !drained {
-        return Err("decoder output pipes did not close after process tree termination".into());
-    }
-    let stdout = stdout_reader
-        .join()
-        .map_err(|_| "decoder stdout reader panicked")??;
-    let stderr = stderr_reader
-        .join()
-        .map_err(|_| "decoder stderr reader panicked")??;
+    let (stdout, stderr) = {
+        while child.stdout.is_some() || child.stderr.is_some() {
+            pipes.poll(&mut child, Instant::now() >= deadline)?;
+        }
+        (pipes.stdout, pipes.stderr)
+    };
+    #[cfg(windows)]
+    let (stdout, stderr) = {
+        if !(stdout_reader.is_finished() && stderr_reader.is_finished()) {
+            return Err(PIPE_DRAIN_ERROR.into());
+        }
+        let stdout = stdout_reader
+            .join()
+            .map_err(|_| "decoder stdout reader panicked")??;
+        let stderr = stderr_reader
+            .join()
+            .map_err(|_| "decoder stderr reader panicked")??;
+        (stdout, stderr)
+    };
     if !status.success() {
         return Err(format!(
             "decoder exited with {status}: {}{}",
-            String::from_utf8_lossy(&stderr.0),
-            if stderr.1 { " [truncated]" } else { "" }
+            String::from_utf8_lossy(&stderr.bytes),
+            if stderr.truncated { " [truncated]" } else { "" }
         )
         .into());
     }
-    if stdout.1 {
+    if stdout.truncated {
         return Err("decoder stdout exceeded its limit".into());
     }
-    Ok(String::from_utf8(stdout.0)?)
+    Ok(String::from_utf8(stdout.bytes)?)
 }
 
 #[cfg(target_os = "linux")]
@@ -648,19 +659,107 @@ echo host-only
     );
 }
 
-fn read_bounded(mut reader: impl Read, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
-    let mut bytes = Vec::new();
-    let mut buf = [0u8; 4096];
-    let mut truncated = false;
-    loop {
-        let count = reader.read(&mut buf)?;
+#[derive(Default)]
+struct PipeOutput {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+impl PipeOutput {
+    fn read_chunk(&mut self, pipe: &mut Option<impl Read>, limit: usize) -> std::io::Result<()> {
+        #[cfg(unix)]
+        use std::io::ErrorKind::{Interrupted, WouldBlock};
+
+        let Some(reader) = pipe else { return Ok(()) };
+        let mut buf = [0u8; 4096];
+        let count = match reader.read(&mut buf) {
+            #[cfg(unix)]
+            Err(error) if matches!(error.kind(), Interrupted | WouldBlock) => return Ok(()),
+            result => result?,
+        };
         if count == 0 {
-            return Ok((bytes, truncated));
+            *pipe = None;
+            return Ok(());
         }
-        let keep = count.min(limit - bytes.len());
-        bytes.extend_from_slice(&buf[..keep]);
-        truncated |= keep < count;
+        let keep = count.min(limit - self.bytes.len());
+        self.bytes.extend_from_slice(&buf[..keep]);
+        self.truncated |= keep < count;
+        Ok(())
     }
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct DecoderPipes {
+    stdout: PipeOutput,
+    stderr: PipeOutput,
+    nonblocking: bool,
+}
+
+#[cfg(unix)]
+impl DecoderPipes {
+    fn poll(&mut self, child: &mut Child, expired: bool) -> Result<()> {
+        use std::os::fd::AsRawFd;
+
+        let mut pipes = [
+            child.stdout.as_ref().map(AsRawFd::as_raw_fd),
+            child.stderr.as_ref().map(AsRawFd::as_raw_fd),
+        ]
+        .map(|fd| libc::pollfd {
+            fd: fd.unwrap_or(-1),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        if !self.nonblocking {
+            for pipe in pipes.iter().filter(|pipe| pipe.fd >= 0) {
+                // SAFETY: child owns these read ends. Stale readiness must never block a read.
+                let flags = unsafe { libc::fcntl(pipe.fd, libc::F_GETFL) };
+                if flags == -1
+                    || unsafe { libc::fcntl(pipe.fd, libc::F_SETFL, flags | libc::O_NONBLOCK) }
+                        == -1
+                {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+            }
+            self.nonblocking = true;
+        }
+        let wait_ms = if expired { 0 } else { 10 };
+        // SAFETY: child owns both read ends. poll ignores negative descriptors after EOF.
+        if unsafe { libc::poll(pipes.as_mut_ptr(), pipes.len() as _, wait_ms) } < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                return Ok(());
+            }
+            return Err(error.into());
+        }
+        // POLLHUP can accompany unread bytes. Once all writers are gone, drain those
+        // bytes even if we were descheduled past the deadline.
+        if expired
+            && pipes
+                .iter()
+                .any(|p| p.fd >= 0 && p.revents & libc::POLLHUP == 0)
+        {
+            return Err(PIPE_DRAIN_ERROR.into());
+        }
+        // One read per ready pipe keeps cancellation responsive even under continuous output.
+        if pipes[0].revents != 0 {
+            self.stdout.read_chunk(&mut child.stdout, STDOUT_LIMIT)?;
+        }
+        if pipes[1].revents != 0 {
+            self.stderr.read_chunk(&mut child.stderr, STDERR_LIMIT)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(windows, test))]
+fn read_bounded(reader: impl Read, limit: usize) -> std::io::Result<PipeOutput> {
+    let mut output = PipeOutput::default();
+    let mut reader = Some(reader);
+    while reader.is_some() {
+        output.read_chunk(&mut reader, limit)?;
+    }
+    Ok(output)
 }
 
 #[cfg(unix)]
@@ -958,9 +1057,174 @@ mod tests {
     #[test]
     fn bounded_read_drains_even_after_limit() {
         let input = vec![b'x'; 12_345];
-        let (kept, truncated) = read_bounded(&input[..], 32).unwrap();
-        assert_eq!(kept.len(), 32);
-        assert!(truncated);
+        let mut remaining = &input[..];
+        let output = read_bounded(&mut remaining, 32).unwrap();
+        assert_eq!(output.bytes.len(), 32);
+        assert!(output.truncated);
+        assert!(remaining.is_empty());
+    }
+
+    #[cfg(unix)]
+    fn isolated_pipe_test(name: &str, case: impl FnOnce()) {
+        // Another test can fork between pipe creation and close. Until exec, its
+        // child holds the same descriptors even with close-on-exec set.
+        const KEY: &str = "TDIGI_TEST_PIPE_LIFETIME";
+        if env::var(KEY).as_deref() == Ok(name) {
+            case();
+            return;
+        }
+        // Use the decoder's spawn lock on macOS so the harness cannot
+        // inherit another test's pipe before FD_CLOEXEC is set.
+        let (child, _) = ProcessTree::spawn(
+            Command::new(env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env(KEY, name)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )
+        .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "{result:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retained_writers_lose_both_readers_on_exit_cancel_and_timeout() {
+        isolated_pipe_test(
+            "decoder::tests::retained_writers_lose_both_readers_on_exit_cancel_and_timeout",
+            check_retained_writers,
+        );
+    }
+
+    #[cfg(unix)]
+    fn check_retained_writers() {
+        use std::{io::Write, os::fd::OwnedFd, sync::mpsc};
+
+        let long = Duration::from_secs(10);
+        for (script, timeout, flood, expected) in [
+            ("exit 0", long, false, "decoder output pipes did not close"),
+            (
+                "while :; do printf '%4096s' ''; printf '%4096s' '' >&2; done",
+                long,
+                true,
+                "decoder cancelled",
+            ),
+            ("exec sleep 5", Duration::ZERO, false, "decoder timed out"),
+        ] {
+            // Keep copies of the wrapper's writers outside its process group.
+            let (out, stdout) = std::io::pipe().unwrap();
+            let (err, stderr) = std::io::pipe().unwrap();
+            let (mut child, tree) = ProcessTree::spawn(
+                Command::new("/bin/sh")
+                    .args(["-c", script])
+                    .stdout(stdout.try_clone().unwrap())
+                    .stderr(stderr.try_clone().unwrap()),
+            )
+            .unwrap();
+            child.stdout = Some(OwnedFd::from(out).into());
+            child.stderr = Some(OwnedFd::from(err).into());
+            let signal = Cancel::new();
+            let writer = flood.then(|| {
+                let signal = signal.clone();
+                let mut out = stdout.try_clone().unwrap();
+                let mut err = stderr.try_clone().unwrap();
+                thread::spawn(move || {
+                    // Verify that both streams are draining before cancelling
+                    // the continuously writing helper.
+                    for _ in 0..64 {
+                        out.write_all(&[1; 4096]).unwrap();
+                        err.write_all(&[2; 4096]).unwrap();
+                    }
+                    signal.cancel();
+                })
+            });
+            let (tx, rx) = mpsc::channel();
+            let worker = thread::spawn(move || {
+                let _ = tx.send(collect_decoder(child, tree, timeout, &signal));
+            });
+            let result = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            worker.join().unwrap();
+            if let Some(writer) = writer {
+                writer.join().unwrap();
+            }
+            let error = result.unwrap_err().to_string();
+            assert!(error.starts_with(expected), "{error}");
+            let writes =
+                [stdout, stderr].map(|mut writer| writer.write(b"x").map_err(|e| e.kind()));
+            assert_eq!(writes, [Err(std::io::ErrorKind::BrokenPipe); 2], "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expired_grace_only_drains_buffered_output_from_closed_writers() {
+        isolated_pipe_test(
+            "decoder::tests::expired_grace_only_drains_buffered_output_from_closed_writers",
+            check_expired_grace,
+        );
+    }
+
+    #[cfg(unix)]
+    fn check_expired_grace() {
+        use std::os::fd::OwnedFd;
+
+        let (out, writer) = std::io::pipe().unwrap();
+        let (mut child, _) = ProcessTree::spawn(
+            Command::new("/bin/sh")
+                .args(["-c", "printf tail; printf warning >&2"])
+                .stdout(writer.try_clone().unwrap())
+                .stderr(Stdio::piped()),
+        )
+        .unwrap();
+        child.stdout = Some(OwnedFd::from(out).into());
+        assert!(child.wait().unwrap().success());
+        let mut pipes = DecoderPipes::default();
+        // Readable bytes alone must not let an open writer extend the deadline.
+        let error = pipes.poll(&mut child, true).unwrap_err();
+        assert_eq!(error.to_string(), PIPE_DRAIN_ERROR);
+        drop(writer);
+        pipes.poll(&mut child, true).unwrap();
+        assert_eq!(pipes.stdout.bytes, b"tail");
+        assert_eq!(pipes.stderr.bytes, b"warning");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decoder_drains_both_streams_and_keeps_the_last_bytes() {
+        let run = |script: &str| {
+            let shell = Path::new("/bin/sh");
+            let mut command = Command::new(shell);
+            command.args(["-c", script]);
+            run_decoder(command, shell, Duration::from_secs(30), &Cancel::new())
+        };
+        let prefix = STDOUT_LIMIT - 3;
+        let output = run(&format!(
+            "printf '%{STDOUT_LIMIT}s' '' >&2; printf '%{prefix}sEND' ''"
+        ))
+        .unwrap();
+        assert_eq!(output.len(), STDOUT_LIMIT);
+        assert!(output.ends_with("END"));
+
+        let overflow = format!("printf '%{}s' ''", STDOUT_LIMIT + 1);
+        let error = run(&overflow).unwrap_err();
+        assert_eq!(error.to_string(), "decoder stdout exceeded its limit");
+
+        let error = run(&format!(
+            "{overflow}; printf '%{}s' '' >&2; exit 23",
+            STDERR_LIMIT + 1
+        ))
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "decoder exited with exit status: 23: {} [truncated]",
+                " ".repeat(STDERR_LIMIT)
+            )
+        );
     }
 
     #[cfg(unix)]
