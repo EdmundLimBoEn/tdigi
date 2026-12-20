@@ -41,7 +41,7 @@ struct Common {
     dx_info: bool,
     #[arg(long, default_value = "")]
     own_grid: String,
-    /// Append DXCC status from a local ADIF log to digital decodes
+    /// Append DXCC and 6 m/2 m VUCC status from a local ADIF log to digital decodes
     #[arg(long, value_name = "FILE")]
     awards_adif: Option<PathBuf>,
     #[arg(long)]
@@ -335,8 +335,7 @@ fn run(cli: Cli) -> Result<()> {
             text = dx_suffix(message, sender, &own_grid, countries);
         }
         if let Some(index) = &awards {
-            text.push_str(" award=");
-            text.push_str(awards::label(index, countries, decode).unwrap_or("unknown"));
+            index.append(&mut text, countries, decode);
         }
         text
     };

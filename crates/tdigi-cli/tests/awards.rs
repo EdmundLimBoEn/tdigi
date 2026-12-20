@@ -87,7 +87,7 @@ fn replay_appends_entity_status_only_when_requested() {
         .unwrap();
     }
     fs::write(&log, &adif).unwrap();
-    // At 7,198,800 Hz dial, DF 1200 lies exactly on the desktop 40 m upper edge.
+    // At 7,298,800 Hz dial, DF 1200 lies exactly on the ADIF 40 m upper edge.
     let cases = [
         (1200, "CQ K1ABC FN42", "confirmed"),
         (1201, "CQ K1ABC FN42", "unknown"),
@@ -99,6 +99,8 @@ fn replay_appends_entity_status_only_when_requested() {
         (600, "CQ VE3XYZ", "unconfirmed"),
         (500, "CQ W1AW/MM", "unknown"),
         (400, "CQ <...> FN31", "unknown"),
+        (300, "CQ K1ABC FN31", "confirmed"),
+        (200, "CQ K1ABC FN32", "confirmed"),
     ];
     let jt9 = dir.path().join("jt9");
     let mut script = String::from("#!/bin/sh\n");
@@ -113,20 +115,19 @@ fn replay_appends_entity_status_only_when_requested() {
         .unwrap()
         .set_len(15 * 12_000 * 4)
         .unwrap();
-    fs::write(
-        dir.path().join("replay.yaml"),
-        r#"swl: true
+    let config = r#"swl: true
 source:
   type: file
   path: slot.iq
   format: s16le
   rate: 12000
-  freq_hz: 7198800
+  freq_hz: DIAL
   start_utc: "2026-12-04T12:00:00Z"
 slices: [{name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}]
-"#,
-    )
-    .unwrap();
+"#;
+    let tune =
+        |dial| fs::write(dir.path().join("replay.yaml"), config.replace("DIAL", dial)).unwrap();
+    tune("7298800");
     let run = |flags: &[&str]| {
         let output = tdigi("replay")
             .current_dir(dir.path())
@@ -152,8 +153,8 @@ slices: [{name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}]
     );
     assert!(!dx.contains("award="));
     for (base, enriched) in [
-        (plain, run(&["--awards-adif", "log.adi"])),
-        (dx, run(&["--dx-info", "--awards-adif", "log.adi"])),
+        (&plain, run(&["--awards-adif", "log.adi"])),
+        (&dx, run(&["--dx-info", "--awards-adif", "log.adi"])),
     ] {
         let mut expected = String::new();
         for ((_, _, status), line) in cases.iter().zip(base.lines()) {
@@ -161,8 +162,47 @@ slices: [{name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}]
         }
         assert_eq!(enriched, expected);
     }
-    assert_eq!(fs::read_to_string(log).unwrap(), adif);
+    assert_eq!(fs::read_to_string(&log).unwrap(), adif);
     assert!(!dir.path().join("awards.json").exists());
+
+    for (call, band, grid, qsl) in [
+        ("W1AW", "6m", "fn42ab", "N"),
+        ("W1AW", "6m", "FN42", "Y"),
+        ("K2ZZ", "6m", "FN42", "N"),
+        ("K3ZZ", "6m", "FN31", "N"),
+        ("W1AW", "2m", "FN42", "N"),
+    ] {
+        writeln!(
+            adif,
+            "<CALL:4>{call}<QSO_DATE:8>20261209<TIME_ON:4>1200<BAND:2>{band}\
+            <MODE:3>FT8<GRIDSQUARE:{}>{grid}<QSL_RCVD:1>{qsl}<EOR>",
+            grid.len()
+        )
+        .unwrap();
+    }
+    fs::write(&log, &adif).unwrap();
+    tune("144100000");
+    assert!(
+        run(&["--awards-adif", "log.adi"])
+            .contains("CQ K1ABC FN42 award=unconfirmed vucc=unconfirmed")
+    );
+    adif.push_str("<CALL:4>K2ZZ<QSO_DATE:8>20261209<TIME_ON:4>1200<BAND:2>2m<MODE:3>FT8<EOR>");
+    fs::write(log, adif).unwrap();
+    let two = run(&["--dx-info", "--awards-adif", "log.adi"]);
+    assert_eq!(two.lines().count(), cases.len());
+    assert!(two.lines().all(|line| line.ends_with(" vucc=unknown")));
+    tune("50100000");
+    assert_eq!(run(&[]), plain);
+    let six = run(&["--awards-adif", "log.adi"]);
+    for suffix in [
+        "CQ K1ABC FN42 award=confirmed vucc=confirmed",
+        "CQ K1ABC FN31 award=confirmed vucc=unconfirmed",
+        "CQ K1ABC FN32 award=confirmed vucc=new",
+        "CQ <...> FN31 award=unknown vucc=unknown",
+        "K1ABC JA1XYZ -12 award=new_band vucc=unknown",
+    ] {
+        assert!(six.lines().any(|line| line.ends_with(suffix)), "{six}");
+    }
 }
 
 #[cfg(unix)]
@@ -200,10 +240,12 @@ esac
     fs::write(dir.path().join("log.adi"),
         "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1200<BAND:3>20m<MODE:4>MFSK<SUBMODE:3>JS8<QSL_RCVD:1>Y<EOR>").unwrap();
     fs::write(dir.path().join("slot.iq"), vec![0; 6 * 12_000 * 4]).unwrap();
-    fs::write(dir.path().join("replay.yaml"), r#"swl: true
+    let config = r#"swl: true
 source: {type: file, path: slot.iq, format: s16le, rate: 12000, freq_hz: 14078000, start_utc: "2026-12-04T12:00:06Z"}
 slices: [{name: js8, mode: JS8Turbo, offset_hz: 0, decoder: js8call}]
-"#).unwrap();
+"#;
+    let path = dir.path().join("replay.yaml");
+    fs::write(&path, config).unwrap();
     let run = |flags: &[&str]| {
         let output = tdigi("replay")
             .current_dir(dir.path())
@@ -254,4 +296,9 @@ slices: [{name: js8, mode: JS8Turbo, offset_hz: 0, decoder: js8call}]
             "OR4TN/P dxcc=Antarctica prefix=CE9 distance_km= bearing_deg= approx=true award=new_entity",
         ]
     );
+    fs::write(path, config.replace("14078000", "50100000")).unwrap();
+    let six = run(&[]);
+    assert_eq!(six.lines().count(), 4);
+    assert!(six.lines().all(|line| line.ends_with(" vucc=unknown")));
+    assert!(six.contains(" award=new_entity vucc=unknown"));
 }

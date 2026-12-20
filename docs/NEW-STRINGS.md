@@ -773,8 +773,9 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |
-| `cli.awards_adif` | `--awards-adif <FILE>` | Append DXCC status from a local ADIF log to digital decodes |
+| `cli.awards_adif` | `--awards-adif <FILE>` | Append DXCC and 6 m/2 m VUCC status from a local ADIF log to digital decodes |
 | `cli.award` | `award=new_entity`, `award=new_band`, `award=new_mode`, `award=unconfirmed`, `award=new_band_mode`, `award=confirmed`, `award=unknown` | One DXCC entity status per digital decode. |
+| `cli.vucc` | `vucc=new`, `vucc=unconfirmed`, `vucc=confirmed`, `vucc=unknown` | Grid square status after `award=` on 6 m and 2 m only. |
 | `cli.awards_error` | `--awards-adif: {error}` | The file check, read, ADIF parser or award store rejected the log. |
 | `cli.awards_file` | Expected a regular file up to 64 MiB. | File type or size check failed. |
 | `cli.awards_empty` | No contacts found. Check the ADIF file. | Empty import, as in `dxcc.empty_import`. |

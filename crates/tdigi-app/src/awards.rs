@@ -8,7 +8,7 @@ use std::{
 };
 use tdigi_core::{
     adif,
-    awards::{AwardStatus, AwardStore, Qso},
+    awards::{AwardStatus, AwardStore, Qso, VuccIndex, VuccStatus},
     dxcc::{CountryFile, Entity},
 };
 
@@ -136,27 +136,13 @@ struct AwardExtras {
     was_unconfirmed_possible: bool,
 }
 
-fn grid_square(grid: &str) -> Option<String> {
-    let bytes = grid.as_bytes();
-    if bytes.len() < 4
-        || !bytes[..2]
-            .iter()
-            .all(|c| (b'A'..=b'R').contains(&c.to_ascii_uppercase()))
-        || !bytes[2..4].iter().all(u8::is_ascii_digit)
-    {
-        return None;
-    }
-    Some(grid[..4].to_ascii_uppercase())
-}
-
 fn extra_awards(
     store: &AwardStore,
     queries: &[AwardQuery],
     countries: &CountryFile,
 ) -> Vec<AwardExtras> {
     let mut zones = HashMap::<u8, bool>::new();
-    let mut grids = HashMap::<(String, String), bool>::new();
-    let mut missing_grids = HashSet::new();
+    let mut vucc = VuccIndex::default();
     let mut states = HashMap::<String, bool>::new();
     let mut calls = HashMap::<String, HashSet<String>>::new();
     let mut missing_zone = false;
@@ -168,13 +154,7 @@ fn extra_awards(
         } else {
             missing_zone = true;
         }
-        if matches!(qso.band.as_str(), "6M" | "2M") {
-            if let Some(grid) = qso.grid.as_deref().and_then(grid_square) {
-                *grids.entry((qso.band.clone(), grid)).or_default() |= qso.confirmed;
-            } else {
-                missing_grids.insert(qso.band.clone());
-            }
-        }
+        vucc.record(qso);
         let valid_state = qso.state.as_ref().filter(|state| {
             STATES.contains(&format!(" {state} "))
                 && match qso.dxcc {
@@ -202,18 +182,11 @@ fn extra_awards(
             if !store.is_initialized() {
                 return AwardExtras::default();
             }
-            let band = query.band.to_ascii_uppercase();
             let zone = countries.lookup(&query.call).map(|entity| entity.cq_zone);
             let waz_possible = !missing_zone && zone.is_some_and(|zone| !zones.contains_key(&zone));
             let waz_unconfirmed_possible =
                 !missing_zone && zone.is_some_and(|zone| zones.get(&zone) == Some(&false));
-            let grid = query.grid.as_deref().and_then(grid_square);
-            let progress = if matches!(band.as_str(), "6M" | "2M") && !missing_grids.contains(&band)
-            {
-                grid.map(|grid| grids.get(&(band.clone(), grid)).copied())
-            } else {
-                None
-            };
+            let progress = vucc.status(&query.band, query.grid.as_deref());
             let call_states = calls.get(&query.call.to_ascii_uppercase());
             let was_unconfirmed_possible = !missing_state
                 && call_states.is_some_and(|values| {
@@ -226,8 +199,8 @@ fn extra_awards(
             AwardExtras {
                 waz_possible,
                 waz_unconfirmed_possible,
-                vucc_grid_needed: matches!(progress, Some(None)),
-                vucc_grid_unconfirmed: matches!(progress, Some(Some(false))),
+                vucc_grid_needed: progress == Some(VuccStatus::New),
+                vucc_grid_unconfirmed: progress == Some(VuccStatus::Unconfirmed),
                 was_unconfirmed_possible,
             }
         })
