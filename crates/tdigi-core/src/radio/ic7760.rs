@@ -488,13 +488,27 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
         radio
             .bus
             .set_before(&[0x1a, 0x05, 0x00, 0x56, 0x01], deadline)?;
-        if permit.generation != self.inner.generation.load(Ordering::SeqCst) {
-            return Err("PTT permit invalidated".into());
-        }
-        self.inner.known_released.store(false, Ordering::Release);
+        // Stop can invalidate the permit while the bus is draining input.
+        let before_key = || -> Result<()> {
+            if permit.generation != self.inner.generation.load(Ordering::SeqCst) {
+                return Err("PTT permit invalidated".into());
+            }
+            self.inner.known_released.store(false, Ordering::Release);
+            Ok(())
+        };
         match self.inner.kind {
-            PttKind::Cat => radio.bus.set_before(&[0x1c, 0x00, 0x01], deadline)?,
-            kind => radio.bus.transport.set_line(kind, true)?,
+            PttKind::Cat => {
+                radio.bus.exchange_if(
+                    &[0x1c, 0x00, 0x01],
+                    ExpectedReply::Ack,
+                    deadline,
+                    before_key,
+                )?;
+            }
+            kind => {
+                before_key()?;
+                radio.bus.transport.set_line(kind, true)?;
+            }
         }
         if Instant::now() >= deadline {
             return Err("PTT deadline elapsed; physical state unknown".into());
@@ -925,6 +939,64 @@ mod tests {
         );
         drop(ptt);
         assert!(PttHandle::enable_shared(shared, PttKind::Cat).is_err());
+    }
+
+    #[test]
+    fn release_during_the_last_input_check_blocks_cat_keying() {
+        #[derive(Default)]
+        struct Interrupted {
+            simulator: Simulator,
+            timer_written: bool,
+            stop: std::cell::Cell<Option<Box<dyn FnOnce() + Send>>>,
+        }
+
+        impl Transport for Interrupted {
+            fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+                self.timer_written = bytes.get(4..) == Some(&[0x1a, 5, 0, 0x56, 1, 0xfd]);
+                self.simulator.write_frame(bytes, deadline)
+            }
+            fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+                self.simulator.read_byte(deadline)
+            }
+            fn buffered_bytes(&self) -> Result<usize> {
+                if self.timer_written
+                    && let Some(stop) = self.stop.take()
+                {
+                    stop();
+                }
+                self.simulator.buffered_bytes()
+            }
+        }
+
+        impl PttTransport for Interrupted {
+            fn set_line(&mut self, kind: PttKind, enabled: bool) -> Result<()> {
+                self.simulator.set_line(kind, enabled)
+            }
+        }
+
+        let radio = SharedRadio::new(Ic7760::new(Interrupted::default(), ADDRESS));
+        let ptt = PttHandle::enable_shared(radio.clone(), PttKind::Cat).unwrap();
+        let permit = ptt.prepare_key().unwrap();
+        let stop = ptt.clone();
+        radio
+            .with_radio(|radio| {
+                radio.bus.transport.stop.set(Some(Box::new(move || {
+                    // Release invalidates the permit even if it cannot get the radio lock.
+                    assert!(stop.release(Instant::now()).is_err());
+                })));
+                Ok(())
+            })
+            .unwrap();
+        let deadline = || Instant::now() + Duration::from_secs(1);
+        let result = ptt.key(permit, deadline());
+        radio
+            .with_radio(|radio| {
+                assert!(!radio.bus.transport.simulator.tx());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "PTT permit invalidated");
+        ptt.release(deadline()).unwrap();
     }
 
     #[test]

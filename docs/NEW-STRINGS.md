@@ -108,6 +108,8 @@ Working wording for review. The control adapter is available to core callers.
 | `ic705.meters` | IC-705 meters are available only for the selected VFO. |
 | `civ.level` | Invalid CI-V level. Check the radio response. |
 | `civ.write` | CI-V could not send the complete command. Reconnect and try again. |
+| `civ.busy` | CI-V input is still busy. Reconnect and try again. |
+| `civ.ambiguous` | Ambiguous CI-V response. Reconnect before sending another command. |
 
 ## rigctld CAT adapter
 

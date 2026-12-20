@@ -14,6 +14,13 @@ use std::{
 pub trait Transport: Send {
     fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()>;
     fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>>;
+
+    /// Report up to the number of bytes immediately available, without
+    /// blocking. Asynchronous links must override this. The default is
+    /// for synchronous peers that have no input outside an exchange.
+    fn buffered_bytes(&self) -> Result<usize> {
+        Ok(0)
+    }
 }
 
 // A short write or EINTR must not restart the original timeout.
@@ -61,6 +68,18 @@ impl TcpTransport {
 }
 
 impl Transport for TcpTransport {
+    fn buffered_bytes(&self) -> Result<usize> {
+        self.0.set_nonblocking(true)?;
+        let result = self.0.peek(&mut [0; 512]);
+        self.0.set_nonblocking(false)?;
+        match result {
+            Ok(0) => Err("TCP transport disconnected".into()),
+            Ok(n) => Ok(n),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
         write_before(
             bytes,
@@ -152,6 +171,10 @@ impl SerialTransport {
 }
 
 impl Transport for SerialTransport {
+    fn buffered_bytes(&self) -> Result<usize> {
+        Ok(self.port.bytes_to_read()? as usize)
+    }
+
     fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
         write_before(
             bytes,
@@ -236,25 +259,74 @@ impl<T: Transport> Bus<T> {
         Ok(None)
     }
 
+    fn queue(&mut self, frame: Frame) {
+        if self.broadcasts.len() == 256 {
+            self.broadcasts.pop_front();
+        }
+        self.broadcasts.push_back(frame);
+    }
+
+    // A duplicate acknowledgement already waiting on the link could
+    // otherwise confirm an unrelated command. Never wait for an idle tail.
+    fn drain_idle(&mut self, deadline: Instant) -> Result<()> {
+        const BUSY: &str = "CI-V input is still busy. Reconnect and try again.";
+        loop {
+            let n = self.transport.buffered_bytes()?;
+            if n == 0 {
+                return Ok(());
+            }
+            for _ in 0..n {
+                if Instant::now() >= deadline {
+                    return Err(BUSY.into());
+                }
+                let byte = self.transport.read_byte(deadline)?.ok_or(BUSY)?;
+                match self.parser.push(byte) {
+                    Some(Parsed::Frame(frame)) => self.queue(frame),
+                    Some(Parsed::Collision) => {
+                        return Err("CI-V collision; reconnect before another command".into());
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
     pub(super) fn exchange(
         &mut self,
         command: &[u8],
         expected: ExpectedReply,
         deadline: Instant,
     ) -> Result<Frame> {
+        self.exchange_if(command, expected, deadline, || Ok(()))
+    }
+
+    pub(super) fn exchange_if(
+        &mut self,
+        command: &[u8],
+        expected: ExpectedReply,
+        deadline: Instant,
+        before_send: impl FnOnce() -> Result<()>,
+    ) -> Result<Frame> {
         let now = Instant::now();
         let remaining = deadline
             .checked_duration_since(now)
             .ok_or("CI-V deadline elapsed")?;
+        self.session.ensure_ready()?;
+        // Preserve time for a best-effort PTT OFF even under continuous input.
+        let idle_deadline = now + (remaining / 2).min(Duration::from_millis(50));
+        self.drain_idle(idle_deadline)
+            .inspect_err(|_| self.session.invalidate())?;
+        if Instant::now() >= deadline {
+            return Err("CI-V deadline elapsed".into());
+        }
+        before_send()?;
         let Event::Send(frame) =
             self.session
                 .begin(command.to_vec(), expected, remaining, 0, now)?
         else {
             unreachable!()
         };
-        // A poll may have stopped partway through a frame. Finish it for
-        // the unsolicited queue, but never match it to this command.
-        let mut from_poll = self.parser.in_progress();
+        let mut after_write = self.parser.in_progress().then(Parser::default);
         self.transport.write_frame(&frame.encode()?, deadline)?;
         while Instant::now() < deadline {
             let Some(byte) = self.transport.read_byte(deadline)? else {
@@ -263,9 +335,26 @@ impl<T: Transport> Bus<T> {
             if Instant::now() >= deadline {
                 break;
             }
+            // A partial idle frame still belongs in the queue. But a
+            // complete reply starting after the write can also fit inside
+            // that frame, e.g. after a stray FE. Its ownership is ambiguous.
+            if let Some(fresh) = &mut after_write
+                && let Some(Parsed::Frame(reply)) = fresh.push(byte)
+                && matches!(
+                    self.session.receive(reply),
+                    Some(Event::Reply(_) | Event::Rejected)
+                )
+            {
+                self.session.invalidate();
+                return Err(
+                    "Ambiguous CI-V response. Reconnect before sending another command.".into(),
+                );
+            }
             let parsed = self.parser.push(byte);
-            let idle_frame = from_poll;
-            from_poll &= self.parser.in_progress();
+            let idle_frame = after_write.is_some();
+            if !self.parser.in_progress() {
+                after_write = None;
+            }
             let event = match parsed {
                 None => continue,
                 Some(Parsed::Collision) => self.session.collision(),
@@ -278,12 +367,7 @@ impl<T: Transport> Bus<T> {
                 Some(Event::Collision) => {
                     return Err("CI-V collision; reconnect before another command".into());
                 }
-                Some(Event::Broadcast(frame)) | Some(Event::Other(frame)) => {
-                    if self.broadcasts.len() == 256 {
-                        self.broadcasts.pop_front();
-                    }
-                    self.broadcasts.push_back(frame);
-                }
+                Some(Event::Broadcast(frame)) | Some(Event::Other(frame)) => self.queue(frame),
                 _ => {}
             }
         }
@@ -433,6 +517,101 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(1);
         assert!(write_before(&frame, deadline, "expired", |_, _| Ok(0)).is_err());
+    }
+
+    #[test]
+    fn queued_tcp_ack_cannot_confirm_the_next_command() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let timeout = Duration::from_secs(3);
+        let tcp = TcpTransport::connect(listener.local_addr().unwrap(), timeout).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(timeout)).unwrap();
+        let mut radio = Bus::new(tcp, 0xa4);
+        std::thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                let mut request = [0; 7];
+                peer.read_exact(&mut request).unwrap();
+                assert_eq!(request, [0xfe, 0xfe, 0xa4, 0xe0, 6, 1, 0xfd]);
+                peer.write_all(&[
+                    0xfe, 0xfe, 0xe0, 0xa4, 0xfb, 0xfd, 0xfe, 0xfe, 0xe0, 0xa4, 0xfb, 0xfd, 0xfe,
+                    0xfe, 0, 0xa4, 1, 1, 0xfd,
+                ])
+                .unwrap();
+                peer.read_exact(&mut request).unwrap();
+                assert_eq!(request, [0xfe, 0xfe, 0xa4, 0xe0, 0x0f, 1, 0xfd]);
+                peer.write_all(&[0xfe, 0xfe, 0xe0, 0xa4, 0xfa, 0xfd])
+                    .unwrap();
+            });
+            radio.set(&[6, 1]).unwrap();
+            // Observe the pending duplicate without consuming any of it.
+            radio.transport.0.set_read_timeout(Some(timeout)).unwrap();
+            assert_eq!(radio.transport.0.peek(&mut [0]).unwrap(), 1);
+            let result = radio.set(&[0x0f, 1]);
+            server.join().unwrap();
+            assert_eq!(result.unwrap_err().to_string(), "CI-V command rejected");
+            assert_eq!(radio.next_broadcast().unwrap().body, [0xfb]);
+            assert_eq!(radio.next_broadcast().unwrap().body, [1, 1]);
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn queued_serial_frequency_cannot_replace_a_new_reading() {
+        use serialport::SerialPort;
+        let (mut peer, mut slave) = serialport::TTYPort::pair().unwrap();
+        slave.set_exclusive(false).unwrap();
+        peer.set_timeout(Duration::from_secs(3)).unwrap();
+        let port = SerialTransport::open(&slave.name().unwrap(), 19_200).unwrap();
+        let mut radio = Bus::new(port, 0xb2);
+        peer.write_all(&[0xfe, 0xfe, 0xe0, 0xb2, 3, 0, 0x40, 7, 7, 0, 0xfd])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while radio.transport.port.bytes_to_read().unwrap() == 0 {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        std::thread::scope(|scope| {
+            let server = scope.spawn(|| {
+                let mut request = [0; 6];
+                peer.read_exact(&mut request).unwrap();
+                assert_eq!(request, [0xfe, 0xfe, 0xb2, 0xe0, 3, 0xfd]);
+                peer.write_all(&[0xfe, 0xfe, 0xe0, 0xb2, 3, 0, 0x40, 7, 0x14, 0, 0xfd])
+                    .unwrap();
+            });
+            let dial = radio.read(&[3]).unwrap();
+            server.join().unwrap();
+            assert_eq!(civ::decode_frequency(&dial).unwrap(), 14_074_000);
+            let old = radio.next_broadcast().unwrap();
+            assert_eq!(civ::decode_frequency(&old.body[1..]).unwrap(), 7_074_000);
+        });
+    }
+
+    #[test]
+    fn queued_idle_prefix_cannot_hide_a_new_rejection() {
+        #[derive(Default)]
+        struct Partial {
+            requests: usize,
+            input: VecDeque<u8>,
+        }
+        impl Transport for Partial {
+            fn write_frame(&mut self, _: &[u8], _: Instant) -> Result<()> {
+                self.requests += 1;
+                self.input.extend([
+                    0xfe, 0xfe, 0xe0, 0xa4, 0xfa, 0xfd, 0xfe, 0xfe, 0xe0, 0xa4, 0xfb, 0xfd,
+                ]);
+                Ok(())
+            }
+
+            fn read_byte(&mut self, _: Instant) -> Result<Option<u8>> {
+                Ok(self.input.pop_front())
+            }
+        }
+        let mut radio = Bus::new(Partial::default(), 0xa4);
+        assert_eq!(radio.parser.push(0xfe), None);
+        let error = radio.set(&[6, 1]).unwrap_err();
+        assert!(error.to_string().contains("Ambiguous"));
+        assert!(radio.set(&[6, 1]).is_err());
+        assert_eq!(radio.transport.requests, 1);
     }
 
     #[test]

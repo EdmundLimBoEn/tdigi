@@ -186,6 +186,10 @@ impl Simulator {
 }
 
 impl Transport for Simulator {
+    fn buffered_bytes(&self) -> Result<usize> {
+        Ok(self.output.len())
+    }
+
     fn write_frame(&mut self, bytes: &[u8], _: Instant) -> Result<()> {
         for &byte in bytes {
             if let Some(Parsed::Frame(frame)) = self.parser.push(byte) {

@@ -124,10 +124,17 @@ fn read_dial(port: &str, baud: u32) -> tdigi_core::Result<u64> {
   state after a timeout, collision, transport error or malformed reply
   to the active query. A normal command rejection or duplex response
   leaves the connection usable.
-- A frame already started by an idle poll goes to the unsolicited queue
-  even if it finishes during a command. CI-V has no transaction ID. A
-  response that shares its preamble with stray idle bytes can therefore
-  cause a timeout.
+- Before sending a command, the serial and TCP transports check for queued
+  input. Completed frames enter the unsolicited queue, which retains the
+  latest 256 frames. A continuous stream that prevents this check from
+  finishing within 50 ms or half the remaining deadline, whichever is
+  shorter, stops the command. Reconnect if this happens.
+- A frame started before the command can finish afterward. If those new
+  bytes alone also form a matching reply, the driver reports an ambiguous
+  response and requires reconnection. CI-V has no transaction ID. A complete
+  late reply arriving after the last input check may still look like a
+  current reply. Use a dedicated controller address and a single client.
+  Custom asynchronous transports must implement `Transport::buffered_bytes`.
 - Linux tests use simulated byte streams, a pseudo-terminal and TCP loopback.
   Run `cargo test --locked -p tdigi-core --lib radio::ic705`. No physical
   IC-705, firmware version, USB connection, audio route or RF operation has
