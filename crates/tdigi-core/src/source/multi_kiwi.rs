@@ -80,20 +80,27 @@ pub struct KiwiSliceStatus {
     pub error: Option<String>,
 }
 
-type SpectrumUpdate = (SourceInfo, Box<[u8; BINS]>);
-
+#[derive(Default)]
 struct Latest {
-    /// Every phase change in order. A worker can pass through Dropped and on
-    /// to Reconnecting before the fan-in loop wakes, and the retry countdown
-    /// must still reach the UI, so status changes are queued, not coalesced.
-    /// They are rare (a few per connection attempt), unlike spectrum frames.
-    statuses: Vec<KiwiSliceStatus>,
-    spectra: Vec<Option<SpectrumUpdate>>,
+    // Keep each receiver's newest row in arrival order relative to all phase
+    // changes. A slow consumer can miss an entire disconnect and reconnect.
+    pending: Vec<MultiKiwiEvent>,
 }
 
 impl Latest {
-    fn take_statuses(&mut self) -> Vec<KiwiSliceStatus> {
-        std::mem::take(&mut self.statuses)
+    fn status(&mut self, status: KiwiSliceStatus) {
+        self.pending.push(MultiKiwiEvent::Status(status));
+    }
+
+    fn spectrum(&mut self, id: usize, info: SourceInfo, bins: [u8; BINS]) {
+        self.pending.retain(
+            |event| !matches!(event, MultiKiwiEvent::Spectrum { id: old, .. } if *old == id),
+        );
+        self.pending.push(MultiKiwiEvent::Spectrum {
+            id,
+            info,
+            bins: Box::new(bins),
+        });
     }
 }
 
@@ -173,7 +180,7 @@ impl MultiKiwiSource {
 
     /// Callbacks run on the caller thread. Decode delivery is bounded and applies
     /// backpressure only to delivery workers, never to another socket's capture.
-    /// Spectrum/status are latest-wins, independently per socket.
+    /// Spectrum rows coalesce independently per socket. All phase changes are delivered.
     pub fn run(
         self,
         cancel: &Cancel,
@@ -183,10 +190,7 @@ impl MultiKiwiSource {
         mut consume: impl FnMut(MultiKiwiEvent),
     ) -> Result<SessionStats> {
         let (tx, rx) = mpsc::sync_channel(128);
-        let latest = Arc::new(Mutex::new(Latest {
-            statuses: Vec::new(),
-            spectra: (0..self.plans.len()).map(|_| None).collect(),
-        }));
+        let latest = Arc::new(Mutex::new(Latest::default()));
         thread::scope(|scope| {
             let mut workers = Vec::new();
             for (id, plan) in self.plans.into_iter().enumerate() {
@@ -214,7 +218,7 @@ impl MultiKiwiSource {
                             ConnectionPhase::Reconnecting
                         };
                         status.retry_in_ms = None;
-                        latest.lock().unwrap().statuses.push(status.clone());
+                        latest.lock().unwrap().status(status.clone());
                         let attempt = cancel.child();
                         let started = Instant::now();
                         let result = (|| -> Result<()> {
@@ -229,12 +233,11 @@ impl MultiKiwiSource {
                             )?;
                             status.phase = ConnectionPhase::Connected;
                             status.error = None;
-                            latest.lock().unwrap().statuses.push(status.clone());
+                            latest.lock().unwrap().status(status.clone());
                             let progress = session.progress();
                             let mut observer = |info, bins| {
                                 if let Some(bins) = bins {
-                                    latest.lock().unwrap().spectra[id] =
-                                        Some((info, Box::new(bins)));
+                                    latest.lock().unwrap().spectrum(id, info, bins);
                                 }
                             };
                             let result = session.run_events(
@@ -304,7 +307,7 @@ impl MultiKiwiSource {
                         };
                         status.error = result.err().map(|error| error.to_string());
                         status.retry_in_ms = Some(delay.as_millis() as u64);
-                        latest.lock().unwrap().statuses.push(status.clone());
+                        latest.lock().unwrap().status(status.clone());
                         let until = Instant::now() + delay;
                         while !cancel.is_cancelled() && Instant::now() < until {
                             thread::sleep(Duration::from_millis(20));
@@ -313,33 +316,18 @@ impl MultiKiwiSource {
                     }
                     status.phase = ConnectionPhase::Stopped;
                     status.retry_in_ms = None;
-                    latest.lock().unwrap().statuses.push(status);
+                    latest.lock().unwrap().status(status);
                     total
                 }));
             }
             drop(tx);
             let mut dedup = Dedup::default();
+            let mut updates = Vec::new();
             loop {
                 // Release the lock before calling application code.
-                let updates = {
-                    let mut latest = latest.lock().unwrap();
-                    (
-                        latest.take_statuses(),
-                        latest
-                            .spectra
-                            .iter_mut()
-                            .enumerate()
-                            .filter_map(|(id, frame)| {
-                                frame.take().map(|(info, bins)| (id, info, bins))
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                };
-                for status in updates.0 {
-                    consume(MultiKiwiEvent::Status(status));
-                }
-                for (id, info, bins) in updates.1 {
-                    consume(MultiKiwiEvent::Spectrum { id, info, bins });
+                std::mem::swap(&mut latest.lock().unwrap().pending, &mut updates);
+                for event in updates.drain(..) {
+                    consume(event);
                 }
                 match rx.recv_timeout(Duration::from_millis(25)) {
                     Ok((id, event)) => {
@@ -363,9 +351,9 @@ impl MultiKiwiSource {
                     worker.join().map_err(|_| "Receiver worker failed.")?,
                 );
             }
-            let statuses = latest.lock().unwrap().take_statuses();
-            for status in statuses {
-                consume(MultiKiwiEvent::Status(status));
+            let remaining = std::mem::take(&mut latest.lock().unwrap().pending);
+            for event in remaining {
+                consume(event);
             }
             Ok(total)
         })
