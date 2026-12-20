@@ -459,11 +459,7 @@ fn run(command: M1) -> Result<()> {
             }
             _ => {}
         })?;
-        let _ = writeln!(
-            stderr,
-            "{}",
-            Detail(format_args!("{stats:?}"), show_receiver)
-        );
+        let _ = receiver_status::multi_summary(stderr.lock(), &stats, show_receiver);
         return Ok(());
     }
     let receiver = show_receiver.then(|| receiver_status::Receiver::new(&config.source));

@@ -732,6 +732,9 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | Settings | `readback={origin} rf_center_hz={center} rate_hz={rate} timing={clock} gain_db={gain}` | RF readback is `fileMetadata`, `driver` or `requested`. Clock is `fileUtc` or `hostArrivalUtc`. Gain is a reported number in dB or `n/a`. |
 | Single KiwiSDR refusal | `Receiver full. Try later or choose another receiver.`, `Receiver offline. Try another receiver.`, `Receiver redirected the connection. Check the address.` | Details from the remote server stay hidden. |
 | Single KiwiSDR disconnect | `Access denied. Check your password and receiver permissions.`, `Receiver requested a pause. Try later.`, `Receiver disconnected after inactivity. Reconnect.` | Safe reason shown after `tdigi: `. |
+| Multi-Kiwi shutdown | `receiver totals: captured_samples={n} dropped_samples={n} overflows={n} unknown_gaps={n} slots_decoded={n} slots_dropped={n} decoder_failures={n} clipped_samples={n} cw_events_dropped={n} audio_blocks_dropped={n} text_events_dropped={n} digital_events_dropped={n}` | Numeric totals across all receivers, with no slice names. |
+| Connection errors | `Couldn't read that receiver address. Try host:8073.`, `Could not connect to rtl_tcp. Check the host and port.` | Avoid private connection details. |
+| Device selection | `No matching SoapySDR receiver. Check the driver and serial number.`, `More than one SoapySDR receiver matches. Select a unique device.`, `RTL-SDR receivers need distinct serial numbers.` | The device names and serial numbers stay private. |
 | Hidden details | `[redacted]`, `url=[redacted]`, `serial=[redacted]`, `slice: [redacted]`, `warning: [redacted]`, `tdigi: [redacted]` | Replaces private startup labels and potentially sensitive or oversized diagnostic fields when enabled. |
 
 ## Multi-slice KiwiSDR — working English for owner review

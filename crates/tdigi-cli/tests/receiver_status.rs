@@ -8,6 +8,32 @@ use std::{
 };
 
 #[test]
+fn receiver_status_explains_an_invalid_kiwi_address() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("receiver.yaml");
+    fs::write(
+        &path,
+        r#"swl: true
+source: {type: web_sdr, url: "ftp://private.invalid", rate: 12000, freq_hz: 7074000, opted_in: true}
+slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "live", "--receiver-status", "--config"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(!stderr.contains("private.invalid") && !stderr.contains("state=opened"));
+    assert!(
+        stderr.contains("receiver address") && stderr.contains("8073"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn receiver_status_replay_preserves_decodes_and_requires_a_successful_open() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("replay.yaml");

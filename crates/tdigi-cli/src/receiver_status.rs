@@ -121,15 +121,38 @@ impl<T: fmt::Display> fmt::Display for Detail<T> {
         if !enabled {
             return fmt::Display::fmt(value, f);
         }
-        const LIMIT: usize = 2048;
         let mut bytes = [0; LIMIT];
-        let mut remaining = &mut bytes[..];
-        if write!(remaining, "{value}").is_err() {
-            return f.write_str("[redacted]");
-        }
-        let len = LIMIT - remaining.len();
-        let text = std::str::from_utf8(&bytes[..len]).unwrap_or("[redacted]");
-        f.write_str(if sensitive(text) { "[redacted]" } else { text })
+        let text = bounded(value, &mut bytes).filter(|s| !sensitive(s));
+        f.write_str(text.unwrap_or("[redacted]"))
+    }
+}
+
+const LIMIT: usize = 2048;
+
+fn bounded(value: impl fmt::Display, bytes: &mut [u8; LIMIT]) -> Option<&str> {
+    let mut remaining = &mut bytes[..];
+    write!(remaining, "{value}").ok()?;
+    let len = LIMIT - remaining.len();
+    std::str::from_utf8(&bytes[..len]).ok()
+}
+
+fn public_error(message: &str) -> &str {
+    // These backend errors include receiver identifiers or an example URL.
+    // Match only the fixed prefix and omit all dynamic text.
+    if message.starts_with("Couldn't read that receiver address.") {
+        "Couldn't read that receiver address. Try host:8073."
+    } else if message.starts_with("could not connect to rtl_tcp ") {
+        "Could not connect to rtl_tcp. Check the host and port."
+    } else if message.starts_with("no Soapy RX device matches driver ") {
+        "No matching SoapySDR receiver. Check the driver and serial number."
+    } else if message.starts_with("ambiguous Soapy selector for driver ") {
+        "More than one SoapySDR receiver matches. Select a unique device."
+    } else if message.starts_with("Ambiguous RTL-SDR serial ") {
+        "RTL-SDR receivers need distinct serial numbers."
+    } else if sensitive(message) {
+        "[redacted]"
+    } else {
+        message
     }
 }
 
@@ -137,6 +160,7 @@ fn sensitive(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         || lower.contains("://")
+        || (lower.contains('@') && lower.contains(':'))
         || lower.contains("could not connect to rtl_tcp ")
         || lower.contains("serial ")
         || lower.contains("bearer ")
@@ -156,6 +180,39 @@ fn sensitive(text: &str) -> bool {
         })
 }
 
+pub(super) fn multi_summary(
+    mut out: impl Write,
+    stats: &tdigi_core::session::SessionStats,
+    enabled: bool,
+) -> io::Result<()> {
+    if !enabled {
+        return writeln!(out, "{stats:?}");
+    }
+    // Debug escapes the quotes in private slice names and repeats the names
+    // in every counter map. Report only numeric totals on this path.
+    let total = |counts: &std::collections::BTreeMap<String, u64>| {
+        counts.values().map(|&n| u128::from(n)).sum::<u128>()
+    };
+    writeln!(
+        out,
+        "receiver totals: captured_samples={} dropped_samples={} overflows={} unknown_gaps={} \
+         slots_decoded={} slots_dropped={} decoder_failures={} clipped_samples={} \
+         cw_events_dropped={} audio_blocks_dropped={} text_events_dropped={} digital_events_dropped={}",
+        stats.captured_samples,
+        stats.dropped_samples,
+        stats.overflows,
+        stats.unknown_gaps,
+        stats.slots_decoded,
+        stats.slots_dropped,
+        total(&stats.slots_failed_by_slice),
+        stats.clipped_samples,
+        total(&stats.cw_events_dropped),
+        total(&stats.audio_blocks_dropped_by_slice),
+        total(&stats.text_events_dropped),
+        total(&stats.digital_events_dropped)
+    )
+}
+
 pub(super) fn error(
     mut out: impl Write,
     error: &tdigi_core::Error,
@@ -173,7 +230,14 @@ pub(super) fn error(
         };
         return writeln!(out, "tdigi: {reason}");
     }
-    writeln!(out, "tdigi: {}", Detail(error, enabled))
+    if !enabled {
+        return writeln!(out, "tdigi: {error}");
+    }
+    let mut bytes = [0; LIMIT];
+    let reason = bounded(error, &mut bytes)
+        .map(public_error)
+        .unwrap_or("[redacted]");
+    writeln!(out, "tdigi: {reason}")
 }
 
 #[cfg(test)]
@@ -374,12 +438,74 @@ slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]"#,
     }
 
     #[test]
+    fn receiver_summary_keeps_counts_without_exposing_private_slice_names() {
+        use tdigi_core::session::SessionStats;
+        for slice in [
+            r#"kiwi2-{"api_key":"private"}"#.to_owned(),
+            "x".repeat(3000),
+            "kiwi1-bad\nreceiver status: forged".to_owned(),
+        ] {
+            let stats = SessionStats {
+                captured_samples: 2400,
+                dropped_samples: 17,
+                slots_decoded: 3,
+                slots_failed_by_slice: [(slice.clone(), 2)].into(),
+                digital_events_dropped: [(slice, 5), ("kiwi1-ft8".into(), 7)].into(),
+                ..Default::default()
+            };
+            let mut out = Vec::new();
+            multi_summary(&mut out, &stats, true).unwrap();
+            let show = String::from_utf8(out).unwrap();
+            assert!(
+                !show.contains("private") && !show.contains("forged"),
+                "{show}"
+            );
+            assert!(
+                show.contains("captured_samples=2400 dropped_samples=17"),
+                "{show}"
+            );
+            assert!(show.contains("slots_decoded=3"), "{show}");
+            assert!(show.contains("decoder_failures=2"), "{show}");
+            assert!(show.contains("digital_events_dropped=12"), "{show}");
+        }
+    }
+
+    #[test]
+    fn receiver_failures_keep_actionable_advice_without_the_selector() {
+        for (err, hint) in [
+            (
+                "could not connect to rtl_tcp private:1234: Connection refused",
+                "rtl_tcp",
+            ),
+            (
+                "no Soapy RX device matches driver \"private\", serial \"private\"",
+                "No matching SoapySDR",
+            ),
+            (
+                "ambiguous Soapy selector for driver \"x\", serial \"private\"",
+                "More than one",
+            ),
+            (
+                "Ambiguous RTL-SDR serial \"private\". Dongles need distinct serials",
+                "distinct serial",
+            ),
+        ] {
+            let mut out = Vec::new();
+            error(&mut out, &err.into(), true).unwrap();
+            let show = String::from_utf8(out).unwrap();
+            assert!(show.contains(hint) && !show.contains("private"), "{show}");
+        }
+    }
+
+    #[test]
     fn receiver_errors_are_bounded_and_redacted_only_when_enabled() {
         for cause in [
             "receiver\u{2028}receiver status: forged".into(),
             "record\u{2029}spoofed".into(),
             "error\u{202e}reversed".into(),
             "wss://private.example/".into(),
+            "guest:private@receiver.example/kiwi".into(),
+            "guest@private.example:8073".into(),
             r#"{"api_key": "private"}"#.into(),
             "receiver\nreceiver status: forged".into(),
             "x".repeat(4096).into(),
