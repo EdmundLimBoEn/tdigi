@@ -82,6 +82,9 @@ impl Options {
             Mode::Cw => ListenMode::Cw,
         };
         let plan = VfoPlan::default_for_rate(dial, mode, self.rate);
+        if plan.footprint()?.0 <= 0 {
+            return Err("VFO passband outside usable RF span".into());
+        }
         let mut dsp = Demodulator::new(self.rate, self.center, plan, AUDIO_RATE)?;
         let parent = self
             .output

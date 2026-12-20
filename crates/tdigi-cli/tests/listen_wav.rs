@@ -7,13 +7,19 @@ use std::{
 };
 
 fn listen(dir: &Path, format: &str, rate: u32, offset: i64, mode: &str) -> Command {
+    listen_at(dir, format, rate, 14_050_000, offset, mode)
+}
+
+fn listen_at(dir: &Path, format: &str, rate: u32, center: i64, offset: i64, mode: &str) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_tdigi"));
     cmd.current_dir(dir)
         .env("PATH", dir)
         .args(["m1", "listen-wav", "--iq", "input.iq", "--format", format])
         .arg("--rate")
         .arg(rate.to_string())
-        .args(["--center", "14050000", "--offset"])
+        .arg("--center")
+        .arg(center.to_string())
+        .arg("--offset")
         .arg(offset.to_string())
         .args(["--mode", mode]);
     cmd
@@ -86,6 +92,39 @@ fn signed_offsets_select_the_right_sideband_and_drain_the_last_block() {
             "{mode}"
         );
     }
+}
+
+#[test]
+fn lsb_transition_must_stay_above_zero_rf() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut iq = Vec::new();
+    // An 801 Hz station at a 2,801 Hz dial produces a 2 kHz LSB tone.
+    for n in 0..24_000 {
+        let sample = Complex64::from_polar(0.3, TAU * (801. - 10_000.) * f64::from(n) / 96_000.);
+        iq.extend((sample.re as f32).to_le_bytes());
+        iq.extend((sample.im as f32).to_le_bytes());
+    }
+    fs::write(dir.path().join("input.iq"), iq).unwrap();
+    let run = |offset| {
+        listen_at(dir.path(), "cf32le", 96_000, 10_000, offset, "lsb")
+            .args(["--output", "audio.wav"])
+            .output()
+            .unwrap()
+    };
+    let wav = dir.path().join("audio.wav");
+    for offset in [-7_201, -7_200] {
+        failure(&run(offset), "outside usable RF span");
+        assert!(!wav.exists());
+    }
+    let result = run(-7_199);
+    assert!(result.status.success(), "{result:?}");
+    let audio: Vec<_> = hound::WavReader::open(wav)
+        .unwrap()
+        .samples::<f32>()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(audio.len(), 12_000);
+    assert!(tone_level(&audio, 2_000.) > 0.02);
 }
 
 fn low_rate_export(rate: u32, mode: &str, modulate: impl Fn(f64) -> Complex64) {
