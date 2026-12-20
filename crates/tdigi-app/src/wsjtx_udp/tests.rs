@@ -88,6 +88,31 @@ fn disabled_planner_emits_nothing() {
 }
 
 #[test]
+fn wsjtx_unicode_client_ids_keep_their_utf8_wire_lengths_and_slice_suffixes() {
+    let id = "📻".repeat(32);
+    let settings = Settings::parse(&format!(
+        "version: 1\nswl: true\nreporting:\n  wsjtx_udp: {{enabled: true, client_id: ' \u{feff}{id}'}}\n"
+    ))
+    .unwrap();
+    let mut planner = Planner::default();
+    planner.configure(Config::from_settings(&settings));
+    planner.begin_session(true);
+    for (slice, expected, len) in [
+        ("first", id.clone(), 128_u32),
+        ("second", format!("{id}-2"), 130),
+    ] {
+        let batch = planner.decode(&decode(slice, 14_074_000, Mode::Ft8, "CQ JA1ABC PM95"));
+        let packet = batch
+            .iter()
+            .find(|p| matches!(p.message, Message::Decode(_)))
+            .unwrap();
+        let wire = encode::encode(&packet.id, &packet.message).unwrap();
+        assert_eq!(wire[12..16], len.to_be_bytes());
+        assert_eq!(parse_decode(&wire).unwrap().unwrap().id, expected);
+    }
+}
+
+#[test]
 fn status_precedes_first_decode_and_follows_dial_changes() {
     let mut planner = Planner::default();
     assert_eq!(
