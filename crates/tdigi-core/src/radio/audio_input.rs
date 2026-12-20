@@ -59,7 +59,18 @@ fn input_device(device_id: &str) -> Result<cpal::Device> {
     let device = if device_id == "default" {
         host.default_input_device()
     } else {
-        host.device_by_id(&device_id.parse()?)
+        let id = device_id.parse()?;
+        // On ALSA, device_by_id may append DEV=0 even to a listed ID.
+        // Resolve exact hints first and keep legacy aliases for saved profiles.
+        let mut exact = host
+            .devices()?
+            .filter(|device| device.id().ok().as_ref() == Some(&id))
+            .peekable();
+        if exact.peek().is_some() {
+            exact.find(DeviceTrait::supports_input)
+        } else {
+            host.device_by_id(&id).filter(DeviceTrait::supports_input)
+        }
     };
     device.ok_or_else(|| "Audio input missing. Select an available input.".into())
 }

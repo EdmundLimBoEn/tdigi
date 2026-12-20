@@ -93,3 +93,57 @@ fn virtual_input_id_can_be_used_to_query_the_actual_stream_format() {
     assert!(!missing.status.success());
     assert!(missing.stdout.is_empty());
 }
+
+#[cfg(all(feature = "audio-input", target_os = "linux"))]
+#[test]
+fn alsa_inspection_preserves_listed_ids_and_direction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("asound.conf");
+    std::fs::write(
+        &path,
+        r#"
+        pcm.!default { type null }
+        pcm.card { @args [ CARD ] @args.CARD { type string } type null }
+        pcm.alias { @args [ CARD DEV ] @args.CARD { type string } @args.DEV { type integer } type null }
+        pcm.sink { type null }
+        namehint.pcm.0 "card:CARD=USB|TDIGI card|IOIDInput"
+        namehint.pcm.1 "alias:CARD=USB,DEV=0|TDIGI alias|IOIDInput"
+        namehint.pcm.2 "sink|Playback only|IOIDOutput"
+        namehint.pcm.3 "alias:CARD=USB|Playback only|IOIDOutput"
+        "#,
+    ).unwrap();
+    let run = |args: &[&str]| {
+        live()
+            .env("ALSA_CONFIG_PATH", &path)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let list = run(&["--list-audio-inputs"]);
+    assert!(list.status.success(), "{list:?}");
+    let list: Vec<serde_json::Value> = serde_json::from_slice(&list.stdout).unwrap();
+    let card = list
+        .iter()
+        .find(|item| item["name"] == "TDIGI card")
+        .unwrap();
+    assert!(!list.iter().any(|item| item["audio_device"] == "alsa:sink"));
+
+    for id in [
+        card["audio_device"].as_str().unwrap(),
+        "alsa:alias:USB,0",
+        "default",
+    ] {
+        let result = run(&["--audio-input-info", id]);
+        assert!(result.status.success(), "{result:?}");
+        let info: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(info["audio_device"], id);
+        assert_eq!(info["rate"], 48_000);
+        assert_eq!(info["channels"], 2);
+    }
+    // Canonicalizing the second output ID would silently select the input at DEV=0.
+    for id in ["alsa:sink", "alsa:alias:CARD=USB"] {
+        let sink = run(&["--audio-input-info", id]);
+        assert_eq!(sink.status.code(), Some(1), "{sink:?}");
+        assert!(sink.stdout.is_empty());
+    }
+}
