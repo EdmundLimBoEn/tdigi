@@ -798,6 +798,13 @@ impl SoapySource {
         check_cancel(cancel)?;
         Ok(source)
     }
+
+    fn check_idle(&self) -> Result<()> {
+        if self.last_progress.elapsed() >= IDLE_TIMEOUT {
+            return Err("Soapy RX idle for 5 seconds without valid IQ".into());
+        }
+        Ok(())
+    }
 }
 
 fn tune_rf(
@@ -974,9 +981,7 @@ impl IqSource for SoapySource {
             if cancel.is_cancelled() {
                 return Ok(ReadOutcome::End);
             }
-            if self.last_progress.elapsed() >= IDLE_TIMEOUT {
-                return Err("Soapy RX idle for 5 seconds without valid IQ".into());
-            }
+            self.check_idle()?;
             let read = self
                 .stream
                 .as_mut()
@@ -995,7 +1000,6 @@ impl IqSource for SoapySource {
                     (GapKind::Corruption, Some(samples.len() as u64))
                 }
                 Ok(mut samples) => {
-                    self.last_progress = Instant::now();
                     if self.settling_remaining >= samples.len() {
                         self.settling_remaining -= samples.len();
                         continue;
@@ -1005,11 +1009,14 @@ impl IqSource for SoapySource {
                         self.settling_remaining = 0;
                     }
                     if self.next_index == 0 {
+                        // Even after an exact discard, the first retained read can return late.
+                        self.check_idle()?;
                         let ns =
                             samples.len() as i64 * 1_000_000_000 / i64::from(self.info.rate_hz);
                         self.info.start_utc =
                             OffsetDateTime::now_utc() - time::Duration::nanoseconds(ns);
                     }
+                    self.last_progress = Instant::now();
                     return Ok(ReadOutcome::Block(make_block(
                         &mut self.next_index,
                         samples,
@@ -1022,6 +1029,7 @@ impl IqSource for SoapySource {
                     _ => return Err(err.into()),
                 },
             };
+            self.check_idle()?;
             self.next_index = 0;
             return Ok(ReadOutcome::Gap {
                 kind,
