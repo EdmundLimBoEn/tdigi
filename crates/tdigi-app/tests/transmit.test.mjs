@@ -180,6 +180,28 @@ test("an Arm reply lost after Stop cannot restore the armed display", async () =
   assert.equal(controls.pollFast, false);
 });
 
+test("a delayed Arm reply cannot hide an audio stop warning or allow another Arm", async () => {
+  const state = {};
+  const idle = {active:false, armed:false, hotkeyReady:true, state:TX_TEXT.idle, requestEpoch:"1"};
+  let resolveArm, armCalls = 0;
+  const controls = new TransmitControls(async command => {
+    if (command === "tx_arm") {
+      armCalls++;
+      return new Promise(resolve => { resolveArm = resolve; });
+    }
+    if (command === "tx_stop") throw TX_TEXT.audioStopUnconfirmed;
+    return idle;
+  }, state, {}, []);
+  await controls.refresh();
+  const pending = controls.arm(7, 41, "FT8", () => true);
+  await controls.stop();
+  resolveArm({...idle, armed:true, requestEpoch:"2"});
+  await pending;
+  assert.equal(state.textContent, TX_TEXT.audioStopUnconfirmed);
+  await controls.arm(7, 41, "FT8", () => true);
+  assert.equal(armCalls, 1);
+});
+
 test("Arm respects Stop during confirmation and refreshes after a lost reply", async () => {
   for (const stop of [false, true]) {
     const initial = "9007199254740993";
@@ -355,6 +377,112 @@ test("a failed Stop invalidates all earlier command and poll results", async () 
   await Promise.all([poll, arm]);
   assert.equal(state.textContent, TX_TEXT.releaseUnconfirmed);
   assert.equal(watchdog.textContent, TX_TEXT.watchdogIdle);
+});
+
+test("audio stop warnings survive refresh and yield to an unconfirmed PTT retry", async () => {
+  const state = {};
+  const audio = "Audio stop not confirmed. Transmit remains blocked.";
+  let warning = audio;
+  let status = TX_TEXT.stopped;
+  const controls = new TransmitControls(async command => {
+    if (command === "tx_stop" && warning) throw warning;
+    return {active: Boolean(warning), hotkeyReady: true, watchdogArmed: false,
+      releaseUnconfirmed: status !== TX_TEXT.stopped, state: status};
+  }, state, {}, []);
+  await controls.stop();
+  assert.equal(state.textContent, audio);
+  assert.equal(state.title, audio);
+  await controls.refresh();
+  assert.equal(state.textContent, audio);
+  status = TX_TEXT.releaseUnconfirmed;
+  await controls.refresh();
+  assert.equal(state.textContent, TX_TEXT.releaseUnconfirmed);
+  status = audio;
+  await controls.refresh();
+  assert.equal(state.textContent, audio);
+  await controls.stop();
+  assert.equal(state.textContent, audio);
+  warning = TX_TEXT.releaseUnconfirmed;
+  await controls.stop();
+  assert.equal(state.textContent, TX_TEXT.releaseUnconfirmed);
+  warning = null;
+  status = TX_TEXT.stopped;
+  await controls.stop();
+  assert.equal(state.textContent, TX_TEXT.stopped);
+});
+
+test("a hotkey Stop warning survives a failed status request and reflects a retry", async () => {
+  for (const first of [TX_TEXT.releaseUnconfirmed, TX_TEXT.audioStopUnconfirmed, "Output still active"]) {
+    const state = {};
+    let message = first;
+    const controls = new TransmitControls(async () => {
+      if (!message) throw new Error("status failed");
+      return {active: true, hotkeyReady: true, releaseUnconfirmed: true, state: message};
+    }, state, {}, []);
+    await controls.refresh();
+    assert.equal(state.textContent, first);
+    message = null;
+    await controls.refresh();
+    assert.equal(state.textContent, first);
+    message = first === TX_TEXT.releaseUnconfirmed
+      ? TX_TEXT.audioStopUnconfirmed : TX_TEXT.releaseUnconfirmed;
+    await controls.refresh();
+    assert.equal(state.textContent, message);
+  }
+});
+
+test("an uncertain Stop response takes priority over a previous audio warning", async () => {
+  const state = {};
+  let failing = false;
+  const controls = new TransmitControls(async command => {
+    if (failing && command === "tx_stop") throw new Error("private device error");
+    if (command === "tx_stop") throw TX_TEXT.audioStopUnconfirmed;
+    return {active: true, hotkeyReady: true, releaseUnconfirmed: true, state: TX_TEXT.audioStopUnconfirmed};
+  }, state, {}, []);
+  await controls.stop();
+  assert.equal(state.textContent, TX_TEXT.audioStopUnconfirmed);
+  failing = true;
+  await controls.stop();
+  assert.equal(state.textContent, TX_TEXT.releaseUnconfirmed);
+  failing = false;
+  await controls.refresh();
+  assert.equal(state.textContent, TX_TEXT.releaseUnconfirmed);
+});
+
+test("a failed Stop in Settings stays visible in the dialog until release is confirmed", async t => {
+  const nodes = {"tx-stop-warning": {}, "tx-arm": {}, swl: {}, "swl-dialog": {},
+    "openhpsdr-submit": {}, "tci-send": {}};
+  const prior = globalThis.document;
+  globalThis.document = {getElementById: id => nodes[id]};
+  t.after(() => {
+    if (prior === undefined) delete globalThis.document;
+    else globalThis.document = prior;
+  });
+  const state = {}, buttons = [{}, {}];
+  let warning = TX_TEXT.audioStopUnconfirmed;
+  const controls = new TransmitControls(async command => {
+    if (command === "tx_stop" && warning) throw warning;
+    if (warning) throw new Error("status failed");
+    return {active: false, hotkeyReady: true, requestEpoch: "4", releaseUnconfirmed: false, state: TX_TEXT.stopped};
+  }, state, {}, buttons);
+  for (const value of [TX_TEXT.audioStopUnconfirmed, TX_TEXT.releaseUnconfirmed]) {
+    warning = value;
+    buttons[1].onclick();
+    await new Promise(resolve => setImmediate(resolve));
+    await controls.refresh();
+    assert.equal(nodes["tx-stop-warning"].textContent, value);
+    assert.equal(state.textContent, value);
+    assert.equal(nodes["tx-arm"].disabled, true);
+    assert.equal(nodes["openhpsdr-submit"].disabled, true);
+    assert.equal(nodes["tci-send"].disabled, true);
+    assert.equal(nodes["swl-dialog"].hidden, true);
+  }
+  warning = null;
+  await controls.refresh();
+  assert.equal(nodes["tx-stop-warning"].textContent, "");
+  assert.equal(state.textContent, TX_TEXT.stopped);
+  assert.equal(nodes["tx-arm"].disabled, false);
+  assert.equal(nodes["swl-dialog"].hidden, false);
 });
 
 test("an old status response cannot undo a stop result", async () => {

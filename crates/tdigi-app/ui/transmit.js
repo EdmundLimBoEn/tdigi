@@ -11,6 +11,7 @@ export const TX_TEXT = Object.freeze({
   statusUnavailable: "Transmit status unavailable.",
   hotkeyUnavailable: "Transmit unavailable: the stop shortcut could not be registered.",
   releaseUnconfirmed: "PTT release not confirmed. Press Stop again.",
+  audioStopUnconfirmed: "Audio stop not confirmed. Transmit remains blocked.",
   transmitting: "Transmitting",
   stopped: "Stopped",
   busy: "A transmission is already active.",
@@ -30,6 +31,8 @@ export const TX_TEXT = Object.freeze({
   invalidPttPort: "Invalid PTT serial port.",
 });
 
+const stopWarning = value => value === TX_TEXT.releaseUnconfirmed || value === TX_TEXT.audioStopUnconfirmed;
+
 export class TransmitControls {
   constructor(invoke, state, watchdog, buttons) {
     this.invoke = invoke;
@@ -38,7 +41,8 @@ export class TransmitControls {
     this.request = 0;
     this.lastStop = 0;
     this.stopping = false;
-    this.stopError = false;
+    this.stopError = null;
+    this.lostStop = false;
     this.setArmEnabled(false);
     for (const button of buttons) button.onclick = () => { void this.stop(); };
   }
@@ -56,10 +60,20 @@ export class TransmitControls {
 
   render(status, error = null) {
     // Session snapshots can arrive in a different order than the requests.
-    const {sequence, ...display} = status;
-    if ((sequence ?? 0) < (this.lastStatus?.sequence ?? 0)) return;
+    if ((status.sequence ?? 0) < (this.lastStatus?.sequence ?? 0)) return;
     this.lastStatus = status;
     this.requestEpoch = status.requestEpoch;
+    // A hotkey retry can update a device warning. Only a successful Stop
+    // reply can clear a missing response to the Stop button.
+    if (!this.lostStop) {
+      if (status.releaseUnconfirmed) this.stopError = status.state;
+      else if (!status.active && !status.armed) this.stopError = null;
+    }
+    this.paint(status, error);
+  }
+
+  paint(status, error = null) {
+    const {sequence, ...display} = status;
     this.armed = status.armed && !status.active && !status.releaseUnconfirmed && !this.stopError && !error;
     this.pollFast = Boolean(status.armed || status.active || status.watchdogArmed);
     const key = JSON.stringify([display, this.stopError, error]);
@@ -77,9 +91,11 @@ export class TransmitControls {
         if (send) send.disabled = !this.armed || !status.hotkeyReady || this.stopping;
       }
     }
-    const warning = this.stopError ? TX_TEXT.releaseUnconfirmed : status.releaseUnconfirmed ? status.state : error;
-    this.state.textContent = warning ?? (!status.hotkeyReady && !status.active
+    const warning = globalThis.document?.getElementById("tx-stop-warning");
+    if (warning) warning.textContent = this.stopError ?? "";
+    this.state.textContent = this.stopError ?? error ?? (!status.hotkeyReady && !status.active
       ? TX_TEXT.hotkeyUnavailable : status.armed ? TX_TEXT.armed : status.state);
+    this.state.title = this.state.textContent;
     this.watchdog.textContent = status.watchdogArmed
       ? TX_TEXT.watchdogArmed : TX_TEXT.watchdogIdle;
   }
@@ -129,7 +145,7 @@ export class TransmitControls {
         && !status.active && !status.armed && status.hotkeyReady;
       this.render(status, armFailed ? TX_TEXT.armRequired : null);
     } catch (_) {
-      if (request === this.request) this.render(this.lastStatus ?? {}, TX_TEXT.statusUnavailable);
+      if (request === this.request) this.paint(this.lastStatus ?? {}, TX_TEXT.statusUnavailable);
     }
   }
 
@@ -152,11 +168,13 @@ export class TransmitControls {
     this.suspendArm();
     try {
       const status = await this.invoke("tx_stop");
-      this.stopError = false;
+      this.stopError = null;
+      this.lostStop = false;
       this.render(status);
-    } catch (_) {
-      this.stopError = true;
-      this.render(this.lastStatus ?? {});
+    } catch (error) {
+      this.lostStop = !stopWarning(error);
+      this.stopError = this.lostStop ? TX_TEXT.releaseUnconfirmed : error;
+      this.paint(this.lastStatus ?? {});
     } finally {
       this.stopping = false;
     }
