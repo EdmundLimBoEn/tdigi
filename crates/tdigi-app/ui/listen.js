@@ -47,35 +47,53 @@ export function adjustEdge(plan, which, hz) {
     : {...plan, highHz: clamp(Math.round(hz), plan.lowHz + 300, max)};
 }
 
-function bounds(plan, radio) {
-  const half = Math.min(900000, Math.floor(radio.rateHz * .45)), guard = modeSpecs[plan.mode].guard;
-  return [radio.centerHz - half - plan.lowHz + guard, radio.centerHz + half - plan.highHz - guard];
+function passbandLimits(mode, radio, centerHz = radio.centerHz) {
+  const half = Math.min(900000, Math.floor(radio.rateHz * .45)), guard = modeSpecs[mode].guard;
+  return [Math.max(1, centerHz - half) + guard, centerHz + half - guard];
 }
 
-function withinSpan(plan, radio) {
-  const [low, high] = bounds(plan, radio);
+function initialEdges(mode, radio, dialHz) {
+  const {edges, extent} = modeSpecs[mode];
+  if (!extent) return edges;
+  // Fixed sources can move the dial inside the capture. A tuner can instead
+  // move the capture, so keep the operator's requested dial.
+  const fixed = radio.tuningCapability === "fixed";
+  const [low, high] = passbandLimits(mode, radio, fixed ? radio.centerHz : dialHz);
+  const room = fixed ? Math.floor((high - low) / 2) : Math.min(dialHz - low, high - dialHz);
+  const width = clamp(room, extent[0], edges[1]);
+  return [-width, width];
+}
+
+function bounds(plan, radio, centerHz) {
+  const [low, high] = passbandLimits(plan.mode, radio, centerHz);
+  return [Math.max(1, low - plan.lowHz), high - plan.highHz];
+}
+
+function withinSpan(plan, radio, centerHz) {
+  const [low, high] = bounds(plan, radio, centerHz);
   return plan.dialHz >= low && plan.dialHz <= high;
 }
 
-
 function adjustEdgeWithinSpan(plan, which, hz, radio) {
   const changed = adjustEdge(plan, which, hz);
-  if (radio.tuningCapability !== "fixed" || withinSpan(changed, radio)) return changed;
-  const half = Math.min(900000, Math.floor(radio.rateHz * .45));
-  const guard = modeSpecs[plan.mode].guard;
-  const low = radio.centerHz - half + guard - plan.dialHz;
-  const high = radio.centerHz + half - guard - plan.dialHz;
+  const centerHz = radio.tuningCapability === "fixed" ? radio.centerHz : plan.dialHz;
+  if (withinSpan(changed, radio, centerHz)) return changed;
+  const [min, max] = passbandLimits(plan.mode, radio, centerHz);
+  const low = min - plan.dialHz;
+  const high = max - plan.dialHz;
   let bound;
   if (modeSpecs[plan.mode].extent) bound = Math.min(-low, high) * (which === "low" ? -1 : 1);
   else bound = which === "low" ? Math.max(low, hz) : Math.min(high, hz);
   const limited = adjustEdge(plan, which, bound);
-  return withinSpan(limited, radio) ? limited : plan;
+  return withinSpan(limited, radio, centerHz) ? limited : plan;
 }
 
 function normalizeDial(plan, radio) {
-  if (radio.tuningCapability !== "fixed") return plan;
+  if (radio.tuningCapability !== "fixed") {
+    return withinSpan(plan, radio, plan.dialHz) ? plan : null;
+  }
   const limits = bounds(plan, radio);
-  if (limits[0] > limits[1]) return plan;
+  if (limits[0] > limits[1]) return null;
   return {...plan, dialHz: clamp(plan.dialHz, ...limits)};
 }
 
@@ -139,9 +157,10 @@ export class ListenControls {
       el("listen-settings").setAttribute("aria-expanded", String(!el("listen-controls").hidden));
     };
     el("listen-mode").onchange = event => {
+      if (!this.live || !this.target?.plan) return;
       const mode = event.target.value;
-      const {edges: [lowHz, highHz], agc} = modeSpecs[mode];
-      this.change({mode, lowHz, highHz, agc});
+      const [lowHz, highHz] = initialEdges(mode, this.radio, this.target.plan.dialHz);
+      this.change({mode, lowHz, highHz, agc: modeSpecs[mode].agc});
     };
     el("listen-frequency").onkeydown = event => {
       if (event.key === "ArrowUp" || event.key === "ArrowDown") {
@@ -261,12 +280,13 @@ export class ListenControls {
     el("listen-settings").textContent = p.mode + " · " + (p.dialHz / 1e6).toFixed(6) + " ▾";
     if (radio?.tuningCapability === "fixed") {
       const [low, high] = bounds(p, radio);
-      el("listen-frequency").title = `${(low / 1e6).toFixed(6)}–${(high / 1e6).toFixed(6)} MHz`;
+      const available = low <= high;
+      frequency.title = available ? `${(low / 1e6).toFixed(6)}–${(high / 1e6).toFixed(6)} MHz` : "";
       const hop = this.stepSize(p);
-      el("listen-down").disabled = !this.live || p.dialHz - hop < low;
-      el("listen-up").disabled = !this.live || p.dialHz + hop > high;
+      el("listen-down").disabled = !this.live || !available || p.dialHz - hop < low;
+      el("listen-up").disabled = !this.live || !available || p.dialHz + hop > high;
     } else {
-      el("listen-frequency").title = "";
+      frequency.title = "";
       el("listen-down").disabled = el("listen-up").disabled = !this.live;
     }
   }
@@ -302,6 +322,8 @@ export class ListenControls {
     if (!this.live || !this.target?.plan) return;
     const target = this.target;
     const plan = normalizeDial({...target.plan, ...patch}, this.radio);
+    if (!plan) return this.showError(this.radio.tuningCapability === "fixed"
+      ? "Fixed source: frequency outside usable RF span" : "VFO passband outside usable RF span");
     this.listenTarget = {...target, enabled: enabled ?? target.enabled, plan};
     this.commandError = null;
     this.overlay();

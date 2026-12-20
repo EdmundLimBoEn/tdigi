@@ -123,7 +123,10 @@ impl VfoPlan {
         if low - guard < -half_channel || high + guard > half_channel {
             return Err("listening passband exceeds available IQ bandwidth".into());
         }
-        self.footprint()?;
+        let (low_hz, high_hz) = self.footprint()?;
+        if !crate::radio::valid_rf_edges(low_hz, high_hz) {
+            return Err("VFO passband outside usable RF span".into());
+        }
         Ok(())
     }
 

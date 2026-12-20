@@ -413,3 +413,35 @@ fn validate_mode_rate_and_edges() {
     usb.volume = f32::NAN;
     assert!(usb.validate(240_000).is_err());
 }
+
+#[test]
+fn listening_dial_and_guarded_rf_must_both_be_positive() {
+    use crate::radio::{RfFootprint, TuningCapability, plan_center, usable_half_width};
+
+    let rate = 240_000;
+    let center = 108_000;
+    for (mode, first) in [
+        (ListenMode::Usb, 1),
+        (ListenMode::Lsb, 2_801),
+        (ListenMode::Cw, 351),
+        (ListenMode::Am, 5_801),
+        (ListenMode::Nfm, 7_451),
+        (ListenMode::Wfm, 107_001),
+    ] {
+        for dial in [first - 1, first] {
+            let plan = VfoPlan::new(dial, mode);
+            let (low_hz, high_hz) = plan.footprint().unwrap();
+            let placement = plan_center(
+                &TuningCapability::Fixed,
+                center,
+                usable_half_width(rate),
+                RfFootprint { low_hz, high_hz },
+                &[],
+            );
+            let valid = dial == first;
+            assert_eq!(dial > 0 && placement.is_ok(), valid, "{plan:?}");
+            assert_eq!(plan.validate(rate).is_ok(), valid, "{plan:?}");
+            assert_eq!(plan.fits(center, rate), valid, "{plan:?}");
+        }
+    }
+}
