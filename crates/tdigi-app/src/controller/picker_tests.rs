@@ -1383,6 +1383,61 @@ fn websdr_requires_opt_in_and_groups_modes() {
 }
 
 #[test]
+fn changing_band_keeps_a_hidden_kiwi_receiver_for_later() {
+    use crate::picker::ExtraKiwiSelection;
+    use tdigi_core::decoder::Mode;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let controller = Controller::default().with_settings_smoke(true);
+    controller.configure_startup(path.clone());
+    controller
+        .select_source(
+            0,
+            Selection::WebSdr {
+                url: "http://first.example:8073".into(),
+                password: None,
+                opted_in: true,
+                allow_shared_receiver: false,
+                extra_slices: vec![ExtraKiwiSelection {
+                    url: "https://second.example/".into(),
+                    mode: Mode::Cw,
+                }],
+            },
+        )
+        .unwrap();
+    let mut view = controller.settings_view();
+    view.settings.decode.hidden_modes.push(Mode::Cw);
+    controller
+        .apply_settings(view.revision, view.settings)
+        .unwrap();
+    let hidden = controller
+        .select_band(controller.status().config_revision, 40)
+        .unwrap();
+    let active = hidden.requested.unwrap();
+    assert_eq!(active.dial_hz, 7_074_000);
+    assert!(!active.slices.iter().any(|slice| slice.mode == "CW"));
+    let mut saved = Settings::load(&path, true).unwrap();
+    saved.decode.hidden_modes.clear();
+    let tdigi_core::config::Source::WebSdr { extra_slices, .. } = saved.runtime().unwrap().source
+    else {
+        panic!("expected KiwiSDR");
+    };
+    assert_eq!(extra_slices.len(), 1);
+    assert_eq!(extra_slices[0].url, "wss://second.example");
+    controller
+        .apply_settings(hidden.config_revision, saved)
+        .unwrap();
+    let restored = controller.status().requested.unwrap();
+    assert!(
+        restored
+            .slices
+            .iter()
+            .any(|slice| slice.name == "kiwi2-cw" && slice.dial_hz == 7_029_300)
+    );
+}
+
+#[test]
 fn multi_kiwi_picker_preserves_one_band_and_requires_shared_slot_opt_in() {
     use crate::picker::ExtraKiwiSelection;
     let controller = Controller::default();
