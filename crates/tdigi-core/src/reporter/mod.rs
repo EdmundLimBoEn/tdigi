@@ -216,12 +216,22 @@ impl State {
 
     fn admit(&mut self, spot: Spot, now: Duration, utc: u32, limit: usize) {
         self.expire(now, Some(utc));
-        if self.pending_calls.contains(&spot.call)
-            || self.sent.get(&spot.call).is_some_and(|prev| {
-                let age = now.saturating_sub(prev.at);
-                age < MIN_INTERVAL || (prev.band == spot.band() && prev.mode == spot.mode)
-            })
-        {
+        if self.sent.get(&spot.call).is_some_and(|prev| {
+            let age = now.saturating_sub(prev.at);
+            age < MIN_INTERVAL || (prev.band == spot.band() && prev.mode == spot.mode)
+        }) {
+            self.status.deduplicated += 1;
+        } else if self.pending_calls.contains(&spot.call) {
+            // Keep the first spot unless it would age out before the scheduled
+            // send. A substitute keeps its queue position and residence limit.
+            let wait = self.deadline.max(self.retry_at).saturating_sub(now);
+            if spot.utc <= utc
+                && let Some(p) = self.pending.iter_mut().find(|p| p.spot.call == spot.call)
+                && p.spot.utc < spot.utc
+                && u64::from(utc - p.spot.utc) + wait.as_secs() > EXPIRE.as_secs()
+            {
+                p.spot = spot;
+            }
             self.status.deduplicated += 1;
         } else if self.pending.len() >= limit
             || (!self.sent.contains_key(&spot.call)

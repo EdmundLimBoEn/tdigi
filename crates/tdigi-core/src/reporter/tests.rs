@@ -639,6 +639,52 @@ fn future_spot_waits_without_blocking_a_ready_sender() {
 }
 
 #[test]
+fn a_new_decode_can_outlive_an_unsent_duplicate() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let attempts = AtomicU32::new(0);
+    let (reporter, clock) = fake_reporter_with_sender(
+        Box::new(move || Ok(vec![address])),
+        3,
+        Box::new(move |socket, bytes| {
+            if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Err(io::Error::other("local send failed"));
+            }
+            socket.send(bytes)
+        }),
+    );
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.set_session_live(true);
+    reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+
+    reporter.on_event(&event(0, decode("CQ W1AW FN31", BASE - 600)));
+    reporter.on_event(&event(0, decode("CQ W2ABC FN31", BASE - 601)));
+    reporter.on_event(&event(0, decode("CQ W3ABC FN31", BASE)));
+    advance(&reporter, &clock, 15);
+    // W2ABC will already be too old when the first batch is due.
+    reporter.on_event(&event(0, decode("CQ W2ABC FN31", BASE + 15)));
+    advance(&reporter, &clock, 300);
+    wait(&reporter, |s| s.last_error.is_some());
+    // W1AW was valid at the failed send but cannot survive the backoff.
+    for call in ["W1AW", "W3ABC"] {
+        reporter.on_event(&event(0, decode(&format!("CQ {call} FN31"), BASE + 300)));
+    }
+    advance(&reporter, &clock, 330);
+    expect_spots(
+        &listener,
+        BASE + 330,
+        0,
+        &[("W1AW", BASE + 300), ("W2ABC", BASE + 15), ("W3ABC", BASE)],
+    );
+    let status = reporter.status();
+    assert_eq!(status.deduplicated, 3);
+    assert_eq!(status.expired, 0);
+    assert_eq!(status.dropped, 0);
+    assert_eq!(status.sent, 3);
+    assert_eq!(status.queued, 0);
+}
+
+#[test]
 fn retry_rechecks_utc_and_preserves_the_residence_limit() {
     let listener = socket();
     let address = listener.local_addr().unwrap();
