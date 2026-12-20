@@ -95,6 +95,23 @@ mapping transmit or keying to USB A's DTR or RTS. [Linux can briefly
 assert DTR](https://docs.rs/serialport/4.10.1/src/serialport/lib.rs.html#404-411)
 even when the application requests it off at open.
 
+After checking those settings, use the read-only example to compare the
+selected VFO with the front panel. Set `CIV_PORT` to the serial port path
+and `CIV_BAUD` to the matching decimal baud rate. Leave the VFO unchanged
+during the two queries.
+
+```sh
+cargo run --locked -p tdigi-core --example ic705-read -- "$CIV_PORT" "$CIV_BAUD"
+```
+
+For a nondefault radio address, append its two hex digits without a
+`0x` prefix. A successful read prints a line such as
+`IC-705 selected VFO: 14074000 Hz USB DATA on FIL1`. The example sends
+only the mode and frequency queries. It does not change the dial or
+request PTT. It exits without printing a reading if either query fails.
+
+For a single dial query from Rust, use `frequency()`.
+
 ```rust
 use tdigi_core::radio::{ic705::{ADDRESS, Ic705}, icom::SerialTransport};
 
