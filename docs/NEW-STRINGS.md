@@ -622,12 +622,14 @@ outputs and uses the real listening PCM path; neither changes RX decode inputs.
 | `crates/tdigi-core/src/settings.rs:533–542` | Working Frequencies: duplicate region/band/mode; Working Frequencies: {meters} m {mode} dial is outside the supported band |
 | `crates/tdigi-core/src/settings.rs` | js8, js8-fast, js8-turbo, js8-slow, rtty, psk31, olivia, olivia16 | Slice IDs for JS8 speeds and continuous text profiles in a wideband plan. |
 | `crates/tdigi-app/src/controller.rs:768,776,915,1082` | No settings file to reload; Window is closing; PSK Reporter disabled locally; settings not saved: {error}; Requested dial is not the primary frequency of this band plan |
-| `crates/tdigi-core/src/settings.rs:308,348,413–446,581,593,676,698–699` | unsupported settings version; invalid desktop config: {wrapper_error}; legacy config: {legacy_error}; Band presets require a live source; expected a receive source; expected a receive plan; dial frequency overflow; config file exceeds size limit; config was replaced but directory sync failed; durability uncertain: {detail}; {error}; profile changed after replacement; {error}; could not reread profile: {reread} |
+| `crates/tdigi-core/src/settings.rs:308,348,413–446,581,593,676,698–699` | unsupported settings version; Invalid saved receiver at line {line}, column {column}; Band presets require a live source; expected a receive source; expected a receive plan; dial frequency overflow; config file exceeds size limit; config was replaced but directory sync failed; durability uncertain: {detail}; {error}; profile changed after replacement; {error}; could not reread profile: {reread} |
 
 | Origin | Exact text | Purpose |
 | --- | --- | --- |
 | `crates/tdigi-app/src/controller.rs:1087` | Invalid dial frequency | Reject a receiver dial whose center-plus-offset arithmetic overflows. |
-| `crates/tdigi-core/src/settings.rs:641` | an integer settings version | Strict YAML version field type diagnostic. |
+| `crates/tdigi-core/src/settings.rs` | Expected an integer settings version | Strict YAML version field type diagnostic. |
+| `crates/tdigi-core/src/settings.rs` | Unknown field · Missing required field '{field}' · Duplicate field · Expected one settings document · Expected true or false · Invalid setting value · Invalid settings YAML | Shared CLI and desktop profile errors. Only missing fields name a schema key. |
+| `crates/tdigi-core/src/settings.rs` | {reason} at line {line}, column {column} | YAML diagnostics with a known location, including existing SWL and gain hints. |
 
 ## Web SDR input — pending Edmund
 
