@@ -1,6 +1,6 @@
 //! Explicitly mapped audio capture channels sharing one device clock.
 use crate::{
-    Cancel, Cancelled, Result,
+    Cancel, Cancelled, CaptureLoss, Result,
     radio::{
         audio::AUDIO_INTERRUPTED,
         interfaces::{AudioBlock, AudioSource, ReceiverBank, ReceiverDescriptor, ReceiverId},
@@ -130,13 +130,14 @@ impl CaptureOwner {
         self,
         rate: u32,
         started_utc: time::OffsetDateTime,
-        receivers: Vec<mpsc::Receiver<AudioBlock>>,
+        receivers: Vec<(mpsc::Receiver<AudioBlock>, CaptureLoss)>,
         failure: Arc<OnceLock<&'static str>>,
     ) -> Vec<CaptureChannel> {
         let owner = Arc::new(self);
         receivers
             .into_iter()
-            .map(|received| CaptureChannel {
+            .map(|(received, loss)| CaptureChannel {
+                loss,
                 rate,
                 started_utc,
                 received,
@@ -158,7 +159,24 @@ impl Drop for CaptureOwner {
     }
 }
 
+pub(super) struct ChannelSender {
+    blocks: mpsc::SyncSender<AudioBlock>,
+    loss: CaptureLoss,
+}
+
+pub(super) fn channel(capacity: usize) -> (ChannelSender, mpsc::Receiver<AudioBlock>) {
+    let (blocks, received) = mpsc::sync_channel(capacity);
+    (
+        ChannelSender {
+            blocks,
+            loss: CaptureLoss::default(),
+        },
+        received,
+    )
+}
+
 pub struct CaptureChannel {
+    loss: CaptureLoss,
     rate: u32,
     started_utc: time::OffsetDateTime,
     received: mpsc::Receiver<AudioBlock>,
@@ -179,6 +197,7 @@ impl CaptureChannel {
             rate: 48_000,
             started_utc: time::OffsetDateTime::UNIX_EPOCH,
             received: mpsc::channel().1,
+            loss: CaptureLoss::default(),
             failure: Arc::default(),
             _owner: Arc::new(CaptureOwner { stop }),
         }
@@ -265,6 +284,9 @@ impl ReceiverBank for AudioBank {
 }
 
 impl AudioSource for CaptureChannel {
+    fn capture_loss(&self) -> Option<CaptureLoss> {
+        Some(self.loss.clone())
+    }
     fn rate_hz(&self) -> u32 {
         self.rate
     }
@@ -346,9 +368,9 @@ impl PendingInput {
         let mut senders = Vec::with_capacity(channels.len());
         let mut receivers = Vec::with_capacity(channels.len());
         for _ in &channels {
-            let (tx, rx) = mpsc::sync_channel(32);
+            let (tx, rx) = channel(32);
+            receivers.push((rx, tx.loss.clone()));
             senders.push(tx);
-            receivers.push(rx);
         }
         let failure = Arc::new(OnceLock::new());
         let worker_failure = failure.clone();
@@ -612,7 +634,7 @@ impl Startup {
 fn build_input(
     device_id: &str,
     channels: Vec<usize>,
-    senders: Vec<mpsc::SyncSender<AudioBlock>>,
+    senders: Vec<ChannelSender>,
     failure: Arc<OnceLock<&'static str>>,
     requested: Option<(u32, usize)>,
     startup: &Startup,
@@ -661,7 +683,7 @@ type InputBuilder = fn(
     &cpal::Device,
     &cpal::StreamConfig,
     Vec<usize>,
-    Vec<mpsc::SyncSender<AudioBlock>>,
+    Vec<ChannelSender>,
     Arc<OnceLock<&'static str>>,
 ) -> Result<cpal::Stream>;
 
@@ -683,11 +705,32 @@ fn input_builder(format: SampleFormat) -> Result<InputBuilder> {
     })
 }
 
+struct DeviceFailure {
+    error: Arc<OnceLock<&'static str>>,
+    channels: Vec<CaptureLoss>,
+}
+
+impl DeviceFailure {
+    fn new(error: Arc<OnceLock<&'static str>>, senders: &[ChannelSender]) -> Self {
+        Self {
+            error,
+            channels: senders.iter().map(|s| s.loss.clone()).collect(),
+        }
+    }
+
+    fn report(&self, reason: &'static str) {
+        for channel in &self.channels {
+            channel.report();
+        }
+        let _ = self.error.set(reason);
+    }
+}
+
 fn build<T: SizedSample + Copy + 'static>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     channels: Vec<usize>,
-    senders: Vec<mpsc::SyncSender<AudioBlock>>,
+    senders: Vec<ChannelSender>,
     failure: Arc<OnceLock<&'static str>>,
 ) -> Result<cpal::Stream>
 where
@@ -695,13 +738,12 @@ where
     i32: FromSample<T>,
     u32: FromSample<T>,
 {
-    let mut input = capture_callback::<T>(*config, channels, senders, failure.clone());
+    let driver_failure = DeviceFailure::new(failure.clone(), &senders);
+    let mut input = capture_callback::<T>(*config, channels, senders, failure);
     Ok(device.build_input_stream(
         *config,
         move |data, info| input(data, info.timestamp()),
-        move |_| {
-            let _ = failure.set(CAPTURE_ERROR);
-        },
+        move |_| driver_failure.report(CAPTURE_ERROR),
         None,
     )?)
 }
@@ -709,7 +751,7 @@ where
 fn capture_callback<T: SizedSample>(
     config: cpal::StreamConfig,
     channels: Vec<usize>,
-    senders: Vec<mpsc::SyncSender<AudioBlock>>,
+    senders: Vec<ChannelSender>,
     failure: Arc<OnceLock<&'static str>>,
 ) -> impl FnMut(&[T], InputStreamTimestamp)
 where
@@ -719,13 +761,14 @@ where
 {
     let count = usize::from(config.channels);
     let mut first = 0;
+    let failure = DeviceFailure::new(failure, &senders);
     let mut previous: Option<(InputStreamTimestamp, Duration)> = None;
     move |data, timestamp| {
-        if data.is_empty() || failure.get().is_some() {
+        if data.is_empty() || failure.error.get().is_some() {
             return;
         }
         if count == 0 || config.sample_rate == 0 {
-            let _ = failure.set(CAPTURE_ERROR);
+            failure.report(CAPTURE_ERROR);
             return;
         }
         let span =
@@ -745,23 +788,23 @@ where
                 .saturating_sub(span)
                 >= Duration::from_secs(1)
         {
-            let _ = failure.set(AUDIO_INTERRUPTED);
+            failure.report(AUDIO_INTERRUPTED);
             return;
         }
         previous = (timestamp.capture != cpal::StreamInstant::ZERO
             && timestamp.callback != cpal::StreamInstant::ZERO)
             .then_some((timestamp, span));
         if dispatch(data, count, &channels, &senders, &mut first).is_err() {
-            let _ = failure.set(CAPTURE_ERROR);
+            failure.report(CAPTURE_ERROR);
         }
     }
 }
 
-pub(crate) fn dispatch<T: SizedSample>(
+pub(super) fn dispatch<T: SizedSample>(
     data: &[T],
     count: usize,
     channels: &[usize],
-    senders: &[mpsc::SyncSender<AudioBlock>],
+    senders: &[ChannelSender],
     first: &mut u64,
 ) -> Result<()>
 where
@@ -775,6 +818,7 @@ where
     if data.is_empty() {
         return Ok(());
     }
+    let arrived = Instant::now();
     for (&channel, sender) in channels.iter().zip(senders) {
         let samples = data
             .chunks_exact(count)
@@ -785,8 +829,18 @@ where
                 SampleFormat::U24 => u32::from_sample(frame[channel]).to_sample::<f32>(),
                 _ => f32::from_sample(frame[channel]),
             })
+            .inspect(|sample| {
+                // Revoke only this channel. Keep the block so AudioDecodeSource
+                // can report the invalid sample in order after earlier audio.
+                if !sample.is_finite() {
+                    sender.loss.report();
+                }
+            })
             .collect();
-        match sender.try_send(AudioBlock {
+        // Only a nonempty callback can extend capture eligibility. The
+        // consumer may be blocked in CI-V or draining earlier samples.
+        sender.loss.check_at(arrived, Some(CAPTURE_TIMEOUT));
+        match sender.blocks.try_send(AudioBlock {
             first_index: *first,
             samples,
         }) {
@@ -823,7 +877,8 @@ mod tests {
     fn stalled_input_fails_even_when_the_device_keeps_the_callback_alive() {
         use crate::radio::{CentreProvenance, audio::AudioDecodeSource};
 
-        let (sender, received) = mpsc::sync_channel(1);
+        let (sender, received) = channel(1);
+        let loss = sender.loss.clone();
         let senders = [sender];
         let mut first = 0;
         dispatch(&[0.0f32; 64], 1, &[0], &senders, &mut first).unwrap();
@@ -838,7 +893,7 @@ mod tests {
         });
         let started_utc = time::OffsetDateTime::UNIX_EPOCH;
         let channel = owner
-            .channels(48_000, started_utc, vec![received], Arc::default())
+            .channels(48_000, started_utc, vec![(received, loss)], Arc::default())
             .pop()
             .unwrap();
         let mut source = AudioDecodeSource::new(
@@ -872,12 +927,17 @@ mod tests {
 
     #[test]
     fn input_stays_open_until_the_last_channel_is_released() {
-        let (left, lrx) = mpsc::sync_channel(1);
-        let (right, rrx) = mpsc::sync_channel(1);
+        let (left, lrx) = channel(1);
+        let (right, rrx) = channel(1);
         let (stop, stopping) = mpsc::channel();
         let started = time::OffsetDateTime::UNIX_EPOCH;
         let mut channels = CaptureOwner { stop }
-            .channels(48_000, started, vec![lrx, rrx], Arc::default())
+            .channels(
+                48_000,
+                started,
+                vec![(lrx, left.loss.clone()), (rrx, right.loss.clone())],
+                Arc::default(),
+            )
             .into_iter();
         let mut left_source = channels.next().unwrap();
         let mut right_source = channels.next().unwrap();
@@ -922,8 +982,8 @@ mod tests {
             i32: FromSample<T>,
             u32: FromSample<T>,
         {
-            let (left, lrx) = mpsc::sync_channel(1);
-            let (right, rrx) = mpsc::sync_channel(1);
+            let (left, lrx) = channel(1);
+            let (right, rrx) = channel(1);
             let mut first = 19;
             dispatch(&data, 2, &[1, 0], &[right, left], &mut first).unwrap();
             let l = lrx.try_recv().unwrap();
@@ -1261,8 +1321,8 @@ mod tests {
 
     #[test]
     fn split_channels_keep_one_timeline_and_detect_overflow() {
-        let (left, lrx) = mpsc::sync_channel(1);
-        let (right, rrx) = mpsc::sync_channel(1);
+        let (left, lrx) = channel(1);
+        let (right, rrx) = channel(1);
         let mut first = 0;
         let senders = [left, right];
         dispatch(&[0.1f32, 0.8, 0.2, 0.9], 2, &[0, 1], &senders, &mut first).unwrap();
@@ -1277,7 +1337,7 @@ mod tests {
 
     #[test]
     fn capture_gap_excludes_buffer_duration_and_unknown_startup_time() {
-        let (tx, rx) = mpsc::sync_channel(4);
+        let (tx, rx) = channel(4);
         let failure = Arc::new(OnceLock::new());
         let mut capture = capture_callback(
             cpal::StreamConfig {
@@ -1315,7 +1375,8 @@ mod tests {
     #[test]
     fn capture_gap_survives_callback_exit_while_the_reader_waits() {
         let failure = Arc::new(OnceLock::new());
-        let (tx, rx) = mpsc::sync_channel(1);
+        let (tx, rx) = channel(1);
+        let job = Cancel::new().child_with_capture_losses(vec![tx.loss.clone()]);
         let mut capture = capture_callback(
             cpal::StreamConfig {
                 channels: 1,
@@ -1339,6 +1400,7 @@ mod tests {
         assert_eq!(block.samples, [0.5; 12]);
 
         let mut callback = Some(capture);
+        assert!(!job.is_cancelled());
         let error = receive_audio(&cancel, &failure, |timeout| {
             let mut capture = callback.take().unwrap();
             capture(&[0.25_f32; 12], stamp(1101));
@@ -1347,6 +1409,7 @@ mod tests {
         })
         .err()
         .unwrap();
+        assert!(job.is_cancelled());
         assert_eq!(error.to_string(), AUDIO_INTERRUPTED);
         assert!(rx.try_recv().is_err());
     }
@@ -1383,8 +1446,8 @@ mod tests {
 
     #[test]
     fn resumed_capture_cannot_join_audio_across_a_clock_gap() {
-        let (left, lrx) = mpsc::sync_channel(8);
-        let (right, rrx) = mpsc::sync_channel(8);
+        let (left, lrx) = channel(8);
+        let (right, rrx) = channel(8);
         let failure = Arc::new(OnceLock::new());
         let mut capture = capture_callback(
             cpal::StreamConfig {
@@ -1423,8 +1486,8 @@ mod tests {
 
     #[test]
     fn swapped_pcm24_iq_uses_the_device_frame_width_for_gap_detection() {
-        let (i, irx) = mpsc::sync_channel(2);
-        let (q, qrx) = mpsc::sync_channel(2);
+        let (i, irx) = channel(2);
+        let (q, qrx) = channel(2);
         let failure = Arc::new(OnceLock::new());
         let mut capture = capture_callback(
             cpal::StreamConfig {
@@ -1455,5 +1518,144 @@ mod tests {
         capture(&frames, stamp(4010, 4020));
         assert_eq!(failure.get(), Some(&AUDIO_INTERRUPTED));
         assert!(irx.try_recv().is_err() && qrx.try_recv().is_err());
+    }
+
+    #[test]
+    fn capture_deadline_starts_with_samples_even_if_they_are_silent() {
+        let (sender, blocks) = channel(1);
+        let job = Cancel::new().child_with_capture_losses(vec![sender.loss.clone()]);
+        let mut first = 0;
+        let senders = std::slice::from_ref(&sender);
+        dispatch::<f32>(&[], 1, &[0], senders, &mut first).unwrap();
+        let interval = Duration::from_secs(5);
+        assert!(!sender.loss.check_at(Instant::now() + interval, None));
+        assert!(!job.is_cancelled());
+
+        dispatch(&[0.0_f32], 1, &[0], senders, &mut first).unwrap();
+        assert_eq!(blocks.try_recv().unwrap().samples, [0.0]);
+        assert!(sender.loss.check_at(Instant::now() + interval, None));
+        assert!(job.is_cancelled());
+    }
+
+    #[test]
+    fn only_the_receiver_with_invalid_samples_loses_transmit_permission() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let (right, rrx) = channel(2);
+            let (left, lrx) = channel(2);
+            let senders = [right, left];
+            let mut first = 0;
+            dispatch(&[0.5, 0.25], 2, &[1, 0], &senders, &mut first).unwrap();
+            let capture = Cancel::new();
+            let jobs = senders.each_ref().map(|sender| {
+                capture
+                    .child_with_capture_losses(vec![sender.loss.clone()])
+                    .child()
+            });
+            let stereo = capture.child_with_capture_losses(
+                senders
+                    .iter()
+                    .rev()
+                    .map(|sender| sender.loss.clone())
+                    .collect(),
+            );
+            assert!(jobs.iter().all(|job| !job.is_cancelled()));
+            assert!(!stereo.is_cancelled());
+            dispatch(&[-0.25, bad], 2, &[1, 0], &senders, &mut first).unwrap();
+            assert!(stereo.is_cancelled());
+            assert!(jobs[0].is_cancelled());
+            assert!(!jobs[1].is_cancelled());
+            assert_eq!(rrx.try_recv().unwrap().samples, [0.25]);
+            assert_eq!(rrx.try_recv().unwrap().samples[0].to_bits(), bad.to_bits());
+            assert_eq!(lrx.try_recv().unwrap().samples, [0.5]);
+            assert_eq!(lrx.try_recv().unwrap().samples, [-0.25]);
+        }
+    }
+
+    #[test]
+    fn capture_watch_revokes_transmit_before_the_audio_read_returns() {
+        use crate::{
+            Session,
+            config::Slice,
+            decoder::Mode,
+            radio::{CentreProvenance, audio::AudioDecodeSource},
+            session::CaptureWatch,
+        };
+        use std::{path::Path, sync::OnceLock};
+
+        struct Input {
+            channel: CaptureChannel,
+            watch: Arc<OnceLock<CaptureWatch>>,
+            failure: DeviceFailure,
+            first: bool,
+        }
+
+        impl AudioSource for Input {
+            fn rate_hz(&self) -> u32 {
+                self.channel.rate_hz()
+            }
+            fn capture_loss(&self) -> Option<CaptureLoss> {
+                self.channel.capture_loss()
+            }
+            fn read_audio(&mut self, cancel: &Cancel) -> Result<Option<AudioBlock>> {
+                if !self.first {
+                    // Reproduce a device callback during a blocking read. Both
+                    // checks must happen before Session observes the error.
+                    let watch = self.watch.get().unwrap();
+                    let issued = watch.current().expect("valid first block");
+                    let job = issued.child();
+                    assert!(!job.is_cancelled());
+                    self.failure.report(CAPTURE_ERROR);
+                    assert!(job.is_cancelled());
+                    assert!(watch.current().is_none());
+                }
+                self.first = false;
+                self.channel.read_audio(cancel)
+            }
+        }
+
+        let (tx, received) = channel(1);
+        dispatch(&[0.0_f32; 2048], 1, &[0], std::slice::from_ref(&tx), &mut 0).unwrap();
+        let (stop, _) = mpsc::channel();
+        let start = time::OffsetDateTime::UNIX_EPOCH;
+        let watch = Arc::new(OnceLock::new());
+        let failure = Arc::new(OnceLock::new());
+        let input = Input {
+            channel: CaptureChannel {
+                rate: 12_000,
+                started_utc: start,
+                received,
+                failure: Arc::clone(&failure),
+                loss: tx.loss.clone(),
+                _owner: Arc::new(CaptureOwner { stop }),
+            },
+            failure: DeviceFailure {
+                error: failure,
+                channels: vec![tx.loss.clone()],
+            },
+            watch: Arc::clone(&watch),
+            first: true,
+        };
+        let source = AudioDecodeSource::new(
+            Box::new(input),
+            14_050_000,
+            start,
+            CentreProvenance::Verified,
+            true,
+        )
+        .unwrap();
+        let slice = Slice {
+            name: "cw".into(),
+            mode: Mode::Cw,
+            decoder: "cw".into(),
+            offset_hz: 0,
+        };
+        let session = Session::new_multi(Box::new(source), &[slice], Path::new("")).unwrap();
+        assert!(watch.set(session.capture_watch()).is_ok());
+        let progress = session.progress();
+        let cancel = Cancel::new();
+        let error = session.run_events(&cancel, |_| {}, None).unwrap_err();
+        assert_eq!(error.to_string(), CAPTURE_ERROR);
+        assert_eq!(progress.snapshot().captured_samples, 2048);
+        assert!(!cancel.is_cancelled());
     }
 }

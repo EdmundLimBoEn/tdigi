@@ -365,10 +365,23 @@ fn run_observed(
     plans: Vec<SlicePlan>,
     shared: bool,
     now: impl Fn() -> Instant + Copy + Send,
+    done: impl FnMut(&[KiwiSliceStatus], &[(RfContext, ReceiveRecord)]) -> bool,
+    observe: impl FnMut(&MultiKiwiEvent),
+) -> (Vec<KiwiSliceStatus>, Records, SessionStats) {
+    run_source(
+        MultiKiwiSource::new(plans, shared).unwrap(),
+        now,
+        done,
+        observe,
+    )
+}
+
+fn run_source(
+    mut source: MultiKiwiSource,
+    now: impl Fn() -> Instant + Copy + Send,
     mut done: impl FnMut(&[KiwiSliceStatus], &[(RfContext, ReceiveRecord)]) -> bool,
     mut observe: impl FnMut(&MultiKiwiEvent),
 ) -> (Vec<KiwiSliceStatus>, Records, SessionStats) {
-    let mut source = MultiKiwiSource::new(plans, shared).unwrap();
     source.retry = RetryPolicy {
         initial: Duration::from_millis(150),
         maximum: Duration::from_millis(400),
@@ -424,6 +437,61 @@ fn run_observed(
         "timed out: {statuses:?} {records:?}"
     );
     (statuses, records, stats)
+}
+
+#[test]
+fn only_losing_primary_iq_revokes_the_capture_watch() {
+    let primary = Mock::new(Behavior::Healthy, None, 0);
+    let other = Mock::new(Behavior::Healthy, None, 0);
+    let source = MultiKiwiSource::new(
+        vec![
+            plan(primary.url(), 14_030_000, 0),
+            plan(other.url(), 14_090_000, 0),
+        ],
+        true,
+    )
+    .unwrap();
+    let watch = source.primary_capture();
+    assert!(watch.current().is_none());
+    let mut queued = None;
+    let mut after_other = None;
+    let mut after_primary = None;
+    run_source(
+        source,
+        Instant::now,
+        |states, records| {
+            let dropped = |id| {
+                states
+                    .iter()
+                    .any(|s| s.id == id && s.phase == ConnectionPhase::Dropped)
+            };
+            if queued.is_none()
+                && ["kiwi1", "kiwi2"]
+                    .into_iter()
+                    .all(|name| records.iter().any(|(ctx, _)| ctx.receiver_id == name))
+            {
+                queued = watch.current();
+                if queued.is_none() {
+                    return true;
+                }
+                other.stop.cancel();
+            }
+            if let Some(request) = &queued {
+                if dropped(1) && after_other.is_none() {
+                    after_other = Some(request.is_cancelled());
+                    primary.stop.cancel();
+                }
+                if dropped(0) {
+                    after_primary = Some(request.is_cancelled());
+                    return true;
+                }
+            }
+            false
+        },
+        |_| {},
+    );
+    assert_eq!(after_other, Some(false));
+    assert_eq!(after_primary, Some(true));
 }
 
 #[test]

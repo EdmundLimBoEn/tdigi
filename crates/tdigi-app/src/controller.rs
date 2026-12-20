@@ -495,6 +495,7 @@ struct Inner {
     next_progress: Option<Instant>,
     cancel: Option<Cancel>,
     tci: Option<tdigi_core::radio::tci::Settings>,
+    primary_capture: tdigi_core::session::CaptureWatch,
     ptt_provider: Option<Arc<dyn tdigi_core::radio::interfaces::PttProvider>>,
     closing: bool,
     null_audio: bool,
@@ -914,8 +915,9 @@ impl Controller {
         }
         let cancel = inner
             .cancel
-            .clone()
+            .as_ref()
             .filter(|cancel| !cancel.is_cancelled())
+            .and_then(|_| inner.primary_capture.current())
             .ok_or_else(unavailable)?;
         let effective = state.effective.as_ref().ok_or_else(unavailable)?;
         let request = state.session_requested.as_ref().ok_or_else(unavailable)?;
@@ -2114,6 +2116,7 @@ impl Controller {
             inner.reporter.set_session_live(requested.source != "file");
             inner.wsjtx.begin_session(live);
             inner.progress = Some(session.progress());
+            inner.primary_capture = session.capture_watch();
             inner.monitor = has_spectrum.then(|| control.clone());
             inner.tci = tci;
             inner.ptt_provider = ptt_provider;
@@ -2418,6 +2421,7 @@ impl Controller {
                 decoder_path: decoder.clone(),
             });
             inner.state.listen = None;
+            inner.primary_capture = source.primary_capture();
             inner.state.phase = Phase::Running;
             inner.state.sequence += 1;
             inner.reporter.set_session_live(true);
@@ -2976,6 +2980,47 @@ mod tests {
     }
 
     #[cfg(feature = "audio-output")]
+    fn during_capture(controller: &Controller, check: impl FnOnce() + Send) {
+        use tdigi_core::{decoder::Mode, radio::loopback::LoopbackRadio};
+
+        let source = LoopbackRadio::new(
+            SourceInfo {
+                rate_hz: 12_000,
+                rf_center_hz: 14_074_000,
+                start_utc: time::OffsetDateTime::UNIX_EPOCH,
+            },
+            vec![Default::default(); BINS],
+        )
+        .unwrap();
+        let session = Session::new(
+            Box::new(source),
+            "ft8".into(),
+            0,
+            &std::env::current_exe().unwrap(),
+        )
+        .unwrap();
+        let (cancel, id) = {
+            let mut inner = controller.0.lock().unwrap();
+            inner.primary_capture = session.capture_watch();
+            (inner.cancel.clone().unwrap(), inner.state.session_id)
+        };
+        // Slice status can outlive the samples that authorized it.
+        assert!(controller.transmit_context(7, id, Mode::Ft8).is_err());
+        let mut check = Some(check);
+        session
+            .run_events(
+                &cancel,
+                |_| {},
+                Some(&mut |_, _| {
+                    check.take().unwrap()();
+                }),
+            )
+            .unwrap();
+        assert!(check.is_none());
+        assert!(controller.transmit_context(7, id, Mode::Ft8).is_err());
+    }
+
+    #[cfg(feature = "audio-output")]
     fn transmit_receiver(source: &'static str) -> Controller {
         let controller = fixed_listener(14_074_000, 14_074_000);
         let rate_hz = if source == "rtlTcp" { 240_000 } else { 12_000 };
@@ -3072,41 +3117,65 @@ mod tests {
                 .is_err()
         );
         let controller = transmit_receiver("ic7760");
-        assert!(controller.transmit_context(6, 41, Mode::Ft8).is_err());
-        assert!(controller.transmit_context(7, 41, Mode::Ft4).is_err());
-        assert!(
-            controller
-                .transmit_context(7, 41, Mode::Cw)
-                .is_err_and(|error| error.message == tdigi_core::transmit::text::UNSUPPORTED_MODE)
-        );
-        let context = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
-        assert!(!context.receiver_cancel.is_cancelled());
         let session = TxSession::default();
-        arm_transmit(&session, &context);
-        assert!(session.status().armed);
-        context.receiver_cancel.cancel();
-        assert!(!session.status().armed);
-        assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
-        // Restarting the same receiver need not change the configuration revision.
-        {
-            let mut inner = controller.0.lock().unwrap();
-            inner.cancel = Some(Cancel::new());
-            inner.state.session_id = 42;
-            inner.state.slice_states.get_mut("ft8").unwrap().session_id = 42;
+        let mut previous: Option<Cancel> = None;
+        for id in [41, 42] {
+            {
+                let mut inner = controller.0.lock().unwrap();
+                inner.cancel = Some(Cancel::new());
+                inner.state.phase = Phase::Running;
+                inner.state.session_id = id;
+                inner.state.slice_states.get_mut("ft8").unwrap().session_id = id;
+            }
+            during_capture(&controller, || {
+                if id == 42 {
+                    // Restarting the same receiver need not change the configuration revision.
+                    assert!(controller.transmit_context(7, id, Mode::Ft8).is_err());
+                    controller
+                        .0
+                        .lock()
+                        .unwrap()
+                        .state
+                        .listen
+                        .as_mut()
+                        .unwrap()
+                        .session_id = id;
+                }
+                assert!(controller.transmit_context(6, id, Mode::Ft8).is_err());
+                assert!(controller.transmit_context(7, id, Mode::Ft4).is_err());
+                assert!(controller.transmit_context(7, id - 1, Mode::Ft8).is_err());
+                assert!(
+                    controller.transmit_context(7, id, Mode::Cw).is_err_and(
+                        |error| error.message == tdigi_core::transmit::text::UNSUPPORTED_MODE
+                    )
+                );
+                if let Some(old) = &previous {
+                    assert!(old.is_cancelled());
+                }
+                let context = controller.transmit_context(7, id, Mode::Ft8).unwrap();
+                assert!(!context.receiver_cancel.is_cancelled());
+                arm_transmit(&session, &context);
+                assert!(session.status().armed);
+                if id == 41 {
+                    controller.stop(id);
+                    assert!(context.receiver_cancel.is_cancelled());
+                }
+                previous = Some(context.receiver_cancel);
+            });
+            assert_eq!(
+                controller
+                    .0
+                    .lock()
+                    .unwrap()
+                    .cancel
+                    .as_ref()
+                    .unwrap()
+                    .is_cancelled(),
+                id == 41
+            );
+            assert!(previous.as_ref().unwrap().is_cancelled());
+            assert!(!session.status().armed);
         }
-        assert!(controller.transmit_context(7, 42, Mode::Ft8).is_err());
-        controller
-            .0
-            .lock()
-            .unwrap()
-            .state
-            .listen
-            .as_mut()
-            .unwrap()
-            .session_id = 42;
-        let current = controller.transmit_context(7, 42, Mode::Ft8).unwrap();
-        assert!(!current.receiver_cancel.is_cancelled());
-        assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
     }
 
     #[cfg(feature = "audio-output")]
@@ -3115,30 +3184,33 @@ mod tests {
         use tdigi_core::decoder::Mode;
 
         let controller = transmit_receiver("ic7760");
-        let mut capture = controller
-            .0
-            .lock()
-            .unwrap()
-            .state
-            .slice_states
-            .remove("ft8")
-            .unwrap();
-        assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
-        for (session_id, rf_epoch, accepted) in [(40, 0, false), (41, 1, false), (41, 0, true)] {
-            capture.session_id = session_id;
-            capture.rf_epoch = rf_epoch;
-            controller
+        during_capture(&controller, || {
+            let mut capture = controller
                 .0
                 .lock()
                 .unwrap()
                 .state
                 .slice_states
-                .insert(capture.slice.clone(), capture.clone());
-            assert_eq!(
-                controller.transmit_context(7, 41, Mode::Ft8).is_ok(),
-                accepted
-            );
-        }
+                .remove("ft8")
+                .unwrap();
+            assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
+            for (session_id, rf_epoch, accepted) in [(40, 0, false), (41, 1, false), (41, 0, true)]
+            {
+                capture.session_id = session_id;
+                capture.rf_epoch = rf_epoch;
+                controller
+                    .0
+                    .lock()
+                    .unwrap()
+                    .state
+                    .slice_states
+                    .insert(capture.slice.clone(), capture.clone());
+                assert_eq!(
+                    controller.transmit_context(7, 41, Mode::Ft8).is_ok(),
+                    accepted
+                );
+            }
+        });
     }
 
     #[cfg(feature = "audio-output")]
@@ -3146,38 +3218,40 @@ mod tests {
     fn transmit_context_tracks_an_audio_receiver_without_a_spectrum() {
         use tdigi_core::decoder::Mode;
         let controller = transmit_receiver("ic7760");
-        let mut vfo = {
-            let mut inner = controller.0.lock().unwrap();
-            let vfo = inner.state.listen.take().unwrap();
-            inner.state.scope_view = None;
-            inner.monitor = None;
-            inner.state.track_audio_epoch(&vfo);
-            vfo
-        };
-        let context = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
-        assert_eq!(context.target.rf_epoch, 0);
-        let session = crate::transmit_session::TxSession::default();
-        let epoch = arm_transmit(&session, &context);
-        vfo.rf_epoch = 1;
-        controller.0.lock().unwrap().state.track_audio_epoch(&vfo);
-        assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
-        {
-            let mut inner = controller.0.lock().unwrap();
-            inner.state.slice_states.get_mut("ft8").unwrap().rf_epoch = 1;
-            vfo.rf_epoch = 0;
-            inner.state.track_audio_epoch(&vfo);
-            vfo.rf_epoch = 2;
-            vfo.session_id = 40;
-            inner.state.track_audio_epoch(&vfo);
-        }
-        let changed = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
-        assert_eq!(changed.target.rf_epoch, 1);
-        let error = session
-            .queue(Ok(changed), "CQ K0EDL OJ11", epoch)
-            .unwrap_err();
-        assert_eq!(error.to_string(), tdigi_core::transmit::text::ARM_REQUIRED);
-        let status = controller.status();
-        assert!(status.listen.is_none() && status.scope_view.is_none());
+        during_capture(&controller, || {
+            let mut vfo = {
+                let mut inner = controller.0.lock().unwrap();
+                let vfo = inner.state.listen.take().unwrap();
+                inner.state.scope_view = None;
+                inner.monitor = None;
+                inner.state.track_audio_epoch(&vfo);
+                vfo
+            };
+            let context = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
+            assert_eq!(context.target.rf_epoch, 0);
+            let session = crate::transmit_session::TxSession::default();
+            let epoch = arm_transmit(&session, &context);
+            vfo.rf_epoch = 1;
+            controller.0.lock().unwrap().state.track_audio_epoch(&vfo);
+            assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
+            {
+                let mut inner = controller.0.lock().unwrap();
+                inner.state.slice_states.get_mut("ft8").unwrap().rf_epoch = 1;
+                vfo.rf_epoch = 0;
+                inner.state.track_audio_epoch(&vfo);
+                vfo.rf_epoch = 2;
+                vfo.session_id = 40;
+                inner.state.track_audio_epoch(&vfo);
+            }
+            let changed = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
+            assert_eq!(changed.target.rf_epoch, 1);
+            let error = session
+                .queue(Ok(changed), "CQ K0EDL OJ11", epoch)
+                .unwrap_err();
+            assert_eq!(error.to_string(), tdigi_core::transmit::text::ARM_REQUIRED);
+            let status = controller.status();
+            assert!(status.listen.is_none() && status.scope_view.is_none());
+        });
     }
 
     #[cfg(feature = "audio-output")]
@@ -3185,29 +3259,33 @@ mod tests {
     fn transmit_context_rejects_replay_and_inactive_capture() {
         use tdigi_core::{decoder::Mode, session::SlicePhase};
         let replay = transmit_receiver("file");
-        assert!(replay.transmit_context(7, 41, Mode::Ft8).is_err());
+        during_capture(&replay, || {
+            assert!(replay.transmit_context(7, 41, Mode::Ft8).is_err());
+        });
         let controller = transmit_receiver("rtlTcp");
-        for phase in [
-            SlicePhase::Capturing,
-            SlicePhase::Gap,
-            SlicePhase::CentreUnverified,
-            SlicePhase::OutsideUsableSpan,
-            SlicePhase::CaptureEnded,
-        ] {
-            controller
-                .0
-                .lock()
-                .unwrap()
-                .state
-                .slice_states
-                .get_mut("ft8")
-                .unwrap()
-                .phase = phase;
-            assert_eq!(
-                controller.transmit_context(7, 41, Mode::Ft8).is_ok(),
-                phase == SlicePhase::Capturing
-            );
-        }
+        during_capture(&controller, || {
+            for phase in [
+                SlicePhase::Capturing,
+                SlicePhase::Gap,
+                SlicePhase::CentreUnverified,
+                SlicePhase::OutsideUsableSpan,
+                SlicePhase::CaptureEnded,
+            ] {
+                controller
+                    .0
+                    .lock()
+                    .unwrap()
+                    .state
+                    .slice_states
+                    .get_mut("ft8")
+                    .unwrap()
+                    .phase = phase;
+                assert_eq!(
+                    controller.transmit_context(7, 41, Mode::Ft8).is_ok(),
+                    phase == SlicePhase::Capturing
+                );
+            }
+        });
     }
 
     #[cfg(feature = "audio-output")]
@@ -3216,74 +3294,77 @@ mod tests {
         use crate::transmit_session::TxSession;
         use tdigi_core::{decoder::Mode, transmit::text};
         let controller = transmit_receiver("rtlTcp");
-        {
-            let mut inner = controller.0.lock().unwrap();
-            let plan = inner.state.session_requested.as_mut().unwrap();
-            let mut ft4 = plan.slices[0].clone();
-            ft4.name = "ft4".into();
-            ft4.mode = "FT4".into();
-            ft4.offset_hz = 6_000;
-            ft4.dial_hz += ft4.offset_hz;
-            plan.slices.push(ft4);
-            let mut other = inner.state.slice_states["ft8"].clone();
-            other.mode = Mode::Ft4;
-            other.slice = "ft4".into();
-            other.dial_hz = 14_080_000;
-            other.offset_hz = Some(6_000);
-            inner.state.slice_states.insert("ft4".into(), other);
-        }
-        assert!(controller.transmit_context(7, 41, Mode::Ft4).is_err());
-        assert!(controller.transmit_context(7, 41, Mode::Ft8).is_ok());
-        {
-            let mut inner = controller.0.lock().unwrap();
-            let plan = inner.state.session_requested.as_mut().unwrap();
-            plan.slices[1].dial_hz = plan.dial_hz;
-            plan.slices[1].offset_hz = 0;
-        }
-        assert!(controller.transmit_context(7, 41, Mode::Ft4).is_err());
-        {
-            let mut inner = controller.0.lock().unwrap();
-            let capture = inner.state.slice_states.get_mut("ft4").unwrap();
-            capture.dial_hz = 14_074_000;
-            capture.offset_hz = Some(0);
-        }
-        let approved = controller.transmit_context(7, 41, Mode::Ft4).unwrap();
-        assert_eq!(approved.target.dial_hz, 14_074_000);
-        assert_eq!(approved.target.mode, Mode::Ft4);
-        let session = TxSession::default();
-        let epoch = arm_transmit(&session, &approved);
-        let other = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
-        let error = session
-            .queue(Ok(other), "CQ K0EDL OJ11", epoch)
-            .unwrap_err();
-        assert_eq!(error.to_string(), text::ARM_REQUIRED);
-        assert!(!session.status().armed);
-        assert!(!session.status().active);
-        {
-            let mut inner = controller.0.lock().unwrap();
-            inner.state.effective.as_mut().unwrap().dial_hz += 1;
-        }
-        assert!(controller.transmit_context(7, 41, Mode::Ft4).is_err());
-
+        during_capture(&controller, || {
+            {
+                let mut inner = controller.0.lock().unwrap();
+                let plan = inner.state.session_requested.as_mut().unwrap();
+                let mut ft4 = plan.slices[0].clone();
+                ft4.name = "ft4".into();
+                ft4.mode = "FT4".into();
+                ft4.offset_hz = 6_000;
+                ft4.dial_hz += ft4.offset_hz;
+                plan.slices.push(ft4);
+                let mut other = inner.state.slice_states["ft8"].clone();
+                other.mode = Mode::Ft4;
+                other.slice = "ft4".into();
+                other.dial_hz = 14_080_000;
+                other.offset_hz = Some(6_000);
+                inner.state.slice_states.insert("ft4".into(), other);
+            }
+            assert!(controller.transmit_context(7, 41, Mode::Ft4).is_err());
+            assert!(controller.transmit_context(7, 41, Mode::Ft8).is_ok());
+            {
+                let mut inner = controller.0.lock().unwrap();
+                let plan = inner.state.session_requested.as_mut().unwrap();
+                plan.slices[1].dial_hz = plan.dial_hz;
+                plan.slices[1].offset_hz = 0;
+            }
+            assert!(controller.transmit_context(7, 41, Mode::Ft4).is_err());
+            {
+                let mut inner = controller.0.lock().unwrap();
+                let capture = inner.state.slice_states.get_mut("ft4").unwrap();
+                capture.dial_hz = 14_074_000;
+                capture.offset_hz = Some(0);
+            }
+            let approved = controller.transmit_context(7, 41, Mode::Ft4).unwrap();
+            assert_eq!(approved.target.dial_hz, 14_074_000);
+            assert_eq!(approved.target.mode, Mode::Ft4);
+            let session = TxSession::default();
+            let epoch = arm_transmit(&session, &approved);
+            let other = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
+            let error = session
+                .queue(Ok(other), "CQ K0EDL OJ11", epoch)
+                .unwrap_err();
+            assert_eq!(error.to_string(), text::ARM_REQUIRED);
+            assert!(!session.status().armed);
+            assert!(!session.status().active);
+            {
+                let mut inner = controller.0.lock().unwrap();
+                inner.state.effective.as_mut().unwrap().dial_hz += 1;
+            }
+            assert!(controller.transmit_context(7, 41, Mode::Ft4).is_err());
+        });
         for source in ["ic7760", "usbAudio", "usbIq"] {
             let receiver = transmit_receiver(source);
-            receiver
-                .0
-                .lock()
-                .unwrap()
-                .state
-                .effective
-                .as_mut()
-                .unwrap()
-                .center_hz += 1;
-            assert_eq!(
+            during_capture(&receiver, || {
                 receiver
-                    .transmit_context(7, 41, Mode::Ft8)
-                    .err()
+                    .0
+                    .lock()
                     .unwrap()
-                    .message,
-                text::BAND_UNAVAILABLE
-            );
+                    .state
+                    .effective
+                    .as_mut()
+                    .unwrap()
+                    .center_hz += 1;
+                assert_eq!(
+                    receiver
+                        .transmit_context(7, 41, Mode::Ft8)
+                        .err()
+                        .unwrap()
+                        .message,
+                    text::BAND_UNAVAILABLE
+                );
+            });
         }
     }
 
@@ -3295,54 +3376,56 @@ mod tests {
 
         for source in ["usbAudio", "usbIq"] {
             let controller = transmit_receiver(source);
-            let dial = 7_074_000;
-            {
-                let mut inner = controller.0.lock().unwrap();
-                inner
-                    .state
-                    .session_requested
-                    .as_mut()
+            during_capture(&controller, || {
+                let dial = 7_074_000;
+                {
+                    let mut inner = controller.0.lock().unwrap();
+                    inner
+                        .state
+                        .session_requested
+                        .as_mut()
+                        .unwrap()
+                        .follow_dial(dial);
+                    let active = inner.state.effective.as_mut().unwrap();
+                    active.readback = "rigctld";
+                    active.center_hz = dial;
+                    active.dial_hz = dial;
+                    let vfo = inner.state.listen.as_mut().unwrap();
+                    vfo.center_hz = dial;
+                    vfo.plan.dial_hz = dial;
+                    vfo.rf_epoch = 1;
+                    let capture = inner.state.slice_states.get_mut("ft8").unwrap();
+                    capture.dial_hz = dial;
+                    capture.rf_epoch = 1;
+                }
+                let context = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
+                assert_eq!(context.target.dial_hz, dial as u64);
+                let session = TxSession::default();
+                let epoch = arm_transmit(&session, &context);
+                {
+                    let mut inner = controller.0.lock().unwrap();
+                    let vfo = inner.state.listen.as_mut().unwrap();
+                    vfo.plan.mode = ListenMode::Lsb;
+                    vfo.rf_epoch += 1;
+                }
+                assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
+                controller
+                    .0
+                    .lock()
                     .unwrap()
-                    .follow_dial(dial);
-                let active = inner.state.effective.as_mut().unwrap();
-                active.readback = "rigctld";
-                active.center_hz = dial;
-                active.dial_hz = dial;
-                let vfo = inner.state.listen.as_mut().unwrap();
-                vfo.center_hz = dial;
-                vfo.plan.dial_hz = dial;
-                vfo.rf_epoch = 1;
-                let capture = inner.state.slice_states.get_mut("ft8").unwrap();
-                capture.dial_hz = dial;
-                capture.rf_epoch = 1;
-            }
-            let context = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
-            assert_eq!(context.target.dial_hz, dial as u64);
-            let session = TxSession::default();
-            let epoch = arm_transmit(&session, &context);
-            {
-                let mut inner = controller.0.lock().unwrap();
-                let vfo = inner.state.listen.as_mut().unwrap();
-                vfo.plan.mode = ListenMode::Lsb;
-                vfo.rf_epoch += 1;
-            }
-            assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
-            controller
-                .0
-                .lock()
-                .unwrap()
-                .state
-                .slice_states
-                .get_mut("ft8")
-                .unwrap()
-                .rf_epoch = 2;
-            let changed = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
-            let error = session
-                .queue(Ok(changed), "CQ K0EDL OJ11", epoch)
-                .unwrap_err();
-            assert_eq!(error.to_string(), text::ARM_REQUIRED);
-            assert!(!session.status().armed);
-            assert!(!session.status().active);
+                    .state
+                    .slice_states
+                    .get_mut("ft8")
+                    .unwrap()
+                    .rf_epoch = 2;
+                let changed = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
+                let error = session
+                    .queue(Ok(changed), "CQ K0EDL OJ11", epoch)
+                    .unwrap_err();
+                assert_eq!(error.to_string(), text::ARM_REQUIRED);
+                assert!(!session.status().armed);
+                assert!(!session.status().active);
+            });
         }
     }
 
@@ -3356,86 +3439,88 @@ mod tests {
             transmit::text,
         };
         let controller = transmit_receiver("webSdr");
-        {
-            let mut inner = controller.0.lock().unwrap();
-            let plan = inner.state.session_requested.as_mut().unwrap();
-            plan.slices[0].name = "kiwi1-ft8".into();
-            let mut secondary = plan.slices[0].clone();
-            secondary.name = "kiwi2-ft4".into();
-            secondary.mode = "FT4".into();
-            plan.slices.push(secondary);
-            inner.state.listen = None;
-            let base = inner.state.slice_states.remove("ft8").unwrap();
-            for id in [0, 1] {
-                let capture = SliceState {
-                    receiver_id: format!("kiwi{}", id + 1),
-                    slice: if id == 0 {
-                        "kiwi1-ft8".into()
-                    } else {
-                        "kiwi2-ft4".into()
-                    },
-                    mode: if id == 0 { Mode::Ft8 } else { Mode::Ft4 },
-                    rf_epoch: 1,
-                    ..base.clone()
-                };
-                inner
-                    .state
-                    .slice_states
-                    .insert(capture.slice.clone(), capture);
-                inner.state.kiwi_slices.insert(
-                    id,
-                    KiwiSliceStatus {
+        during_capture(&controller, || {
+            {
+                let mut inner = controller.0.lock().unwrap();
+                let plan = inner.state.session_requested.as_mut().unwrap();
+                plan.slices[0].name = "kiwi1-ft8".into();
+                let mut secondary = plan.slices[0].clone();
+                secondary.name = "kiwi2-ft4".into();
+                secondary.mode = "FT4".into();
+                plan.slices.push(secondary);
+                inner.state.listen = None;
+                let base = inner.state.slice_states.remove("ft8").unwrap();
+                for id in [0, 1] {
+                    let capture = SliceState {
+                        receiver_id: format!("kiwi{}", id + 1),
+                        slice: if id == 0 {
+                            "kiwi1-ft8".into()
+                        } else {
+                            "kiwi2-ft4".into()
+                        },
+                        mode: if id == 0 { Mode::Ft8 } else { Mode::Ft4 },
+                        rf_epoch: 1,
+                        ..base.clone()
+                    };
+                    inner
+                        .state
+                        .slice_states
+                        .insert(capture.slice.clone(), capture);
+                    inner.state.kiwi_slices.insert(
                         id,
-                        receiver: format!("kiwi{}", id + 1),
-                        center_hz: 14_074_000,
-                        rate_hz: 12_000,
-                        phase: ConnectionPhase::Connected,
-                        attempt: 1,
-                        retry_in_ms: None,
-                        error: None,
-                    },
-                );
+                        KiwiSliceStatus {
+                            id,
+                            receiver: format!("kiwi{}", id + 1),
+                            center_hz: 14_074_000,
+                            rate_hz: 12_000,
+                            phase: ConnectionPhase::Connected,
+                            attempt: 1,
+                            retry_in_ms: None,
+                            error: None,
+                        },
+                    );
+                }
             }
-        }
-        assert!(controller.transmit_context(7, 41, Mode::Ft4).is_err());
-        let session = TxSession::default();
-        let approved = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
-        let epoch = arm_transmit(&session, &approved);
-        {
-            let mut inner = controller.0.lock().unwrap();
-            inner.state.kiwi_slices.get_mut(&0).unwrap().attempt += 1;
-        }
-        assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
-        controller
-            .0
-            .lock()
-            .unwrap()
-            .state
-            .slice_states
-            .get_mut("kiwi1-ft8")
-            .unwrap()
-            .rf_epoch = 2;
-        let reconnected = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
-        let stale = session.queue(Ok(reconnected), "CQ K0EDL OJ11", epoch);
-        assert_eq!(stale.unwrap_err().to_string(), text::ARM_REQUIRED);
-        assert!(!session.status().armed);
-        let current = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
-        let epoch = arm_transmit(&session, &current);
-        {
-            let mut inner = controller.0.lock().unwrap();
-            let plan = inner.state.session_requested.as_mut().unwrap();
-            plan.slices[0].decoder_available = false;
-            plan.slices[1].mode = "FT8".into();
-            inner.state.slice_states.get_mut("kiwi2-ft4").unwrap().mode = Mode::Ft8;
-            inner.state.kiwi_slices.get_mut(&0).unwrap().phase = ConnectionPhase::Dropped;
-        }
-        let send = controller
-            .transmit_context(7, 41, Mode::Ft8)
-            .map_err(|e| e.message.into());
-        let error = session.queue(send, "CQ K0EDL OJ11", epoch).unwrap_err();
-        assert_eq!(error.to_string(), text::RECEIVER_UNAVAILABLE);
-        assert!(!session.status().armed);
-        assert!(!session.status().active);
+            assert!(controller.transmit_context(7, 41, Mode::Ft4).is_err());
+            let session = TxSession::default();
+            let approved = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
+            let epoch = arm_transmit(&session, &approved);
+            {
+                let mut inner = controller.0.lock().unwrap();
+                inner.state.kiwi_slices.get_mut(&0).unwrap().attempt += 1;
+            }
+            assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
+            controller
+                .0
+                .lock()
+                .unwrap()
+                .state
+                .slice_states
+                .get_mut("kiwi1-ft8")
+                .unwrap()
+                .rf_epoch = 2;
+            let reconnected = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
+            let stale = session.queue(Ok(reconnected), "CQ K0EDL OJ11", epoch);
+            assert_eq!(stale.unwrap_err().to_string(), text::ARM_REQUIRED);
+            assert!(!session.status().armed);
+            let current = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
+            let epoch = arm_transmit(&session, &current);
+            {
+                let mut inner = controller.0.lock().unwrap();
+                let plan = inner.state.session_requested.as_mut().unwrap();
+                plan.slices[0].decoder_available = false;
+                plan.slices[1].mode = "FT8".into();
+                inner.state.slice_states.get_mut("kiwi2-ft4").unwrap().mode = Mode::Ft8;
+                inner.state.kiwi_slices.get_mut(&0).unwrap().phase = ConnectionPhase::Dropped;
+            }
+            let send = controller
+                .transmit_context(7, 41, Mode::Ft8)
+                .map_err(|e| e.message.into());
+            let error = session.queue(send, "CQ K0EDL OJ11", epoch).unwrap_err();
+            assert_eq!(error.to_string(), text::RECEIVER_UNAVAILABLE);
+            assert!(!session.status().armed);
+            assert!(!session.status().active);
+        });
     }
 
     #[test]

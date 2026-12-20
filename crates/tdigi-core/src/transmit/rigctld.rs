@@ -1,6 +1,6 @@
 //! Deadline-bounded PTT control over Hamlib's rigctld protocol.
 use crate::{
-    Result,
+    Cancel, Result,
     radio::interfaces::{
         PttControl, PttControllerId, PttKind, PttPermit, allocate_ptt_controller_id,
     },
@@ -61,10 +61,17 @@ impl RigctldPtt {
         }
     }
 
-    fn request(socket: &mut TcpStream, request: &[u8], deadline: Instant) -> Result<()> {
+    fn request(
+        socket: &mut TcpStream,
+        request: &[u8],
+        deadline: Instant,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<()> {
         let mut written = 0;
         while written < request.len() {
             socket.set_write_timeout(Some(remaining(deadline)?))?;
+            // Connection setup or a partial write can outlive the current capture.
+            check()?;
             let n = socket.write(&request[written..])?;
             if n == 0 {
                 return Err("PTT control closed during write".into());
@@ -96,8 +103,13 @@ impl RigctldPtt {
 
     // End every extended reply at RPRT and check the command label. A
     // delayed line from a split query cannot stand in for a dial reading.
-    fn at_dial(socket: &mut TcpStream, dial: u64, deadline: Instant) -> Result<bool> {
-        Self::request(socket, b"+s\n", deadline)?;
+    fn at_dial(
+        socket: &mut TcpStream,
+        dial: u64,
+        deadline: Instant,
+        check: &impl Fn() -> Result<()>,
+    ) -> Result<bool> {
+        Self::request(socket, b"+s\n", deadline, check)?;
         if Self::read_line(socket, deadline)? != b"get_split_vfo:"
             || Self::read_line(socket, deadline)? != b"Split: 0"
         {
@@ -111,16 +123,20 @@ impl RigctldPtt {
             return Ok(false);
         }
 
-        Self::request(socket, b"+f\n", deadline)?;
+        Self::request(socket, b"+f\n", deadline, check)?;
         Ok(Self::read_line(socket, deadline)? == b"get_freq:"
             && Self::read_line(socket, deadline)? == format!("Frequency: {dial}").as_bytes()
             && Self::read_line(socket, deadline)? == b"RPRT 0")
     }
 
-    fn transmit_offset_clear(socket: &mut TcpStream, deadline: Instant) -> Result<bool> {
+    fn transmit_offset_clear(
+        socket: &mut TcpStream,
+        deadline: Instant,
+        check: &impl Fn() -> Result<()>,
+    ) -> Result<bool> {
         // XIT activation and its stored Hz value are independent. Some backends
         // expose only the value, which is sufficient when it is exactly zero.
-        Self::request(socket, b"+u XIT\n", deadline)?;
+        Self::request(socket, b"+u XIT\n", deadline, check)?;
         if Self::read_line(socket, deadline)? != b"get_func: XIT" {
             return Ok(false);
         }
@@ -130,7 +146,7 @@ impl RigctldPtt {
             b"RPRT -1" | b"RPRT -4" | b"RPRT -11" => {}
             _ => return Ok(false),
         }
-        Self::request(socket, b"+z\n", deadline)?;
+        Self::request(socket, b"+z\n", deadline, check)?;
         Ok(Self::read_line(socket, deadline)? == b"get_xit:"
             && Self::read_line(socket, deadline)? == b"XIT: 0"
             && Self::read_line(socket, deadline)? == b"RPRT 0")
@@ -162,8 +178,13 @@ impl RigctldPtt {
         )
     }
 
-    fn command(socket: &mut TcpStream, request: &[u8], deadline: Instant) -> Result<()> {
-        Self::request(socket, request, deadline)?;
+    fn command(
+        socket: &mut TcpStream,
+        request: &[u8],
+        deadline: Instant,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        Self::request(socket, request, deadline, check)?;
         if request == b"+T 1\n" && Self::read_line(socket, deadline)? != b"set_ptt: 1" {
             return Err("PTT control rejected command".into());
         }
@@ -186,16 +207,25 @@ impl PttControl for RigctldPtt {
         })
     }
     fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()> {
+        self.key_with_cancel(permit, deadline, &Cancel::new())
+    }
+
+    fn key_with_cancel(&self, permit: PttPermit, deadline: Instant, cancel: &Cancel) -> Result<()> {
         let _guard = self.lock(deadline)?;
-        if permit.controller_id != self.id
-            || permit.generation != self.generation.load(Ordering::Acquire)
-        {
-            return Err("PTT key superseded".into());
-        }
+        let check = || -> Result<()> {
+            if cancel.is_cancelled()
+                || permit.controller_id != self.id
+                || permit.generation != self.generation.load(Ordering::Acquire)
+            {
+                return Err("PTT key superseded".into());
+            }
+            Ok(())
+        };
+        check()?;
         let mut socket = TcpStream::connect_timeout(&self.address, remaining(deadline)?)?;
         let request: &[u8] = if let Some(expected) = self.expected_dial {
-            if !Self::at_dial(&mut socket, expected, deadline)?
-                || !Self::transmit_offset_clear(&mut socket, deadline)?
+            if !Self::at_dial(&mut socket, expected, deadline, &check)?
+                || !Self::transmit_offset_clear(&mut socket, deadline, &check)?
             {
                 return Err(crate::transmit::text::BAND_UNAVAILABLE.into());
             }
@@ -203,20 +233,14 @@ impl PttControl for RigctldPtt {
         } else {
             b"T 1\n"
         };
-        if permit.generation != self.generation.load(Ordering::Acquire) {
-            return Err("PTT key superseded".into());
-        }
-        Self::command(&mut socket, request, deadline)?;
-        if permit.generation != self.generation.load(Ordering::Acquire) {
-            return Err("PTT key superseded".into());
-        }
-        Ok(())
+        Self::command(&mut socket, request, deadline, check)?;
+        check()
     }
     fn release(&self, deadline: Instant) -> Result<()> {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let _guard = self.lock(deadline)?;
         let mut socket = TcpStream::connect_timeout(&self.address, remaining(deadline)?)?;
-        Self::command(&mut socket, b"T 0\n", deadline)
+        Self::command(&mut socket, b"T 0\n", deadline, || Ok(()))
     }
 }
 

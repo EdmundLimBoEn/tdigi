@@ -144,6 +144,7 @@ use capture::open;
 mod capture {
     use super::*;
     use crate::{
+        CaptureLoss,
         radio::{
             CentreProvenance, RetuneOutcome,
             audio_input::{CaptureChannel, PendingInput, capture_error},
@@ -178,15 +179,21 @@ mod capture {
         Ok(Dial { hz, lower })
     }
 
+    struct DialUpdate {
+        dial: Dial,
+        loss: CaptureLoss,
+    }
+
     struct Tracker {
-        pending: Arc<Mutex<Option<Result<Dial>>>>,
+        pending: Arc<Mutex<Option<Result<DialUpdate>>>>,
+        loss: CaptureLoss,
         stop: mpsc::Sender<()>,
         interrupt: Option<Cancel>,
         worker: Option<thread::JoinHandle<()>>,
     }
 
     impl Tracker {
-        fn take_update(&self) -> Result<Option<Dial>> {
+        fn take_update(&mut self) -> Result<Option<Dial>> {
             let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             if pending.is_none()
                 && self
@@ -196,7 +203,10 @@ mod capture {
             {
                 return Err(mpsc::TryRecvError::Disconnected.into());
             }
-            pending.take().transpose()
+            Ok(pending.take().transpose()?.map(|update| {
+                self.loss = update.loss;
+                update.dial
+            }))
         }
 
         fn start<C: ReceiverControl + 'static>(
@@ -229,6 +239,8 @@ mod capture {
             interrupt: Option<Cancel>,
             mut poll: impl FnMut() -> Result<Option<Dial>> + Send + 'static,
         ) -> Result<(Self, Dial)> {
+            let loss = CaptureLoss::default();
+            let mut current = loss.clone();
             let pending = Arc::new(Mutex::new(None));
             let updates = Arc::clone(&pending);
             let (stop, rx) = mpsc::channel();
@@ -242,11 +254,20 @@ mod capture {
                     ) {
                         let next = match poll() {
                             Ok(Some(dial)) if dial != last => {
+                                // Revoke the old dial even when its update has not yet been read.
+                                current.report();
+                                current = CaptureLoss::default();
                                 last = dial;
-                                Ok(dial)
+                                Ok(DialUpdate {
+                                    dial,
+                                    loss: current.clone(),
+                                })
                             }
                             Ok(_) => continue,
-                            Err(error) => Err(error),
+                            Err(error) => {
+                                current.report();
+                                Err(error)
+                            }
                         };
                         // Capture can still be draining the previous band. Returning
                         // to the original dial also breaks sample continuity.
@@ -260,6 +281,7 @@ mod capture {
             Ok((
                 Self {
                     pending,
+                    loss,
                     stop,
                     interrupt,
                     worker: Some(worker),
@@ -394,8 +416,15 @@ mod capture {
         fn tracks_dial(&self) -> bool {
             self.tracker.is_some()
         }
+        fn capture_losses(&self) -> Vec<CaptureLoss> {
+            self.channels
+                .iter()
+                .filter_map(AudioSource::capture_loss)
+                .chain(self.tracker.iter().map(|tracker| tracker.loss.clone()))
+                .collect()
+        }
         fn poll_dial(&mut self) -> Result<Option<RetuneOutcome>> {
-            let Some(tracker) = &self.tracker else {
+            let Some(tracker) = &mut self.tracker else {
                 return Ok(None);
             };
             let Some(dial) = tracker.take_update()? else {
@@ -448,7 +477,7 @@ mod capture {
     mod tests {
         use super::*;
         use crate::{
-            radio::audio_input::dispatch,
+            radio::audio_input,
             slice::UsbSlice,
             spectrum::{Spectrum, bin_hz},
         };
@@ -458,8 +487,8 @@ mod capture {
         fn capture(channel: Channel, swap: bool, frames: &[I24]) -> IqBlock {
             let mapping = indices(channel, swap);
             let (senders, receivers): (Vec<_>, Vec<_>) =
-                mapping.iter().map(|_| mpsc::sync_channel(1)).unzip();
-            dispatch(frames, 2, &mapping, &senders, &mut 0).unwrap();
+                mapping.iter().map(|_| audio_input::channel(1)).unzip();
+            audio_input::dispatch(frames, 2, &mapping, &senders, &mut 0).unwrap();
             let mut blocks = receivers.iter().map(|rx| rx.try_recv().unwrap().samples);
             IqBlock {
                 first_index: 0,
@@ -696,10 +725,12 @@ mod capture {
             ]);
             let startup = Cancel::new();
             let cat = Flrig::new(address, Duration::from_secs(2)).unwrap();
-            let (tracker, initial) = Tracker::start(cat, &startup, Flrig::interrupt_on).unwrap();
+            let (mut tracker, initial) =
+                Tracker::start(cat, &startup, Flrig::interrupt_on).unwrap();
             startup.cancel();
             assert_eq!((initial.hz, initial.lower), (14_074_000, false));
             let deadline = std::time::Instant::now() + Duration::from_secs(4);
+            let initial_loss = tracker.loss.clone();
             let update = loop {
                 if let Some(dial) = tracker.take_update().unwrap() {
                     break dial;
@@ -708,6 +739,7 @@ mod capture {
                 thread::sleep(Duration::from_millis(5));
             };
             assert_eq!((update.hz, update.lower), (7_074_000, true));
+            assert!(initial_loss.is_reported());
             drop(tracker);
             server.join().unwrap();
         }
@@ -786,7 +818,8 @@ mod capture {
             });
             let startup = Cancel::new();
             let cat = Rigctld::new(address, Duration::from_millis(500)).unwrap();
-            let (tracker, initial) = Tracker::start(cat, &startup, Rigctld::interrupt_on).unwrap();
+            let (mut tracker, initial) =
+                Tracker::start(cat, &startup, Rigctld::interrupt_on).unwrap();
             startup.cancel();
             assert_eq!((initial.hz, initial.lower), (14_074_000, false));
             let mut radio = server.join().unwrap();
@@ -795,16 +828,21 @@ mod capture {
             // A new request (or disconnect on error) proves the worker has
             // processed the previous reply. Leave the request for reply().
             assert_eq!(radio.fill_buf().unwrap().first(), Some(&b'f'));
+            assert!(tracker.loss.is_reported());
             if take_first {
                 let change = tracker.take_update().unwrap().unwrap();
                 assert_eq!((change.hz, change.lower), (7_074_000, true));
+                assert!(!tracker.loss.is_reported());
                 assert!(tracker.take_update().unwrap().is_none());
             }
             reply(&mut radio, final_hz, final_mode);
             let closed = radio.fill_buf().unwrap().is_empty();
             assert_eq!(closed, final_mode == "AM");
+            let changed = !take_first || final_hz != 7_074_000 || final_mode != "LSB";
+            assert_eq!(tracker.loss.is_reported(), changed);
             let update = tracker.take_update();
             if !closed {
+                assert!(!tracker.loss.is_reported());
                 assert!(tracker.take_update().unwrap().is_none());
                 reply(&mut radio, final_hz, final_mode);
             }
