@@ -1036,6 +1036,14 @@ pub struct SettingsFile {
 
 struct SettingsLock(fs::File);
 
+impl SettingsLock {
+    fn acquire(file: fs::File) -> Result<Self> {
+        file.try_lock()
+            .map_err(|e| format!("config is locked by another writer: {e}"))?;
+        Ok(Self(file))
+    }
+}
+
 impl Drop for SettingsLock {
     fn drop(&mut self) {
         // A decoder subprocess can fork while the lock is held. Explicitly
@@ -1106,9 +1114,7 @@ impl SettingsFile {
             .create(true)
             .truncate(false)
             .open(lock_name)?;
-        lock.try_lock()
-            .map_err(|e| format!("config is locked by another writer: {e}"))?;
-        let _lock = SettingsLock(lock);
+        let _lock = SettingsLock::acquire(lock)?;
         if read_optional(&self.path)? != self.loaded {
             return Err("config changed on disk; reload settings before applying".into());
         }
@@ -1720,7 +1726,10 @@ receive_plan:
             .write(true)
             .open(lock_path)
             .unwrap();
-        lock.try_lock().unwrap();
+        let lock = SettingsLock::acquire(lock).unwrap();
+        // Another test can fork a decoder while this simulated writer holds the lock.
+        #[cfg(unix)]
+        let _inherited = lock.0.try_clone().unwrap();
         assert!(
             active
                 .save(candidate.clone())
@@ -1729,7 +1738,13 @@ receive_plan:
                 .contains("locked")
         );
         drop(lock);
-        assert!(stale.save(Settings::default()).is_err());
+        assert!(
+            stale
+                .save(Settings::default())
+                .unwrap_err()
+                .to_string()
+                .contains("changed on disk")
+        );
         assert_eq!(fs::read(&file).unwrap(), initial);
         candidate.station.grid = "blah".into();
         assert!(active.save(candidate.clone()).is_err());
@@ -1838,12 +1853,11 @@ receive_plan:
                 .open(&path)
                 .unwrap()
         };
-        let file = open();
-        file.try_lock().unwrap();
-        let inherited = file.try_clone().unwrap();
+        let lock = SettingsLock::acquire(open()).unwrap();
+        let inherited = lock.0.try_clone().unwrap();
         let contender = open();
         assert!(contender.try_lock().is_err());
-        drop(SettingsLock(file));
+        drop(lock);
         contender.try_lock().unwrap();
         drop(inherited);
         contender.unlock().unwrap();
