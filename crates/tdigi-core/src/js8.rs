@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 use tempfile::TempDir;
-use time::{OffsetDateTime, UtcOffset};
+use time::OffsetDateTime;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const NORMAL_FIRST: &str =
@@ -551,7 +551,7 @@ impl Js8Backend {
             return Err("decoder cancelled".into());
         }
         let mode = self.mode;
-        let utc = slot.utc.to_offset(UtcOffset::UTC);
+        let utc = crate::decoder::checked_slot_utc(slot.utc)?;
         if slot.pcm.len() != mode.frames_per_slot()
             || utc.unix_timestamp_nanos().rem_euclid(mode.period_nanos()) != 0
         {
@@ -1052,6 +1052,34 @@ fi"#,
         assert_eq!(out[0].message, "ONE TWO THREE");
         assert_eq!(out[1].message, "K1ABC/P: K2ABC/P ACK ");
         assert!(out.iter().all(|r| r.js8.as_ref().unwrap().complete));
+    }
+
+    #[test]
+    fn js8_checks_the_utc_range_before_running_helpers() {
+        let mut backend = Js8Backend {
+            decoder: PathBuf::new(),
+            text: PathBuf::new(),
+            dir: tempfile::tempdir().unwrap(),
+            mode: Mode::Js8,
+            slice: "js8".into(),
+            dial_hz: 14_078_000,
+            assembly: Assembly::default(),
+        };
+        for utc in [
+            datetime!(9999-12-31 23:59:45 -08:00),
+            datetime!(0000-01-01 00:00 +01:00),
+        ] {
+            let slot = Slot {
+                utc,
+                pcm: vec![0; Mode::Js8.frames_per_slot()],
+                clipped: 0,
+            };
+            let error = backend.decode_slot(slot, &Cancel::new()).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Decoder slots require a UTC year from 0000 through 9999."
+            );
+        }
     }
 
     #[test]

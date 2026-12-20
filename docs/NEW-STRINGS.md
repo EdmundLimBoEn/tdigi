@@ -400,6 +400,8 @@ has no sender field; its Call cell remains empty.
 | JS8 backend | not a JS8 mode; JS8 requires a complete aligned slot | Reject unsupported mode and incomplete UTC slots. |
 | JS8 decoder diagnostics | unexpected JS8 frame; invalid JS8 frame; invalid JS8 flag; duplicate JS8 completion; JS8 completion count mismatch; malformed JS8 text helper response | Report malformed backend output rather than displaying packed tokens. |
 | Shared decoder diagnostics | decoder executable {path} was not found; decoder timed out; decoder exited; decoder output pipes did not close; decoder stdout exceeded its limit | Use mode-independent process errors for JT9 and JS8. |
+| Shared decoder diagnostics | Decoder slots require a UTC year from 0000 through 9999. | Reject jt9 and JS8 slot times outside the RFC 3339 date range after UTC conversion. |
+| Decode display | {original timestamp with offset} | Preserve the supplied time when a manually constructed decode cannot be displayed in UTC using RFC 3339. |
 
 ## Continuous text receivers
 
