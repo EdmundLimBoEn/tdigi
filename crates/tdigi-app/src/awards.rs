@@ -16,6 +16,14 @@ const STORE_ERROR: &str = "Logbook unavailable. Check storage permissions.";
 const ADIF_ERROR: &str = "Import failed. Check the ADIF file and storage permissions.";
 const COUNTRY_ERROR: &str = "Import failed. Check both country files and the 5 MB limit.";
 
+pub(crate) fn contact_error(error: tdigi_core::Error, fallback: &'static str) -> &'static str {
+    if error.is::<tdigi_core::awards::LocationConflict>() {
+        "Duplicate contacts disagree on location. Check the logbook."
+    } else {
+        fallback
+    }
+}
+
 pub struct AwardService {
     pub inner: Mutex<AwardData>,
 }
@@ -277,7 +285,9 @@ pub fn import_adif(
     }
     let path = data.path.clone();
     let store = data.store.as_mut().ok_or(STORE_ERROR)?;
-    store.merge_and_save(&path, qsos).map_err(|_| ADIF_ERROR)
+    store
+        .merge_and_save(&path, qsos)
+        .map_err(|err| contact_error(err, ADIF_ERROR))
 }
 
 #[cfg(test)]

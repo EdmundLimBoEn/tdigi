@@ -22,6 +22,11 @@ test("key input is cleared before a failed save and server errors are not shown"
     assert.doesNotMatch(element("qrz-error").textContent, /private test value|fixture-secret/);
     assert.equal(element("qrz-sync").disabled, false);
     assert.equal(settings.busy, false);
+    const conflict = "Duplicate contacts disagree on location. Check the logbook.";
+    await settings.run(() => Promise.reject(conflict));
+    assert.equal(element("qrz-status").textContent, conflict);
+    await settings.run(() => Promise.reject(conflict + " fixture-secret"));
+    assert.equal(element("qrz-status").textContent, "QRZ unavailable. Try again later.");
   } finally {
     delete globalThis.document;
   }

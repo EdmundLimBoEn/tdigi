@@ -2,10 +2,23 @@
 //!
 //! Merge contacts using [`AwardStore::merge`], then save the store. Callers may
 //! query [`AwardStore::status`] with an ADIF DXCC code and the individual
-//! decode's band and mode. A confirmed duplicate upgrades an unconfirmed QSO.
+//! decode's band and mode. A confirmed duplicate upgrades an unconfirmed QSO
+//! only when their known locations agree.
 
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, io::Write, path::Path};
+
+/// A duplicate within one source gives conflicting location details.
+#[derive(Debug)]
+pub struct LocationConflict(&'static str);
+
+impl std::fmt::Display for LocationConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for LocationConflict {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -178,15 +191,7 @@ impl AwardStore {
         let count = incoming.len();
         for qso in incoming {
             if let Some(&i) = index.get(&qso.key()) {
-                let existing = &mut qsos[i];
-                if existing.dxcc.is_some() && qso.dxcc.is_some() && existing.dxcc != qso.dxcc {
-                    return Err("conflicting DXCC for duplicate QSO".into());
-                }
-                existing.confirmed |= qso.confirmed;
-                existing.dxcc = existing.dxcc.or(qso.dxcc);
-                existing.state = existing.state.take().or(qso.state);
-                existing.cq_zone = existing.cq_zone.or(qso.cq_zone);
-                existing.grid = existing.grid.take().or(qso.grid);
+                qsos[i].merge_duplicate(qso)?;
             } else {
                 index.insert(qso.key(), qsos.len());
                 qsos.push(qso);
@@ -234,6 +239,24 @@ impl AwardIndex {
     }
 }
 
+// Older stores may contain malformed extensions. Only complete Maidenhead
+// pairs can establish a location or increase its precision.
+fn grid_prefix(grid: &str) -> &str {
+    let mut end = 0;
+    let (pairs, _) = grid.as_bytes().as_chunks::<2>();
+    for (i, pair) in pairs.iter().take(6).enumerate() {
+        if !pair.iter().all(|b| match i {
+            0 => matches!(b.to_ascii_uppercase(), b'A'..=b'R'),
+            2 | 4 => matches!(b.to_ascii_uppercase(), b'A'..=b'X'),
+            _ => b.is_ascii_digit(),
+        }) {
+            break;
+        }
+        end += 2;
+    }
+    &grid[..end]
+}
+
 impl Qso {
     fn key(&self) -> (String, String, String, String, String) {
         (
@@ -243,6 +266,36 @@ impl Qso {
             self.band.clone(),
             self.mode.clone(),
         )
+    }
+
+    fn merge_duplicate(&mut self, other: Self) -> crate::Result<()> {
+        if self.dxcc.zip(other.dxcc).is_some_and(|(a, b)| a != b) {
+            return Err(LocationConflict("conflicting DXCC for duplicate QSO").into());
+        }
+        // A confirmation applies to the whole contact, including its location.
+        let current = grid_prefix(self.grid.as_deref().unwrap_or_default());
+        let incoming = other.grid.as_deref().unwrap_or_default();
+        if self.cq_zone.zip(other.cq_zone).is_some_and(|(a, b)| a != b)
+            || self
+                .state
+                .as_ref()
+                .zip(other.state.as_ref())
+                .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b))
+            || current
+                .bytes()
+                .zip(incoming.bytes())
+                .any(|(a, b)| !a.eq_ignore_ascii_case(&b))
+        {
+            return Err(LocationConflict("conflicting location for duplicate QSO").into());
+        }
+        if !incoming.is_empty() && incoming.len() >= current.len() {
+            self.grid = other.grid;
+        }
+        self.confirmed |= other.confirmed;
+        self.dxcc = self.dxcc.or(other.dxcc);
+        self.state = self.state.take().or(other.state);
+        self.cq_zone = self.cq_zone.or(other.cq_zone);
+        Ok(())
     }
 
     fn normalize(&mut self) -> crate::Result<()> {
@@ -286,10 +339,7 @@ impl Qso {
                 .state
                 .as_ref()
                 .is_some_and(|s| s.len() > 16 || !s.bytes().all(|c| c.is_ascii_alphanumeric()))
-            || self
-                .grid
-                .as_ref()
-                .is_some_and(|s| s.len() > 12 || !s.bytes().all(|c| c.is_ascii_alphanumeric()))
+            || self.grid.as_deref().is_some_and(|s| grid_prefix(s) != s)
         {
             return Err("invalid QSO".into());
         }
@@ -389,5 +439,158 @@ mod tests {
                 .is_err()
         );
         assert!(!store.status(381, "40m", "FT4").band_worked);
+    }
+
+    #[test]
+    fn conflicting_locations_cannot_transfer_a_confirmation() {
+        use crate::{adif::parse, dxcc::CountryFile};
+
+        let countries = CountryFile::bundled();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let contact = |location: &str, qsl: char| {
+            let record = format!(
+                "<CALL:4>W1AW<QSO_DATE:8>20261208<TIME_ON:4>0400<BAND:2>6M\
+                 <MODE:3>FT8<DXCC:3>291{location}<QSL_RCVD:1>{qsl}<EOR>"
+            );
+            parse(&record, &countries).unwrap().pop().unwrap()
+        };
+        for (first, second) in [
+            ("<GRIDSQUARE:4>FN31", "<GRIDSQUARE:4>FN32"),
+            ("<STATE:2>CT", "<STATE:2>MA"),
+            ("<CQZ:1>5", "<CQZ:1>4"),
+        ] {
+            let mut store = AwardStore::default();
+            let original = contact(first, 'N');
+            let confirmed = contact(second, 'Y');
+            store.merge_and_save(&path, [original.clone()]).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            let batch = [qso("9V1AA", "20m", "CW", true), confirmed.clone()];
+            let err = store.merge_and_save(&path, batch).unwrap_err();
+            assert!(err.is::<LocationConflict>(), "{first}: {err}");
+            assert!(
+                store
+                    .replace_source_and_save(&path, "qrz", [confirmed.clone(), original.clone()])
+                    .is_err()
+            );
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert_eq!(store.qsos().collect::<Vec<_>>(), [&original]);
+
+            store
+                .replace_source_and_save(&path, "qrz", [confirmed])
+                .unwrap();
+            assert_eq!(AwardStore::load(&path).unwrap().qsos().count(), 2);
+        }
+    }
+
+    #[test]
+    fn malformed_grid_cannot_displace_a_valid_square_or_block_a_later_confirmation() {
+        let mut store = AwardStore::default();
+        let mut contact = qso("W1AW", "6M", "FT8", false);
+        contact.dxcc = Some(291);
+        contact.cq_zone = Some(5);
+        contact.grid = Some("FN31".into());
+        store.merge([contact.clone()]).unwrap();
+        for grid in [
+            "SN",
+            "FN3",
+            "FN3A",
+            "FN31ZZ",
+            "FN31PR0X",
+            "FN31PR00A9",
+            "FN31PR00XXZZ",
+        ] {
+            let mut bad = contact.clone();
+            bad.grid = Some(grid.into());
+            let error = store.merge([bad]).unwrap_err();
+            assert!(!error.is::<LocationConflict>(), "{grid}");
+            assert!(store.qsos().eq([&contact]));
+        }
+        contact.grid = Some("fn31pr".into());
+        contact.confirmed = true;
+        store.merge([contact.clone()]).unwrap();
+        let saved = store.qsos().next().unwrap();
+        assert!(saved.confirmed);
+        assert_eq!(saved.grid.as_deref(), Some("FN31PR"));
+        for grid in ["FN", "FN31PR09", "FN31PR09ax", "FN31PR09AX56"] {
+            contact.grid = Some(grid.into());
+            store.merge([contact.clone()]).unwrap();
+        }
+        assert_eq!(
+            store.qsos().next().unwrap().grid.as_deref(),
+            Some("FN31PR09AX56")
+        );
+    }
+
+    #[test]
+    fn legacy_invalid_suffix_keeps_its_square_and_accepts_a_correction() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let mut old = qso("W1AW", "6M", "FT8", false);
+        old.dxcc = Some(291);
+        old.cq_zone = Some(5);
+        old.grid = Some("FN31ZZ".into());
+        let mut store = AwardStore::default();
+        store.sources.insert("adif".into(), vec![old.clone()]);
+        store.save(&path).unwrap();
+        let mut store = AwardStore::load(&path).unwrap();
+        let mut confirmed = old.clone();
+        confirmed.confirmed = true;
+        confirmed.grid = Some("FN32".into());
+        assert!(
+            store
+                .merge_and_save(&path, [confirmed.clone()])
+                .unwrap_err()
+                .is::<LocationConflict>()
+        );
+        assert!(store.qsos().eq([&old]));
+        confirmed.grid = Some("FN31PR".into());
+        store.merge_and_save(&path, [confirmed.clone()]).unwrap();
+        assert!(AwardStore::load(&path).unwrap().qsos().eq([&confirmed]));
+
+        // A corrupt extension does not erase a known subsquare.
+        old.grid = Some("FN31PRZZ".into());
+        store.sources.insert("adif".into(), vec![old.clone()]);
+        confirmed.grid = Some("FN31PS".into());
+        assert!(
+            store
+                .merge([confirmed])
+                .unwrap_err()
+                .is::<LocationConflict>()
+        );
+        assert!(store.qsos().eq([&old]));
+    }
+
+    #[test]
+    fn compatible_location_details_still_upgrade_a_contact() {
+        let mut coarse = qso("W1AW", "6M", "FT8", false);
+        coarse.dxcc = Some(291);
+        coarse.cq_zone = None;
+        coarse.grid = Some("fn31".into());
+        coarse.state = Some("ct".into());
+        let mut detailed = coarse.clone();
+        detailed.grid = Some("FN31PR".into());
+        detailed.state = None;
+        detailed.cq_zone = Some(5);
+        detailed.confirmed = true;
+        for pair in [[coarse.clone(), detailed.clone()], [detailed, coarse]] {
+            let mut store = AwardStore::default();
+            store.merge(pair).unwrap();
+            assert_eq!(store.qsos().count(), 1);
+            let q = store.qsos().next().unwrap();
+            assert!(q.confirmed);
+            assert_eq!(q.state.as_deref(), Some("CT"));
+            assert_eq!(q.cq_zone, Some(5));
+            assert_eq!(q.grid.as_deref(), Some("FN31PR"));
+            let mut conflicting = q.clone();
+            conflicting.grid = Some("FN31PS".into());
+            assert!(
+                store
+                    .merge([conflicting])
+                    .unwrap_err()
+                    .is::<LocationConflict>()
+            );
+            assert_eq!(store.qsos().next().unwrap().grid.as_deref(), Some("FN31PR"));
+        }
     }
 }
