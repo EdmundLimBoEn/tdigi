@@ -29,7 +29,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 const QRZ_UNAVAILABLE: &str = "QRZ unavailable. Try again later.";
 
 #[derive(Parser)]
-#[command(version, about = "TDIGI — receive-only FT8/FT4/CW desktop")]
+#[command(version, about)]
 struct Args {
     #[arg(long)]
     replay: Option<PathBuf>,
