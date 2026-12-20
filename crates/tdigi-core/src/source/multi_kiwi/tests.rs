@@ -594,6 +594,57 @@ fn mixed_receiver_addresses_normalize_and_overlap_decodes_are_deduplicated() {
 }
 
 #[test]
+fn distinct_receiver_hosts_do_not_require_shared_slots() {
+    for hosts in [
+        ["127.0.0.1", "[::ffff:127.0.0.2]", "[::1]"],
+        ["192.0.2.1", "[::192.0.2.1]", "[::1]"],
+        ["127.1", "127.0.0.2", "128.1"],
+        ["127.0.0.1", "127.0.0.1.example", "127.1.local"],
+        ["0.0.0.0", "0x", "4294967296"],
+        ["255.255.255.255", "255.255.65536", "255.256.255.255"],
+        ["localhost", "127.0.0.1", "other.example"],
+        ["[2001:db8::1]", "[2001:db8::2]", "[::2]"],
+    ] {
+        let plans = hosts.map(|host| plan(host.into(), 14_030_000, 0));
+        MultiKiwiSource::new(plans.into(), false).unwrap();
+    }
+}
+
+#[test]
+fn shared_slot_consent_does_not_share_passwords_with_ip_aliases() {
+    let mut config = crate::config::parse_config(
+        r#"swl: true
+source:
+  type: web_sdr
+  url: "https://[::1]/"
+  rate: 12000
+  freq_hz: 14030000
+  opted_in: true
+  allow_shared_receiver: true
+  extra_slices:
+    - url: "wss://[0:0:0:0:0:0:0:1]"
+      center_hz: 14090000
+      slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]
+    - url: "wss://[::1]"
+      center_hz: 14050000
+      slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]
+slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]"#,
+    )
+    .unwrap();
+    let Source::WebSdr { password, .. } = &mut config.source else {
+        unreachable!()
+    };
+    *password = Some(String::from("test").into());
+    let source = MultiKiwiSource::from_config(&config.source, &config.slices).unwrap();
+    let plans = source.plans();
+    assert_eq!(plans[0].receiver.url, "wss://[::1]");
+    assert_eq!(plans[1].receiver.url, "wss://[0:0:0:0:0:0:0:1]");
+    assert!(plans[0].receiver.password.is_some());
+    assert!(plans[1].receiver.password.is_none());
+    assert_eq!(plans[2].receiver.password, plans[0].receiver.password);
+}
+
+#[test]
 fn every_slice_uses_smart_parser_and_duplicate_receivers_require_opt_in() {
     for (raw, normalized) in [
         ("host:8073", "ws://host:8073"),
@@ -611,16 +662,38 @@ fn every_slice_uses_smart_parser_and_duplicate_receivers_require_opt_in() {
             assert_eq!(source.plans()[index].receiver.url, normalized);
         }
     }
-    assert!(
-        MultiKiwiSource::new(
-            vec![
-                plan("http://HOST:8073".into(), 14_030_000, 0),
-                plan("ws://host:8073/".into(), 14_090_000, 0)
-            ],
-            false
-        )
-        .is_err()
-    );
+    for (first, second) in [
+        ("http://HOST:8073", "ws://host:8073/"),
+        ("https://kiwi.example.", "ws://kiwi.example:8073"),
+        ("[::1]", "[0:0:0:0:0:0:0:1]"),
+        ("127.0.0.1", "[::ffff:127.0.0.1]"),
+        ("[::FFFF:7F00:1]:8073", "127.0.0.1.:8074"),
+        ("127.0.0.1", "127.1"),
+        ("127.0.0.1", "0177.0.0.1"),
+        ("[::ffff:127.0.0.1]", "2130706433"),
+        ("ws://127.0.0.1:8073", "0X7F.0x1:8074"),
+        ("192.0.2.1", "0300.0.513"),
+        ("192.0.2.1", "0xc0000201"),
+        ("255.255.255.255", "4294967295"),
+        ("255.255.255.255", "255.16777215"),
+        ("255.255.255.255", "255.255.65535"),
+    ] {
+        let mut plans = vec![
+            plan(first.into(), 14_030_000, 0),
+            plan(second.into(), 14_090_000, 0),
+        ];
+        let Err(error) = MultiKiwiSource::new(plans.clone(), false) else {
+            panic!("accepted duplicate receivers {first} and {second}");
+        };
+        assert_eq!(
+            error.to_string(),
+            "Allow multiple slots on the same receiver, or choose a different receiver address.",
+            "{first} and {second}"
+        );
+        plans.insert(0, plan("other.example".into(), 14_050_000, 0));
+        assert!(MultiKiwiSource::new(plans.clone(), false).is_err());
+        MultiKiwiSource::new(plans, true).unwrap();
+    }
     for bad in ["ftp://host", "https://host/wb/", "host:8073/?camp=1"] {
         assert!(
             MultiKiwiSource::new(

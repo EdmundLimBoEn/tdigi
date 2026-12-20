@@ -243,13 +243,16 @@ clocks and IQ blocks are never mixed. Each decoder's dial is its socket centre
 plus the configured offset; record audio offsets retain the absolute RF mapping.
 
 In Settings, choose **Add slice**, enter a second (optionally third) address and
-choose a mode. Public receivers should use one slot per receiver. Repeating a
-receiver hostname requires **Allow multiple slots on the same receiver**. This
-check compares normalized, case-insensitive hostnames across schemes and ports;
-DNS aliases for one physical receiver cannot be detected. Confirm consent after
-editing addresses or modes. The primary password is used only for the exact same
-normalized endpoint; extra public receivers receive no password. Core SlicePlan
-callers can supply independent passwords. All URLs use the existing smart parser.
+choose a mode. Public receivers should use one slot per receiver. Reusing a host
+requires **Allow multiple slots on the same receiver**, even across schemes or
+ports. The check ignores hostname case and trailing dots. It treats equivalent
+IPv6 spellings as one address and recognizes IPv4-mapped addresses such as
+`[::ffff:192.0.2.1]` and `192.0.2.1`. It does no DNS lookup, so different names
+can still point to one receiver. Confirm consent after editing addresses or modes.
+
+The primary password is used only for the exact same normalized endpoint.
+Equivalent IP addresses alone do not share a password. Core SlicePlan callers
+can supply independent passwords. All URLs use the existing smart parser.
 
 The primary digital slice reuses smart centering (20 m: 14.078500 MHz for FT8,
 FT4 and, when helpers are installed, JS8Call). Extra CW/Olivia/RTTY/PSK31 slices
