@@ -266,6 +266,8 @@ fn log_source(source: &Source, offset: i64, slice_status: bool) -> Result<()> {
             freq_hz,
             gain,
         } => {
+            let driver = slice_status::label(driver, slice_status);
+            let serial = slice_status::label(serial, slice_status);
             eprintln!(
                 "SoapySDR requested: {driver} serial={serial} RX channel={channel} gain={gain:?} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
@@ -285,6 +287,7 @@ fn log_source(source: &Source, offset: i64, slice_status: bool) -> Result<()> {
             freq_hz,
             ..
         } => {
+            let driver = slice_status::label(driver, slice_status);
             eprintln!("Receiver driver {driver} {rate} {freq_hz} {offset}");
         }
         Source::Ic7760 {
@@ -294,6 +297,8 @@ fn log_source(source: &Source, offset: i64, slice_status: bool) -> Result<()> {
             freq_hz,
             ..
         } => {
+            let port = slice_status::label(port, slice_status);
+            let receiver = slice_status::label(receiver, slice_status);
             eprintln!("IC-7760 receiver {port} {receiver} {rate} {freq_hz}");
         }
     }
@@ -305,12 +310,17 @@ fn log_source(source: &Source, offset: i64, slice_status: bool) -> Result<()> {
     Ok(())
 }
 
-fn run(cli: Cli) -> Result<()> {
-    let Command::M1 { command } = cli.command;
-    let common = match &command {
-        M1::Replay(args) => &args.common,
-        M1::Live(args) => &args.common,
-    };
+impl M1 {
+    fn common(&self) -> &Common {
+        match self {
+            Self::Replay(args) => &args.common,
+            Self::Live(args) => &args.common,
+        }
+    }
+}
+
+fn run(command: M1) -> Result<()> {
+    let common = command.common();
     let disabled = common.disable_modes.clone();
     let dx_enabled = common.dx_info;
     let own_grid = common.own_grid.clone();
@@ -524,10 +534,15 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let Command::M1 { command } = Cli::parse().command;
+    let show_status = command.common().slice_status;
+    match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("tdigi: {error}");
+            eprintln!(
+                "tdigi: {}",
+                slice_status::label(&error.to_string(), show_status)
+            );
             ExitCode::FAILURE
         }
     }

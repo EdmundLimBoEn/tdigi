@@ -307,6 +307,66 @@ fn assert_combined_slice_status(config: &Path, jt9: &Path, default: &[u8]) {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn slice_status_keeps_the_final_decoder_error_on_one_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let helper = dir.path().join("jt9");
+    fs::write(
+        &helper,
+        "#!/bin/sh\nprintf '%s\\n' \"$FAIL_REASON\" >&2\nexit 23\n",
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::File::create(dir.path().join("input.cf32"))
+        .unwrap()
+        .set_len(15 * 12_000 * 8)
+        .unwrap();
+    let config = dir.path().join("test.yaml");
+    fs::write(
+        &config,
+        r#"swl: true
+source:
+  type: file
+  path: input.cf32
+  format: cf32le
+  rate: 12000
+  freq_hz: 14074000
+  start_utc: "2026-12-04T12:00:00Z"
+slices:
+  - {name: "A\n\x1b[31m", mode: FT8, offset_hz: 0, decoder: jt9}
+"#,
+    )
+    .unwrap();
+    for reason in ["device\noffline", "token=private"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+            .args(["m1", "replay", "--slice-status", "--config"])
+            .arg(&config)
+            .arg("--jt9")
+            .arg(&helper)
+            .env("FAIL_REASON", reason)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{stderr}");
+        assert!(output.stdout.is_empty());
+        assert!(stderr.contains("1 decoder failures"), "{stderr}");
+        assert!(
+            !stderr.contains('\x1b') && !stderr.contains("private"),
+            "{stderr}"
+        );
+        let failure = stderr.split_once("\ntdigi: ").unwrap().1;
+        assert_eq!(failure.lines().count(), 1, "{stderr}");
+        if reason.contains("offline") {
+            assert!(failure.contains(r"A\n\u{1b}[31m"), "{failure}");
+            assert!(failure.contains(r"device\noffline"), "{failure}");
+        } else {
+            assert_eq!(failure.trim_end(), "[redacted]");
+        }
+    }
+}
+
 #[test]
 fn slice_status_escapes_names_and_only_reports_observed_states() {
     let temp = tempfile::tempdir().unwrap();

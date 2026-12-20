@@ -28,7 +28,7 @@ pub(super) fn handle(
             let _ = writeln!(
                 stderr,
                 "slice status: \"{}\" {}{profile} dial={} Hz epoch={} ({phase})",
-                field(&state.slice),
+                slice_name(&state.slice, true),
                 state.mode,
                 state.dial_hz,
                 state.rf_epoch,
@@ -46,13 +46,24 @@ pub(super) fn handle(
                         slice
                     }
                 };
-                *name = field(name);
+                *name = slice_name(name, true).into_owned();
             }
             let _ = writeln!(stderr, "warning: {warning}");
         }
         _ => {}
     }
     None
+}
+
+fn slice_name(value: &str, show_status: bool) -> Cow<'_, str> {
+    // MultiKiwiSource prepends the receiver number to the operator's label.
+    if show_status
+        && let Some((receiver, name)) = value.split_once('-')
+        && matches!(receiver, "kiwi1" | "kiwi2" | "kiwi3")
+    {
+        return Cow::Owned(format!("{receiver}-{}", field(name)));
+    }
+    label(value, show_status)
 }
 
 pub(super) fn label(value: &str, show_status: bool) -> Cow<'_, str> {
@@ -72,7 +83,7 @@ pub(super) fn delivery_warnings(stats: &SessionStats, show_status: bool, mut std
     ] {
         for (slice, count) in drops {
             if *count > 0 {
-                let name = label(slice, show_status);
+                let name = slice_name(slice, show_status);
                 let _ = writeln!(
                     stderr,
                     "warning: dropped {count} overloaded live {kind} events on slice {name}"
@@ -95,7 +106,7 @@ pub(super) fn summary(stats: &SessionStats, show_status: bool, mut stderr: impl 
             .copied()
             .unwrap_or_default();
         if *dropped > 0 || failed > 0 {
-            let name = label(slice, show_status);
+            let name = slice_name(slice, show_status);
             let _ = writeln!(
                 stderr,
                 "SWL: slice {name}: dropped {dropped} queued slots, {failed} decoder failures"
@@ -206,8 +217,12 @@ mod tests {
         assert_eq!(text.lines().count(), 5);
         assert!(text.contains(r"7 overloaded live CW events on slice CW\nforged"));
         assert!(!text.contains("private"));
-        assert!(text.contains("slice [redacted]: dropped 0 queued slots, 1 decoder failures"));
-        assert!(text.contains("slice [redacted]: dropped 0 queued slots, 3 decoder failures"));
+        assert!(
+            text.contains("slice kiwi1-[redacted]: dropped 0 queued slots, 1 decoder failures")
+        );
+        assert!(
+            text.contains("slice kiwi2-[redacted]: dropped 0 queued slots, 3 decoder failures")
+        );
     }
 
     #[test]
