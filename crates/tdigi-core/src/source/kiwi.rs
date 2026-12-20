@@ -165,10 +165,10 @@ impl KiwiIqConfig {
     }
 }
 
-#[derive(PartialEq, Eq)]
 enum TuneState {
     Draining,
-    AwaitingBoundary,
+    AwaitingNewFrequency,
+    AwaitingNextFrame,
     Streaming,
 }
 
@@ -181,6 +181,9 @@ pub struct KiwiIqSource {
     after_gap: Vec<Complex32>,
     missing: Option<Option<u64>>,
     clock: Clock,
+    // Both receivers advance seq across SET. Discarded frames can advance
+    // this sequence, while gap detection uses only the current segment.
+    latest_seq: Option<u32>,
     last_frame: Option<(u32, usize, f64)>,
     kick: Option<KiwiKick>,
     last_keepalive: Instant,
@@ -321,12 +324,13 @@ impl KiwiIqSource {
                 rf_center_hz: config.dial_hz,
                 start_utc: OffsetDateTime::now_utc(),
             },
-            tune_state: TuneState::AwaitingBoundary,
+            tune_state: TuneState::AwaitingNewFrequency,
             next_index: 0,
             ready: Vec::new(),
             after_gap: Vec::new(),
             missing: None,
             clock: Clock::new(12_000.0, 12_000),
+            latest_seq: None,
             last_frame: None,
             kick: None,
             last_keepalive: Instant::now(),
@@ -393,7 +397,7 @@ impl KiwiIqSource {
             match self.socket.read() {
                 Ok(message) => self.ingest(message, cancel, deadline)?,
                 Err(tungstenite::Error::Io(error)) if error.kind() == ErrorKind::WouldBlock => {
-                    self.tune_state = TuneState::AwaitingBoundary;
+                    self.tune_state = TuneState::AwaitingNewFrequency;
                     return send_text(&mut self.socket, line, cancel, deadline);
                 }
                 Err(tungstenite::Error::Io(error)) if error.kind() == ErrorKind::Interrupted => {}
@@ -502,26 +506,27 @@ impl KiwiIqSource {
         }
         let frame = decode_snd(bytes)?;
         self.last_iq = Instant::now();
-        if self.tune_state != TuneState::Streaming {
-            // Both receivers increment seq across SET, including on NEW_FREQ.
-            // Keep the old sequence until the new segment actually begins.
-            let fresh = self
-                .last_frame
-                .is_none_or(|(previous, ..)| frame.seq.wrapping_sub(previous) as i32 > 0);
-            if self.tune_state == TuneState::Draining || !fresh || frame.flags & NEW_FREQ == 0 {
-                self.discarded += self.clock.output_count(frame.samples.len() as u64);
-                if fresh && self.last_frame.is_some() {
-                    self.last_frame = Some((frame.seq, frame.samples.len(), self.clock.input_hz));
-                }
-                return Ok(());
-            }
-            self.last_frame = None;
-            self.tune_state = TuneState::Streaming;
-        }
         let count = frame.samples.len();
         if count == 0 {
             return Ok(());
         }
+        let fresh = self
+            .latest_seq
+            .is_none_or(|previous| frame.seq.wrapping_sub(previous) as i32 > 0);
+        if fresh {
+            self.latest_seq = Some(frame.seq);
+        }
+        let retain = match self.tune_state {
+            TuneState::Draining => false,
+            TuneState::AwaitingNewFrequency => fresh && frame.flags & NEW_FREQ != 0,
+            TuneState::AwaitingNextFrame => fresh,
+            TuneState::Streaming => true,
+        };
+        if !retain {
+            self.discarded += self.clock.output_count(count as u64);
+            return Ok(());
+        }
+        self.tune_state = TuneState::Streaming;
         let previous = self
             .last_frame
             .replace((frame.seq, count, self.clock.input_hz));
@@ -592,7 +597,9 @@ impl IqSource for KiwiIqSource {
     fn centre_provenance(&self) -> CentreProvenance {
         match self.tune_state {
             TuneState::Streaming => CentreProvenance::Verified,
-            TuneState::Draining | TuneState::AwaitingBoundary => CentreProvenance::Requested,
+            TuneState::Draining
+            | TuneState::AwaitingNewFrequency
+            | TuneState::AwaitingNextFrame => CentreProvenance::Requested,
         }
     }
 
@@ -616,6 +623,7 @@ impl IqSource for KiwiIqSource {
         self.after_gap.clear();
         self.missing = None;
         self.clock.reset();
+        self.last_frame = None;
         self.next_index = 0;
         let deadline = Instant::now() + SETUP_BUDGET;
         if hz != self.info.rf_center_hz {
@@ -629,7 +637,7 @@ impl IqSource for KiwiIqSource {
                 return Err(closed_error(error));
             }
         } else {
-            self.last_frame = None;
+            self.tune_state = TuneState::AwaitingNextFrame;
         }
         if let Err(error) = self.wait_for_iq(cancel, deadline) {
             end_socket(&mut self.socket);
@@ -1837,18 +1845,95 @@ mod tests {
     }
 
     #[test]
+    fn websdr_retune_requires_fresh_nonempty_markers_from_startup() {
+        let mock = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "14074.000",
+            )?;
+            push(socket, Message::binary(snd(0x8c, 11, &[])))?;
+            for (flags, seq, value) in [
+                (0x88, 10, 10),
+                (0x8c, 9, 20),
+                (0x8c, 10, 30),
+                (0x8c, 10 + (1 << 31), 40),
+                (0x8c, 11, 50),
+            ] {
+                push(socket, Message::binary(snd(flags, seq, &[(value, -value)])))?;
+            }
+            assert_eq!(
+                read_text(socket)?,
+                "SET mod=iq low_cut=-5000 high_cut=5000 freq=7074.000"
+            );
+            push(socket, Message::binary(snd(0x8c, 11, &[(60, -60)])))?;
+            push(socket, Message::binary(snd(0x8c, 12, &[(70, -70)])))
+        });
+        let cancel = Cancel::default();
+        let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+        let first = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(first.first_index, 0);
+        assert!(near(first.samples[0], 50, -50));
+        assert_eq!(source.discarded, 4);
+        assert_eq!(source.centre_provenance(), CentreProvenance::Verified);
+
+        // A replay during streaming must not make seq 11 eligible again.
+        source.ingest_snd(&snd(0x88, 9, &[(90, -90)])).unwrap();
+        let outcome = source.set_rx_center(7_074_000, &cancel).unwrap();
+        assert_eq!(outcome.provenance, CentreProvenance::Verified);
+        let block = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(block.first_index, 0);
+        assert!(near(block.samples[0], 70, -70));
+        drop(source);
+        assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
+    fn websdr_retune_same_center_waits_for_new_iq_without_a_frequency_flag() {
+        let (mut source, _socket) = queued_before_retune(vec![
+            Message::binary(snd(0x8c, u32::MAX - 2, &[(20, -20); 2])),
+            Message::binary(snd(0x88, u32::MAX - 1, &[(30, -30)])),
+            Message::binary(snd(0x8c, 0, &[])),
+            Message::binary(snd(0x88, 0, &[(40, -40)])),
+            Message::binary(snd(0x8c, 0, &[(50, -50)])),
+            Message::binary(snd(0x88, 1, &[(60, -60)])),
+        ]);
+        let cancel = Cancel::default();
+        let first = source.set_rx_center(14_074_000, &cancel).unwrap();
+        assert_eq!(first.discarded_samples, 4);
+        assert_eq!(first.provenance, CentreProvenance::Verified);
+        assert!(near(source.ready[0], 40, -40));
+
+        // Reset again before consuming the first block.
+        let next = source.set_rx_center(14_074_000, &cancel).unwrap();
+        assert_eq!(next.discarded_samples, 3);
+        assert_eq!(next.provenance, CentreProvenance::Verified);
+        let block = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(block.first_index, 0);
+        assert!(near(block.samples[0], 60, -60));
+    }
+
+    #[test]
     fn websdr_retune_needs_a_fresh_boundary_after_set() {
         let old = Message::binary(snd(0x8c, u32::MAX, &[(20, -20); 4]));
-        let (mut source, mut socket) =
-            queued_before_retune(vec![Message::text("MSG sample_rate=24000"), old.clone()]);
+        let (mut source, mut socket) = queued_before_retune(vec![
+            Message::text("MSG sample_rate=24000"),
+            old.clone(),
+            Message::binary(snd(0x88, 1, &[])),
+        ]);
         let peer = thread::spawn(move || {
             assert_eq!(
                 read_text(&mut socket).unwrap(),
                 "SET mod=iq low_cut=-5000 high_cut=5000 freq=7074.000"
             );
             socket.send(old).unwrap();
+            socket.send(Message::binary(snd(0x8c, 1, &[]))).unwrap();
             socket
                 .send(Message::binary(snd(0x88, 0, &[(30, -30); 2])))
+                .unwrap();
+            socket
+                .send(Message::binary(snd(0x8c, 0, &[(35, -35); 2])))
                 .unwrap();
             socket
                 .send(Message::binary(snd(0x8c, 1, &[(40, -40); 4])))
@@ -1864,8 +1949,8 @@ mod tests {
         assert_eq!(block.first_index, 0);
         assert_eq!(block.samples.len(), 2);
         assert!(block.samples.iter().all(|&sample| near(sample, 40, -40)));
-        // One held sample, two queued, two replayed, one still unflagged.
-        assert_eq!(outcome.discarded_samples, 6);
+        // One held sample, two queued, two replayed, one unflagged, one replay.
+        assert_eq!(outcome.discarded_samples, 7);
     }
 
     #[test]
