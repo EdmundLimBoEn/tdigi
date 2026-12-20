@@ -404,9 +404,8 @@ fn run(cli: Cli, console: &Console) -> Result<()> {
     }
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
-    let cancel = &console.cancel;
-    let interrupt = cancel.clone();
-    ctrlc::set_handler(move || interrupt.cancel())?;
+    console.install_interrupt_handler()?;
+    let cancel = &console.session_cancel();
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
     log_source(console, &config.source, config.slices[0].offset_hz)?;
     let mut decoded = DecodeOutput::new(console);

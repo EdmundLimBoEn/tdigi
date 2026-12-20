@@ -25,7 +25,7 @@ enum Stream {
 }
 
 pub(super) struct Console {
-    pub(super) cancel: Cancel,
+    cancel: Cancel,
     lines: SyncSender<(Stream, String)>,
     replies: Receiver<io::Result<()>>,
     abandoned: Cell<bool>,
@@ -59,6 +59,18 @@ impl Console {
             replies,
             abandoned: Cell::new(false),
         })
+    }
+
+    pub(super) fn install_interrupt_handler(&self) -> Result<()> {
+        let interrupt = self.cancel.clone();
+        ctrlc::set_handler(move || interrupt.cancel())?;
+        Ok(())
+    }
+
+    pub(super) fn session_cancel(&self) -> Cancel {
+        // A decoder can stop capture on a later slot. Keep delivering earlier
+        // records and the failure to a slow reader until the operator quits.
+        self.cancel.child()
     }
 
     pub(super) fn diagnostic(&self, line: fmt::Arguments<'_>) {
@@ -138,6 +150,7 @@ mod tests {
             })
             .unwrap();
             let cancel = console.cancel.clone();
+            let session = console.session_cancel();
             let (finished, done) = mpsc::sync_channel(1);
             thread::spawn(move || {
                 let mut decoded = DecodeOutput::new(&console);
@@ -151,6 +164,7 @@ mod tests {
             });
 
             assert_eq!(started.recv_timeout(bound), Ok(stream));
+            session.cancel();
             assert!(matches!(
                 done.recv_timeout(CANCEL_CHECK * 2),
                 Err(RecvTimeoutError::Timeout)
@@ -176,9 +190,10 @@ mod tests {
             }
         })
         .unwrap();
+        let session = console.session_cancel();
         let mut decoded = DecodeOutput::new(&console);
         decoded.line(format_args!("record"));
-        assert!(console.cancel.is_cancelled());
+        assert!(session.is_cancelled());
         let error = decoded.finish(Ok(())).unwrap_err();
         diagnostic!(console, "tdigi: {error}");
         assert_eq!(
