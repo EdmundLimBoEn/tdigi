@@ -98,8 +98,25 @@ struct Common {
     /// Skip a mode for this session. Repeat as needed. Use js8call for all speeds or olivia for both profiles
     #[arg(long = "disable-mode", value_enum, value_name = "MODE")]
     disable_modes: Vec<ModeArg>,
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Append DX fields to digital decodes using bundled or local Big CTY data"
+    )]
     dx_info: bool,
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires_all = ["cty_csv", "dx_info"],
+        help = "Use a local Big CTY DAT file with --cty-csv and --dx-info"
+    )]
+    cty_dat: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires_all = ["cty_dat", "dx_info"],
+        help = "Use the matching Big CTY CSV file with --cty-dat and --dx-info"
+    )]
+    cty_csv: Option<PathBuf>,
     #[arg(long, default_value = "")]
     own_grid: String,
     #[arg(long)]
@@ -346,6 +363,21 @@ impl From<ModeArg> for Mode {
     }
 }
 
+fn dx_field(value: &str) -> String {
+    value.replace(
+        |c: char| {
+            // Bidirectional formatting controls can reorder the following fields.
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(
+                    c,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+        },
+        "_",
+    )
+}
+
 fn dx_suffix(decode: &tdigi_core::Decode, own_grid: &str, countries: &CountryFile) -> String {
     let parsed = ParsedMessage::from_decode(decode);
     let info = parsed
@@ -355,8 +387,8 @@ fn dx_suffix(decode: &tdigi_core::Decode, own_grid: &str, countries: &CountryFil
         Some(info) => format!(
             " call={} dxcc={} prefix={} distance_km={} bearing_deg={} approx={}",
             info.call,
-            info.entity.replace(' ', "_"),
-            info.prefix,
+            dx_field(&info.entity),
+            dx_field(&info.prefix),
             info.distance_km.map(|n| n.to_string()).unwrap_or_default(),
             info.bearing_deg.map(|n| n.to_string()).unwrap_or_default(),
             info.approximate
@@ -733,12 +765,15 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
         M1::Replay(args) => &args.common,
         M1::Live(args) => &args.common,
     };
-    let dx_enabled = common.dx_info;
     let own_grid = common.own_grid.clone();
     let udp = common.wsjtx.config()?;
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
+    let countries = match (&common.cty_dat, &common.cty_csv) {
+        (Some(dat), Some(csv)) => Some(CountryFile::load_big_cty(dat, csv)?),
+        _ => common.dx_info.then(CountryFile::bundled),
+    };
     let (mut config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
@@ -931,7 +966,6 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     };
 
     validate(&config, live)?;
-    let countries = dx_enabled.then(CountryFile::bundled);
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
     log_source(&config.source, config.slices[0].offset_hz)?;
     if config.slices.len() > 1 {
@@ -1395,6 +1429,19 @@ mod tests {
         assert_eq!(
             dx_suffix(&decode, "OJ11", &CountryFile::bundled()),
             " call= dxcc= prefix= distance_km= bearing_deg= approx=false"
+        );
+    }
+
+    #[test]
+    fn cty_fields_cannot_split_or_control_a_decode_line() {
+        let countries = CountryFile::parse_with_csv(
+            "New\rReef\u{2028}DX\u{1b}[31m\u{202e}É: 14: 27: EU: 0: 0: 0: Z\tZ\u{85}X\u{7f}Q:\n K;\n",
+            "Z\tZ\u{85}X\u{7f}Q,Test,123\n",
+        )
+        .unwrap();
+        assert_eq!(
+            dx_suffix(&ft8("CQ K1ABC FN42"), "", &countries),
+            " call=K1ABC dxcc=New_Reef_DX_[31m_É prefix=Z_Z_X_Q distance_km= bearing_deg= approx=false"
         );
     }
 

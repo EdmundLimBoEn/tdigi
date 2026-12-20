@@ -89,15 +89,7 @@ struct CountryFiles {
 
 impl CountryFiles {
     fn parse(&self) -> Result<CountryFile, &'static str> {
-        if self.dat.len() > 5_000_000 || self.csv.len() > 5_000_000 {
-            return Err(COUNTRY_ERROR);
-        }
-        let countries =
-            CountryFile::parse_with_csv(&self.dat, &self.csv).map_err(|_| COUNTRY_ERROR)?;
-        if countries.entity_count() < 300 {
-            return Err(COUNTRY_ERROR);
-        }
-        Ok(countries)
+        CountryFile::parse_big_cty(&self.dat, &self.csv).map_err(|_| COUNTRY_ERROR)
     }
 }
 
