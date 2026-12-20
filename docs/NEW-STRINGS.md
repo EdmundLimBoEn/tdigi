@@ -345,7 +345,7 @@ denote live values, not placeholder text displayed in the app.
 | ui/settings.js:142; :166; :174–176 | Stop receiving to apply changes or scan for devices.; Scanning…; {count} device found.; {count} devices found.; No local devices found. Check the connection and device permissions, then scan again. | Scan progress, result and edit lock. |
 | src/controller.rs:307, :435; src/picker.rs:427 | Choose a receive source in Settings; Unknown band preset; Band presets require a live source | Backend validation text shown in error region. |
 | ui/index.html:7, :18 | TDIGI — Contest; Source | Window/document title and source tooltip before selection. |
-| ui/spectrum.js | {mode} {dial MHz} | Bandmap label (trim trailing zeros, keep at least three fractional digits). |
+| ui/spectrum.js | {mode} {dial MHz} or {mode} {profile} {dial MHz} | Band map labels include the profile only when different profiles share a mode and dial, as in `JS8Call Fast 14.078` and `Olivia 8/500 14.107`. Trim trailing zeros and keep at least three fractional digits. |
 | ui/settings.js | {label} · {driver} · {serial}; {label} · {driver}; {label} · {serial}; {label} | Device selector options, omitting missing driver/serial details. |
 | src/picker.rs | {driver} {serial} · RX {channel} | Selected native RX device label in toolbar, settings and receiver status. For RTL-SDR the driver field is the receiver label below. |
 | tdigi-core/src/source/soapy.rs | {model} — {mode}, bias tee {power}; RTL-SDR Blog V4; RTL-SDR Blog V4 Lite; direct sampling; tuner mode; on; off | Scan results and RTL-SDR receiver label; all values reflect the receiver profile. |

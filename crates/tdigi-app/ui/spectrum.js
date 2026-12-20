@@ -188,8 +188,17 @@ export class Scope {
     markers.replaceChildren();
     bandmap.replaceChildren();
     if (plan) {
+      const slices = [...(this.slices ?? [])].sort((a, b) => a.dialHz - b.dialHz);
+      const profiles = new Map();
+      const modeDial = slice => `${slice.mode} ${slice.dialHz}`;
+      for (const slice of slices) {
+        if (!slice.profile) continue;
+        const key = modeDial(slice);
+        if (!profiles.has(key)) profiles.set(key, new Set());
+        profiles.get(key).add(slice.profile);
+      }
       let previousLabelEnd = 0;
-      for (const slice of [...(this.slices ?? [])].sort((a, b) => a.dialHz - b.dialHz)) {
+      for (const slice of slices) {
         const dialHz = slice.dialHz;
         const fraction = (dialHz - viewport.low) / viewport.span;
         if (fraction < 0 || fraction > 1) continue;
@@ -203,7 +212,9 @@ export class Scope {
         const label = document.createElement("span");
         label.className = "bm " + slice.key;
         label.dataset.slice = slice.name;
-        label.textContent = slice.mode + " " + freq(dialHz).replace(/(\.\d{3}\d*?)0+$/, "$1");
+        const mode = slice.profile && profiles.get(modeDial(slice)).size > 1
+          ? `${slice.mode} ${slice.profile}` : slice.mode;
+        label.textContent = mode + " " + freq(dialHz).replace(/(\.\d{3}\d*?)0+$/, "$1");
         bandmap.append(label);
         const left = Math.max(previousLabelEnd, Math.min(bandmap.clientWidth - label.offsetWidth, fraction * bandmap.clientWidth - label.offsetWidth / 2));
         label.style.left = left + "px";
