@@ -521,6 +521,16 @@ fn parse_depth(value: &str) -> Result<tdigi_core::decoder::Depth> {
     }
 }
 
+fn kiwi_status_log(status: &tdigi_core::source::multi_kiwi::KiwiSliceStatus) -> String {
+    format!(
+        "kiwi{} {} Hz: {:?} {:?}",
+        status.id + 1,
+        status.center_hz,
+        status.phase,
+        status.error
+    )
+}
+
 fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
     value.ok_or_else(|| format!("missing --{flag}").into())
 }
@@ -663,12 +673,10 @@ fn log_source(console: &Console, source: &Source, offset: i64) -> Result<()> {
                 "SoapySDR requested: {driver} serial={serial} RX channel={channel} gain={gain:?} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
-        Source::WebSdr {
-            url, rate, freq_hz, ..
-        } => {
+        Source::WebSdr { rate, freq_hz, .. } => {
             diagnostic!(
                 console,
-                "web SDR requested: url={url} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
+                "web SDR requested: receiver=kiwi1 rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
         Source::Driver {
@@ -1304,14 +1312,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         let output = wsjtx::start(udp, live);
         let mut decoded = DecodeOutput::new(console);
         let result = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
-            MultiKiwiEvent::Status(status) => diagnostic!(
-                console,
-                "{} {} Hz: {:?} {:?}",
-                status.receiver,
-                status.center_hz,
-                status.phase,
-                status.error
-            ),
+            MultiKiwiEvent::Status(status) => diagnostic!(console, "{}", kiwi_status_log(&status)),
             MultiKiwiEvent::ReceiverEnded { id } => output.end_receiver(id),
             MultiKiwiEvent::Session(event) => {
                 output.on_event(&event);
@@ -1732,6 +1733,33 @@ mod tests {
         };
         let err = receive(command, &Console::new().unwrap()).unwrap_err();
         assert!(err.to_string().contains("KX3"), "{err}");
+    }
+
+    #[test]
+    fn kiwi_diagnostics_use_stable_numbers_across_reconnects() {
+        use tdigi_core::source::multi_kiwi::{ConnectionPhase, KiwiSliceStatus};
+
+        let mut status = KiwiSliceStatus {
+            id: 1,
+            receiver: "wss://private.example/path".into(),
+            negotiated_slices: vec![],
+            center_hz: 14_030_000,
+            rate_hz: 12_000,
+            phase: ConnectionPhase::Connecting,
+            attempt: 1,
+            retry_in_ms: None,
+            error: None,
+        };
+        assert_eq!(
+            kiwi_status_log(&status),
+            "kiwi2 14030000 Hz: Connecting None"
+        );
+        status.phase = ConnectionPhase::Reconnecting;
+        status.attempt = 3;
+        assert_eq!(
+            kiwi_status_log(&status),
+            "kiwi2 14030000 Hz: Reconnecting None"
+        );
     }
 
     #[test]
