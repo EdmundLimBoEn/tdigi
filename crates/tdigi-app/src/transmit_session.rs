@@ -40,6 +40,34 @@ struct Job {
     ptt: Option<Arc<dyn PttControl>>,
     ptt_unconfirmed: bool,
     running: bool,
+    releases: Arc<()>,
+}
+
+impl Job {
+    fn worker_outcome(&self, outcome: &'static str) -> &'static str {
+        // The worker can observe cancellation before the observer records Stop.
+        if self.cancel.is_cancelled() {
+            tdigi_core::transmit::text::STOPPED
+        } else {
+            outcome
+        }
+    }
+}
+
+enum StopSource {
+    Requested,
+    Receiver(u64),
+    WorkerCleanup(u64),
+}
+
+fn output_unconfirmed(state: State) -> bool {
+    matches!(
+        state,
+        State::Fault {
+            output_stopped: false,
+            ..
+        }
+    )
 }
 
 struct Request {
@@ -106,7 +134,16 @@ impl TxSession {
             .and_then(|job| job.controller.as_ref())
             .map(|controller| controller.state());
         let watchdog_armed = matches!(controller_state, Some(State::Keying | State::Transmitting));
-        let state = if inner.state == tdigi_core::transmit::text::SCHEDULED && watchdog_armed {
+        // PTT starts unconfirmed during preparation. A job retained after
+        // finish always needs a release retry, regardless of its outcome.
+        let release_unconfirmed = controller_state.is_some_and(output_unconfirmed)
+            || inner.job.as_ref().is_some_and(|job| {
+                !job.running
+                    || (job.ptt_unconfirmed && inner.state != tdigi_core::transmit::text::PREPARING)
+            });
+        let state = if release_unconfirmed {
+            tdigi_core::transmit::text::RELEASE_UNCONFIRMED
+        } else if inner.state == tdigi_core::transmit::text::SCHEDULED && watchdog_armed {
             tdigi_core::transmit::text::TRANSMITTING
         } else if inner.state.is_empty() {
             tdigi_core::transmit::text::IDLE
@@ -209,6 +246,7 @@ impl TxSession {
                     ptt: None,
                     ptt_unconfirmed: false,
                     running: true,
+                    releases: Arc::new(()),
                 });
                 inner.state = tdigi_core::transmit::text::PREPARING;
                 (id, cancel)
@@ -232,13 +270,11 @@ impl TxSession {
                 let (finished, wait) = mpsc::channel();
                 let observer = session.clone();
                 let receiver_cancel = request.receiver_cancel.clone();
-                thread::spawn(move || watch_receiver(observer, id, receiver_cancel, wait));
+                let watched = receiver_cancel.clone();
+                thread::spawn(move || watch_receiver(observer, id, watched, wait));
                 let result = session.run(id, cancel, request);
                 let _ = finished.send(());
-                if result.is_err() {
-                    session.set_state(id, tdigi_core::transmit::text::FAILED);
-                }
-                session.finish(id);
+                session.finish_worker(id, result, &receiver_cancel);
                 drop(guard);
             });
         if spawn.is_err() {
@@ -327,14 +363,18 @@ impl TxSession {
     }
 
     pub fn stop(&self) -> Result<()> {
-        self.stop_matching(None)
+        self.stop_matching(StopSource::Requested)
     }
 
-    fn stop_matching(&self, id: Option<u64>) -> Result<()> {
+    fn stop_matching(&self, source: StopSource) -> Result<()> {
+        let id = match source {
+            StopSource::Requested => None,
+            StopSource::Receiver(id) | StopSource::WorkerCleanup(id) => Some(id),
+        };
         if id.is_none() {
             self.invalidate_pending();
         }
-        let controller = {
+        let (job_id, controller, ptt, release) = {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
             if id.is_none() {
                 inner.arm = None;
@@ -351,72 +391,86 @@ impl TxSession {
             if id.is_some() {
                 self.invalidate_pending();
             }
+            // The guard can also run during unwinding, before the worker records a result.
+            let outcome = match source {
+                StopSource::WorkerCleanup(_) if job.running => {
+                    job.worker_outcome(tdigi_core::transmit::text::FAILED)
+                }
+                StopSource::WorkerCleanup(_) => inner.state,
+                StopSource::Requested | StopSource::Receiver(_) => {
+                    tdigi_core::transmit::text::STOPPED
+                }
+            };
             job.cancel.cancel();
-            let job_id = job.id;
-            let controller = job.controller.clone();
-            let ptt = job.ptt.clone();
-            let running = job.running;
-            inner.state = tdigi_core::transmit::text::STOPPED;
-            (job_id, controller, running, ptt)
+            // Release runs outside the session lock. Another Stop or the
+            // worker guard can finish before this result comes back.
+            let handles = (
+                job.id,
+                job.controller.clone(),
+                job.ptt.clone(),
+                job.releases.clone(),
+            );
+            inner.state = outcome;
+            handles
         };
-        let result = if let Some(control) = controller.1 {
+        let result = if let Some(control) = controller {
             control.stop()
-        } else if let Some(ptt) = controller.3 {
+        } else if let Some(ptt) = ptt {
             ptt.release(Instant::now() + Duration::from_millis(500))
         } else {
             Ok(())
         };
-        if let Err(error) = result {
+        let finished = {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-            if let Some(job) = inner.job.as_mut().filter(|job| job.id == controller.0) {
-                job.ptt_unconfirmed = true;
-                inner.state = tdigi_core::transmit::text::RELEASE_UNCONFIRMED;
+            drop(release);
+            if let Some(job) = inner.job.as_mut().filter(|job| job.id == job_id) {
+                job.ptt_unconfirmed = result.is_err();
+                !job.running
+            } else {
+                false
             }
-            let _ = error;
-            return Err(tdigi_core::transmit::text::RELEASE_UNCONFIRMED.into());
-        }
-        {
-            let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-            if let Some(job) = inner.job.as_mut().filter(|job| job.id == controller.0) {
-                job.ptt_unconfirmed = false;
-            }
-        }
-        if !controller.2 {
-            self.finish(controller.0);
+        };
+        result.map_err(|_| tdigi_core::transmit::text::RELEASE_UNCONFIRMED)?;
+        if finished {
+            self.finish(job_id);
         }
         Ok(())
     }
 
     fn set_state(&self, id: u64, state: &'static str) {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        if inner.job.as_ref().is_some_and(|job| job.id == id)
-            && !matches!(
-                inner.state,
-                tdigi_core::transmit::text::STOPPED
-                    | tdigi_core::transmit::text::RELEASE_UNCONFIRMED
-            )
-        {
-            inner.state = state;
+        if let Some(job) = inner.job.as_ref().filter(|job| job.id == id && job.running) {
+            inner.state = job.worker_outcome(state);
         }
+    }
+
+    fn finish_worker(&self, id: u64, result: Result<()>, receiver: &Cancel) {
+        if result.is_err() {
+            // The worker can see receiver loss before the observer wakes.
+            let state = if receiver.is_cancelled() {
+                tdigi_core::transmit::text::STOPPED
+            } else {
+                tdigi_core::transmit::text::FAILED
+            };
+            self.set_state(id, state);
+        }
+        self.finish(id);
     }
 
     fn finish(&self, id: u64) {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         let mut removed = None;
         if let Some(job) = inner.job.as_mut().filter(|job| job.id == id) {
-            let unknown = job.ptt_unconfirmed
-                || job.controller.as_ref().is_some_and(|controller| {
-                    matches!(
-                        controller.state(),
-                        State::Fault {
-                            output_stopped: false,
-                            ..
-                        }
-                    )
-                });
+            // Only this lock can grant new release handles. The job must
+            // be the sole owner before a new transmission can be armed.
+            let unknown = Arc::strong_count(&job.releases) != 1
+                || job.ptt_unconfirmed
+                || job
+                    .controller
+                    .as_ref()
+                    .is_some_and(|controller| output_unconfirmed(controller.state()));
             if unknown {
                 job.running = false;
-                inner.state = tdigi_core::transmit::text::RELEASE_UNCONFIRMED;
             } else {
                 removed = inner.job.take();
             }
@@ -429,7 +483,7 @@ impl TxSession {
 fn watch_receiver(session: TxSession, id: u64, receiver_cancel: Cancel, wait: mpsc::Receiver<()>) {
     loop {
         if receiver_cancel.is_cancelled() {
-            let _ = session.stop_matching(Some(id));
+            let _ = session.stop_matching(StopSource::Receiver(id));
             break;
         }
         match wait.recv_timeout(Duration::from_millis(5)) {
@@ -445,7 +499,9 @@ struct JobGuard {
 }
 impl Drop for JobGuard {
     fn drop(&mut self) {
-        let _ = self.session.stop_matching(Some(self.id));
+        let _ = self
+            .session
+            .stop_matching(StopSource::WorkerCleanup(self.id));
         self.session.finish(self.id);
     }
 }
@@ -458,10 +514,22 @@ mod tests {
         ic7760::{ADDRESS, Ic7760, Ic7760PttProvider, SharedRadio, simulator::Simulator},
         interfaces::{PttKind, PttPermit, TxAudioSink, TxAudioStop, allocate_ptt_controller_id},
     };
+    use tdigi_core::transmit::text;
 
     struct UnconfirmedPtt {
         fail: AtomicBool,
         permit: PttPermit,
+        releases: AtomicU64,
+        pause: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    }
+
+    impl UnconfirmedPtt {
+        fn pause_next_release(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+            let (entered, ready) = mpsc::channel();
+            let (resume, wait) = mpsc::channel();
+            *self.pause.lock().unwrap() = Some((entered, wait));
+            (ready, resume)
+        }
     }
 
     struct StopAudio(Arc<AtomicBool>);
@@ -508,6 +576,12 @@ mod tests {
             Err("not used".into())
         }
         fn release(&self, _: Instant) -> Result<()> {
+            self.releases.fetch_add(1, Ordering::SeqCst);
+            let pause = self.pause.lock().unwrap().take();
+            if let Some((entered, wait)) = pause {
+                entered.send(())?;
+                wait.recv_timeout(Duration::from_secs(5))?;
+            }
             if self.fail.load(Ordering::SeqCst) {
                 Err("unconfirmed".into())
             } else {
@@ -524,6 +598,7 @@ mod tests {
             ptt: None,
             ptt_unconfirmed: false,
             running: true,
+            releases: Arc::new(()),
         }
     }
 
@@ -627,8 +702,7 @@ mod tests {
         assert!(!session.status().active);
     }
 
-    #[test]
-    fn failed_release_remains_blocked_until_a_successful_retry() {
+    fn registered_ptt() -> (TxSession, JobGuard, Arc<UnconfirmedPtt>) {
         let session = TxSession::default();
         let ptt = Arc::new(UnconfirmedPtt {
             fail: AtomicBool::new(true),
@@ -636,19 +710,232 @@ mod tests {
                 controller_id: allocate_ptt_controller_id().unwrap(),
                 generation: 0,
             },
+            releases: AtomicU64::new(0),
+            pause: Mutex::new(None),
         });
         let mut active = job(1);
         active.ptt = Some(ptt.clone());
-        active.running = false;
+        active.ptt_unconfirmed = true;
+        let guard = JobGuard {
+            session: session.clone(),
+            id: active.id,
+        };
         session.inner.lock().unwrap().job = Some(active);
+        session.set_state(guard.id, text::PREPARING);
+        assert_eq!(session.status().state, text::PREPARING);
+        (session, guard, ptt)
+    }
+
+    fn failed_controller_setup() -> (TxSession, JobGuard, Arc<UnconfirmedPtt>) {
+        let (session, guard, ptt) = registered_ptt();
+        assert!(Controller::new(ptt.clone(), Duration::from_secs(2)).is_err());
+        (session, guard, ptt)
+    }
+
+    fn finish_failed_worker(guard: &JobGuard) {
+        guard.session.set_state(guard.id, text::FAILED);
+        assert_eq!(guard.session.status().state, text::RELEASE_UNCONFIRMED);
+        guard.session.finish(guard.id);
+        let status = guard.session.status();
+        assert!(status.active);
+        assert_eq!(status.state, text::RELEASE_UNCONFIRMED);
+    }
+
+    #[test]
+    fn successful_guard_retry_preserves_transmission_failure() {
+        let (session, guard, ptt) = failed_controller_setup();
+        finish_failed_worker(&guard);
+        ptt.fail.store(false, Ordering::SeqCst);
+        drop(guard);
+        assert_eq!(ptt.releases.load(Ordering::SeqCst), 2);
+        assert_eq!(session.status().state, text::FAILED);
+        assert!(!session.status().active);
+    }
+
+    #[test]
+    fn controller_release_fault_masks_failure_until_guard_retry_succeeds() {
+        let (session, guard, ptt) = registered_ptt();
+        ptt.fail.store(false, Ordering::SeqCst);
+        let controller = Arc::new(Controller::new(ptt.clone(), Duration::from_secs(2)).unwrap());
+        {
+            let mut inner = session.inner.lock().unwrap();
+            let job = inner.job.as_mut().unwrap();
+            job.ptt_unconfirmed = false;
+            job.controller = Some(controller.clone());
+            inner.state = text::SCHEDULED;
+        }
+        ptt.fail.store(true, Ordering::SeqCst);
+        assert!(controller.stop().is_err());
+        assert_eq!(session.status().state, text::RELEASE_UNCONFIRMED);
+        finish_failed_worker(&guard);
+        ptt.fail.store(false, Ordering::SeqCst);
+        drop(guard);
+        assert_eq!(ptt.releases.load(Ordering::SeqCst), 3);
+        assert_eq!(session.status().state, text::FAILED);
+        assert!(!session.status().active);
+    }
+
+    #[test]
+    fn failed_release_remains_blocked_until_a_successful_retry() {
+        let (session, guard, ptt) = failed_controller_setup();
+        finish_failed_worker(&guard);
+        drop(guard);
+        assert_eq!(ptt.releases.load(Ordering::SeqCst), 2);
+        assert_eq!(session.status().state, text::RELEASE_UNCONFIRMED);
+        assert!(session.status().active);
         assert!(session.stop().is_err());
-        assert_eq!(
-            session.status().state,
-            tdigi_core::transmit::text::RELEASE_UNCONFIRMED
-        );
+        assert_eq!(session.status().state, text::RELEASE_UNCONFIRMED);
         assert!(session.status().active);
         ptt.fail.store(false, Ordering::SeqCst);
         session.stop().unwrap();
+        assert_eq!(ptt.releases.load(Ordering::SeqCst), 4);
+        assert_eq!(session.status().state, text::STOPPED);
+        assert!(!session.status().active);
+    }
+
+    #[test]
+    fn stop_during_guard_retry_takes_precedence() {
+        let (session, guard, ptt) = failed_controller_setup();
+        finish_failed_worker(&guard);
+        ptt.fail.store(false, Ordering::SeqCst);
+        let (ready, resume) = ptt.pause_next_release();
+        thread::scope(|scope| {
+            scope.spawn(move || drop(guard));
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(session.status().state, text::RELEASE_UNCONFIRMED);
+            session.stop().unwrap();
+            resume.send(()).unwrap();
+        });
+        assert_eq!(session.status().state, text::STOPPED);
+        assert!(!session.status().active);
+    }
+
+    #[test]
+    fn successful_guard_retry_cannot_discard_an_outstanding_stop() {
+        let (session, guard, ptt) = failed_controller_setup();
+        session.set_hotkey_ready(true);
+        let mut settings = Settings::default();
+        settings.station.call = "K0EDL".into();
+        settings.transmit.enabled = true;
+        let (ready, resume) = ptt.pause_next_release();
+        thread::scope(|scope| {
+            let stop = scope.spawn(|| session.stop());
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            finish_failed_worker(&guard);
+            ptt.fail.store(false, Ordering::SeqCst);
+            drop(guard);
+            let status = session.status();
+            let armed = session.arm(&settings, true, session.stop_epoch()).is_ok();
+            ptt.fail.store(true, Ordering::SeqCst);
+            resume.send(()).unwrap();
+            assert!(stop.join().unwrap().is_err());
+            assert!(!armed);
+            assert!(status.active);
+            assert_eq!(status.state, text::RELEASE_UNCONFIRMED);
+        });
+        assert!(session.status().active);
+        assert_eq!(session.status().state, text::RELEASE_UNCONFIRMED);
+        ptt.fail.store(false, Ordering::SeqCst);
+        session.stop().unwrap();
+        assert_eq!(ptt.releases.load(Ordering::SeqCst), 4);
+        assert!(!session.status().active);
+        assert_eq!(session.status().state, text::STOPPED);
+        session.arm(&settings, true, session.stop_epoch()).unwrap();
+    }
+
+    #[test]
+    fn stop_can_confirm_release_after_worker_and_guard_finish() {
+        let (session, guard, ptt) = failed_controller_setup();
+        let (ready, resume) = ptt.pause_next_release();
+        thread::scope(|scope| {
+            let stop = scope.spawn(|| session.stop());
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            finish_failed_worker(&guard);
+            drop(guard);
+            assert_eq!(session.status().state, text::RELEASE_UNCONFIRMED);
+            ptt.fail.store(false, Ordering::SeqCst);
+            resume.send(()).unwrap();
+            stop.join().unwrap().unwrap();
+        });
+        assert_eq!(session.status().state, text::STOPPED);
+        assert!(!session.status().active);
+    }
+
+    #[test]
+    fn receiver_cancellation_survives_guard_retry() {
+        let (session, guard, ptt) = failed_controller_setup();
+        let receiver_cancel = Cancel::new();
+        receiver_cancel.cancel();
+        let (_, wait) = mpsc::channel();
+        watch_receiver(session.clone(), guard.id, receiver_cancel, wait);
+        finish_failed_worker(&guard);
+        ptt.fail.store(false, Ordering::SeqCst);
+        drop(guard);
+        assert_eq!(ptt.releases.load(Ordering::SeqCst), 3);
+        assert_eq!(session.status().state, text::STOPPED);
+        assert!(!session.status().active);
+    }
+
+    #[test]
+    fn worker_sees_receiver_loss_before_the_observer() {
+        let (session, guard, ptt) = registered_ptt();
+        let receiver = Cancel::new();
+        session.inner.lock().unwrap().job.as_mut().unwrap().cancel = receiver.child();
+        receiver.cancel();
+        session.finish_worker(guard.id, Err(text::STOPPED.into()), &receiver);
+        assert_eq!(session.status().state, text::RELEASE_UNCONFIRMED);
+        ptt.fail.store(false, Ordering::SeqCst);
+        drop(guard);
+        assert_eq!(session.status().state, text::STOPPED);
+        assert!(!session.status().active);
+    }
+
+    #[test]
+    fn cancelled_worker_cannot_leave_an_idle_session_scheduled() {
+        for phase in [text::PREPARING, text::SCHEDULED] {
+            let receiver = Cancel::new();
+            let session = TxSession::default();
+            let id = 1;
+            let mut active = job(id);
+            active.cancel = receiver.child();
+            session.inner.lock().unwrap().job = Some(active);
+            session.set_state(id, phase);
+            assert_eq!(session.status().state, phase);
+
+            receiver.cancel();
+            session.finish_worker(id, Err(text::STOPPED.into()), &receiver);
+            let status = session.status();
+            assert!(!status.active);
+            assert!(!status.watchdog_armed);
+            assert_eq!(status.state, text::STOPPED);
+        }
+    }
+
+    #[test]
+    fn cancel_before_guard_cleanup_keeps_a_stopped_outcome() {
+        let (session, guard, ptt) = registered_ptt();
+        let receiver = Cancel::new();
+        session.inner.lock().unwrap().job.as_mut().unwrap().cancel = receiver.child();
+        receiver.cancel();
+        ptt.fail.store(false, Ordering::SeqCst);
+        // Simulate unwinding before the worker has reported a result.
+        drop(guard);
+        assert_eq!(ptt.releases.load(Ordering::SeqCst), 1);
+        assert!(!session.status().active);
+        assert_eq!(session.status().state, text::STOPPED);
+    }
+
+    #[test]
+    fn worker_panic_releases_ptt_and_reports_failure() {
+        let (session, guard, ptt) = failed_controller_setup();
+        ptt.fail.store(false, Ordering::SeqCst);
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = guard;
+            panic!("worker panic");
+        }));
+        assert!(unwind.is_err());
+        assert_eq!(ptt.releases.load(Ordering::SeqCst), 2);
+        assert_eq!(session.status().state, text::FAILED);
         assert!(!session.status().active);
     }
 
@@ -658,12 +945,16 @@ mod tests {
         let current = job(2);
         let cancel = current.cancel.clone();
         session.inner.lock().unwrap().job = Some(current);
+        session.set_state(2, text::PREPARING);
+        let epoch = session.stop_epoch();
         drop(JobGuard {
             session: session.clone(),
             id: 1,
         });
         assert!(!cancel.is_cancelled());
         assert!(session.status().active);
+        assert_eq!(session.status().state, text::PREPARING);
+        assert_eq!(session.stop_epoch(), epoch);
     }
 
     #[test]
@@ -744,6 +1035,7 @@ mod tests {
         assert!(!radio.with_radio(|radio| radio.tx_active()).unwrap());
         assert!(stopped.load(Ordering::Acquire));
         assert!(send.join().unwrap().is_err());
+        assert_eq!(session.status().state, text::STOPPED);
         drop(finish);
     }
 }
