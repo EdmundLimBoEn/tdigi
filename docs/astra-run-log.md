@@ -23,6 +23,31 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100), [#135](https://github.com/EdmundLimBoEn/tdigi/pull/135), [#150](https://github.com/EdmundLimBoEn/tdigi/pull/150) |
 | Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120), [#123](https://github.com/EdmundLimBoEn/tdigi/pull/123), [#126](https://github.com/EdmundLimBoEn/tdigi/pull/126), [#127](https://github.com/EdmundLimBoEn/tdigi/pull/127), [#136](https://github.com/EdmundLimBoEn/tdigi/pull/136), [#158](https://github.com/EdmundLimBoEn/tdigi/pull/158), [#162](https://github.com/EdmundLimBoEn/tdigi/pull/162), [#164](https://github.com/EdmundLimBoEn/tdigi/pull/164), [#169](https://github.com/EdmundLimBoEn/tdigi/pull/169), [#170](https://github.com/EdmundLimBoEn/tdigi/pull/170), [#174](https://github.com/EdmundLimBoEn/tdigi/pull/174) |
 
+### Hosted checks
+
+At 10:44 UTC on 20 December, 117 of the 125 code PRs through #176
+showed passing checks. Two were pending and six had a failure.
+[Local results](#review-queue) cover each branch independently.
+These are the failed jobs from that snapshot.
+
+- The Apple Silicon mock received an empty message while waiting for
+  the next KiwiSDR setup command on [#87 at bb56068](https://github.com/EdmundLimBoEn/tdigi/actions/runs/49896582196/job/153791534707),
+  [#138 at 063c7b6](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50559785546/job/156007464261),
+  [#149 at 4a1df4d](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50576038108/job/156058535936)
+  and [#151 at 86ba63d](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50579891675/job/156070470792).
+  Closing the fifth connection during setup reproduced that symptom on
+  Linux. The hosted output did not identify the frame type. See
+  [#61’s shutdown handling](https://github.com/EdmundLimBoEn/tdigi/pull/61).
+- On [#108 at b77b45a](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50516294591/job/155871446116)
+  the IC-7760 simulator disconnected during startup. A controlled delay
+  reproduced this in 12 of 12 trials. The same 12 passed with
+  [#56’s simulator startup fix](https://github.com/EdmundLimBoEn/tdigi/pull/56)
+  in a disposable source copy.
+- On [#176 at 9471b6a](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50612912851/job/156173082450)
+  Linux failed to launch the temporary script. The revised test at
+  `5848df3` calls the shell directly and passed 40 local decoder suites.
+  Its workspace recheck is pending.
+
 ### When combining changes
 
 Each branch stands alone. These notes come from inspecting the patches and
@@ -2340,7 +2365,10 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **20 Dec, waterfall provenance.** [#175](https://github.com/EdmundLimBoEn/tdigi/pull/175) orders connection status and spectrum delivery for each receiver and clears its earlier waterfall on a new attempt. The check covered identical bins and an unchanged sample rate as well as a rate change. A legacy snapshot without an attempt number can still miss a short disconnect at the same rate.
 - **20 Dec, Unix decoder lifetime.** [#176](https://github.com/EdmundLimBoEn/tdigi/pull/176) stopped a retained writer from stranding two reader threads per failed slot. The wrapper and surviving writers were local processes. Windows uses its existing path. In a separate desktop test, the main build kept transmission permission across primary IQ loss and recovery. In six two-socket trials the candidate revoked the original permission while preserving it across a secondary outage.
 - **20 Dec, review index.** Compared all 7,750 pairs of published code changes through #176 and checked them against the 17 earlier PRs. Git reported 137 pairs with conflicts, including 11 affecting only documentation. The table above lists the files. The pending #169 follow-up avoids a conflict with #43. No branches were merged.
+- **20 Dec, executable fixtures.** Ubuntu on [#176](https://github.com/EdmundLimBoEn/tdigi/pull/176) returned `Text file busy` before the drain test ran. A fork deliberately held a close-on-exec writer in 50 Linux trials. All 50 script launches failed until the fork exited, and all 50 equivalent shell commands worked. Testing a direct command in this test plus a separate shared fixture writer for cases that need executable paths.
+- **20 Dec, capture loss.** Empty blocks and an out-of-span retune both defeated the first admission guard. The corrected guard passed the three single-CPU scenarios three times and six desktop reconnection cycles. A throwaway source copy with the pending mode, capture and IC-705 changes passed 190 focused Rust and 85 JavaScript tests, strict Clippy and three two-socket trials. Secondary loss kept FT4 eligible. Primary loss cancelled the queued token permanently. Only a new request could proceed after recovery. FT8 retained its UDP identity.
+- **20 Dec, script fixture trial.** With a 64 KiB script blocked on a 4 KiB pipe, the test runner held the writable descriptor in 25 of 25 original cases and zero of 25 cases with a separate writer. Tested executable permissions, special characters in paths and literal arguments. Twenty-four parallel suites passed all 576 checks. The desktop and CLI tests also exercised executable discovery and JS8 rejection. The command limits apply only to the test fixture scripts.
 
 ## Next
 
-Check #52 and #169 on their latest independent commits. Exercise empty input and out-of-span retunes during admission to transmit. Recheck primary capture loss with the CLI and desktop receiver changes in a throwaway source copy. Continue the KiwiSDR, CLI and logbook queue.
+Recheck #52, #169 and #176 on their independent branches. Continue the primary-capture, KiwiSDR, CLI and logbook trials. Verify a common fixture writer under parallel forks.
