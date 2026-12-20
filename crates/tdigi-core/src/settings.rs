@@ -467,7 +467,7 @@ pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
 impl Settings {
     pub fn parse(input: &str) -> Result<Self> {
         let mut document = match version(input)? {
-            Some(VERSION) => serde_saphyr::from_str_with_options(input, yaml_options())?,
+            Some(VERSION) => parse_yaml(input)?,
             Some(_) => return Err("unsupported settings version".into()),
             None => Self::from_config(config::parse_legacy_config(input)?),
         };
@@ -536,8 +536,14 @@ impl Settings {
                     Self::from_config(config)
                 }
                 Err(legacy_error) => {
+                    // The layout that parsed furthest usually has the most useful location.
+                    let error = std::cmp::max_by_key(wrapper_error, legacy_error, |e| {
+                        (e.line(), e.column())
+                    });
                     return Err(format!(
-                        "invalid desktop config: {wrapper_error}; legacy config: {legacy_error}"
+                        "Invalid saved receiver at line {}, column {}",
+                        error.line(),
+                        error.column()
                     )
                     .into());
                 }
@@ -965,10 +971,42 @@ impl Settings {
     }
 }
 
-fn yaml_options() -> serde_saphyr::Options {
+pub(crate) fn parse_yaml<T: serde::de::DeserializeOwned>(input: &str) -> Result<T> {
     let mut options = serde_saphyr::Options::default();
     options.strict_booleans = true;
-    options
+    options.with_snippet = false;
+    serde_saphyr::from_str_with_options(input, options).map_err(|error| {
+        // Even without snippets, the parser's own message can quote an
+        // arbitrary value, key or tag. Only schema literals may be displayed.
+        use serde_saphyr::Error::*;
+        let reason = match &error {
+            SerdeUnknownField { .. } => "Unknown field".to_owned(),
+            SerdeMissingField { field, .. } => format!("Missing required field '{field}'"),
+            DuplicateMappingKey { .. } => "Duplicate field".into(),
+            MultipleDocuments { .. } => "Expected one settings document".into(),
+            Message { msg, .. } if msg == config::GAIN_HINT => config::GAIN_HINT.into(),
+            Message { msg, .. } if msg == "SWL must be true" => "SWL must be true".into(),
+            SerdeInvalidType { expected, .. } if expected == "an integer settings version" => {
+                "Expected an integer settings version".into()
+            }
+            SerdeInvalidType { expected, .. } if expected == "the YAML boolean true" => {
+                "SWL must be true".into()
+            }
+            InvalidBooleanStrict { .. } => "Expected true or false".into(),
+            InvalidScalar { .. }
+            | SerdeInvalidType { .. }
+            | SerdeInvalidValue { .. }
+            | SerdeUnknownVariant { .. }
+            | NonFiniteFloat { .. } => "Invalid setting value".into(),
+            _ => "Invalid settings YAML".into(),
+        };
+        match error.location() {
+            Some(at) if at.line() > 0 && at.column() > 0 => {
+                format!("{reason} at line {}, column {}", at.line(), at.column()).into()
+            }
+            _ => reason.into(),
+        }
+    })
 }
 
 // A missing version selects the legacy parser. A present null, string or float must not.
@@ -999,7 +1037,7 @@ pub(crate) fn version(input: &str) -> Result<Option<u32>> {
     if input.len() > MAX_CONFIG_BYTES {
         return Err("config file exceeds size limit".into());
     }
-    Ok(serde_saphyr::from_str_with_options::<Probe>(input, yaml_options())?.version)
+    Ok(parse_yaml::<Probe>(input)?.version)
 }
 
 #[derive(Debug)]
@@ -1301,6 +1339,76 @@ mod tests {
             line: SerialPttLine::Rts,
         });
         assert!(settings.normalize_validate().is_err());
+    }
+
+    #[test]
+    fn profile_diagnostics_omit_values_keys_and_nearby_yaml() {
+        for (input, line) in [
+            ("version: PRIVATE_VERSION\nswl: true", 1),
+            (
+                "version: 1\nswl: true\nstation: {antenna: PRIVATE_ANTENNA, typo: 1}",
+                3,
+            ),
+            ("version: 1\nswl: true\nstation: {PRIVATE_KEY: 42}", 3),
+            ("swl: true\nsource: {type: PRIVATE_VARIANT}", 2),
+            (
+                "swl: true\nsource: {type: rtl_tcp, password: PRIVATE_PASSWORD}",
+                2,
+            ),
+            ("version: 1\nswl: true\nstation: [PRIVATE_TEXT", 3),
+            ("version: 1\nswl: true\nPRIVATE_KEY: 1\nPRIVATE_KEY: 2", 4),
+        ] {
+            let cli = config::parse_config(input).unwrap_err();
+            let desktop = Settings::parse(input).unwrap_err();
+            for error in [cli, desktop] {
+                let message = error.to_string();
+                assert!(!message.contains("PRIVATE"), "{message}");
+                assert!(!format!("{error:?}").contains("PRIVATE"));
+                assert!(
+                    message.contains(&format!("line {line}, column ")),
+                    "{message}"
+                );
+                assert_eq!(message.lines().count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn profile_diagnostics_keep_field_hints_and_validation() {
+        let gain = SOAPY_YAML.replace("gain: auto", "gain: PRIVATE_GAIN");
+        for (input, expected) in [
+            (gain.as_str(), "gain must be auto, driver_default"),
+            (
+                "version: PRIVATE_VERSION\nswl: true",
+                "an integer settings version",
+            ),
+            ("version: 1\nswl: true\nsource: {type: web_sdr}", "url"),
+            ("version: 1\nswl: true\nswl: false", "Duplicate field"),
+            ("version: 1\nswl: false", "SWL must be true"),
+            ("version: 2\nswl: true", "unsupported settings version"),
+            ("version: 1\nswl: true\nstation: {grid: ZZ99}", "My Grid"),
+        ] {
+            let message = Settings::parse(input).unwrap_err().to_string();
+            assert!(message.contains(expected), "{message}");
+            assert!(!message.contains("PRIVATE"), "{message}");
+        }
+    }
+
+    #[test]
+    fn profile_diagnostics_protect_legacy_json_during_migration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("last-receiver.json");
+        for original in [
+            r#"{"PRIVATE_KEY":3}"#,
+            r#"{"version":2,"config":{"swl":"PRIVATE_VALUE"}}"#,
+            r#"{"swl":true,"source":{"type":"PRIVATE_RADIO"}}"#,
+        ] {
+            fs::write(&path, original).unwrap();
+            let error = Settings::load_legacy_desktop(&path).unwrap_err();
+            assert!(!error.to_string().contains("PRIVATE"), "{error}");
+            assert!(error.to_string().contains("line 1"));
+            assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        }
     }
 
     #[test]
