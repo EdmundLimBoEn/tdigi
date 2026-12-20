@@ -25,15 +25,15 @@ lists local results by PR number. See [next](#next) for work in progress.
 
 ### Hosted checks
 
-At 17:52 UTC on 20 December, 138 of the 149 code PRs through #200
-showed passing checks. Four were pending (#64, #81, #147 and #200).
-Seven had a failure.
+At 18:35 UTC on 20 December, 141 of the 150 code PRs through #201
+showed passing checks. #201 was pending and eight had a failure.
 [Local results](#review-queue) cover each branch independently.
 These are the failed jobs from that snapshot.
 
 - The Apple Silicon mock received an empty message while waiting for
   the next KiwiSDR setup command on [#87 at bb56068](https://github.com/EdmundLimBoEn/tdigi/actions/runs/49896582196/job/153791534707),
   [#138 at 063c7b6](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50559785546/job/156007464261),
+  [#147 at dcfe7be](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50658947429/job/156317183466),
   [#149 at 4a1df4d](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50576038108/job/156058535936),
   [#151 at 86ba63d](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50579891675/job/156070470792),
   [#158 at f246c4d](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50653912660/job/156301396573),
@@ -46,6 +46,41 @@ These are the failed jobs from that snapshot.
   reproduced this in 12 of 12 trials. The same 12 passed with
   [#56’s simulator startup fix](https://github.com/EdmundLimBoEn/tdigi/pull/56)
   in a disposable source copy.
+
+### 48 changes checked together
+
+I tested #52, #54 and #56 with 45 other changes that had no textual
+conflicts in the comparison through #200. These 48 patches produced
+identical files in forward and reverse order in disposable copies of
+`7a47238`. Neither order needed a manual edit. This is a Linux check
+of the specific revisions below, including the new IC-705 example.
+The example is still in local verification for #52.
+
+The workspace build, 466 debug tests, 80 JavaScript tests, formatting,
+five strict Clippy checks, notices and packaging fetch tests passed.
+All 24 IC-705 pseudo-terminal cases passed. The #54 test passed three
+more times sharing one CPU with a busy peer. No physical radio was
+connected. The release results in the table are for each PR individually.
+
+<details>
+<summary>Tested PR numbers and commit prefixes</summary>
+
+```text
+#52  3e0aaa36d   #53  baf19e1e8   #54  1b96299ff   #56  beb990b22
+#60  b825cef34   #61  0fd964f89   #75  f6d044128   #76  4be22b40c
+#79  c0e12f967   #82  1fdb23f4a   #87  bb5606800   #90  e3909bfdd
+#91  6612ecd2c   #94  efdb64d69   #95  7c0bbdeee   #96  969a96b54
+#102 40f709ad1   #103 6cd989993   #104 a93816e4b   #106 299e4458c
+#107 82f5aefe5   #109 2a74cb314   #110 f47cf8f53   #111 81dc8bbeb
+#114 7f0894f23   #116 c49927685   #117 55f5a7963   #118 6076bba66
+#120 40be4f9ba   #121 2fe7e639a   #122 074a2bbea   #124 af0a106f1
+#134 2e7ba4bd2   #135 db0bafea4   #156 4bfa006f0   #158 f246c4d21
+#159 11f407880   #161 08f30476f   #166 e226d5a79   #172 083b252fb
+#176 5848df351   #182 9bf853dbc   #184 4c3c49045   #185 9d4c0e61a
+#192 eba8a40b0   #195 368a2ee2a   #197 f0ff052aa   #199 7391c8dc0
+```
+
+</details>
 
 ### When combining changes
 
@@ -76,6 +111,9 @@ branches. No PRs have been merged.
   idle drain to #147, check Stop both between requests and immediately
   after draining idle bytes, before the write. Use this for Dual Watch,
   mode and frequency on each receiver. Leave the PTT OFF path available.
+  Share #144’s Stop token and deadline with #147’s reservations for both
+  serial and audio. Check them again before entering each driver and
+  before #52 sends a query after draining input.
   With #137, use the checked read helper in the malformed-frame tests too.
   When combining #64 and #147, keep a named ALSA card with no device
   number reserved against all devices on that PCM and card during startup.
@@ -2519,7 +2557,12 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **20 Dec, [#201](https://github.com/EdmundLimBoEn/tdigi/pull/201) at `ecc5dc2`.** The README and launcher still called the desktop receive-only. The revised guides distinguish a saved profile from permission for a single transmission and explain the current Arm and Stop controls. The desktop has no Send control. Linux help now reads the Cargo description. No controls, transmission behavior, installers or releases changed.
 - **20 Dec, CW under load.** The release suite in a disposable source copy passed 617 core tests and failed `paused_live_cw_consumer_does_not_stall_ft8` with 253 of 260 characters accounted for. Twelve one-CPU trials by themselves passed. In a copy of main I held the decoder after it took block 31. The source issued the rest of the input followed by 45 gaps. It evicted 41 audio blocks before CW could decode them. The callback received 41 characters and the event queue counted 212 drops, reproducing 253 exactly. Both FT8 batches arrived. This is separate from #54, where the test deliberately stalls the worker.
 - **20 Dec, combined CLI checks.** All 105 focused CLI, desktop and core checks passed in a disposable copy with the clock, country, ADIF and award changes. Five mixed-mode runs using the real jt9 decoder confirmed the 6 m, 2 m and 40 m boundaries. All 30 interrupted clock probes returned within 36 ms. A separate compile check found an import used by #173 and removed by #181. A checked-in JS8 fixture restored compilation without a runtime script writer.
+- **20 Dec, follow-up on the CW load failure.** The instrumented main test also lost 44 blocks when delayed after block 28, accounting for 228 characters. Pacing the source against actual audio pickup kept all 260 in four schedules. It still stalled the CW event consumer and counted 227 dropped events in each schedule. The production queues are unchanged.
+- **20 Dec, JS8 fixture check.** The branch alone and a temporary copy with #181 both passed 12 focused tests. Two unoptimized processes pinned to one CPU with a busy peer exceeded the stress harness’s 100-second limit. Optimizing just the core at level 1 let all eight trials finish in 32.66 seconds. The test’s own deadline was unchanged.
+- **20 Dec, picker cancellation in a disposable combination.** Under #52, #144 and #147, two probes that were cancelled while waiting for a reservation still reached the driver entry points. A third wrote a dial request after cancellation at the final idle check. The three probes passed after sharing the token and deadline as described above. All 51 related checks and strict Clippy passed. The tests stopped before any native device access.
+- **20 Dec, settings checks.** The loader handled 86 malformed or nested profiles without aborting or stalling. Separate checks found a replay preview accepted a date outside the UTC output range, two different antenna power requests produced identical previews, and a 17-byte station call could pass Apply and then prevent desktop KiwiSDR startup. I am checking all three paths.
+- **20 Dec, hosted checks through #201.** #147 at `dcfe7be` had 309 passing core checks on Apple Silicon and the same empty KiwiSDR setup command as #87. I applied only the #61 fixture in a disposable copy of that revision. All 21 audio startup and multi-receiver tests passed on Linux. The Close regression passed 40 more times on a single CPU. Neither branch was changed.
 
 ## Next
 
-Verify the IC-705 example and CLI playback discovery, follow the CW clock through retunes and check working frequencies. Isolate the second load-sensitive CW test and verify JS8 fixture compatibility.
+Finish the IC-705 example, playback discovery, retuned CW clock and working frequency checks. Verify the JS8 fixture and the second CW concurrency test across the workspace. Compare the replay and rtl_tcp previews with the settings used at startup and check the desktop KiwiSDR identity before saving.
