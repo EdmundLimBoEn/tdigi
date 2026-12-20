@@ -1387,14 +1387,84 @@ fn disabled_js8_skips_helper_probes_but_keeps_kiwi_consent_checks() {
 }
 
 #[cfg(unix)]
-fn js8_replay(seconds: u64, flags: &[&str]) -> std::process::Output {
+fn decoder_script(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    test_script::write(&path, format!("#!/bin/sh\n{body}\n"));
+    path
+}
+
+#[cfg(unix)]
+#[test]
+fn decode_info_distinguishes_jt9_confidence_and_preserves_dx() {
     let dir = tempfile::tempdir().unwrap();
-    let script = |name: &str, body: &str| {
-        let path = dir.path().join(name);
-        test_script::write(&path, format!("#!/bin/sh\n{body}\n"));
-        path
+    let iq = dir.path().join("input.cf32");
+    fs::File::create(&iq)
+        .unwrap()
+        .set_len(15 * 12_000 * 8)
+        .unwrap();
+    let jt9 = decoder_script(
+        dir.path(),
+        "jt9",
+        r#"printf '120000 -12 -0.2 1500 ~  %-36s?\n' 'CQ K1ABC FN42'
+echo '120000 -12 -0.2 1500 ~  CQ K1ABC FN42'
+echo '<DecodeFinished> 0 2 0'"#,
+    );
+    let replay = |flags: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+            .args(["m1", "replay", "--iq"])
+            .arg(&iq)
+            .args([
+                "--format=cf32le",
+                "--rate=12000",
+                "--center=14074000",
+                "--offset=0",
+                "--start-utc=2026-12-04T12:00:00Z",
+                "--jt9",
+            ])
+            .arg(&jt9)
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
     };
-    let decoder = script(
+    let base = "2026-12-04T12:00:00Z -12 -0.2 1500 FT8 CQ K1ABC FN42";
+    assert_eq!(replay(&[]), format!("{base}\n{base}\n"));
+    let low = format!("{base} low_confidence=true provenance=replay");
+    let ordinary = format!("{base} low_confidence=false provenance=replay");
+    assert_eq!(replay(&["--decode-info"]), format!("{low}\n{ordinary}\n"));
+    let dx = " call=K1ABC dxcc=United_States prefix=K distance_km= bearing_deg= approx=false";
+    assert_eq!(replay(&["--dx-info"]), format!("{base}{dx}\n{base}{dx}\n"));
+    assert_eq!(
+        replay(&["--dx-info", "--decode-info"]),
+        format!("{low}{dx}\n{ordinary}{dx}\n")
+    );
+}
+
+#[cfg(unix)]
+fn js8_replay(seconds: u64, flags: &[&str]) -> std::process::Output {
+    js8_replay_slices(
+        seconds,
+        flags,
+        "12:00:15",
+        r#"  - {name: "js8\nweak", mode: JS8Call, offset_hz: 7000, decoder: js8call}"#,
+    )
+}
+
+#[cfg(unix)]
+fn js8_replay_slices(
+    seconds: u64,
+    flags: &[&str],
+    start: &str,
+    slices: &str,
+) -> std::process::Output {
+    let dir = tempfile::tempdir().unwrap();
+    let decoder = decoder_script(
+        dir.path(),
         "js8",
         r#"
 if test "$1" = "-h"; then
@@ -1402,20 +1472,27 @@ if test "$1" = "-h"; then
     exit
 fi
 for wav do :; done
-case "$wav" in
-    *_120000.wav) echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   ' ;;
-    *_120015.wav)
+case "$3:$wav" in
+    A:*_120000.wav) echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   ' ;;
+    A:*_120015.wav)
         echo '120015  12  0.0 1500 A  DIRECTED0001         1   '
         echo '120015  12  0.0 1800 A  UNKNOWN00001         3   '
         echo '<DecodeFinished>   2'
         exit ;;
-    *_120030.wav) echo '120030  12  0.0 1500 A  DIRECTED0002         2   ' ;;
+    A:*_120030.wav) echo '120030  12  0.0 1500 A  DIRECTED0002         2   ' ;;
+    A:*_120100.wav) echo '120100  12  0.0 1500 A  DIRECTED0001         1   ' ;;
+    A:*_120115.wav) echo '120115  12  0.0 1500 A  DIRECTED0002         2   ' ;;
+    B:*_120100.wav) echo '120100  12  0.0 1500 B  tYuMzodwMXfN         5   ' ;;
+    B:*_120110.wav) echo '120110  12  0.0 1500 B  uYuMzodwMXfN         6   ' ;;
+    B:*_120120.wav) echo '<DecodeFinished>   0'; exit ;;
+    E:*_120100.wav) echo '120100  12  0.0 1500 E  tYuMzodwMXfN         5   ' ;;
     *) exit 1 ;;
 esac
 echo '<DecodeFinished>   1'
 "#,
     );
-    let text = script(
+    let text = decoder_script(
+        dir.path(),
         "tdigi-js8-text",
         r#"
 case "$*" in
@@ -1424,6 +1501,8 @@ case "$*" in
     "1 0 tYuMzodwMXfN") printf '%s' '{"kind":4,"message":"HELLO WORLD THIS IS A ","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
     "1 0 DIRECTED0001") echo '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}' ;;
     "2 0 DIRECTED0002") echo '{"kind":4,"message":"BAD PAYLOAD CRC","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+    "5 1 tYuMzodwMXfN"|"5 4 tYuMzodwMXfN") echo '{"kind":4,"message":"HELLO","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+    "6 1 uYuMzodwMXfN") echo '{"kind":4,"message":" WORLD","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
     *) exit 1 ;;
 esac
 "#,
@@ -1435,17 +1514,19 @@ esac
     let config = dir.path().join("test.yaml");
     fs::write(
         &config,
-        r#"swl: true
+        format!(
+            r#"swl: true
 source:
   type: file
   path: input.cf32
   format: cf32le
   rate: 24000
   freq_hz: 14071000
-  start_utc: "2026-12-04T12:00:15Z"
+  start_utc: "2026-12-04T{start}Z"
 slices:
-  - {name: "js8\nweak", mode: JS8Call, offset_hz: 7000, decoder: js8call}
-"#,
+{slices}
+"#
+        ),
     )
     .unwrap();
     Command::new(env!("CARGO_BIN_EXE_tdigi"))
@@ -1515,4 +1596,46 @@ fn js8_checksum_rejection_is_diagnostic_only() {
         );
         assert!(!stderr.contains("Incomplete JS8"), "{stderr}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn decode_info_reports_js8_speed_and_assembly_on_a_shared_dial() {
+    let output = js8_replay_slices(
+        30,
+        &["--decode-info", "--dx-info"],
+        "12:01:00",
+        "  - {name: first, mode: JS8Fast, offset_hz: 7000, decoder: js8call}
+  - {name: second, mode: JS8Slow, offset_hz: 7000, decoder: js8call}
+  - {name: rejected, mode: JS8Call, offset_hz: 7000, decoder: js8call}",
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.matches("rejected JS8 checksum").count(),
+        1,
+        "{stderr}"
+    );
+    for private in ["BAD PAYLOAD", "tYuMzodwMXfN", "uYuMzodwMXfN"] {
+        assert!(!stderr.contains(private), "{stderr}");
+    }
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let mut lines: Vec<_> = stdout.lines().collect();
+    lines.sort_unstable();
+    let dx = " call= dxcc= prefix= distance_km= bearing_deg= approx=false";
+    assert_eq!(
+        lines,
+        [
+            format!(
+                "2026-12-04T12:01:00Z +12 +0.0 1500 JS8Call HELLO WORLD low_confidence=false provenance=replay js8_speed=B js8_profile=Fast js8_status=complete js8_frames=2{dx}"
+            ),
+            format!(
+                "2026-12-04T12:01:00Z +12 +0.0 1500 JS8Call HELLO low_confidence=true provenance=replay js8_speed=E js8_profile=Slow js8_status=partial js8_frames=1{dx}"
+            ),
+        ]
+    );
 }

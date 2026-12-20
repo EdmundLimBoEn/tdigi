@@ -12,12 +12,12 @@ use std::{
     process::ExitCode,
 };
 use tdigi_core::{
-    Cancel, Cancelled, Result, Session, SessionStats,
+    Cancel, Cancelled, Decode, Result, Session, SessionStats,
     config::{
         Config, Format, Profile, Slice, Source, load_config_for_session,
         load_config_with_mode_overrides_cancellable, open_source, validate,
     },
-    decoder::Mode,
+    decoder::{Mode, Provenance},
     dx_info,
     dxcc::CountryFile,
     reporter::ParsedMessage,
@@ -131,6 +131,9 @@ enum M1 {
 struct DecoderOptions {
     #[command(flatten)]
     wsjtx: wsjtx::Options,
+    /// Append confidence, provenance and JS8 frame details to digital records
+    #[arg(long)]
+    decode_info: bool,
     /// Show receiver settings and KiwiSDR connection changes on stderr
     #[arg(long)]
     receiver_status: bool,
@@ -472,6 +475,31 @@ fn dx_field(value: &str) -> String {
                 )
         },
         "_",
+    )
+}
+
+fn decode_suffix(decode: &Decode) -> String {
+    let provenance = match decode.provenance {
+        Provenance::Live => "live",
+        Provenance::Replay => "replay",
+    };
+    let info = format!(
+        " low_confidence={} provenance={provenance}",
+        decode.low_confidence
+    );
+    let Some((speed, _)) = decode.mode.js8_speed() else {
+        return info;
+    };
+    let profile = decode.mode.profile().unwrap_or("unknown");
+    let (status, frames) = match &decode.js8 {
+        Some(meta) => (
+            if meta.complete { "complete" } else { "partial" },
+            meta.frames.len().to_string(),
+        ),
+        None => ("unknown", "unknown".into()),
+    };
+    format!(
+        "{info} js8_speed={speed} js8_profile={profile} js8_status={status} js8_frames={frames}"
     )
 }
 
@@ -1077,6 +1105,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     let show_receiver = decoder.receiver_status;
     let show_spectrum = decoder.spectrum_summary;
     let show_status = decoder.slice_status;
+    let decode_info = decoder.decode_info;
     let dx_enabled = decoder.dx_info;
     let countries = match (&decoder.cty_dat, &decoder.cty_csv) {
         (Some(dat), Some(csv)) => Some(CountryFile::load_big_cty(dat, csv)?),
@@ -1089,16 +1118,19 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         .map(|(path, countries)| awards::load(path, countries))
         .transpose()
         .map_err(|error| format!("--awards-adif: {error}"))?;
-    let suffix = |decode: &tdigi_core::Decode| {
-        let Some(countries) = &countries else {
-            return String::new();
+    let suffix = |decode: &Decode| {
+        let mut text = if decode_info {
+            decode_suffix(decode)
+        } else {
+            String::new()
         };
-        let mut text = String::new();
-        if dx_enabled {
-            text = dx_suffix(decode, &own_grid, countries);
-        }
-        if let Some(index) = &awards {
-            index.append(&mut text, countries, decode);
+        if let Some(countries) = &countries {
+            if dx_enabled {
+                text.push_str(&dx_suffix(decode, &own_grid, countries));
+            }
+            if let Some(index) = &awards {
+                index.append(&mut text, countries, decode);
+            }
         }
         text
     };
@@ -2016,6 +2048,29 @@ mod tests {
         assert_eq!(
             dx_suffix(&ft8("CQ K1ABC FN42"), "", &countries),
             " call=K1ABC dxcc=New_Reef_DX_[31m_É prefix=Z_Z_X_Q distance_km= bearing_deg= approx=false"
+        );
+    }
+
+    #[test]
+    fn decode_info_keeps_live_speed_when_js8_assembly_is_unknown() {
+        let decode = Decode {
+            lower_sideband: false,
+            slot_utc: time::OffsetDateTime::UNIX_EPOCH,
+            snr_db: -5,
+            dt_s: 0.0,
+            df_hz: 1500,
+            mode: Mode::Js8Turbo,
+            message: "HELLO".into(),
+            slice: "normal".into(),
+            dial_hz: 14_078_000,
+            low_confidence: false,
+            off_air: None,
+            provenance: Provenance::Live,
+            js8: None,
+        };
+        assert_eq!(
+            decode_suffix(&decode),
+            " low_confidence=false provenance=live js8_speed=C js8_profile=Turbo js8_status=unknown js8_frames=unknown"
         );
     }
 

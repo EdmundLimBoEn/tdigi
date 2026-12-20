@@ -1166,6 +1166,19 @@ Historical key tables above now omit the obsolete untranslated-key prefix.
 | Display floor | `spectrum: receiver={id} rows={count} level=0 (all bins at the display floor) center_hz={center} rate_hz={rate}` | All observed levels were zero |
 | No rows | `spectrum: receiver={id} rows=0 (no complete IQ rows)` | No complete row arrived |
 
+## CLI decode information
+
+| Key | Placeholder | Context |
+| --- | --- | --- |
+| `cli.decode_info` | `--decode-info` | Optional digital record fields for replay and live reception. |
+| `cli.decode_info_help` | Append confidence, provenance and JS8 frame details to digital records | Help for both commands. |
+| `cli.decode_confidence` | `low_confidence=true`, `low_confidence=false` | Decoder confidence flag. |
+| `cli.decode_provenance` | `provenance=live`, `provenance=replay` | Origin of the decode. |
+| `cli.js8_speed` | `js8_speed=A`, `js8_speed=B`, `js8_speed=C`, `js8_speed=E` | JS8Call speed letter. |
+| `cli.js8_profile` | `js8_profile=Normal`, `js8_profile=Fast`, `js8_profile=Turbo`, `js8_profile=Slow`, `js8_profile=unknown` | JS8Call profile name. |
+| `cli.js8_status` | `js8_status=complete`, `js8_status=partial`, `js8_status=unknown` | Assembly status for this message. |
+| `cli.js8_frames` | `js8_frames={count}`, `js8_frames=unknown` | Number of frames in the message when available. |
+
 ## Decode visibility and DX information
 
 Working English placeholders for the new advanced settings, decode headings, tooltip, CLI flags, and validation.
