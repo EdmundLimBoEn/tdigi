@@ -181,6 +181,25 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
     PendingInput::reserve(device_id, &Cancel::new())?.open(channels)
 }
 
+// Reserve CPAL's positional and named ALSA aliases together before calling
+// the driver. Keep the original ID for device selection.
+fn alsa_opening_key(name: &str) -> String {
+    if name == "default" {
+        return name.to_owned();
+    }
+    if let Some((pcm, args)) = name.split_once(':') {
+        let (card, dev) = args.split_once(',').unwrap_or((args, "0"));
+        if !card.contains('=') {
+            if let Ok(dev) = dev.trim().parse::<u32>() {
+                return format!("alsa:{pcm}:CARD={},DEV={dev}", card.trim());
+            }
+        } else if !args.contains(',') {
+            return format!("alsa:{name},DEV=0");
+        }
+    }
+    format!("alsa:{name}")
+}
+
 pub(super) struct PendingInput {
     device_id: String,
     opening: Opening,
@@ -189,13 +208,7 @@ pub(super) struct PendingInput {
 
 impl PendingInput {
     pub(super) fn reserve(device_id: String, cancel: &Cancel) -> Result<Self> {
-        // CPAL host names are case insensitive. Keep the device name exact.
-        let key = match device_id.split_once(':') {
-            Some((host, "default")) if host.eq_ignore_ascii_case("alsa") => "default".into(),
-            Some((host, name)) => format!("{}:{name}", host.to_ascii_lowercase()),
-            None => device_id.clone(),
-        };
-        let opening = Startup::new(cancel, None).reserve(Device::Input(key))?;
+        let opening = Startup::new(cancel, None).reserve_input(&device_id)?;
         Ok(Self {
             device_id,
             opening,
@@ -363,6 +376,15 @@ impl Startup {
                 return Err(mpsc::RecvTimeoutError::Disconnected.into());
             }
         }
+    }
+
+    fn reserve_input(&self, device_id: &str) -> Result<Opening> {
+        let key = match device_id.split_once(':') {
+            Some((host, name)) if host.eq_ignore_ascii_case("alsa") => alsa_opening_key(name),
+            Some((host, name)) => format!("{}:{name}", host.to_ascii_lowercase()),
+            None => device_id.to_owned(),
+        };
+        self.reserve(Device::Input(key))
     }
 
     pub(super) fn reserve_serial(&self, path: &str) -> Result<Opening> {
@@ -656,6 +678,34 @@ mod tests {
         release.send(()).unwrap();
         assert!(observed.recv_timeout(Duration::from_secs(5)).unwrap());
         assert_eq!(retry.join().unwrap().unwrap().0, 48_000);
+    }
+
+    #[test]
+    fn audio_startup_alias_cannot_bypass_a_blocked_alsa_input() {
+        let startup = Startup::new(&Cancel::new(), None);
+        let held = PendingInput::reserve("alsa:hw:CARD=USB,DEV=0".into(), &Cancel::new()).unwrap();
+        let _channel = startup.reserve_input("alsa:hw:USB,1").unwrap();
+        let _card = startup.reserve_input("alsa:hw:OTHER,0").unwrap();
+        let _host = startup.reserve_input("other:hw:USB,0").unwrap();
+
+        for alias in [
+            "alsa:hw:USB,0",
+            "ALSA:hw:USB",
+            "alsa:hw:USB, 000",
+            "alsa:hw:CARD=USB",
+        ] {
+            let retry = Startup::new(
+                &Cancel::new(),
+                Some(Instant::now() + Duration::from_millis(10)),
+            );
+            let blocked = retry.reserve_input(alias).err().expect(alias);
+            assert_eq!(
+                blocked.downcast_ref::<mpsc::RecvTimeoutError>(),
+                Some(&mpsc::RecvTimeoutError::Timeout)
+            );
+        }
+        drop(held);
+        let _reopened = startup.reserve_input("ALSA:hw:USB,0").unwrap();
     }
 
     #[test]
