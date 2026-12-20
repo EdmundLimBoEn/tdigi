@@ -364,6 +364,7 @@ denote live values, not placeholder text displayed in the app.
 | tdigi-core/src/session.rs | receiver settings differ from retune request | Failed hardware readback diagnostic. |
 | tdigi-core/src/config.rs:341 | the YAML boolean true | YAML SWL field type diagnostic. |
 | src/audio.rs:54 | Unsupported audio output period | Audio output validation diagnostic. |
+| tdigi-core/src/source.rs | The recording exceeds the UTC date range. Check the start time and sample rate. | The first or last IQ sample cannot be represented in UTC. |
 | tdigi-core/src/config.rs | gain must be auto, driver_default or {manual_db: <finite dB>}; SoapySDR is unavailable in this build. Select an IQ file or rtl_tcp. | Imported YAML gain and native-source availability validation. |
 | tdigi-core/src/source.rs | unsupported IQ rate {rate_hz}; use a multiple of 50 Hz between 12000 and 3200000; rtl_tcp rate must be in 225001..=300000 or 900001..=3200000 Hz; RF center must be positive | Sample rate and frequency validation. |
 | tdigi-core/src/source.rs | converter profile requires a known positive LO; converter offset requires converter profile; IQ inversion requires converter profile; direct-Q bypasses tuner gain; specify auto gain; rtl_tcp endpoint must contain a host and nonzero port; tuner frequency overflow; tuner frequency outside rtl_tcp u32 range | RTL receiver settings validation. |
