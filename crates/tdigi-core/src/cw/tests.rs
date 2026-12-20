@@ -653,6 +653,143 @@ fn tracks_a_drifting_tone() {
     assert!(events.last().unwrap().tone_hz > events.first().unwrap().tone_hz + 100.0);
 }
 
+fn assert_initial_c_at_20_wpm(event: &CwEvent, start: OffsetDateTime) {
+    assert_eq!(event.text, "C");
+    // The fixture has 500 ms of silence, then C (-.-.) spans 11 units at 60 ms.
+    let mark = start + Duration::milliseconds(500);
+    let end = mark + Duration::milliseconds(660);
+    let tolerance = Duration::milliseconds(20);
+    assert!(
+        (event.mark_start_utc - mark).abs() <= tolerance,
+        "mark started at {}, expected near {mark}",
+        event.mark_start_utc
+    );
+    assert!(
+        (event.utc - end).abs() <= tolerance,
+        "mark ended at {}, expected near {end}",
+        event.utc
+    );
+}
+
+#[test]
+fn monitored_band_retunes_use_the_new_cw_clock() {
+    use crate::{
+        listen::NullSink,
+        radio::{CentreProvenance, RetuneOutcome, TuningCapability, TuningRange},
+        session::{CentreRetune, Monitor, MonitorControl, VfoState},
+        spectrum::ScopeView,
+    };
+
+    const OLD: i64 = 14_000_000;
+    const NEW: i64 = 7_000_000;
+    fn band(center_hz: i64) -> CentreRetune {
+        CentreRetune {
+            center_hz,
+            slices: vec![Slice {
+                name: "cw".into(),
+                mode: Mode::Cw,
+                decoder: "cw".into(),
+                offset_hz: OFFSET,
+            }],
+        }
+    }
+
+    struct Retunable {
+        info: SourceInfo,
+        control: MonitorControl,
+        block: Option<IqBlock>,
+    }
+    impl IqSource for Retunable {
+        fn info(&self) -> SourceInfo {
+            self.info
+        }
+        fn is_live(&self) -> bool {
+            true
+        }
+        fn tuning_capability(&self) -> TuningCapability {
+            TuningCapability::Verified(vec![TuningRange {
+                minimum_hz: NEW,
+                maximum_hz: OLD,
+                step_hz: 0,
+            }])
+        }
+        fn set_rx_center(&mut self, hz: i64, _: &Cancel) -> Result<RetuneOutcome> {
+            self.info.rf_center_hz = hz;
+            self.info.start_utc = START + Duration::hours(if hz == NEW { 1 } else { -1 });
+            self.block = Some(IqBlock {
+                first_index: 0,
+                samples: iq("C", 20.0, OFFSET as f32 + 700.0, f32::INFINITY, 0.0),
+            });
+            Ok(RetuneOutcome {
+                info: self.info,
+                provenance: CentreProvenance::Verified,
+                discarded_samples: 0,
+            })
+        }
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            if self.info.rf_center_hz == NEW {
+                self.control.retune_band(band(OLD));
+            }
+            Ok(self.block.take())
+        }
+    }
+
+    let control = MonitorControl::default();
+    control.retune_band(band(NEW));
+    let source = Retunable {
+        info: SourceInfo {
+            rate_hz: RATE,
+            rf_center_hz: OLD,
+            start_utc: START,
+        },
+        control: control.clone(),
+        block: None,
+    };
+    let monitor = Monitor {
+        control,
+        state: VfoState::initial(&source, 1, OLD + OFFSET),
+        view: ScopeView::full(OLD, RATE),
+        offline_drain: false,
+        sink: Box::new(|| Ok(Box::new(NullSink::new(48_000)))),
+        observer: Box::new(|_, _, _, _, _| {}),
+    };
+    let mut records = Vec::new();
+    let session = Session::new_multi(
+        Box::new(source),
+        &band(OLD).slices,
+        Path::new("nonexistent-jt9"),
+    )
+    .unwrap();
+    let error = session
+        .run_monitored(
+            &Cancel::new(),
+            |event| {
+                if let SessionEvent::DecodeInEpoch {
+                    context,
+                    record: ReceiveRecord::Cw(record),
+                } = event
+                {
+                    records.push((context, record));
+                }
+            },
+            monitor,
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "live IQ source disconnected");
+    assert_eq!(records.len(), 2);
+    for ((context, record), (epoch, center, hours)) in
+        records.into_iter().zip([(1, NEW, 1), (2, OLD, -1)])
+    {
+        assert_eq!(context.rf_epoch, epoch);
+        assert_eq!(context.slice_id, record.slice);
+        assert_eq!(record.dial_hz, center + OFFSET);
+        assert_eq!(record.provenance, Provenance::Live);
+        assert_eq!(record.segment, 1);
+        assert!((record.event.tone_hz - 700.0).abs() < 35.0);
+        assert_initial_c_at_20_wpm(&record.event, START + Duration::hours(hours));
+    }
+}
+
 #[test]
 fn gaps_reset_pending_symbols_and_publish_slice_state() {
     struct Gaps {
@@ -729,7 +866,9 @@ fn gaps_reset_pending_symbols_and_publish_slice_state() {
                     phases.push(state.phase);
                 }
                 SessionEvent::Decode(ReceiveRecord::Cw(record)) => {
-                    assert!(record.event.utc >= later);
+                    assert_eq!(record.segment, 2);
+                    assert!(record.event.mark_start_utc >= later);
+                    assert!(record.event.utc >= record.event.mark_start_utc);
                     output.push(record.event);
                 }
                 _ => panic!("unexpected event"),
@@ -748,6 +887,7 @@ fn gaps_reset_pending_symbols_and_publish_slice_state() {
         ]
     );
     assert_eq!(text(&output), "CQ TEST");
+    assert_initial_c_at_20_wpm(&output[0], later);
 }
 
 #[test]
