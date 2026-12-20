@@ -134,6 +134,70 @@ fn unselected_vfo_uses_single_data_flag_and_five_byte_frequency() {
 }
 
 #[test]
+fn vfo_mode_defaults_apply_only_when_both_fields_are_omitted() {
+    let selected = ReceiverId(SELECTED.into());
+    let other = ReceiverId(UNSELECTED.into());
+    let mut wire = Wire::default();
+    wire.reply(&[0xfa]);
+    wire.reply(&[0xfb]);
+    wire.reply(&[0xfb]);
+    wire.reply(&[0x26, 1, 1, 0, 2]);
+    wire.reply(&[0x25, 1, 0, 0x40, 7, 0x14, 0]);
+    let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+    let mut state = ReceiverState {
+        frequency_hz: 14_074_000,
+        mode: "USB".into(),
+        data_mode: None,
+        filter: None,
+    };
+    for (data_mode, filter) in [(Some(DataMode::Data1), None), (None, Some(2))] {
+        let partial = ReceiverState {
+            data_mode,
+            filter,
+            ..state.clone()
+        };
+        assert!(radio.set_receiver_mode(&other, &partial).is_err());
+    }
+    assert!(radio.bus.transport.requests.is_empty());
+    // DR can reject a write to the unselected VFO. A later request still
+    // needs its own acknowledgement.
+    assert!(radio.set_receiver_mode(&other, &state).is_err());
+    radio.set_receiver_mode(&other, &state).unwrap();
+    state.mode = "CW-R".into();
+    radio.set_receiver_mode(&selected, &state).unwrap();
+    assert_eq!(
+        radio.bus.transport.requests,
+        [
+            [0xfe, 0xfe, 0xa4, 0xe0, 0x26, 1, 1, 0xfd],
+            [0xfe, 0xfe, 0xa4, 0xe0, 0x26, 1, 1, 0xfd],
+            [0xfe, 0xfe, 0xa4, 0xe0, 0x26, 0, 7, 0xfd],
+        ]
+    );
+    let readback = radio.receiver_state(&other).unwrap();
+    assert_eq!(readback.mode, "USB");
+    assert_eq!(readback.data_mode, Some(DataMode::Off));
+    assert_eq!(readback.filter, Some(2));
+    assert_eq!(readback.frequency_hz, 14_074_000);
+}
+
+#[test]
+fn vfo_mode_readback_requires_both_fields() {
+    for body in [&[0x26, 1, 1][..], &[0x26, 1, 1, 0]] {
+        let mut wire = Wire::default();
+        wire.reply(body);
+        wire.reply(&[0x25, 1, 0, 0x40, 7, 0x14, 0]);
+        let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+        assert!(
+            radio
+                .receiver_state(&ReceiverId(UNSELECTED.into()))
+                .is_err()
+        );
+        assert!(radio.frequency().is_err());
+        assert_eq!(radio.bus.transport.requests.len(), 1);
+    }
+}
+
+#[test]
 fn truncated_header_must_not_hide_a_rejected_split_change() {
     let mut wire = Wire::default();
     wire.input.extend([0xfe, 0xfe, 0xe0]);

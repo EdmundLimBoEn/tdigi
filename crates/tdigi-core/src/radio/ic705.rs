@@ -110,6 +110,10 @@ pub fn validate_address(address: u8) -> Result<()> {
 
 /// One CI-V connection. VFO IDs are relative to the operator's current
 /// selection. They do not represent two independent receive streams.
+///
+/// In [`ReceiverControl::set_receiver_mode`], omitting both `data_mode` and
+/// `filter` turns DATA off and selects the mode's default filter. To keep
+/// explicit settings, supply both fields.
 pub struct Ic705<T: Transport> {
     bus: Bus<T>,
 }
@@ -179,6 +183,11 @@ impl<T: Transport> ReceiverControl for Ic705<T> {
     }
 
     fn set_receiver_mode(&mut self, receiver: &ReceiverId, state: &ReceiverState) -> Result<()> {
+        let index = vfo(receiver)?;
+        let mode = mode_code(&state.mode)?;
+        if state.data_mode.is_none() && state.filter.is_none() {
+            return self.bus.set(&[0x26, index, mode]);
+        }
         let data = match state.data_mode {
             Some(DataMode::Off) => 0,
             Some(DataMode::Data1) if supports_data(&state.mode) => 1,
@@ -188,8 +197,7 @@ impl<T: Transport> ReceiverControl for Ic705<T> {
             .filter
             .filter(|&filter| supports_filter(&state.mode, filter))
             .ok_or(INVALID_MODE)?;
-        self.bus
-            .set(&[0x26, vfo(receiver)?, mode_code(&state.mode)?, data, filter])
+        self.bus.set(&[0x26, index, mode, data, filter])
     }
 }
 

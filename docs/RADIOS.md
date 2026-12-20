@@ -131,7 +131,10 @@ fn read_dial(port: &str, baud: u32) -> tdigi_core::Result<u64> {
   uses `Off` and `Data1` for the radio's off/on flag. Enable DATA only
   for [LSB, USB, AM or FM](https://www.icomeurope.com/wp-content/uploads/2024/06/IC-705_ENG_IM_Basic_7.pdf#page=25).
   WFM is receive-only and uses [filter 1 at 200 kHz](https://www.icomfrance.com/uploads/files/produit/not-IC-705_ENG_Basic_3-en.pdf#page=38).
-  Other modes accept filters 1, 2 or 3. In [DR mode](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf#page=27),
+  Other modes accept filters 1, 2 or 3. With `set_receiver_mode`, supply
+  both DATA and filter or omit both. Omitting both
+  [turns DATA off and selects the mode's default filter](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf#page=27).
+  In [DR mode](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf#page=27),
   the radio can reject commands for the unselected VFO with `FA`.
   Power and meter levels range from 0 to 255.
   The split flag cannot represent repeater duplex, so a duplex
