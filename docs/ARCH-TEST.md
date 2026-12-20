@@ -179,11 +179,14 @@ If a system-installed module crashes during an all-device scan, try the RTL-only
 - UTC interval, clock synchronization, driver/serial, gain mode and dB, sample rate, center, offset and resulting dial. Include requested settings and receiver readbacks.
 - Screenshot of the monitor, receiver status line (source, sample rate, center/dial, phase), all loss counters, decoded FT8/FT4 rows and the remote comparison. Attach the captured `tdigi-desktop.log`. The waterfall is relative dBFS, not calibrated RF power. Include DF, SNR and DT when available. If reception fails, include the exact error and the outcome of the file-replay test above.
 
-The current monitor keeps up to 500 newest decoded rows, while the decode counter covers the entire session. The shared waterfall is an opt-in 2,048-bin FFT of raw IQ, with up to eight display updates per second. It freezes at stop/EOF and clears on a gap or receiver reconfiguration. Docks, theme/layout switching, zoom, logging, remote access, other decoders and per-mode waterfalls are deferred. The ten Region 3 band presets use the dials documented in [DECISIONS.md](DECISIONS.md#region-3-receive-presets); both FT8 and FT4 decode when defined for the band. 160 m has no FT4 preset; the other decoders remain inactive. 60 m is listen-only and is not a Singapore amateur transmit allocation.
+The current monitor keeps up to 500 newest decoded rows, while the decode counter covers the entire session. The shared waterfall is an opt-in 2,048-bin FFT of raw IQ, with up to eight display updates per second. It freezes at stop/EOF and clears on a gap or receiver reconfiguration.
+
+The ten Region 3 receive presets include FT8 and CW, plus FT4 where defined. See the [preset frequencies](DECISIONS.md#region-3-receive-presets). There is no FT4 preset for 160 m. 60 m is listen-only and is not a Singapore amateur transmit allocation.
 
 ## Portable AppImage replay
 
-The `tdigi-appimage-x86_64` CI artifact is the portable file/rtl_tcp profile.
+The `tdigi-appimage-x86_64` CI artifact supports file replay, `rtl_tcp`,
+WebSDR and IC-7760 reception. It omits SoapySDR.
 Verify the SHA256SUMS manifest and retrieve the matching corresponding-source
 material from the same run. Restore execute permission after downloading if
 necessary; launch the image normally or run it without FUSE:

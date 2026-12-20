@@ -83,10 +83,18 @@ in the profile, a callsign, operator confirmation and a registered global
 Stop shortcut. Replay cannot arm. On Linux, TDIGI skips shortcut registration
 under Wayland, so arming is unavailable there.
 
+Generating transmit audio requires a `jt9` that supports TDIGI’s
+`--tdigi-tx-wave` option. The Linux AppImage, Windows installer and macOS app
+bundle this adapter. The Debian and Arch packages use system WSJT-X for
+reception and omit the adapter. Arm does not check encoder support. The
+send command prepares the waveform before opening the audio output or
+acquiring PTT.
+
 ## Scope gaps
 
-- No editable AP flag: the WAV CLI sets its FT8 AP behavior internally
-  (`lib/jt9.f90:148–149,353–356`); Fast/Normal/Deep use `-d 1/2/3`.
+- The WAV decoder controls FT8 AP internally. The bundled adapter sets it
+  in [`jt9.f90`](../packaging/ws/patches/jt9.f90). Fast, Normal and Deep
+  select `-d 1`, `-d 2` and `-d 3` respectively.
 - The IC-7760 source takes receive audio alongside CI-V. Its dedicated
   I/Q stream is unsupported. Physical devices still require field qualification.
 - Linux clock status observes systemd-timedated NTP synchronization; Windows

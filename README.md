@@ -20,7 +20,8 @@ difference between saved settings and session authorization.
 TDIGI supports IQ files, `rtl_tcp`, KiwiSDR and Web-888 receivers.
 See [WebSDR inputs](docs/WEBSDR.md) for remote receiver constraints.
 The Debian, Arch and Apple Silicon macOS desktop packages also enable
-SoapySDR. On a Mac, run `brew install soapysdr soapyrtlsdr` first.
+SoapySDR. To use an RTL-SDR through SoapySDR on a Mac, run
+`brew install soapysdr soapyrtlsdr` first.
 The AppImage and Windows packages omit SoapySDR.
 
 The IC-7760 driver uses CI-V and receive audio. Testing on a physical
