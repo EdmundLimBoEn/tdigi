@@ -836,12 +836,7 @@ pub fn parse_jt9_mode(
         {
             return Err(format!("unexpected jt9 {mode} candidate: {line:?}").into());
         }
-        let snr_db: i32 = line[6..10].trim().parse()?;
-        let dt_s: f64 = line[10..15].trim().parse()?;
-        let df_hz: u32 = line[15..20].trim().parse()?;
-        if !dt_s.is_finite() {
-            return Err("nonfinite jt9 DT".into());
-        }
+        let (snr_db, dt_s, df_hz) = parse_decoder_fields(line)?;
         let end = line.len().min(61);
         let low_confidence = line.as_bytes().get(60) == Some(&b'?');
         let message = line[24..if low_confidence { 60 } else { end }]
@@ -877,6 +872,26 @@ pub fn parse_jt9_mode(
         .into());
     }
     Ok(records)
+}
+
+// Both decoders use Fortran I4,F5.1,I5. Only leading spaces are padding.
+// F5.1 can omit the zero before the decimal point.
+pub(crate) fn parse_decoder_fields(line: &str) -> Result<(i32, f64, u32)> {
+    let field = |range: std::ops::Range<usize>| line.get(range).map(|s| s.trim_start_matches(' '));
+    let snr_db = field(6..10)
+        .and_then(|s| s.parse().ok())
+        .ok_or("invalid decoder SNR field")?;
+    const INVALID_DT: &str = "invalid decoder DT field";
+    let dt = field(10..15).ok_or(INVALID_DT)?;
+    let unsigned = dt.strip_prefix(['+', '-']).unwrap_or(dt);
+    let dt_s = match unsigned.as_bytes() {
+        [whole @ .., b'.', b'0'..=b'9'] if whole.iter().all(u8::is_ascii_digit) => dt.parse()?,
+        _ => return Err(INVALID_DT.into()),
+    };
+    let df_hz = field(15..20)
+        .and_then(|s| s.parse().ok())
+        .ok_or("invalid decoder DF field")?;
+    Ok((snr_db, dt_s, df_hz))
 }
 
 #[cfg(test)]
@@ -946,6 +961,54 @@ mod tests {
             "<DecodeFinished> 0 0 0\n<DecodeFinished> 0 0 0",
         ] {
             assert!(parse_jt9(bad, UTC, "ft8", 0).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn jt9_integer_fields_must_end_with_a_digit() {
+        let read = |snr: &str, df: &str| {
+            let output = format!("120000{snr} -0.2{df} ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0");
+            parse_jt9(&output, UTC, "ft8", 14_074_000)
+                .map(|records| (records[0].snr_db, records[0].df_hz))
+        };
+        assert_eq!(read(" +12", " +123").unwrap(), (12, 123));
+        assert_eq!(read("-123", "12345").unwrap(), (-123, 12345));
+        // A lost final digit must not turn -12 dB into -1 dB or 1500 Hz into 150 Hz.
+        for (snr, df) in [
+            (" -1 ", " 1500"),
+            (" -12", " 150 "),
+            ("\t-12", " 1500"),
+            (" -12", "\t1500"),
+        ] {
+            assert!(read(snr, df).is_err(), "{snr:?} {df:?}");
+        }
+    }
+
+    #[test]
+    fn jt9_dt_field_requires_fixed_tenths() {
+        let read = |dt: &str| {
+            let output = format!("120000 -12{dt} 2200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0");
+            parse_jt9(&output, UTC, "ft8", 14_074_000).map(|records| records[0].dt_s)
+        };
+        for (field, expected) in [
+            ("   .1", 0.1_f64),
+            ("  -.1", -0.1),
+            (" +0.2", 0.2),
+            (" -0.0", -0.0),
+            ("-99.9", -99.9),
+            ("999.9", 999.9),
+        ] {
+            assert_eq!(
+                read(field).unwrap().to_bits(),
+                expected.to_bits(),
+                "{field:?}"
+            );
+        }
+        for field in [
+            "1e100", "99999", " 1e-1", " 0.10", " 0.1 ", "  0. ", "\t 0.1", "1 2.3", "--1.2",
+            "*****",
+        ] {
+            assert!(read(field).is_err(), "{field:?}");
         }
     }
 

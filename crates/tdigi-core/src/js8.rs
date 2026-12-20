@@ -203,12 +203,11 @@ fn parse(
             {
                 return Err(format!("unexpected JS8 frame: {line:?}").into());
             }
-            let dt_s: f64 = line[10..15].trim().parse()?;
+            let (snr_db, dt_s, df_hz) = crate::decoder::parse_decoder_fields(line)?;
             let token = &line[24..36];
-            if !dt_s.is_finite()
-                || !token
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"+-/".contains(&b))
+            if !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+-/".contains(&b))
             {
                 return Err("invalid JS8 frame".into());
             }
@@ -226,9 +225,9 @@ fn parse(
                 flags,
                 decode: Decode {
                     slot_utc: utc,
-                    snr_db: line[6..10].trim().parse()?,
+                    snr_db,
                     dt_s,
-                    df_hz: line[15..20].trim().parse()?,
+                    df_hz,
                     mode,
                     message: String::new(),
                     slice: slice.into(),
@@ -715,6 +714,43 @@ impl Js8Backend {
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[test]
+    fn js8_integer_fields_must_end_with_a_digit() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        for fields in [" -1  -0.2 1500", " -12 -0.2 150 "] {
+            let output =
+                format!("120000{fields} A  tYuMzodwMXfN         1   \n<DecodeFinished>   1");
+            assert!(
+                parse(&output, utc, "js8", 14_078_000, Mode::Js8).is_err(),
+                "{fields:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn js8_dt_field_requires_fixed_tenths() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let read = |dt: &str| {
+            let output =
+                format!("120000  12{dt} 1500 A  tYuMzodwMXfN         1   \n<DecodeFinished>   1");
+            parse(&output, utc, "js8", 14_078_000, Mode::Js8).map(|frames| frames[0].decode.dt_s)
+        };
+        for (field, expected) in [
+            ("   .1", 0.1),
+            ("  -.1", -0.1),
+            ("+12.3", 12.3),
+            ("999.9", 999.9),
+        ] {
+            assert_eq!(read(field).unwrap(), expected, "{field:?}");
+        }
+        for field in [
+            "1e100", "99999", " 0.10", " 0.1 ", "\t 0.1", "  NaN", "  inf",
+        ] {
+            assert!(read(field).is_err(), "{field:?}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn both_helper_interfaces_must_qualify() {
