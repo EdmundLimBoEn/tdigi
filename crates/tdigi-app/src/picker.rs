@@ -638,6 +638,16 @@ impl Applied {
             ));
         }
         validate_desktop(&self.config).map_err(config_error)?;
+        if matches!(self.config.source, Source::WebSdr { .. }) {
+            // The saved source passed validation. Only My Call can differ at connection time.
+            self.connection_source().kiwi_config().map_err(|_| {
+                CommandError::new(
+                    "Config",
+                    "KiwiSDR accepts up to 16 characters in My Call (A–Z, 0–9 and /).",
+                    Some("call"),
+                )
+            })?;
+        }
         #[cfg(feature = "soapy")]
         if let (
             Some(caps),
@@ -870,6 +880,16 @@ impl Applied {
         }
     }
 
+    pub(crate) fn connection_source(&self) -> Source {
+        let mut source = self.config.source.clone();
+        if let Source::WebSdr { callsign, .. } = &mut source
+            && let Some(call) = self.config.station_call().filter(|call| !call.is_empty())
+        {
+            call.clone_into(callsign);
+        }
+        source
+    }
+
     pub fn open(&self, cancel: &Cancel) -> tdigi_core::Result<Box<dyn IqSource>> {
         #[cfg(feature = "soapy")]
         if let (
@@ -887,13 +907,7 @@ impl Applied {
                 device, *channel, *rate, *freq_hz, *gain, cancel,
             )?));
         }
-        let mut source = self.config.source.clone();
-        if let Source::WebSdr { callsign, .. } = &mut source
-            && let Some(call) = self.config.station_call().filter(|call| !call.is_empty())
-        {
-            *callsign = call.to_owned();
-        }
-        open_source(source, cancel)
+        open_source(self.connection_source(), cancel)
     }
 }
 
