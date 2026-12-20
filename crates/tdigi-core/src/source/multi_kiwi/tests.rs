@@ -708,3 +708,96 @@ fn mock_ends_quietly_when_a_client_leaves_mid_script() {
     drop(client);
     drop(mock);
 }
+
+#[test]
+fn slow_consumer_gets_the_last_spectrum_before_the_next_connection() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut source = MultiKiwiSource::new(
+        vec![plan(
+            format!("ws://{}", listener.local_addr().unwrap()),
+            14_060_000,
+            0,
+        )],
+        false,
+    )
+    .unwrap();
+    source.retry.initial = Duration::from_millis(20);
+    let (start, run) = mpsc::channel();
+    let (resume, ready) = mpsc::channel();
+    let (end, finish) = mpsc::channel();
+    let cancel = Cancel::new();
+    let stop = cancel.clone();
+    let server = thread::spawn(move || {
+        run.recv_timeout(HANG_GUARD).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        for rate in [12_000, 24_000] {
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock && !stop.is_cancelled() =>
+                    {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
+            stream.set_write_timeout(Some(HANG_GUARD)).unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            assert!(read(&mut ws).unwrap().starts_with("SET auth "));
+            assert!(read(&mut ws).unwrap().starts_with("SET ident_user="));
+            ws.send(Message::text(format!(
+                "MSG badp=0 audio_rate={rate} sample_rate={rate}"
+            )))
+            .unwrap();
+            for _ in 0..7 {
+                read(&mut ws).unwrap();
+            }
+            let n = if rate == 12_000 { 8 } else { 1 };
+            for seq in 1..=n {
+                let mut packet = vec![0_u8; 20 + 4 * 1024];
+                packet[..4].copy_from_slice(if seq == 1 { b"SND\x8c" } else { b"SND\x88" });
+                packet[4..8].copy_from_slice(&u32::to_le_bytes(seq));
+                ws.send(Message::binary(packet)).unwrap();
+            }
+            if rate == 12_000 {
+                ws.close(None).unwrap();
+            } else {
+                // The new session is polling for more IQ but cannot produce a 2048-bin row yet.
+                ws.send(Message::Ping(vec![1, 2, 3].into())).unwrap();
+                assert!(matches!(ws.read().unwrap(), Message::Pong(_)));
+                resume.send(()).unwrap();
+                finish.recv_timeout(HANG_GUARD).unwrap();
+            }
+        }
+    });
+    let mut rates = Vec::new();
+    let mut phase = (ConnectionPhase::Connecting, 0);
+    source
+        .run(
+            &cancel,
+            100,
+            Path::new("unused"),
+            Depth::Normal,
+            |e| match e {
+                MultiKiwiEvent::Status(s) => {
+                    if s.phase == ConnectionPhase::Connecting {
+                        start.send(()).unwrap();
+                        let result = ready.recv_timeout(HANG_GUARD);
+                        cancel.cancel();
+                        result.unwrap();
+                        end.send(()).unwrap();
+                    }
+                    phase = (s.phase, s.rate_hz);
+                }
+                MultiKiwiEvent::Spectrum { info, .. } => rates.push((phase.clone(), info.rate_hz)),
+                _ => {}
+            },
+        )
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(rates, [((ConnectionPhase::Connected, 12_000), 12_000)]);
+    assert_eq!(phase, (ConnectionPhase::Stopped, 24_000));
+}
