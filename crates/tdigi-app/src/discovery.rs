@@ -187,11 +187,7 @@ pub(crate) mod tests {
         #[cfg(windows)]
         fs::copy(std::env::current_exe().unwrap(), path).unwrap();
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::write(path, "#!/bin/sh\nexit 0\n").unwrap();
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_script::write(path, "#!/bin/sh\nexit 0\n");
         path.canonicalize().unwrap()
     }
 
@@ -203,11 +199,11 @@ pub(crate) mod tests {
         let resources = temp.path().join("resources");
         let bad_bin = temp.path().join("bad-bin");
         let bad = bad_bin.join(BASENAME);
-        create(&bad);
+        fs::create_dir(&bad_bin).unwrap();
         let interpreter = temp.path().join("interpreter");
         fs::write(&interpreter, "#!/bin/sh\nexit 0\n").unwrap();
         fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o644)).unwrap();
-        fs::write(&bad, format!("#!{}\n", interpreter.display())).unwrap();
+        crate::test_script::write(&bad, format!("#!{}\n", interpreter.display()));
         let bin = temp.path().join("bin");
         let good = create(&bin.join(BASENAME));
         assert_eq!(

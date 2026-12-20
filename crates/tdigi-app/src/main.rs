@@ -8,6 +8,9 @@ mod discovery;
 mod picker;
 mod qrz;
 mod qrz_state;
+#[cfg(all(test, unix))]
+#[path = "../../test-support/script.rs"]
+mod test_script;
 #[cfg(feature = "audio-output")]
 pub mod transmit_audio;
 #[cfg(feature = "audio-output")]

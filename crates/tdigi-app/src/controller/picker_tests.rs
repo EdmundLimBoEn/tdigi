@@ -303,7 +303,6 @@ mod native {
         env,
         io::{Read, Write},
         net::TcpListener,
-        os::unix::fs::PermissionsExt,
     };
     mod fixture {
         include!(concat!(
@@ -358,12 +357,10 @@ mod native {
         )
         .unwrap();
         let decoder = dir.join("jt9");
-        fs::write(
+        crate::test_script::write(
             &decoder,
             "#!/bin/sh\n[ \"$1\" = --help ] && exit 0\nexit 91\n",
-        )
-        .unwrap();
-        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let controller = Controller::default();
         let scan = controller.list_sources().unwrap();
         let json = serde_json::to_value(&scan).unwrap();
@@ -498,8 +495,7 @@ mod native {
         let resource = dir.join("decoders/ws");
         fs::create_dir_all(&resource).unwrap();
         let decoder = resource.join(discovery::BASENAME);
-        fs::write(&decoder, "#!/bin/sh\necho '<DecodeFinished> 0 0 0'\n").unwrap();
-        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_script::write(&decoder, "#!/bin/sh\necho '<DecodeFinished> 0 0 0'\n");
         let config = dir.join("startup/last-receiver.json");
         let controller = Controller::default();
         controller.configure_startup(config.clone());
@@ -889,7 +885,6 @@ fn restored_import_keeps_named_slices_when_gain_changes() {
 #[cfg(unix)]
 #[test]
 fn auto_start_restores_custom_decoder_fallback() {
-    use std::os::unix::fs::PermissionsExt;
     const CHILD: &str = "TDIGI_TEST_FALLBACK_DIR";
     if let Some(dir) = std::env::var_os(CHILD) {
         let dir = PathBuf::from(dir);
@@ -917,8 +912,7 @@ fn auto_start_restores_custom_decoder_fallback() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let decoder = dir.join("custom-decoder");
-    fs::write(&decoder, "#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&decoder, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_script::write(&decoder, "#!/bin/sh\nexit 0\n");
     fs::write(dir.join("sample.cf32"), vec![0u8; 2048 * 8]).unwrap();
     let yaml = dir.join("custom.yaml");
     fs::write(
