@@ -402,7 +402,11 @@ mod tests {
 
     #[test]
     fn fetches_all_pages_and_marks_confirmed() {
-        let first = (1..=250).map(adif).collect::<String>();
+        // Sync resolves confirmation from the current ID list even if the
+        // ADIF snapshot disagrees in either direction.
+        let mut first = adif(1).replace("<EOR>", "<APP_QRZLOG_STATUS:1>N<EOR>");
+        first.push_str(&adif(2).replace("<EOR>", "<APP_QRZLOG_STATUS:1>C<EOR>"));
+        first.extend((3..=250).map(adif));
         let second = adif(251);
         let (endpoint, worker) = server(vec![
             response(&[("RESULT", "OK"), ("DATA", "book")]),
@@ -420,6 +424,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(qsos.len(), 251);
+        assert!(qsos[0].confirmed && !qsos[1].confirmed && qsos[250].confirmed);
         assert_eq!(qsos[0].state.as_deref(), Some("CT"));
         assert_eq!(qsos[0].cq_zone, Some(5));
         assert_eq!(qsos[0].grid.as_deref(), Some("FN31"));

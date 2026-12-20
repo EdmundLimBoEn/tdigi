@@ -107,7 +107,12 @@ fn to_qso(fields: &HashMap<String, String>, countries: &CountryFile) -> crate::R
         band,
         mode,
         dxcc,
-        confirmed,
+        // APP_QRZLOG_QSLDATE records the first confirmation date. The status
+        // field tells us whether the QRZ contact is currently confirmed.
+        confirmed: confirmed
+            || fields
+                .get("APP_QRZLOG_STATUS")
+                .is_some_and(|status| status.eq_ignore_ascii_case("C")),
         state: fields.get("STATE").cloned(),
         cq_zone: fields
             .get("CQZ")
@@ -197,6 +202,48 @@ mod tests {
         store.merge(contacts).unwrap();
         assert!(store.status(291, "20M", "FT8").band_mode_confirmed);
         assert!(!store.status(381, "20M", "FT8").entity_worked);
+    }
+
+    const W1AW_FT8: &str = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8";
+
+    #[test]
+    fn qrz_confirmation_upgrades_one_imported_contact() {
+        let countries = CountryFile::bundled();
+        let mut store = AwardStore::default();
+        for (status, confirmed) in [("N", false), ("C", true)] {
+            let input = format!("{W1AW_FT8}<QSL_RCVD:1>N<APP_QRZLOG_STATUS:1>{status}<EOR>");
+            store.merge(parse(&input, &countries).unwrap()).unwrap();
+            let award = store.status(291, "20M", "FT8");
+            assert!(award.band_mode_worked);
+            assert_eq!(award.band_mode_confirmed, confirmed);
+            assert_eq!(store.qsos().count(), 1);
+        }
+    }
+
+    #[test]
+    fn qrz_status_and_standard_qsl_can_each_confirm_a_contact() {
+        let countries = CountryFile::bundled();
+        let metadata = "<APP_QRZLOG_LOGID:2>42<APP_QRZLOG_QSLDATE:8>20261210";
+        for (fields, confirmed) in [
+            ("", false),
+            ("<APP_QRZLOG_STATUS:1>A", false),
+            ("<APP_QRZLOG_STATUS:1>N", false),
+            ("<APP_QRZLOG_STATUS:1>2", false),
+            ("<APP_QRZLOG_STATUS:1>S", false),
+            ("<APP_QRZLOG_STATUS:1>R", false),
+            ("<APP_QRZLOG_STATUS:0>", false),
+            ("<APP_QRZLOG_STATUS:1>Y", false),
+            ("<APP_QRZLOG_STATUS:2>CC", false),
+            ("<app_qrzlog_status:1>c", true),
+            ("<APP_QRZLOG_STATUS:1>N<QSL_RCVD:1>Y", true),
+            ("<APP_QRZLOG_STATUS:1>N<LOTW_QSL_RCVD:1>Y", true),
+            ("<APP_QRZLOG_STATUS:1>N<DCL_QSL_RCVD:1>Y", true),
+        ] {
+            let input = format!("{W1AW_FT8}{metadata}{fields}<EOR>");
+            let rows = parse_records(&input, &countries).unwrap();
+            assert_eq!(rows[0].qrz_log_id, Some(42));
+            assert_eq!(rows[0].qso.confirmed, confirmed, "{fields}");
+        }
     }
 
     #[test]
