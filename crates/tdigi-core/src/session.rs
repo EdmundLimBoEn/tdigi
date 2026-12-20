@@ -1283,6 +1283,10 @@ impl Session {
                             }
                         }
                     }
+                    let captured_epoch = monitor
+                        .as_ref()
+                        .filter(|m| capturing && m.state.centre_verified)
+                        .map(|m| m.state.rf_epoch);
                     if let Some(monitor) = monitor.as_mut()
                         && let Some(provenance) =
                             monitor.commands(source, &footprints, cancel, capture_tx, |epoch| {
@@ -1294,7 +1298,22 @@ impl Session {
                             })?
                     {
                         let info = source.info();
-                        for (slice, footprint) in slices.iter_mut().zip(&footprints) {
+                        for ((slice, footprint), queue) in
+                            slices.iter_mut().zip(&footprints).zip(&queues)
+                        {
+                            // The gap already announced the new epoch, but a complete FT slot
+                            // can still have its last samples in the old USB filter.
+                            if let Some(epoch) = captured_epoch
+                                && slice.paused.is_none()
+                                && slice.mode.is_jt9()
+                                && !cancel.is_cancelled()
+                                && let Some(audio) = slice.slice.finish()?
+                            {
+                                let slots = slice.audio(audio, queue, live, cancel, progress)?;
+                                slice.rf_epoch = epoch;
+                                slice.enqueue(slots, queue, live, cancel, progress, capture_tx);
+                            }
+                            slice.rf_epoch = monitor.state.rf_epoch;
                             slice.paused = if provenance != crate::radio::CentreProvenance::Verified
                             {
                                 Some(SlicePhase::CentreUnverified)
@@ -1307,7 +1326,6 @@ impl Session {
                             } else {
                                 None
                             };
-                            slice.rf_epoch = monitor.state.rf_epoch;
                         }
                         reanchor = true;
                         capturing = false;
