@@ -44,9 +44,24 @@ fn invalid_logs_fail_before_receiver_setup() {
 }
 
 #[cfg(unix)]
+fn executable(path: &std::path::Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    // The writer must not be inherited by another test's concurrent fork.
+    let status = Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s' "$2" > "$1""#, "write-fixture"])
+        .arg(path)
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
 #[test]
 fn replay_appends_entity_status_only_when_requested() {
-    use std::{fmt::Write, os::unix::fs::PermissionsExt};
+    use std::fmt::Write;
 
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log.adi");
@@ -93,8 +108,7 @@ fn replay_appends_entity_status_only_when_requested() {
         writeln!(plain, "2026-12-04T12:00:00Z -12 -0.2 {df} FT8 {message}").unwrap();
     }
     writeln!(script, "echo '<DecodeFinished> 0 {} 0'", cases.len()).unwrap();
-    fs::write(&jt9, script).unwrap();
-    fs::set_permissions(&jt9, fs::Permissions::from_mode(0o700)).unwrap();
+    executable(&jt9, &script);
     fs::File::create(dir.path().join("slot.iq"))
         .unwrap()
         .set_len(15 * 12_000 * 4)
@@ -154,11 +168,11 @@ slices: [{name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}]
 #[cfg(unix)]
 #[test]
 fn js8_awards_use_complete_frame_senders_instead_of_free_text() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let helper = dir.path().join("js8");
-    fs::write(&helper, r#"#!/bin/sh
+    executable(
+        &helper,
+        r#"#!/bin/sh
 case "$1" in
   --version) echo 'tdigi-js8-text 2.2.0 protocol 2' ;;
   -h) echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats' ;;
@@ -181,8 +195,8 @@ case "$1" in
     *) exit 1 ;;
   esac ;;
 esac
-"#).unwrap();
-    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+"#,
+    );
     fs::write(dir.path().join("log.adi"),
         "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1200<BAND:3>20m<MODE:4>MFSK<SUBMODE:3>JS8<QSL_RCVD:1>Y<EOR>").unwrap();
     fs::write(dir.path().join("slot.iq"), vec![0; 6 * 12_000 * 4]).unwrap();
