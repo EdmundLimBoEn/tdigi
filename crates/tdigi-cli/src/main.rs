@@ -10,6 +10,9 @@ use tdigi_core::{
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
+mod spectrum_summary;
+use spectrum_summary::SpectrumSummary;
+
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
 struct Cli {
@@ -35,6 +38,9 @@ enum M1 {
 struct Common {
     #[arg(long = "disable-mode", value_enum)]
     disable_modes: Vec<ModeArg>,
+    /// Report each receiver's strongest IQ bin on stderr at exit. Audio-only inputs have no IQ spectrum.
+    #[arg(long)]
+    spectrum_summary: bool,
     #[arg(long)]
     dx_info: bool,
     #[arg(long, default_value = "")]
@@ -295,19 +301,14 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
+    let disabled = common.disable_modes.clone();
+    let show_spectrum = common.spectrum_summary;
+    let dx_enabled = common.dx_info;
+    let own_grid = common.own_grid.clone();
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
@@ -405,7 +406,8 @@ fn run(cli: Cli) -> Result<()> {
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
         let source = MultiKiwiSource::from_config(&config.source, &config.slices)?;
-        let stats = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
+        let mut spectrum = SpectrumSummary::new(show_spectrum, source.plans().len());
+        let result = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
             MultiKiwiEvent::Status(status) => eprintln!(
                 "{} {} Hz: {:?} {:?}",
                 status.receiver, status.center_hz, status.phase, status.error
@@ -429,18 +431,22 @@ fn run(cli: Cli) -> Result<()> {
                     }
                 }
             }
-            _ => {}
-        })?;
+            MultiKiwiEvent::Spectrum { id, info, bins } => spectrum.observe(id, info, Some(&bins)),
+        });
+        spectrum.report();
+        let stats = result?;
         eprintln!("{stats:?}");
         return Ok(());
     }
-    let stats = match open_source(config.source, &cancel) {
-        Err(error) if error.is::<Cancelled>() => SessionStats::default(),
+    let mut spectrum = SpectrumSummary::new(show_spectrum, 1);
+    let result = match open_source(config.source, &cancel) {
+        Err(error) if error.is::<Cancelled>() => Ok(SessionStats::default()),
         Err(error) => return Err(error),
         Ok(source) => {
             let session =
                 Session::new_multi_with_depth(source, &config.slices, &jt9, config.depth)?;
             let progress = session.progress();
+            let mut observe = |info, bins: Option<_>| spectrum.observe(0, info, bins.as_ref());
             let result = session.run_received(
                 &cancel,
                 |record| match record {
@@ -480,7 +486,11 @@ fn run(cli: Cli) -> Result<()> {
                     ),
                 },
                 |diagnostic| eprintln!("warning: {diagnostic}"),
-                None,
+                if show_spectrum {
+                    Some(&mut observe)
+                } else {
+                    None
+                },
             );
             let delivery_stats = progress.snapshot();
             for (kind, drops) in [
@@ -497,9 +507,11 @@ fn run(cli: Cli) -> Result<()> {
                     }
                 }
             }
-            result?
+            result
         }
     };
+    spectrum.report();
+    let stats = result?;
     eprintln!(
         "SWL: decoded {} slots, dropped {}, clipped {} samples",
         stats.slots_decoded, stats.slots_dropped, stats.clipped_samples
