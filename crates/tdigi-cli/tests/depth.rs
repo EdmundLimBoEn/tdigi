@@ -22,14 +22,18 @@ fn replay_depth_reaches_jt9_without_changing_the_profile() {
 
     let dir = tempfile::tempdir().unwrap();
     let decoder = dir.path().join("jt9");
-    fs::write(
-        &decoder,
-        r#"#!/bin/sh
+    let script = r#"#!/bin/sh
 printf '%s\n' "$@" > "$JT9_ARGS"
 echo '<DecodeFinished> 0 0 0'
-"#,
-    )
-    .unwrap();
+"#;
+    // The writer must not be inherited by another test's concurrent fork.
+    let status = Command::new("/bin/sh")
+        .args(["-c", r#"printf '%s' "$2" > "$1""#, "write-fixture"])
+        .arg(&decoder)
+        .arg(script)
+        .status()
+        .unwrap();
+    assert!(status.success());
     fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
     fs::File::create(dir.path().join("slot.iq"))
         .unwrap()
