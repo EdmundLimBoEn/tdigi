@@ -69,7 +69,7 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
     Ok(records)
 }
 
-// ADIF 3.1.6 submodes with separators outside the ordinary mode alphabet.
+// ADIF 3.1.8 submodes with separators outside the ordinary mode alphabet.
 // Keep the full value in the contact key, even when the receiver queries
 // the parent mode (for example, Olivia at either tone count).
 pub(crate) fn extended_submode_parent(mode: &str) -> Option<&'static str> {
@@ -77,6 +77,7 @@ pub(crate) fn extended_submode_parent(mode: &str) -> Option<&'static str> {
         "OLIVIA 4/125" | "OLIVIA 4/250" | "OLIVIA 8/250" | "OLIVIA 8/500" | "OLIVIA 16/500"
         | "OLIVIA 16/1000" | "OLIVIA 32/1000" => Some("OLIVIA"),
         "JT9E FAST" | "JT9F FAST" | "JT9G FAST" | "JT9H FAST" => Some("JT9"),
+        "RIBBIT_PIX" | "RIBBIT_SMS" => Some("OFDM"),
         "SCAMP_FAST" | "SCAMP_SLOW" | "SCAMP_VSLOW" => Some("FSK"),
         "SCAMP_OO" | "SCAMP_OO_SLW" => Some("MTONE"),
         "VARA HF" | "VARA SATELLITE" | "VARA FM 1200" | "VARA FM 9600" => Some("DYNAMIC"),
@@ -230,6 +231,8 @@ mod tests {
             "<MODE:3>FT8<SUBMODE:12>OLIVIA 8/500",
             "<MODE:12>OLIVIA 8/500",
             "<MODE:3>FSK<SUBMODE:8>SCAMP_OO",
+            "<MODE:4>MFSK<SUBMODE:10>RIBBIT_PIX",
+            "<MODE:3>FSK<SUBMODE:10>RIBBIT_SMS",
             "<MODE:3>JT9<SUBMODE:7>VARA HF",
         ] {
             let input = format!("{valid}{prefix}{invalid}<QSL_RCVD:1>Y<EOR>");

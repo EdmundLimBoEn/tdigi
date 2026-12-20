@@ -366,6 +366,8 @@ mod tests {
         for (submode, parent) in [
             ("olivia 32/1000", "Olivia"),
             ("JT9E FAST", "JT9"),
+            ("RIBBIT_PIX", "OFDM"),
+            ("ribbit_sms", "OFDM"),
             ("SCAMP_OO_SLW", "MTONE"),
             ("SCAMP_FAST", "FSK"),
             ("VARA FM 1200", "DYNAMIC"),
