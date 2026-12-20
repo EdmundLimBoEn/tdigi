@@ -153,6 +153,13 @@ pub struct WorkingFrequency {
     pub enabled: bool,
 }
 
+#[derive(Debug)]
+pub struct EffectiveWorkingFrequency {
+    pub row: WorkingFrequency,
+    pub visible: bool,
+    pub overridden: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DecodeSettings {
@@ -465,14 +472,44 @@ pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
 }
 
 impl Settings {
+    fn parse_versioned(input: &str) -> Result<Option<Self>> {
+        match version(input)? {
+            Some(VERSION) => Ok(Some(serde_saphyr::from_str_with_options(
+                input,
+                yaml_options(),
+            )?)),
+            Some(_) => Err("unsupported settings version".into()),
+            None => Ok(None),
+        }
+    }
+
     pub fn parse(input: &str) -> Result<Self> {
-        let mut document = match version(input)? {
-            Some(VERSION) => serde_saphyr::from_str_with_options(input, yaml_options())?,
-            Some(_) => return Err("unsupported settings version".into()),
+        let mut document = match Self::parse_versioned(input)? {
+            Some(document) => document,
             None => Self::from_config(config::parse_legacy_config(input)?),
         };
         document.normalize_validate()?;
         Ok(document)
+    }
+
+    /// Inspect a desktop profile without resolving a receive plan, which can probe JS8 helpers.
+    pub fn load_working_frequencies(path: &Path) -> Result<Vec<EffectiveWorkingFrequency>> {
+        let mut document = Self::parse_versioned(&config::read_file(path)?)?
+            .ok_or("unsupported settings version")?;
+        document.normalize_validate_document()?;
+        document.validate_rows()?;
+        let region = document.station.iaru_region;
+        let mut rows = Vec::new();
+        for band in bands::PRESETS {
+            for row in document.effective_rows(region, band.meters) {
+                rows.push(EffectiveWorkingFrequency {
+                    visible: document.decode.visible(row.mode),
+                    overridden: document.working_frequencies.contains(&row),
+                    row,
+                });
+            }
+        }
+        Ok(rows)
     }
 
     pub fn load(path: &Path, owned: bool) -> Result<Self> {
@@ -834,6 +871,18 @@ impl Settings {
     }
 
     pub fn normalize_validate(&mut self) -> Result<()> {
+        self.normalize_validate_document()?;
+        if self.source.is_none() {
+            return self.validate_rows();
+        }
+        let config = self.runtime()?;
+        if matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
+            self.source = Some(config.source);
+        }
+        Ok(())
+    }
+
+    fn normalize_validate_document(&mut self) -> Result<()> {
         if self.version != VERSION || !self.swl {
             return Err("unsupported settings version or non-SWL configuration".into());
         }
@@ -930,17 +979,8 @@ impl Settings {
         } else {
             consent.revoke();
         }
-        match (&self.source, &self.receive_plan) {
-            (None, None) => {
-                self.validate_rows()?;
-            }
-            (Some(_), Some(_)) => {
-                let config = self.runtime()?;
-                if matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
-                    self.source = Some(config.source);
-                }
-            }
-            _ => return Err("receive source and plan must both be present or absent".into()),
+        if self.source.is_some() != self.receive_plan.is_some() {
+            return Err("receive source and plan must both be present or absent".into());
         }
         Ok(())
     }
