@@ -290,20 +290,12 @@ enum DeliveryItem {
 }
 
 #[derive(Default)]
-struct LiveDelivery<'a> {
+struct LiveDelivery {
     pending: Mutex<VecDeque<DeliveryItem>>,
-    on_state: Option<&'a (dyn Fn(&SliceState) + Sync)>,
 }
 
-impl LiveDelivery<'_> {
+impl LiveDelivery {
     fn push(&self, item: DeliveryItem, progress: &SessionProgress) {
-        // Queued snapshots can be delayed by the consumer or replaced by a
-        // reconnect. Apply capture boundaries before either can happen.
-        if let (Some(on_state), DeliveryItem::Event(SessionEvent::SliceState(state))) =
-            (self.on_state, &item)
-        {
-            on_state(state);
-        }
         let mut pending = self.pending.lock().unwrap();
         match &item {
             DeliveryItem::Event(SessionEvent::SliceState(state)) => {
@@ -406,7 +398,7 @@ impl LiveDelivery<'_> {
 #[derive(Clone)]
 struct EventSender<'a> {
     tx: mpsc::SyncSender<DeliveryItem>,
-    live: Option<&'a LiveDelivery<'a>>,
+    live: Option<&'a LiveDelivery>,
     progress: &'a SessionProgress,
 }
 
@@ -677,8 +669,8 @@ struct SliceCapture {
 }
 
 impl SliceCapture {
-    fn state(&self, phase: SlicePhase) -> SessionEvent {
-        SessionEvent::SliceState(SliceState {
+    fn state(&self, phase: SlicePhase) -> SliceState {
+        SliceState {
             slice: self.name.clone(),
             mode: self.mode,
             phase: if phase == SlicePhase::Capturing {
@@ -691,7 +683,7 @@ impl SliceCapture {
             rf_epoch: self.rf_epoch,
             dial_hz: self.dial_hz,
             offset_hz: self.paused.is_none().then_some(self.offset_hz),
-        })
+        }
     }
 
     fn context(&self) -> Option<RfContext> {
@@ -1038,10 +1030,7 @@ impl Session {
         monitor: Option<Monitor<'_>>,
         on_state: Option<&(dyn Fn(&SliceState) + Sync)>,
     ) -> Result<SessionStats> {
-        let live_delivery = self.source.is_live().then(|| LiveDelivery {
-            on_state,
-            ..Default::default()
-        });
+        let live_delivery = self.source.is_live().then(LiveDelivery::default);
         let (tx, rx) = mpsc::sync_channel(if live_delivery.is_some() {
             1
         } else {
@@ -1084,6 +1073,7 @@ impl Session {
                         (&jt9, depth),
                         cancel,
                         &capture_tx,
+                        on_state,
                         &mut observer,
                         &mut monitor,
                         #[cfg(test)]
@@ -1151,6 +1141,7 @@ impl Session {
         (jt9, depth): (&Path, Depth),
         cancel: &Cancel,
         capture_tx: &EventSender<'_>,
+        on_state: Option<&(dyn Fn(&SliceState) + Sync)>,
         observer: &mut Option<&mut SpectrumObserver<'_>>,
         monitor: &mut Option<monitor::Runtime>,
         #[cfg(test)] continuous_gate: &mut Option<mpsc::Receiver<()>>,
@@ -1159,6 +1150,15 @@ impl Session {
         // Earlier epochs' workers have been joined; whatever they left queued is gone.
         progress.audio_blocks_pending.store(0, Relaxed);
         let live = source.is_live();
+        let send_state = |slice: &SliceCapture, phase| {
+            let state = slice.state(phase);
+            // The consumer may still be handling old decodes when the live queue
+            // replaces a gap with the next capture state.
+            if live && let Some(observe) = on_state {
+                observe(&state);
+            }
+            capture_tx.send(SessionEvent::SliceState(state))
+        };
         let (mut slices, decoders): (Vec<_>, Vec<_>) = slices.into_iter().unzip();
         let identities: Vec<_> = slices
             .iter()
@@ -1297,7 +1297,7 @@ impl Session {
                                 runtime.begin_band(request.center_hz, capture_tx)?;
                                 for (slice, queue) in slices.iter_mut().zip(&queues) {
                                     slice.rf_epoch = runtime.state.rf_epoch;
-                                    capture_tx.send(slice.state(SlicePhase::Gap))?;
+                                    send_state(slice, SlicePhase::Gap)?;
                                     let mut pending = queue.0.lock().unwrap();
                                     SessionProgress::count(
                                         &progress.slots_dropped_by_slice,
@@ -1318,7 +1318,7 @@ impl Session {
                             monitor.commands(source, &footprints, cancel, capture_tx, |epoch| {
                                 for slice in &mut slices {
                                     slice.rf_epoch = epoch;
-                                    capture_tx.send(slice.state(SlicePhase::Gap))?;
+                                    send_state(slice, SlicePhase::Gap)?;
                                 }
                                 Ok(())
                             })?
@@ -1357,7 +1357,7 @@ impl Session {
                             }
                             if !capturing {
                                 for slice in &slices {
-                                    capture_tx.send(slice.state(SlicePhase::Capturing))?;
+                                    send_state(slice, SlicePhase::Capturing)?;
                                 }
                                 capturing = true;
                             }
@@ -1410,7 +1410,7 @@ impl Session {
                                 if let Some(epoch) = epoch {
                                     slice.rf_epoch = epoch;
                                 }
-                                capture_tx.send(slice.state(SlicePhase::Gap))?;
+                                send_state(slice, SlicePhase::Gap)?;
                             }
                             if let (Some(spectrum), Some(observer)) =
                                 (&mut spectrum, &mut *observer)
@@ -1451,8 +1451,7 @@ impl Session {
                 Ok(None)
             })();
             let end_states = slices.iter().try_for_each(|slice| {
-                capture_tx
-                    .send(slice.state(SlicePhase::CaptureEnded))
+                send_state(slice, SlicePhase::CaptureEnded)
                     .map_err(|_| "Session event subscriber closed")
             });
             for queue in &queues {

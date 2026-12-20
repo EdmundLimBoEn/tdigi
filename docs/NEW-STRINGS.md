@@ -12,7 +12,7 @@
 | PSK Reporter requires a valid receiving-site callsign and locator | Invalid command-line identity. |
 | PSK Reporter: valid My Call and My Grid and explicit confirmation required | Existing settings validation when the saved identity differs. |
 | PSK Reporter requires an enabled FT8 or FT4 slice | No eligible mode remains. |
-| PSK Reporter requires verified live frequency readback | The opened source failed the live or frequency check. |
+| PSK Reporter requires verified live tuning | The opened source failed the live or frequency check. |
 | `PSK Reporter: {sent} sent (UDP), {unsent} unsent, {duplicates} duplicates` | Per-run spot counts on stderr. |
 | `tdigi: {error}` | Existing CLI error format also used for a failed decode or warning write. |
 

@@ -36,7 +36,7 @@ impl Reporting {
             || source.centre_provenance() != CentreProvenance::Verified
             || source.info().rf_center_hz != center
         {
-            return Err("PSK Reporter requires verified live frequency readback".into());
+            return Err("PSK Reporter requires verified live tuning".into());
         }
         if !cancel.is_cancelled() {
             self.reporter.configure(Some(self.receiver.clone()))?;
