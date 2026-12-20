@@ -40,6 +40,7 @@ struct Job {
     ptt: Option<Arc<dyn PttControl>>,
     ptt_unconfirmed: bool,
     running: bool,
+    releases: Arc<()>,
 }
 
 enum StopSource {
@@ -234,6 +235,7 @@ impl TxSession {
                     ptt: None,
                     ptt_unconfirmed: false,
                     running: true,
+                    releases: Arc::new(()),
                 });
                 inner.state = tdigi_core::transmit::text::PREPARING;
                 (id, cancel)
@@ -361,7 +363,7 @@ impl TxSession {
         if id.is_none() {
             self.invalidate_pending();
         }
-        let (job_id, controller, ptt) = {
+        let (job_id, controller, ptt, release) = {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
             if id.is_none() {
                 inner.arm = None;
@@ -389,7 +391,14 @@ impl TxSession {
                 }
             };
             job.cancel.cancel();
-            let handles = (job.id, job.controller.clone(), job.ptt.clone());
+            // Release runs outside the session lock. Another Stop or the
+            // worker guard can finish before this result comes back.
+            let handles = (
+                job.id,
+                job.controller.clone(),
+                job.ptt.clone(),
+                job.releases.clone(),
+            );
             inner.state = outcome;
             handles
         };
@@ -402,6 +411,7 @@ impl TxSession {
         };
         let finished = {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+            drop(release);
             if let Some(job) = inner.job.as_mut().filter(|job| job.id == job_id) {
                 job.ptt_unconfirmed = result.is_err();
                 !job.running
@@ -444,7 +454,10 @@ impl TxSession {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         let mut removed = None;
         if let Some(job) = inner.job.as_mut().filter(|job| job.id == id) {
-            let unknown = job.ptt_unconfirmed
+            // Only this lock can grant new release handles. The job must
+            // be the sole owner before a new transmission can be armed.
+            let unknown = Arc::strong_count(&job.releases) != 1
+                || job.ptt_unconfirmed
                 || job
                     .controller
                     .as_ref()
@@ -578,6 +591,7 @@ mod tests {
             ptt: None,
             ptt_unconfirmed: false,
             running: true,
+            releases: Arc::new(()),
         }
     }
 
@@ -787,6 +801,39 @@ mod tests {
         });
         assert_eq!(session.status().state, text::STOPPED);
         assert!(!session.status().active);
+    }
+
+    #[test]
+    fn successful_guard_retry_cannot_discard_an_outstanding_stop() {
+        let (session, guard, ptt) = failed_controller_setup();
+        session.set_hotkey_ready(true);
+        let mut settings = Settings::default();
+        settings.station.call = "K0EDL".into();
+        settings.transmit.enabled = true;
+        let (ready, resume) = ptt.pause_next_release();
+        thread::scope(|scope| {
+            let stop = scope.spawn(|| session.stop());
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            finish_failed_worker(&guard);
+            ptt.fail.store(false, Ordering::SeqCst);
+            drop(guard);
+            let status = session.status();
+            let armed = session.arm(&settings, true, session.stop_epoch()).is_ok();
+            ptt.fail.store(true, Ordering::SeqCst);
+            resume.send(()).unwrap();
+            assert!(stop.join().unwrap().is_err());
+            assert!(!armed);
+            assert!(status.active);
+            assert_eq!(status.state, text::RELEASE_UNCONFIRMED);
+        });
+        assert!(session.status().active);
+        assert_eq!(session.status().state, text::RELEASE_UNCONFIRMED);
+        ptt.fail.store(false, Ordering::SeqCst);
+        session.stop().unwrap();
+        assert_eq!(ptt.releases.load(Ordering::SeqCst), 4);
+        assert!(!session.status().active);
+        assert_eq!(session.status().state, text::STOPPED);
+        session.arm(&settings, true, session.stop_epoch()).unwrap();
     }
 
     #[test]
