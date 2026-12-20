@@ -14,6 +14,14 @@ const RELEASE_TIMEOUT: Duration = Duration::from_millis(500);
 const KEY_LEAD: Duration = Duration::from_millis(200);
 const MAX_LATENESS: Duration = Duration::from_millis(100);
 
+/// The latest failed release, independent of the fault that started shutdown.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnconfirmedOutput {
+    Ptt,
+    /// PTT release was confirmed, but stopping audio was not.
+    Audio,
+}
+
 struct Active {
     id: u64,
     cancel: Cancel,
@@ -21,6 +29,7 @@ struct Active {
 
 #[derive(Default)]
 struct Gate {
+    unconfirmed: Option<UnconfirmedOutput>,
     machine: Machine,
     active: Option<Active>,
     pending_audio: Option<Arc<dyn TxAudioStop>>,
@@ -42,6 +51,11 @@ impl Shared {
         let audio = match &gate.pending_audio {
             Some(stop) => stop.stop(Instant::now() + RELEASE_TIMEOUT),
             None => Ok(()),
+        };
+        gate.unconfirmed = match (&released, &audio) {
+            (Err(_), _) => Some(UnconfirmedOutput::Ptt),
+            (Ok(()), Err(_)) => Some(UnconfirmedOutput::Audio),
+            (Ok(()), Ok(())) => None,
         };
         if audio.is_ok() {
             gate.pending_audio = None;
@@ -103,7 +117,22 @@ impl Controller {
     }
 
     pub fn state(&self) -> State {
-        self.shared.lock().machine.state()
+        self.output_status().0
+    }
+
+    /// Read the controller and its release result under one lock. A retry
+    /// can change which device needs attention without changing the fault.
+    pub fn output_status(&self) -> (State, Option<UnconfirmedOutput>) {
+        let gate = self.shared.lock();
+        let state = gate.machine.state();
+        let warning = match state {
+            State::Fault {
+                output_stopped: false,
+                ..
+            } => Some(gate.unconfirmed.unwrap_or(UnconfirmedOutput::Ptt)),
+            _ => None,
+        };
+        (state, warning)
     }
 
     pub fn enable(&self, settings: &crate::settings::Settings) -> Result<()> {
@@ -816,8 +845,11 @@ mod tests {
     #[test]
     fn failed_audio_stop_is_not_reset_until_retry_succeeds() {
         let radio = LoopbackTx::default();
-        let controller =
-            Arc::new(Controller::new(Arc::new(radio.ptt()), Duration::from_secs(2)).unwrap());
+        let ptt = Arc::new(FailingRelease {
+            ptt: radio.ptt(),
+            fail: AtomicBool::new(false),
+        });
+        let controller = Arc::new(Controller::new(ptt.clone(), Duration::from_secs(2)).unwrap());
         controller.enable(&enabled_settings()).unwrap();
         let stop = Arc::new(FlakyAudioStop(AtomicBool::new(true)));
         let (entered, ready) = mpsc::channel();
@@ -836,6 +868,7 @@ mod tests {
         ready.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(controller.stop().is_err());
         assert!(!radio.is_keyed());
+        assert_eq!(controller.output_status().1, Some(UnconfirmedOutput::Audio));
         assert_eq!(
             controller.state(),
             State::Fault {
@@ -845,8 +878,24 @@ mod tests {
         );
         assert!(controller.reset_fault().is_err());
         assert!(handle.join().unwrap().is_err());
+        let first_fault = controller.state();
+        for (fail_ptt, output, error) in [
+            (true, UnconfirmedOutput::Ptt, "unconfirmed release"),
+            (
+                false,
+                UnconfirmedOutput::Audio,
+                "audio output state unknown",
+            ),
+        ] {
+            ptt.fail.store(fail_ptt, Ordering::SeqCst);
+            assert_eq!(controller.stop().unwrap_err().to_string(), error);
+            assert_eq!(controller.output_status().1, Some(output));
+            assert_eq!(controller.state(), first_fault);
+            assert!(controller.reset_fault().is_err());
+        }
         stop.0.store(false, Ordering::SeqCst);
         controller.stop().unwrap();
+        assert_eq!(controller.output_status().1, None);
         controller.reset_fault().unwrap();
         assert_eq!(controller.state(), State::Disabled);
     }
