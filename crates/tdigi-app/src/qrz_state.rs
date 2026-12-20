@@ -102,12 +102,13 @@ fn update_cache(
     check_timestamp_path(timestamp)?;
     let CacheChange::Sync(records) = change else {
         awards.clear_qrz().map_err(|_| CACHE_ERROR)?;
-        notify();
-        return match std::fs::remove_file(timestamp) {
+        let result = match std::fs::remove_file(timestamp) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(_) => Err(CACHE_ERROR),
         };
+        notify();
+        return result;
     };
 
     let parent = timestamp.parent().ok_or(CACHE_ERROR)?;
@@ -123,6 +124,7 @@ fn update_cache(
         let qsos = records_to_qsos(records, |adif| {
             tdigi_core::adif::parse_records(adif, &data.countries).map_err(|_| INVALID_RESPONSE)
         })?;
+        check_timestamp_path(timestamp)?;
         let path = data.path.clone();
         data.store
             .as_mut()
@@ -130,9 +132,9 @@ fn update_cache(
             .replace_source_and_save(&path, "qrz", qsos)
             .map_err(|_| CACHE_ERROR)?;
     }
+    let result = file.persist(timestamp).map(|_| ()).map_err(|_| CACHE_ERROR);
     notify();
-    file.persist(timestamp).map_err(|_| CACHE_ERROR)?;
-    Ok(())
+    result
 }
 
 pub(crate) fn records_to_qsos(
@@ -282,7 +284,11 @@ mod tests {
         let stamp = dir.path().join("qrz-last-sync");
         std::fs::write(&stamp, "2026-12-01T00:00:00Z").unwrap();
         let mut published = 0;
-        update_cache(&awards, &stamp, CacheChange::Clear, || published += 1).unwrap();
+        update_cache(&awards, &stamp, CacheChange::Clear, || {
+            assert!(!stamp.try_exists().unwrap());
+            published += 1;
+        })
+        .unwrap();
         let manual = AwardStore::load(&log).unwrap();
         let status = manual.status(291, "20m", "FT8");
         assert!(status.band_mode_worked && !status.band_mode_confirmed);
@@ -293,7 +299,9 @@ mod tests {
             confirmed: true,
         };
         update_cache(&awards, &stamp, CacheChange::Sync(vec![record]), || {
-            published += 1
+            let value = std::fs::read_to_string(&stamp).unwrap();
+            assert!(OffsetDateTime::parse(&value, &Rfc3339).is_ok());
+            published += 1;
         })
         .unwrap();
         assert!(

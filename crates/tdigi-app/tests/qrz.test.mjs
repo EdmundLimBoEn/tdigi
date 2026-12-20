@@ -26,3 +26,33 @@ test("key input is cleared before a failed save and server errors are not shown"
     delete globalThis.document;
   }
 });
+
+test("uncertain key or cache updates hide a stale sync time until status is refreshed", async () => {
+  const elements = new Map();
+  const element = id => {
+    if (!elements.has(id)) elements.set(id, { addEventListener() {} });
+    return elements.get(id);
+  };
+  globalThis.document = { getElementById: element };
+  try {
+    const stamp = "2026-12-01T00:00:00Z";
+    const settings = new QrzSettings(async () => ({ hasKey: true, lastSync: stamp }));
+    const lastSync = element("qrz-last-sync");
+    await settings.open();
+    assert.equal(lastSync.textContent, stamp);
+    await settings.run(() => Promise.reject("QRZ connection failed. Check your network."));
+    assert.equal(lastSync.textContent, stamp);
+    for (const failure of [
+      "Keychain unavailable. Unlock it and try again.",
+      "QRZ cache unavailable. Check storage permissions.",
+    ]) {
+      await settings.run(() => Promise.reject(failure));
+      assert.equal(element("qrz-error").textContent, failure);
+      assert.equal(lastSync.textContent, "—");
+      await settings.open();
+      assert.equal(lastSync.textContent, stamp);
+    }
+  } finally {
+    delete globalThis.document;
+  }
+});
