@@ -141,7 +141,7 @@ impl Client {
         if body.len() as u64 > MAX_RESPONSE {
             return Err(Error::Malformed);
         }
-        parse_response(&body)
+        parse_response(action, &body)
     }
 
     pub fn fetch(&mut self, key: &str) -> Result<Vec<Record>, Error> {
@@ -228,7 +228,7 @@ fn validate_page(response: &BTreeMap<String, String>, returned: usize) -> Result
     Ok(())
 }
 
-fn parse_response(body: &[u8]) -> Result<BTreeMap<String, String>, Error> {
+fn parse_response(action: &str, body: &[u8]) -> Result<BTreeMap<String, String>, Error> {
     let text = std::str::from_utf8(body).map_err(|_| Error::Malformed)?;
     let mut fields = BTreeMap::new();
     for (key, value) in url::form_urlencoded::parse(text.as_bytes()) {
@@ -242,6 +242,7 @@ fn parse_response(body: &[u8]) -> Result<BTreeMap<String, String>, Error> {
     match fields.get("RESULT").map(String::as_str) {
         Some("OK") => Ok(fields),
         Some("AUTH") => Err(Error::Authentication),
+        Some("FAIL") if action == "STATUS" => Err(Error::InvalidKey),
         Some("FAIL") => Err(Error::Service),
         _ => Err(Error::Malformed),
     }
@@ -447,15 +448,6 @@ mod tests {
             Err(Error::Authentication)
         ));
         worker.join().unwrap();
-        let (endpoint, worker) = server(vec![response(&[
-            ("RESULT", "FAIL"),
-            ("REASON", "fixture-secret included by server"),
-        ])]);
-        assert!(matches!(
-            mock_client(endpoint).fetch("fixture-secret"),
-            Err(Error::Service)
-        ));
-        worker.join().unwrap();
         let (endpoint, worker) = server(vec![
             response(&[("RESULT", "OK")]),
             response(&[("RESULT", "OK"), ("COUNT", "251"), ("ADIF", &adif(1))]),
@@ -483,6 +475,26 @@ mod tests {
     }
 
     #[test]
+    fn fail_means_invalid_key_only_for_status() {
+        let status = response(&[("RESULT", "OK")]);
+        let contacts = response(&[("RESULT", "OK"), ("COUNT", "1"), ("ADIF", &adif(1))]);
+        let fail = response(&[
+            ("RESULT", "FAIL"),
+            ("REASON", "fixture-secret included by server"),
+        ]);
+        for (replies, expected) in [
+            (vec![fail.clone()], Error::InvalidKey),
+            (vec![status.clone(), fail.clone()], Error::Service),
+            (vec![status, contacts, fail], Error::Service),
+        ] {
+            let (endpoint, worker) = server(replies);
+            let error = mock_client(endpoint).fetch("fixture-secret").err();
+            assert_eq!(error, Some(expected));
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
     fn fuzz_parser_with_short_mutated_inputs() {
         let seed = adif(123);
         let mut random = 0x763a_3b91_u64;
@@ -495,7 +507,9 @@ mod tests {
                 let index = random as usize % bytes.len();
                 bytes[index] = (random >> 16) as u8;
             }
-            let _ = parse_response(&bytes);
+            for action in ["STATUS", "FETCH"] {
+                let _ = parse_response(action, &bytes);
+            }
             if let Ok(input) = std::str::from_utf8(&bytes) {
                 let _ = parse_adif(input);
             }
