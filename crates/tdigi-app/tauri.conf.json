@@ -14,6 +14,6 @@
     "targets": "all",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
     "category": "Utility",
-    "shortDescription": "Receive-only amateur radio monitor"
+    "shortDescription": "TDIGI desktop for amateur radio digital modes"
   }
 }

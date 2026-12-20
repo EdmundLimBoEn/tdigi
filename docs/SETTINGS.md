@@ -68,18 +68,41 @@ always "not transmitting".
 Counters show datagrams accepted by the local socket, queue drops and the last
 socket error; they do not confirm delivery.
 
+## Desktop transmission
+
+New profiles and imported configurations start with transmission and
+automatic sequencing off. A trusted local profile can retain transmit
+settings across restarts. Each Arm permits at most one transmission
+and expires after 60 seconds. Closing the application clears it.
+
+The default desktop build includes FT8 and FT4 transmit support, audio
+output and PTT control. The desktop exposes Arm and Stop. A separate
+`tx_send` command queues a message, but the current interface has no
+Send control. Arming requires an eligible live receiver, transmit enabled
+in the profile, a callsign, operator confirmation and a registered global
+Stop shortcut. Replay cannot arm. On Linux, TDIGI skips shortcut registration
+under Wayland, so arming is unavailable there.
+
+Generating transmit audio requires a `jt9` that supports TDIGI’s
+`--tdigi-tx-wave` option. The Linux AppImage, Windows installer and macOS app
+bundle this adapter. The Debian and Arch packages use system WSJT-X for
+reception and omit the adapter. Arm does not check encoder support. The
+send command prepares the waveform before opening the audio output or
+acquiring PTT.
+
 ## Scope gaps
 
-- No editable AP flag: the WAV CLI sets its FT8 AP behavior internally
-  (`lib/jt9.f90:148–149,353–356`); Fast/Normal/Deep use `-d 1/2/3`.
-- Local audio is listening output only. Soundcard IQ input belongs to a
-  later source increment. Physical devices still require field qualification.
+- The WAV decoder controls FT8 AP internally. The bundled adapter sets it
+  in [`jt9.f90`](../packaging/ws/patches/jt9.f90). Fast, Normal and Deep
+  select `-d 1`, `-d 2` and `-d 3` respectively.
+- The IC-7760 source takes receive audio alongside CI-V. Its dedicated
+  I/Q stream is unsupported. Physical devices still require field qualification.
 - Linux clock status observes systemd-timedated NTP synchronization; Windows
   reports unavailable. Neither derives a clock error from decoded DT.
 - Palette follows mockup 1 exactly (Edmund t612u); grid and DXCC use its
   existing novelty color pair. Highlight novelty means heard in this session and is not a logged contact,
   worked-before, or award determination.
-- No TX audio, rig/CAT/PTT/Hamlib, macros or automatic QSO sequences; no log
-  uploads, registry lookups, public TCP reporting or ADIF file export (logged contacts go only to WSJT-X UDP listeners).
+- Logged contacts can go to WSJT-X UDP listeners. The desktop does
+  not provide ADIF file export.
 
 Written by gpt-6.2-sol in Codex on behalf of Edmund.

@@ -242,7 +242,6 @@ FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existin
 | crates/tdigi-cli/src/main.rs:11 | TDIGI — receive-only FT8/FT4 monitoring | CLI description. |
 | crates/tdigi-cli/src/main.rs:196 | warning: FT8/FT4 need the PC clock synchronized to UTC within ~1 s (enable NTP) | Live receive timing reminder. |
 | crates/tdigi-cli/src/main.rs:275 | slice: {name} {mode} offset={signed offset} Hz | Report each slice when more than one is configured. |
-| crates/tdigi-app/src/main.rs:20 | TDIGI — receive-only FT8/FT4 desktop | Desktop CLI description. |
 
 ## CW receive decoder strings
 
@@ -262,9 +261,12 @@ The dedicated CW panel is integrated from the mockup/presets PR.
 | Core API | CW is not a slotted mode | Reject constructing a UTC slot framer for CW. |
 | Core API | CW reception requires the receive-record callback | Reject using the legacy digital-only callback with a CW slice. |
 | CLI description | TDIGI — receive-only FT8/FT4/CW monitoring | List the available modes. |
-| Desktop CLI description | TDIGI — receive-only FT8/FT4/CW desktop | List the available modes. |
+| Desktop description | TDIGI desktop for amateur radio digital modes | Cargo package description, `tdigi-desktop --help`, Tauri bundle, Arch package and launcher. |
 
 # Mockup 1 — copy for Edmund to review
+
+This section records the original receive-only mockup. For the current
+transmit controls and their limits, see [desktop settings](SETTINGS.md#desktop-transmission).
 
 The contest mockup supplies the layout, mode names, column headings, band
 names, and CQ/own-call legend. Existing receive settings, error/counter

@@ -3,7 +3,7 @@ name = "tdigi-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "TDIGI receive-only desktop FT8 monitor"
+description = "TDIGI desktop for amateur radio digital modes"
 
 [[bin]]
 name = "tdigi-desktop"

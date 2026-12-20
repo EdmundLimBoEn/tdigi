@@ -1,16 +1,31 @@
 # TDIGI
 
-TDIGI is a multi-decoder amateur radio desktop app intended to grow into a contesting station. It is receive-only (SWL) in v1. Its local IQ core takes wideband IQ from an SDR, `rtl_tcp`, or a recorded file, splits it into narrow USB audio slices, and collects FT8, FT4, CW, JS8Call, RTTY, PSK31 and Olivia decodes.
+TDIGI decodes FT8, FT4, CW, JS8Call, RTTY, PSK31 and Olivia from live
+receivers or recorded IQ. One wideband input can feed several decoder
+slices at different dial frequencies.
 
-**v1 has no transmit code paths.** No PTT, no CAT-TX, no TX audio, no decoder TX APIs.
+**Transmission is off by default.** The `tdigi m1` CLI is receive-only.
+Standard desktop builds include FT8 and FT4 transmit code, audio output
+and push-to-talk (PTT) control. The desktop has Arm and Stop controls.
+Arming by itself sends nothing. The current interface has no Send control.
+See [desktop settings](docs/SETTINGS.md#desktop-transmission) for the
+difference between saved settings and session authorization.
 
-- Extensibility and later milestones: [`docs/ROADMAP.md`](docs/ROADMAP.md)
-- Current product spec: [`docs/SPEC.md`](docs/SPEC.md)
+- [Original receive-only roadmap](docs/ROADMAP.md)
+- [Product goals and milestones](docs/SPEC.md)
 - Historical spec: [`docs/SPEC-v1.md`](docs/SPEC-v1.md)
 - Mockup notes: [`docs/NOTES.md`](docs/NOTES.md), drafts in [`docs/mockups/`](docs/mockups/)
 - Radio and SDR interface research: [`docs/RADIOS.md`](docs/RADIOS.md)
 
-TDIGI receives recorded IQ, `rtl_tcp`, and KiwiSDR or Web-888 I/Q. Linux and macOS (Apple Silicon) desktop builds also support native receivers through SoapySDR; on a Mac, run `brew install soapysdr soapyrtlsdr` first. The packaged Windows build does not enable SoapySDR. Hardware reception is pending operator testing. See [WebSDR inputs](docs/WEBSDR.md) for remote receiver constraints.
+TDIGI supports IQ files, `rtl_tcp`, KiwiSDR and Web-888 receivers.
+See [WebSDR inputs](docs/WEBSDR.md) for remote receiver constraints.
+The Debian, Arch and Apple Silicon macOS desktop packages also enable
+SoapySDR. To use an RTL-SDR through SoapySDR on a Mac, run
+`brew install soapysdr soapyrtlsdr` first.
+The AppImage and Windows packages omit SoapySDR.
+
+The IC-7760 driver uses CI-V and receive audio. Testing on a physical
+radio is still pending. See the [IC-7760 hardware checklist](docs/radios/IC-7760-CHECKLIST.md).
 
 See [M1 quick start](docs/M1.md) for installation, fixture replay, live configuration and tests, and the [Arch desktop guide](docs/ARCH-TEST.md) for USB receiver setup and live FT8 testing.
 
@@ -36,7 +51,7 @@ separately installed, pinned JS8Call 2.2 WAV decoder and receive text adapter.
 RTTY (US Baudot 45.45/170), BPSK31 and Olivia (8/500 or 16/500) are built in;
 each uses a tuned, independently configured 1500 Hz audio channel.
 
-Dependencies must be free and open source. IC-7760 integration is the first planned radio target; its dedicated I/Q driver requires further licence review. SDRplay's closed API and Xiegu G90 I/Q input remain out of scope for v1.
+Dependencies must be free and open source. The IC-7760's dedicated I/Q driver still requires licence review. SDRplay's closed API and Xiegu G90 I/Q input remain out of scope for v1.
 
 ## License
 
