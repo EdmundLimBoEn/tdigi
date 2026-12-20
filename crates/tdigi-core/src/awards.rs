@@ -269,7 +269,9 @@ impl Qso {
                 .all(|c| c.is_ascii_alphanumeric() || c == b'/')
             || self.band.is_empty()
             || self.band.len() > 16
-            || !self.band.bytes().all(|c| c.is_ascii_alphanumeric())
+            // Only these three names in ADIF's Band enumeration contain a decimal point.
+            || (!self.band.bytes().all(|c| c.is_ascii_alphanumeric())
+                && !matches!(self.band.as_str(), "1.25M" | "1.25CM" | "2.5MM"))
             || self.mode.is_empty()
             || self.mode.len() > 32
             || !self
@@ -350,6 +352,67 @@ mod tests {
         let loaded = AwardStore::load(&path).unwrap();
         assert!(loaded.status(381, "20m", "FT8").band_mode_worked);
         assert!(!loaded.status(381, "40m", "FT4").band_worked);
+    }
+
+    #[test]
+    fn decimal_bands_survive_a_mixed_adif_import_and_confirmation_update() {
+        use crate::{adif, dxcc::CountryFile};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let countries = CountryFile::bundled();
+        let contact = "<CALL:4>W1AW<QSO_DATE:8>20240229<TIME_ON:6>160123<MODE:3>FT8<DXCC:3>291";
+        let log = format!(
+            "{contact}<BAND:3>20m<EOR>\n\
+             {contact}<BAND:5>1.25m<EOR>\n\
+             {contact}<BAND:6>1.25Cm<EOR>\n\
+             {contact}<BAND:5>2.5mm<QSL_RCVD:1>Y<EOR>"
+        );
+        let mut store = AwardStore::default();
+        let records = adif::parse(&log, &countries).unwrap();
+        store.merge_and_save(&path, records).unwrap();
+
+        let update = format!("{contact}<BAND:5>1.25M<LOTW_QSL_RCVD:1>Y<EOR>");
+        store
+            .merge_and_save(&path, adif::parse(&update, &countries).unwrap())
+            .unwrap();
+        let loaded = AwardStore::load(&path).unwrap();
+        assert_eq!(loaded.qsos().count(), 4);
+        let index = loaded.index();
+        for (band, confirmed) in [
+            ("20M", false),
+            ("1.25m", true),
+            ("1.25CM", false),
+            ("2.5mm", true),
+        ] {
+            let status = index.status(291, band, "FT8");
+            assert!(status.band_mode_worked, "{band}");
+            assert_eq!(status.band_mode_confirmed, confirmed, "{band}");
+        }
+    }
+
+    #[test]
+    fn decimal_band_typos_do_not_partially_replace_qrz_contacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let mut store = AwardStore::default();
+        store
+            .replace_source_and_save(&path, "qrz", [qso("9V1AA", "1.25m", "FT8", true)])
+            .unwrap();
+        let original = fs::read(&path).unwrap();
+        for band in ["1.25", ".25M", "1..25m", "1.2m", "1.25mm", "2.5cm", "20m."] {
+            let rows = [
+                qso("9V1BB", "20m", "FT4", true),
+                qso("9V1CC", band, "FT4", true),
+            ];
+            assert!(
+                store.replace_source_and_save(&path, "qrz", rows).is_err(),
+                "{band}"
+            );
+            assert!(store.status(381, "1.25m", "FT8").band_mode_confirmed);
+            assert!(!store.status(381, "20m", "FT4").band_worked);
+            assert_eq!(fs::read(&path).unwrap(), original);
+        }
     }
 
     #[test]
