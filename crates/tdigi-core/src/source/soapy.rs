@@ -866,6 +866,10 @@ impl IqSource for SoapySource {
         self.provenance
     }
 
+    fn has_unverified_retune(&self) -> bool {
+        self.provenance == CentreProvenance::Requested
+    }
+
     fn set_interactive(&mut self, interactive: bool) {
         self.interactive = interactive;
     }

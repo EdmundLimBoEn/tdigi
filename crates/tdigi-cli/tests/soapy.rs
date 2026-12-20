@@ -18,9 +18,11 @@ use std::{
 use support::{CENTER, OFFSET, RATE, START};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session,
-    config::{open_source, parse_config, validate},
-    decoder::Provenance,
+    config::{Slice, open_source, parse_config, validate},
+    decoder::{Mode, Provenance},
+    listen::NullSink,
     radio::{CentreProvenance, TuningCapability},
+    session::{Monitor, MonitorControl, SessionEvent, SlicePhase, VfoState},
     source::{GapKind, IqBlock, IqSource, ReadOutcome, SourceInfo, soapy},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -241,6 +243,69 @@ fn exercise_v4l(dir: &Path) {
     }
 }
 
+fn exercise_retuned_session(source: soapy::SoapySource, expected: CentreProvenance) {
+    let center = source.info().rf_center_hz;
+    let state = VfoState::initial(&source, 1, center + OFFSET);
+    let control = MonitorControl::default();
+    control.listen(1, true, state.plan);
+    let monitor = Monitor {
+        control,
+        view: state.scope_view,
+        state,
+        sink: Box::new(|| Ok(Box::new(NullSink::new(48_000)))),
+        offline_drain: false,
+        observer: Box::new(|_, _, _, _, _| {}),
+    };
+    let slices = [0, OFFSET].map(|offset_hz| Slice {
+        name: format!("cw-{offset_hz}"),
+        mode: Mode::Cw,
+        offset_hz,
+        decoder: "cw".into(),
+    });
+    let session = Session::new_multi(Box::new(source), &slices, Path::new("")).unwrap();
+    let cancel = Cancel::new();
+    let mut states = Vec::new();
+    let (listening, started) = std::sync::mpsc::sync_channel(1);
+    let vfo = thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            session.run_monitored(
+                &cancel,
+                |event| match event {
+                    SessionEvent::SliceState(state) if state.phase != SlicePhase::CaptureEnded => {
+                        states.push(state);
+                    }
+                    SessionEvent::VfoState(state) if state.phase == "listening" => {
+                        let _ = listening.try_send(state);
+                    }
+                    _ => {}
+                },
+                monitor,
+            )
+        });
+        let vfo = started.recv_timeout(Duration::from_secs(10));
+        cancel.cancel();
+        assert!(worker.join().unwrap().unwrap().captured_samples > 0);
+        vfo.expect("listening must remain available after retune")
+    });
+    let verified = expected == CentreProvenance::Verified;
+    assert_eq!(vfo.centre_verified, verified);
+    assert_eq!(vfo.center_hz, center);
+    assert_eq!(vfo.rf_epoch, 0);
+    assert_eq!(states.len(), slices.len());
+    for (state, slice) in states.iter().zip(&slices) {
+        assert_eq!(state.dial_hz, center + slice.offset_hz);
+        assert_eq!(state.offset_hz, verified.then_some(slice.offset_hz));
+        assert_eq!(
+            state.phase,
+            if verified {
+                SlicePhase::Capturing
+            } else {
+                SlicePhase::CentreUnverified
+            }
+        );
+    }
+}
+
 fn exercise_retune(dir: &Path) {
     let cancel = Cancel::new();
     let open_rx = |driver: &str, serial: &str| {
@@ -265,6 +330,7 @@ fn exercise_retune(dir: &Path) {
         ),
     ] {
         let mut source = open_rx(driver, serial);
+        assert!(!source.has_unverified_retune());
         assert_eq!(
             matches!(source.tuning_capability(), TuningCapability::Verified(_)),
             expected == CentreProvenance::Verified
@@ -302,6 +368,10 @@ fn exercise_retune(dir: &Path) {
                 .any(|window| window == expected_sequence),
             "{log}"
         );
+
+        let mut source = open_rx(driver, serial);
+        source.set_rx_center(target, &cancel).unwrap();
+        exercise_retuned_session(source, expected);
     }
 
     let mut source = open_rx("rtlsdr", "retune-bad");

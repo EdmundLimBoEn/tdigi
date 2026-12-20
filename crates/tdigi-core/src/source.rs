@@ -82,6 +82,11 @@ pub trait IqSource: Send {
     fn centre_provenance(&self) -> CentreProvenance {
         CentreProvenance::Verified
     }
+    /// A requested-only retune pauses frequency-labelled decoding even if
+    /// the source changes hands. An initial requested centre does not.
+    fn has_unverified_retune(&self) -> bool {
+        false
+    }
     /// Only the capture owner may call this between reads. On success, the
     /// next retained block begins at index zero with a new UTC origin.
     fn set_rx_center(&mut self, _hz: i64, _cancel: &Cancel) -> Result<RetuneOutcome> {
@@ -305,6 +310,7 @@ pub struct RtlSource {
     invert: bool,
     config: RtlConfig,
     valid: bool,
+    retuned: bool,
     interactive: bool,
 }
 
@@ -391,6 +397,7 @@ impl RtlSource {
             invert: config.invert,
             config,
             valid: true,
+            retuned: false,
             interactive,
         })
     }
@@ -406,6 +413,9 @@ impl IqSource for RtlSource {
     }
     fn centre_provenance(&self) -> CentreProvenance {
         CentreProvenance::Requested
+    }
+    fn has_unverified_retune(&self) -> bool {
+        self.retuned
     }
     fn set_interactive(&mut self, interactive: bool) {
         self.interactive = interactive;
@@ -434,6 +444,7 @@ impl IqSource for RtlSource {
             discarded_samples: u64::from(source.info().rate_hz),
         };
         *self = source;
+        self.retuned = true;
         Ok(outcome)
     }
 
@@ -875,6 +886,7 @@ mod tests {
         ));
         assert!(!source.tuning_capability().can_tune(i64::from(u32::MAX)));
         assert!(source.set_rx_center(i64::from(u32::MAX), &cancel).is_err());
+        assert!(!source.has_unverified_retune());
         source.set_interactive(true);
         let first = source.read_block(&cancel).unwrap().unwrap();
         assert_eq!(first.first_index, 0);
@@ -894,6 +906,7 @@ mod tests {
             retained.samples[0],
             Complex32::new(-63.5 / 127.5, -64.5 / 127.5)
         );
+        assert!(source.has_unverified_retune());
         drop(source);
         server.join().unwrap();
     }
@@ -922,6 +935,103 @@ mod tests {
         });
         assert!(RtlSource::connect(config, &Cancel::default()).is_err());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn rtl_session_pauses_labelled_decoding_only_after_retune() {
+        use crate::{
+            Session,
+            config::Slice,
+            decoder::Mode,
+            session::{ReceiveRecord, SessionEvent, SlicePhase},
+        };
+
+        for (retune, phase, offset, text) in [
+            (false, SlicePhase::Capturing, Some(0), "H"),
+            (true, SlicePhase::CentreUnverified, None, ""),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let config = config(&listener, ReceiverProfile::Tuner);
+            let rate = config.rate_hz as usize;
+            let (seen, wait_for_state) = std::sync::mpsc::channel();
+            let server = thread::spawn(move || {
+                let timeout = Duration::from_secs(10);
+                let accept = || {
+                    let (mut socket, _) = listener.accept().unwrap();
+                    socket.set_read_timeout(Some(timeout)).unwrap();
+                    socket.set_write_timeout(Some(timeout)).unwrap();
+                    socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
+                    socket.read_exact(&mut [0; 30]).unwrap();
+                    socket.write_all(&vec![128; 2 * rate]).unwrap();
+                    socket
+                };
+                if retune {
+                    let mut initial = accept();
+                    initial.write_all(&[128; 2 * BLOCK_SAMPLES]).unwrap();
+                    assert_eq!(initial.read(&mut [0; 1]).unwrap(), 0);
+                }
+                let mut socket = accept();
+                // Four 40 ms dits at 750 Hz spell H. Leave room for the final
+                // filter flush in the eight-block live decoder queue.
+                let mut iq = vec![128; 2 * 7 * BLOCK_SAMPLES];
+                let (pairs, _) = iq.as_chunks_mut::<2>();
+                for (i, pair) in pairs.iter_mut().enumerate() {
+                    if matches!(i / (rate / 25), 1 | 3 | 5 | 7) {
+                        let angle = std::f64::consts::TAU * 750.0 * i as f64 / rate as f64;
+                        pair[0] = (128.0 + 90.0 * angle.cos()) as u8;
+                        pair[1] = (128.0 + 90.0 * angle.sin()) as u8;
+                    }
+                }
+                socket.write_all(&iq).unwrap();
+                // Live delivery coalesces slice states, so hold EOF until the first arrives.
+                wait_for_state.recv_timeout(timeout).unwrap();
+            });
+            let cancel = Cancel::new();
+            let mut source = RtlSource::connect(config, &cancel).unwrap();
+            if retune {
+                source.set_rx_center(14_170_000, &cancel).unwrap();
+            }
+            assert_eq!(source.centre_provenance(), CentreProvenance::Requested);
+            let slice = Slice {
+                name: "cw".into(),
+                mode: Mode::Cw,
+                offset_hz: 0,
+                decoder: "cw".into(),
+            };
+            let session = Session::new_multi(Box::new(source), &[slice], Path::new("")).unwrap();
+            let progress = session.progress();
+            let mut states = Vec::new();
+            let mut decoded = String::new();
+            let error = session
+                .run_events(
+                    &cancel,
+                    |event| match event {
+                        SessionEvent::SliceState(state) => {
+                            if states.is_empty() {
+                                seen.send(()).unwrap();
+                            }
+                            states.push((state.phase, state.offset_hz));
+                        }
+                        SessionEvent::Decode(ReceiveRecord::Cw(record)) => {
+                            decoded.push_str(&record.event.text);
+                        }
+                        _ => panic!("unexpected event: {event:?}"),
+                    },
+                    None,
+                )
+                .unwrap_err();
+            server.join().unwrap();
+            assert!(error.to_string().contains("disconnected"), "{error}");
+            assert_eq!(
+                progress.snapshot().captured_samples,
+                7 * BLOCK_SAMPLES as u64
+            );
+            assert_eq!(decoded, text);
+            assert_eq!(
+                states,
+                [(phase, offset), (SlicePhase::CaptureEnded, offset)]
+            );
+        }
     }
 
     #[test]
