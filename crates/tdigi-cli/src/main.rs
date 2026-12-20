@@ -2,7 +2,10 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{path::PathBuf, process::ExitCode};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
-    config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
+    config::{
+        Config, Format, Js8Policy, Profile, Slice, Source, load_config_for_session, open_source,
+        validate,
+    },
     decoder::Mode,
     dx_info,
     dxcc::CountryFile,
@@ -131,10 +134,7 @@ impl ModeArg {
         match self {
             Self::Ft8 => mode == Mode::Ft8,
             Self::Ft4 => mode == Mode::Ft4,
-            Self::Js8call => matches!(
-                mode,
-                Mode::Js8 | Mode::Js8Fast | Mode::Js8Turbo | Mode::Js8Slow
-            ),
+            Self::Js8call => mode.js8_speed().is_some(),
             Self::Olivia => matches!(mode, Mode::Olivia | Mode::Olivia16),
             Self::Rtty => mode == Mode::Rtty,
             Self::Cw => mode == Mode::Cw,
@@ -308,6 +308,11 @@ fn run(cli: Cli) -> Result<()> {
         ),
     };
     let disabled = disabled.clone();
+    let js8 = if disabled.iter().any(|mode| mode.matches(Mode::Js8)) {
+        Js8Policy::Disabled
+    } else {
+        Js8Policy::Auto
+    };
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
@@ -323,7 +328,7 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config(path)?
+                load_config_for_session(path, js8)?
             } else {
                 let source = Source::File {
                     path: required(args.iq, "iq")?,
@@ -353,7 +358,7 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config(path)?
+                load_config_for_session(path, js8)?
             } else {
                 required(args.source, "source")?;
                 let source = Source::RtlTcp {
@@ -373,20 +378,7 @@ fn run(cli: Cli) -> Result<()> {
             (config, jt9, true)
         }
     };
-    config
-        .slices
-        .retain(|slice| !disabled.iter().any(|mode| mode.matches(slice.mode)));
-    if let Source::WebSdr { extra_slices, .. } = &mut config.source {
-        for extra in extra_slices.iter_mut() {
-            extra
-                .slices
-                .retain(|slice| !disabled.iter().any(|mode| mode.matches(slice.mode)));
-        }
-        extra_slices.retain(|extra| !extra.slices.is_empty());
-    }
-    if config.slices.is_empty() {
-        return Err("No enabled decoder slices remain".into());
-    }
+    config.retain_modes(|mode| !disabled.iter().any(|flag| flag.matches(mode)))?;
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();

@@ -13,8 +13,11 @@ use std::{
 use support::{CENTER, OFFSET, RATE, START};
 use tdigi_core::{
     Cancel, Session,
-    config::{load_config, open_source, validate},
-    decoder::Provenance,
+    config::{
+        Config, Js8Policy, Slice, Source, load_config, load_config_for_session, open_source,
+        validate,
+    },
+    decoder::{Mode, Provenance},
     source::{Gain, ReceiverProfile, RtlConfig, RtlSource},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -727,6 +730,105 @@ fn generate_wide_spectrum_fixture() {
     let output = std::path::PathBuf::from(std::env::var_os("TDIGI_WIDE_FIXTURE_DIR").unwrap());
     fs::create_dir_all(&output).unwrap();
     support::wide_spectrum_fixture(root.path(), &output.join("wide.cf32"));
+}
+
+const JS8_KIWI: &str = r#"version: 1
+swl: true
+source:
+  type: web_sdr
+  url: "ws://first.example:8073"
+  rate: 12000
+  freq_hz: 10130000
+  opted_in: true
+  extra_slices:
+    - url: "ws://second.example:8073"
+      center_hz: 10130000
+      slices: [{name: js8, mode: JS8Call, decoder: js8call, offset_hz: 0}]
+receive_plan: {kind: kiwi, meters: 30, focus: JS8Call}
+"#;
+
+fn load_without_js8(yaml: &str) -> tdigi_core::Result<Config> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kiwi.yaml");
+    fs::write(&path, yaml).unwrap();
+    let config = load_config_for_session(&path, Js8Policy::Disabled);
+    assert_eq!(fs::read_to_string(path).unwrap(), yaml);
+    config
+}
+
+#[test]
+fn disabled_js8_keeps_both_kiwi_receivers_on_the_saved_focus() {
+    let saved_hidden = format!("{JS8_KIWI}decode: {{hidden_modes: [JS8Call]}}\n");
+    let check = |center: i64, slices: &[Slice]| {
+        let [slice] = slices else {
+            panic!("expected only FT8")
+        };
+        assert_eq!(slice.mode, Mode::Ft8);
+        assert_eq!(center, 10_134_500);
+        assert_eq!(center + slice.offset_hz, 10_136_000);
+    };
+    for yaml in [JS8_KIWI, &saved_hidden] {
+        let config = load_without_js8(yaml).unwrap();
+        validate(&config, true).unwrap();
+        check(config.source.rate_and_center().1, &config.slices);
+        let Source::WebSdr { extra_slices, .. } = config.source else {
+            panic!("expected KiwiSDR")
+        };
+        assert_eq!(extra_slices.len(), 1);
+        check(extra_slices[0].center_hz, &extra_slices[0].slices);
+    }
+}
+
+#[test]
+fn disabled_js8_drops_empty_extras_only_after_validation() {
+    let only_js8 = format!("{JS8_KIWI}decode: {{hidden_modes: [FT8]}}\n");
+    assert_eq!(
+        load_without_js8(&only_js8).unwrap_err().to_string(),
+        "No enabled decoder slices remain"
+    );
+    let cw = only_js8.replace("focus: JS8Call", "focus: CW");
+    let config = load_without_js8(&cw).unwrap();
+    assert!(
+        matches!(config.source, Source::WebSdr { extra_slices, .. } if extra_slices.is_empty())
+    );
+    let shared = cw.replace("second.example", "first.example");
+    let error = load_without_js8(&shared).unwrap_err().to_string();
+    assert!(error.contains("Allow multiple slots"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn disabled_js8_skips_helper_probes_but_keeps_kiwi_consent_checks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kiwi.yaml");
+    fs::write(&path, JS8_KIWI.replace("opted_in: true", "opted_in: false")).unwrap();
+    let helper = dir.path().join("helper");
+    let marker = dir.path().join("probed");
+    fs::write(&helper, "#!/bin/sh\n: > \"$PROBED\"\nexit 1\n").unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |command: &str, disabled: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+            .args(["m1", command, "--config"])
+            .arg(&path)
+            .args(["--disable-mode", disabled])
+            .env("TDIGI_JS8", &helper)
+            .env("TDIGI_JS8_TEXT", &helper)
+            .env("PROBED", &marker)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        String::from_utf8(output.stderr).unwrap()
+    };
+    for command in ["live", "replay"] {
+        let disabled = run(command, "js8call");
+        assert!(disabled.contains("Confirm permission"), "{disabled}");
+        assert!(!marker.exists());
+    }
+    let visible = run("live", "ft4");
+    assert!(visible.contains("JS8Call needs"), "{visible}");
+    assert!(marker.exists());
 }
 
 #[cfg(unix)]

@@ -1,7 +1,7 @@
 //! Versioned receiver settings and the single runtime-plan resolver.
 use crate::{
     Result, bands,
-    config::{self, Config, Slice, Source, Station},
+    config::{self, Config, Js8Policy, Slice, Source, Station},
     decoder::{Depth, Mode},
 };
 use serde::{Deserialize, Serialize};
@@ -465,14 +465,48 @@ pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
 }
 
 impl Settings {
+    fn parse_versioned(input: &str) -> Result<Option<Self>> {
+        match version(input)? {
+            Some(VERSION) => Ok(Some(serde_saphyr::from_str_with_options(
+                input,
+                yaml_options(),
+            )?)),
+            Some(_) => Err("unsupported settings version".into()),
+            None => Ok(None),
+        }
+    }
+
     pub fn parse(input: &str) -> Result<Self> {
-        let mut document = match version(input)? {
-            Some(VERSION) => serde_saphyr::from_str_with_options(input, yaml_options())?,
-            Some(_) => return Err("unsupported settings version".into()),
+        let mut document = match Self::parse_versioned(input)? {
+            Some(document) => document,
             None => Self::from_config(config::parse_legacy_config(input)?),
         };
         document.normalize_validate()?;
         Ok(document)
+    }
+
+    pub(crate) fn parse_runtime(input: &str, js8: Js8Policy) -> Result<Config> {
+        let mut config = match Self::parse_versioned(input)? {
+            None => config::parse_legacy_config(input)?,
+            // Replanning from filtered extra slices could change their first
+            // mode, which is also their tuning focus.
+            Some(mut document)
+                if js8 == Js8Policy::Disabled
+                    && matches!(document.receive_plan, Some(ReceivePlan::Kiwi { .. })) =>
+            {
+                document
+                    .normalize_and_resolve(js8)?
+                    .ok_or("expected a receive source")?
+            }
+            Some(mut document) => {
+                document.normalize_validate()?;
+                document.runtime()?
+            }
+        };
+        if js8 == Js8Policy::Disabled {
+            config.retain_modes(|mode| mode.js8_speed().is_none())?;
+        }
+        Ok(config)
     }
 
     pub fn load(path: &Path, owned: bool) -> Result<Self> {
@@ -754,6 +788,10 @@ impl Settings {
     }
 
     pub fn runtime(&self) -> Result<Config> {
+        self.resolve_plan(Js8Policy::Auto)
+    }
+
+    fn resolve_plan(&self, policy: Js8Policy) -> Result<Config> {
         let mut source = self.source.clone().ok_or("expected a receive source")?;
         let (_, center) = source.rate_and_center();
         self.validate_rows()?;
@@ -773,8 +811,9 @@ impl Settings {
                 else {
                     return Err("Choose a KiwiSDR source for this plan.".into());
                 };
-                let (center, slices) =
-                    self.kiwi_slices(*meters, *focus, *rate, crate::js8::available())?;
+                // A disabled decoder can still supply the saved tuning focus.
+                let js8 = policy == Js8Policy::Disabled || crate::js8::available();
+                let (center, slices) = self.kiwi_slices(*meters, *focus, *rate, js8)?;
                 *freq_hz = center;
                 for extra in extra_slices.iter_mut() {
                     let focus = extra
@@ -782,8 +821,7 @@ impl Settings {
                         .first()
                         .ok_or("Choose a mode for each receiver slice.")?
                         .mode;
-                    let (center, slices) =
-                        self.kiwi_slices(*meters, Some(focus), 12_000, crate::js8::available())?;
+                    let (center, slices) = self.kiwi_slices(*meters, Some(focus), 12_000, js8)?;
                     extra.center_hz = center;
                     extra.slices = slices;
                 }
@@ -834,6 +872,15 @@ impl Settings {
     }
 
     pub fn normalize_validate(&mut self) -> Result<()> {
+        if let Some(config) = self.normalize_and_resolve(Js8Policy::Auto)?
+            && matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. }))
+        {
+            self.source = Some(config.source);
+        }
+        Ok(())
+    }
+
+    fn normalize_and_resolve(&mut self, js8: Js8Policy) -> Result<Option<Config>> {
         if self.version != VERSION || !self.swl {
             return Err("unsupported settings version or non-SWL configuration".into());
         }
@@ -933,16 +980,11 @@ impl Settings {
         match (&self.source, &self.receive_plan) {
             (None, None) => {
                 self.validate_rows()?;
+                Ok(None)
             }
-            (Some(_), Some(_)) => {
-                let config = self.runtime()?;
-                if matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
-                    self.source = Some(config.source);
-                }
-            }
-            _ => return Err("receive source and plan must both be present or absent".into()),
+            (Some(_), Some(_)) => self.resolve_plan(js8).map(Some),
+            _ => Err("receive source and plan must both be present or absent".into()),
         }
-        Ok(())
     }
 
     fn validate_rows(&self) -> Result<()> {
@@ -972,7 +1014,7 @@ fn yaml_options() -> serde_saphyr::Options {
 }
 
 // A missing version selects the legacy parser. A present null, string or float must not.
-pub(crate) fn version(input: &str) -> Result<Option<u32>> {
+fn version(input: &str) -> Result<Option<u32>> {
     #[derive(Deserialize)]
     struct Probe {
         #[serde(default, deserialize_with = "strict_version")]
