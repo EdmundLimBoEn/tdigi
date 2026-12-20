@@ -1562,6 +1562,55 @@ mod tests {
     }
 
     #[test]
+    fn negotiated_kiwi_preset_replans_before_decoding_and_keeps_mode_exclusions() {
+        use crate::{config, decoder::Mode};
+
+        let mock = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "10136.550",
+            )?;
+            push(socket, Message::binary(snd(0x8c, 1, &[(10, -10); 128])))?;
+            assert_eq!(
+                read_text(socket)?,
+                "SET mod=iq low_cut=-5000 high_cut=5000 freq=10139.550"
+            );
+            push(socket, Message::binary(snd(0x88, 2, &[(20, -20); 128])))?;
+            push(socket, Message::binary(snd(0x8c, 3, &[(30, -30); 128])))?;
+            Ok(())
+        });
+        let document = serde_json::json!({
+            "version": 1, "swl": true, "station": {"iaru_region": 3},
+            "source": {"type": "web_sdr", "url": config(mock.port).url, "rate": 24_000,
+                       "freq_hz": 10_136_000, "callsign": "N0CALL", "opted_in": true},
+            "receive_plan": {"kind": "kiwi", "meters": 30, "focus": "FT8"},
+            "working_frequencies": [{"region": 3, "meters": 30, "mode": "FT4",
+                                      "dial_hz": 10_140_100, "enabled": true}],
+            "decode": {"hidden_modes": ["JS8Call"]}
+        });
+        let mut plan = config::parse_config(&document.to_string()).unwrap();
+        let cancel = Cancel::new();
+        let mut source = config::open_source(plan.source.clone(), &cancel).unwrap();
+        assert!(
+            plan.apply_kiwi_rate(&mut *source, &cancel, |mode| mode != Mode::Ft8)
+                .unwrap()
+        );
+        assert_eq!(plan.source.rate_and_center(), (12_000, 10_139_550));
+        assert_eq!(plan.slices.len(), 1);
+        let slice = &plan.slices[0];
+        assert_eq!(slice.mode, Mode::Ft4);
+        assert_eq!(source.info().rf_center_hz + slice.offset_hz, 10_140_100);
+        config::validate(&plan, true).unwrap();
+        let first = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(first.first_index, 0);
+        assert!(near(first.samples[0], 30, -30));
+        drop(source);
+        assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
     fn negotiated_rate_and_offset_apply_to_initial_and_subsequent_tunes() {
         let mock = serve(|socket| {
             read_text(socket)?;

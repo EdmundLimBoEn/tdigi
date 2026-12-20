@@ -7,7 +7,7 @@ use tdigi_core::{
     dx_info,
     dxcc::CountryFile,
     reporter::parse_message,
-    source::{Gain, ReceiverProfile, RtlConfig},
+    source::{Gain, IqSource, ReceiverProfile, RtlConfig},
 };
 
 #[derive(Parser)]
@@ -293,6 +293,48 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
     Ok(())
 }
 
+fn log_slices(slices: &[Slice]) {
+    for slice in slices {
+        eprintln!(
+            "slice: {} {} offset={:+} Hz",
+            slice.name, slice.mode, slice.offset_hz
+        );
+    }
+}
+
+fn mode_enabled(disabled: &[ModeArg], mode: Mode) -> bool {
+    !disabled.iter().any(|flag| flag.matches(mode))
+}
+
+fn filter_modes(config: &mut Config, disabled: &[ModeArg]) -> Result<()> {
+    let enabled = |slice: &Slice| mode_enabled(disabled, slice.mode);
+    config.slices.retain(enabled);
+    if let Source::WebSdr { extra_slices, .. } = &mut config.source {
+        for extra in extra_slices.iter_mut() {
+            extra.slices.retain(enabled);
+        }
+        extra_slices.retain(|extra| !extra.slices.is_empty());
+    }
+    if config.slices.is_empty() {
+        return Err("No enabled decoder slices remain".into());
+    }
+    Ok(())
+}
+
+fn open_receiver(
+    config: &mut Config,
+    disabled: &[ModeArg],
+    cancel: &Cancel,
+) -> Result<Box<dyn IqSource>> {
+    let mut source = open_source(config.source.clone(), cancel)?;
+    if config.apply_kiwi_rate(&mut *source, cancel, |mode| mode_enabled(disabled, mode))? {
+        let (rate, center) = config.source.rate_and_center();
+        eprintln!("KiwiSDR negotiated {rate} Hz. Using RF center {center} Hz.");
+        log_slices(&config.slices);
+    }
+    Ok(source)
+}
+
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
     let (disabled, dx_enabled, own_grid) = match &command {
@@ -373,20 +415,7 @@ fn run(cli: Cli) -> Result<()> {
             (config, jt9, true)
         }
     };
-    config
-        .slices
-        .retain(|slice| !disabled.iter().any(|mode| mode.matches(slice.mode)));
-    if let Source::WebSdr { extra_slices, .. } = &mut config.source {
-        for extra in extra_slices.iter_mut() {
-            extra
-                .slices
-                .retain(|slice| !disabled.iter().any(|mode| mode.matches(slice.mode)));
-        }
-        extra_slices.retain(|extra| !extra.slices.is_empty());
-    }
-    if config.slices.is_empty() {
-        return Err("No enabled decoder slices remain".into());
-    }
+    filter_modes(&mut config, &disabled)?;
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
@@ -395,12 +424,7 @@ fn run(cli: Cli) -> Result<()> {
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
     log_source(&config.source, config.slices[0].offset_hz)?;
     if config.slices.len() > 1 {
-        for slice in &config.slices {
-            eprintln!(
-                "slice: {} {} offset={:+} Hz",
-                slice.name, slice.mode, slice.offset_hz
-            );
-        }
+        log_slices(&config.slices);
     }
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
@@ -434,7 +458,7 @@ fn run(cli: Cli) -> Result<()> {
         eprintln!("{stats:?}");
         return Ok(());
     }
-    let stats = match open_source(config.source, &cancel) {
+    let stats = match open_receiver(&mut config, &disabled, &cancel) {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
         Ok(source) => {

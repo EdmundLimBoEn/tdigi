@@ -550,6 +550,7 @@ Placeholder tokens only. Do not treat them as final copy.
 | `crates/tdigi-core` | websdr.badp {value} | Password or access kick. Stop. |
 | `crates/tdigi-core` | websdr.backoff {value} | Busy backoff. Stop. Do not loop. |
 | `crates/tdigi-core` | websdr.inactivity {value} | Inactivity kick. Stop. |
+| `crates/tdigi-cli` | KiwiSDR negotiated {rate} Hz. Using RF center {center} Hz. | Report the effective preset and slice offsets after connecting at a different sample rate. |
 | `crates/tdigi-core` | web SDR discontinuity: {kind:?} | `read_block` saw a sequence gap. `read_next` reports the gap instead. |
 
 ## Bundled decoder diagnostics (bundle/jt9, PR #8)

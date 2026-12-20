@@ -187,10 +187,14 @@ impl Default for DecodeColumns {
 
 impl DecodeSettings {
     pub fn visible(&self, mode: Mode) -> bool {
-        !self.hidden_modes.contains(&mode)
+        Self::mode_visible(&self.hidden_modes, mode)
+    }
+
+    fn mode_visible(hidden: &[Mode], mode: Mode) -> bool {
+        !hidden.contains(&mode)
             && !(matches!(mode, Mode::Js8Fast | Mode::Js8Turbo | Mode::Js8Slow)
-                && self.hidden_modes.contains(&Mode::Js8))
-            && !(mode == Mode::Olivia16 && self.hidden_modes.contains(&Mode::Olivia))
+                && hidden.contains(&Mode::Js8))
+            && !(mode == Mode::Olivia16 && hidden.contains(&Mode::Olivia))
     }
 }
 
@@ -464,6 +468,29 @@ pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
     })
 }
 
+/// Retain only the inputs needed to replan at the negotiated rate, including
+/// the original helper availability. Never reload the profile during startup.
+#[derive(Clone, Debug)]
+pub(crate) struct KiwiPreset {
+    meters: u16,
+    focus: Option<Mode>,
+    rows: Vec<WorkingFrequency>,
+    js8: bool,
+    hidden_modes: Vec<Mode>,
+}
+
+impl KiwiPreset {
+    fn slices(&self, rate: u32) -> Result<(i64, Vec<Slice>)> {
+        Settings::kiwi_from_rows(self.meters, self.focus, rate, self.js8, &self.rows)
+    }
+
+    pub(crate) fn resolve(&self, rate: u32) -> Result<(i64, Vec<Slice>)> {
+        let (center, mut slices) = self.slices(rate)?;
+        slices.retain(|slice| DecodeSettings::mode_visible(&self.hidden_modes, slice.mode));
+        Ok((center, slices))
+    }
+}
+
 impl Settings {
     pub fn parse(input: &str) -> Result<Self> {
         let mut document = match version(input)? {
@@ -671,8 +698,18 @@ impl Settings {
         rate: u32,
         js8: bool,
     ) -> Result<(i64, Vec<Slice>)> {
-        let band = bands::preset(meters).ok_or("Unknown band preset")?;
         let rows = self.effective_rows(self.station.iaru_region, meters);
+        Self::kiwi_from_rows(meters, focus, rate, js8, &rows)
+    }
+
+    fn kiwi_from_rows(
+        meters: u16,
+        focus: Option<Mode>,
+        rate: u32,
+        js8: bool,
+        rows: &[WorkingFrequency],
+    ) -> Result<(i64, Vec<Slice>)> {
+        let band = bands::preset(meters).ok_or("Unknown band preset")?;
         let dial = |mode, fallback| match rows.iter().find(|row| row.mode == mode) {
             Some(row) => row.enabled.then_some(row.dial_hz),
             None => fallback,
@@ -757,6 +794,7 @@ impl Settings {
         let mut source = self.source.clone().ok_or("expected a receive source")?;
         let (_, center) = source.rate_and_center();
         self.validate_rows()?;
+        let mut kiwi_preset = None;
         let slices = match self
             .receive_plan
             .as_ref()
@@ -773,8 +811,15 @@ impl Settings {
                 else {
                     return Err("Choose a KiwiSDR source for this plan.".into());
                 };
-                let (center, slices) =
-                    self.kiwi_slices(*meters, *focus, *rate, crate::js8::available())?;
+                let preset = KiwiPreset {
+                    meters: *meters,
+                    focus: *focus,
+                    rows: self.effective_rows(self.station.iaru_region, *meters),
+                    js8: crate::js8::available(),
+                    hidden_modes: self.decode.hidden_modes.clone(),
+                };
+                let (center, slices) = preset.slices(*rate)?;
+                kiwi_preset = Some(Box::new(preset));
                 *freq_hz = center;
                 for extra in extra_slices.iter_mut() {
                     let focus = extra
@@ -824,6 +869,7 @@ impl Settings {
             return Err("Enable at least one decoder mode used by this receive plan".into());
         }
         let mut runtime = Config::new(source, slices);
+        runtime.kiwi_preset = kiwi_preset;
         runtime.depth = self.decode.depth;
         runtime._station = Some(Station {
             _call: self.station.call.clone(),

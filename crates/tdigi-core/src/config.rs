@@ -40,6 +40,8 @@ pub struct Config {
     pub slices: Vec<Slice>,
     #[serde(skip)]
     pub depth: Depth,
+    #[serde(skip)]
+    pub(crate) kiwi_preset: Option<Box<crate::settings::KiwiPreset>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -435,7 +437,47 @@ impl Config {
             source,
             slices,
             depth: Depth::Normal,
+            kiwi_preset: None,
         }
+    }
+
+    /// Replan a single Kiwi preset at the connected rate before starting a session.
+    /// Preserve saved visibility and reapply any per-session mode exclusions.
+    pub fn apply_kiwi_rate(
+        &mut self,
+        source: &mut dyn IqSource,
+        cancel: &Cancel,
+        enabled: impl Fn(Mode) -> bool,
+    ) -> Result<bool> {
+        let Some(preset) = &self.kiwi_preset else {
+            return Ok(false);
+        };
+        let info = source.info();
+        let Source::WebSdr {
+            rate,
+            freq_hz,
+            extra_slices,
+            ..
+        } = &mut self.source
+        else {
+            return Ok(false);
+        };
+        if *rate == info.rate_hz || !extra_slices.is_empty() {
+            return Ok(false);
+        }
+        let (center, mut slices) = preset.resolve(info.rate_hz)?;
+        slices.retain(|slice| enabled(slice.mode));
+        if slices.is_empty() {
+            return Err("No enabled decoder slices remain".into());
+        }
+        validate_slices(&slices, info.rate_hz, center)?;
+        if center != info.rf_center_hz {
+            source.set_rx_center(center, cancel)?;
+        }
+        *rate = info.rate_hz;
+        *freq_hz = center;
+        self.slices = slices;
+        Ok(true)
     }
 
     /// Replace the desktop receiver settings only after the whole new plan validates.
