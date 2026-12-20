@@ -7,6 +7,7 @@ use tdigi_core::{
     dx_info,
     dxcc::CountryFile,
     reporter::parse_message,
+    settings::DecodeSettings,
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
@@ -33,7 +34,8 @@ enum M1 {
 
 #[derive(Args)]
 struct Common {
-    #[arg(long = "disable-mode", value_enum)]
+    /// Skip a mode for this session. Repeat as needed. Use js8call for all speeds or olivia for both profiles
+    #[arg(long = "disable-mode", value_enum, value_name = "MODE")]
     disable_modes: Vec<ModeArg>,
     #[arg(long)]
     dx_info: bool,
@@ -116,29 +118,35 @@ enum LiveSource {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+#[value(rename_all = "lower")]
 enum ModeArg {
     Ft8,
     Ft4,
-    Js8call,
+    Js8Call,
+    Js8Fast,
+    Js8Turbo,
+    Js8Slow,
     Olivia,
+    Olivia16,
     Rtty,
     Cw,
     Psk31,
 }
 
-impl ModeArg {
-    fn matches(self, mode: Mode) -> bool {
-        match self {
-            Self::Ft8 => mode == Mode::Ft8,
-            Self::Ft4 => mode == Mode::Ft4,
-            Self::Js8call => matches!(
-                mode,
-                Mode::Js8 | Mode::Js8Fast | Mode::Js8Turbo | Mode::Js8Slow
-            ),
-            Self::Olivia => matches!(mode, Mode::Olivia | Mode::Olivia16),
-            Self::Rtty => mode == Mode::Rtty,
-            Self::Cw => mode == Mode::Cw,
-            Self::Psk31 => mode == Mode::Psk31,
+impl From<ModeArg> for Mode {
+    fn from(value: ModeArg) -> Self {
+        match value {
+            ModeArg::Ft8 => Self::Ft8,
+            ModeArg::Ft4 => Self::Ft4,
+            ModeArg::Js8Call => Self::Js8,
+            ModeArg::Js8Fast => Self::Js8Fast,
+            ModeArg::Js8Turbo => Self::Js8Turbo,
+            ModeArg::Js8Slow => Self::Js8Slow,
+            ModeArg::Olivia => Self::Olivia,
+            ModeArg::Olivia16 => Self::Olivia16,
+            ModeArg::Rtty => Self::Rtty,
+            ModeArg::Cw => Self::Cw,
+            ModeArg::Psk31 => Self::Psk31,
         }
     }
 }
@@ -222,6 +230,13 @@ fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
 }
 
 impl Common {
+    fn mode_filter(&self) -> DecodeSettings {
+        DecodeSettings {
+            hidden_modes: self.disable_modes.iter().copied().map(Mode::from).collect(),
+            ..Default::default()
+        }
+    }
+
     fn flags_present(&self) -> bool {
         self.rate.is_some() || self.center.is_some() || self.offset.is_some()
     }
@@ -293,21 +308,30 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
     Ok(())
 }
 
+fn filter_modes(config: &mut Config, filter: &DecodeSettings) -> Result<()> {
+    let visible = |slice: &Slice| filter.visible(slice.mode);
+    config.slices.retain(visible);
+    if config.slices.is_empty() {
+        return Err("No enabled decoder slices remain".into());
+    }
+    if let Source::WebSdr { extra_slices, .. } = &mut config.source {
+        extra_slices.retain_mut(|extra| {
+            extra.slices.retain(visible);
+            !extra.slices.is_empty()
+        });
+    }
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
+    let filter = common.mode_filter();
+    let dx_enabled = common.dx_info;
+    let own_grid = common.own_grid.clone();
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
@@ -373,20 +397,7 @@ fn run(cli: Cli) -> Result<()> {
             (config, jt9, true)
         }
     };
-    config
-        .slices
-        .retain(|slice| !disabled.iter().any(|mode| mode.matches(slice.mode)));
-    if let Source::WebSdr { extra_slices, .. } = &mut config.source {
-        for extra in extra_slices.iter_mut() {
-            extra
-                .slices
-                .retain(|slice| !disabled.iter().any(|mode| mode.matches(slice.mode)));
-        }
-        extra_slices.retain(|extra| !extra.slices.is_empty());
-    }
-    if config.slices.is_empty() {
-        return Err("No enabled decoder slices remain".into());
-    }
+    filter_modes(&mut config, &filter)?;
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
@@ -531,6 +542,139 @@ mod tests {
     use tdigi_core::config::parse_config;
 
     #[test]
+    fn disable_mode_filters_explicit_slices_on_every_kiwi() {
+        use Mode::{Cw, Js8, Js8Fast, Js8Slow, Js8Turbo, Olivia, Olivia16, Rtty};
+
+        let config = parse_config(
+            r#"version: 1
+swl: true
+source:
+  type: web_sdr
+  url: "ws://first.example:8073"
+  rate: 12000
+  freq_hz: 14078000
+  opted_in: true
+  extra_slices:
+    - url: "ws://second.example:8073"
+      center_hz: 7078000
+      slices:
+        - {name: fast, mode: JS8Fast, decoder: js8call, offset_hz: 0}
+        - {name: slow, mode: JS8Slow, decoder: js8call, offset_hz: 0}
+        - {name: eight, mode: OLIVIA, decoder: olivia, offset_hz: 500}
+        - {name: sixteen, mode: OLIVIA16, decoder: olivia, offset_hz: 500}
+        - {name: rtty, mode: RTTY, decoder: rtty, offset_hz: 1000}
+    - url: "ws://third.example:8073"
+      center_hz: 10130000
+      slices: [{name: fast, mode: JS8Fast, decoder: js8call, offset_hz: 0}]
+receive_plan:
+  kind: explicit
+  slices:
+    - {name: normal, mode: JS8Call, decoder: js8call, offset_hz: 0}
+    - {name: fast, mode: JS8Fast, decoder: js8call, offset_hz: 0}
+    - {name: turbo, mode: JS8Turbo, decoder: js8call, offset_hz: 0}
+    - {name: slow, mode: JS8Slow, decoder: js8call, offset_hz: 0}
+    - {name: eight, mode: OLIVIA, decoder: olivia, offset_hz: 500}
+    - {name: sixteen, mode: OLIVIA16, decoder: olivia, offset_hz: 500}
+    - {name: cw, mode: CW, decoder: cw, offset_hz: 1000}
+"#,
+        )
+        .unwrap();
+        let filtered = |names: &[&str]| -> Result<Config> {
+            let flags = names.iter().flat_map(|&name| ["--disable-mode", name]);
+            let cli =
+                Cli::try_parse_from(["tdigi", "m1", "live"].into_iter().chain(flags)).unwrap();
+            let Command::M1 {
+                command: M1::Live(live),
+            } = cli.command
+            else {
+                panic!("expected live")
+            };
+            let mut plan = config.clone();
+            filter_modes(&mut plan, &live.common.mode_filter())?;
+            validate(&plan, true)?;
+            Ok(plan)
+        };
+        let modes = |slices: &[Slice]| slices.iter().map(|s| s.mode).collect::<Vec<_>>();
+        let check = |names: &[&str], primary: &[Mode], extras: &[&[Mode]]| {
+            let plan = filtered(names).unwrap();
+            assert_eq!(modes(&plan.slices), primary, "{names:?}");
+            let Source::WebSdr { extra_slices, .. } = plan.source else {
+                panic!("expected KiwiSDR")
+            };
+            assert_eq!(extra_slices.len(), extras.len(), "{names:?}");
+            assert_eq!(extra_slices[0].center_hz, 7_078_000);
+            for (extra, &expected) in extra_slices.iter().zip(extras) {
+                assert_eq!(modes(&extra.slices), expected, "{names:?}");
+            }
+        };
+        check(
+            &["js8fast", "olivia16"],
+            &[Js8, Js8Turbo, Js8Slow, Olivia, Cw],
+            &[&[Js8Slow, Olivia, Rtty]],
+        );
+        check(
+            &["js8turbo"],
+            &[Js8, Js8Fast, Js8Slow, Olivia, Olivia16, Cw],
+            &[&[Js8Fast, Js8Slow, Olivia, Olivia16, Rtty], &[Js8Fast]],
+        );
+        check(
+            &["js8slow", "olivia"],
+            &[Js8, Js8Fast, Js8Turbo, Cw],
+            &[&[Js8Fast, Rtty], &[Js8Fast]],
+        );
+        check(
+            &["js8call"],
+            &[Olivia, Olivia16, Cw],
+            &[&[Olivia, Olivia16, Rtty]],
+        );
+        assert_eq!(
+            filtered(&["js8call", "olivia", "cw"])
+                .unwrap_err()
+                .to_string(),
+            "No enabled decoder slices remain"
+        );
+    }
+
+    #[test]
+    fn disable_mode_rejects_empty_replay_before_opening_iq() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.yaml");
+        let yaml = r#"version: 1
+swl: true
+source:
+  type: file
+  path: missing.cf32
+  format: cf32le
+  rate: 12000
+  freq_hz: 14078000
+  start_utc: "2026-12-04T12:00:00Z"
+decode: {hidden_modes: [CW]}
+receive_plan:
+  kind: explicit
+  slices:
+    - {name: turbo, mode: JS8Turbo, decoder: js8call, offset_hz: 0}
+    - {name: sixteen, mode: OLIVIA16, decoder: olivia, offset_hz: 0}
+    - {name: cw, mode: CW, decoder: cw, offset_hz: 0}
+"#;
+        std::fs::write(&path, yaml).unwrap();
+        let cli = Cli::try_parse_from([
+            "tdigi",
+            "m1",
+            "replay",
+            "--config",
+            path.to_str().unwrap(),
+            "--disable-mode=js8turbo",
+            "--disable-mode=olivia16",
+        ])
+        .unwrap();
+        assert_eq!(
+            run(cli).unwrap_err().to_string(),
+            "No enabled decoder slices remain"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), yaml);
+    }
+
+    #[test]
     fn live_config_receiver_log() {
         let good = include_str!("../../../examples/m1-rtl-tcp.yaml");
         let converter = good
@@ -571,7 +715,7 @@ mod tests {
         else {
             panic!("expected replay")
         };
-        assert!(replay.common.disable_modes[0].matches(Mode::Js8Fast));
+        assert!(!replay.common.mode_filter().visible(Mode::Js8Fast));
         assert!(replay.common.dx_info);
         let countries = CountryFile::bundled();
         let suffix = dx_suffix("CQ 9V1/K0EDL OJ11", None, "OJ11", &countries);
