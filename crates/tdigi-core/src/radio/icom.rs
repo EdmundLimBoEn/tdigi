@@ -307,6 +307,8 @@ impl<T: Transport> Bus<T> {
         deadline: Instant,
         before_send: impl FnOnce() -> Result<()>,
     ) -> Result<Frame> {
+        const AMBIGUOUS: &str =
+            "Ambiguous CI-V response. Reconnect before sending another command.";
         let now = Instant::now();
         let remaining = deadline
             .checked_duration_since(now)
@@ -335,6 +337,13 @@ impl<T: Transport> Bus<T> {
             if Instant::now() >= deadline {
                 break;
             }
+            if self
+                .session
+                .invalid_status_tail(after_write.as_ref().unwrap_or(&self.parser), byte)
+            {
+                self.session.invalidate();
+                return Err(AMBIGUOUS.into());
+            }
             // A partial idle frame still belongs in the queue. But a
             // complete reply starting after the write can also fit inside
             // that frame, e.g. after a stray FE. Its ownership is ambiguous.
@@ -346,9 +355,7 @@ impl<T: Transport> Bus<T> {
                 )
             {
                 self.session.invalidate();
-                return Err(
-                    "Ambiguous CI-V response. Reconnect before sending another command.".into(),
-                );
+                return Err(AMBIGUOUS.into());
             }
             let parsed = self.parser.push(byte);
             let idle_frame = after_write.is_some();
@@ -612,6 +619,31 @@ mod tests {
         assert!(error.to_string().contains("Ambiguous"));
         assert!(radio.set(&[6, 1]).is_err());
         assert_eq!(radio.transport.requests, 1);
+    }
+
+    #[test]
+    fn malformed_status_cannot_hide_in_an_oversized_or_interrupted_frame() {
+        for address in [0xa4, 0xb2] {
+            let ack = [0xfe, 0xfe, 0xe0, address, 0xfb, 0xfd];
+            for status in [0xfa, 0xfb] {
+                let mut bytes = vec![0xfe, 0xfe, 0xe0, address, status];
+                bytes.extend([0; 4094]);
+                bytes.push(0xfd);
+                bytes.extend(ack);
+                for idle in [&[][..], &[0xfe]] {
+                    let mut bus = interrupted(address, idle, idle.len(), &bytes);
+                    assert!(bus.set(&[0x0f, 1]).is_err());
+                    assert!(bus.set(&[0x0f, 0]).is_err());
+                }
+
+                let old = [0xfe, 0xfe, 0xe0, address, status, 0, 0xfd];
+                for at in 1..old.len() {
+                    let mut bus = interrupted(address, &old, at, &ack);
+                    bus.set(&[0x0f, 1]).unwrap();
+                    assert_eq!(bus.next_broadcast().unwrap().body, [status, 0]);
+                }
+            }
+        }
     }
 
     #[test]

@@ -271,6 +271,14 @@ impl Session {
         Ok(Event::Send(frame))
     }
 
+    // Check the byte after FA/FB before a lost terminator or an oversized
+    // frame can cause the parser to discard the malformed status.
+    pub(crate) fn invalid_status_tail(&self, parser: &Parser, byte: u8) -> bool {
+        !matches!(byte, END | JAM)
+            && matches!(parser.body.as_slice(), [to, from, OK | NG]
+                if *to == self.controller && *from == self.radio)
+    }
+
     pub fn receive(&mut self, frame: Frame) -> Option<Event> {
         if self.pending.as_ref().is_some_and(|p| frame == p.frame) {
             return None;

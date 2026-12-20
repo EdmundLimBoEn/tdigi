@@ -134,6 +134,51 @@ fn unselected_vfo_uses_single_data_flag_and_five_byte_frequency() {
 }
 
 #[test]
+fn malformed_status_cannot_be_followed_by_a_successful_ack_or_read() {
+    for status in [0xfa, 0xfb] {
+        for extra in (0..=255).filter(|b| !matches!(b, 0xfc | 0xfd)) {
+            for read in [false, true] {
+                let mut wire = Wire::default();
+                wire.reply(&[status, extra]);
+                let late: &[u8] = if read {
+                    &[3, 0, 0x40, 7, 7, 0]
+                } else {
+                    &[0xfb]
+                };
+                wire.reply(late);
+                let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+                let result = if read {
+                    radio.frequency().map(|_| ())
+                } else {
+                    radio.set_split(true)
+                };
+                assert!(
+                    result.is_err(),
+                    "accepted {status:x} {extra:x}, read={read}"
+                );
+                assert!(radio.set_split(false).is_err());
+                assert_eq!(radio.bus.transport.requests.len(), 1);
+                assert_eq!(radio.bus.transport.input.len(), late.len() + 6);
+            }
+        }
+    }
+}
+
+#[test]
+fn malformed_status_from_another_exchange_does_not_interrupt_a_read() {
+    let mut wire = Wire::default();
+    wire.input.extend([0xfe, 0xfe, 0xe0, 0xb2, 0xfa, 0, 0xfd]);
+    wire.input.extend([0xfe, 0xfe, 0xe1, 0xa4, 0xfb, 0, 0xfd]);
+    wire.reply(&[3, 0, 0x40, 7, 7, 0]);
+    wire.reply(&[0xfb]);
+    let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+    assert_eq!(radio.frequency().unwrap(), 7_074_000);
+    radio.set_split(true).unwrap();
+    assert_eq!(radio.next_broadcast().unwrap().from, 0xb2);
+    assert_eq!(radio.next_broadcast().unwrap().to, 0xe1);
+}
+
+#[test]
 fn rejected_set_does_not_poison_following_reads_or_accept_foreign_ack() {
     let mut wire = Wire::default();
     wire.input.extend([0xfe, 0xfe, 0xe0, 0xb2, 0xfb, 0xfd]);
