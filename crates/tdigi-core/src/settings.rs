@@ -1343,6 +1343,33 @@ mod tests {
     }
 
     #[test]
+    fn ptt_unit_variants_remain_strict_in_desktop_json() {
+        use serde_json::json;
+        for (kind, expected) in [("ic7760", TransmitPtt::Ic7760), ("vox", TransmitPtt::Vox)] {
+            let payload = json!({
+                "version": 1,
+                "swl": true,
+                "transmit": { "ptt": { "kind": kind } }
+            });
+            let settings = serde_json::from_value::<Settings>(payload).unwrap();
+            assert_eq!(settings.transmit.ptt, Some(expected));
+            let mut draft = serde_json::to_value(&settings).unwrap();
+            assert_eq!(draft["transmit"]["ptt"], json!({ "kind": kind }));
+            assert_eq!(
+                serde_json::from_value::<Settings>(draft.clone())
+                    .unwrap()
+                    .transmit,
+                settings.transmit
+            );
+            draft["transmit"]["ptt"]["port"] = json!("fixture");
+            assert!(
+                serde_json::from_value::<Settings>(draft).is_err(),
+                "{kind} accepted an unused port"
+            );
+        }
+    }
+
+    #[test]
     fn version_probe_is_strict_and_bad_documents_do_not_load() {
         let valid = "version: 1\nswl: true\n";
         assert!(Settings::parse(valid).is_ok());
