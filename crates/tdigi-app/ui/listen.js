@@ -159,7 +159,7 @@ export class ListenControls {
           event.currentTarget.reportValidity();
         } else {
           event.currentTarget.blur();
-          this.change({dialHz});
+          this.change({dialHz}, undefined, null);
         }
       }
     };
@@ -194,29 +194,38 @@ export class ListenControls {
 
   update(state) {
     if (!state) return;
-    const receiverChanged = this.receiverId !== state.listen?.receiverId || this.sessionId !== state.sessionId;
+    const receiverChanged = this.receiverId !== state.listen?.receiverId || this.sessionId !== state.sessionId
+      || this.vfoId !== state.listen?.vfoId;
     if (receiverChanged) this.requestId = 0;
+    const superseded = receiverChanged || state.listen?.sessionId !== state.sessionId || state.listenRequestId > this.requestId;
+    const rfChanged = receiverChanged || this.radioEpoch !== state.listen?.rfEpoch;
     this.requestId = Math.max(this.requestId ?? 0, state.listenRequestId ?? 0);
-    if (receiverChanged || this.radioEpoch !== state.listen?.rfEpoch) {
+    if (superseded || state.phase !== "running" || state.sessionRequested?.source === "ic7760") this.pendingSilence = null;
+    if (superseded || rfChanged || !this.live) {
+      this.listenTarget = null;
+      this.listenCommands.clear();
+    }
+    if (rfChanged) {
       this.receiverId = state.listen?.receiverId;
       this.sessionId = state.sessionId;
+      this.vfoId = state.listen?.vfoId;
       this.radioEpoch = state.listen?.rfEpoch;
       this.drag = null;
       this.preview = null;
-      this.listenTarget = null;
       this.viewTarget = null;
       this.viewCommands.clear();
-      this.listenCommands.clear();
       this.commandError = null;
     }
     for (const id of ["scope-full", "listen-toggle", "listen-settings"]) el(id).disabled = !this.live;
     for (const node of el("listen-controls").querySelectorAll("input, button, select")) node.disabled = !this.live;
     if (!this.live) {
       if (this.drag) this.cancel();
-      this.listenCommands.clear();
       this.viewCommands.clear();
       el("listen-controls").hidden = true;
       el("listen-settings").setAttribute("aria-expanded", "false");
+    } else if (this.pendingSilence && !this.listenTarget && this.radio.plan) {
+      if (this.listenCommands.busy) this.listenTarget = this.silenceTarget();
+      else this.resumeSilence();
     }
     this.writeControls();
     this.overlay();
@@ -278,7 +287,10 @@ export class ListenControls {
   }
   edge(name, hz) {
     if (!this.target || !Number.isFinite(hz)) return;
-    this.change(adjustEdgeWithinSpan(this.target.plan, name, hz, this.radio));
+    this.changeTuning(adjustEdgeWithinSpan(this.target.plan, name, hz, this.radio));
+  }
+  changeTuning({dialHz, lowHz, highHz}, viewRevision) {
+    this.change({dialHz, lowHz, highHz}, undefined, viewRevision);
   }
 
   showError(error) {
@@ -286,37 +298,88 @@ export class ListenControls {
     this.writeControls();
   }
 
-  async recoverCommand(error, queue) {
+  async recoverCommand(error, queue, change) {
     if (String(error?.code).startsWith("Stale")) {
       queue.clear();
+      if (change) this.listenTarget = this.pendingSilence && this.live ? this.silenceTarget() : null;
       try {
         this.render(await this.invoke("get_state"));
       } catch {
         // Keep the original command error visible if recovery also fails.
       }
     }
-    this.showError(error);
+    if (!change || (this.sameListener(change) && !queue.pending)) this.showError(error);
   }
 
-  change(patch, enabled, viewRevision = null) {
+  sameListener(change) {
+    const radio = this.radio;
+    return radio && radio.receiverId === change.receiverId && radio.sessionId === change.sessionId
+      && radio.sessionId === this.getState().sessionId && radio.vfoId === change.vfoId;
+  }
+
+  // A reset can discard a tune and its queued edits. Only explicit Off and
+  // zero volume survive, and neither may undo silence already in effect.
+  silenceTarget() {
+    const {off, mute} = this.pendingSilence, radio = this.radio;
+    return {...radio, enabled: radio.enabled && !off, plan: mute ? {...radio.plan, volume: 0} : radio.plan};
+  }
+
+  resumeSilence() {
+    const {failed} = this.pendingSilence, radio = this.radio;
+    const target = this.silenceTarget();
+    if (target.enabled === radio.enabled && target.plan.volume === radio.plan.volume) {
+      this.pendingSilence = null;
+      return;
+    }
+    if (failed?.code === "StaleRevision" && failed.rfEpoch === radio.rfEpoch && failed.revision === radio.revision
+        && (failed.viewRevision == null || failed.viewRevision === this.getState().scopeView?.revision)) return;
+    this.listenTarget = target;
+    this.commandError = null;
+    this.listenCommands.submit({...target, viewRevision: null});
+  }
+
+  // Keep the view guard of an unsent click unless a new absolute dial replaces it.
+  change(patch, enabled, viewRevision = this.listenCommands.pending?.viewRevision ?? null) {
     if (!this.live || !this.target?.plan) return;
-    const target = this.target;
+    const target = this.listenTarget ?? (this.pendingSilence ? this.silenceTarget() : this.radio);
     const plan = normalizeDial({...target.plan, ...patch}, this.radio);
     this.listenTarget = {...target, enabled: enabled ?? target.enabled, plan};
     this.commandError = null;
     this.overlay();
     this.writeControls();
-    this.listenCommands.submit({...this.listenTarget, rfEpoch: this.radio.rfEpoch, viewRevision});
+    const off = enabled == null ? this.pendingSilence?.off : !enabled;
+    const mute = patch.volume == null ? this.pendingSilence?.mute : patch.volume === 0;
+    // An older reply may retire only the intent it actually sent.
+    this.pendingSilence = off || mute ? {off, mute} : null;
+    this.listenCommands.submit({...this.listenTarget, rfEpoch: this.radio.rfEpoch, viewRevision,
+      combined: !!this.listenCommands.pending});
   }
 
   async sendListen(change) {
     const radio = this.radio;
-    if (!this.live || radio.receiverId !== change.receiverId || radio.sessionId !== change.sessionId || radio.rfEpoch !== change.rfEpoch) return;
+    if (!this.live || !this.sameListener(change) || radio.rfEpoch !== change.rfEpoch) return;
+    const {rfEpoch, revision} = radio, silence = this.pendingSilence;
+    if (silence && change.viewRevision != null && change.viewRevision !== this.getState().scopeView?.revision) return;
     try {
-      this.render(await this.invoke("set_listen", {request: {receiverId: radio.receiverId, sessionId: radio.sessionId,
-        vfoId: radio.vfoId, baseVfoRevision: radio.revision, rfEpoch: change.rfEpoch, baseViewRevision: change.viewRevision,
-        requestId: ++this.requestId, enabled: change.enabled, plan: change.plan}}));
-    } catch (error) { await this.recoverCommand(error, this.listenCommands); }
+      const snapshot = await this.invoke("set_listen", {request: {receiverId: radio.receiverId, sessionId: radio.sessionId,
+        vfoId: radio.vfoId, baseVfoRevision: revision, rfEpoch, baseViewRevision: change.viewRevision,
+        requestId: ++this.requestId, enabled: change.enabled, plan: change.plan}});
+      if (this.pendingSilence === silence) this.pendingSilence = null;
+      this.render(snapshot);
+    } catch (error) {
+      if (!this.sameListener(change)) return;
+      const code = error?.code;
+      if (rfEpoch === this.radio.rfEpoch) {
+        if (code === "Listen" && this.pendingSilence) this.listenCommands.clear();
+        await this.recoverCommand(error, this.listenCommands, change);
+      }
+      if (silence && this.pendingSilence === silence) {
+        // A rejected band change can end StaleSession without changing the RF epoch.
+        if (!silence.failed && (code === "StaleRevision" || code === "StaleSession" || (code === "Listen" && change.combined))) {
+          silence.failed = {code, rfEpoch, revision, viewRevision: change.viewRevision};
+        } else this.pendingSilence = null;
+      }
+    }
   }
 
   setView(view, source = this.scope.frame) {
@@ -415,7 +478,7 @@ export class ListenControls {
     if (now - drag.lastSent >= 50) {
       drag.lastSent = now;
       if (drag.finalView) this.setView(drag.finalView, drag.source);
-      else if (this.preview && withinSpan(this.preview, this.radio)) this.change(this.preview, undefined, drag.viewRevision);
+      else if (this.preview && withinSpan(this.preview, this.radio)) this.changeTuning(this.preview, drag.viewRevision);
     }
   }
 
@@ -429,7 +492,7 @@ export class ListenControls {
     this.preview = null;
     if (this.plot.hasPointerCapture(event.pointerId)) this.plot.releasePointerCapture(event.pointerId);
     if (drag.moved && drag.kind === "pan" && drag.finalView) this.setView(drag.finalView, drag.source);
-    else if (drag.moved && preview) this.change(preview, undefined, drag.viewRevision);
+    else if (drag.moved && preview) this.changeTuning(preview, drag.viewRevision);
     else if (!drag.moved && drag.kind === "pan") {
       // A click from an obsolete viewport must not select an unrelated RF bin.
       if ((this.scope.frame?.viewRevision ?? 0) !== drag.viewRevision) return;
