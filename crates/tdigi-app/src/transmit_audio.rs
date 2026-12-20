@@ -293,9 +293,19 @@ mod tests {
 
         let listed = output_devices();
         let samples = vec![0.0; 1200];
-        for id in ["alsa:tdigi_solo:CARD=USB", "alsa:tdigi_dual:CARD=USB,DEV=0"] {
-            assert!(listed.iter().any(|(found, _)| found == id), "{listed:?}");
-            let format = output::resolve(id).unwrap().preferred;
+        for (id, listed_id) in [
+            ("alsa:tdigi_solo:CARD=USB", "alsa:tdigi_solo:CARD=USB"),
+            (
+                "alsa:tdigi_dual:CARD=USB,DEV=0",
+                "alsa:tdigi_dual:CARD=USB,DEV=0",
+            ),
+            ("alsa:tdigi_dual:DUAL,0", "alsa:tdigi_dual:CARD=DUAL,DEV=0"),
+        ] {
+            assert!(
+                listed.iter().any(|(found, _)| found == listed_id),
+                "{listed:?}"
+            );
+            let format = output::resolve(listed_id).unwrap().preferred;
             let speaker = CpalSink::open(false, id.into()).unwrap();
             assert_eq!(speaker.stats().rate_hz, format.sample_rate());
             drop(speaker);

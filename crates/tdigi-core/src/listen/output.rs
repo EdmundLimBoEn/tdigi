@@ -59,27 +59,29 @@ fn device(id: &str) -> Result<Option<cpal::Device>> {
     if id == "default" {
         return Ok(host.default_output_device());
     }
-    let Ok(id) = id.parse::<cpal::DeviceId>() else {
+    let Ok(mut id) = id.parse::<cpal::DeviceId>() else {
         return Ok(None);
     };
-    let mut exact = host
+    // A hint may have separate input and output entries with the same ID.
+    // CPAL resolves a positional ALSA alias to the first one, in either direction.
+    let devices: Vec<_> = host
         .devices()?
-        .filter(|device| device.id().ok().as_ref() == Some(&id))
-        .peekable();
-    if exact.peek().is_some() {
-        return Ok(exact.find(DeviceTrait::supports_output));
-    }
+        .filter_map(|device| Some((device.id().ok()?, device)))
+        .collect();
 
-    // Keep positional ALSA aliases such as hw:USB,0. CPAL also adds DEV=0 to
-    // named IDs, which can turn a missing output into a different device.
-    if id
-        .id()
-        .split_once(':')
-        .is_some_and(|(_, args)| !args.is_empty() && !args.contains('='))
+    // Adding DEV=0 to an absent named hint can open a different PCM.
+    if !devices.iter().any(|(key, _)| *key == id)
+        && id
+            .id()
+            .split_once(':')
+            .is_some_and(|(_, args)| !args.is_empty() && !args.contains('='))
+        && let Some(alias) = host.device_by_id(&id)
     {
-        return Ok(host.device_by_id(&id).filter(DeviceTrait::supports_output));
+        id = alias.id()?;
     }
-    Ok(None)
+    Ok(devices
+        .into_iter()
+        .find_map(|(key, device)| (key == id && device.supports_output()).then_some(device)))
 }
 
 pub struct PlaybackDevice {

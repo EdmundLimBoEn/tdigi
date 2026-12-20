@@ -129,10 +129,19 @@ namehint.pcm.0 "tdigi_solo:CARD=USB|Test output|IOIDOutput"
 namehint.pcm.1 "tdigi_dual:CARD=USB|Test input|IOIDInput"
 namehint.pcm.2 "tdigi_dual:CARD=USB,DEV=0|Test output|IOIDOutput"
 namehint.pcm.3 "tdigi_dual:CARD=OTHER,DEV=0|Another output|IOIDOutput"
+namehint.pcm.4 "tdigi_dual:CARD=DUAL,DEV=0|Microphone|IOIDInput"
+namehint.pcm.5 "tdigi_dual:CARD=DUAL,DEV=0|Speaker|IOIDOutput"
 "#,
     )
     .unwrap();
-    for id in ["alsa:tdigi_dual:USB,0", "alsa:tdigi_dual:CARD=USB,DEV=0"] {
+    for id in [
+        "alsa:tdigi_dual:USB,0",
+        "alsa:tdigi_dual:CARD=USB,DEV=0",
+        "alsa:tdigi_dual:OTHER",
+        "alsa:tdigi_dual:CARD=DUAL,DEV=0",
+        "alsa:tdigi_dual:DUAL,0",
+        "alsa:tdigi_dual:DUAL",
+    ] {
         assert_eq!(read(&["--audio-output-info", id])["rate"], 48_000);
     }
     // A missing or input-only named device must not turn into a different output.
