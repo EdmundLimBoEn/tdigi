@@ -1006,7 +1006,7 @@ impl Session {
         }
         let progress = Arc::new(SessionProgress::new(slices));
         let configs = slices.to_vec();
-        let slices = Self::build_slices(
+        let mut slices = Self::build_slices(
             source.info(),
             source.lower_sideband(),
             is_audio,
@@ -1015,6 +1015,11 @@ impl Session {
             depth,
             cancel,
         )?;
+        if source.has_unverified_retune() {
+            for (slice, _) in &mut slices {
+                slice.paused = Some(SlicePhase::CentreUnverified);
+            }
+        }
         Ok(Self {
             progress,
             configs,
