@@ -171,10 +171,12 @@ case "$1" in
       echo '120006  -5  0.0 1200 C  DATA00000001         3   '
       echo '120006  -5  0.0 1500 C  2URtg4DOPiD1         3   '
       echo '120006  -5  0.0 1800 C  2URtg4DOPiD1         ?   '
-      echo '<DecodeFinished>   3'
+      echo '120006  -5  0.0 2100 C  DATA00000002         3   '
+      echo '<DecodeFinished>   4'
     fi ;;
   *) case "$3" in
     DATA00000001) echo '{"kind":4,"message":"CQ K1ABC FN42","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+    DATA00000002) echo '{"kind":0,"message":"CQ W1AW FN31","compound":"or4tn/p","from":"","to":"","command":"","extra":"","checksum":0,"cq":true}' ;;
     2URtg4DOPiD1) echo '{"kind":0,"message":"K1ABC: @ALLCALL CQ DX FN42 ","compound":"K1ABC","from":"","to":"","command":"","extra":"","checksum":0,"cq":true}' ;;
     *) exit 1 ;;
   esac ;;
@@ -188,19 +190,23 @@ esac
 source: {type: file, path: slot.iq, format: s16le, rate: 12000, freq_hz: 14078000, start_utc: "2026-12-04T12:00:06Z"}
 slices: [{name: js8, mode: JS8Turbo, offset_hz: 0, decoder: js8call}]
 "#).unwrap();
-    let output = tdigi("replay")
-        .current_dir(dir.path())
-        .env("TDIGI_JS8", &helper)
-        .env("TDIGI_JS8_TEXT", &helper)
-        .args(["--config", "replay.yaml", "--awards-adif", "log.adi"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let text = String::from_utf8(output.stdout).unwrap();
+    let run = |flags: &[&str]| {
+        let output = tdigi("replay")
+            .current_dir(dir.path())
+            .env("TDIGI_JS8", &helper)
+            .env("TDIGI_JS8_TEXT", &helper)
+            .args(["--config", "replay.yaml", "--awards-adif", "log.adi"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let text = run(&[]);
     let rows: Vec<_> = text
         .lines()
         .map(|line| {
@@ -215,7 +221,23 @@ slices: [{name: js8, mode: JS8Turbo, offset_hz: 0, decoder: js8call}]
         [
             ("1200", "award=unknown"),
             ("1500", "award=confirmed"),
-            ("1800", "award=unknown")
+            ("1800", "award=unknown"),
+            ("2100", "award=new_entity")
+        ]
+    );
+    let combined = run(&["--dx-info"]);
+    let fields: Vec<_> = combined
+        .lines()
+        .map(|line| line.split_once(" call=").unwrap().1)
+        .collect();
+    let unknown = " dxcc= prefix= distance_km= bearing_deg= approx=false award=unknown";
+    assert_eq!(
+        fields,
+        [
+            unknown,
+            "K1ABC dxcc=United_States prefix=K distance_km= bearing_deg= approx=true award=confirmed",
+            unknown,
+            "OR4TN/P dxcc=Antarctica prefix=CE9 distance_km= bearing_deg= approx=true award=new_entity",
         ]
     );
 }

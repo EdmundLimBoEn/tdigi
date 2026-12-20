@@ -29,12 +29,18 @@ fn band(dial_hz: i64, df_hz: u32) -> Option<&'static str> {
     .then_some(band)
 }
 
+// JS8 free text can resemble an FT8 exchange without identifying its sender.
+pub(super) fn js8_sender(decode: &Decode) -> Option<&str> {
+    let meta = decode.js8.as_ref()?;
+    let sender = meta.sender.as_deref()?;
+    (meta.complete && !decode.low_confidence && valid_call(sender)).then(|| sender.trim())
+}
+
 pub(super) fn label(
     index: &AwardIndex,
     countries: &CountryFile,
     decode: &Decode,
 ) -> Option<&'static str> {
-    // JS8 free text can resemble an FT8 exchange without identifying its sender.
     let parsed;
     let (sender, mode) = match decode.mode {
         Mode::Ft8 | Mode::Ft4 => {
@@ -48,14 +54,7 @@ pub(super) fn label(
                 },
             )
         }
-        mode if mode.js8_speed().is_some() => {
-            let meta = decode.js8.as_ref()?;
-            let sender = meta.sender.as_deref()?;
-            if !meta.complete || decode.low_confidence || !valid_call(sender) {
-                return None;
-            }
-            (sender, "JS8")
-        }
+        mode if mode.js8_speed().is_some() => (js8_sender(decode)?, "JS8"),
         _ => return None,
     };
     let code = countries.lookup(sender)?.dxcc_code?;

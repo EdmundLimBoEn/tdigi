@@ -149,12 +149,12 @@ impl ModeArg {
 }
 
 fn dx_suffix(
-    message: &str,
+    message: Option<&str>,
     sender: Option<&str>,
     own_grid: &str,
     countries: &CountryFile,
 ) -> String {
-    let parsed = parse_message(message);
+    let parsed = message.and_then(parse_message);
     let info = parsed
         .as_ref()
         .map(|m| m.sender.as_str())
@@ -324,12 +324,15 @@ fn run(cli: Cli) -> Result<()> {
         };
         let mut text = String::new();
         if dx_enabled {
-            text = dx_suffix(
-                &decode.message,
-                decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                &own_grid,
-                countries,
-            );
+            let (message, sender) = if awards.is_some() && decode.mode.js8_speed().is_some() {
+                (None, awards::js8_sender(decode))
+            } else {
+                (
+                    Some(decode.message.as_str()),
+                    decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
+                )
+            };
+            text = dx_suffix(message, sender, &own_grid, countries);
         }
         if let Some(index) = &awards {
             text.push_str(" award=");
@@ -577,7 +580,7 @@ mod tests {
         assert!(replay.common.disable_modes[0].matches(Mode::Js8Fast));
         assert!(replay.common.dx_info);
         let countries = CountryFile::bundled();
-        let suffix = dx_suffix("CQ 9V1/K0EDL OJ11", None, "OJ11", &countries);
+        let suffix = dx_suffix(Some("CQ 9V1/K0EDL OJ11"), None, "OJ11", &countries);
         assert!(suffix.contains("dxcc=Singapore"), "{suffix}");
         assert!(suffix.contains("approx=false"), "{suffix}");
         assert!(suffix.contains("distance_km=0"), "{suffix}");
