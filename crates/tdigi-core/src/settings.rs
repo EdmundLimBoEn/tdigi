@@ -646,15 +646,23 @@ impl Settings {
     }
 
     pub fn set_band(&mut self, source: Source, meters: u16) -> Result<()> {
+        self.set_band_mode(source, meters, None)
+    }
+
+    pub fn set_band_mode(
+        &mut self,
+        source: Source,
+        meters: u16,
+        focus: Option<Mode>,
+    ) -> Result<()> {
         let mut next = self.clone();
         if !source.is_live() {
             return Err("Band presets require a live source".into());
         }
         next.receive_plan = Some(if matches!(source, Source::WebSdr { .. }) {
-            ReceivePlan::Kiwi {
-                meters,
-                focus: None,
-            }
+            ReceivePlan::Kiwi { meters, focus }
+        } else if focus.is_some() {
+            return Err("Mode tuning requires a KiwiSDR source.".into());
         } else {
             ReceivePlan::Band { meters }
         });
@@ -662,6 +670,23 @@ impl Settings {
         next.normalize_validate()?;
         *self = next;
         Ok(())
+    }
+
+    fn kiwi_passband(&self, rate: u32) -> (i64, i64) {
+        let edge = crate::source::kiwi::filter_edge(rate);
+        // The transport expands only the default pair when it learns the rate.
+        let (low, high) = match self.source {
+            Some(Source::WebSdr {
+                low_cut_hz,
+                high_cut_hz,
+                ..
+            }) if (low_cut_hz, high_cut_hz) != (-5_000, 5_000) => (
+                i64::from(low_cut_hz).max(-edge),
+                i64::from(high_cut_hz).min(edge),
+            ),
+            _ => (-edge, edge),
+        };
+        (low + 500, high - 500)
     }
 
     pub fn kiwi_slices(
@@ -696,22 +721,36 @@ impl Settings {
                     .into(),
             );
         }
+        let (cut_low, cut_high) = self.kiwi_passband(rate);
+        let cannot_fit = || {
+            format!(
+                "The KiwiSDR filter cannot fit {focus}. Widen the filter cuts or choose another mode."
+            )
+        };
         if !digital.iter().any(|entry| entry.0 == focus) {
-            let (name, fallback) = match focus {
-                Mode::Cw => ("cw", band.cw_hz - bands::CW_AUDIO_HZ),
-                Mode::Rtty => ("rtty", band.text_dials().0),
-                Mode::Olivia => ("olivia", band.text_dials().1),
-                Mode::Psk31 => ("psk31", band.text_dials().2),
+            // Use the CW search window and the tuned text receivers' tones.
+            let (name, fallback, audio_low, audio_high) = match focus {
+                Mode::Cw => ("cw", band.cw_hz - bands::CW_AUDIO_HZ, 350, 1_100),
+                Mode::Rtty => ("rtty", band.text_dials().0, 1_415, 1_585),
+                Mode::Olivia => ("olivia", band.text_dials().1, 1_250, 1_750),
+                Mode::Psk31 => ("psk31", band.text_dials().2, 1_500, 1_500),
                 _ => return Err(unavailable.into()),
             };
-            let center = dial(focus, Some(fallback)).ok_or(unavailable)?;
+            let dial = dial(focus, Some(fallback)).ok_or(unavailable)?;
+            let min_offset = cut_low - audio_low;
+            let max_offset = cut_high - audio_high;
+            if min_offset > max_offset {
+                return Err(cannot_fit().into());
+            }
+            let offset_hz = 0_i64.clamp(min_offset, max_offset);
+            crate::slice::validate_channel(rate, offset_hz)?;
             return Ok((
-                center,
+                dial - offset_hz,
                 vec![Slice {
                     name: name.into(),
                     mode: focus,
                     decoder: name.into(),
-                    offset_hz: 0,
+                    offset_hz,
                 }],
             ));
         }
@@ -720,18 +759,19 @@ impl Settings {
             .find(|entry| entry.0 == focus)
             .and_then(|entry| entry.1)
             .ok_or(unavailable)?;
-        // Reserve 500 Hz inside each Kiwi filter edge. The USB converter
-        // also needs 500 Hz above the 3 kHz audio band for its transition.
-        let half = crate::source::kiwi::filter_edge(rate) - 500;
-        let mut low = primary;
         let width = |mode| if mode == Mode::Js8 { 2000 } else { 3000 };
+        let bandwidth = cut_high - cut_low;
+        if width(focus) > bandwidth {
+            return Err(cannot_fit().into());
+        }
+        let mut low = primary;
         let mut high = primary + width(focus);
         let mut slices = Vec::new();
         for (mode, freq, name, decoder) in digital {
             let Some(freq) = freq else { continue };
             let next_low = low.min(freq);
             let next_high = high.max(freq + width(mode));
-            if next_high - next_low > 2 * half {
+            if next_high - next_low > bandwidth {
                 continue;
             }
             low = next_low;
@@ -745,9 +785,11 @@ impl Settings {
                 });
             }
         }
-        let center = (low + high) / 2;
+        // Every center from high - cut_high to low - cut_low fits the selected RF span.
+        let center = (high - cut_high).midpoint(low - cut_low);
         for slice in &mut slices {
             slice.offset_hz -= center;
+            crate::slice::validate_channel(rate, slice.offset_hz)?;
         }
         slices.sort_by_key(|slice| slice.mode != focus);
         Ok((center, slices))
@@ -1496,6 +1538,217 @@ mod tests {
             std::path::absolute(input_dir.join("../demo-iq/sample.cf32")).unwrap()
         );
         assert!(path.is_absolute());
+    }
+
+    fn kiwi_with_cuts(low_cut_hz: i32, high_cut_hz: i32) -> Settings {
+        Settings {
+            source: Some(Source::WebSdr {
+                url: "ws://primary.example".into(),
+                extra_slices: Vec::new(),
+                allow_shared_receiver: false,
+                password: None,
+                callsign: String::new(),
+                rate: 12_000,
+                freq_hz: 14_078_500,
+                low_cut_hz,
+                high_cut_hz,
+                opted_in: true,
+            }),
+            receive_plan: Some(ReceivePlan::Kiwi {
+                meters: 20,
+                focus: None,
+            }),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn kiwi_custom_cuts_fit_the_focus_before_companions() {
+        use Mode::{Ft4, Ft8, Js8};
+        let ft8 = (Ft8, 14_074_000);
+        let ft4 = (Ft4, 14_080_000);
+        let js8 = (Js8, 14_078_000);
+        for (low, high, focus, center, expected) in [
+            (0, 4_000, Ft8, 14_073_500, vec![ft8]),
+            (-5_000, -1_000, Ft4, 14_084_500, vec![ft4]),
+            (2_000, 5_000, Js8, 14_075_500, vec![js8]),
+            (-3_500, 4_500, Ft8, 14_076_500, vec![ft8, js8]),
+            (-3_500, 4_500, Ft4, 14_080_000, vec![ft4, js8]),
+            (i32::MIN, i32::MAX, Ft8, 14_078_500, vec![ft8, ft4, js8]),
+        ] {
+            let (actual, slices) = kiwi_with_cuts(low, high)
+                .kiwi_slices(20, Some(focus), 12_000, true)
+                .unwrap();
+            assert_eq!(actual, center, "{low}..{high} {focus}");
+            let dials: Vec<_> = slices
+                .iter()
+                .map(|s| (s.mode, actual + s.offset_hz))
+                .collect();
+            assert_eq!(dials, expected, "{low}..{high} {focus}");
+            for s in slices {
+                let width = if s.mode == Js8 { 2_000 } else { 3_000 };
+                assert!(s.offset_hz >= i64::from(low).max(-5_000) + 500);
+                assert!(s.offset_hz + width <= i64::from(high).min(5_000) - 500);
+                crate::slice::validate_channel(12_000, s.offset_hz).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn kiwi_custom_cuts_reject_an_impossible_focus_but_leave_explicit_slices_alone() {
+        for (low, high) in [
+            (0, 3_500),
+            (0, 3_999),
+            (1_001, i32::MAX),
+            (i32::MIN, -1_001),
+            (i32::MAX, i32::MIN),
+        ] {
+            let error = kiwi_with_cuts(low, high).runtime().unwrap_err().to_string();
+            assert!(
+                error.contains("KiwiSDR filter") && error.contains("FT8"),
+                "{error}"
+            );
+        }
+        let mut settings = kiwi_with_cuts(0, 3_500);
+        settings.receive_plan = Some(ReceivePlan::Explicit {
+            slices: vec![Slice {
+                name: "manual".into(),
+                mode: Mode::Ft8,
+                decoder: "jt9".into(),
+                offset_hz: -4_500,
+            }],
+        });
+        let config = settings.runtime().unwrap();
+        assert_eq!(config.source.rate_and_center(), (12_000, 14_078_500));
+        assert_eq!(config.slices[0].name, "manual");
+        assert_eq!(config.slices[0].offset_hz, -4_500);
+    }
+
+    #[test]
+    fn kiwi_custom_cuts_preserve_the_rate_dependent_default_pair_only() {
+        let defaults = kiwi_with_cuts(-5_000, 5_000);
+        let fixed = kiwi_with_cuts(-5_000, 4_999);
+        for rate in [12_000, 16_400, 16_450, 20_250, 24_000, 48_000, 3_200_000] {
+            let (center, slices) = defaults.kiwi_slices(30, None, rate, true).unwrap();
+            // The 13 kHz span from JS8 through FT4 first fits at 16,450 S/s.
+            let wide = rate >= 16_450;
+            assert_eq!(center, if wide { 10_136_500 } else { 10_139_500 });
+            assert_eq!(slices.len(), if wide { 3 } else { 2 });
+            assert_eq!(center + slices[0].offset_hz, 10_136_000);
+            assert_eq!(center + slices[1].offset_hz, 10_140_000);
+            let (without_js8, ft) = defaults.kiwi_slices(30, None, rate, false).unwrap();
+            assert_eq!(without_js8, center);
+            assert_eq!(ft.len(), 2);
+            let (center, slices) = fixed.kiwi_slices(30, None, rate, true).unwrap();
+            assert_eq!(center, 10_139_500);
+            assert_eq!(slices.len(), 2);
+        }
+    }
+
+    #[test]
+    fn kiwi_custom_cuts_replan_the_primary_and_extras_at_their_own_rates() {
+        use crate::source::multi_kiwi::MultiKiwiSource;
+        let mut settings = Settings::parse(
+            r#"
+version: 1
+swl: true
+source:
+  type: web_sdr
+  url: ws://primary.example
+  rate: 24000
+  freq_hz: 14074000
+  opted_in: true
+  low_cut_hz: -6000
+  high_cut_hz: 4000
+  extra_slices:
+    - url: ws://extra.example
+      center_hz: 7047500
+      slices: [{name: ft4, mode: FT4, decoder: jt9, offset_hz: 0}]
+receive_plan: {kind: kiwi, meters: 20, focus: FT8}
+working_frequencies:
+  - {region: 3, meters: 20, mode: JS8, dial_hz: 14078000, enabled: false}
+"#,
+        )
+        .unwrap();
+        for (rate, center, offsets) in [
+            (24_000, 14_079_500, vec![-5_500, 500]),
+            (12_000, 14_076_000, vec![-2_000]),
+        ] {
+            let Some(Source::WebSdr {
+                rate: primary_rate, ..
+            }) = &mut settings.source
+            else {
+                panic!()
+            };
+            *primary_rate = rate;
+            let config = settings.runtime().unwrap();
+            let multi = MultiKiwiSource::from_config(&config.source, &config.slices).unwrap();
+            let [primary, extra] = multi.plans() else {
+                panic!()
+            };
+            for plan in [primary, extra] {
+                assert_eq!(
+                    (plan.receiver.low_cut_hz, plan.receiver.high_cut_hz),
+                    (-6_000, 4_000)
+                );
+            }
+            assert_eq!(primary.receiver.dial_hz, center);
+            assert_eq!(
+                primary
+                    .slices
+                    .iter()
+                    .map(|s| s.offset_hz)
+                    .collect::<Vec<_>>(),
+                offsets
+            );
+            assert_eq!(center + primary.slices[0].offset_hz, 14_074_000);
+            assert_eq!(extra.receiver.dial_hz, 14_082_000);
+            assert_eq!(extra.slices.len(), 1);
+            assert_eq!(extra.slices[0].mode, Mode::Ft4);
+            assert_eq!(
+                extra.receiver.dial_hz + extra.slices[0].offset_hz,
+                14_080_000
+            );
+        }
+        let Some(Source::WebSdr {
+            rate,
+            low_cut_hz,
+            high_cut_hz,
+            ..
+        }) = &mut settings.source
+        else {
+            panic!()
+        };
+        // The 24 kHz primary can use the full 4.5 kHz, but the extra clips at +5 kHz.
+        *rate = 24_000;
+        *low_cut_hz = 1_500;
+        *high_cut_hz = 6_000;
+        let error = settings.runtime().unwrap_err().to_string();
+        assert!(
+            error.contains("KiwiSDR filter") && error.contains("FT4"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn kiwi_custom_cuts_keep_cw_and_text_tones_inside_the_filter() {
+        let settings = kiwi_with_cuts(-3_500, -1_000);
+        for (mode, dial, offset) in [
+            (Mode::Cw, 14_059_300, -2_600),
+            (Mode::Rtty, 14_083_000, -3_085),
+            (Mode::Olivia, 14_107_000, -3_250),
+            (Mode::Psk31, 14_070_000, -3_000),
+        ] {
+            let (center, slices) = settings.kiwi_slices(20, Some(mode), 12_000, false).unwrap();
+            assert_eq!(slices[0].offset_hz, offset);
+            assert_eq!(center + offset, dial);
+        }
+        // The CW tones would fit, but the USB converter cannot start above +2.5 kHz.
+        assert!(
+            kiwi_with_cuts(2_500, 5_000)
+                .kiwi_slices(20, Some(Mode::Cw), 12_000, false)
+                .is_err()
+        );
     }
 
     #[test]

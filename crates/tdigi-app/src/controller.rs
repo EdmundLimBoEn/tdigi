@@ -1433,15 +1433,10 @@ impl Controller {
         }
         let mut candidate = inner.settings.clone();
         let source = old.source_at(rate, band.center_hz, 0, None)?;
+        // A narrow Kiwi filter can fit the requested mode but exclude FT8.
         candidate
-            .set_band(source, band.meters)
+            .set_band_mode(source, band.meters, focus)
             .map_err(settings_error)?;
-        if let Some(mode) = focus {
-            let Some(ReceivePlan::Kiwi { focus, .. }) = &mut candidate.receive_plan else {
-                return Err(settings_error("Mode tuning requires a KiwiSDR source."));
-            };
-            *focus = Some(mode);
-        }
         let applied = old.with_settings(&candidate)?;
         Ok((applied, candidate))
     }

@@ -713,6 +713,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | websdr.freq_offset | Receiver frequency offset changed or is invalid. Reconnect to check tuning. |
 | websdr.tune | Listen / Listen on {mode} (not "Tune": the SWL rule bans TX/Tune/PTT controls and the smoke test treats them as transmit controls) |
 | websdr.mode | No enabled frequency for this mode. Check Working Frequencies or choose another band. |
+| websdr.filter | The KiwiSDR filter cannot fit {focus}. Widen the filter cuts or choose another mode. |
 | websdr.js8 | JS8Call needs the js8 and tdigi-js8-text helpers. Install both and restart TDIGI. |
 | websdr.controls | Use a band or mode button to tune this receiver. |
 | websdr.source | Choose a KiwiSDR source for this plan. |
