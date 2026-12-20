@@ -1,6 +1,8 @@
 //! Receive-only software VFO and speaker PCM. Independent of decoder DSP.
 mod audio;
 mod dsp;
+#[cfg(feature = "audio-output")]
+pub mod output;
 
 pub use audio::{AudioSink, AudioSinkStats, NullSink, WavSink, WriteReport};
 pub use dsp::Demodulator;
