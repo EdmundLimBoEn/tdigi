@@ -751,9 +751,19 @@ fn clock_sync() -> &'static str {
 }
 
 #[cfg(feature = "audio-output")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TransmitTarget {
+    pub mode: tdigi_core::decoder::Mode,
+    pub dial_hz: u64,
+    pub config_revision: u64,
+    pub session_id: u64,
+    pub rf_epoch: u64,
+}
+
+#[cfg(feature = "audio-output")]
 pub struct TransmitContext {
     pub settings: Settings,
-    pub dial_hz: u64,
+    pub target: TransmitTarget,
     pub provider: Option<Arc<dyn tdigi_core::radio::interfaces::PttProvider>>,
     pub receiver_cancel: Cancel,
     pub encoder: PathBuf,
@@ -766,82 +776,101 @@ impl Controller {
         revision: u64,
         mode: tdigi_core::decoder::Mode,
     ) -> Result<TransmitContext, CommandError> {
+        use tdigi_core::{
+            session::SlicePhase, source::multi_kiwi::ConnectionPhase, transmit::text,
+        };
+
         let inner = self.0.lock().unwrap();
+        let state = &inner.state;
+        let unavailable = || CommandError::new("Transmit", text::RECEIVER_UNAVAILABLE, None);
         if inner.closing
-            || inner.state.config_revision != revision
-            || inner.state.phase != Phase::Running
-            || inner.state.retuning
-            || inner.state.decoding_paused
-            || inner.state.session_revision != Some(inner.state.plan_revision)
-            || !inner
-                .state
-                .session_requested
-                .as_ref()
-                .is_some_and(|request| {
-                    request.live
-                        && request
-                            .slices
-                            .iter()
-                            .any(|slice| slice.mode == mode.to_string() && slice.decoder_available)
-                })
+            || state.config_revision != revision
+            || state.phase != Phase::Running
+            || state.retuning
+            || state.decoding_paused
+            || state.session_revision != Some(state.plan_revision)
             || inner.writing_settings
             || inner.probe.is_some()
         {
-            return Err(CommandError::new(
-                "Transmit",
-                tdigi_core::transmit::text::RECEIVER_UNAVAILABLE,
-                None,
-            ));
+            return Err(unavailable());
         }
         let cancel = inner
             .cancel
             .clone()
             .filter(|cancel| !cancel.is_cancelled())
-            .ok_or_else(|| {
-                CommandError::new(
-                    "Transmit",
-                    tdigi_core::transmit::text::RECEIVER_UNAVAILABLE,
-                    None,
-                )
-            })?;
-        let encoder = inner
-            .state
-            .effective
-            .as_ref()
-            .map(|effective| effective.decoder_path.clone())
-            .ok_or_else(|| {
-                CommandError::new(
-                    "Transmit",
-                    tdigi_core::transmit::text::RECEIVER_UNAVAILABLE,
-                    None,
-                )
-            })?;
-        let effective = inner.state.effective.as_ref().unwrap();
+            .ok_or_else(unavailable)?;
+        let effective = state.effective.as_ref().ok_or_else(unavailable)?;
+        let request = state.session_requested.as_ref().ok_or_else(unavailable)?;
         let dial = effective.dial_hz;
+        let primary = request.slices.first().ok_or_else(unavailable)?;
+        if !request.live
+            || request.source != effective.source
+            || request.dial_hz != dial
+            || primary.dial_hz != dial
+            || !primary.decoder_available
+        {
+            return Err(unavailable());
+        }
+        if !mode.is_jt9() {
+            return Err(CommandError::new("Transmit", text::UNSUPPORTED_MODE, None));
+        }
+        // Multi-Kiwi flattens several independent receivers into one slice list.
+        // Only the primary socket and its current connection can authorize TX.
+        let (receiver, rf_epoch) = if state.kiwi_slices.is_empty() {
+            (
+                "default",
+                state.listen.as_ref().map_or(0, |vfo| vfo.rf_epoch),
+            )
+        } else {
+            let primary = state
+                .kiwi_slices
+                .get(&0)
+                .filter(|primary| {
+                    primary.phase == ConnectionPhase::Connected
+                        && primary.center_hz == effective.center_hz
+                })
+                .ok_or_else(unavailable)?;
+            ("kiwi1", primary.attempt)
+        };
+        let mode_name = mode.to_string();
+        if !request.slices.iter().any(|slice| {
+            slice.decoder_available
+                && slice.dial_hz == dial
+                && slice.mode == mode_name
+                && (receiver == "default" || slice.name.starts_with("kiwi1-"))
+                && state.slice_states.get(&slice.name).is_some_and(|capture| {
+                    capture.phase == SlicePhase::Capturing
+                        && capture.receiver_id == receiver
+                        && capture.session_id == state.session_id
+                        && capture.rf_epoch == rf_epoch
+                        && capture.dial_hz == dial
+                        && capture.mode == mode
+                })
+        }) {
+            return Err(unavailable());
+        }
         if effective.source == "ic7760" && effective.center_hz != dial {
-            return Err(CommandError::new(
-                "Transmit",
-                tdigi_core::transmit::text::BAND_UNAVAILABLE,
-                None,
-            ));
+            return Err(CommandError::new("Transmit", text::BAND_UNAVAILABLE, None));
         }
         if !tdigi_core::settings::transmit_band_allowed(
             inner.settings.station.iaru_region,
             dial,
             inner.settings.transmit.offset_hz,
         ) {
-            return Err(CommandError::new(
-                "Transmit",
-                tdigi_core::transmit::text::BAND_UNAVAILABLE,
-                None,
-            ));
+            return Err(CommandError::new("Transmit", text::BAND_UNAVAILABLE, None));
         }
         Ok(TransmitContext {
             settings: inner.settings.clone(),
-            dial_hz: dial as u64,
+            target: TransmitTarget {
+                mode,
+                dial_hz: dial as u64,
+                config_revision: revision,
+                session_id: state.session_id,
+                rf_epoch,
+            },
             provider: inner.ptt_provider.clone(),
             receiver_cancel: cancel,
-            encoder,
+            encoder: effective.decoder_path.clone(),
         })
     }
 
@@ -2469,25 +2498,46 @@ mod tests {
     }
 
     #[cfg(feature = "audio-output")]
-    #[test]
-    fn transmit_context_requires_current_live_receiver_and_mode() {
-        use tdigi_core::decoder::Mode;
+    fn transmit_receiver(source: &'static str) -> Controller {
+        use tdigi_core::radio::{
+            ic7760::{ADDRESS, Ic7760, Ic7760PttProvider, SharedRadio, simulator::Simulator},
+            interfaces::PttKind,
+        };
         let controller = Controller::default();
-        assert!(controller.transmit_context(0, Mode::Ft8).is_err());
-        let cancel = Cancel::new();
+        let rate_hz = if source == "rtlTcp" { 240_000 } else { 12_000 };
         {
             let mut inner = controller.0.lock().unwrap();
-            inner.cancel = Some(cancel.clone());
+            inner.cancel = Some(Cancel::new());
+            inner.settings.station.call = "K0EDL".into();
+            inner.settings.transmit.enabled = true;
+            inner.settings.transmit.output_device = "simulated".into();
+            inner.settings.transmit.ptt = Some(tdigi_core::settings::TransmitPtt::Ic7760);
+            let radio = SharedRadio::new(Ic7760::new(Simulator::default(), ADDRESS));
+            inner.ptt_provider = Some(Arc::new(Ic7760PttProvider::new(radio, PttKind::Cat)));
             inner.state.phase = Phase::Running;
+            inner.state.session_id = 3;
             inner.state.config_revision = 7;
+            inner.state.slice_states.insert(
+                "ft8".into(),
+                SliceState {
+                    slice: "ft8".into(),
+                    mode: tdigi_core::decoder::Mode::Ft8,
+                    phase: tdigi_core::session::SlicePhase::Capturing,
+                    receiver_id: "default".into(),
+                    session_id: 3,
+                    rf_epoch: 0,
+                    dial_hz: 14_074_000,
+                    offset_hz: Some(0),
+                },
+            );
             inner.state.plan_revision = 2;
             inner.state.session_revision = Some(2);
             inner.state.session_requested = Some(Requested {
-                source: "ic7760",
-                live: true,
+                source,
+                live: source != "file",
                 direct_sampling: false,
                 label: "test".into(),
-                rate_hz: 12_000,
+                rate_hz,
                 center_hz: 14_074_000,
                 offset_hz: 0,
                 dial_hz: 14_074_000,
@@ -2506,25 +2556,269 @@ mod tests {
                 decoder_fallback: None,
             });
             inner.state.effective = Some(Effective {
-                source: "ic7760",
+                source,
                 config_path: None,
                 readback: "driver",
                 timing_source: "hostArrivalUtc",
                 gain_db: None,
-                rate_hz: 12_000,
+                rate_hz,
                 center_hz: 14_074_000,
                 offset_hz: 0,
                 dial_hz: 14_074_000,
-                decoder_path: PathBuf::from("jt9"),
+                decoder_path: PathBuf::new(),
             });
         }
+        controller
+    }
+
+    #[cfg(feature = "audio-output")]
+    #[test]
+    fn transmit_context_requires_current_live_receiver_and_mode() {
+        use crate::transmit_session::TxSession;
+        use tdigi_core::decoder::Mode;
+        assert!(
+            Controller::default()
+                .transmit_context(0, Mode::Ft8)
+                .is_err()
+        );
+        let controller = transmit_receiver("ic7760");
         assert!(controller.transmit_context(6, Mode::Ft8).is_err());
         assert!(controller.transmit_context(7, Mode::Ft4).is_err());
         let context = controller.transmit_context(7, Mode::Ft8).unwrap();
         assert!(!context.receiver_cancel.is_cancelled());
-        cancel.cancel();
-        assert!(context.receiver_cancel.is_cancelled());
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        session.arm(&context, true, session.stop_epoch()).unwrap();
+        assert!(session.status().armed);
+        context.receiver_cancel.cancel();
+        assert!(!session.status().armed);
         assert!(controller.transmit_context(7, Mode::Ft8).is_err());
+    }
+
+    #[cfg(feature = "audio-output")]
+    #[test]
+    fn transmit_context_waits_for_the_first_audio_block() {
+        use tdigi_core::decoder::Mode;
+
+        let controller = transmit_receiver("ic7760");
+        let mut capture = controller
+            .0
+            .lock()
+            .unwrap()
+            .state
+            .slice_states
+            .remove("ft8")
+            .unwrap();
+        assert!(controller.transmit_context(7, Mode::Ft8).is_err());
+        for (session_id, rf_epoch, accepted) in [(2, 0, false), (3, 1, false), (3, 0, true)] {
+            capture.session_id = session_id;
+            capture.rf_epoch = rf_epoch;
+            controller
+                .0
+                .lock()
+                .unwrap()
+                .state
+                .slice_states
+                .insert(capture.slice.clone(), capture.clone());
+            assert_eq!(controller.transmit_context(7, Mode::Ft8).is_ok(), accepted);
+        }
+    }
+
+    #[cfg(feature = "audio-output")]
+    #[test]
+    fn transmit_context_rejects_replay_and_inactive_capture() {
+        use tdigi_core::{decoder::Mode, session::SlicePhase};
+        let replay = transmit_receiver("file");
+        assert!(replay.transmit_context(7, Mode::Ft8).is_err());
+        let controller = transmit_receiver("rtlTcp");
+        let mut capture = SliceState {
+            slice: "ft8".into(),
+            mode: Mode::Ft8,
+            phase: SlicePhase::Capturing,
+            receiver_id: "default".into(),
+            session_id: 3,
+            rf_epoch: 0,
+            dial_hz: 14_074_000,
+            offset_hz: Some(0),
+        };
+        for phase in [
+            SlicePhase::Capturing,
+            SlicePhase::OutsideUsableSpan,
+            SlicePhase::CaptureEnded,
+        ] {
+            capture.phase = phase;
+            {
+                let mut inner = controller.0.lock().unwrap();
+                inner
+                    .state
+                    .slice_states
+                    .insert(capture.slice.clone(), capture.clone());
+            }
+            assert_eq!(
+                controller.transmit_context(7, Mode::Ft8).is_ok(),
+                phase == SlicePhase::Capturing
+            );
+        }
+    }
+
+    #[cfg(feature = "audio-output")]
+    #[test]
+    fn transmit_context_requires_the_requested_mode_on_the_primary_dial() {
+        use crate::transmit_session::TxSession;
+        use tdigi_core::{decoder::Mode, transmit::text};
+        let controller = transmit_receiver("rtlTcp");
+        {
+            let mut inner = controller.0.lock().unwrap();
+            let plan = inner.state.session_requested.as_mut().unwrap();
+            let mut ft4 = plan.slices[0].clone();
+            ft4.name = "ft4".into();
+            ft4.mode = "FT4".into();
+            ft4.offset_hz = 6_000;
+            ft4.dial_hz += ft4.offset_hz;
+            plan.slices.push(ft4);
+            let mut other = inner.state.slice_states["ft8"].clone();
+            other.mode = Mode::Ft4;
+            other.slice = "ft4".into();
+            other.dial_hz = 14_080_000;
+            other.offset_hz = Some(6_000);
+            inner.state.slice_states.insert("ft4".into(), other);
+        }
+        assert!(controller.transmit_context(7, Mode::Ft4).is_err());
+        assert!(controller.transmit_context(7, Mode::Ft8).is_ok());
+        {
+            let mut inner = controller.0.lock().unwrap();
+            let plan = inner.state.session_requested.as_mut().unwrap();
+            plan.slices[1].dial_hz = plan.dial_hz;
+            plan.slices[1].offset_hz = 0;
+        }
+        assert!(controller.transmit_context(7, Mode::Ft4).is_err());
+        {
+            let mut inner = controller.0.lock().unwrap();
+            let capture = inner.state.slice_states.get_mut("ft4").unwrap();
+            capture.dial_hz = 14_074_000;
+            capture.offset_hz = Some(0);
+        }
+        let approved = controller.transmit_context(7, Mode::Ft4).unwrap();
+        assert_eq!(approved.target.dial_hz, 14_074_000);
+        assert_eq!(approved.target.mode, Mode::Ft4);
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let epoch = session.stop_epoch();
+        session.arm(&approved, true, epoch).unwrap();
+        let other = controller.transmit_context(7, Mode::Ft8).unwrap();
+        let error = session
+            .queue(Ok(other), "CQ K0EDL OJ11", epoch)
+            .unwrap_err();
+        assert_eq!(error.to_string(), text::ARM_REQUIRED);
+        assert!(!session.status().armed);
+        assert!(!session.status().active);
+        {
+            let mut inner = controller.0.lock().unwrap();
+            inner.state.effective.as_mut().unwrap().dial_hz += 1;
+        }
+        assert!(controller.transmit_context(7, Mode::Ft4).is_err());
+
+        let icom = transmit_receiver("ic7760");
+        {
+            let mut inner = icom.0.lock().unwrap();
+            inner.state.effective.as_mut().unwrap().center_hz += 1;
+        }
+        assert_eq!(
+            icom.transmit_context(7, Mode::Ft8).err().unwrap().message,
+            text::BAND_UNAVAILABLE
+        );
+    }
+
+    #[cfg(feature = "audio-output")]
+    #[test]
+    fn transmit_context_rejects_secondary_kiwi_and_consumes_arm_on_primary_loss() {
+        use crate::transmit_session::TxSession;
+        use tdigi_core::{
+            decoder::Mode,
+            source::multi_kiwi::{ConnectionPhase, KiwiSliceStatus},
+            transmit::text,
+        };
+        let controller = transmit_receiver("webSdr");
+        {
+            let mut inner = controller.0.lock().unwrap();
+            let plan = inner.state.session_requested.as_mut().unwrap();
+            plan.slices[0].name = "kiwi1-ft8".into();
+            let mut secondary = plan.slices[0].clone();
+            secondary.name = "kiwi2-ft4".into();
+            secondary.mode = "FT4".into();
+            plan.slices.push(secondary);
+            let base = inner.state.slice_states.remove("ft8").unwrap();
+            for id in [0, 1] {
+                let capture = SliceState {
+                    receiver_id: format!("kiwi{}", id + 1),
+                    slice: if id == 0 {
+                        "kiwi1-ft8".into()
+                    } else {
+                        "kiwi2-ft4".into()
+                    },
+                    mode: if id == 0 { Mode::Ft8 } else { Mode::Ft4 },
+                    rf_epoch: 1,
+                    ..base.clone()
+                };
+                inner
+                    .state
+                    .slice_states
+                    .insert(capture.slice.clone(), capture);
+                inner.state.kiwi_slices.insert(
+                    id,
+                    KiwiSliceStatus {
+                        id,
+                        receiver: format!("kiwi{}", id + 1),
+                        center_hz: 14_074_000,
+                        rate_hz: 12_000,
+                        phase: ConnectionPhase::Connected,
+                        attempt: 1,
+                        retry_in_ms: None,
+                        error: None,
+                    },
+                );
+            }
+        }
+        assert!(controller.transmit_context(7, Mode::Ft4).is_err());
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let epoch = session.stop_epoch();
+        let approved = controller.transmit_context(7, Mode::Ft8).unwrap();
+        session.arm(&approved, true, epoch).unwrap();
+        {
+            let mut inner = controller.0.lock().unwrap();
+            inner.state.kiwi_slices.get_mut(&0).unwrap().attempt += 1;
+        }
+        assert!(controller.transmit_context(7, Mode::Ft8).is_err());
+        controller
+            .0
+            .lock()
+            .unwrap()
+            .state
+            .slice_states
+            .get_mut("kiwi1-ft8")
+            .unwrap()
+            .rf_epoch = 2;
+        let reconnected = controller.transmit_context(7, Mode::Ft8).unwrap();
+        let stale = session.queue(Ok(reconnected), "CQ K0EDL OJ11", epoch);
+        assert_eq!(stale.unwrap_err().to_string(), text::ARM_REQUIRED);
+        assert!(!session.status().armed);
+        let current = controller.transmit_context(7, Mode::Ft8).unwrap();
+        session.arm(&current, true, epoch).unwrap();
+        {
+            let mut inner = controller.0.lock().unwrap();
+            let plan = inner.state.session_requested.as_mut().unwrap();
+            plan.slices[0].decoder_available = false;
+            plan.slices[1].mode = "FT8".into();
+            inner.state.kiwi_slices.get_mut(&0).unwrap().phase = ConnectionPhase::Dropped;
+        }
+        let send = controller
+            .transmit_context(7, Mode::Ft8)
+            .map_err(|e| e.message.into());
+        let error = session.queue(send, "CQ K0EDL OJ11", epoch).unwrap_err();
+        assert_eq!(error.to_string(), text::RECEIVER_UNAVAILABLE);
+        assert!(!session.status().armed);
+        assert!(!session.status().active);
     }
 
     #[test]
