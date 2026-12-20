@@ -1697,14 +1697,8 @@ impl Controller {
             *extra_slices = saved;
         }
         candidate
-            .set_band(source, band.meters)
+            .set_band_mode(source, band.meters, focus)
             .map_err(settings_error)?;
-        if let Some(mode) = focus {
-            let Some(ReceivePlan::Kiwi { focus, .. }) = &mut candidate.receive_plan else {
-                return Err(settings_error("Mode tuning requires a KiwiSDR source."));
-            };
-            *focus = Some(mode);
-        }
         let applied = old.with_settings(&candidate)?;
         Ok((applied, candidate))
     }
