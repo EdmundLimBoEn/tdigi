@@ -5,7 +5,8 @@ import { Scope } from "../ui/spectrum.js";
 
 function renderScale(slices, view = {}) {
   const node = () => ({
-    children: [], dataset: {}, style: {}, offsetWidth: 100,
+    children: [], dataset: {}, style: {},
+    get offsetWidth() { return 12 + (this.textContent?.length ?? 0) * 6; },
     append(child) { this.children.push(child); },
     replaceChildren() { this.children = []; }
   });
@@ -34,9 +35,26 @@ test("band map distinguishes JS8 speeds at one dial without moving markers or sh
     "FT8 14.074", "JS8Call Normal 14.078", "JS8Call Fast 14.078", "JS8Call Turbo 14.078", "JS8Call Slow 14.078"
   ]);
   assert.deepEqual(labels.map(label => label.dataset.slice), [ft8, ...js8].map(slice => slice.name));
+  assert.equal(parseFloat(labels[0].style.left), 400 - labels[0].offsetWidth / 2);
+  assert.equal(parseFloat(labels[1].style.left), 800 - labels[1].offsetWidth / 2);
   assert.deepEqual(markers.map(marker => [marker.dataset.slice, marker.dataset.mode, marker.style.left]), [
     ["ft8", "FT8", "25%"], ...js8.map(slice => [slice.name, "JS8Call", "50%"])
   ]);
+});
+
+test("right-edge profiles leave room for nearby labels without moving distant ones", () => {
+  const cw = { name: "cw", mode: "CW", offsetHz: -12000, dialHz: 14066000, decoder: "cw", decoderAvailable: true };
+  const { labels, markers } = renderScale([...js8, ft8, cw], { viewLowHz: 14062000, viewHighHz: 14078000 });
+  assert.deepEqual(labels.map(label => label.dataset.slice), [cw, ft8, ...js8].map(slice => slice.name));
+  assert.equal(parseFloat(labels[0].style.left), 400 - labels[0].offsetWidth / 2);
+  assert.deepEqual(markers.map(marker => marker.style.left), ["25%", "75%", "100%", "100%", "100%", "100%"]);
+  let right = 0;
+  for (const label of labels) {
+    const left = parseFloat(label.style.left);
+    assert.ok(left >= right + 4);
+    right = left + label.offsetWidth;
+    assert.ok(right <= 1600, `${label.textContent} ends at ${right}px`);
+  }
 });
 
 test("band map shows Olivia variants only when profiles share a mode and dial", () => {
