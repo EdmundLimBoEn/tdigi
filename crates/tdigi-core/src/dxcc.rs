@@ -30,8 +30,16 @@ impl fmt::Display for ParseError {
 impl std::error::Error for ParseError {}
 
 pub struct CountryFile {
-    exact: HashMap<String, Entity>,
-    prefixes: HashMap<String, Entity>,
+    entities: Vec<Entity>,
+    exact: HashMap<String, Alias>,
+    prefixes: HashMap<String, Alias>,
+}
+
+struct Alias {
+    entity: usize,
+    cq_zone: Option<u8>,
+    itu_zone: Option<u8>,
+    continent: Option<&'static str>,
 }
 
 impl CountryFile {
@@ -44,11 +52,7 @@ impl CountryFile {
                 Some((prefix, code.parse::<u16>().ok()?))
             })
             .collect();
-        for entity in result
-            .exact
-            .values_mut()
-            .chain(result.prefixes.values_mut())
-        {
+        for entity in &mut result.entities {
             entity.dxcc_code = codes.get(entity.prefix.as_str()).copied();
         }
         result
@@ -56,10 +60,12 @@ impl CountryFile {
 
     pub fn parse(data: &str) -> Result<Self, ParseError> {
         let mut file = Self {
+            entities: Vec::new(),
             exact: HashMap::new(),
             prefixes: HashMap::new(),
         };
         let mut current: Option<Entity> = None;
+        let mut referenced = false;
         for line in data.lines() {
             let line = line.trim();
             if line.is_empty() {
@@ -81,7 +87,7 @@ impl CountryFile {
                     dxcc_code: None,
                     cq_zone: zone(fields[1], 40)?,
                     itu_zone: zone(fields[2], 90)?,
-                    continent: continent(fields[3])?,
+                    continent: continent(fields[3])?.to_owned(),
                     latitude: fields[4]
                         .parse()
                         .map_err(|_| ParseError("invalid CTY latitude"))?,
@@ -104,16 +110,23 @@ impl CountryFile {
                     None => (line, false),
                 };
                 for token in aliases.split(',').map(str::trim).filter(|v| !v.is_empty()) {
-                    let (key, exact, entity) = parse_alias(token, current.as_ref().unwrap())?;
+                    let (key, exact, alias) = parse_alias(token, file.entities.len())?;
                     let map = if exact {
                         &mut file.exact
                     } else {
                         &mut file.prefixes
                     };
-                    map.entry(key).or_insert(entity);
+                    if let std::collections::hash_map::Entry::Vacant(entry) = map.entry(key) {
+                        entry.insert(alias);
+                        referenced = true;
+                    }
                 }
                 if done {
-                    current = None;
+                    // Empty or fully shadowed headers never require a CSV match.
+                    if let Some(entity) = current.take().filter(|_| referenced) {
+                        file.entities.push(entity);
+                    }
+                    referenced = false;
                 }
             }
         }
@@ -141,11 +154,7 @@ impl CountryFile {
                 return Err(ParseError("invalid CTY CSV"));
             }
         }
-        for entity in countries
-            .exact
-            .values_mut()
-            .chain(countries.prefixes.values_mut())
-        {
+        for entity in &mut countries.entities {
             entity.dxcc_code = Some(
                 *codes
                     .get(&entity.prefix)
@@ -156,9 +165,8 @@ impl CountryFile {
     }
 
     pub fn entity_count(&self) -> usize {
-        self.exact
-            .values()
-            .chain(self.prefixes.values())
+        self.entities
+            .iter()
             .map(|entity| &entity.prefix)
             .collect::<std::collections::HashSet<_>>()
             .len()
@@ -178,8 +186,8 @@ impl CountryFile {
         {
             return None;
         }
-        if let Some(entity) = self.exact.get(&call) {
-            return entity.dxcc.then(|| entity.clone());
+        if let Some(alias) = self.exact.get(&call) {
+            return self.resolve(alias);
         }
         if parts.len() > 3 {
             return None;
@@ -208,18 +216,31 @@ impl CountryFile {
             _ => return None,
         };
         if parts.len() == 1 {
-            if let Some(entity) = self.exact.get(operating) {
-                return entity.dxcc.then(|| entity.clone());
+            if let Some(alias) = self.exact.get(operating) {
+                return self.resolve(alias);
             }
             if operating.starts_with("KG4") && operating.len() != 5 {
-                return self.prefixes.get("K").filter(|entity| entity.dxcc).cloned();
+                return self.resolve(self.prefixes.get("K")?);
             }
         }
-        (1..=operating.len())
+        let alias = (1..=operating.len())
             .rev()
-            .find_map(|len| self.prefixes.get(&operating[..len]))
-            .filter(|entity| entity.dxcc)
-            .cloned()
+            .find_map(|len| self.prefixes.get(&operating[..len]))?;
+        self.resolve(alias)
+    }
+
+    fn resolve(&self, alias: &Alias) -> Option<Entity> {
+        let base = &self.entities[alias.entity];
+        if !base.dxcc {
+            return None;
+        }
+        let mut entity = base.clone();
+        entity.cq_zone = alias.cq_zone.unwrap_or(base.cq_zone);
+        entity.itu_zone = alias.itu_zone.unwrap_or(base.itu_zone);
+        if let Some(continent) = alias.continent {
+            continent.clone_into(&mut entity.continent);
+        }
+        Some(entity)
     }
 }
 
@@ -286,27 +307,29 @@ fn zone(value: &str, max: u8) -> Result<u8, ParseError> {
         .ok_or(ParseError("invalid CTY zone"))
 }
 
-fn continent(value: &str) -> Result<String, ParseError> {
-    let value = value.to_ascii_uppercase();
-    if ["AF", "AN", "AS", "EU", "NA", "OC", "SA"].contains(&value.as_str()) {
-        Ok(value)
-    } else {
-        Err(ParseError("invalid CTY continent"))
-    }
+fn continent(value: &str) -> Result<&'static str, ParseError> {
+    ["AF", "AN", "AS", "EU", "NA", "OC", "SA"]
+        .into_iter()
+        .find(|code| value.eq_ignore_ascii_case(code))
+        .ok_or(ParseError("invalid CTY continent"))
 }
 
-fn parse_alias(token: &str, base: &Entity) -> Result<(String, bool, Entity), ParseError> {
-    let token = token.to_ascii_uppercase();
+fn parse_alias(token: &str, entity: usize) -> Result<(String, bool, Alias), ParseError> {
     let (exact, token) = match token.strip_prefix('=') {
         Some(value) => (true, value),
-        None => (false, token.as_str()),
+        None => (false, token),
     };
     let end = token.find(['(', '[', '{', '<', '~']).unwrap_or(token.len());
     let key = &token[..end];
     if key.is_empty() || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'/') {
         return Err(ParseError("invalid CTY alias"));
     }
-    let mut result = base.clone();
+    let mut alias = Alias {
+        entity,
+        cq_zone: None,
+        itu_zone: None,
+        continent: None,
+    };
     let mut rest = &token[end..];
     while !rest.is_empty() {
         let start = rest.as_bytes()[0] as char;
@@ -324,14 +347,14 @@ fn parse_alias(token: &str, base: &Entity) -> Result<(String, bool, Entity), Par
             + 1;
         let value = &rest[1..index];
         match start {
-            '(' => result.cq_zone = zone(value, 40)?,
-            '[' => result.itu_zone = zone(value, 90)?,
-            '{' => result.continent = continent(value)?,
+            '(' => alias.cq_zone = Some(zone(value, 40)?),
+            '[' => alias.itu_zone = Some(zone(value, 90)?),
+            '{' => alias.continent = Some(continent(value)?),
             _ => {}
         }
         rest = &rest[index + 1..];
     }
-    Ok((key.to_string(), exact, result))
+    Ok((key.to_ascii_uppercase(), exact, alias))
 }
 
 #[cfg(test)]
@@ -395,9 +418,89 @@ mod tests {
             "One: 14: 27: EU: 0: 0: 0: F:\nF,",
             "One: 14: 27: EU: 0: 0: 0: F:\nF(99);",
             "One: 14: 27: EU: 0: 0: 0: F:\nF[3;",
+            "One: 14: 27: EU: 0: 0: 0: F:\nF,f[91];",
         ] {
             assert!(CountryFile::parse(input).is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn lookup_applies_only_the_winning_alias_overrides() {
+        let data = "Home: 5: 8: na: 37: 95: 0: K:\n\
+                    k(4)[7]{oc},K1[9]<ignored>~local~,=k1abc(31)(32)[11]{as}{eu},\n\
+                    =K1ABC/P{SA};\n\
+                    Bay: 8: 11: NA: 20: 75: 0: KG4:\n\
+                    KG4,=KG4XYZ[12];\n\
+                    Other: 3: 6: NA: 0: 0: 0: *W:\n\
+                    K19,=K1ZZZ;";
+        let file = CountryFile::parse(data).unwrap();
+        for (call, prefix, cq, itu, continent) in [
+            ("K1ABC/P", "K", 5, 8, "SA"),
+            ("k1abc/qrp", "K", 32, 11, "EU"),
+            ("K1DEF", "K", 5, 9, "NA"),
+            ("KG4ZZ", "KG4", 8, 11, "NA"),
+            ("KG4XYZ", "KG4", 8, 12, "NA"),
+            ("KG4ABC", "K", 4, 7, "OC"),
+        ] {
+            let entity = file.lookup(call).unwrap();
+            assert_eq!(
+                (
+                    entity.prefix.as_str(),
+                    entity.cq_zone,
+                    entity.itu_zone,
+                    entity.continent.as_str()
+                ),
+                (prefix, cq, itu, continent),
+                "{call}"
+            );
+        }
+        let entity = file.lookup("K1DEF").unwrap();
+        assert_eq!((entity.latitude, entity.longitude), (37.0, -95.0));
+        assert!(file.lookup("K19ABC").is_none());
+        assert!(file.lookup("K1ZZZ").is_none());
+    }
+
+    #[test]
+    fn csv_and_entity_count_use_distinct_prefixes_of_referenced_headers() {
+        let data = "First: 14: 27: EU: 0: 0: 0: F:\n\
+                    F(15),=F1ABC[28],\n\
+                    f;\n\
+                    Shadowed: 5: 8: NA: 0: 0: 0: Y:\n\
+                    f,=f1abc;\n\
+                    Empty: 5: 8: NA: 0: 0: 0: Z:\n\
+                    ;\n\
+                    Second: 16: 29: EU: 0: 0: 0: f:\n\
+                    F,FG{af};\n\
+                    Exact only: 5: 8: NA: 0: 0: 0: K:\n\
+                    =F1XYZ;\n\
+                    Other: 3: 6: NA: 0: 0: 0: *W:\n\
+                    W;";
+        let csv = "f,France,227\nK,United States,291\n*W,Other,123\nEX,Extra,99\n";
+        let file = CountryFile::parse_with_csv(data, csv).unwrap();
+        assert_eq!(file.entities.len(), 4);
+        assert_eq!(file.entity_count(), 3);
+        for (call, name, code, cq, itu, continent) in [
+            ("F2A", "First", 227, 15, 27, "EU"),
+            ("F1ABC", "First", 227, 14, 28, "EU"),
+            ("FG2A", "Second", 227, 16, 29, "AF"),
+            ("F1XYZ", "Exact only", 291, 5, 8, "NA"),
+        ] {
+            let entity = file.lookup(call).unwrap();
+            assert_eq!(
+                (
+                    entity.name.as_str(),
+                    entity.dxcc_code,
+                    entity.cq_zone,
+                    entity.itu_zone,
+                    entity.continent.as_str()
+                ),
+                (name, Some(code), cq, itu, continent),
+                "{call}"
+            );
+        }
+        assert!(CountryFile::parse_with_csv(data, "F,First,227\n*W,Other,123").is_err());
+        assert!(CountryFile::parse_with_csv(data, "F,First,227\nK,Exact,291").is_err());
+        assert!(CountryFile::parse_with_csv(data, &format!("{csv}F,Duplicate,227")).is_err());
     }
 
     #[test]
