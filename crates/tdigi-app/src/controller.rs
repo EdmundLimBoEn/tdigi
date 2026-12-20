@@ -496,6 +496,7 @@ struct Inner {
     writing_settings: bool,
     startup_done: bool,
     pending_band: Option<(Applied, Settings, PathBuf)>,
+    failed_retune: bool,
     decoder_resource: PathBuf,
     decoder_fallback: Option<PathBuf>,
     verify_replay: bool,
@@ -538,6 +539,7 @@ impl Inner {
             Err(error) => return Err(settings_error(error)),
         };
         self.settings = candidate;
+        self.failed_retune = false;
         self.configure_reporter()?;
         Ok(warning)
     }
@@ -642,6 +644,19 @@ fn no_selection() -> CommandError {
         "Choose a receive source in Settings",
         Some("source"),
     )
+}
+
+fn save_preferences(
+    file: &mut SettingsFile,
+    mut candidate: Settings,
+    failed_retune: bool,
+) -> tdigi_core::Result<()> {
+    // A failed live band stays editable until a receiver change is saved or reloaded.
+    if failed_retune {
+        candidate.source = file.settings.source.clone();
+        candidate.receive_plan = file.settings.receive_plan.clone();
+    }
+    file.save(candidate)
 }
 
 #[derive(Serialize)]
@@ -975,8 +990,9 @@ impl Controller {
             inner.state.config_revision += 1;
         }
         let candidate = inner.settings.clone();
+        let failed_retune = inner.failed_retune;
         if let Some(file) = &mut inner.settings_file {
-            file.save(candidate).map_err(settings_error)?;
+            save_preferences(file, candidate, failed_retune).map_err(settings_error)?;
         } else if inner.settings_path.is_some() {
             return Err(settings_error(
                 inner
@@ -1022,6 +1038,7 @@ impl Controller {
         inner.settings_file = Some(file);
         inner.settings_error = None;
         inner.settings = candidate;
+        inner.failed_retune = false;
         inner.configure_reporter()?;
         if let Some(plan) = applied {
             inner.apply(plan);
@@ -1122,13 +1139,17 @@ impl Controller {
         // while the filesystem performs durable replacement.
         inner.probe = Some(Cancel::new());
         let revocation = inner.reporter_revocation;
+        let failed_retune = inner.failed_retune;
         inner.writing_settings = true;
         let mut file = inner.settings_file.take();
         drop(inner);
         before_write();
-        let mut result = file
-            .as_mut()
-            .map_or(Ok(()), |file| file.save(candidate.clone()));
+        let mut save = |settings: &Settings| {
+            file.as_mut().map_or(Ok(()), |file| {
+                save_preferences(file, settings.clone(), failed_retune)
+            })
+        };
+        let mut result = save(&candidate);
         let committed = result.is_ok()
             || result
                 .as_ref()
@@ -1137,14 +1158,11 @@ impl Controller {
         if committed && revocation != inner.reporter_revocation {
             // A revoke arriving during the write wins over that write.
             candidate.reporting.psk_reporter.revoke();
-            result = file
-                .as_mut()
-                .map_or(Ok(()), |file| file.save(candidate.clone()));
+            result = save(&candidate);
         }
         if !committed
             && revocation != inner.reporter_revocation
-            && let Some(file) = &mut file
-            && let Err(error) = file.save(inner.settings.clone())
+            && let Err(error) = save(&inner.settings)
         {
             inner.state.last_error = Some(settings_error(format!(
                 "PSK Reporter disabled locally; settings not saved: {error}"
@@ -1449,8 +1467,7 @@ impl Controller {
     pub fn configure_startup(&self, settings_path: PathBuf) {
         let mut inner = self.0.lock().unwrap();
         match SettingsFile::load(&settings_path) {
-            Ok(file) => {
-                inner.settings = file.settings.clone();
+            Ok(mut file) => {
                 // The pre-versioned desktop remembered its source as JSON.
                 if !settings_path.exists()
                     && settings_path
@@ -1460,11 +1477,13 @@ impl Controller {
                     let legacy = settings_path.with_file_name("last-receiver.json");
                     if legacy.exists() {
                         match Settings::load_legacy_desktop(&legacy) {
-                            Ok(settings) => inner.settings = settings,
+                            Ok(settings) => file.settings = settings,
                             Err(e) => inner.settings_error = Some(e.to_string()),
                         }
                     }
                 }
+                inner.settings = file.settings.clone();
+                inner.failed_retune = false;
                 inner.settings_file = Some(file);
                 if let Err(e) = inner.configure_reporter() {
                     inner.settings_error = Some(e.message);
@@ -1636,6 +1655,7 @@ impl Controller {
             {
                 // Keep the attempted band editable without persisting unverified readback.
                 inner.settings = candidate;
+                inner.failed_retune = true;
                 inner.apply(plan);
             }
             let state = &mut inner.state;
@@ -1700,6 +1720,7 @@ impl Controller {
                 }
                 inner.reporter.configure(None).map_err(settings_error)?;
                 inner.settings = plan.imported_settings.clone().expect("path input settings");
+                inner.failed_retune = false;
                 inner.apply(plan.clone());
                 inner.state.session_requested = inner.state.requested.clone();
                 inner.state.session_revision = Some(inner.state.plan_revision);
@@ -1886,6 +1907,7 @@ impl Controller {
                             Err(error) => Some(error),
                         };
                         inner.settings = candidate;
+                        inner.failed_retune = false;
                         inner.apply(plan);
                         let state = &mut inner.state;
                         state.session_requested = state.requested.clone();
