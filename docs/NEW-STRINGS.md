@@ -543,7 +543,7 @@ Placeholder tokens only. Do not treat them as final copy.
 | `crates/tdigi-core` | websdr.not_iq | Reject a `SND` frame that is not IQ. |
 | `crates/tdigi-core` | websdr.sample | Reject a non-finite sample. |
 | `crates/tdigi-core` | websdr.closed | The socket closed before the stream was armed. |
-| `crates/tdigi-core` | websdr.tls | The system did not provide any usable TLS root certificates. |
+| `crates/tdigi-core` | websdr.tls | No system TLS roots were available or the secure handshake rejected invalid data. Omit the requested hostname and the certificate’s names. |
 | `crates/tdigi-core` | websdr.too_busy | Server has no free channel. Stop. |
 | `crates/tdigi-core` | websdr.down | Receiver disabled. Stop. |
 | `crates/tdigi-core` | websdr.redirect | Overflow redirect. Do not follow it. |
