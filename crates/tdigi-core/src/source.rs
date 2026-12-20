@@ -164,13 +164,20 @@ pub struct FileSource {
 const REPLAY_CLOCK_ERROR: &str =
     "The recording exceeds the UTC date range. Check the start time and sample rate.";
 
+pub(crate) fn replay_utc(start: OffsetDateTime) -> Result<OffsetDateTime> {
+    // Decode output uses RFC 3339, which needs a four-digit UTC year.
+    start
+        .checked_to_offset(time::UtcOffset::UTC)
+        .filter(|utc| (0..=9999).contains(&utc.year()))
+        .ok_or_else(|| REPLAY_CLOCK_ERROR.into())
+}
+
 fn check_replay_clock(info: SourceInfo, samples: u64) -> Result<()> {
     let last = i128::from(samples.saturating_sub(1));
     let end =
         info.start_utc.unix_timestamp_nanos() + last * 1_000_000_000 / i128::from(info.rate_hz);
     let end = OffsetDateTime::from_unix_timestamp_nanos(end).map_err(|_| REPLAY_CLOCK_ERROR)?;
-    // Decode output uses RFC 3339, which needs a four-digit UTC year.
-    if info.start_utc.year() < 0 || end.year() > 9999 {
+    if end.year() > 9999 {
         return Err(REPLAY_CLOCK_ERROR.into());
     }
     Ok(())
@@ -179,6 +186,7 @@ fn check_replay_clock(info: SourceInfo, samples: u64) -> Result<()> {
 impl FileSource {
     pub fn open(path: &Path, format: FileFormat, mut info: SourceInfo) -> Result<Self> {
         validate_rate(info.rate_hz)?;
+        info.start_utc = replay_utc(info.start_utc)?;
         if info.rf_center_hz <= 0 {
             return Err("RF center must be positive".into());
         }
@@ -190,17 +198,13 @@ impl FileSource {
         if !metadata.is_file() {
             return Err(format!("not a regular IQ file: {}", path.display()).into());
         }
-        let bytes_per_sample = format.bytes_per_sample() as u64;
-        if !metadata.len().is_multiple_of(bytes_per_sample) {
+        if !metadata
+            .len()
+            .is_multiple_of(format.bytes_per_sample() as u64)
+        {
             return Err("trailing partial IQ sample".into());
         }
-        // Continuous decoders add sample offsets to this anchor. Normalize it
-        // before checking the span so a local date boundary cannot overflow.
-        info.start_utc = info
-            .start_utc
-            .checked_to_offset(time::UtcOffset::UTC)
-            .ok_or(REPLAY_CLOCK_ERROR)?;
-        check_replay_clock(info, metadata.len() / bytes_per_sample)?;
+        check_replay_clock(info, metadata.len() / format.bytes_per_sample() as u64)?;
         Ok(Self {
             reader: BufReader::new(file),
             info,
