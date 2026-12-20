@@ -482,19 +482,26 @@ impl KiwiIqSource {
             return Ok(());
         }
         let frame = decode_snd(bytes)?;
-        self.last_iq = Instant::now();
-        if self.awaiting_boundary {
-            if frame.flags & NEW_FREQ == 0 {
-                self.discarded += self.clock.output_count(frame.samples.len() as u64);
-                return Ok(());
-            }
-            self.awaiting_boundary = false;
-            self.provenance = CentreProvenance::Verified;
-        }
         let count = frame.samples.len();
         if count == 0 {
             return Ok(());
         }
+        if self.awaiting_boundary {
+            if frame.flags & NEW_FREQ == 0 {
+                self.discarded += self.clock.output_count(count as u64);
+                return Ok(());
+            }
+            self.awaiting_boundary = false;
+            self.provenance = CentreProvenance::Verified;
+        } else if self
+            .last_frame
+            .is_some_and(|(seq, ..)| frame.seq.wrapping_sub(seq) as i32 <= 0)
+        {
+            // WebSocket delivers frames in order. Compare modulo 2^32 so
+            // MAX → 0 advances, but replayed packets never refresh the timer.
+            return Ok(());
+        }
+        self.last_iq = Instant::now();
         let previous = self
             .last_frame
             .replace((frame.seq, count, self.clock.input_hz));
@@ -1672,6 +1679,91 @@ mod tests {
     }
 
     #[test]
+    fn websdr_empty_snd_cannot_postpone_inactivity_timeout() {
+        let mock = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "14074.000",
+            )?;
+            push(socket, Message::binary(snd(0x8c, 1, &[(100, -100)])))
+        });
+        let cancel = Cancel::default();
+        let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+        source.read_block(&cancel).unwrap().unwrap();
+        let expired = source.last_iq - Duration::from_secs(21);
+        source.last_iq = expired;
+        for (flags, seq) in [(0x88, 2), (0x08, u32::MAX), (0x8c, 0)] {
+            source.ingest_snd(&snd(flags, seq, &[])).unwrap();
+        }
+        for flags in [0x80, 0x98] {
+            assert!(source.ingest_snd(&snd(flags, 1, &[])).is_err());
+        }
+        for seq in [1, 0, 1, u32::MAX, 1, 1 + (1 << 31)] {
+            source.ingest_snd(&snd(0x8c, seq, &[(100, -100)])).unwrap();
+        }
+        assert_eq!(source.last_iq, expired);
+        assert_eq!(
+            source.read_next(&cancel).unwrap_err().to_string(),
+            TIMEOUT_ERROR
+        );
+        drop(source);
+        assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
+    fn websdr_duplicate_snd_preserves_the_stream_across_wrap_and_calibration() {
+        let mock = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "14074.000",
+            )?;
+            push(
+                socket,
+                Message::binary(snd(0x8c, u32::MAX, &[(100, -100); 8])),
+            )?;
+            push(socket, Message::binary(snd(0x88, u32::MAX, &[(800, -800)])))?;
+            push(socket, Message::binary(snd(0x88, 0, &[(200, -200); 8])))?;
+            // Neither half of a replayed pair may reset the clock or add a gap.
+            for seq in [u32::MAX, 0] {
+                push(socket, Message::binary(snd(0x8c, seq, &[(800, -800); 8])))?;
+            }
+            send_msg(socket, "sample_rate=12300")?;
+            push(socket, Message::binary(snd(0x8c, 0, &[(800, -800); 8])))?;
+            push(socket, Message::binary(snd(0x88, 2, &[(300, -300); 8])))
+        });
+        let cancel = Cancel::default();
+        let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+        let first = source.read_block(&cancel).unwrap().unwrap();
+        let origin = source.info().start_utc;
+        let next = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(next.first_index, first.samples.len() as u64);
+        assert_eq!(source.info().start_utc, origin);
+        // The fractional input clock leaves the last sample of frame MAX
+        // waiting for its neighbour in frame zero.
+        let (boundary, rest) = next.samples.split_first().unwrap();
+        assert!((100.0..101.0).contains(&(boundary.re * 32768.0)));
+        assert_eq!(rest.len(), 7);
+        assert!(rest.iter().all(|&sample| near(sample, 200, -200)));
+        // The two accepted frames around the hole have different rates.
+        assert!(matches!(
+            source.read_next(&cancel).unwrap(),
+            ReadOutcome::Gap {
+                missing_samples: None,
+                ..
+            }
+        ));
+        let after_gap = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(after_gap.first_index, 0);
+        assert!(near(after_gap.samples[0], 300, -300));
+        drop(source);
+        assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
     fn websdr_handshake_decodes_le_iq_reports_gap_and_confirms_freq() {
         let mock = serve(|socket| {
             expect_handshake(
@@ -1680,7 +1772,10 @@ mod tests {
                 "SET ident_user=N0CALL",
                 "14074.000",
             )?;
+            push(socket, Message::binary(snd(0x0c, u32::MAX, &[])))?;
+            push(socket, Message::binary(snd(0x88, 0, &[(99, -99)])))?;
             push(socket, Message::binary(snd(0x8c, 1, &[(100, -100)])))?;
+            push(socket, Message::binary(snd(0x88, 2, &[])))?;
             push(socket, Message::binary(snd(0x88, 3, &[(100, -100)])))?;
             Ok(())
         });
@@ -1727,7 +1822,9 @@ mod tests {
             push(socket, Message::binary(snd(0x88, 2, &[(99, -99)])))?;
             let line = read_text(socket)?;
             *record.lock().unwrap() = line;
-            push(socket, Message::binary(snd(0x8c, 3, &[(50, -50)])))?;
+            push(socket, Message::binary(snd(0x8c, 3, &[])))?;
+            push(socket, Message::binary(snd(0x88, 4, &[(98, -98)])))?;
+            push(socket, Message::binary(snd(0x8c, 5, &[(50, -50)])))?;
             Ok(())
         });
         let cancel = Cancel::default();
