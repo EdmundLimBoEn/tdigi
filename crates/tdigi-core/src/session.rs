@@ -697,6 +697,14 @@ impl SliceCapture {
         })
     }
 
+    fn notify_gap(&self, queue: &Queue, tx: &EventSender<'_>) -> Result<()> {
+        if self.mode.js8_speed().is_some() {
+            queue.0.lock().unwrap().ended_through = Some(self.segment);
+            queue.1.notify_one();
+        }
+        tx.send(self.state(SlicePhase::Gap))
+    }
+
     fn reanchor(&mut self, info: SourceInfo) -> Result<()> {
         self.offset_hz = self.dial_hz - info.rf_center_hz;
         self.segment += 1;
@@ -1297,9 +1305,9 @@ impl Session {
                     if let Some(monitor) = monitor.as_mut()
                         && let Some(provenance) =
                             monitor.commands(source, &footprints, cancel, capture_tx, |epoch| {
-                                for slice in &mut slices {
+                                for (slice, queue) in slices.iter_mut().zip(&queues) {
                                     slice.rf_epoch = epoch;
-                                    capture_tx.send(slice.state(SlicePhase::Gap))?;
+                                    slice.notify_gap(queue, capture_tx)?;
                                 }
                                 Ok(())
                             })?
@@ -1385,11 +1393,7 @@ impl Session {
                                 }
                             }
                             for (slice, queue) in slices.iter().zip(&queues) {
-                                if slice.mode.js8_speed().is_some() {
-                                    queue.0.lock().unwrap().ended_through = Some(slice.segment);
-                                    queue.1.notify_one();
-                                }
-                                capture_tx.send(slice.state(SlicePhase::Gap))?;
+                                slice.notify_gap(queue, capture_tx)?;
                             }
                             if let (Some(spectrum), Some(observer)) =
                                 (&mut spectrum, &mut *observer)
@@ -1665,8 +1669,7 @@ mod tests {
 
     #[test]
     fn js8_gap_drains_queued_slots_and_flushes_before_stop() {
-        use crate::listen::NullSink;
-        use std::{env, io::Write, os::unix::fs::OpenOptionsExt, process::Command, time::Duration};
+        use std::{env, process::Command};
 
         // The helper paths and qualification cache are process-wide.
         let Some(gate) = env::var_os("TDIGI_TEST_JS8_GATE") else {
@@ -1713,11 +1716,24 @@ esac
             return;
         };
 
+        check_js8_gap(gate.clone(), false);
+        check_js8_gap(gate, true);
+    }
+
+    fn check_js8_gap(gate: std::ffi::OsString, retune: bool) {
+        use crate::{
+            listen::{ListenMode, NullSink, VfoPlan},
+            radio::{CentreProvenance, RetuneOutcome, TuningCapability, TuningRange},
+        };
+        use std::{io::Write, os::unix::fs::OpenOptionsExt, time::Duration};
+
+        const NEW_DIAL: i64 = 7_078_000;
         struct Source {
             info: SourceInfo,
             step: u8,
             gate: std::ffi::OsString,
             delivered: mpsc::Receiver<()>,
+            retune: Option<MonitorControl>,
         }
         impl IqSource for Source {
             fn info(&self) -> SourceInfo {
@@ -1725,6 +1741,22 @@ esac
             }
             fn is_live(&self) -> bool {
                 true
+            }
+            fn tuning_capability(&self) -> TuningCapability {
+                TuningCapability::Verified(vec![TuningRange {
+                    minimum_hz: 7_000_000,
+                    maximum_hz: 15_000_000,
+                    step_hz: 0,
+                }])
+            }
+            fn set_rx_center(&mut self, hz: i64, _: &Cancel) -> Result<RetuneOutcome> {
+                self.info.rf_center_hz = hz;
+                self.info.start_utc += time::Duration::seconds(8);
+                Ok(RetuneOutcome {
+                    info: self.info,
+                    provenance: CentreProvenance::Verified,
+                    discarded_samples: 0,
+                })
             }
             fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
                 unreachable!()
@@ -1761,10 +1793,28 @@ esac
                     7 => {
                         // The orphan LAST confirms the next FIRST has been accepted.
                         wait().map_err(|_| "missing orphan after gap")?;
-                        gap
+                        if let Some(control) = &self.retune {
+                            control.listen(1, true, VfoPlan::new(NEW_DIAL, ListenMode::Usb));
+                            // The command runs between reads. Keep this final old-centre block contiguous.
+                            ReadOutcome::Block(IqBlock {
+                                first_index: 7 * 12_000,
+                                samples: vec![Complex32::default(); 12_000],
+                            })
+                        } else {
+                            gap
+                        }
+                    }
+                    8 if self.retune.is_some() => {
+                        if !VfoPlan::new(NEW_DIAL, ListenMode::Usb)
+                            .fits(self.info.rf_center_hz, self.info.rate_hz)
+                        {
+                            return Err("Listen did not retune the source".into());
+                        }
+                        // The original JS8 slice is now outside the usable span.
+                        block(1)
                     }
                     _ => {
-                        wait().map_err(|_| "idle JS8 partial stalled at gap")?;
+                        wait().map_err(|_| "idle JS8 partial stalled at gap or Listen retune")?;
                         cancel.cancel();
                         ReadOutcome::End
                     }
@@ -1774,6 +1824,7 @@ esac
 
         let (delivered, received) = mpsc::channel();
         let start = datetime!(2026-12-04 12:00:06 UTC);
+        let control = MonitorControl::default();
         let source = Source {
             info: SourceInfo {
                 rate_hz: 12_000,
@@ -1783,12 +1834,13 @@ esac
             step: 0,
             gate,
             delivered: received,
+            retune: retune.then(|| control.clone()),
         };
         let state = VfoState::initial(&source, 42, source.info.rf_center_hz);
         let monitor = Monitor {
             view: state.scope_view,
             state,
-            control: MonitorControl::default(),
+            control,
             sink: Box::new(|| Ok(Box::new(NullSink::new(48_000)))),
             observer: Box::new(|_, _, _, _, _| {}),
             offline_drain: false,
@@ -1822,7 +1874,7 @@ esac
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
             (stats.slots_decoded, stats.slots_dropped, stats.overflows),
-            (3, 0, 4)
+            (3, 0, if retune { 3 } else { 4 })
         );
         assert_eq!(records.len(), 3, "{records:?}");
         for ((context, record), (epoch, seconds, message, frames)) in records.iter().zip([
@@ -1833,6 +1885,7 @@ esac
             assert_eq!((context.session_id, context.rf_epoch), (42, epoch));
             assert_eq!(context.slice_id, "js8");
             assert_eq!(record.provenance, Provenance::Live);
+            assert_eq!(record.dial_hz, 14_078_000);
             assert_eq!(record.slot_utc, start + time::Duration::seconds(seconds));
             assert_eq!(record.message, message);
             let meta = record.js8.as_ref().unwrap();
