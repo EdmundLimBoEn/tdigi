@@ -49,6 +49,10 @@ impl Error for ParseError {}
 
 type Parsed<T> = std::result::Result<T, ParseError>;
 
+fn valid_decode_text(value: &str) -> bool {
+    !value.is_empty() && !value.chars().any(char::is_control)
+}
+
 struct Cursor<'a> {
     rest: &'a [u8],
 }
@@ -93,12 +97,12 @@ impl<'a> Cursor<'a> {
 
     fn required_string(&mut self, name: &'static str) -> Parsed<String> {
         let len = self.u32()?;
-        if len == u32::MAX || len == 0 {
+        if len == u32::MAX {
             return Err(ParseError::InvalidField(name));
         }
         let bytes = self.take(usize::try_from(len).map_err(|_| ParseError::Truncated)?)?;
         let value = std::str::from_utf8(bytes).map_err(|_| ParseError::InvalidField(name))?;
-        if value.chars().any(char::is_control) {
+        if !valid_decode_text(value) {
             return Err(ParseError::InvalidField(name));
         }
         Ok(value.to_owned())
