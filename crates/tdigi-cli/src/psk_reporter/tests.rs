@@ -208,32 +208,102 @@ enum End {
 }
 
 #[cfg(unix)]
-fn deliver_live_spots(end: End) {
-    use std::{
-        net::UdpSocket, os::unix::fs::PermissionsExt, process::Command, sync::mpsc, time::Duration,
-    };
-    use tdigi_core::source::GapKind;
-    let dir = tempfile::tempdir().unwrap();
-    let decoder = dir.path().join("jt9");
+fn write_decoder(decoder: &std::path::Path, fail_first: bool) {
+    use std::{os::unix::fs::PermissionsExt, process::Command};
     // Keep the executable writer out of simultaneous forks by other tests.
-    let script = r#"#!/bin/sh
-if ! test -f first; then : > first; exit 1; fi
-for wav do :; done
+    let first = if fail_first {
+        "if ! test -f first; then : > first; exit 1; fi\n"
+    } else {
+        ""
+    };
+    let script = [
+        "#!/bin/sh\n",
+        first,
+        r#"for wav do :; done
 utc=${wav#*_}
 printf '%s -12 -0.2 1200 ~  CQ W1AW FN31\n' "${utc%.wav}"
 printf '%s -12 -0.2 1300 ~  CQ K1ABC FN42\n' "${utc%.wav}"
 printf '%s -12 -0.2 1400 ~  CQ N7ZZ CN87\n<DecodeFinished> 0 3 0\n' "${utc%.wav}"
-"#;
+"#,
+    ]
+    .concat();
     assert!(
         Command::new("/bin/sh")
             .args(["-c", r#"printf '%s' "$2" > "$1""#, "write-fixture"])
-            .arg(&decoder)
+            .arg(decoder)
             .arg(script)
             .status()
             .unwrap()
             .success()
     );
-    fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(decoder, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn capture_ends_before_the_last_buffered_slot_is_submitted() {
+    use std::sync::Mutex;
+    let dir = tempfile::tempdir().unwrap();
+    let decoder = dir.path().join("jt9");
+    write_decoder(&decoder, false);
+    let (config, _) = profile(KIWI, "N1DQ", "FN42hn").unwrap();
+
+    // One exact UTC slot finishes only when the USB filter drains. A strong
+    // tone makes the submission visible in the synchronous clipping counter.
+    let mut block = IqBlock {
+        first_index: 0,
+        samples: vec![Default::default(); 15 * 12_000],
+    };
+    for (i, sample) in block.samples.iter_mut().enumerate() {
+        let (sin, cos) = (std::f32::consts::TAU * (i % 10) as f32 / 10.).sin_cos();
+        sample.re = 4. * cos;
+        sample.im = 4. * sin;
+    }
+    let mut first = Some(ReadOutcome::Block(block));
+    let source = Input {
+        live: true,
+        provenance: CentreProvenance::Verified,
+        read: move || Ok(first.take().unwrap_or(ReadOutcome::End)),
+    };
+    let session = Session::new_multi(Box::new(source), &config.slices[..1], &decoder).unwrap();
+    let progress = session.progress();
+    let ends = Mutex::new(Vec::new());
+    let mut messages = Vec::new();
+    let error = session
+        .run_with_slot_epochs(
+            &Cancel::new(),
+            |state| {
+                if state.phase == SlicePhase::CaptureEnded {
+                    ends.lock()
+                        .unwrap()
+                        .push(progress.snapshot().clipped_samples);
+                }
+            },
+            |event| {
+                if let SessionEvent::DecodeInEpoch {
+                    context,
+                    record: ReceiveRecord::Digital(decode),
+                } = event
+                {
+                    messages.push((context.rf_epoch, decode.message));
+                }
+            },
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("disconnected"), "{error}");
+    assert!(progress.snapshot().clipped_samples > 0);
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0], (0, "CQ W1AW FN31".into()));
+    assert_eq!(ends.into_inner().unwrap(), [0]);
+}
+
+#[cfg(unix)]
+fn deliver_live_spots(end: End) {
+    use std::{net::UdpSocket, sync::mpsc, time::Duration};
+    use tdigi_core::source::GapKind;
+    let dir = tempfile::tempdir().unwrap();
+    let decoder = dir.path().join("jt9");
+    write_decoder(&decoder, true);
     let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
     listener
         .set_read_timeout(Some(Duration::from_secs(5)))

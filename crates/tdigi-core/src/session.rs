@@ -999,6 +999,7 @@ impl Session {
     /// Continuous modes retain their normal records and segment counters.
     /// For live sources, `on_state` runs on the capture thread before state
     /// updates are coalesced for `consume`. It must not wait for that consumer.
+    /// CaptureEnded precedes any final decoder work on buffered samples.
     pub fn run_with_slot_epochs(
         mut self,
         cancel: &Cancel,
@@ -1150,14 +1151,25 @@ impl Session {
         // Earlier epochs' workers have been joined; whatever they left queued is gone.
         progress.audio_blocks_pending.store(0, Relaxed);
         let live = source.is_live();
+        let on_state = on_state.filter(|_| live);
         let send_state = |slice: &SliceCapture, phase| {
             let state = slice.state(phase);
             // The consumer may still be handling old decodes when the live queue
             // replaces a gap with the next capture state.
-            if live && let Some(observe) = on_state {
+            if let Some(observe) = on_state {
                 observe(&state);
             }
             capture_tx.send(SessionEvent::SliceState(state))
+        };
+        // Revoke live eligibility before the filter can finish another slot.
+        // The queued end event still follows the drain for ordinary consumers.
+        let mut end_observer = on_state;
+        let mut end_capture = |slices: &[SliceCapture]| {
+            if let Some(observe) = end_observer.take() {
+                for slice in slices {
+                    observe(&slice.state(SlicePhase::CaptureEnded));
+                }
+            }
         };
         let (mut slices, decoders): (Vec<_>, Vec<_>) = slices.into_iter().unzip();
         let identities: Vec<_> = slices
@@ -1431,7 +1443,10 @@ impl Session {
                                 progress.unknown_gaps.fetch_add(1, Relaxed);
                             }
                         }
-                        ReadOutcome::End => break,
+                        ReadOutcome::End => {
+                            end_capture(&slices);
+                            break;
+                        }
                     }
                 }
                 if !cancel.is_cancelled() && !reanchor {
@@ -1450,8 +1465,12 @@ impl Session {
                 }
                 Ok(None)
             })();
+            end_capture(&slices);
             let end_states = slices.iter().try_for_each(|slice| {
-                send_state(slice, SlicePhase::CaptureEnded)
+                capture_tx
+                    .send(SessionEvent::SliceState(
+                        slice.state(SlicePhase::CaptureEnded),
+                    ))
                     .map_err(|_| "Session event subscriber closed")
             });
             for queue in &queues {
