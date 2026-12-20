@@ -121,6 +121,66 @@ branches. No PRs have been merged.
   a failed conversion with no file. Check that Ctrl-C on normal
   reception still stops cleanly.
 
+#### File conflicts in the published branches
+
+Checked 4,753 pairs across the 98 code PRs through #149 on 20 December.
+Git reported 66 conflicting pairs. Only documentation conflicted in 4.
+The table lists each pair against every affected file. Changes in disjoint
+paths were skipped. A clean text result still needs a build and a behavior
+check. This used temporary Git objects and left all branches unchanged.
+
+<details>
+<summary>Show affected files and PR pairs</summary>
+
+| File | Conflicting PRs |
+| --- | --- |
+| `crates/tdigi-app/src/audio.rs` | #68 + #73, #73 + #98, #73 + #125 |
+| `crates/tdigi-app/src/controller.rs` | #108 + #112 |
+| `crates/tdigi-app/src/controller/picker_tests.rs` | #71 + #127 |
+| `crates/tdigi-app/src/transmit_audio.rs` | #140 + #146 |
+| `crates/tdigi-app/src/wsjtx_udp.rs` | #69 + #89, #69 + #126, #89 + #126 |
+| `crates/tdigi-cli/Cargo.toml` | #64 + #119 |
+| `crates/tdigi-cli/src/main.rs` | #55 + #93, #55 + #99, #55 + #119, #70 + #81, #70 + #99, #70 + #119, #81 + #93, #81 + #99, #81 + #119, #99 + #119 |
+| `crates/tdigi-core/src/awards.rs` | #58 + #101 |
+| `crates/tdigi-core/src/civ.rs` | #52 + #137, #52 + #142, #52 + #147, #137 + #147, #142 + #147 |
+| `crates/tdigi-core/src/decoder.rs` | #105 + #112 |
+| `crates/tdigi-core/src/js8.rs` | #67 + #70, #67 + #105, #70 + #105 |
+| `crates/tdigi-core/src/listen/audio.rs` | #73 + #98 |
+| `crates/tdigi-core/src/radio/audio_input.rs` | #57 + #143, #57 + #147, #64 + #147, #86 + #143, #86 + #147, #143 + #147 |
+| `crates/tdigi-core/src/radio/ic7760.rs` | #52 + #83, #52 + #137, #52 + #141, #52 + #142, #52 + #147, #80 + #83, #83 + #137, #83 + #147, #137 + #141, #141 + #142 |
+| `crates/tdigi-core/src/session.rs` | #70 + #129, #72 + #112, #72 + #129, #80 + #98, #80 + #129, #108 + #112 |
+| `crates/tdigi-core/src/session/monitor.rs` | #73 + #125, #98 + #125 |
+| `crates/tdigi-core/src/session/monitor_tests.rs` | #112 + #125 |
+| `crates/tdigi-core/src/settings.rs` | #70 + #78 |
+| `crates/tdigi-core/src/slot.rs` | #65 + #129 |
+| `crates/tdigi-core/src/source.rs` | #59 + #130, #65 + #101, #65 + #128 |
+| `crates/tdigi-core/src/source/kiwi.rs` | #59 + #80 |
+| `crates/tdigi-core/src/source/multi_kiwi.rs` | #74 + #80 |
+| `crates/tdigi-core/src/source/multi_kiwi/tests.rs` | #74 + #80, #77 + #80 |
+| `crates/tdigi-core/src/transmit/controller.rs` | #56 + #131, #131 + #138 |
+| `crates/tdigi-core/src/wsjt_udp/broadcast.rs` | #55 + #69, #55 + #115 |
+| `docs/NEW-STRINGS.md` | #83 + #137, #125 + #132 |
+| `docs/SETTINGS.md` | #69 + #89, #69 + #126, #89 + #126, #100 + #139, #100 + #149, #139 + #149 |
+
+</details>
+
+I also checked each branch against the other 17 open PRs. The table
+below separates new file conflicts from changes to conflict blocks
+that already exist against main at `7a47238`.
+
+| Other PR | File | Conflict against main | Affected Astra PRs |
+| --- | --- | --- | --- |
+| #45 | `crates/tdigi-app/src/discovery.rs` | New | #112 |
+| #26 | `docs/NEW-STRINGS.md` | Already present | #57, #74, #83, #85, #88, #137, #144 |
+| #29 | `crates/tdigi-core/src/radio/audio_input.rs` | Already present | #57, #86, #143, #147 |
+| #29 | `crates/tdigi-core/src/source/kiwi.rs` | Already present | #59 |
+| #29 | `docs/NEW-STRINGS.md` | Already present | #52, #55, #62, #64, #69, #89, #126, #138 |
+
+For #45 with #112, keep one resolution of each candidate and pass
+the cancellation flag to its launch check. Cancellation must stop
+discovery before the next candidate. An ordinary failure can still
+advance to the fallback.
+
 ## Plan
 
 1. Check the IC-705 command reference against the existing IC-7760 driver.
@@ -257,7 +317,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#142 IC-7760 OFF replies](https://github.com/EdmundLimBoEn/tdigi/pull/142) | `7a47238` | 373 | 309 / 63 / 381 | A fallback OFF reply cannot confirm the next mode change. Exercised 96 protocol cases and 20 delayed replies. |
 | [#143 Receive PCM formats](https://github.com/EdmundLimBoEn/tdigi/pull/143) | `7a47238` | 371 | 306 / 63 / 379 | Ten virtual formats delivered exact stereo samples. Rejected DSD at inspection and open. Tested every unused high byte for signed and unsigned 24-bit conversion. |
 | [#144 IC-7760 picker timeout](https://github.com/EdmundLimBoEn/tdigi/pull/144) | `7a47238` | 374 | 306 / 67 / 382 | A blocked ALSA lookup timed out in 5.003 s without a serial request or settings write. Five cancellations took 43–45 ms. |
-| [#145 Failed transmission after cleanup](https://github.com/EdmundLimBoEn/tdigi/pull/145) | `7a47238` | 377 | 306 / 70 / 385 | All 1,920 job and release checks passed. Automatic cleanup keeps Failed visible, while receiver loss and an explicit Stop still show Stopped. |
+| [#145 Failed transmission after cleanup](https://github.com/EdmundLimBoEn/tdigi/pull/145) | `7a47238` | 378 | 306 / 71 / 386 | A successful retry preserved the original failure. Arm stayed blocked during all 96 overlapping release trials. All 2,040 additional session tests passed. |
 | [#146 Stop before transmit audio](https://github.com/EdmundLimBoEn/tdigi/pull/146) | `7a47238` | 372 | 307 / 64 / 380 | 60,000 races between Stop and the first callback frame. Closing an unused stream allows recovery. An undrained frame still blocks transmission. |
 | [#147 Cancel audio startup](https://github.com/EdmundLimBoEn/tdigi/pull/147) | `7a47238` | 380 | 306 / 63 / 388 | 16 simulated CLI cancellations in 49–55 ms. Fresh checks rejected changed dials and stale replies. Repeated startup tests 500 times. |
 | [#148 KiwiSDR slot consent](https://github.com/EdmundLimBoEn/tdigi/pull/148) | `7a47238` | 372 | 308 / 63 / 380 | 51 CLI profiles on both versions and 35,203 local address comparisons. No socket opens. Distinct hostnames still cannot be linked. |
@@ -2120,7 +2180,9 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **20 Dec, receiver picker.** The new code kept the intended channel in 432 model and serial combinations and 90 audio trials. The virtual SoapySDR device confirmed the model supplied to Settings. With WebKitGTK under Xvfb the form retained the requested receiver through 16 reorderings. The replacement model and missing input both required explicit choices. All 42 JavaScript tests passed on the new version. Repeating the workspace suites before opening this PR.
 - **20 Dec, reusing receivers.** Before the proposed fix, a new session on an already retuned rtl_tcp source decoded a Morse H at an unconfirmed frequency. The new test decoded H on fresh connections only, including 20 repeats on one CPU. The virtual generic SoapySDR receiver still allowed listening and paused labelled decoding. The same test with verified RTL-SDR tuning continued decoding. This affects a library caller passing an existing receiver into a session.
 - **20 Dec, [#149](https://github.com/EdmundLimBoEn/tdigi/pull/149).** Saved working frequencies previously sent JS8 to jt9. Normal, Fast, Turbo and Slow now select the JS8 decoder and have distinct slice names even at one dial. Real JS8 helpers decoded the four simultaneous synthetic stations. A loopback rtl_tcp run sent the expected tuner commands and left the profile intact. This leaves the default plan and separate KiwiSDR presets unchanged. When integrating the scale labels, keep the decoder’s speed as well as the unique slice name.
+- **20 Dec, [#145](https://github.com/EdmundLimBoEn/tdigi/pull/145) updated.** An operator could arm again while an earlier Stop was still waiting for release. At `c5f8d27` each outstanding attempt keeps the job alive. The last failure still requires another Stop. Exercised three overlapping Stops and worker cleanup in all six return orders with all 16 result combinations. All 96 trials passed. The 17 session tests also passed 120 times, half on a single CPU. These trials used simulated outputs only.
+- **20 Dec, overlap review through #149.** Checked all 4,753 pairs of published code PRs and compared each published branch with the other 17 open PRs at `7a47238`. The [file conflict list](#file-conflicts-in-the-published-branches) records the 66 conflicting pairs. Four involved only documentation. #112 and #45 each change decoder discovery. The #26 and #29 files listed there already needed manual work against main. Hosted checks all passed for #146, #147, #148 and the revised #69.
 
 ## Next
 
-Verify the revised receiver picker, JS8 profiles, primary KiwiSDR bandwidth, decoder guards and transmit cleanup. Run the third combined workspace check and recheck integration notes against current branches.
+Verify the revised receiver picker, primary KiwiSDR bandwidth, Qt identity handling, decoder guards and transmit status. Finish the third combined workspace run and check the remaining interactions between the independent branches.
