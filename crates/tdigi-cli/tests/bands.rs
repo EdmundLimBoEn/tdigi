@@ -1,4 +1,4 @@
-use std::process::Command;
+use std::{net::TcpListener, process::Command};
 
 fn live() -> Command {
     let mut cli = Command::new(env!("CARGO_BIN_EXE_tdigi"));
@@ -50,29 +50,12 @@ fn rejects_ambiguous_tuning_and_replay_sources_before_opening() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("Band presets require a live source"));
 }
 
-#[test]
-fn live_band_honors_the_saved_region_and_override_without_writing() {
+fn rtl_tuning(server: TcpListener, command: &mut Command) -> (u32, u32, String) {
     use std::{
         io::{Read, Write},
-        net::TcpListener,
         thread,
         time::{Duration, Instant},
     };
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = server.local_addr().unwrap();
-    let settings = format!(
-        r#"version: 1
-swl: true
-station: {{iaru_region: 2}}
-source: {{type: rtl_tcp, endpoint: "{address}", receiver_profile: tuner, rate: 240000, freq_hz: 14050000}}
-receive_plan: {{kind: band, meters: 20}}
-working_frequencies:
-  - {{region: 2, meters: 80, mode: FT8, dial_hz: 3574000, enabled: true}}
-"#
-    );
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("radio.yaml");
-    std::fs::write(&path, &settings).unwrap();
     let peer = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(10);
         server.set_nonblocking(true).unwrap();
@@ -95,29 +78,83 @@ working_frequencies:
         peer.shutdown(std::net::Shutdown::Write).unwrap();
         commands
     });
-    let output = live()
-        .args(["--band", "80", "--config"])
-        .arg(&path)
-        .output()
-        .unwrap();
+    let output = command.output().unwrap();
     let stderr = String::from_utf8(output.stderr).unwrap();
     let commands = peer.join().unwrap();
     assert_eq!(commands[5], 2);
-    assert_eq!(
-        u32::from_be_bytes(commands[6..10].try_into().unwrap()),
-        240_000
-    );
     assert_eq!(commands[10], 1);
-    assert_eq!(
-        u32::from_be_bytes(commands[11..15].try_into().unwrap()),
-        3_530_000
-    );
-    assert!(stderr.contains("ft8 FT8 offset=+44000 Hz"), "{stderr}");
-    assert!(stderr.contains("ft4 FT4 offset=+45000 Hz"), "{stderr}");
-    assert!(!stderr.contains(" CW "), "{stderr}");
     assert!(
         !output.status.success() && stderr.contains("startup IQ"),
         "{stderr}"
     );
+    let rate = u32::from_be_bytes(commands[6..10].try_into().unwrap());
+    let center = u32::from_be_bytes(commands[11..15].try_into().unwrap());
+    (rate, center, stderr)
+}
+
+#[test]
+fn direct_tuning_needs_all_three_values_but_a_preset_supplies_them() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap().to_string();
+    let receiver = || {
+        let mut cmd = live();
+        cmd.args([
+            "--source",
+            "rtl_tcp",
+            "--endpoint",
+            &address,
+            "--profile",
+            "tuner",
+        ]);
+        cmd
+    };
+    server.set_nonblocking(true).unwrap();
+    let tuning = [
+        ("--rate", "2048000"),
+        ("--center", "14050000"),
+        ("--offset", "24000"),
+    ];
+    for (missing, _) in tuning {
+        let mut command = receiver();
+        for (flag, value) in tuning {
+            if flag != missing {
+                command.args([flag, value]);
+            }
+        }
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(&format!("missing {missing}")));
+        assert_eq!(
+            server.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+    let (rate, center, _) = rtl_tuning(server, receiver().args(["--band", "40"]));
+    assert_eq!((rate, center), (2_048_000, 7_010_000));
+}
+
+#[test]
+fn live_band_honors_the_saved_region_and_override_without_writing() {
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = server.local_addr().unwrap();
+    let settings = format!(
+        r#"version: 1
+swl: true
+station: {{iaru_region: 2}}
+source: {{type: rtl_tcp, endpoint: "{address}", receiver_profile: tuner, rate: 240000, freq_hz: 14050000}}
+receive_plan: {{kind: band, meters: 20}}
+working_frequencies:
+  - {{region: 2, meters: 80, mode: FT8, dial_hz: 3574000, enabled: true}}
+"#
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("radio.yaml");
+    std::fs::write(&path, &settings).unwrap();
+    let (rate, center, stderr) =
+        rtl_tuning(server, live().args(["--band", "80", "--config"]).arg(&path));
+    assert_eq!((rate, center), (240_000, 3_530_000));
+    assert!(stderr.contains("ft8 FT8 offset=+44000 Hz"), "{stderr}");
+    assert!(stderr.contains("ft4 FT4 offset=+45000 Hz"), "{stderr}");
+    assert!(!stderr.contains(" CW "), "{stderr}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), settings);
 }

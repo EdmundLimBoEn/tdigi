@@ -99,7 +99,7 @@ struct Live {
     /// List the default receive bands and dial frequencies without opening a receiver.
     #[arg(long, exclusive = true)]
     list_bands: bool,
-    /// Use a receive band preset for this session only.
+    /// Tune this session to a band in meters. For direct rtl_tcp, --band sets the center and dials and defaults --rate to 2,048,000 samples/s.
     #[arg(long, value_name = "METERS", value_parser = band::preset, conflicts_with_all = ["center", "offset"])]
     band: Option<tdigi_core::bands::BandPreset>,
 }
