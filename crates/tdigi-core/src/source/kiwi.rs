@@ -483,12 +483,9 @@ impl KiwiIqSource {
         }
         let frame = decode_snd(bytes)?;
         let count = frame.samples.len();
-        // Only a new batch of samples is activity. The servers increment the
-        // sequence for each batch, including across a frequency change.
-        if count == 0 || self.last_frame.is_some_and(|(seq, ..)| seq == frame.seq) {
+        if count == 0 {
             return Ok(());
         }
-        self.last_iq = Instant::now();
         if self.awaiting_boundary {
             if frame.flags & NEW_FREQ == 0 {
                 self.discarded += self.clock.output_count(count as u64);
@@ -496,7 +493,15 @@ impl KiwiIqSource {
             }
             self.awaiting_boundary = false;
             self.provenance = CentreProvenance::Verified;
+        } else if self
+            .last_frame
+            .is_some_and(|(seq, ..)| frame.seq.wrapping_sub(seq) as i32 <= 0)
+        {
+            // WebSocket delivers frames in order. Compare modulo 2^32 so
+            // MAX → 0 advances, but replayed packets never refresh the timer.
+            return Ok(());
         }
+        self.last_iq = Instant::now();
         let previous = self
             .last_frame
             .replace((frame.seq, count, self.clock.input_hz));
@@ -1695,7 +1700,9 @@ mod tests {
         for flags in [0x80, 0x98] {
             assert!(source.ingest_snd(&snd(flags, 1, &[])).is_err());
         }
-        source.ingest_snd(&snd(0x8c, 1, &[(100, -100)])).unwrap();
+        for seq in [1, 0, 1, u32::MAX, 1, 1 + (1 << 31)] {
+            source.ingest_snd(&snd(0x8c, seq, &[(100, -100)])).unwrap();
+        }
         assert_eq!(source.last_iq, expired);
         assert_eq!(
             source.read_next(&cancel).unwrap_err().to_string(),
@@ -1720,6 +1727,10 @@ mod tests {
             )?;
             push(socket, Message::binary(snd(0x88, u32::MAX, &[(800, -800)])))?;
             push(socket, Message::binary(snd(0x88, 0, &[(200, -200); 8])))?;
+            // Neither half of a replayed pair may reset the clock or add a gap.
+            for seq in [u32::MAX, 0] {
+                push(socket, Message::binary(snd(0x8c, seq, &[(800, -800); 8])))?;
+            }
             send_msg(socket, "sample_rate=12300")?;
             push(socket, Message::binary(snd(0x8c, 0, &[(800, -800); 8])))?;
             push(socket, Message::binary(snd(0x88, 2, &[(300, -300); 8])))
