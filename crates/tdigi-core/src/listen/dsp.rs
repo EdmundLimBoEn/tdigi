@@ -221,8 +221,7 @@ impl ChannelFilter {
 
 struct AudioFilter {
     taps: Vec<f32>,
-    ring: Vec<f32>,
-    index: usize,
+    history: Vec<f32>,
 }
 
 impl AudioFilter {
@@ -238,35 +237,51 @@ impl AudioFilter {
         } else {
             lowpass_taps(length, cutoff, rate)
         };
-        Self {
-            taps,
-            ring: vec![0.0; length],
-            index: 0,
-        }
+        let mut history = Vec::with_capacity(2 * (length - 1));
+        history.resize(length - 1, 0.0);
+        Self { taps, history }
     }
 
     fn delay(&self) -> usize {
         self.taps.len() / 2
     }
 
-    fn push(&mut self, sample: f32) -> f32 {
-        if self.taps.len() == 1 {
-            return sample;
+    fn process(&mut self, samples: &mut [f32]) {
+        let keep = self.taps.len() - 1;
+        if keep == 0 || samples.is_empty() {
+            return;
         }
-        self.ring[self.index] = sample;
-        let history = self.ring[..=self.index]
-            .iter()
-            .rev()
-            .chain(self.ring[self.index + 1..].iter().rev());
-        let mut value = 0.0;
-        for (tap, x) in self.taps.iter().zip(history) {
-            value += tap * x;
+        // Compact only when full, even if the caller supplies one sample at a time.
+        if self.history.len() + samples.len() > self.history.capacity() {
+            let start = self.history.len() - keep;
+            self.history.copy_within(start.., 0);
+            self.history.truncate(keep);
         }
-        self.index += 1;
-        if self.index == self.ring.len() {
-            self.index = 0;
+        self.history.extend_from_slice(samples);
+        // Very short reads have too few adjacent outputs to amortize a loop per tap.
+        if samples.len() < 4 {
+            let start = self.history.len() - samples.len() - keep;
+            for (out, window) in samples
+                .iter_mut()
+                .zip(self.history[start..].windows(self.taps.len()))
+            {
+                let mut value = 0.0;
+                for (tap, x) in self.taps.iter().zip(window.iter().rev()) {
+                    value += tap * x;
+                }
+                *out = value;
+            }
+            return;
         }
-        value
+        samples.fill(0.0);
+        // Each earlier window adds one more sample of lag. Adjacent outputs
+        // are independent, while each output sums taps in the original order.
+        let windows = self.history.windows(samples.len()).rev();
+        for (&tap, inputs) in self.taps.iter().zip(windows) {
+            for (out, &x) in samples.iter_mut().zip(inputs) {
+                *out += tap * x;
+            }
+        }
     }
 }
 
@@ -471,40 +486,52 @@ impl Demodulator {
                 .push([mixed.re, mixed.im], &mut self.iq_ready)?;
         }
         self.pcm_ready.clear();
-        for [re, im] in self.iq_ready.iter().copied() {
-            let z = self.channel_filter.push(Complex32::new(re, im));
-            let detected = match self.plan.mode {
-                ListenMode::Am => z.norm(),
-                ListenMode::Usb | ListenMode::Lsb => z.re,
-                ListenMode::Cw => (z * self.bfo.next()).re,
-                ListenMode::Nfm | ListenMode::Wfm => {
-                    let deviation = match self.plan.mode {
-                        ListenMode::Wfm => 75_000.0,
-                        _ if self.plan.high_hz > 8_000 => 5_000.0,
-                        _ => 2_500.0,
-                    };
-                    let angle = match self.previous_fm.replace(z) {
-                        Some(previous) if previous.norm_sqr() > 1e-16 && z.norm_sqr() > 1e-16 => {
-                            let d = z * previous.conj();
-                            d.im.atan2(d.re)
-                        }
-                        _ => 0.0,
-                    };
-                    angle * self.channel_rate as f32 / (TAU as f32 * deviation)
+        const AUDIO_BLOCK: usize = 64;
+        let mut audio_block = [0.0; AUDIO_BLOCK];
+        let mut power_block = [0.0; AUDIO_BLOCK];
+        for block in self.iq_ready.chunks(AUDIO_BLOCK) {
+            let samples = &mut audio_block[..block.len()];
+            for (i, &[re, im]) in block.iter().enumerate() {
+                let z = self.channel_filter.push(Complex32::new(re, im));
+                let detected = match self.plan.mode {
+                    ListenMode::Am => z.norm(),
+                    ListenMode::Usb | ListenMode::Lsb => z.re,
+                    ListenMode::Cw => (z * self.bfo.next()).re,
+                    ListenMode::Nfm | ListenMode::Wfm => {
+                        let deviation = match self.plan.mode {
+                            ListenMode::Wfm => 75_000.0,
+                            _ if self.plan.high_hz > 8_000 => 5_000.0,
+                            _ => 2_500.0,
+                        };
+                        let angle = match self.previous_fm.replace(z) {
+                            Some(previous)
+                                if previous.norm_sqr() > 1e-16 && z.norm_sqr() > 1e-16 =>
+                            {
+                                let d = z * previous.conj();
+                                d.im.atan2(d.re)
+                            }
+                            _ => 0.0,
+                        };
+                        angle * self.channel_rate as f32 / (TAU as f32 * deviation)
+                    }
+                };
+                let mut audio = detected;
+                if matches!(self.plan.mode, ListenMode::Am | ListenMode::Nfm) {
+                    self.dc += self.dc_alpha * (audio - self.dc);
+                    audio -= self.dc;
                 }
-            };
-            let mut audio = detected;
-            if matches!(self.plan.mode, ListenMode::Am | ListenMode::Nfm) {
-                self.dc += self.dc_alpha * (audio - self.dc);
-                audio -= self.dc;
+                samples[i] = audio;
+                power_block[i] = z.norm_sqr();
             }
-            audio = self.audio_filter.push(audio);
-            if self.plan.mode == ListenMode::Wfm {
-                self.deemp += self.deemp_alpha * (audio - self.deemp);
-                audio = self.deemp;
+            self.audio_filter.process(samples);
+            for (mut audio, &power) in samples.iter().copied().zip(&power_block) {
+                if self.plan.mode == ListenMode::Wfm {
+                    self.deemp += self.deemp_alpha * (audio - self.deemp);
+                    audio = self.deemp;
+                }
+                let conditioned = self.conditioner.push(audio, power);
+                self.audio_rate.push([conditioned], &mut self.pcm_ready)?;
             }
-            let conditioned = self.conditioner.push(audio, z.norm_sqr());
-            self.audio_rate.push([conditioned], &mut self.pcm_ready)?;
         }
         let limit = self.limit();
         let mut output = Vec::with_capacity(self.pcm_ready.len());
@@ -530,6 +557,55 @@ impl Demodulator {
 #[cfg(test)]
 mod filter_tests {
     use super::*;
+
+    #[test]
+    fn audio_fir_matches_causal_convolution_across_blocks() {
+        for (mode, rate, length, cutoff) in [
+            (ListenMode::Wfm, 240_000, 385, 16_900.0),
+            (ListenMode::Wfm, 256_000, 385, 16_900.0),
+            (ListenMode::Nfm, 48_000, 257, 3_400.0),
+            (ListenMode::Am, 24_000, 129, 5_300.0),
+        ] {
+            let mut filter = AudioFilter::new(VfoPlan::new(14_000_000, mode), rate);
+            let taps = lowpass_taps(length, cutoff, rate);
+            let input: Vec<_> = (0..3 * length + 1)
+                .map(|i| (i * 73 % 997) as f32 / 499.0 - 1.0)
+                .chain(std::iter::repeat_n(0.0, length))
+                .collect();
+            let mut actual = input.clone();
+            let mut start = 0;
+            for size in [1, 0, 3, 64, 2, 31, 63].into_iter().cycle() {
+                let end = (start + size).min(actual.len());
+                filter.process(&mut actual[start..end]);
+                if end == actual.len() {
+                    break;
+                }
+                start = end;
+            }
+            for (n, out) in actual.iter().enumerate() {
+                let mut expected = 0.0_f32;
+                for (lag, &tap) in taps.iter().take(n + 1).enumerate() {
+                    expected += tap * input[n - lag];
+                }
+                assert_eq!(
+                    out.to_bits(),
+                    expected.to_bits(),
+                    "{mode:?} {rate} Hz at {n}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn audio_fir_bypass_preserves_bits() {
+        for mode in [ListenMode::Usb, ListenMode::Lsb, ListenMode::Cw] {
+            let mut filter = AudioFilter::new(VfoPlan::new(14_000_000, mode), 12_000);
+            let input = [-0.0, 0.5, -1.0, f32::MIN_POSITIVE];
+            let mut actual = input;
+            filter.process(&mut actual);
+            assert_eq!(actual.map(f32::to_bits), input.map(f32::to_bits));
+        }
+    }
 
     #[test]
     fn receiver_tone_oracles_reject_three_dsp_mutations() {
