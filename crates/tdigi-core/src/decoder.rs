@@ -1195,29 +1195,29 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn decoder_drains_both_streams_and_keeps_the_last_bytes() {
-        let dir = tempfile::tempdir().unwrap();
+        let run = |script: &str| {
+            let shell = Path::new("/bin/sh");
+            let mut command = Command::new(shell);
+            command.args(["-c", script]);
+            run_decoder(command, shell, Duration::from_secs(30), &Cancel::new())
+        };
         let prefix = STDOUT_LIMIT - 3;
-        let decoder = fake_decoder(
-            dir.path(),
-            &format!("printf '%{STDOUT_LIMIT}s' '' >&2; printf '%{prefix}sEND' ''"),
-        );
-        let output = decoder.invoke("unused.wav", &Cancel::new()).unwrap();
+        let output = run(&format!(
+            "printf '%{STDOUT_LIMIT}s' '' >&2; printf '%{prefix}sEND' ''"
+        ))
+        .unwrap();
         assert_eq!(output.len(), STDOUT_LIMIT);
         assert!(output.ends_with("END"));
 
         let overflow = format!("printf '%{}s' ''", STDOUT_LIMIT + 1);
-        let decoder = fake_decoder(dir.path(), &overflow);
-        let error = decoder.invoke("unused.wav", &Cancel::new()).unwrap_err();
+        let error = run(&overflow).unwrap_err();
         assert_eq!(error.to_string(), "decoder stdout exceeded its limit");
 
-        let decoder = fake_decoder(
-            dir.path(),
-            &format!(
-                "{overflow}; printf '%{}s' '' >&2; exit 23",
-                STDERR_LIMIT + 1
-            ),
-        );
-        let error = decoder.invoke("unused.wav", &Cancel::new()).unwrap_err();
+        let error = run(&format!(
+            "{overflow}; printf '%{}s' '' >&2; exit 23",
+            STDERR_LIMIT + 1
+        ))
+        .unwrap_err();
         assert_eq!(
             error.to_string(),
             format!(
