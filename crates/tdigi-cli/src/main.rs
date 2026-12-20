@@ -34,6 +34,8 @@ mod receiver_status;
 mod replay_wav;
 mod slice_status;
 mod spectrum;
+mod spectrum_summary;
+use spectrum_summary::SpectrumSummary;
 mod text_lines;
 mod waterfall;
 
@@ -132,6 +134,9 @@ struct DecoderOptions {
     /// Show receiver settings and KiwiSDR connection changes on stderr
     #[arg(long)]
     receiver_status: bool,
+    /// Report each receiver's strongest IQ bin on stderr at exit. Audio-only inputs have no IQ spectrum.
+    #[arg(long)]
+    spectrum_summary: bool,
     /// Show slice state changes on stderr
     #[arg(long)]
     slice_status: bool,
@@ -1070,6 +1075,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
     let show_receiver = decoder.receiver_status;
+    let show_spectrum = decoder.spectrum_summary;
     let show_status = decoder.slice_status;
     let dx_enabled = decoder.dx_info;
     let countries = match (&decoder.cty_dat, &decoder.cty_csv) {
@@ -1113,6 +1119,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
                     udp,
                     group_text,
                     live: false,
+                    show_spectrum,
                     show_status,
                     labels,
                     reporting: None,
@@ -1394,6 +1401,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         }
         let output = wsjtx::start(udp, live);
         let mut decoded = DecodeOutput::new(console);
+        let mut spectrum = SpectrumSummary::new(show_spectrum, source.plans().len());
         let result = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
             MultiKiwiEvent::Status(mut status) => {
                 if show_status {
@@ -1418,8 +1426,9 @@ fn receive(command: M1, console: &Console) -> Result<()> {
                     }
                 }
             }
-            _ => {}
+            MultiKiwiEvent::Spectrum { id, info, bins } => spectrum.observe(id, info, Some(&bins)),
         });
+        spectrum.report(console);
         let stats = decoded.finish(wsjtx::finish(output, result))?;
         if show_status {
             console.final_lines(|out| {
@@ -1482,6 +1491,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
             live,
             group_text,
             labels: receiver_status::Labels::new(&config.slices, show_receiver),
+            show_spectrum,
             show_status,
             reporting,
         },
@@ -1493,6 +1503,7 @@ struct SessionOutput<'a> {
     console: &'a Console,
     udp: Option<tdigi_core::wsjt_udp::broadcast::Config>,
     live: bool,
+    show_spectrum: bool,
     show_status: bool,
     group_text: bool,
     labels: receiver_status::Labels,
@@ -1510,6 +1521,7 @@ fn run_session(
         console,
         udp,
         live,
+        show_spectrum,
         show_status,
         group_text,
         labels,
@@ -1524,40 +1536,55 @@ fn run_session(
             use tdigi_core::session::SessionEvent;
             let output = wsjtx::start(udp, live);
             let mut lines = text_lines::Output::new(group_text, |line| decoded.line(line));
-            let result = psk_reporter::run(session, reporting, cancel, |event| {
-                output.on_event(event);
-                if let SessionEvent::BandRetuned(outcome) = event {
-                    diagnostic!(console, "{cat}: {} Hz", outcome.info.rf_center_hz);
-                }
-                if let Some(record) = console.diagnostics(|out| {
-                    slice_status::handle(event, show_status, false, &labels, out)
-                }) {
-                    match record {
-                        tdigi_core::session::ReceiveRecord::Digital(decode) => {
-                            if decode.js8.as_ref().is_some_and(|message| !message.complete) {
-                                diagnostic!(
-                                    console,
-                                    "Incomplete JS8 message on {} at {} ({} Hz).",
-                                    if show_status {
-                                        slice_status::field(labels.name(&decode.slice))
-                                    } else {
-                                        labels.name(&decode.slice).escape_debug().to_string()
-                                    },
-                                    decode.slot_utc,
-                                    decode.df_hz
-                                );
-                            }
-                            lines.digital(format_args!("{decode}{}", suffix(decode)));
-                        }
-                        tdigi_core::session::ReceiveRecord::Text(record) => {
-                            lines.text(record.clone())
-                        }
-                        tdigi_core::session::ReceiveRecord::Cw(record) => lines.cw(record.clone()),
+            let mut spectrum = SpectrumSummary::new(show_spectrum, 1);
+            let mut observe = |info, bins: Option<_>| spectrum.observe(0, info, bins.as_ref());
+            let result = psk_reporter::run(
+                session,
+                reporting,
+                cancel,
+                if show_spectrum {
+                    Some(&mut observe)
+                } else {
+                    None
+                },
+                |event| {
+                    output.on_event(event);
+                    if let SessionEvent::BandRetuned(outcome) = event {
+                        diagnostic!(console, "{cat}: {} Hz", outcome.info.rf_center_hz);
                     }
-                }
-                Ok(())
-            });
+                    if let Some(record) = console.diagnostics(|out| {
+                        slice_status::handle(event, show_status, false, &labels, out)
+                    }) {
+                        match record {
+                            tdigi_core::session::ReceiveRecord::Digital(decode) => {
+                                if decode.js8.as_ref().is_some_and(|message| !message.complete) {
+                                    diagnostic!(
+                                        console,
+                                        "Incomplete JS8 message on {} at {} ({} Hz).",
+                                        if show_status {
+                                            slice_status::field(labels.name(&decode.slice))
+                                        } else {
+                                            labels.name(&decode.slice).escape_debug().to_string()
+                                        },
+                                        decode.slot_utc,
+                                        decode.df_hz
+                                    );
+                                }
+                                lines.digital(format_args!("{decode}{}", suffix(decode)));
+                            }
+                            tdigi_core::session::ReceiveRecord::Text(record) => {
+                                lines.text(record.clone())
+                            }
+                            tdigi_core::session::ReceiveRecord::Cw(record) => {
+                                lines.cw(record.clone())
+                            }
+                        }
+                    }
+                    Ok(())
+                },
+            );
             lines.finish();
+            spectrum.report(console);
             let observed = progress.snapshot();
             let result = decoded.finish(wsjtx::finish(output, result));
             console.final_lines(|out| {

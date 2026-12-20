@@ -293,7 +293,7 @@ fn capture_errors_revoke_reporting_and_propagate() -> Result<()> {
         &config.slices[..1],
         &std::env::current_exe()?,
     )?;
-    let error = run(session, Some(reporting), &cancel, |_| Ok(())).unwrap_err();
+    let error = run(session, Some(reporting), &cancel, None, |_| Ok(())).unwrap_err();
     assert_eq!(error.to_string(), "fixture disconnected");
     assert!(!reporter.status().enabled);
     Ok(())
@@ -525,84 +525,93 @@ fn deliver_live_spots(end: End) {
     let session = Session::new_multi(Box::new(source), &config.slices[..1], &decoder).unwrap();
     let mut records = Vec::new();
     let mut warnings = Vec::new();
-    let result = run(session, Some(reporting), &cancel, |event| {
-        let decode = match event {
-            SessionEvent::Diagnostic(diagnostic) => {
-                warnings.push(diagnostic.clone());
-                return Ok(());
-            }
-            SessionEvent::DecodeInEpoch {
-                record: ReceiveRecord::Digital(decode),
-                ..
-            } => decode,
-            SessionEvent::Decode(_) => panic!("missing capture epoch"),
-            _ => return Ok(()),
-        };
-        records.push(decode.message.clone());
-        if records.len() == 1 {
-            return Ok(());
-        }
-        if records.len() == 2 {
-            let mut buf = [0; 1024];
-            let n = listener.recv(&mut buf).unwrap();
-            let packet = String::from_utf8_lossy(&buf[..n]);
-            assert!(
-                packet.contains("N1DQ") && packet.contains("FN42hn") && packet.contains("W1AW")
-            );
-            assert!(!packet.contains("PRIVATE"));
-            ready.recv_timeout(timeout).unwrap();
-            if end == End::ReceiverPanic {
-                resume.send(ReadOutcome::End).unwrap();
-                let released = ready.recv_timeout(timeout);
-                if released != Err(mpsc::RecvTimeoutError::Disconnected) {
-                    cancel.cancel();
+    let mut rows = 0;
+    let mut observe = |_, bins: Option<_>| rows += usize::from(bins.is_some());
+    let result = run(
+        session,
+        Some(reporting),
+        &cancel,
+        Some(&mut observe),
+        |event| {
+            let decode = match event {
+                SessionEvent::Diagnostic(diagnostic) => {
+                    warnings.push(diagnostic.clone());
+                    return Ok(());
                 }
-                assert_eq!(released, Err(mpsc::RecvTimeoutError::Disconnected));
-                assert!(!reporter.status().enabled);
+                SessionEvent::DecodeInEpoch {
+                    record: ReceiveRecord::Digital(decode),
+                    ..
+                } => decode,
+                SessionEvent::Decode(_) => panic!("missing capture epoch"),
+                _ => return Ok(()),
+            };
+            records.push(decode.message.clone());
+            if records.len() == 1 {
                 return Ok(());
             }
-            if end == End::BrokenPipe {
+            if records.len() == 2 {
+                let mut buf = [0; 1024];
+                let n = listener.recv(&mut buf).unwrap();
+                let packet = String::from_utf8_lossy(&buf[..n]);
+                assert!(
+                    packet.contains("N1DQ") && packet.contains("FN42hn") && packet.contains("W1AW")
+                );
+                assert!(!packet.contains("PRIVATE"));
+                ready.recv_timeout(timeout).unwrap();
+                if end == End::ReceiverPanic {
+                    resume.send(ReadOutcome::End).unwrap();
+                    let released = ready.recv_timeout(timeout);
+                    if released != Err(mpsc::RecvTimeoutError::Disconnected) {
+                        cancel.cancel();
+                    }
+                    assert_eq!(released, Err(mpsc::RecvTimeoutError::Disconnected));
+                    assert!(!reporter.status().enabled);
+                    return Ok(());
+                }
+                if end == End::BrokenPipe {
+                    resume.send(ReadOutcome::End).unwrap();
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                if end == End::Disconnect {
+                    // The second output stalls while capture moves to a new epoch.
+                    resume
+                        .send(ReadOutcome::Gap {
+                            kind: GapKind::Overflow,
+                            missing_samples: None,
+                        })
+                        .unwrap();
+                    ready.recv_timeout(timeout).unwrap();
+                    resume
+                        .send(ReadOutcome::Block(IqBlock {
+                            first_index: 0,
+                            samples: vec![Default::default(); 1200],
+                        }))
+                        .unwrap();
+                    ready.recv_timeout(timeout).unwrap();
+                }
+            } else if end == End::ReceiverPanic {
+                assert!(!reporter.status().enabled);
+            } else if end == End::Disconnect {
+                let after_gap = reporter.status();
                 resume.send(ReadOutcome::End).unwrap();
-                return Err(io::ErrorKind::BrokenPipe.into());
+                // The capture owner drops the source before this callback returns.
+                assert_eq!(
+                    ready.recv_timeout(timeout),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                );
+                assert_eq!(
+                    (after_gap.sent, after_gap.queued, reporter.status().enabled),
+                    (1, 0, false)
+                );
+            } else {
+                stop();
+                assert!(!reporter.status().enabled);
+                resume.send(ReadOutcome::End).unwrap();
             }
-            if end == End::Disconnect {
-                // The second output stalls while capture moves to a new epoch.
-                resume
-                    .send(ReadOutcome::Gap {
-                        kind: GapKind::Overflow,
-                        missing_samples: None,
-                    })
-                    .unwrap();
-                ready.recv_timeout(timeout).unwrap();
-                resume
-                    .send(ReadOutcome::Block(IqBlock {
-                        first_index: 0,
-                        samples: vec![Default::default(); 1200],
-                    }))
-                    .unwrap();
-                ready.recv_timeout(timeout).unwrap();
-            }
-        } else if end == End::ReceiverPanic {
-            assert!(!reporter.status().enabled);
-        } else if end == End::Disconnect {
-            let after_gap = reporter.status();
-            resume.send(ReadOutcome::End).unwrap();
-            // The capture owner drops the source before this callback returns.
-            assert_eq!(
-                ready.recv_timeout(timeout),
-                Err(mpsc::RecvTimeoutError::Disconnected)
-            );
-            assert_eq!(
-                (after_gap.sent, after_gap.queued, reporter.status().enabled),
-                (1, 0, false)
-            );
-        } else {
-            stop();
-            assert!(!reporter.status().enabled);
-            resume.send(ReadOutcome::End).unwrap();
-        }
-        Ok(())
-    });
+            Ok(())
+        },
+    );
+    assert!(rows > 0, "no spectrum rows while reporting");
     assert!(matches!(&warnings[..], [Diagnostic::DecoderFailed { .. }]));
     let status = reporter.status();
     assert!(!status.enabled);

@@ -1272,20 +1272,31 @@ impl Session {
     /// A live receiver panic still notifies the observer of capture end.
     /// An observer panic cancels the session without calling the observer again.
     pub fn run_with_slot_epochs(
-        mut self,
+        self,
         cancel: &Cancel,
         on_state: impl Fn(&SliceState) + Sync,
         consume: impl FnMut(SessionEvent),
     ) -> Result<SessionStats> {
+        self.run_with_slot_epochs_and_spectrum(cancel, on_state, consume, None)
+    }
+
+    /// Like [`Self::run_with_slot_epochs`], with an optional full-band spectrum observer.
+    pub fn run_with_slot_epochs_and_spectrum(
+        mut self,
+        cancel: &Cancel,
+        on_state: impl Fn(&SliceState) + Sync,
+        consume: impl FnMut(SessionEvent),
+        observer: Option<&mut SpectrumObserver<'_>>,
+    ) -> Result<SessionStats> {
         if !self.source.is_live() {
-            return self.run_events(cancel, consume, None);
+            return self.run_events(cancel, consume, observer);
         }
         for (slice, decoder) in &mut self.slices {
             if decoder.is_some() {
                 slice.receiver_id = Some("default".into());
             }
         }
-        self.run_internal(cancel, consume, None, None, Some(&on_state))
+        self.run_internal(cancel, consume, observer, None, Some(&on_state))
     }
 
     pub fn run_monitored(

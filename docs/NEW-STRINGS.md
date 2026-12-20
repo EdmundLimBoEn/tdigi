@@ -1157,6 +1157,15 @@ Historical key tables above now omit the obsolete untranslated-key prefix.
 | Capture totals | `capture: samples={received} lost_samples={measured loss} overflows={overflows} unknown_gaps={gaps of unknown length}` | Final input counters with slice status enabled. |
 | Multi-Kiwi warnings | `warning: {diagnostic}` | Reuses the single-receiver warning text with or without the flag. With slice status on, the existing SWL summary also covers multi-Kiwi. |
 
+## CLI spectrum summary
+
+| Where | Wording | Context |
+| --- | --- | --- |
+| `--spectrum-summary` | Report each receiver's strongest IQ bin on stderr at exit. Audio-only inputs have no IQ spectrum. | Replay and live help |
+| Peak | `spectrum: receiver={id} rows={count} bin={bin} level={level} rf_hz={frequency} center_hz={center} rate_hz={rate}` | Strongest observed bin per receiver |
+| Display floor | `spectrum: receiver={id} rows={count} level=0 (all bins at the display floor) center_hz={center} rate_hz={rate}` | All observed levels were zero |
+| No rows | `spectrum: receiver={id} rows=0 (no complete IQ rows)` | No complete row arrived |
+
 ## Decode visibility and DX information
 
 Working English placeholders for the new advanced settings, decode headings, tooltip, CLI flags, and validation.
