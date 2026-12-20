@@ -714,6 +714,10 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
         if permit.generation != self.inner.generation.load(Ordering::SeqCst) {
             return Err("PTT permit invalidated".into());
         }
+        // The timer reply may finish late. RTS and DTR have no deadline argument.
+        if Instant::now() >= deadline {
+            return Err("PTT deadline elapsed; physical state unknown".into());
+        }
         self.inner.known_released.store(false, Ordering::Release);
         match self.inner.kind {
             PttKind::Cat => radio.set_before(&[0x1c, 0x00, 0x01], deadline)?,
@@ -1014,6 +1018,50 @@ mod tests {
             assert!(!ptt.inner.shared.radio.lock().unwrap().transport.tx());
             assert!(ptt.key(old, deadline()).is_err());
             ptt.release(deadline()).unwrap();
+        }
+    }
+
+    #[test]
+    fn late_timer_ack_cannot_assert_usb_send() {
+        #[derive(Default)]
+        struct LateAck {
+            inner: Simulator,
+            delay: bool,
+            previous: Option<u8>,
+        }
+        impl Transport for LateAck {
+            fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+                self.inner.write_frame(bytes, deadline)
+            }
+            fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+                let byte = self.inner.read_byte(deadline)?;
+                if self.delay && self.previous == Some(civ::OK) && byte == Some(0xfd) {
+                    self.delay = false;
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                }
+                self.previous = byte;
+                Ok(byte)
+            }
+        }
+        impl PttTransport for LateAck {
+            fn set_line(&mut self, kind: PttKind, enabled: bool) -> Result<()> {
+                self.inner.set_line(kind, enabled)
+            }
+        }
+        for kind in [PttKind::SerialRts, PttKind::SerialDtr] {
+            let radio = Ic7760::new(LateAck::default(), ADDRESS);
+            let ptt = PttHandle::enable(radio, kind).unwrap();
+            ptt.inner.shared.radio.lock().unwrap().transport.delay = true;
+            let permit = ptt.prepare_key().unwrap();
+            let deadline = Instant::now() + Duration::from_millis(100);
+            assert!(ptt.key(permit, deadline).is_err());
+            let radio = ptt.inner.shared.radio.lock().unwrap();
+            assert!(!radio.transport.delay, "timer ACK was never read");
+            assert!(
+                !radio.transport.inner.tx(),
+                "{kind:?} asserted after deadline"
+            );
+            assert!(ptt.inner.known_released.load(Ordering::Acquire));
         }
     }
 
