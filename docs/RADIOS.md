@@ -122,7 +122,9 @@ fn read_dial(port: &str, baud: u32) -> tdigi_core::Result<u64> {
 - Commands have a two-second deadline and no retries. A timed-out write
   may have reached the radio. Reconnect and resynchronize before reading back
   state after a timeout, collision, transport error or malformed reply
-  to the active query. Acknowledgements (`FB`) and rejections (`FA`) must
+  to the active query. This includes an addressed reply with the matching
+  command and subcommand that exceeds the 4,096-byte parser limit (addresses
+  included). Acknowledgements (`FB`) and rejections (`FA`) must
   contain exactly one byte between the addresses and the terminator.
   A normal command rejection or duplex response leaves the connection usable.
 - Before sending a command, the serial and TCP transports check for queued

@@ -339,7 +339,7 @@ impl<T: Transport> Bus<T> {
             }
             if self
                 .session
-                .invalid_status_tail(after_write.as_ref().unwrap_or(&self.parser), byte)
+                .invalid_reply_tail(after_write.as_ref().unwrap_or(&self.parser), byte)
             {
                 self.session.invalidate();
                 return Err(AMBIGUOUS.into());
@@ -642,6 +642,41 @@ mod tests {
                     bus.set(&[0x0f, 1]).unwrap();
                     assert_eq!(bus.next_broadcast().unwrap().body, [status, 0]);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_data_is_matched_by_both_addresses_and_full_query() {
+        for address in [0xa4, 0xb2] {
+            let answer = [0xfe, 0xfe, 0xe0, address, 0x1c, 0x00, 0x01, 0xfd];
+            for (to, from, command, sub, matching) in [
+                (0xe0, address, 0x1c, 0x00, true),
+                (0xe1, address, 0x1c, 0x00, false),
+                (0xe0, 0x94, 0x1c, 0x00, false),
+                (0xe0, address, 0x15, 0x00, false),
+                (0xe0, address, 0x1c, 0x01, false),
+                (0x00, address, 0x1c, 0x00, false),
+            ] {
+                let mut bytes = vec![0xfe, 0xfe, to, from, command, sub];
+                bytes.extend([0; 4093]);
+                bytes.push(0xfd);
+                for idle in [&[][..], &[0xfe]] {
+                    let mut input = bytes.clone();
+                    input.extend(answer);
+                    let mut bus = interrupted(address, idle, idle.len(), &input);
+                    let result = bus.read(&[0x1c, 0x00]);
+                    if matching {
+                        assert!(result.is_err(), "unexpected PTT state {result:?}");
+                        assert!(bus.read(&[0x1c, 0x00]).is_err());
+                    } else {
+                        assert_eq!(result.unwrap(), [1]);
+                    }
+                }
+
+                // This one started before the query. Its tail still belongs to idle input.
+                let mut bus = interrupted(address, &bytes, 6, &answer);
+                assert_eq!(bus.read(&[0x1c, 0x00]).unwrap(), [1]);
             }
         }
     }

@@ -334,6 +334,27 @@ fn a_malformed_matching_reply_cannot_shift_an_answer_into_the_next_transaction()
 }
 
 #[test]
+fn oversized_dial_reply_cannot_be_replaced_by_a_later_frequency() {
+    // With addresses and command, these are just inside, at and over the parser limit.
+    for count in [4092, 4093, 4094, 8192] {
+        let mut wire = Wire::default();
+        let mut bad = vec![0x03];
+        bad.extend(std::iter::repeat_n(0, count));
+        wire.reply(&bad);
+        wire.reply(&[3, 0, 0x40, 7, 7, 0]);
+        wire.reply(&[3, 0, 0x40, 7, 0x14, 0]);
+        let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+        let result = radio.frequency();
+        assert!(
+            result.is_err(),
+            "accepted {result:?} after {count} data bytes"
+        );
+        assert!(radio.frequency().is_err());
+        assert_eq!(radio.bus.transport.requests.len(), 1);
+    }
+}
+
+#[test]
 fn wfm_has_one_fixed_filter_on_either_vfo() {
     let mut wire = Wire::default();
     // Read WFM on the unselected VFO, then copy it to the selected VFO.

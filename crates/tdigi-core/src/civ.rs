@@ -271,12 +271,26 @@ impl Session {
         Ok(Event::Send(frame))
     }
 
-    // Check the byte after FA/FB before a lost terminator or an oversized
-    // frame can cause the parser to discard the malformed status.
-    pub(crate) fn invalid_status_tail(&self, parser: &Parser, byte: u8) -> bool {
-        !matches!(byte, END | JAM)
-            && matches!(parser.body.as_slice(), [to, from, OK | NG]
-                if *to == self.controller && *from == self.radio)
+    fn expects(&self, body: &[u8]) -> bool {
+        self.pending.as_ref().is_some_and(|p| match &p.expected {
+            ExpectedReply::Ack => body == [OK],
+            ExpectedReply::Data(prefix) => body.starts_with(prefix),
+        })
+    }
+
+    // Catch an extra status byte or an overflowing answer before Parser
+    // discards the prefix that identifies it as a reply to this exchange.
+    pub(crate) fn invalid_reply_tail(&self, parser: &Parser, byte: u8) -> bool {
+        if matches!(byte, END | JAM) {
+            return false;
+        }
+        let [to, from, body @ ..] = parser.body.as_slice() else {
+            return false;
+        };
+        *to == self.controller
+            && *from == self.radio
+            && (matches!(body, [OK | NG])
+                || (parser.body.len() == MAX_FRAME_BODY && self.expects(body)))
     }
 
     pub fn receive(&mut self, frame: Frame) -> Option<Event> {
@@ -294,11 +308,7 @@ impl Session {
                 self.needs_resync = self.pending.take().is_some_and(|p| p.retried);
                 return Some(Event::Rejected);
             }
-            let matches = self.pending.as_ref().is_some_and(|p| match &p.expected {
-                ExpectedReply::Ack => frame.body == [OK],
-                ExpectedReply::Data(prefix) => frame.body.starts_with(prefix),
-            });
-            if matches {
+            if self.expects(&frame.body) {
                 self.needs_resync = self.pending.take().is_some_and(|p| p.retried);
                 return Some(Event::Reply(frame));
             }
