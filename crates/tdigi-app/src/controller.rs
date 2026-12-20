@@ -2098,6 +2098,15 @@ impl Controller {
                         inner.state.kiwi_slices.insert(status.id, status);
                         inner.state.sequence += 1;
                     }
+                    MultiKiwiEvent::ReceiverEnded { id } => {
+                        let receiver = format!("kiwi{}", id + 1);
+                        inner
+                            .state
+                            .slice_states
+                            .retain(|_, state| state.receiver_id != receiver);
+                        inner.wsjtx.end_receiver(id);
+                        inner.state.sequence += 1;
+                    }
                     MultiKiwiEvent::Session(event) => {
                         let event = *event;
                         let parsed = match &event {
