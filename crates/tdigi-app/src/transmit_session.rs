@@ -43,6 +43,17 @@ struct Job {
     releases: Arc<()>,
 }
 
+impl Job {
+    fn worker_outcome(&self, outcome: &'static str) -> &'static str {
+        // The worker can observe cancellation before the observer records Stop.
+        if self.cancel.is_cancelled() {
+            tdigi_core::transmit::text::STOPPED
+        } else {
+            outcome
+        }
+    }
+}
+
 enum StopSource {
     Requested,
     Receiver(u64),
@@ -382,8 +393,8 @@ impl TxSession {
             }
             // The guard can also run during unwinding, before the worker records a result.
             let outcome = match source {
-                StopSource::WorkerCleanup(_) if job.running && !job.cancel.is_cancelled() => {
-                    tdigi_core::transmit::text::FAILED
+                StopSource::WorkerCleanup(_) if job.running => {
+                    job.worker_outcome(tdigi_core::transmit::text::FAILED)
                 }
                 StopSource::WorkerCleanup(_) => inner.state,
                 StopSource::Requested | StopSource::Receiver(_) => {
@@ -428,12 +439,8 @@ impl TxSession {
 
     fn set_state(&self, id: u64, state: &'static str) {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        if inner
-            .job
-            .as_ref()
-            .is_some_and(|job| job.id == id && !job.cancel.is_cancelled())
-        {
-            inner.state = state;
+        if let Some(job) = inner.job.as_ref().filter(|job| job.id == id && job.running) {
+            inner.state = job.worker_outcome(state);
         }
     }
 
@@ -873,6 +880,7 @@ mod tests {
     fn worker_sees_receiver_loss_before_the_observer() {
         let (session, guard, ptt) = registered_ptt();
         let receiver = Cancel::new();
+        session.inner.lock().unwrap().job.as_mut().unwrap().cancel = receiver.child();
         receiver.cancel();
         session.finish_worker(guard.id, Err(text::STOPPED.into()), &receiver);
         assert_eq!(session.status().state, text::RELEASE_UNCONFIRMED);
@@ -880,6 +888,41 @@ mod tests {
         drop(guard);
         assert_eq!(session.status().state, text::STOPPED);
         assert!(!session.status().active);
+    }
+
+    #[test]
+    fn cancelled_worker_cannot_leave_an_idle_session_scheduled() {
+        for phase in [text::PREPARING, text::SCHEDULED] {
+            let receiver = Cancel::new();
+            let session = TxSession::default();
+            let id = 1;
+            let mut active = job(id);
+            active.cancel = receiver.child();
+            session.inner.lock().unwrap().job = Some(active);
+            session.set_state(id, phase);
+            assert_eq!(session.status().state, phase);
+
+            receiver.cancel();
+            session.finish_worker(id, Err(text::STOPPED.into()), &receiver);
+            let status = session.status();
+            assert!(!status.active);
+            assert!(!status.watchdog_armed);
+            assert_eq!(status.state, text::STOPPED);
+        }
+    }
+
+    #[test]
+    fn cancel_before_guard_cleanup_keeps_a_stopped_outcome() {
+        let (session, guard, ptt) = registered_ptt();
+        let receiver = Cancel::new();
+        session.inner.lock().unwrap().job.as_mut().unwrap().cancel = receiver.child();
+        receiver.cancel();
+        ptt.fail.store(false, Ordering::SeqCst);
+        // Simulate unwinding before the worker has reported a result.
+        drop(guard);
+        assert_eq!(ptt.releases.load(Ordering::SeqCst), 1);
+        assert!(!session.status().active);
+        assert_eq!(session.status().state, text::STOPPED);
     }
 
     #[test]
