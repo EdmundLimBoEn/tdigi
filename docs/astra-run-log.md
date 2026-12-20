@@ -16,7 +16,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 
 | Area | Pull requests |
 | --- | --- |
-| Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92), [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106), [#122](https://github.com/EdmundLimBoEn/tdigi/pull/122), [#131](https://github.com/EdmundLimBoEn/tdigi/pull/131), [#133](https://github.com/EdmundLimBoEn/tdigi/pull/133), [#137](https://github.com/EdmundLimBoEn/tdigi/pull/137), [#138](https://github.com/EdmundLimBoEn/tdigi/pull/138), [#139](https://github.com/EdmundLimBoEn/tdigi/pull/139), [#140](https://github.com/EdmundLimBoEn/tdigi/pull/140), [#141](https://github.com/EdmundLimBoEn/tdigi/pull/141), [#142](https://github.com/EdmundLimBoEn/tdigi/pull/142), [#143](https://github.com/EdmundLimBoEn/tdigi/pull/143), [#144](https://github.com/EdmundLimBoEn/tdigi/pull/144), [#145](https://github.com/EdmundLimBoEn/tdigi/pull/145) |
+| Radio control and hardware checks | [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52), [#53](https://github.com/EdmundLimBoEn/tdigi/pull/53), [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83), [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87), [#90](https://github.com/EdmundLimBoEn/tdigi/pull/90), [#92](https://github.com/EdmundLimBoEn/tdigi/pull/92), [#106](https://github.com/EdmundLimBoEn/tdigi/pull/106), [#122](https://github.com/EdmundLimBoEn/tdigi/pull/122), [#131](https://github.com/EdmundLimBoEn/tdigi/pull/131), [#133](https://github.com/EdmundLimBoEn/tdigi/pull/133), [#137](https://github.com/EdmundLimBoEn/tdigi/pull/137), [#138](https://github.com/EdmundLimBoEn/tdigi/pull/138), [#139](https://github.com/EdmundLimBoEn/tdigi/pull/139), [#140](https://github.com/EdmundLimBoEn/tdigi/pull/140), [#141](https://github.com/EdmundLimBoEn/tdigi/pull/141), [#142](https://github.com/EdmundLimBoEn/tdigi/pull/142), [#143](https://github.com/EdmundLimBoEn/tdigi/pull/143), [#144](https://github.com/EdmundLimBoEn/tdigi/pull/144), [#145](https://github.com/EdmundLimBoEn/tdigi/pull/145), [#146](https://github.com/EdmundLimBoEn/tdigi/pull/146) |
 | Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75), [#110](https://github.com/EdmundLimBoEn/tdigi/pull/110), [#111](https://github.com/EdmundLimBoEn/tdigi/pull/111), [#118](https://github.com/EdmundLimBoEn/tdigi/pull/118), [#124](https://github.com/EdmundLimBoEn/tdigi/pull/124), [#132](https://github.com/EdmundLimBoEn/tdigi/pull/132) |
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112), [#116](https://github.com/EdmundLimBoEn/tdigi/pull/116), [#121](https://github.com/EdmundLimBoEn/tdigi/pull/121), [#125](https://github.com/EdmundLimBoEn/tdigi/pull/125), [#128](https://github.com/EdmundLimBoEn/tdigi/pull/128), [#129](https://github.com/EdmundLimBoEn/tdigi/pull/129), [#130](https://github.com/EdmundLimBoEn/tdigi/pull/130), [#134](https://github.com/EdmundLimBoEn/tdigi/pull/134) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113), [#119](https://github.com/EdmundLimBoEn/tdigi/pull/119) |
@@ -29,13 +29,17 @@ Each branch stands alone. These notes come from inspecting the patches and
 pairwise Git conflict checks. The test results below are for individual
 branches. No PRs have been merged.
 
-- **IC-705 and IC-7760 (#52, #80, #83, #106).** Keep the shared CI-V bus,
+- **IC-705 and IC-7760 (#52, #80, #83, #106, #137, #141, #142).**
+  Keep the shared CI-V bus,
   including idle broadcast and collision handling. Put the deadline-aware
   read on that bus and pass one deadline through mode and frequency
   queries. Keep the USB check on both IC-7760 receivers and the new
   source address checks in the CI-V parser. A failed CI-V check, a
   changed mode or dial, and a lost clock must all invalidate pending
-  audio before #80 can submit a final slot.
+  audio before #80 can submit a final slot. Validate endpoint addresses
+  before serial open. Validate mode, power and meter payloads within
+  the transaction. Keep the fallback and Drop OFF commands specific to
+  the IC-7760 and consume their replies before starting a new exchange.
 - **WSJT-X (#55, #69, #89, #126, #127).** #55 moves the broadcaster and its tests
   into core. Keep #69’s queued messages separate from the wake-up channel.
   On CLI exit, drain the queue before sending Close for each ID. Disabling
@@ -88,10 +92,18 @@ branches. No PRs have been merged.
   Keep #129's headroom check on mono input only. Check the same recording
   again one sample short to exclude a false final decode.
 - **Stop during transmit setup (#56, #131, #133).** Capture the desktop
-  Stop count before waiting for settings. Once inside the transmitter,
-  check the core cancellation count before starting a pending request.
+  request number before asking for consent and pass it through both
+  transports as the same decimal string. Check it before waiting for
+  settings and again inside the session lock. Keep the core cancellation
+  check before starting a pending request.
   Apply #56's loopback wait to the tests in the common controller file.
   Recheck stale Arm and Send together with a fresh Arm after Stop.
+- **Transmit results (#138, #140, #145).** Compare the time of confirmed
+  PTT release to the watchdog deadline, then check for late audio errors
+  when the stream closes. Show a release warning while either output
+  remains uncertain. Keep the worker’s result separate so automatic
+  cleanup can restore the failure. Explicit Stop and receiver loss
+  should still produce Stopped after release.
 - **Decoder probes (#72, #105, #108, #112).** Use #108’s current
   executable for an active jt9 receiver. Keep #112’s cancellable
   probe in capture before tuning, alongside #72’s USB passband
@@ -239,6 +251,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#143 Receive PCM formats](https://github.com/EdmundLimBoEn/tdigi/pull/143) | `7a47238` | 371 | 306 / 63 / 379 | Ten virtual formats delivered exact stereo samples. Rejected DSD at inspection and open. Tested every unused high byte for signed and unsigned 24-bit conversion. |
 | [#144 IC-7760 picker timeout](https://github.com/EdmundLimBoEn/tdigi/pull/144) | `7a47238` | 374 | 306 / 67 / 382 | A blocked ALSA lookup timed out in 5.003 s without a serial request or settings write. Five cancellations took 43–45 ms. |
 | [#145 Failed transmission after cleanup](https://github.com/EdmundLimBoEn/tdigi/pull/145) | `7a47238` | 377 | 306 / 70 / 385 | All 1,920 job and release checks passed. Automatic cleanup keeps Failed visible, while receiver loss and an explicit Stop still show Stopped. |
+| [#146 Stop before transmit audio](https://github.com/EdmundLimBoEn/tdigi/pull/146) | `7a47238` | 372 | 307 / 64 / 380 | 60,000 races between Stop and the first callback frame. Closing an unused stream allows recovery. An undrained frame still blocks transmission. |
 
 ## Progress
 
@@ -2075,7 +2088,13 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **20 Dec, combined check.** Reconciled the overlapping code from 133 independent branches in a disposable export. A primary Kiwi can negotiate 24 kHz while an extra stays at 12 kHz. Corrected the preview test that assumed 12 kHz for both. All 713 debug tests, 598 release tests outside the desktop, 101 desktop release tests, 723 with SoapySDR, 59 JavaScript tests and five strict Clippy runs passed. This included the earlier revisions of several active changes. Nine malformed CLI requests, nine replay variations and 17 loopback UDP decodes also passed. The export has no Git history and is never the base of a PR.
 - **20 Dec, alternate device names.** Switching between default and a case variant of alsa:default previously bypassed startup coordination in six of six attempts. All six retries now wait for the old probe before a serial query. Six inspections then returned 48 kHz stereo. Windows COM aliases exercised on Linux still need Windows hardware verification.
 - **20 Dec, scale labels.** Two desktop regressions exposed ambiguous JS8 speeds and Olivia variants on a shared dial. All 45 successive selection checks passed with the proposed labels, plus the three focused cases on a temporary combination with #39. No marker position or zoom changes.
+- **20 Dec, decoder UTC.** The public jt9 parser panicked at the upper date boundary. Printing a decoded record panicked at the lower boundary. Three of four new tests failed on main. Checked conversions now guard the parser and both decoder backends. The public API sweep passed 28,790 FT8 and FT4 cases at 2,879 minute offsets. It preserved 23,034 UTC values and rejected the remaining 5,756 cleanly. Manual records still print the original offset when required.
+- **20 Dec, ADIF profiles.** One valid Olivia profile prevented a mixed log from saving. Validated the 20 [ADIF 3.1.6 submode names](https://www.adif.org/316/ADIF_316.htm#Submode_Enumeration) with exceptional separators against their parent modes to avoid crediting an FT8 contact as Olivia. The offline disk trial covered seven QRZ confirmations, repeated imports, source removal and 3,940 malformed inputs. Rejected saves preserved the original bytes. In #136’s index, keep the profile and parent loop when assigning numeric mode keys.
+- **20 Dec, Qt client IDs.** The earlier #120 checks missed [Qt’s UTF-8 conversion of the client ID](https://github.com/WSJTX/wsjtx/blob/ccdfaf3c1c109010d15399674ce278167cfde848/Network/NetworkMessage.cpp#L125-L128). Qt removed six leading byte-order marks, leaving one ID empty. Rust and JavaScript now trim leading marks together. All 2,264 inputs agreed and Qt preserved 2,622 base and secondary IDs. Full checks on the revision are queued.
+- **20 Dec, transmit warnings.** A separate draft distinguishes uncertain audio output from PTT release. Held for revision. A status-only warning could disappear during a failed refresh. Its extra cleanup lock also conflicts with the concurrent Stop cases in #145. A closed stream cannot prove that previously submitted frames have drained.
+- **20 Dec, transmit playback.** #146 separates Stop before any waveform frame from a Stop during playback. An ALSA null output and four controller boundary cases confirmed that even the first zero-valued frame still requires drainage. In #140 keep the late callback check together with #146’s shared state constructor. No real audio or PTT was used.
+- **20 Dec, IC-705.** The [operating manual](https://www.icomfrance.com/uploads/files/produit/not-IC-705_ENG_Basic_3-en.pdf#page=38) specifies FIL1 for WFM. The current #52 head accepted four invalid reads and four invalid writes. The local revision passed all 20,480 mode, filter and VFO cases and another 131,140 frequency checks. Hardware remains unverified.
 
 ## Next
 
-Verify IC-7760 startup cancellation and serial aliases, preserve queued WSJT-X identities on a listener change, and verify Kiwi consent for equivalent IPs. Check the ADIF and decoder edge cases and the transmit stop warnings.
+Verify WFM on #52, IC-7760 startup cancellation and serial aliases, queued WSJT-X identities on a listener change and Kiwi consent for equivalent IPs. Check decoder timing and transmit warnings.
