@@ -1431,3 +1431,46 @@ fn multi_kiwi_picker_preserves_one_band_and_requires_shared_slot_opt_in() {
         .unwrap();
     assert_eq!(status.requested.unwrap().source, "webSdr");
 }
+
+#[test]
+fn kiwi_custom_cuts_use_the_requested_mode_and_do_not_follow_a_new_receiver() {
+    let root = tempfile::tempdir().unwrap();
+    let config_path = root.path().join("kiwi.yaml");
+    fs::write(&config_path, r#"version: 1
+swl: true
+source: {type: web_sdr, url: "ws://first.example", rate: 12000, freq_hz: 14074000, opted_in: true, low_cut_hz: 0, high_cut_hz: 2000}
+receive_plan: {kind: explicit, slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]}
+"#).unwrap();
+    let controller = Controller::default();
+    let imported = controller
+        .select_source(0, Selection::File { config_path })
+        .unwrap();
+    assert!(
+        controller
+            .select_band(imported.config_revision, 20)
+            .is_err()
+    );
+    let tuned = controller
+        .select_band_mode(
+            imported.config_revision,
+            20,
+            Some(tdigi_core::decoder::Mode::Cw),
+        )
+        .unwrap();
+    let cw = tuned.requested.unwrap();
+    assert_eq!((cw.dial_hz, cw.offset_hz), (14_059_300, 150));
+    let selected = controller
+        .select_source(
+            tuned.config_revision,
+            Selection::WebSdr {
+                url: "ws://next.example".into(),
+                extra_slices: Vec::new(),
+                allow_shared_receiver: false,
+                password: None,
+                opted_in: true,
+            },
+        )
+        .unwrap();
+    let ft8 = selected.requested.unwrap();
+    assert_eq!((ft8.center_hz, ft8.dial_hz), (14_078_500, 14_074_000));
+}

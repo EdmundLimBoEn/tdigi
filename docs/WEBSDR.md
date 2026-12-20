@@ -10,6 +10,10 @@ Paste a browser URL or type a hostname, IPv4 address or bracketed IPv6 address. 
 
 One regular IQ connection feeds several local decoders. At 12,000 S/s the 20 m center is 14.078500 MHz. The IQ span is 14.072500–14.084500 MHz. The requested filter cuts are ±5 kHz, with another 500 Hz reserved inside each edge. FT8 and FT4 use 3 kHz above their dials and the JS8 plan reserves 2 kHz. [JS8 requires optional helpers](../helpers/js8/README.md). Higher negotiated rates expand the default filter and trigger replanning. Select **Listen** to move to an inactive mode. RTTY, PSK31 and Olivia dials are receive starting points. Working Frequencies overrides take precedence.
 
+For `kind: kiwi`, only the default pair `low_cut_hz: -5000` and `high_cut_hz: 5000` expands with the sample rate. TDIGI sends custom cuts unchanged to each receiver. It reserves 500 Hz at each edge of the overlap between the cuts and the rate-dependent filter. The selected mode must fit. Other digital modes join it when space allows. On 20 m, cuts of 0 to 4000 Hz fit FT8 alone at a +500 Hz offset, while 0 to 3500 Hz is too narrow.
+
+CW and text presets keep zero offset when possible. TDIGI shifts the IQ center as needed to cover the CW search window (350–1100 Hz), RTTY tones (1415 and 1585 Hz), Olivia channel (1250–1750 Hz) or PSK31 carrier (1500 Hz) above the selected RF dial. Explicit plans keep their specified centers and offsets.
+
 For a manual 85-second check on an authorized receiver, run `cargo run --release -p tdigi-core --example kiwi-live -- HOST:8073 /path/to/jt9`. Automated tests use loopback receivers.
 
 OpenWebRX remains deferred. Its socket carries demodulated audio and needs a path outside `UsbSlice`. OpenWebRX+ `mod=iq` is also deferred.
