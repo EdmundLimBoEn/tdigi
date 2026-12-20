@@ -91,7 +91,7 @@ fn disabled_planner_emits_nothing() {
 fn wsjtx_unicode_client_ids_keep_their_utf8_wire_lengths_and_slice_suffixes() {
     let id = "📻".repeat(32);
     let settings = Settings::parse(&format!(
-        "version: 1\nswl: true\nreporting:\n  wsjtx_udp: {{enabled: true, client_id: '{id}'}}\n"
+        "version: 1\nswl: true\nreporting:\n  wsjtx_udp: {{enabled: true, client_id: ' \u{feff}{id}'}}\n"
     ))
     .unwrap();
     let mut planner = Planner::default();

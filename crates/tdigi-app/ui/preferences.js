@@ -53,8 +53,8 @@ export const WSJTX_DEFAULTS = Object.freeze({ enabled:false, host:"127.0.0.1", p
 export function wsjtxCandidate({ enabled, host, port, clientId, ttl }) {
   const portNumber = Number(port), ttlNumber = Number(ttl);
   host = host.trim();
-  // Match Rust's Unicode trim. JS trim differs for U+0085 and U+FEFF.
-  clientId = clientId.replace(/^\p{White_Space}+|(\P{White_Space})\p{White_Space}+$/gu, "$1");
+  // Qt consumes an initial byte-order mark. Keep interior and trailing U+FEFF.
+  clientId = clientId.replace(/^[\p{White_Space}\uFEFF]+|(\P{White_Space})\p{White_Space}+$/gu, "$1");
   if (!host) return [null, ["wsjtx-host", "Enter a numeric IP address"]];
   if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) return [null, ["wsjtx-port", "Port must be 1 to 65535"]];
   if (!/^[^\p{Cc}\p{Cs}]{1,32}$/u.test(clientId)) return [null, ["wsjtx-client-id", "Client ID must be 1 to 32 characters"]];

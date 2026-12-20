@@ -295,7 +295,12 @@ impl WsjtxUdpSettings {
 
     fn normalize_validate(&mut self) -> Result<()> {
         self.host = self.host.trim().to_owned();
-        self.client_id = self.client_id.trim().to_owned();
+        // Qt reads an initial U+FEFF as a byte-order mark in a UTF-8 client ID.
+        self.client_id = self
+            .client_id
+            .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+            .trim_end()
+            .to_owned();
         self.target()?;
         if self.client_id.is_empty()
             || self.client_id.chars().count() > Self::MAX_CLIENT_ID
@@ -2001,9 +2006,11 @@ receive_plan:
             "📻".repeat(32),
             "é".repeat(32),
             "e\u{301}".repeat(16),
-            "\u{feff}shack".into(),
+            "sh\u{feff}ack".into(),
+            "rx\u{feff}".into(),
         ] {
-            settings.reporting.wsjtx_udp.client_id = format!(" \u{85}{id}\u{2003}");
+            settings.reporting.wsjtx_udp.client_id =
+                format!(" \u{feff}\u{85}\u{feff} {id}\u{2003}");
             settings.normalize_validate().unwrap();
             let saved = Settings::parse(&encoded(&settings)).unwrap();
             assert_eq!(saved.reporting.wsjtx_udp.client_id, id);
@@ -2012,6 +2019,8 @@ receive_plan:
             "📻".repeat(33),
             "e\u{301}".repeat(16) + "A",
             "\u{85}".into(),
+            "\u{feff}".into(),
+            " \u{feff}\u{2003}".into(),
             "a\u{85}b".into(),
         ] {
             settings.reporting.wsjtx_udp.client_id = id;
