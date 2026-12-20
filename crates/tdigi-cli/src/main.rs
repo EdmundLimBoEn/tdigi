@@ -260,11 +260,9 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
                 "SoapySDR requested: {driver} serial={serial} RX channel={channel} gain={gain:?} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
-        Source::WebSdr {
-            url, rate, freq_hz, ..
-        } => {
+        Source::WebSdr { rate, freq_hz, .. } => {
             eprintln!(
-                "web SDR requested: url={url} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
+                "web SDR requested: receiver=kiwi1 rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
         Source::Driver {
@@ -407,8 +405,11 @@ fn run(cli: Cli) -> Result<()> {
         let source = MultiKiwiSource::from_config(&config.source, &config.slices)?;
         let stats = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
             MultiKiwiEvent::Status(status) => eprintln!(
-                "{} {} Hz: {:?} {:?}",
-                status.receiver, status.center_hz, status.phase, status.error
+                "kiwi{} {} Hz: {:?} {:?}",
+                status.id + 1,
+                status.center_hz,
+                status.phase,
+                status.error
             ),
             MultiKiwiEvent::Session(event) => {
                 if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {

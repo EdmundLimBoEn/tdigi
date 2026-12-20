@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+const REDIRECT: &str = "Receiver redirected the connection. Enter the final address directly.";
 const DISCONNECTED: &str = "Receiver disconnected. Try connecting again.";
 const RATE_ERROR: &str = "Unsupported receiver sample rate. Try another receiver.";
 const DIAL_ERROR: &str =
@@ -77,28 +78,15 @@ pub enum KiwiKick {
 
 impl std::fmt::Display for KiwiKick {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::TooBusy(value) => write!(
-                f,
-                "Receiver full. Try later or choose another receiver. Code {value}"
-            ),
-            Self::Down(value) => write!(f, "Receiver offline. Try another receiver. Code {value}"),
-            Self::Redirect(value) => write!(
-                f,
-                "Receiver redirected the connection. Check the new address before connecting to {value}"
-            ),
-            Self::Badp(value) => write!(
-                f,
-                "Access denied. Check your password and receiver permissions. Code {value}"
-            ),
-            Self::Backoff(value) => {
-                write!(f, "Receiver requested a pause. Try later. Reason {value}")
-            }
-            Self::Inactivity(value) => write!(
-                f,
-                "Receiver disconnected after inactivity. Reconnect. Code {value}"
-            ),
-        }
+        // Peer-supplied values can contain private addresses or terminal controls.
+        f.write_str(match self {
+            Self::TooBusy(_) => "Receiver full. Try later or choose another receiver.",
+            Self::Down(_) => "Receiver offline. Try another receiver.",
+            Self::Redirect(_) => REDIRECT,
+            Self::Badp(_) => "Access denied. Check your password and receiver permissions.",
+            Self::Backoff(_) => "Receiver requested a pause. Try later.",
+            Self::Inactivity(_) => "Receiver disconnected after inactivity. Reconnect.",
+        })
     }
 }
 
@@ -763,9 +751,7 @@ fn dial(
             Err(HandshakeError::Failure(tungstenite::Error::Http(response)))
                 if response.status().is_redirection() =>
             {
-                return Err(
-                    "Receiver redirected the connection. Enter the final address directly.".into(),
-                );
+                return Err(REDIRECT.into());
             }
             Err(HandshakeError::Failure(error)) => return Err(error.into()),
         }
@@ -2046,6 +2032,25 @@ mod tests {
             }
         }
         peer.join().unwrap();
+    }
+
+    #[test]
+    fn kiwi_diagnostics_keep_reflected_data_out_of_kick_messages() {
+        for key in [
+            "redirect",
+            "too_busy",
+            "down",
+            "badp",
+            "backoff",
+            "inactivity",
+            "inactivity_timeout",
+        ] {
+            let message = format!("{key}=ws://127.0.0.1/private?x=\x1b[31m");
+            let error = kick_from(&message).unwrap().to_string();
+            assert!(!error.contains("private"), "{error:?}");
+            assert!(!error.chars().any(char::is_control), "{error:?}");
+            assert!(error.contains("Receiver") || error.contains("Access denied"));
+        }
     }
 
     #[test]
