@@ -1,11 +1,16 @@
 const el = id => document.getElementById(id);
 const invalidKey = "Invalid QRZ key. Check the key and try again.";
 export const LOCATION_CONFLICT = "Duplicate contacts disagree on location. Check the logbook.";
+const uncertainSync = new Set([
+  "Keychain unavailable. Unlock it and try again.",
+  "QRZ cache unavailable. Check storage permissions.",
+]);
 const errors = new Set([
   LOCATION_CONFLICT,
+  ...uncertainSync,
   "QRZ connection failed. Check your network.", "QRZ denied access. Check your API key.", "QRZ service error. Try again later.",
-  "Unexpected QRZ response. Try again later.", "Keychain unavailable. Unlock it and try again.", invalidKey,
-  "QRZ cache unavailable. Check storage permissions.", "Sync in progress. Try again shortly.", "QRZ request limit reached. Try again later.", "No key saved. Enter a QRZ API key.",
+  "Unexpected QRZ response. Try again later.", invalidKey,
+  "Sync in progress. Try again shortly.", "QRZ request limit reached. Try again later.", "No key saved. Enter a QRZ API key.",
   "QRZ key changed during sync. Check the key and sync again.",
 ]);
 
@@ -45,6 +50,8 @@ export class QrzSettings {
       const status = await action();
       this.show(status);
     } catch (error) {
+      // A key change can clear the cached contacts before a later write fails.
+      if (uncertainSync.has(error)) el("qrz-last-sync").textContent = "—";
       this.showError(error);
     } finally {
       this.busy = false;

@@ -2,6 +2,7 @@ use crate::{awards::AwardService, qrz};
 use serde::Serialize;
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -110,16 +111,72 @@ fn status(app: &AppHandle) -> Result<Status, &'static str> {
 }
 
 fn clear_cache(app: &AppHandle) -> Result<(), &'static str> {
-    app.state::<AwardService>()
-        .clear_qrz()
-        .map_err(|_| CACHE_ERROR)?;
-    let _ = app.emit_to("main", "tdigi-awards-changed", ());
-    match std::fs::remove_file(cache_path(app)?) {
-        Ok(()) => (),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-        Err(_) => return Err(CACHE_ERROR),
+    update_cache(
+        &app.state::<AwardService>(),
+        &cache_path(app)?,
+        CacheChange::Clear,
+        || {
+            let _ = app.emit_to("main", "tdigi-awards-changed", ());
+        },
+    )
+    .map(|_| ())
+}
+
+enum CacheChange {
+    Clear,
+    Sync(Vec<qrz::Record>),
+}
+
+fn check_timestamp_path(path: &Path) -> Result<(), &'static str> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() && !(cfg!(windows) && meta.permissions().readonly()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err(CACHE_ERROR),
     }
-    Ok(())
+}
+
+fn update_cache(
+    awards: &AwardService,
+    timestamp: &Path,
+    change: CacheChange,
+    notify: impl FnOnce(),
+) -> Result<Option<String>, &'static str> {
+    // The destination can change during a fetch. Check before changing the logbook.
+    check_timestamp_path(timestamp)?;
+    let CacheChange::Sync(records) = change else {
+        awards.clear_qrz().map_err(|_| CACHE_ERROR)?;
+        let result = match std::fs::remove_file(timestamp) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(CACHE_ERROR),
+        };
+        notify();
+        return result.map(|_| None);
+    };
+
+    let parent = timestamp.parent().ok_or(CACHE_ERROR)?;
+    std::fs::create_dir_all(parent).map_err(|_| CACHE_ERROR)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| CACHE_ERROR)?;
+    let now = OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .map_err(|_| CACHE_ERROR)?;
+    file.write_all(now.as_bytes()).map_err(|_| CACHE_ERROR)?;
+    file.as_file().sync_all().map_err(|_| CACHE_ERROR)?;
+    {
+        let mut data = awards.inner.lock().map_err(|_| CACHE_ERROR)?;
+        let qsos = records_to_qsos(records, |adif| {
+            tdigi_core::adif::parse_records(adif, &data.countries).map_err(|_| INVALID_RESPONSE)
+        })?;
+        check_timestamp_path(timestamp)?;
+        data.replace_qrz(qsos)
+            .map_err(|err| crate::awards::contact_error(err, CACHE_ERROR))?;
+    }
+    let result = file
+        .persist(timestamp)
+        .map(|_| Some(now))
+        .map_err(|_| CACHE_ERROR);
+    notify();
+    result
 }
 
 pub(crate) fn records_to_qsos(
@@ -195,30 +252,21 @@ impl QrzService {
     pub fn sync(&self, app: &AppHandle) -> Result<Status, &'static str> {
         let path = cache_path(app)?;
         let mut writer = self.writer(&path)?;
+        check_timestamp_path(&path)?;
         let records = writer
             .runtime
             .fetch_current(qrz::load_key, |key| qrz::Client::new()?.fetch(key))?;
-        let awards = app.state::<AwardService>();
-        {
-            let mut data = awards.inner.lock().map_err(|_| CACHE_ERROR)?;
-            let qsos = records_to_qsos(records, |adif| {
-                tdigi_core::adif::parse_records(adif, &data.countries).map_err(|_| INVALID_RESPONSE)
-            })?;
-            data.replace_qrz(qsos)
-                .map_err(|err| crate::awards::contact_error(err, CACHE_ERROR))?;
-        }
-        let _ = app.emit_to("main", "tdigi-awards-changed", ());
-        let parent = path.parent().ok_or(CACHE_ERROR)?;
-        let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| CACHE_ERROR)?;
-        use std::io::Write;
-        let now = OffsetDateTime::now_utc()
-            .format(&Rfc3339)
-            .map_err(|_| CACHE_ERROR)?;
-        file.write_all(now.as_bytes()).map_err(|_| CACHE_ERROR)?;
-        file.persist(path).map_err(|_| CACHE_ERROR)?;
+        let last_sync = update_cache(
+            &app.state::<AwardService>(),
+            &path,
+            CacheChange::Sync(records),
+            || {
+                let _ = app.emit_to("main", "tdigi-awards-changed", ());
+            },
+        )?;
         Ok(Status {
             has_key: true,
-            last_sync: Some(now),
+            last_sync,
         })
     }
 }
@@ -226,6 +274,116 @@ impl QrzService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn saved_contacts(dir: &Path) -> (AwardService, PathBuf) {
+        let log = dir.join("awards.json");
+        let mut store = tdigi_core::awards::AwardStore::default();
+        let contact = tdigi_core::awards::Qso {
+            call: "W1AW".into(),
+            date: "20261209".into(),
+            time: "1234".into(),
+            band: "20M".into(),
+            mode: "FT8".into(),
+            dxcc: Some(291),
+            confirmed: false,
+            state: None,
+            cq_zone: None,
+            grid: None,
+        };
+        store.merge([contact.clone()]).unwrap();
+        store
+            .replace_source_and_save(
+                &log,
+                "qrz",
+                [tdigi_core::awards::Qso {
+                    confirmed: true,
+                    ..contact
+                }],
+            )
+            .unwrap();
+        (AwardService::open(log.clone()), log)
+    }
+
+    #[test]
+    fn bad_timestamp_path_preserves_contacts_on_clear() {
+        preserves_contacts(CacheChange::Clear);
+    }
+
+    #[test]
+    fn bad_timestamp_path_preserves_contacts_on_sync() {
+        preserves_contacts(CacheChange::Sync(Vec::new()));
+    }
+
+    fn preserves_contacts(change: CacheChange) {
+        let dir = tempfile::tempdir().unwrap();
+        let (awards, log) = saved_contacts(dir.path());
+        let original = std::fs::read_to_string(&log).unwrap();
+        let stamp = dir.path().join("qrz-last-sync");
+        std::fs::create_dir(&stamp).unwrap();
+        let marker = stamp.join("untouched");
+        std::fs::write(&marker, b"saved").unwrap();
+
+        let mut published = false;
+        assert_eq!(
+            update_cache(&awards, &stamp, change, || published = true),
+            Err(CACHE_ERROR)
+        );
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), original);
+        assert_eq!(std::fs::read(&marker).unwrap(), b"saved");
+        assert!(!published);
+        let store = tdigi_core::awards::AwardStore::load(&log).unwrap();
+        assert!(store.status(291, "20m", "FT8").band_mode_confirmed);
+    }
+
+    #[test]
+    fn timestamp_changes_only_after_a_successful_award_update() {
+        use tdigi_core::awards::AwardStore;
+        let dir = tempfile::tempdir().unwrap();
+        let (awards, log) = saved_contacts(dir.path());
+        let stamp = dir.path().join("qrz-last-sync");
+        std::fs::write(&stamp, "2026-12-01T00:00:00Z").unwrap();
+        let mut published = 0;
+        update_cache(&awards, &stamp, CacheChange::Clear, || {
+            assert!(!stamp.try_exists().unwrap());
+            published += 1;
+        })
+        .unwrap();
+        let manual = AwardStore::load(&log).unwrap();
+        let status = manual.status(291, "20m", "FT8");
+        assert!(status.band_mode_worked && !status.band_mode_confirmed);
+        assert!(!stamp.exists());
+        let record = qrz::Record {
+            logid: 7,
+            adif: "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8<DXCC:3>291<APP_QRZLOG_LOGID:1>7<EOR>".into(),
+            confirmed: true,
+        };
+        let saved = update_cache(&awards, &stamp, CacheChange::Sync(vec![record]), || {
+            let value = std::fs::read_to_string(&stamp).unwrap();
+            assert!(OffsetDateTime::parse(&value, &Rfc3339).is_ok());
+            published += 1;
+        })
+        .unwrap();
+        assert!(
+            AwardStore::load(&log)
+                .unwrap()
+                .status(291, "20m", "FT8")
+                .band_mode_confirmed
+        );
+        let value = std::fs::read_to_string(&stamp).unwrap();
+        assert!(OffsetDateTime::parse(&value, &Rfc3339).is_ok());
+        assert_eq!(saved.as_deref(), Some(value.as_str()));
+
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        for change in [CacheChange::Clear, CacheChange::Sync(Vec::new())] {
+            assert_eq!(
+                update_cache(&awards, &stamp, change, || published += 1),
+                Err(CACHE_ERROR)
+            );
+            assert_eq!(std::fs::read_to_string(&stamp).unwrap(), value);
+        }
+        assert_eq!(published, 2);
+    }
 
     #[test]
     fn a_key_change_during_a_fetch_discards_the_old_logbook() {
