@@ -179,18 +179,69 @@ fn decode_rejects_values_wsjtx_cannot_represent() {
             dt_s: f64::INFINITY,
             ..sample_decode()
         },
-        Decode {
-            message: "".into(),
-            ..sample_decode()
-        },
-        Decode {
-            mode: "".into(),
-            ..sample_decode()
-        },
     ] {
         assert!(encode("TDIGI", &Message::Decode(decode)).is_err());
     }
     assert!(encode("", &Message::Close).is_err());
+}
+
+#[test]
+fn decode_rejects_empty_and_control_text_in_each_field() {
+    use crate::wsjt_udp::{ParseError, parse_decode};
+
+    let check = |bad: &str| {
+        for (field, id, mode, message) in [
+            ("id", bad, "~", "CQ"),
+            ("mode", "TDIGI", bad, "CQ"),
+            ("message", "TDIGI", "~", bad),
+        ] {
+            let decode = Decode {
+                mode: mode.into(),
+                message: message.into(),
+                ..sample_decode()
+            };
+            assert_eq!(
+                encode(id, &Message::Decode(decode)),
+                Err(EncodeError::InvalidField(field)),
+                "{field} = {bad:?}"
+            );
+
+            let mut packet = header(2, id);
+            packet.extend([0; 21]); // new, time, SNR, DT, DF
+            qstr(&mut packet, mode);
+            qstr(&mut packet, message);
+            assert_eq!(
+                parse_decode(&packet),
+                Err(ParseError::InvalidField(field)),
+                "{field} = {bad:?}"
+            );
+        }
+    };
+    check("");
+    for control in ('\0'..='\x1f').chain('\x7f'..='\u{9f}') {
+        check(&format!("A{control}B"));
+    }
+}
+
+#[test]
+fn decode_round_trips_unicode_text() {
+    let decode = Decode {
+        message: "CQ José 東京 73".into(),
+        ..sample_decode()
+    };
+    let bytes = encode("📻-2", &Message::Decode(decode)).unwrap();
+    let parsed = crate::wsjt_udp::parse_decode(&bytes).unwrap().unwrap();
+    assert_eq!(parsed.id, "📻-2");
+    assert_eq!(parsed.message, "CQ José 東京 73");
+}
+
+#[test]
+fn decode_encodes_non_ft_mode_symbols() {
+    let decode = Decode {
+        mode: "#".into(),
+        ..sample_decode()
+    };
+    assert!(encode("TDIGI", &Message::Decode(decode)).is_ok());
 }
 
 fn datetime_bytes(value: OffsetDateTime) -> Vec<u8> {
@@ -291,7 +342,7 @@ fn qso_logged_exact_bytes() {
 
 #[test]
 fn logged_adif_exact_bytes_and_size_limit() {
-    let adif = "<call:6>JA1ABC <eor>";
+    let adif = "<programid:5>TDIGI\r\n<EOH>\n<call:6>JA1ABC <eor>";
     let mut expected = header(12, "TDIGI");
     qstr(&mut expected, adif);
     assert_eq!(
