@@ -258,6 +258,11 @@ show receiver, centre, connection state and retry delay, above one decode view.
 Stop receiving before changing the multi-slice band/layout. Audio monitoring and
 interactive retuning remain available in single-socket mode only.
 
+Before connecting, the multi-receiver plan uses the configured sample rate
+for the primary and 12 kHz for each extra receiver. Each socket checks its
+slices again against the rate the receiver actually offers. If the passband
+is too narrow, only that socket needs to reconnect.
+
 A failed slot retries after 2, 4, 8, 16, 32, then at most 60 seconds. A connection
 that runs at least 30 seconds resets its backoff. Full/per-IP refusals reported
 as `too_busy` or `backoff` appear as **Too busy**. Other kicks/errors appear as

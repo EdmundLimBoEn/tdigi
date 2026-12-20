@@ -542,6 +542,51 @@ fn retry_countdown_reaches_a_consumer_that_was_busy_during_the_drop() {
 }
 
 #[test]
+fn saved_kiwi_plan_uses_the_configured_rate_only_for_the_primary() {
+    for (rate, center, ft4_offset) in [
+        (12_000, 10_139_500, 500),
+        (20_250, 10_136_500, 3_500),
+        (24_000, 10_136_500, 3_500),
+    ] {
+        let mut config = crate::config::parse_config(&format!(
+            r#"version: 1
+swl: true
+source:
+  type: web_sdr
+  url: ws://primary.example
+  rate: {rate}
+  freq_hz: 10136000
+  opted_in: true
+  extra_slices:
+    - url: ws://extra.example
+      center_hz: 10115300
+      slices: [{{name: cw, mode: CW, decoder: cw, offset_hz: 0}}]
+receive_plan: {{kind: kiwi, meters: 30, focus: FT8}}
+"#
+        ))
+        .unwrap();
+        let source = MultiKiwiSource::from_config(&config.source, &config.slices).unwrap();
+        let [primary, extra] = source.plans() else {
+            panic!()
+        };
+        assert_eq!(primary.receiver.dial_hz, center);
+        let ft4 = primary.slices.iter().find(|s| s.mode == Mode::Ft4).unwrap();
+        assert_eq!(ft4.offset_hz, ft4_offset);
+        assert_eq!(extra.slices[0].mode, Mode::Cw);
+
+        let mut outside = config.slices[0].clone();
+        outside.offset_hz = -i64::from(rate) / 2 - 1;
+        assert!(MultiKiwiSource::from_config(&config.source, &[outside]).is_err());
+
+        let Source::WebSdr { extra_slices, .. } = &mut config.source else {
+            unreachable!()
+        };
+        extra_slices[0].slices[0].offset_hz = 3_500;
+        assert!(MultiKiwiSource::from_config(&config.source, &config.slices).is_err());
+    }
+}
+
+#[test]
 fn mixed_receiver_addresses_normalize_and_overlap_decodes_are_deduplicated() {
     let barrier = Arc::new(Barrier::new(2));
     // Both carry SOS, followed by a distinct character proving that each
