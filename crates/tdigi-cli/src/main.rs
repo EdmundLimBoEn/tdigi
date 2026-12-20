@@ -1,12 +1,19 @@
+mod psk_reporter;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
     decoder::Mode,
     dx_info,
     dxcc::CountryFile,
-    reporter::parse_message,
+    reporter::{Reporter, parse_message},
+    settings::Settings,
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
@@ -67,6 +74,15 @@ struct Replay {
 struct Live {
     #[command(flatten)]
     common: Common,
+    #[arg(
+        long,
+        requires = "config",
+        num_args = 2,
+        value_names = ["CALL", "GRID"],
+        action = clap::ArgAction::Set,
+        help = "PSK Reporter will publicly share the receiving site's call, locator and received stations for this run. Match the saved CALL and GRID. For KiwiSDR use the receiver's locator."
+    )]
+    psk_reporter: Option<Vec<String>>,
     #[arg(long, value_enum)]
     source: Option<LiveSource>,
     #[arg(long)]
@@ -311,6 +327,7 @@ fn run(cli: Cli) -> Result<()> {
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
+    let mut receiver = None;
     let (mut config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
@@ -353,7 +370,16 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config(path)?
+                if let Some(values) = args.psk_reporter {
+                    let [call, grid] = values.as_slice() else {
+                        return Err("--psk-reporter requires CALL and GRID".into());
+                    };
+                    let (config, confirmed) = Settings::load_for_spotting(path, call, grid)?;
+                    receiver = Some(confirmed);
+                    config
+                } else {
+                    load_config(path)?
+                }
             } else {
                 required(args.source, "source")?;
                 let source = Source::RtlTcp {
@@ -388,10 +414,12 @@ fn run(cli: Cli) -> Result<()> {
         return Err("No enabled decoder slices remain".into());
     }
     validate(&config, live)?;
+    let reporting = receiver
+        .map(|identity| psk_reporter::Reporting::new(Reporter::default(), identity, &config.slices))
+        .transpose()?;
     let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
-    let interrupt = cancel.clone();
-    ctrlc::set_handler(move || interrupt.cancel())?;
+    ctrlc::set_handler(psk_reporter::interrupt(cancel.clone(), reporting.as_ref()))?;
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
     log_source(&config.source, config.slices[0].offset_hz)?;
     if config.slices.len() > 1 {
@@ -434,19 +462,26 @@ fn run(cli: Cli) -> Result<()> {
         eprintln!("{stats:?}");
         return Ok(());
     }
+    let requested_center = config.source.rate_and_center().1;
     let stats = match open_source(config.source, &cancel) {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
         Ok(source) => {
+            if let Some(reporting) = &reporting {
+                reporting.start(source.as_ref(), requested_center, &cancel)?;
+            }
             let session =
                 Session::new_multi_with_depth(source, &config.slices, &jt9, config.depth)?;
             let progress = session.progress();
-            let result = session.run_received(
+            let result = psk_reporter::run(
+                session,
+                reporting,
                 &cancel,
                 |record| match record {
                     tdigi_core::session::ReceiveRecord::Digital(decode) => {
                         if let Some(countries) = &countries {
-                            println!(
+                            writeln!(
+                                io::stdout(),
                                 "{decode}{}",
                                 dx_suffix(
                                     &decode.message,
@@ -454,12 +489,13 @@ fn run(cli: Cli) -> Result<()> {
                                     &own_grid,
                                     countries
                                 )
-                            );
+                            )
                         } else {
-                            println!("{decode}");
+                            writeln!(io::stdout(), "{decode}")
                         }
                     }
-                    tdigi_core::session::ReceiveRecord::Text(record) => println!(
+                    tdigi_core::session::ReceiveRecord::Text(record) => writeln!(
+                        io::stdout(),
                         "{} {} {} {} {} Hz {}",
                         record.event.utc,
                         record.mode,
@@ -468,7 +504,8 @@ fn run(cli: Cli) -> Result<()> {
                         record.event.audio_hz,
                         record.event.text
                     ),
-                    tdigi_core::session::ReceiveRecord::Cw(record) => println!(
+                    tdigi_core::session::ReceiveRecord::Cw(record) => writeln!(
+                        io::stdout(),
                         "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
                         record.event.utc,
                         record.slice,
@@ -479,8 +516,7 @@ fn run(cli: Cli) -> Result<()> {
                         record.event.text
                     ),
                 },
-                |diagnostic| eprintln!("warning: {diagnostic}"),
-                None,
+                |diagnostic| writeln!(io::stderr(), "warning: {diagnostic}"),
             );
             let delivery_stats = progress.snapshot();
             for (kind, drops) in [
@@ -519,7 +555,7 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("tdigi: {error}");
+            let _ = writeln!(io::stderr(), "tdigi: {error}");
             ExitCode::FAILURE
         }
     }

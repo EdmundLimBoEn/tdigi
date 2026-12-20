@@ -290,12 +290,20 @@ enum DeliveryItem {
 }
 
 #[derive(Default)]
-struct LiveDelivery {
+struct LiveDelivery<'a> {
     pending: Mutex<VecDeque<DeliveryItem>>,
+    on_state: Option<&'a (dyn Fn(&SliceState) + Sync)>,
 }
 
-impl LiveDelivery {
+impl LiveDelivery<'_> {
     fn push(&self, item: DeliveryItem, progress: &SessionProgress) {
+        // Queued snapshots can be delayed by the consumer or replaced by a
+        // reconnect. Apply capture boundaries before either can happen.
+        if let (Some(on_state), DeliveryItem::Event(SessionEvent::SliceState(state))) =
+            (self.on_state, &item)
+        {
+            on_state(state);
+        }
         let mut pending = self.pending.lock().unwrap();
         match &item {
             DeliveryItem::Event(SessionEvent::SliceState(state)) => {
@@ -398,7 +406,7 @@ impl LiveDelivery {
 #[derive(Clone)]
 struct EventSender<'a> {
     tx: mpsc::SyncSender<DeliveryItem>,
-    live: Option<&'a LiveDelivery>,
+    live: Option<&'a LiveDelivery<'a>>,
     progress: &'a SessionProgress,
 }
 
@@ -992,7 +1000,25 @@ impl Session {
         consume: impl FnMut(SessionEvent),
         observer: Option<&mut SpectrumObserver<'_>>,
     ) -> Result<SessionStats> {
-        self.run_internal(cancel, consume, observer, None)
+        self.run_internal(cancel, consume, observer, None, None)
+    }
+
+    /// Fixed-tuning session with capture-time RF context for slotted decodes.
+    /// Continuous modes retain their normal records and segment counters.
+    /// For live sources, `on_state` runs on the capture thread before state
+    /// updates are coalesced for `consume`. It must not wait for that consumer.
+    pub fn run_with_slot_epochs(
+        mut self,
+        cancel: &Cancel,
+        on_state: impl Fn(&SliceState) + Sync,
+        consume: impl FnMut(SessionEvent),
+    ) -> Result<SessionStats> {
+        for (slice, decoder) in &mut self.slices {
+            if decoder.is_some() {
+                slice.receiver_id = Some("default".into());
+            }
+        }
+        self.run_internal(cancel, consume, None, None, Some(&on_state))
     }
 
     pub fn run_monitored(
@@ -1001,7 +1027,7 @@ impl Session {
         consume: impl FnMut(SessionEvent),
         monitor: Monitor<'_>,
     ) -> Result<SessionStats> {
-        self.run_internal(cancel, consume, None, Some(monitor))
+        self.run_internal(cancel, consume, None, Some(monitor), None)
     }
 
     fn run_internal(
@@ -1010,8 +1036,12 @@ impl Session {
         mut consume: impl FnMut(SessionEvent),
         mut observer: Option<&mut SpectrumObserver<'_>>,
         monitor: Option<Monitor<'_>>,
+        on_state: Option<&(dyn Fn(&SliceState) + Sync)>,
     ) -> Result<SessionStats> {
-        let live_delivery = self.source.is_live().then(LiveDelivery::default);
+        let live_delivery = self.source.is_live().then(|| LiveDelivery {
+            on_state,
+            ..Default::default()
+        });
         let (tx, rx) = mpsc::sync_channel(if live_delivery.is_some() {
             1
         } else {
@@ -1367,13 +1397,19 @@ impl Session {
                         } => {
                             reanchor = true;
                             capturing = false;
-                            if let Some(monitor) = monitor.as_mut() {
+                            let epoch = if let Some(monitor) = monitor.as_mut() {
                                 monitor.gap(capture_tx)?;
-                                for slice in &mut slices {
-                                    slice.rf_epoch = monitor.state.rf_epoch;
+                                Some(monitor.state.rf_epoch)
+                            } else {
+                                slices
+                                    .iter()
+                                    .find(|slice| slice.receiver_id.is_some())
+                                    .map(|slice| slice.rf_epoch + 1)
+                            };
+                            for slice in &mut slices {
+                                if let Some(epoch) = epoch {
+                                    slice.rf_epoch = epoch;
                                 }
-                            }
-                            for slice in &slices {
                                 capture_tx.send(slice.state(SlicePhase::Gap))?;
                             }
                             if let (Some(spectrum), Some(observer)) =
@@ -2002,7 +2038,12 @@ for wav do :; done
 if test "$mode" = "-5"; then wav_prefix=ft4-; fi
 dest="$(dirname "$0")/$wav_prefix$wav"
 test ! -e "$dest" && cp "$wav" "$dest" || exit 1
-echo '<DecodeFinished> 0 0 0'
+if test "$mode" = "-8"; then
+    utc=${wav#*_}
+    printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "${utc%.wav}"
+else
+    echo '<DecodeFinished> 0 0 0'
+fi
 "#,
         )
         .unwrap();
@@ -2048,7 +2089,36 @@ echo '<DecodeFinished> 0 0 0'
         } else {
             Session::new(Box::new(source), "rx".into(), 0, &decoder)
         };
-        let stats = session.unwrap().run(&Cancel::new(), |_| {}).unwrap();
+        let mut epochs = Vec::new();
+        let collect = |event| match event {
+            SessionEvent::DecodeInEpoch {
+                context,
+                record: ReceiveRecord::Digital(record),
+            } => {
+                assert_eq!(context.slice_id, record.slice);
+                epochs.push((record.slot_utc, Some(context.rf_epoch)));
+            }
+            SessionEvent::Decode(ReceiveRecord::Digital(record)) => {
+                epochs.push((record.slot_utc, None))
+            }
+            _ => {}
+        };
+        let stats = if multi {
+            session
+                .unwrap()
+                .run_with_slot_epochs(&Cancel::new(), |_| {}, collect)
+        } else {
+            session.unwrap().run_events(&Cancel::new(), collect, None)
+        }
+        .unwrap();
+        assert_eq!(
+            epochs,
+            [
+                (start, multi.then_some(0)),
+                (later, multi.then_some(2)),
+                (later + time::Duration::seconds(15), multi.then_some(3)),
+            ]
+        );
         assert_eq!(stats.captured_samples, (22 + 16 + 30) * u64::from(rate));
         assert_eq!(stats.dropped_samples, 26);
         assert_eq!(stats.overflows, 1);

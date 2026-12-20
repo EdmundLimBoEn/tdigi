@@ -465,14 +465,58 @@ pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
 }
 
 impl Settings {
+    fn parse_document(input: &str) -> Result<Self> {
+        match version(input)? {
+            Some(VERSION) => Ok(serde_saphyr::from_str_with_options(input, yaml_options())?),
+            Some(_) => Err("unsupported settings version".into()),
+            None => Ok(Self::from_config(config::parse_legacy_config(input)?)),
+        }
+    }
+
     pub fn parse(input: &str) -> Result<Self> {
-        let mut document = match version(input)? {
-            Some(VERSION) => serde_saphyr::from_str_with_options(input, yaml_options())?,
-            Some(_) => return Err("unsupported settings version".into()),
-            None => Self::from_config(config::parse_legacy_config(input)?),
-        };
+        let mut document = Self::parse_document(input)?;
         document.normalize_validate()?;
         Ok(document)
+    }
+
+    /// Resolve one live profile and confirm this invocation's receiver identity
+    /// against the same file contents. No permission or antenna is imported.
+    pub fn load_for_spotting(
+        path: &Path,
+        call: &str,
+        grid: &str,
+    ) -> Result<(Config, crate::reporter::Receiver)> {
+        let mut settings = config::read_file(path)
+            .and_then(|input| Self::parse_document(&input))
+            .map_err(|_| "PSK Reporter requires a readable, valid settings profile")?;
+        // Check before plan resolution can remove hidden secondary receivers.
+        match &settings.source {
+            // Radio audio alone cannot verify the sideband used for spot frequencies.
+            Some(Source::Soapy { .. }) => {}
+            Some(Source::WebSdr { extra_slices, .. }) if extra_slices.is_empty() => {}
+            _ => {
+                return Err("PSK Reporter requires one SoapySDR or KiwiSDR receiver".into());
+            }
+        }
+        if !valid_call(call) || !valid_grid(grid) {
+            return Err("PSK Reporter requires a valid receiving-site callsign and locator".into());
+        }
+        settings.reporting.psk_reporter = PskReporterSettings {
+            enabled: true,
+            confirmed_call: call.into(),
+            confirmed_grid: grid.into(),
+        };
+        settings.normalize_validate()?;
+        let config = settings.runtime()?;
+        let confirmed = settings.reporting.psk_reporter;
+        Ok((
+            config,
+            crate::reporter::Receiver {
+                call: confirmed.confirmed_call,
+                grid: confirmed.confirmed_grid,
+                antenna: String::new(),
+            },
+        ))
     }
 
     pub fn load(path: &Path, owned: bool) -> Result<Self> {
