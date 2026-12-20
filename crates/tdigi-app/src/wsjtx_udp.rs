@@ -11,6 +11,7 @@
 
 use serde::Serialize;
 use std::{
+    collections::VecDeque,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     sync::{
         Arc, Mutex,
@@ -97,6 +98,7 @@ pub struct Planner {
     config: Option<Config>,
     live: bool,
     identities: Vec<Identity>,
+    retired: Vec<String>,
 }
 
 impl Planner {
@@ -106,10 +108,10 @@ impl Planner {
 
     pub fn clients(&self) -> Vec<String> {
         let mut ids: Vec<_> = self.identities.iter().map(|i| i.id.clone()).collect();
-        if ids.is_empty()
-            && let Some(config) = &self.config
+        if let Some(config) = &self.config
+            && !ids.contains(&config.client_id)
         {
-            ids.push(config.client_id.clone());
+            ids.insert(0, config.client_id.clone());
         }
         ids
     }
@@ -125,6 +127,7 @@ impl Planner {
             }
         }
         self.identities.clear();
+        self.retired.clear();
     }
 
     pub fn configure(&mut self, config: Option<Config>) -> Vec<Outgoing> {
@@ -183,6 +186,40 @@ impl Planner {
         out
     }
 
+    fn end_receiver(&mut self, id: usize) -> Vec<Outgoing> {
+        let mut out = Vec::new();
+        let Some(config) = &self.config else {
+            return out;
+        };
+        let prefix = format!("kiwi{}-", id + 1);
+        let mut closed_base = false;
+        self.identities.retain(|identity| {
+            if !identity.slice.starts_with(&prefix) {
+                return true;
+            }
+            out.push(Outgoing {
+                target: config.target,
+                id: identity.id.clone(),
+                message: Message::Close,
+            });
+            if identity.id == config.client_id {
+                closed_base = true;
+            } else {
+                self.retired.push(identity.id.clone());
+            }
+            false
+        });
+        // The configured ID remains available for logging while no slice owns it.
+        if closed_base {
+            out.push(Outgoing {
+                target: config.target,
+                id: config.client_id.clone(),
+                message: self.heartbeat_message(),
+            });
+        }
+        out
+    }
+
     fn identity(&mut self, slice: &str, dial_hz: u64, mode: Mode) -> Option<usize> {
         let config = self.config.as_ref()?;
         encode::status_mode(mode)?;
@@ -192,10 +229,13 @@ impl Planner {
             identity.mode = mode;
             return Some(index);
         }
-        let id = match self.identities.len() {
-            0 => config.client_id.clone(),
-            n => format!("{}-{}", config.client_id, n + 1),
-        };
+        // A disconnected receiver can leave holes. Keep the other IDs stable.
+        let mut id = config.client_id.clone();
+        let mut suffix = 2;
+        while self.identities.iter().any(|identity| identity.id == id) {
+            id = format!("{}-{suffix}", config.client_id);
+            suffix += 1;
+        }
         self.identities.push(Identity {
             slice: slice.to_owned(),
             id,
@@ -241,6 +281,16 @@ impl Planner {
             return;
         }
         let target = self.config.as_ref().expect("configured").target;
+        if let Some(position) = self.retired.iter().position(|id| *id == identity.id) {
+            self.retired.swap_remove(position);
+            if !force {
+                out.push(Outgoing {
+                    target,
+                    id: identity.id.clone(),
+                    message: self.heartbeat_message(),
+                });
+            }
+        }
         out.push(Outgoing {
             target,
             id: identity.id.clone(),
@@ -365,14 +415,47 @@ enum Command {
     Configure(Option<Config>),
     Begin(bool),
     End,
+    EndReceiver(usize),
     Slice(String, i64, Mode),
     Decode(Box<Decode>),
     Logged(Box<LoggedQso>),
 }
 
+#[derive(Default)]
+struct ReceiverEnds {
+    sent: u64,
+    handled: u64,
+    after: VecDeque<(u64, usize)>,
+}
+
+struct Sender {
+    tx: SyncSender<Command>,
+    ends: Arc<Mutex<ReceiverEnds>>,
+}
+
+impl Sender {
+    fn submit(&mut self, command: Command) -> Result<(), TrySendError<Command>> {
+        let mut ends = self.ends.lock().unwrap();
+        // Attach a disconnect to the last queued command. It must follow all
+        // accepted decodes without competing with Stop for a free queue slot.
+        if let Command::EndReceiver(id) = command
+            && ends.sent != ends.handled
+        {
+            let boundary = (ends.sent, id);
+            if !ends.after.contains(&boundary) {
+                ends.after.push_back(boundary);
+            }
+            return Ok(());
+        }
+        self.tx.try_send(command)?;
+        ends.sent = ends.sent.wrapping_add(1);
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct Broadcaster {
-    sender: Arc<Mutex<Option<SyncSender<Command>>>>,
+    sender: Arc<Mutex<Option<Sender>>>,
     status: Arc<Mutex<WsjtxStatus>>,
     interval: Duration,
 }
@@ -405,9 +488,11 @@ impl Broadcaster {
             let (tx, rx) = mpsc::sync_channel(QUEUE);
             let status = self.status.clone();
             let interval = self.interval;
+            let ends = Arc::new(Mutex::new(ReceiverEnds::default()));
+            let pending = ends.clone();
             if thread::Builder::new()
                 .name("wsjtx-udp".into())
-                .spawn(move || run(rx, status, interval))
+                .spawn(move || run(rx, status, interval, pending))
                 .is_err()
             {
                 let mut status = self.status.lock().unwrap();
@@ -415,10 +500,9 @@ impl Broadcaster {
                 status.last_error = Some("WSJT-X UDP output could not start".into());
                 return;
             }
-            *sender = Some(tx);
+            *sender = Some(Sender { tx, ends });
         }
-        let tx = sender.as_ref().expect("worker started");
-        match tx.try_send(command) {
+        match sender.as_mut().expect("worker started").submit(command) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => self.status.lock().unwrap().dropped += 1,
             Err(TrySendError::Disconnected(_)) => *sender = None,
@@ -443,6 +527,12 @@ impl Broadcaster {
 
     pub fn end_session(&self) {
         self.submit(Command::End);
+    }
+
+    pub fn end_receiver(&self, id: usize) {
+        if self.status.lock().unwrap().enabled {
+            self.submit(Command::EndReceiver(id));
+        }
     }
 
     /// Feed one session event; only slice state and digital decodes matter.
@@ -479,19 +569,27 @@ impl Broadcaster {
     }
 }
 
-fn run(commands: Receiver<Command>, status: Arc<Mutex<WsjtxStatus>>, interval: Duration) {
+fn run(
+    commands: Receiver<Command>,
+    status: Arc<Mutex<WsjtxStatus>>,
+    interval: Duration,
+    pending: Arc<Mutex<ReceiverEnds>>,
+) {
     let mut planner = Planner::default();
     let mut socket = None;
     let mut next_beat = Instant::now() + interval;
     loop {
         let wait = next_beat.saturating_duration_since(Instant::now());
-        let (outgoing, stop) = match commands.recv_timeout(wait) {
+        let received = commands.recv_timeout(wait);
+        let handled = received.is_ok();
+        let (mut outgoing, stop) = match received {
             Ok(Command::Configure(config)) => {
                 next_beat = Instant::now() + interval;
                 (planner.configure(config), false)
             }
             Ok(Command::Begin(live)) => (planner.begin_session(live), false),
             Ok(Command::End) => (planner.end_session(), false),
+            Ok(Command::EndReceiver(id)) => (planner.end_receiver(id), false),
             Ok(Command::Slice(slice, dial, mode)) => (planner.slice(&slice, dial, mode), false),
             Ok(Command::Decode(decode)) => (planner.decode(&decode), false),
             Ok(Command::Logged(qso)) => (planner.logged(&qso), false),
@@ -501,6 +599,16 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<WsjtxStatus>>, interval: D
             }
             Err(RecvTimeoutError::Disconnected) => (planner.configure(None), true),
         };
+        if handled {
+            let mut ends = pending.lock().unwrap();
+            ends.handled = ends.handled.wrapping_add(1);
+            while let Some(&(position, id)) = ends.after.front()
+                && position == ends.handled
+            {
+                ends.after.pop_front();
+                outgoing.extend(planner.end_receiver(id));
+            }
+        }
         let desired = planner.config().map(|c| (c.target, c.multicast_ttl));
         send_all(&mut socket, outgoing, desired, &status);
         status.lock().unwrap().clients = planner.clients();

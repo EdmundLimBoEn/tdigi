@@ -171,6 +171,138 @@ fn each_digital_slice_gets_a_stable_identity() {
 }
 
 #[test]
+fn receiver_drop_retires_all_its_modes_without_renumbering_a_sibling() {
+    let mut planner = Planner::default();
+    planner.configure(Some(config(target())));
+    planner.begin_session(true);
+    planner.slice("kiwi1-ft4", 14_080_000, Mode::Ft4);
+    planner.slice("kiwi2-ft8", 7_074_000, Mode::Ft8);
+    planner.slice("kiwi1-ft8", 14_074_000, Mode::Ft8);
+
+    assert_eq!(
+        kinds(&planner.end_receiver(0)),
+        pairs(&[("TDIGI", 6), ("TDIGI-3", 6), ("TDIGI", 0)])
+    );
+    assert!(planner.end_receiver(0).is_empty());
+    assert_eq!(
+        kinds(&planner.heartbeat()),
+        pairs(&[("TDIGI", 0), ("TDIGI-2", 0), ("TDIGI-2", 1)])
+    );
+
+    // The reconnect has a narrower passband. FT4 is gone and FT8 has a new dial.
+    let first = planner.decode(&decode("kiwi1-ft8", 3_573_000, Mode::Ft8, "CQ K1ABC FN42"));
+    assert_eq!(kinds(&first), pairs(&[("TDIGI", 1), ("TDIGI", 2)]));
+    let Message::Status(status) = &first[0].message else {
+        panic!()
+    };
+    assert_eq!(status.dial_hz, 3_573_000);
+    let other = planner.decode(&decode("kiwi2-ft8", 7_074_000, Mode::Ft8, "CQ W1AW FN31"));
+    assert_eq!(kinds(&other), pairs(&[("TDIGI-2", 2)]));
+    assert_eq!(kinds(&planner.end_receiver(1)), pairs(&[("TDIGI-2", 6)]));
+    assert_eq!(planner.clients(), ["TDIGI"]);
+}
+
+#[test]
+fn a_full_queue_closes_after_the_last_decode_even_without_another_submission() {
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let broadcaster = Broadcaster::with_interval(Duration::from_millis(100));
+    let (tx, rx) = mpsc::sync_channel(4);
+    let pending = Arc::new(Mutex::new(ReceiverEnds::default()));
+    *broadcaster.sender.lock().unwrap() = Some(Sender {
+        tx,
+        ends: pending.clone(),
+    });
+    broadcaster.configure(Some(config(socket.local_addr().unwrap())));
+    broadcaster.begin_session(true);
+    broadcaster.submit(Command::Slice("kiwi2-ft8".into(), 7_074_000, Mode::Ft8));
+    broadcaster.on_event(&SessionEvent::Decode(ReceiveRecord::Digital(decode(
+        "kiwi1-ft4",
+        14_080_000,
+        Mode::Ft4,
+        "CQ K1ABC FN42",
+    ))));
+    // Fill the queue before starting the consumer. A healthy sibling can be quiet.
+    broadcaster.end_receiver(0);
+    broadcaster.end_receiver(0);
+    let status = broadcaster.status.clone();
+    let interval = broadcaster.interval;
+    let worker = thread::spawn(move || run(rx, status, interval, pending));
+    let mut packets = Vec::new();
+    for _ in 0..7 {
+        let bytes = receive(&socket);
+        if let Some(row) = parse_decode(&bytes).unwrap() {
+            assert_eq!(row.message, "CQ K1ABC FN42");
+        }
+        let (_, kind, id) = header(&bytes);
+        packets.push((id, kind));
+    }
+    assert_eq!(broadcaster.status().dropped, 0);
+    drop(broadcaster);
+    worker.join().unwrap();
+    assert_eq!(
+        packets,
+        pairs(&[
+            ("TDIGI", 0),
+            ("TDIGI", 1),
+            ("TDIGI-2", 1),
+            ("TDIGI-2", 2),
+            ("TDIGI-2", 6),
+            ("TDIGI", 0),
+            ("TDIGI", 1)
+        ])
+    );
+}
+
+#[test]
+fn a_retirement_cannot_take_the_only_space_left_for_disable() {
+    let broadcaster = Broadcaster::default();
+    let (tx, rx) = mpsc::sync_channel(2);
+    *broadcaster.sender.lock().unwrap() = Some(Sender {
+        tx,
+        ends: Arc::default(),
+    });
+    broadcaster.configure(Some(config(target())));
+    broadcaster.submit(Command::Slice("kiwi1-ft4".into(), 14_080_000, Mode::Ft4));
+    broadcaster.end_receiver(0);
+    assert!(matches!(rx.recv().unwrap(), Command::Configure(Some(_))));
+    broadcaster.configure(None);
+    assert_eq!(broadcaster.status().dropped, 0);
+    assert!(matches!(rx.recv().unwrap(), Command::Slice(_, _, _)));
+    assert!(matches!(rx.try_recv().unwrap(), Command::Configure(None)));
+}
+
+#[test]
+fn a_closed_base_stays_available_for_logging_and_reused_ids_get_a_heartbeat() {
+    let mut planner = Planner::default();
+    planner.configure(Some(config(target())));
+    planner.begin_session(true);
+    planner.slice("kiwi1-ft4", 14_080_000, Mode::Ft4);
+    planner.slice("kiwi2-ft8", 7_074_000, Mode::Ft8);
+    assert_eq!(
+        kinds(&planner.end_receiver(0)),
+        pairs(&[("TDIGI", 6), ("TDIGI", 0)])
+    );
+    let mut logged = qso();
+    logged.mode = Mode::Ft4;
+    assert_eq!(
+        kinds(&planner.logged(&logged)),
+        pairs(&[("TDIGI", 5), ("TDIGI", 12)])
+    );
+    assert_eq!(planner.clients(), ["TDIGI", "TDIGI-2"]);
+    assert_eq!(kinds(&planner.end_receiver(1)), pairs(&[("TDIGI-2", 6)]));
+    planner.slice("kiwi1-ft4", 7_047_500, Mode::Ft4);
+    let returning = planner.slice("kiwi2-ft8", 3_573_000, Mode::Ft8);
+    assert_eq!(kinds(&returning), pairs(&[("TDIGI-2", 0), ("TDIGI-2", 1)]));
+    assert_eq!(
+        kinds(&planner.configure(None)),
+        pairs(&[("TDIGI", 6), ("TDIGI-2", 6)])
+    );
+}
+
+#[test]
 fn replayed_decodes_are_marked_off_air() {
     let mut planner = Planner::default();
     planner.configure(Some(config(target())));

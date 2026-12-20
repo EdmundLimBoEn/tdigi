@@ -100,6 +100,11 @@ impl Latest {
 pub enum MultiKiwiEvent {
     Status(KiwiSliceStatus),
     Session(Box<SessionEvent>),
+    /// Follows the last Session event of a connection, before any from a retry.
+    /// Whole-run cancellation may skip this boundary. Status can arrive earlier.
+    ReceiverEnded {
+        id: usize,
+    },
     Spectrum {
         id: usize,
         info: SourceInfo,
@@ -194,6 +199,19 @@ impl MultiKiwiSource {
                 let latest = latest.clone();
                 let retry = self.retry;
                 workers.push(scope.spawn(move || {
+                    let forward = |event| {
+                        let mut item = (id, event);
+                        while !cancel.is_cancelled() {
+                            match tx.try_send(item) {
+                                Ok(()) => break,
+                                Err(mpsc::TrySendError::Full(value)) => {
+                                    item = value;
+                                    thread::sleep(Duration::from_millis(5));
+                                }
+                                Err(mpsc::TrySendError::Disconnected(_)) => break,
+                            }
+                        }
+                    };
                     let mut status = KiwiSliceStatus {
                         id,
                         receiver: plan.receiver.url.clone(),
@@ -267,20 +285,11 @@ impl MultiKiwiSource {
                                         }
                                         other => other,
                                     };
-                                    let mut item = (id, event);
-                                    while !cancel.is_cancelled() {
-                                        match tx.try_send(item) {
-                                            Ok(()) => break,
-                                            Err(mpsc::TrySendError::Full(value)) => {
-                                                item = value;
-                                                thread::sleep(Duration::from_millis(5));
-                                            }
-                                            Err(mpsc::TrySendError::Disconnected(_)) => break,
-                                        }
-                                    }
+                                    forward(Some(event));
                                 },
                                 Some(&mut observer),
                             );
+                            forward(None);
                             add_stats(&mut total, progress.snapshot());
                             result?;
                             Err("Receiver disconnected. Retrying this slice.".into())
@@ -342,7 +351,8 @@ impl MultiKiwiSource {
                     consume(MultiKiwiEvent::Spectrum { id, info, bins });
                 }
                 match rx.recv_timeout(Duration::from_millis(25)) {
-                    Ok((id, event)) => {
+                    Ok((id, None)) => consume(MultiKiwiEvent::ReceiverEnded { id }),
+                    Ok((id, Some(event))) => {
                         let record = match &event {
                             SessionEvent::Decode(record)
                             | SessionEvent::DecodeInEpoch { record, .. } => Some(record),

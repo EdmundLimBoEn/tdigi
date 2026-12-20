@@ -55,7 +55,7 @@ fn main() -> Result<()> {
     let stats = source.run(&cancel, 1, &decoder, Depth::Normal, |event| match event {
         MultiKiwiEvent::Status(status) => eprintln!("{status:?}"),
         MultiKiwiEvent::Session(event) => println!("{event:?}"),
-        MultiKiwiEvent::Spectrum { .. } => {}
+        MultiKiwiEvent::Spectrum { .. } | MultiKiwiEvent::ReceiverEnded { .. } => {}
     })?;
     eprintln!("{stats:?}");
     Ok(())
