@@ -187,10 +187,14 @@ impl Default for DecodeColumns {
 
 impl DecodeSettings {
     pub fn visible(&self, mode: Mode) -> bool {
-        !self.hidden_modes.contains(&mode)
+        Self::mode_visible(&self.hidden_modes, mode)
+    }
+
+    fn mode_visible(hidden: &[Mode], mode: Mode) -> bool {
+        !hidden.contains(&mode)
             && !(matches!(mode, Mode::Js8Fast | Mode::Js8Turbo | Mode::Js8Slow)
-                && self.hidden_modes.contains(&Mode::Js8))
-            && !(mode == Mode::Olivia16 && self.hidden_modes.contains(&Mode::Olivia))
+                && hidden.contains(&Mode::Js8))
+            && !(mode == Mode::Olivia16 && hidden.contains(&Mode::Olivia))
     }
 }
 
@@ -464,15 +468,131 @@ pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
     })
 }
 
-impl Settings {
-    pub fn parse(input: &str) -> Result<Self> {
-        let mut document = match version(input)? {
-            Some(VERSION) => serde_saphyr::from_str_with_options(input, yaml_options())?,
-            Some(_) => return Err("unsupported settings version".into()),
-            None => Self::from_config(config::parse_legacy_config(input)?),
+/// Retain only the inputs needed to replan at the negotiated rate, including
+/// the original helper availability. Never reload the profile during startup.
+#[derive(Clone, Debug)]
+pub(crate) struct KiwiPreset {
+    meters: u16,
+    primary_rate: u32,
+    focus: Option<Mode>,
+    extra_foci: Vec<Mode>,
+    rows: Vec<WorkingFrequency>,
+    js8: bool,
+    hidden_modes: Vec<Mode>,
+}
+
+impl KiwiPreset {
+    fn slices(&self, id: usize, rate: u32, preferred: &[Slice]) -> Result<(i64, Vec<Slice>)> {
+        let focus = if id == 0 {
+            self.focus
+        } else {
+            Some(
+                *self
+                    .extra_foci
+                    .get(id - 1)
+                    .ok_or("Choose a mode for each receiver slice.")?,
+            )
         };
+        Settings::kiwi_from_rows(self.meters, focus, rate, self.js8, &self.rows, preferred)
+    }
+
+    pub(crate) fn retain_modes(
+        &mut self,
+        extras: &[crate::source::multi_kiwi::KiwiSliceConfig],
+        enabled: impl Fn(Mode) -> bool,
+    ) {
+        self.extra_foci = self
+            .extra_foci
+            .iter()
+            .zip(extras)
+            .filter_map(|(focus, extra)| (!extra.slices.is_empty()).then_some(*focus))
+            .collect();
+        // A wider receiver can bring back a digital companion absent at the requested rate.
+        for mode in [Mode::Ft8, Mode::Ft4, Mode::Js8] {
+            if !enabled(mode) && !self.hidden_modes.contains(&mode) {
+                self.hidden_modes.push(mode);
+            }
+        }
+    }
+
+    fn negotiated(
+        &self,
+        id: usize,
+        rate: u32,
+        requested: &[Slice],
+        jt9: &Path,
+    ) -> Result<(i64, Vec<Slice>)> {
+        let (center, mut slices) = self.slices(id, rate, requested)?;
+        slices.retain(|slice| DecodeSettings::mode_visible(&self.hidden_modes, slice.mode));
+        // A newly available FT companion must not make a JS8-only receiver
+        // depend on jt9. Keep required FT slices so setup reports a missing decoder.
+        if !requested.iter().any(|s| s.mode.is_jt9())
+            && slices.iter().any(|s| s.mode.is_jt9())
+            && slices.iter().any(|s| !s.mode.is_jt9())
+            && crate::decoder::resolve_executable(jt9).is_err()
+        {
+            slices.retain(|s| !s.mode.is_jt9());
+        }
+        Ok((center, slices))
+    }
+
+    pub(crate) fn apply(
+        &self,
+        id: usize,
+        source: &mut dyn crate::source::IqSource,
+        requested: &[Slice],
+        jt9: &Path,
+        cancel: &crate::Cancel,
+    ) -> Result<Vec<Slice>> {
+        let info = source.info();
+        let (mut center, mut slices) = self.negotiated(id, info.rate_hz, requested, jt9)?;
+        if slices.is_empty() {
+            return Err("No enabled decoder slices remain".into());
+        }
+        // A second SET discards confirmed IQ and needs a fresh acknowledgment.
+        // Widening with no new active dial never requires that interruption.
+        let requested_rate = if id == 0 { self.primary_rate } else { 12_000 };
+        if info.rate_hz > requested_rate
+            && slices.len() == requested.len()
+            && slices.iter().zip(requested).all(|(new, old)| {
+                old.mode == new.mode
+                    && info.rf_center_hz.checked_add(old.offset_hz) == Some(center + new.offset_hz)
+            })
+        {
+            center = info.rf_center_hz;
+            for (new, old) in slices.iter_mut().zip(requested) {
+                new.offset_hz = old.offset_hz;
+            }
+        }
+        config::validate_slices(&slices, info.rate_hz, center)?;
+        if center != info.rf_center_hz {
+            source.set_rx_center(center, cancel)?;
+        }
+        Ok(slices)
+    }
+}
+
+impl Settings {
+    fn parse_document(input: &str) -> Result<Self> {
+        match version(input)? {
+            Some(VERSION) => Ok(serde_saphyr::from_str_with_options(input, yaml_options())?),
+            Some(_) => Err("unsupported settings version".into()),
+            None => Ok(Self::from_config(config::parse_legacy_config(input)?)),
+        }
+    }
+
+    pub fn parse(input: &str) -> Result<Self> {
+        let mut document = Self::parse_document(input)?;
         document.normalize_validate()?;
         Ok(document)
+    }
+
+    pub(crate) fn parse_runtime(input: &str) -> Result<Config> {
+        // Rebuilding from the filtered slices would promote a visible companion
+        // to the tuning focus when a hidden dial is first on an extra receiver.
+        Self::parse_document(input)?
+            .normalize_and_resolve()?
+            .ok_or_else(|| "expected a receive source".into())
     }
 
     pub fn load(path: &Path, owned: bool) -> Result<Self> {
@@ -671,8 +791,19 @@ impl Settings {
         rate: u32,
         js8: bool,
     ) -> Result<(i64, Vec<Slice>)> {
-        let band = bands::preset(meters).ok_or("Unknown band preset")?;
         let rows = self.effective_rows(self.station.iaru_region, meters);
+        Self::kiwi_from_rows(meters, focus, rate, js8, &rows, &[])
+    }
+
+    fn kiwi_from_rows(
+        meters: u16,
+        focus: Option<Mode>,
+        rate: u32,
+        js8: bool,
+        rows: &[WorkingFrequency],
+        preferred: &[Slice],
+    ) -> Result<(i64, Vec<Slice>)> {
+        let band = bands::preset(meters).ok_or("Unknown band preset")?;
         let dial = |mode, fallback| match rows.iter().find(|row| row.mode == mode) {
             Some(row) => row.enabled.then_some(row.dial_hz),
             None => fallback,
@@ -683,7 +814,7 @@ impl Settings {
         let focus = focus
             .or_else(|| ft8.map(|_| Mode::Ft8))
             .unwrap_or(Mode::Ft4);
-        let digital = [
+        let mut digital = [
             (Mode::Ft8, ft8, "ft8", "jt9"),
             (Mode::Ft4, ft4, "ft4", "jt9"),
             (Mode::Js8, js, "js8", "js8call"),
@@ -727,6 +858,9 @@ impl Settings {
         let width = |mode| if mode == Mode::Js8 { 2000 } else { 3000 };
         let mut high = primary + width(focus);
         let mut slices = Vec::new();
+        // Pack requested slices before new companions. Otherwise widening a
+        // filter can let an excluded dial displace a working JS8 decoder.
+        digital.sort_by_key(|(mode, ..)| !preferred.iter().any(|s| s.mode == *mode));
         for (mode, freq, name, decoder) in digital {
             let Some(freq) = freq else { continue };
             let next_low = low.min(freq);
@@ -757,6 +891,7 @@ impl Settings {
         let mut source = self.source.clone().ok_or("expected a receive source")?;
         let (_, center) = source.rate_and_center();
         self.validate_rows()?;
+        let mut kiwi_preset = None;
         let slices = match self
             .receive_plan
             .as_ref()
@@ -768,13 +903,23 @@ impl Settings {
                     rate,
                     freq_hz,
                     extra_slices,
+                    low_cut_hz,
+                    high_cut_hz,
                     ..
                 } = &mut source
                 else {
                     return Err("Choose a KiwiSDR source for this plan.".into());
                 };
-                let (center, slices) =
-                    self.kiwi_slices(*meters, *focus, *rate, crate::js8::available())?;
+                let mut preset = KiwiPreset {
+                    meters: *meters,
+                    primary_rate: *rate,
+                    focus: *focus,
+                    extra_foci: Vec::new(),
+                    rows: self.effective_rows(self.station.iaru_region, *meters),
+                    js8: crate::js8::available(),
+                    hidden_modes: self.decode.hidden_modes.clone(),
+                };
+                let (center, slices) = preset.slices(0, *rate, &[])?;
                 *freq_hz = center;
                 for extra in extra_slices.iter_mut() {
                     let focus = extra
@@ -782,10 +927,14 @@ impl Settings {
                         .first()
                         .ok_or("Choose a mode for each receiver slice.")?
                         .mode;
-                    let (center, slices) =
-                        self.kiwi_slices(*meters, Some(focus), 12_000, crate::js8::available())?;
+                    preset.extra_foci.push(focus);
+                    let (center, slices) = preset.slices(preset.extra_foci.len(), 12_000, &[])?;
                     extra.center_hz = center;
                     extra.slices = slices;
+                }
+                // Only the default cuts expand with the negotiated sample rate.
+                if crate::source::kiwi::rate_dependent_cuts(*low_cut_hz, *high_cut_hz) {
+                    kiwi_preset = Some(Box::new(preset));
                 }
                 slices
             }
@@ -810,20 +959,11 @@ impl Settings {
                     .collect::<Result<Vec<_>>>()?
             }
         };
-        let slices: Vec<Slice> = slices
-            .into_iter()
-            .filter(|slice| self.decode.visible(slice.mode))
-            .collect();
-        if let Source::WebSdr { extra_slices, .. } = &mut source {
-            for extra in extra_slices.iter_mut() {
-                extra.slices.retain(|slice| self.decode.visible(slice.mode));
-            }
-            extra_slices.retain(|extra| !extra.slices.is_empty());
-        }
-        if slices.is_empty() {
-            return Err("Enable at least one decoder mode used by this receive plan".into());
-        }
         let mut runtime = Config::new(source, slices);
+        runtime.kiwi_preset = kiwi_preset;
+        runtime
+            .retain_modes(|mode| self.decode.visible(mode))
+            .map_err(|_| "Enable at least one decoder mode used by this receive plan")?;
         runtime.depth = self.decode.depth;
         runtime._station = Some(Station {
             _call: self.station.call.clone(),
@@ -834,6 +974,15 @@ impl Settings {
     }
 
     pub fn normalize_validate(&mut self) -> Result<()> {
+        if let Some(config) = self.normalize_and_resolve()?
+            && matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. }))
+        {
+            self.source = Some(config.source);
+        }
+        Ok(())
+    }
+
+    fn normalize_and_resolve(&mut self) -> Result<Option<Config>> {
         if self.version != VERSION || !self.swl {
             return Err("unsupported settings version or non-SWL configuration".into());
         }
@@ -933,16 +1082,11 @@ impl Settings {
         match (&self.source, &self.receive_plan) {
             (None, None) => {
                 self.validate_rows()?;
+                Ok(None)
             }
-            (Some(_), Some(_)) => {
-                let config = self.runtime()?;
-                if matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
-                    self.source = Some(config.source);
-                }
-            }
-            _ => return Err("receive source and plan must both be present or absent".into()),
+            (Some(_), Some(_)) => self.runtime().map(Some),
+            _ => Err("receive source and plan must both be present or absent".into()),
         }
-        Ok(())
     }
 
     fn validate_rows(&self) -> Result<()> {
@@ -1529,6 +1673,107 @@ receive_plan:
             .unwrap();
         assert_eq!(custom.source.rate_and_center(), (12000, 14_076_000));
         assert_eq!(custom.slices.len(), 1);
+    }
+
+    #[test]
+    fn negotiated_kiwi_preset_keeps_the_first_mode_of_a_filtered_receiver() {
+        let document = serde_json::json!({
+            "version": 1, "swl": true, "station": {"iaru_region": 3},
+            "source": {"type": "web_sdr", "url": "localhost:8073", "rate": 12_000,
+                       "freq_hz": 14_074_000, "opted_in": true, "extra_slices": [{
+                           "url": "secondary.invalid:8074", "center_hz": 14_080_000,
+                           "slices": [{"name":"ft4","mode":"FT4","offset_hz":0,"decoder":"jt9"}]
+                       }]},
+            "receive_plan": {"kind": "kiwi", "meters": 20, "focus": "CW"},
+            "decode": {"hidden_modes": ["FT4", "JS8Call"]}
+        });
+        let plan = config::parse_config(&document.to_string()).unwrap();
+        let Source::WebSdr { extra_slices, .. } = plan.source else {
+            unreachable!()
+        };
+        assert_eq!(extra_slices[0].slices.len(), 1);
+        assert_eq!(extra_slices[0].slices[0].mode, Mode::Ft8);
+        // The first dial anchors the next passband even when only its companion is visible.
+        let (center, dials) = plan.kiwi_preset.unwrap().slices(1, 20_250, &[]).unwrap();
+        assert_eq!(center + dials[0].offset_hz, 14_080_000);
+        assert_eq!(center + dials[1].offset_hz, 14_074_000);
+    }
+
+    #[test]
+    fn negotiated_kiwi_preset_keeps_js8_when_disabled_ft4_becomes_wide_enough() {
+        let mut settings = Settings::default();
+        settings.working_frequencies.push(WorkingFrequency {
+            region: 3,
+            meters: 30,
+            mode: Mode::Ft4,
+            dial_hz: 10_146_000,
+            enabled: true,
+        });
+        let mut preset = KiwiPreset {
+            meters: 30,
+            primary_rate: 12_000,
+            focus: Some(Mode::Ft8),
+            extra_foci: vec![],
+            rows: settings.effective_rows(3, 30),
+            js8: true,
+            hidden_modes: vec![Mode::Ft4],
+        };
+        let (_, mut initial) = settings
+            .kiwi_slices(30, preset.focus, 12_000, true)
+            .unwrap();
+        let executable = std::env::current_exe().unwrap();
+        for hide_ft8 in [false, true] {
+            if hide_ft8 {
+                preset.hidden_modes.push(Mode::Ft8);
+                initial.retain(|s| s.mode != Mode::Ft8);
+            }
+            let (center, planned) = preset.negotiated(0, 20_250, &initial, &executable).unwrap();
+            let dials: Vec<_> = planned
+                .iter()
+                .map(|s| (s.mode, center + s.offset_hz))
+                .collect();
+            assert_eq!(dials.last(), Some(&(Mode::Js8, 10_130_000)));
+            assert_eq!(dials.len(), if hide_ft8 { 1 } else { 2 });
+            if !hide_ft8 {
+                assert_eq!(dials[0], (Mode::Ft8, 10_136_000));
+            }
+        }
+    }
+
+    #[test]
+    fn negotiated_kiwi_preset_can_add_ft4_without_making_jt9_mandatory_for_js8() {
+        let settings = Settings::default();
+        let preset = KiwiPreset {
+            meters: 30,
+            primary_rate: 12_000,
+            focus: Some(Mode::Js8),
+            extra_foci: vec![],
+            rows: settings.effective_rows(3, 30),
+            js8: true,
+            hidden_modes: vec![Mode::Ft8],
+        };
+        let (_, mut initial) = settings
+            .kiwi_slices(30, preset.focus, 12_000, true)
+            .unwrap();
+        initial.retain(|s| s.mode != Mode::Ft8);
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("absent-jt9");
+        let (center, only) = preset.negotiated(0, 20_250, &initial, &missing).unwrap();
+        assert_eq!(only.len(), 1);
+        assert_eq!(
+            (only[0].mode, center + only[0].offset_hz),
+            (Mode::Js8, 10_130_000)
+        );
+
+        let executable = std::env::current_exe().unwrap();
+        let (center, both) = preset.negotiated(0, 20_250, &initial, &executable).unwrap();
+        assert_eq!(both.len(), 2);
+        assert_eq!(
+            (both[1].mode, center + both[1].offset_hz),
+            (Mode::Ft4, 10_140_000)
+        );
+        let (_, required) = preset.negotiated(0, 20_250, &both, &missing).unwrap();
+        assert!(required.iter().any(|s| s.mode == Mode::Ft4));
     }
 
     #[test]

@@ -130,6 +130,10 @@ pub struct KiwiIqConfig {
     pub opted_in: bool,
 }
 
+pub(crate) fn rate_dependent_cuts(low: i32, high: i32) -> bool {
+    (low, high) == (-5000, 5000)
+}
+
 pub fn filter_edge(rate: u32) -> i64 {
     (crate::radio::usable_half_width(rate) - 400).min(i64::from(rate) / 2 - 1000)
 }
@@ -450,7 +454,7 @@ impl KiwiIqSource {
                 self.clock.set_input(sample)?;
             }
             self.info.rate_hz = audio;
-            if (self.config.low_cut_hz, self.config.high_cut_hz) == (-5000, 5000) {
+            if rate_dependent_cuts(self.config.low_cut_hz, self.config.high_cut_hz) {
                 let edge = filter_edge(audio) as i32;
                 self.config.low_cut_hz = -edge;
                 self.config.high_cut_hz = edge;
@@ -1558,6 +1562,196 @@ mod tests {
             "host?f=1&camp=1",
         ] {
             assert!(receiver_url(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn negotiated_kiwi_preset_replans_before_decoding_and_keeps_mode_exclusions() {
+        use crate::{config, decoder::Mode};
+
+        // Qualify optional helpers before the mock starts its connection deadline.
+        let _ = crate::js8::available();
+        let mock = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "10136.550",
+            )?;
+            push(socket, Message::binary(snd(0x8c, 1, &[(10, -10); 128])))?;
+            assert_eq!(
+                read_text(socket)?,
+                "SET mod=iq low_cut=-5000 high_cut=5000 freq=10139.550"
+            );
+            push(socket, Message::binary(snd(0x88, 2, &[(20, -20); 128])))?;
+            push(socket, Message::binary(snd(0x8c, 3, &[(30, -30); 128])))?;
+            Ok(())
+        });
+        let document = serde_json::json!({
+            "version": 1, "swl": true, "station": {"iaru_region": 3},
+            "source": {"type": "web_sdr", "url": config(mock.port).url, "rate": 24_000,
+                       "freq_hz": 10_136_000, "callsign": "N0CALL", "opted_in": true},
+            "receive_plan": {"kind": "kiwi", "meters": 30, "focus": "FT8"},
+            "working_frequencies": [{"region": 3, "meters": 30, "mode": "FT4",
+                                      "dial_hz": 10_140_100, "enabled": true}],
+            "decode": {"hidden_modes": ["JS8Call"]}
+        });
+        let mut plan = config::parse_config(&document.to_string()).unwrap();
+        let cancel = Cancel::new();
+        let mut source = config::open_source(plan.source.clone(), &cancel).unwrap();
+        plan.retain_modes(|mode| mode != Mode::Ft8).unwrap();
+        assert!(
+            plan.apply_kiwi_rate(&mut *source, std::path::Path::new("jt9"), &cancel)
+                .unwrap()
+        );
+        assert_eq!(plan.source.rate_and_center(), (12_000, 10_139_550));
+        assert_eq!(plan.slices.len(), 1);
+        let slice = &plan.slices[0];
+        assert_eq!(slice.mode, Mode::Ft4);
+        assert_eq!(source.info().rf_center_hz + slice.offset_hz, 10_140_100);
+        config::validate(&plan, true).unwrap();
+        let first = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(first.first_index, 0);
+        assert!(near(first.samples[0], 30, -30));
+        drop(source);
+        assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
+    fn negotiated_kiwi_preset_keeps_both_receivers_on_their_own_dials() {
+        use crate::{
+            config::parse_config,
+            decoder::{Depth, Mode},
+            session::{SessionEvent, SlicePhase},
+            source::multi_kiwi::{ConnectionPhase, MultiKiwiEvent, MultiKiwiSource},
+        };
+
+        // Qualify optional helpers before the mock starts its connection deadline.
+        let _ = crate::js8::available();
+        let main = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "3574.000",
+            )?;
+            push(socket, Message::binary(snd(0x8c, 1, &[(10, 0); 512])))?;
+            assert_eq!(
+                read_text(socket)?,
+                "SET mod=iq low_cut=-5000 high_cut=5000 freq=3572.000"
+            );
+            push(socket, Message::binary(snd(0x8c, 2, &[(20, 0); 512])))
+        });
+        let cw = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "3559.300",
+            )?;
+            push(socket, Message::binary(snd(0x8c, 1, &[(30, 0); 512])))
+        });
+        let extra = |mode: &str| {
+            serde_json::json!({
+                "url": config(cw.port).url, "center_hz": 3_559_300,
+                "slices": [{"name":"extra","mode":mode,"offset_hz":0,"decoder":mode.to_lowercase()}]
+            })
+        };
+        let document = serde_json::json!({
+            "version": 1, "swl": true, "station": {"iaru_region": 3},
+            "source": {"type": "web_sdr", "url": config(main.port).url, "rate": 24_000,
+                       "freq_hz": 3_574_000, "callsign": "N0CALL", "opted_in": true,
+                       "allow_shared_receiver": true, "extra_slices": [extra("RTTY"), extra("CW")]},
+            "receive_plan": {"kind": "kiwi", "meters": 80, "focus": "FT8"},
+            "decode": {"hidden_modes": ["JS8Call"]}
+        });
+        let mut runtime = parse_config(&document.to_string()).unwrap();
+        runtime.retain_modes(|mode| mode != Mode::Rtty).unwrap();
+        let receivers = MultiKiwiSource::from_runtime(&runtime).unwrap();
+        let cancel = Cancel::new();
+        let mut live = std::collections::BTreeMap::new();
+        let result = receivers.run(
+            &cancel,
+            7,
+            &std::env::current_exe().unwrap(),
+            Depth::Normal,
+            |event| match event {
+                MultiKiwiEvent::Session(event) => {
+                    if let SessionEvent::SliceState(state) = *event
+                        && state.phase == SlicePhase::Capturing
+                    {
+                        live.insert(state.slice, (state.dial_hz, state.offset_hz));
+                        if live.len() == 3 {
+                            cancel.cancel();
+                        }
+                    }
+                }
+                MultiKiwiEvent::Status(s)
+                    if matches!(s.phase, ConnectionPhase::Dropped | ConnectionPhase::TooBusy) =>
+                {
+                    cancel.cancel()
+                }
+                _ => {}
+            },
+        );
+        assert_eq!(finish(main), 1);
+        assert_eq!(finish(cw), 1);
+        result.unwrap();
+        assert_eq!(
+            live,
+            std::collections::BTreeMap::from([
+                ("kiwi1-ft8".into(), (3_573_000, Some(1_000))),
+                ("kiwi1-ft4".into(), (3_568_000, Some(-4_000))),
+                ("kiwi2-cw".into(), (3_559_300, Some(0))),
+            ])
+        );
+    }
+
+    #[test]
+    fn negotiated_kiwi_preset_keeps_confirmed_iq_when_no_new_slice_can_use_wider_bandwidth() {
+        use crate::{config, decoder::Mode};
+
+        let _ = crate::js8::available();
+        for (cut, wire) in [(4500, 4500), (5000, 8712)] {
+            let mock = serve(move |socket| {
+                read_text(socket)?;
+                read_text(socket)?;
+                send_msg(socket, "badp=0 audio_rate=20250 sample_rate=20250")?;
+                assert_eq!(read_text(socket)?, "SET AR OK in=20250 out=48000");
+                assert_eq!(
+                    read_text(socket)?,
+                    format!("SET mod=iq low_cut=-{wire} high_cut={wire} freq=14077.000")
+                );
+                for _ in 0..5 {
+                    read_text(socket)?;
+                }
+                push(socket, Message::binary(snd(0x8c, 1, &[(10, 20); 512])))?;
+                push(socket, Message::binary(snd(0x8c, 2, &[(30, 40); 512])))
+            });
+            let document = serde_json::json!({
+                "version": 1, "swl": true, "station": {"iaru_region": 3},
+                "source": {"type": "web_sdr", "url": config(mock.port).url, "rate": 12_000,
+                           "freq_hz": 14_074_000, "callsign": "N0CALL", "opted_in": true,
+                           "low_cut_hz": -cut, "high_cut_hz": cut},
+                "receive_plan": {"kind": "kiwi", "meters": 20, "focus": "FT8"},
+                "working_frequencies": [{"region": 3, "meters": 20, "mode": "FT4",
+                                          "dial_hz": 14_087_000, "enabled": true}],
+                "decode": {"hidden_modes": ["JS8Call"]}
+            });
+            let mut plan = config::parse_config(&document.to_string()).unwrap();
+            plan.retain_modes(|mode| mode != Mode::Ft4).unwrap();
+            let cancel = Cancel::new();
+            let mut source = config::open_source(plan.source.clone(), &cancel).unwrap();
+            plan.apply_kiwi_rate(&mut *source, std::path::Path::new("jt9"), &cancel)
+                .unwrap();
+            assert_eq!(source.info().rate_hz, 20_250);
+            assert_eq!(source.info().rf_center_hz, 14_077_000);
+            assert_eq!(plan.slices.len(), 1);
+            assert_eq!(plan.slices[0].offset_hz, -3_000);
+            let first = source.read_block(&cancel).unwrap().unwrap();
+            assert!(near(first.samples[0], 10, 20));
+            drop(source);
+            assert_eq!(finish(mock), 1);
         }
     }
 
