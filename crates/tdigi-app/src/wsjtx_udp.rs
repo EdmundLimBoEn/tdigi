@@ -134,31 +134,40 @@ impl Planner {
     }
 
     pub fn configure(&mut self, config: Option<Config>) -> Vec<Outgoing> {
-        let mut out = Vec::new();
         if config == self.config {
-            return out;
+            return Vec::new();
         }
+        self.refresh(config, Vec::new())
+    }
+
+    fn refresh(&mut self, config: Option<Config>, pending: Vec<PendingSlice>) -> Vec<Outgoing> {
+        let mut out = Vec::new();
         if Config::same_listener(&self.config, &config) {
-            // Station or TX offset changed: keep identities, re-announce status.
             self.config = config;
-            for identity in &mut self.identities {
-                identity.announced = None;
+        } else {
+            let slices: Vec<_> = self
+                .identities
+                .iter()
+                .map(|i| (i.slice.clone(), i.dial_hz, i.mode))
+                .collect();
+            self.close_all(&mut out);
+            self.config = config;
+            if self.config.is_none() {
+                return out;
             }
-            return self.heartbeat();
-        }
-        let slices: Vec<_> = self
-            .identities
-            .iter()
-            .map(|i| (i.slice.clone(), i.dial_hz, i.mode))
-            .collect();
-        self.close_all(&mut out);
-        self.config = config;
-        if self.config.is_some() {
             for (slice, dial_hz, mode) in slices {
                 self.identity(&slice, dial_hz, mode);
             }
-            out.extend(self.heartbeat());
         }
+        for slice in pending {
+            if slice.from_decode && self.identities.iter().any(|i| i.slice == slice.name) {
+                continue;
+            }
+            if let Ok(dial) = u64::try_from(slice.dial_hz) {
+                self.identity(&slice.name, dial, slice.mode);
+            }
+        }
+        out.extend(self.heartbeat());
         out
     }
 
@@ -365,13 +374,31 @@ pub fn open_socket(target: SocketAddr, multicast_ttl: u8) -> std::io::Result<Udp
     Ok(socket)
 }
 
+struct PendingSlice {
+    name: String,
+    dial_hz: i64,
+    mode: Mode,
+    from_decode: bool,
+}
+
 enum Command {
     Configure(Option<Config>),
     Begin(bool),
     End,
-    Slice(String, i64, Mode),
+    Slice(PendingSlice),
     Decode(Box<Decode>),
     Logged(Box<LoggedQso>),
+}
+
+impl Command {
+    fn slice(name: String, dial_hz: i64, mode: Mode) -> Self {
+        Self::Slice(PendingSlice {
+            name,
+            dial_hz,
+            mode,
+            from_decode: false,
+        })
+    }
 }
 
 const OUTPUT_OFF: &str = "WSJT-X UDP output is off";
@@ -406,34 +433,74 @@ impl Outbox {
         self.commands.push_back(command);
     }
 
+    // The planner carries active receivers across a listener change. Include
+    // slices it hasn't processed yet, preserving their first-seen order.
+    fn change_listener(&mut self, enabled: bool) -> (Option<Command>, Vec<PendingSlice>) {
+        self.listener_generation = self.listener_generation.wrapping_add(1);
+        self.status.clients.clear();
+        let mut boundary = None;
+        let mut slices: Vec<PendingSlice> = Vec::new();
+        for queued in self.commands.drain(..) {
+            let update = match queued {
+                Command::Configure(_) => continue,
+                Command::Begin(_) | Command::End => {
+                    self.status.dropped += slices.iter().filter(|s| !s.from_decode).count() as u64;
+                    slices.clear();
+                    boundary = Some(queued);
+                    continue;
+                }
+                Command::Slice(slice) if enabled => slice,
+                Command::Slice(slice) if slice.from_decode => continue, // Already counted the decode.
+                Command::Decode(row) if enabled && row.dial_hz >= 0 => {
+                    self.status.dropped += 1;
+                    // A dropped decode can establish an ID before the first
+                    // SliceState. A late decode must never undo a newer dial.
+                    PendingSlice {
+                        name: row.slice,
+                        dial_hz: row.dial_hz,
+                        mode: row.mode,
+                        from_decode: true,
+                    }
+                }
+                _ => {
+                    self.status.dropped += 1;
+                    continue;
+                }
+            };
+            if let Some(known) = slices.iter_mut().find(|s| s.name == update.name) {
+                if !update.from_decode {
+                    *known = update;
+                }
+            } else {
+                slices.push(update);
+            }
+        }
+        self.close_first |= !enabled || boundary.is_some();
+        (boundary, slices)
+    }
+
     fn push(&mut self, command: Command) -> Result<(), &'static str> {
         match command {
             Command::Configure(config) => {
                 if self.config == config {
                     return Ok(());
                 }
-                // Never forward queued traffic to a different listener. Keep
-                // the last session boundary, including one received while off.
-                let mut boundary = None;
-                if !Config::same_listener(&self.config, &config) {
-                    self.listener_generation = self.listener_generation.wrapping_add(1);
-                    for queued in self.commands.drain(..) {
-                        match queued {
-                            Command::Configure(_) => {}
-                            Command::Begin(_) | Command::End => boundary = Some(queued),
-                            _ => self.status.dropped += 1,
-                        }
-                    }
-                    // A coalesced disable/enable or a pending session boundary
-                    // must retire the previous identities before announcing any.
-                    self.close_first |= config.is_none() || boundary.is_some();
-                    self.status.clients.clear();
-                }
+                let (mut boundary, slices) = if Config::same_listener(&self.config, &config) {
+                    (None, Vec::new())
+                } else {
+                    self.change_listener(config.is_some())
+                };
                 self.status.enabled = config.is_some();
                 self.status.target = config.as_ref().map(|c| c.target.to_string());
                 self.config = config.clone();
+                if !slices.is_empty() {
+                    // Keep the saved receivers adjacent to Configure so its first
+                    // announcement can include their current dials.
+                    self.commands.extend(boundary.take());
+                }
                 self.queue_control(Command::Configure(config));
                 self.commands.extend(boundary);
+                self.commands.extend(slices.into_iter().map(Command::Slice));
             }
             Command::Begin(_) | Command::End => self.queue_control(command),
             _ if self.config.is_none() => return Err(OUTPUT_OFF),
@@ -451,6 +518,25 @@ impl Outbox {
             return Some(Command::Configure(None));
         }
         self.commands.pop_front()
+    }
+
+    // Use the latest queued dials and station on the very first Status. Never
+    // move changes across a decode, a logged contact or a session boundary.
+    fn take_update(&mut self) -> (Option<Command>, Vec<PendingSlice>) {
+        let mut next = self.pop();
+        let mut slices = Vec::new();
+        if matches!(next, Some(Command::Configure(Some(_)))) {
+            while matches!(
+                self.commands.front(),
+                Some(Command::Slice(..) | Command::Configure(Some(_)))
+            ) {
+                match self.commands.pop_front() {
+                    Some(Command::Slice(slice)) => slices.push(slice),
+                    config => next = config,
+                }
+            }
+        }
+        (next, slices)
     }
 }
 
@@ -533,7 +619,7 @@ impl Broadcaster {
         }
         match event {
             SessionEvent::SliceState(slice) if encode::status_mode(slice.mode).is_some() => {
-                let _ = self.submit(Command::Slice(
+                let _ = self.submit(Command::slice(
                     slice.slice.clone(),
                     slice.dial_hz,
                     slice.mode,
@@ -560,9 +646,9 @@ fn run(mut planner: Planner, wake: Receiver<()>, outbox: Arc<Mutex<Outbox>>, int
     let mut next_beat = Instant::now() + interval;
     loop {
         let wait = next_beat.saturating_duration_since(Instant::now());
-        let (pending, generation) = {
+        let ((pending, slices), generation) = {
             let mut outbox = outbox.lock().unwrap();
-            (outbox.pop(), outbox.listener_generation)
+            (outbox.take_update(), outbox.listener_generation)
         };
         let command = match pending {
             Some(command) => Ok(command),
@@ -588,16 +674,13 @@ fn run(mut planner: Planner, wake: Receiver<()>, outbox: Arc<Mutex<Outbox>>, int
                 next_beat = Instant::now() + interval;
                 // The queue filters no-ops. A switch away and back can
                 // suppress an in-flight Status even with identical settings.
-                let outgoing = if config.as_ref() == planner.config() {
-                    planner.heartbeat()
-                } else {
-                    planner.configure(config)
-                };
-                (outgoing, false)
+                (planner.refresh(config, slices), false)
             }
             Ok(Command::Begin(live)) => (planner.begin_session(live), false),
             Ok(Command::End) => (planner.end_session(), false),
-            Ok(Command::Slice(slice, dial, mode)) => (planner.slice(&slice, dial, mode), false),
+            Ok(Command::Slice(slice)) => {
+                (planner.slice(&slice.name, slice.dial_hz, slice.mode), false)
+            }
             Ok(Command::Decode(decode)) => (planner.decode(&decode), false),
             Ok(Command::Logged(qso)) => (planner.logged(&qso), false),
             Err(RecvTimeoutError::Timeout) => {

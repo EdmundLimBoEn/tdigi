@@ -313,6 +313,138 @@ fn full_queue_respects_the_new_listener_and_rejects_a_logged_contact() {
     );
 }
 
+#[test]
+fn changing_listeners_twice_counts_an_unsent_decode_only_once() {
+    let mut other = config(target());
+    other.client_id = "other".into();
+    for clear in [Command::End, Command::Configure(None)] {
+        let mut pending = Outbox::default();
+        for command in [
+            Command::Configure(Some(config(target()))),
+            Command::Begin(true),
+            Command::Decode(Box::new(decode("ft8", 14_074_000, Mode::Ft8, "CQ OLD"))),
+            Command::Configure(Some(other.clone())),
+            clear,
+            Command::Configure(Some(config(target()))),
+        ] {
+            pending.push(command).unwrap();
+        }
+        assert_eq!(pending.status.dropped, 1);
+    }
+}
+
+#[test]
+fn listener_changes_keep_only_current_slice_state_before_the_worker_starts() {
+    for change in ["address", "id", "decode", "restart", "disable"] {
+        let old = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let next = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let original = config(old.local_addr().unwrap());
+        let mut moved = config(next.local_addr().unwrap());
+        let listener = if change == "id" {
+            moved.target = original.target;
+            moved.client_id = "new".into();
+            &old
+        } else {
+            &next
+        };
+        let mut pending = Outbox::default();
+        for command in [
+            Command::Configure(Some(original)),
+            Command::Begin(true),
+            if change == "decode" {
+                Command::Decode(Box::new(decode("ft8", 14_074_000, Mode::Ft8, "CQ OLD")))
+            } else {
+                Command::slice("ft8".into(), 7_074_000, Mode::Ft8)
+            },
+            Command::slice("ft4".into(), 14_080_000, Mode::Ft4),
+            Command::Logged(Box::new(qso())),
+        ] {
+            pending.push(command).unwrap();
+        }
+        if change != "decode" {
+            pending
+                .push(Command::Decode(Box::new(decode(
+                    "ft8",
+                    7_074_000,
+                    Mode::Ft8,
+                    "CQ OLD",
+                ))))
+                .unwrap();
+            pending
+                .push(Command::slice("ft8".into(), 14_074_000, Mode::Ft8))
+                .unwrap();
+        }
+        if change == "restart" {
+            pending.push(Command::End).unwrap();
+            pending.push(Command::Begin(false)).unwrap();
+        } else if change == "disable" {
+            pending.push(Command::Configure(None)).unwrap();
+        }
+        let base = moved.client_id.clone();
+        pending.push(Command::Configure(Some(moved))).unwrap();
+        pending
+            .push(Command::Decode(Box::new(decode(
+                "ft4",
+                14_080_000,
+                Mode::Ft4,
+                "CQ W1AW FN31",
+            ))))
+            .unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        drop(tx);
+        run(
+            Planner::default(),
+            rx,
+            Arc::new(Mutex::new(pending)),
+            HEARTBEAT_INTERVAL,
+        );
+
+        listener.set_nonblocking(true).unwrap();
+        let mut statuses = Vec::new();
+        let mut decodes = Vec::new();
+        let mut packet = [0; 2048];
+        while let Ok(size) = listener.recv(&mut packet) {
+            let bytes = &packet[..size];
+            let (_, kind, id) = header(bytes);
+            match kind {
+                encode::HEARTBEAT | encode::CLOSE => {}
+                encode::STATUS => {
+                    let start = 16 + id.len();
+                    let dial = u64::from_be_bytes(bytes[start..start + 8].try_into().unwrap());
+                    statuses.push((id, dial));
+                }
+                encode::DECODE => {
+                    let row = parse_decode(bytes).unwrap().unwrap();
+                    assert_eq!(row.message, "CQ W1AW FN31");
+                    assert_eq!(row.off_air, Some(change == "restart"));
+                    decodes.push((id, statuses.clone()));
+                }
+                other => panic!("unexpected message {other} on {change}"),
+            }
+        }
+        let expected = if matches!(change, "address" | "id" | "decode") {
+            vec![
+                (base.clone(), 14_074_000),
+                (format!("{base}-2"), 14_080_000),
+            ]
+        } else {
+            vec![(base, 14_080_000)]
+        };
+        assert_eq!(
+            decodes,
+            [(expected.last().unwrap().0.clone(), expected)],
+            "{change}"
+        );
+        if change != "id" {
+            old.set_nonblocking(true).unwrap();
+            assert_eq!(
+                old.recv(&mut packet).unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+    }
+}
+
 fn queued_changes_before_decode(
     edit: impl FnOnce(&Config, &Config, &mut Outbox),
     interval: Duration,
@@ -354,11 +486,11 @@ fn queued_changes_before_decode(
     listener
 }
 
-fn check_two_receivers_before_decode(listener: &UdpSocket, expected: &[u8]) {
+fn check_two_receivers_before_decode(listener: &UdpSocket, expected: &[u8], ft8_dial: u64) {
     for id in ["TDIGI", "TDIGI-2"] {
         assert_eq!(header(&receive(listener)), (2, 0, id.into()));
     }
-    for (id, hz) in [("TDIGI", 14_074_000u64), ("TDIGI-2", 14_080_000)] {
+    for (id, hz) in [("TDIGI", ft8_dial), ("TDIGI-2", 14_080_000)] {
         let status = receive(listener);
         assert_eq!(header(&status), (2, 1, id.into()));
         let start = 16 + id.len();
@@ -405,7 +537,7 @@ fn station_changes_follow_decodes_accepted_with_the_previous_call() {
         (first.id.as_str(), first.message.as_str()),
         ("TDIGI-2", "CQ W1AW FN31")
     );
-    check_two_receivers_before_decode(&listener, b"K1ABC");
+    check_two_receivers_before_decode(&listener, b"K1ABC", 14_074_000);
 }
 
 #[test]
@@ -420,7 +552,24 @@ fn grid_then_destination_edit_moves_both_receivers() {
         },
         HEARTBEAT_INTERVAL,
     );
-    check_two_receivers_before_decode(&listener, b"PM95");
+    check_two_receivers_before_decode(&listener, b"PM95", 14_074_000);
+}
+
+#[test]
+fn first_status_at_a_new_listener_includes_pending_dial_and_station_edits() {
+    let listener = queued_changes_before_decode(
+        |_, new, pending| {
+            pending
+                .push(Command::slice("ft8".into(), 7_074_000, Mode::Ft8))
+                .unwrap();
+            pending.push(Command::Configure(Some(new.clone()))).unwrap();
+            let mut edited = new.clone();
+            edited.de_call = "W1AW".into();
+            pending.push(Command::Configure(Some(edited))).unwrap();
+        },
+        HEARTBEAT_INTERVAL,
+    );
+    check_two_receivers_before_decode(&listener, b"W1AW", 7_074_000);
 }
 
 #[test]
@@ -432,13 +581,13 @@ fn switching_back_repeats_status_before_the_next_decode() {
         },
         HEARTBEAT_INTERVAL,
     );
-    check_two_receivers_before_decode(&listener, b"OJ11");
+    check_two_receivers_before_decode(&listener, b"OJ11", 14_074_000);
 }
 
 #[test]
 fn overdue_heartbeat_reaches_quiet_receiver_without_starving_the_queue() {
     let listener = queued_changes_before_decode(|_, _, _| {}, Duration::ZERO);
-    check_two_receivers_before_decode(&listener, b"OJ11");
+    check_two_receivers_before_decode(&listener, b"OJ11", 14_074_000);
 }
 
 #[test]

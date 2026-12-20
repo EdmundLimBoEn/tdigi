@@ -65,9 +65,11 @@ parse them. TDIGI never reads datagrams sent back (Reply, Halt Tx, Free Text,
 Location…), so click-to-call from GridTracker does nothing. Status TX fields are
 always "not transmitting".
 
-Changing the listener address or client ID, or turning output off, discards
-queued traffic for the previous listener. A socket write already in progress
-can still complete. At the same listener, queued decodes keep the station
+Changing the listener address or client ID discards queued decodes and
+logged contacts for the previous listener. The new listener gets the current
+receivers in session order, including quiet receivers. Turning output off
+also clears queued receiver state. A socket write already in progress can
+still complete. At the same listener, queued decodes keep the station
 callsign and grid in effect when TDIGI accepted them. When the queue is
 full, logging a contact returns an error so you can retry. The counters
 show local socket sends, dropped work and the last socket error. They
