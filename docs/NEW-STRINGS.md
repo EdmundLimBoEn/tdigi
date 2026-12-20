@@ -719,6 +719,21 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | websdr.mode_source | Mode tuning requires a KiwiSDR source. |
 | websdr.rate_change | Receiver sample rate changed. Reconnect to update the bandwidth. |
 
+## CLI receiver status
+
+| Where | Text or format | Context |
+| --- | --- | --- |
+| `--receiver-status` | Show receiver settings and KiwiSDR connection changes on stderr | Optional for `m1 live` and `m1 replay`. |
+| Single source | `receiver status: receiver=1 source={type} state=opened` | Once per successful open, followed by the settings below. |
+| Source type | `file`, `rtl_tcp`, `soapy`, `web_sdr`, `driver`, `ic7760` | Public source categories. |
+| Multi-Kiwi | `receiver status: receiver={number} source=web_sdr attempt={attempt} state={state}` | Receiver numbers and attempts start at 1. Attempt 0 means stopped before the first connection. |
+| Connection state | `connecting`, `connected`, `too_busy`, `dropped`, `reconnecting`, `stopped` | Only a connected receiver includes settings. |
+| Retry | `retry_in_ms={milliseconds}` | Delay before the next connection attempt, when scheduled. |
+| Settings | `readback={origin} rf_center_hz={center} rate_hz={rate} timing={clock} gain_db={gain}` | RF readback is `fileMetadata`, `driver` or `requested`. Clock is `fileUtc` or `hostArrivalUtc`. Gain is a reported number in dB or `n/a`. |
+| Single KiwiSDR refusal | `Receiver full. Try later or choose another receiver.`, `Receiver offline. Try another receiver.`, `Receiver redirected the connection. Check the address.` | Details from the remote server stay hidden. |
+| Single KiwiSDR disconnect | `Access denied. Check your password and receiver permissions.`, `Receiver requested a pause. Try later.`, `Receiver disconnected after inactivity. Reconnect.` | Safe reason shown after `tdigi: `. |
+| Hidden details | `[redacted]`, `url=[redacted]`, `serial=[redacted]`, `slice: [redacted]`, `warning: [redacted]`, `tdigi: [redacted]` | Replaces private startup labels and potentially sensitive or oversized diagnostic fields when enabled. |
+
 ## Multi-slice KiwiSDR — working English for owner review
 
 | Origin | Exact text / format |

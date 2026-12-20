@@ -1,0 +1,401 @@
+use std::{
+    fmt,
+    io::{self, Write},
+};
+use tdigi_core::{
+    config::Source,
+    radio::CentreProvenance,
+    source::{
+        IqSource,
+        kiwi::KiwiKick,
+        multi_kiwi::{ConnectionPhase, KiwiSliceStatus},
+    },
+};
+
+pub(super) struct Receiver {
+    kind: &'static str,
+    readback: &'static str,
+}
+
+impl Receiver {
+    // Keep only the readback classification and a public source type
+    // when open_source takes ownership of the private connection settings.
+    pub(super) fn new(source: &Source) -> Self {
+        let (kind, readback) = match source {
+            Source::File { .. } => ("file", "fileMetadata"),
+            Source::Soapy { .. } => ("soapy", "driver"),
+            Source::RtlTcp { .. } => ("rtl_tcp", "requested"),
+            Source::WebSdr { .. } => ("web_sdr", "requested"),
+            Source::Driver { .. } => ("driver", "requested"),
+            Source::Ic7760 { .. } => ("ic7760", "driver"),
+        };
+        Self { kind, readback }
+    }
+
+    pub(super) fn opened(&self, mut out: impl Write, source: &dyn IqSource) -> io::Result<()> {
+        let info = source.info();
+        let readback = match source.centre_provenance() {
+            CentreProvenance::Verified => self.readback,
+            CentreProvenance::Requested => "requested",
+        };
+        write!(
+            out,
+            "receiver status: receiver=1 source={} state=opened",
+            self.kind
+        )?;
+        settings(
+            out,
+            readback,
+            info.rf_center_hz,
+            info.rate_hz,
+            source.is_live(),
+            source.gain_db(),
+        )
+    }
+}
+
+fn settings(
+    mut out: impl Write,
+    readback: &str,
+    center: i64,
+    rate: u32,
+    live: bool,
+    gain_db: Option<f64>,
+) -> io::Result<()> {
+    let timing = if live { "hostArrivalUtc" } else { "fileUtc" };
+    write!(
+        out,
+        " readback={readback} rf_center_hz={center} rate_hz={rate} timing={timing} gain_db="
+    )?;
+    match gain_db.filter(|db| db.is_finite()) {
+        Some(db) => writeln!(out, "{db:?}"),
+        None => writeln!(out, "n/a"),
+    }
+}
+
+pub(super) fn kiwi(mut out: impl Write, status: &KiwiSliceStatus, enabled: bool) -> io::Result<()> {
+    if !enabled {
+        return writeln!(
+            out,
+            "{} {} Hz: {:?} {:?}",
+            status.receiver, status.center_hz, status.phase, status.error
+        );
+    }
+    let state = match status.phase {
+        ConnectionPhase::Connecting => "connecting",
+        ConnectionPhase::Connected => "connected",
+        ConnectionPhase::TooBusy => "too_busy",
+        ConnectionPhase::Dropped => "dropped",
+        ConnectionPhase::Reconnecting => "reconnecting",
+        ConnectionPhase::Stopped => "stopped",
+    };
+    write!(
+        out,
+        "receiver status: receiver={} source=web_sdr attempt={} state={state}",
+        status.id + 1,
+        status.attempt,
+    )?;
+    // The worker retains the previous handshake's center and rate during retries.
+    if status.phase == ConnectionPhase::Connected {
+        return settings(
+            out,
+            "requested",
+            status.center_hz,
+            status.rate_hz,
+            true,
+            None,
+        );
+    }
+    if let Some(delay) = status.retry_in_ms {
+        write!(out, " retry_in_ms={delay}")?;
+    }
+    writeln!(out)
+}
+
+// A profile name or decoder error must not be able to inject a status line.
+pub(super) struct Detail<T>(pub(super) T, pub(super) bool);
+
+impl<T: fmt::Display> fmt::Display for Detail<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(value, enabled) = self;
+        if !enabled {
+            return fmt::Display::fmt(value, f);
+        }
+        const LIMIT: usize = 2048;
+        let mut bytes = [0; LIMIT];
+        let mut remaining = &mut bytes[..];
+        if write!(remaining, "{value}").is_err() {
+            return f.write_str("[redacted]");
+        }
+        let len = LIMIT - remaining.len();
+        let text = std::str::from_utf8(&bytes[..len]).unwrap_or("[redacted]");
+        f.write_str(if sensitive(text) { "[redacted]" } else { text })
+    }
+}
+
+fn sensitive(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        || lower.contains("://")
+        || lower.contains("could not connect to rtl_tcp ")
+        || lower.contains("serial ")
+        || lower.contains("bearer ")
+        || lower.match_indices(['=', ':']).any(|(index, _)| {
+            let key = lower[..index].trim_end_matches([' ', '"', '\'']);
+            [
+                "password",
+                "passwd",
+                "pwd",
+                "token",
+                "key",
+                "secret",
+                "authorization",
+            ]
+            .iter()
+            .any(|&suffix| key.ends_with(suffix))
+        })
+}
+
+pub(super) fn error(
+    mut out: impl Write,
+    error: &tdigi_core::Error,
+    enabled: bool,
+) -> io::Result<()> {
+    // Redirects and other server notices can include arbitrary receiver text.
+    if enabled && let Some(kick) = error.downcast_ref::<KiwiKick>() {
+        let reason = match kick {
+            KiwiKick::TooBusy(_) => "Receiver full. Try later or choose another receiver.",
+            KiwiKick::Down(_) => "Receiver offline. Try another receiver.",
+            KiwiKick::Redirect(_) => "Receiver redirected the connection. Check the address.",
+            KiwiKick::Badp(_) => "Access denied. Check your password and receiver permissions.",
+            KiwiKick::Backoff(_) => "Receiver requested a pause. Try later.",
+            KiwiKick::Inactivity(_) => "Receiver disconnected after inactivity. Reconnect.",
+        };
+        return writeln!(out, "tdigi: {reason}");
+    }
+    writeln!(out, "tdigi: {}", Detail(error, enabled))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tdigi_core::{
+        Cancel, Result,
+        config::SoapyGain,
+        source::{IqBlock, SourceInfo},
+    };
+
+    struct Opened {
+        provenance: CentreProvenance,
+        gain: Option<f64>,
+    }
+
+    impl IqSource for Opened {
+        fn info(&self) -> SourceInfo {
+            SourceInfo {
+                rf_center_hz: 7_074_000,
+                rate_hz: 24_000,
+                start_utc: time::OffsetDateTime::UNIX_EPOCH,
+            }
+        }
+
+        fn is_live(&self) -> bool {
+            true
+        }
+
+        fn centre_provenance(&self) -> CentreProvenance {
+            self.provenance
+        }
+
+        fn gain_db(&self) -> Option<f64> {
+            self.gain
+        }
+
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            panic!("reporting receiver settings must not consume IQ")
+        }
+    }
+
+    #[test]
+    fn opened_source_supplies_the_values_and_unverified_rf_stays_requested() {
+        let config = Source::Soapy {
+            driver: "private driver".into(),
+            serial: "private serial".into(),
+            channel: 0,
+            rate: 12_000,
+            freq_hz: 14_074_000,
+            gain: SoapyGain::ManualDb(20.0),
+        };
+        let receiver = Receiver::new(&config);
+        let mut opened = Opened {
+            provenance: CentreProvenance::Verified,
+            gain: Some(19.7),
+        };
+        let mut out = Vec::new();
+        receiver.opened(&mut out, &opened).unwrap();
+        assert_eq!(out, b"receiver status: receiver=1 source=soapy state=opened readback=driver rf_center_hz=7074000 rate_hz=24000 timing=hostArrivalUtc gain_db=19.7\n");
+        out.clear();
+        opened.provenance = CentreProvenance::Requested;
+        opened.gain = Some(f64::NAN);
+        receiver.opened(&mut out, &opened).unwrap();
+        assert_eq!(out, b"receiver status: receiver=1 source=soapy state=opened readback=requested rf_center_hz=7074000 rate_hz=24000 timing=hostArrivalUtc gain_db=n/a\n");
+        out.clear();
+        crate::log_source(&mut out, &config, 0, true).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("SoapySDR requested: [redacted] serial=[redacted]"));
+        assert!(!text.contains("private"));
+    }
+
+    #[test]
+    fn kiwi_ids_survive_retries_and_only_connected_receivers_show_settings() {
+        use ConnectionPhase::*;
+        let mut status = KiwiSliceStatus {
+            id: 1,
+            receiver: "wss://private.example/receiver".into(),
+            center_hz: 7_074_000,
+            rate_hz: 24_000,
+            phase: Connecting,
+            attempt: 1,
+            retry_in_ms: None,
+            error: None,
+        };
+        let mut out = Vec::new();
+        kiwi(&mut out, &status, false).unwrap();
+        assert_eq!(
+            out,
+            b"wss://private.example/receiver 7074000 Hz: Connecting None\n"
+        );
+        out.clear();
+        kiwi(&mut out, &status, true).unwrap();
+        status.phase = Connected;
+        kiwi(&mut out, &status, true).unwrap();
+        status.phase = Dropped;
+        status.retry_in_ms = Some(2000);
+        status.error = Some(format!("key=private\n{}", "x".repeat(4096)));
+        kiwi(&mut out, &status, true).unwrap();
+        let mut primary = status.clone();
+        primary.id = 0;
+        primary.attempt = 2;
+        primary.phase = TooBusy;
+        primary.retry_in_ms = Some(4000);
+        kiwi(&mut out, &primary, true).unwrap();
+        status.attempt = 2;
+        status.phase = Reconnecting;
+        status.retry_in_ms = None;
+        kiwi(&mut out, &status, true).unwrap();
+        status.phase = Connected;
+        status.rate_hz = 12_000;
+        status.center_hz = 14_074_000;
+        kiwi(&mut out, &status, true).unwrap();
+        status.phase = Stopped;
+        kiwi(&mut out, &status, true).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "receiver status: receiver=2 source=web_sdr attempt=1 state=connecting\n\
+             receiver status: receiver=2 source=web_sdr attempt=1 state=connected readback=requested rf_center_hz=7074000 rate_hz=24000 timing=hostArrivalUtc gain_db=n/a\n\
+             receiver status: receiver=2 source=web_sdr attempt=1 state=dropped retry_in_ms=2000\n\
+             receiver status: receiver=1 source=web_sdr attempt=2 state=too_busy retry_in_ms=4000\n\
+             receiver status: receiver=2 source=web_sdr attempt=2 state=reconnecting\n\
+             receiver status: receiver=2 source=web_sdr attempt=2 state=connected readback=requested rf_center_hz=14074000 rate_hz=12000 timing=hostArrivalUtc gain_db=n/a\n\
+             receiver status: receiver=2 source=web_sdr attempt=2 state=stopped\n"
+        );
+        assert!(kiwi(&mut [][..], &status, true).is_err());
+    }
+
+    #[test]
+    fn web_sdr_hides_the_address_and_reports_the_negotiated_rate() {
+        let config = tdigi_core::config::parse_config(
+            r#"swl: true
+source: {type: web_sdr, url: "private.example:8073/path?key=secret", rate: 12000, freq_hz: 7074000, opted_in: true}
+slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]"#,
+        ).unwrap();
+        let mut out = Vec::new();
+        crate::log_source(&mut out, &config.source, 0, false).unwrap();
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .contains("url=private.example:8073/path?key=secret")
+        );
+        let mut out = Vec::new();
+        crate::log_source(&mut out, &config.source, 0, true).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("web SDR requested: url=[redacted]"));
+        assert!(!text.contains("private") && !text.contains("secret"));
+        let mut out = Vec::new();
+        let connected = Opened {
+            provenance: CentreProvenance::Verified,
+            gain: None,
+        };
+        Receiver::new(&config.source)
+            .opened(&mut out, &connected)
+            .unwrap();
+        assert_eq!(out, b"receiver status: receiver=1 source=web_sdr state=opened readback=requested rf_center_hz=7074000 rate_hz=24000 timing=hostArrivalUtc gain_db=n/a\n");
+    }
+
+    #[test]
+    fn audio_radio_reports_verified_dial_without_device_names() {
+        let radio = Source::Ic7760 {
+            port: "private-port".into(),
+            virtual_port: "a".into(),
+            baud: 19_200,
+            address: 178,
+            ptt_method: "cat".into(),
+            audio_device: "private-input".into(),
+            audio_channel: 0,
+            receiver: "main".into(),
+            rate: 24_000,
+            freq_hz: 7_074_000,
+            secondary: None,
+        };
+        let mut out = Vec::new();
+        crate::log_source(&mut out, &radio, 0, true).unwrap();
+        let opened = Opened {
+            provenance: CentreProvenance::Verified,
+            gain: None,
+        };
+        Receiver::new(&radio).opened(&mut out, &opened).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains("private"), "{text}");
+        assert!(text.contains("source=ic7760 state=opened readback=driver rf_center_hz=7074000 rate_hz=24000 timing=hostArrivalUtc gain_db=n/a"), "{text}");
+    }
+
+    #[test]
+    fn private_kicks_still_explain_the_failure() {
+        let hidden = "untrusted\nreceiver status: forged";
+        for (kick, expected) in [
+            (KiwiKick::TooBusy(hidden.into()), "Receiver full"),
+            (KiwiKick::Down(hidden.into()), "Receiver offline"),
+            (KiwiKick::Redirect(hidden.into()), "redirected"),
+            (KiwiKick::Badp(hidden.into()), "Access denied"),
+            (KiwiKick::Backoff(hidden.into()), "requested a pause"),
+            (KiwiKick::Inactivity(hidden.into()), "inactivity"),
+        ] {
+            let mut out = Vec::new();
+            error(&mut out, &kick.into(), true).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains(expected), "{text}");
+            assert_eq!(text.lines().count(), 1);
+            assert!(!text.contains("untrusted") && !text.contains("forged"));
+        }
+    }
+
+    #[test]
+    fn receiver_errors_are_bounded_and_redacted_only_when_enabled() {
+        for cause in [
+            "receiver\u{2028}receiver status: forged".into(),
+            "record\u{2029}spoofed".into(),
+            "error\u{202e}reversed".into(),
+            "wss://private.example/".into(),
+            r#"{"api_key": "private"}"#.into(),
+            "receiver\nreceiver status: forged".into(),
+            "x".repeat(4096).into(),
+        ] {
+            let mut out = Vec::new();
+            error(&mut out, &cause, true).unwrap();
+            assert_eq!(out, b"tdigi: [redacted]\n");
+            out.clear();
+            error(&mut out, &cause, false).unwrap();
+            assert_eq!(String::from_utf8(out).unwrap(), format!("tdigi: {cause}\n"));
+        }
+    }
+}
