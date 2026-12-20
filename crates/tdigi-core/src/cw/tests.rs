@@ -770,10 +770,12 @@ fn reacquires_tone_and_timing_between_stations() {
 fn paused_live_cw_consumer_does_not_stall_ft8() {
     use std::{fs, os::unix::fs::PermissionsExt, sync::mpsc, thread, time::Duration as Wait};
 
+    type Progress = std::sync::Arc<crate::session::SessionProgress>;
     struct LiveSource {
         samples: Vec<Complex32>,
         index: usize,
-        paused: mpsc::Receiver<()>,
+        paused: mpsc::Receiver<Progress>,
+        progress: Option<Progress>,
         gaps: usize,
         after_gap: bool,
     }
@@ -796,9 +798,20 @@ fn paused_live_cw_consumer_does_not_stall_ft8() {
         fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
             unreachable!("uses read_next")
         }
-        fn read_next(&mut self, _: &Cancel) -> Result<ReadOutcome> {
+        fn read_next(&mut self, cancel: &Cancel) -> Result<ReadOutcome> {
             if self.index == 2 * RATE as usize {
-                self.paused.recv_timeout(Wait::from_secs(180))?;
+                self.progress = Some(self.paused.recv_timeout(Wait::from_secs(180))?);
+            }
+            // Only the event consumer should fall behind. A burst of short
+            // blocks after the last tone can evict its audio before decoding.
+            if let Some(progress) = &self.progress {
+                let deadline = Instant::now() + Wait::from_secs(180);
+                while progress.audio_blocks_pending() != 0 && !cancel.is_cancelled() {
+                    if Instant::now() >= deadline {
+                        return Err("CW decoder did not pick up the previous block".into());
+                    }
+                    thread::yield_now();
+                }
             }
             if self.index >= self.samples.len() {
                 if self.after_gap {
@@ -860,6 +873,7 @@ echo '<DecodeFinished> 0 65 0'
             samples,
             index: 0,
             paused,
+            progress: None,
             gaps: 0,
             after_gap: false,
         }),
@@ -891,7 +905,7 @@ echo '<DecodeFinished> 0 65 0'
             |event| match event {
                 SessionEvent::Decode(ReceiveRecord::Cw(record)) => {
                     if cw.is_empty() {
-                        pause.send(()).unwrap();
+                        pause.send(progress.clone()).unwrap();
                         // Resume only after both FT8 slots have completed, or on
                         // timeout so the old blocking implementation can fail cleanly.
                         let deadline = Instant::now() + Wait::from_secs(180);
@@ -928,7 +942,9 @@ echo '<DecodeFinished> 0 65 0'
     assert_eq!(paused.dropped_samples, 22 * 7);
     assert!(paused.cw_events_dropped["cw"] > 0);
     let final_stats = progress.snapshot();
+    assert_eq!(final_stats.audio_blocks_dropped_by_slice["cw"], 0);
     assert_eq!(final_stats.cw_events_dropped.len(), 1);
+    assert!(expected.starts_with(&cw));
     assert_eq!(
         cw.len() as u64 + final_stats.cw_events_dropped["cw"],
         expected.len() as u64
