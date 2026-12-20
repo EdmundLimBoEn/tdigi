@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source /repo/scripts/smoke-cleanup.sh
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'cleanup_desktop_smoke "$tmp" "$tmp/fallback-runtime"' EXIT
 cd "$tmp"
 cp /build/product/TDIGI-x86_64.AppImage "$tmp/TDIGI.AppImage"
 chmod +x "$tmp/TDIGI.AppImage"
