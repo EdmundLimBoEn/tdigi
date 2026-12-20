@@ -217,6 +217,8 @@ enum GainYaml {
     Manual { manual_db: f64 },
 }
 
+pub(crate) const GAIN_HINT: &str = "gain must be auto, driver_default or {manual_db: <finite dB>}";
+
 impl TryFrom<GainYaml> for SoapyGain {
     type Error = &'static str;
 
@@ -227,7 +229,7 @@ impl TryFrom<GainYaml> for SoapyGain {
             GainYaml::Manual { manual_db } if manual_db.is_finite() => {
                 Ok(Self::ManualDb(manual_db))
             }
-            _ => Err("gain must be auto, driver_default or {manual_db: <finite dB>}"),
+            _ => Err(GAIN_HINT),
         }
     }
 }
@@ -549,9 +551,7 @@ pub(crate) fn deserialize_swl<'de, D: serde::Deserializer<'de>>(
 }
 
 pub(crate) fn parse_legacy_config(input: &str) -> Result<Config> {
-    let mut options = serde_saphyr::Options::default();
-    options.strict_booleans = true;
-    let config: Config = serde_saphyr::from_str_with_options(input, options)?;
+    let config: Config = crate::settings::parse_yaml(input)?;
     config.source.validate_settings()?;
     Ok(config)
 }
