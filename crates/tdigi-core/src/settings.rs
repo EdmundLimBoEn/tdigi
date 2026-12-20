@@ -793,9 +793,18 @@ impl Settings {
                 if !source.is_live() {
                     return Err("Band presets require a live source".into());
                 }
-                self.effective_rows(self.station.iaru_region, *meters)
-                    .into_iter()
-                    .filter(|r| r.enabled)
+                let mut rows = self.effective_rows(self.station.iaru_region, *meters);
+                if matches!(source, Source::Ic7760 { .. }) {
+                    // The radio supplies demodulated audio only at its current dial.
+                    rows.retain(|row| row.dial_hz == center);
+                    if rows.is_empty() {
+                        return Err(
+                            "Change frequency on the radio, then select the source again.".into(),
+                        );
+                    }
+                }
+                rows.into_iter()
+                    .filter(|row| row.enabled)
                     .map(|row| {
                         Ok(Slice {
                             name: row.mode.to_string().to_ascii_lowercase(),
