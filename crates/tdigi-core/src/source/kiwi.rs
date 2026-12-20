@@ -1565,6 +1565,8 @@ mod tests {
     fn negotiated_kiwi_preset_replans_before_decoding_and_keeps_mode_exclusions() {
         use crate::{config, decoder::Mode};
 
+        // Qualify optional helpers before the mock starts its connection deadline.
+        let _ = crate::js8::available();
         let mock = serve(|socket| {
             expect_handshake(
                 socket,
@@ -1593,10 +1595,8 @@ mod tests {
         let mut plan = config::parse_config(&document.to_string()).unwrap();
         let cancel = Cancel::new();
         let mut source = config::open_source(plan.source.clone(), &cancel).unwrap();
-        assert!(
-            plan.apply_kiwi_rate(&mut *source, &cancel, |mode| mode != Mode::Ft8)
-                .unwrap()
-        );
+        plan.retain_modes(|mode| mode != Mode::Ft8).unwrap();
+        assert!(plan.apply_kiwi_rate(&mut *source, &cancel).unwrap());
         assert_eq!(plan.source.rate_and_center(), (12_000, 10_139_550));
         assert_eq!(plan.slices.len(), 1);
         let slice = &plan.slices[0];
@@ -1608,6 +1608,96 @@ mod tests {
         assert!(near(first.samples[0], 30, -30));
         drop(source);
         assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
+    fn negotiated_kiwi_preset_keeps_both_receivers_on_their_own_dials() {
+        use crate::{
+            config::parse_config,
+            decoder::{Depth, Mode},
+            session::{SessionEvent, SlicePhase},
+            source::multi_kiwi::{ConnectionPhase, MultiKiwiEvent, MultiKiwiSource},
+        };
+
+        // Qualify optional helpers before the mock starts its connection deadline.
+        let _ = crate::js8::available();
+        let main = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "3574.000",
+            )?;
+            push(socket, Message::binary(snd(0x8c, 1, &[(10, 0); 512])))?;
+            assert_eq!(
+                read_text(socket)?,
+                "SET mod=iq low_cut=-5000 high_cut=5000 freq=3572.000"
+            );
+            push(socket, Message::binary(snd(0x8c, 2, &[(20, 0); 512])))
+        });
+        let cw = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "3559.300",
+            )?;
+            push(socket, Message::binary(snd(0x8c, 1, &[(30, 0); 512])))
+        });
+        let extra = |mode: &str| {
+            serde_json::json!({
+                "url": config(cw.port).url, "center_hz": 3_559_300,
+                "slices": [{"name":"extra","mode":mode,"offset_hz":0,"decoder":mode.to_lowercase()}]
+            })
+        };
+        let document = serde_json::json!({
+            "version": 1, "swl": true, "station": {"iaru_region": 3},
+            "source": {"type": "web_sdr", "url": config(main.port).url, "rate": 24_000,
+                       "freq_hz": 3_574_000, "callsign": "N0CALL", "opted_in": true,
+                       "allow_shared_receiver": true, "extra_slices": [extra("RTTY"), extra("CW")]},
+            "receive_plan": {"kind": "kiwi", "meters": 80, "focus": "FT8"},
+            "decode": {"hidden_modes": ["JS8Call"]}
+        });
+        let mut runtime = parse_config(&document.to_string()).unwrap();
+        runtime.retain_modes(|mode| mode != Mode::Rtty).unwrap();
+        let receivers = MultiKiwiSource::from_runtime(&runtime).unwrap();
+        let cancel = Cancel::new();
+        let mut live = std::collections::BTreeMap::new();
+        let result = receivers.run(
+            &cancel,
+            7,
+            &std::env::current_exe().unwrap(),
+            Depth::Normal,
+            |event| match event {
+                MultiKiwiEvent::Session(event) => {
+                    if let SessionEvent::SliceState(state) = *event
+                        && state.phase == SlicePhase::Capturing
+                    {
+                        live.insert(state.slice, (state.dial_hz, state.offset_hz));
+                        if live.len() == 3 {
+                            cancel.cancel();
+                        }
+                    }
+                }
+                MultiKiwiEvent::Status(s)
+                    if matches!(s.phase, ConnectionPhase::Dropped | ConnectionPhase::TooBusy) =>
+                {
+                    cancel.cancel()
+                }
+                _ => {}
+            },
+        );
+        assert_eq!(finish(main), 1);
+        assert_eq!(finish(cw), 1);
+        result.unwrap();
+        assert_eq!(
+            live,
+            std::collections::BTreeMap::from([
+                ("kiwi1-ft8".into(), (3_573_000, Some(1_000))),
+                ("kiwi1-ft4".into(), (3_568_000, Some(-4_000))),
+                ("kiwi2-cw".into(), (3_559_300, Some(0))),
+            ])
+        );
     }
 
     #[test]

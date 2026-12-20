@@ -302,32 +302,9 @@ fn log_slices(slices: &[Slice]) {
     }
 }
 
-fn mode_enabled(disabled: &[ModeArg], mode: Mode) -> bool {
-    !disabled.iter().any(|flag| flag.matches(mode))
-}
-
-fn filter_modes(config: &mut Config, disabled: &[ModeArg]) -> Result<()> {
-    let enabled = |slice: &Slice| mode_enabled(disabled, slice.mode);
-    config.slices.retain(enabled);
-    if let Source::WebSdr { extra_slices, .. } = &mut config.source {
-        for extra in extra_slices.iter_mut() {
-            extra.slices.retain(enabled);
-        }
-        extra_slices.retain(|extra| !extra.slices.is_empty());
-    }
-    if config.slices.is_empty() {
-        return Err("No enabled decoder slices remain".into());
-    }
-    Ok(())
-}
-
-fn open_receiver(
-    config: &mut Config,
-    disabled: &[ModeArg],
-    cancel: &Cancel,
-) -> Result<Box<dyn IqSource>> {
+fn open_receiver(config: &mut Config, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
     let mut source = open_source(config.source.clone(), cancel)?;
-    if config.apply_kiwi_rate(&mut *source, cancel, |mode| mode_enabled(disabled, mode))? {
+    if config.apply_kiwi_rate(&mut *source, cancel)? {
         let (rate, center) = config.source.rate_and_center();
         eprintln!("KiwiSDR negotiated {rate} Hz. Using RF center {center} Hz.");
         log_slices(&config.slices);
@@ -415,7 +392,7 @@ fn run(cli: Cli) -> Result<()> {
             (config, jt9, true)
         }
     };
-    filter_modes(&mut config, &disabled)?;
+    config.retain_modes(|mode| !disabled.iter().any(|flag| flag.matches(mode)))?;
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
@@ -428,7 +405,7 @@ fn run(cli: Cli) -> Result<()> {
     }
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
-        let source = MultiKiwiSource::from_config(&config.source, &config.slices)?;
+        let source = MultiKiwiSource::from_runtime(&config)?;
         let stats = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
             MultiKiwiEvent::Status(status) => eprintln!(
                 "{} {} Hz: {:?} {:?}",
@@ -458,7 +435,7 @@ fn run(cli: Cli) -> Result<()> {
         eprintln!("{stats:?}");
         return Ok(());
     }
-    let stats = match open_receiver(&mut config, &disabled, &cancel) {
+    let stats = match open_receiver(&mut config, &cancel) {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
         Ok(source) => {

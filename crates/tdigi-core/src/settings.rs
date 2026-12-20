@@ -474,20 +474,63 @@ pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
 pub(crate) struct KiwiPreset {
     meters: u16,
     focus: Option<Mode>,
+    extra_foci: Vec<Mode>,
     rows: Vec<WorkingFrequency>,
     js8: bool,
     hidden_modes: Vec<Mode>,
 }
 
 impl KiwiPreset {
-    fn slices(&self, rate: u32) -> Result<(i64, Vec<Slice>)> {
-        Settings::kiwi_from_rows(self.meters, self.focus, rate, self.js8, &self.rows)
+    fn slices(&self, id: usize, rate: u32) -> Result<(i64, Vec<Slice>)> {
+        let focus = if id == 0 {
+            self.focus
+        } else {
+            Some(
+                *self
+                    .extra_foci
+                    .get(id - 1)
+                    .ok_or("Choose a mode for each receiver slice.")?,
+            )
+        };
+        Settings::kiwi_from_rows(self.meters, focus, rate, self.js8, &self.rows)
     }
 
-    pub(crate) fn resolve(&self, rate: u32) -> Result<(i64, Vec<Slice>)> {
-        let (center, mut slices) = self.slices(rate)?;
+    pub(crate) fn retain_modes(
+        &mut self,
+        extras: &[crate::source::multi_kiwi::KiwiSliceConfig],
+        enabled: impl Fn(Mode) -> bool,
+    ) {
+        self.extra_foci = self
+            .extra_foci
+            .iter()
+            .zip(extras)
+            .filter_map(|(focus, extra)| (!extra.slices.is_empty()).then_some(*focus))
+            .collect();
+        // A wider receiver can bring back a digital companion absent at the requested rate.
+        for mode in [Mode::Ft8, Mode::Ft4, Mode::Js8] {
+            if !enabled(mode) && !self.hidden_modes.contains(&mode) {
+                self.hidden_modes.push(mode);
+            }
+        }
+    }
+
+    pub(crate) fn apply(
+        &self,
+        id: usize,
+        source: &mut dyn crate::source::IqSource,
+        cancel: &crate::Cancel,
+    ) -> Result<Vec<Slice>> {
+        let info = source.info();
+        let (center, mut slices) = self.slices(id, info.rate_hz)?;
         slices.retain(|slice| DecodeSettings::mode_visible(&self.hidden_modes, slice.mode));
-        Ok((center, slices))
+        if slices.is_empty() {
+            return Err("No enabled decoder slices remain".into());
+        }
+        config::validate_slices(&slices, info.rate_hz, center)?;
+        if center != info.rf_center_hz {
+            source.set_rx_center(center, cancel)?;
+        }
+        Ok(slices)
     }
 }
 
@@ -811,15 +854,15 @@ impl Settings {
                 else {
                     return Err("Choose a KiwiSDR source for this plan.".into());
                 };
-                let preset = KiwiPreset {
+                let mut preset = KiwiPreset {
                     meters: *meters,
                     focus: *focus,
+                    extra_foci: Vec::new(),
                     rows: self.effective_rows(self.station.iaru_region, *meters),
                     js8: crate::js8::available(),
                     hidden_modes: self.decode.hidden_modes.clone(),
                 };
-                let (center, slices) = preset.slices(*rate)?;
-                kiwi_preset = Some(Box::new(preset));
+                let (center, slices) = preset.slices(0, *rate)?;
                 *freq_hz = center;
                 for extra in extra_slices.iter_mut() {
                     let focus = extra
@@ -827,11 +870,12 @@ impl Settings {
                         .first()
                         .ok_or("Choose a mode for each receiver slice.")?
                         .mode;
-                    let (center, slices) =
-                        self.kiwi_slices(*meters, Some(focus), 12_000, crate::js8::available())?;
+                    preset.extra_foci.push(focus);
+                    let (center, slices) = preset.slices(preset.extra_foci.len(), 12_000)?;
                     extra.center_hz = center;
                     extra.slices = slices;
                 }
+                kiwi_preset = Some(Box::new(preset));
                 slices
             }
             ReceivePlan::Band { meters } => {
@@ -855,21 +899,11 @@ impl Settings {
                     .collect::<Result<Vec<_>>>()?
             }
         };
-        let slices: Vec<Slice> = slices
-            .into_iter()
-            .filter(|slice| self.decode.visible(slice.mode))
-            .collect();
-        if let Source::WebSdr { extra_slices, .. } = &mut source {
-            for extra in extra_slices.iter_mut() {
-                extra.slices.retain(|slice| self.decode.visible(slice.mode));
-            }
-            extra_slices.retain(|extra| !extra.slices.is_empty());
-        }
-        if slices.is_empty() {
-            return Err("Enable at least one decoder mode used by this receive plan".into());
-        }
         let mut runtime = Config::new(source, slices);
         runtime.kiwi_preset = kiwi_preset;
+        runtime
+            .retain_modes(|mode| self.decode.visible(mode))
+            .map_err(|_| "Enable at least one decoder mode used by this receive plan")?;
         runtime.depth = self.decode.depth;
         runtime._station = Some(Station {
             _call: self.station.call.clone(),

@@ -441,18 +441,29 @@ impl Config {
         }
     }
 
+    /// Apply a session-only mode filter to the current and negotiated receive plans.
+    pub fn retain_modes(&mut self, enabled: impl Fn(Mode) -> bool) -> Result<()> {
+        self.slices.retain(|slice| enabled(slice.mode));
+        if let Source::WebSdr { extra_slices, .. } = &mut self.source {
+            for extra in extra_slices.iter_mut() {
+                extra.slices.retain(|slice| enabled(slice.mode));
+            }
+            if let Some(preset) = &mut self.kiwi_preset {
+                preset.retain_modes(extra_slices, enabled);
+            }
+            extra_slices.retain(|extra| !extra.slices.is_empty());
+        }
+        if self.slices.is_empty() {
+            return Err("No enabled decoder slices remain".into());
+        }
+        Ok(())
+    }
+
     /// Replan a single Kiwi preset at the connected rate before starting a session.
-    /// Preserve saved visibility and reapply any per-session mode exclusions.
-    pub fn apply_kiwi_rate(
-        &mut self,
-        source: &mut dyn IqSource,
-        cancel: &Cancel,
-        enabled: impl Fn(Mode) -> bool,
-    ) -> Result<bool> {
+    pub fn apply_kiwi_rate(&mut self, source: &mut dyn IqSource, cancel: &Cancel) -> Result<bool> {
         let Some(preset) = &self.kiwi_preset else {
             return Ok(false);
         };
-        let info = source.info();
         let Source::WebSdr {
             rate,
             freq_hz,
@@ -462,21 +473,12 @@ impl Config {
         else {
             return Ok(false);
         };
-        if *rate == info.rate_hz || !extra_slices.is_empty() {
+        if *rate == source.info().rate_hz || !extra_slices.is_empty() {
             return Ok(false);
         }
-        let (center, mut slices) = preset.resolve(info.rate_hz)?;
-        slices.retain(|slice| enabled(slice.mode));
-        if slices.is_empty() {
-            return Err("No enabled decoder slices remain".into());
-        }
-        validate_slices(&slices, info.rate_hz, center)?;
-        if center != info.rf_center_hz {
-            source.set_rx_center(center, cancel)?;
-        }
-        *rate = info.rate_hz;
-        *freq_hz = center;
-        self.slices = slices;
+        self.slices = preset.apply(0, source, cancel)?;
+        *rate = source.info().rate_hz;
+        *freq_hz = source.info().rf_center_hz;
         Ok(true)
     }
 
@@ -561,6 +563,7 @@ impl Config {
             }
         }
         validate_desktop(&next)?;
+        next.kiwi_preset = None;
         *self = next;
         Ok(())
     }
