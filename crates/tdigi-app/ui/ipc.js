@@ -36,7 +36,7 @@ const kiwiSlices = new KiwiSlices(el("kiwi-slices"));
 const listener = new ListenControls(scope, invoke, () => state, render);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
 el("tx-arm").onclick = async () => {
-  if (!state || !window.confirm(TX_TEXT.licenceConfirmation)) return;
+  if (!state || !tx.canArm || !window.confirm(TX_TEXT.licenceConfirmation)) return;
   const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
   if (!mode) return;
   await tx.arm({expectedRevision: state.configRevision, mode, licensed: true});

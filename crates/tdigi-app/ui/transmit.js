@@ -39,7 +39,14 @@ export class TransmitControls {
     this.lastStop = 0;
     this.stopping = false;
     this.stopError = false;
+    this.setArmEnabled(false);
     for (const button of buttons) button.onclick = () => { void this.stop(); };
+  }
+
+  setArmEnabled(enabled) {
+    this.canArm = Boolean(enabled);
+    const arm = globalThis.document?.getElementById("tx-arm");
+    if (arm) arm.disabled = !this.canArm;
   }
 
   render(status, error = null) {
@@ -49,14 +56,13 @@ export class TransmitControls {
     const key = JSON.stringify([display, this.stopError, error]);
     if (key === this.renderKey) return;
     this.renderKey = key;
+    const busy = Boolean(status.armed || status.active || this.stopError || status.releaseUnconfirmed);
+    this.setArmEnabled(!busy && !error && status.hotkeyReady);
     if (typeof document !== "undefined") {
-      const busy = Boolean(status.armed || status.active || this.stopError || status.releaseUnconfirmed);
       for (const id of ["swl", "swl-dialog"]) {
         const banner = document.getElementById(id);
         if (banner) banner.hidden = busy;
       }
-      const arm = document.getElementById("tx-arm");
-      if (arm) arm.disabled = busy || !status.hotkeyReady;
     }
     const warning = this.stopError ? TX_TEXT.releaseUnconfirmed : status.releaseUnconfirmed ? status.state : error;
     this.state.textContent = warning ?? (!status.hotkeyReady && !status.active
@@ -70,7 +76,7 @@ export class TransmitControls {
   }
 
   arm(request) {
-    if (this.stopError || this.lastStatus?.releaseUnconfirmed) return;
+    if (!this.canArm) return;
     return this.update("tx_arm", request, TX_TEXT.armRequired);
   }
 
@@ -93,6 +99,8 @@ export class TransmitControls {
     if (this.stopping) return;
     this.stopping = true;
     this.lastStop = ++this.request;
+    this.setArmEnabled(false);
+    this.renderKey = null;
     try {
       const status = await this.invoke("tx_stop");
       this.stopError = false;

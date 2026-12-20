@@ -47,6 +47,45 @@ test("an identical status restores the display after a failed refresh", async ()
   assert.equal(state.textContent, TX_TEXT.transmitting);
 });
 
+test("Arm needs a current status and stays disabled until Stop returns", async t => {
+  const arm = {}, state = {};
+  const prior = globalThis.document;
+  globalThis.document = {getElementById: id => id === "tx-arm" ? arm : null};
+  t.after(() => {
+    if (prior === undefined) delete globalThis.document;
+    else globalThis.document = prior;
+  });
+  const stopped = {active: false, armed: false, hotkeyReady: true, state: TX_TEXT.stopped};
+  let finishStop, unavailable = false, attempts = 0;
+  const controls = new TransmitControls(async command => {
+    if (command === "tx_arm") ++attempts;
+    if (command === "tx_stop") return new Promise(resolve => { finishStop = resolve; });
+    if (unavailable) throw new Error("no status");
+    return stopped;
+  }, state, {}, []);
+  assert.equal(arm.disabled, true);
+  await controls.arm({});
+  await controls.refresh();
+  assert.equal(arm.disabled, false);
+  unavailable = true;
+  await controls.refresh();
+  assert.equal(state.textContent, TX_TEXT.statusUnavailable);
+  assert.equal(arm.disabled, true);
+  await controls.arm({});
+  unavailable = false;
+  await controls.refresh();
+  assert.equal(arm.disabled, false);
+  const stopping = controls.stop();
+  assert.equal(arm.disabled, true);
+  await controls.arm({});
+  finishStop(stopped);
+  await stopping;
+  assert.equal(arm.disabled, false);
+  assert.equal(attempts, 0);
+  await controls.arm({});
+  assert.equal(attempts, 1);
+});
+
 test("a successful stop retry clears the warning even with the same stopped status", async () => {
   const state = {};
   let attempts = 0;
@@ -234,6 +273,7 @@ test("a failed Stop invalidates all earlier command and poll results", async () 
     ? Promise.reject(new Error("timeout"))
     : new Promise(resolve => deferred.push(resolve));
   const controls = new TransmitControls(invoke, state, watchdog, []);
+  controls.render({active: false, armed: false, hotkeyReady: true, state: TX_TEXT.idle});
   const poll = controls.refresh();
   const arm = controls.arm({});
   await controls.stop();
