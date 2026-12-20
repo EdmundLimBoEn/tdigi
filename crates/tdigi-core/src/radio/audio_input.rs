@@ -47,6 +47,9 @@ pub fn devices() -> Vec<(String, String)> {
 }
 
 pub fn input_info(device_id: &str) -> Result<(u32, usize)> {
+    // Some backends open the input to discover its default format.
+    let _pending =
+        PendingInput::reserve(device_id.into(), &Cancel::new()).map_err(capture_error)?;
     let device = input_device(device_id, None)?;
     let config = device.default_input_config()?;
     Ok((config.sample_rate(), usize::from(config.channels())))
@@ -186,7 +189,13 @@ pub(super) struct PendingInput {
 
 impl PendingInput {
     pub(super) fn reserve(device_id: String, cancel: &Cancel) -> Result<Self> {
-        let opening = Startup::new(cancel, None).reserve(Device::Input(device_id.clone()))?;
+        // CPAL host names are case insensitive. Keep the device name exact.
+        let key = match device_id.split_once(':') {
+            Some((host, "default")) if host.eq_ignore_ascii_case("alsa") => "default".into(),
+            Some((host, name)) => format!("{}:{name}", host.to_ascii_lowercase()),
+            None => device_id.clone(),
+        };
+        let opening = Startup::new(cancel, None).reserve(Device::Input(key))?;
         Ok(Self {
             device_id,
             opening,
@@ -290,6 +299,17 @@ enum Device {
 static STARTING: Mutex<Vec<(Device, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
 static FINISHED: Condvar = Condvar::new();
 
+// serialport adds the Win32 device prefix to bare COM names. Canonicalizing
+// a busy COM port would itself try to open the exclusive handle.
+#[cfg(any(windows, test))]
+fn windows_port_key(path: &str) -> std::path::PathBuf {
+    path.strip_prefix(r"\\.\")
+        .or_else(|| path.strip_prefix(r"\\?\"))
+        .unwrap_or(path)
+        .to_ascii_uppercase()
+        .into()
+}
+
 pub(super) struct Opening {
     device: Device,
     failed: Arc<AtomicBool>,
@@ -346,6 +366,9 @@ impl Startup {
     }
 
     pub(super) fn reserve_serial(&self, path: &str) -> Result<Opening> {
+        #[cfg(windows)]
+        let path = windows_port_key(path);
+        #[cfg(not(windows))]
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
         self.reserve(Device::Serial(path))
     }
@@ -597,7 +620,7 @@ mod tests {
         let (playing, entered) = mpsc::channel();
         let (release, blocked) = mpsc::channel();
         let first = thread::spawn(move || {
-            PendingInput::reserve("reopen".into(), &session)
+            PendingInput::reserve("default".into(), &session)
                 .unwrap()
                 .start(
                     move |_, _| Ok((48_000, old)),
@@ -614,7 +637,7 @@ mod tests {
 
         let (opened, observed) = mpsc::channel();
         let retry = thread::spawn(move || {
-            PendingInput::reserve("reopen".into(), &Cancel::new())
+            PendingInput::reserve("ALSA:default".into(), &Cancel::new())
                 .unwrap()
                 .start(
                     move |_, _| {
@@ -633,6 +656,25 @@ mod tests {
         release.send(()).unwrap();
         assert!(observed.recv_timeout(Duration::from_secs(5)).unwrap());
         assert_eq!(retry.join().unwrap().unwrap().0, 48_000);
+    }
+
+    #[test]
+    fn audio_startup_serial_reservations_cover_windows_port_aliases() {
+        let port = |path| Device::Serial(windows_port_key(path));
+        let startup = Startup::new(&Cancel::new(), None);
+        let held = startup.reserve(port("COM12")).unwrap();
+        let _other = startup.reserve(port("COM13")).unwrap();
+        let retry = Startup::new(
+            &Cancel::new(),
+            Some(Instant::now() + Duration::from_millis(10)),
+        );
+        let blocked = retry.reserve(port(r"\\.\com12")).err().unwrap();
+        assert!(matches!(
+            blocked.downcast_ref(),
+            Some(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(held);
+        let _reopened = startup.reserve(port(r"\\.\com12")).unwrap();
     }
 
     #[test]
