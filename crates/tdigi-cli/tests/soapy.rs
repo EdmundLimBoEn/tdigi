@@ -343,7 +343,7 @@ fn exercise_settling_timeout(dir: &Path, serial: &str) {
         tdigi_core::config::SoapyGain::Auto,
         &cancel,
     );
-    let error = if serial == "retune-trickle-1" {
+    let error = if matches!(serial, "retune-trickle-1" | "retune-late-gap") {
         opened
             .err()
             .expect("startup outlived the settling deadline")
@@ -531,7 +531,12 @@ fn native_receiver_contract() {
         exercise_retune(&dir);
         // Independent receivers can share the wall-clock wait for the idle deadline.
         thread::scope(|scope| {
-            for serial in ["retune-trickle-1", "retune-trickle-2", "retune-late"] {
+            for serial in [
+                "retune-trickle-1",
+                "retune-trickle-2",
+                "retune-late-gap",
+                "retune-late",
+            ] {
                 let dir = &dir;
                 scope.spawn(move || exercise_settling_timeout(dir, serial));
             }

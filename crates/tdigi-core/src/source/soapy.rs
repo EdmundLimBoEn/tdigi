@@ -1029,6 +1029,7 @@ impl IqSource for SoapySource {
                     _ => return Err(err.into()),
                 },
             };
+            self.check_idle()?;
             self.next_index = 0;
             return Ok(ReadOutcome::Gap {
                 kind,

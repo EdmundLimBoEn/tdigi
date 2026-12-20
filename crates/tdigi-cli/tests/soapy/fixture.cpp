@@ -144,6 +144,10 @@ public:
                 std::this_thread::sleep_for(std::chrono::microseconds(timeoutUs));
                 return SOAPY_SDR_TIMEOUT;
             }
+            if (serial == "retune-late-gap" && reads == 1) {
+                std::this_thread::sleep_for(5100ms);
+                return SOAPY_SDR_OVERFLOW;
+            }
             size_t count = std::min(n, shortRead);
             // Resume ordinary reads after six seconds so a broken deadline cannot hang the test.
             if (sample < 120 && ((serial == "retune-trickle-1" && activations == 1) ||
@@ -249,7 +253,7 @@ SoapySDR::KwargsList findBlog(const SoapySDR::Kwargs &args) {
     SoapySDR::KwargsList found;
     if (std::getenv("TDIGI_TEST_SOAPY_DIR") && (std::ifstream(root() + "/autostart-none") || std::ifstream(root() + "/enumerate-none"))) return found;
     for (const auto &serial : {"v4l", "shared", "shared", "retune-ok", "retune-bad", "retune-stall",
-                               "retune-trickle-1", "retune-trickle-2", "retune-late"}) {
+                               "retune-trickle-1", "retune-trickle-2", "retune-late-gap", "retune-late"}) {
         if (args.count("serial") && args.at("serial") != serial) continue;
         found.push_back({{"driver", "rtlsdr"}, {"serial", serial}, {"manufacturer", "RTLSDRBlog"},
                          {"product", "Blog V4L"}, {"rtl", std::to_string(found.size())},
