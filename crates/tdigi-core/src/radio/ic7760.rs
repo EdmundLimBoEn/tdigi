@@ -622,6 +622,47 @@ impl<T: PttTransport> PttHandle<T> {
         })
     }
 
+    fn key_after_timer(
+        &self,
+        radio: &mut Ic7760<T>,
+        permit: PttPermit,
+        deadline: Instant,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        // Stop or capture loss can occur while the bus is draining input.
+        let before_key = || -> Result<()> {
+            if cancel.is_cancelled()
+                || permit.generation != self.inner.generation.load(Ordering::SeqCst)
+            {
+                return Err("PTT permit invalidated".into());
+            }
+            // RTS and DTR have no deadline argument.
+            if Instant::now() >= deadline {
+                return Err("PTT deadline elapsed; physical state unknown".into());
+            }
+            self.inner.known_released.store(false, Ordering::Release);
+            Ok(())
+        };
+        match self.inner.kind {
+            PttKind::Cat => {
+                radio.bus.exchange_if(
+                    &[0x1c, 0x00, 0x01],
+                    ExpectedReply::Ack,
+                    deadline,
+                    before_key,
+                )?;
+            }
+            kind => {
+                before_key()?;
+                radio.bus.transport.set_line(kind, true)?;
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err("PTT deadline elapsed; physical state unknown".into());
+        }
+        Ok(())
+    }
+
     fn lock_before(&self, deadline: Instant) -> Result<MutexGuard<'_, Ic7760<T>>> {
         loop {
             if Instant::now() >= deadline {
@@ -699,34 +740,7 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
         radio
             .bus
             .set_before(&[0x1a, 0x05, 0x00, 0x56, 0x01], deadline)?;
-        // Stop or capture loss can occur while the bus is draining input.
-        let before_key = || -> Result<()> {
-            if cancel.is_cancelled()
-                || permit.generation != self.inner.generation.load(Ordering::SeqCst)
-            {
-                return Err("PTT permit invalidated".into());
-            }
-            self.inner.known_released.store(false, Ordering::Release);
-            Ok(())
-        };
-        match self.inner.kind {
-            PttKind::Cat => {
-                radio.bus.exchange_if(
-                    &[0x1c, 0x00, 0x01],
-                    ExpectedReply::Ack,
-                    deadline,
-                    before_key,
-                )?;
-            }
-            kind => {
-                before_key()?;
-                radio.bus.transport.set_line(kind, true)?;
-            }
-        }
-        if Instant::now() >= deadline {
-            return Err("PTT deadline elapsed; physical state unknown".into());
-        }
-        Ok(())
+        self.key_after_timer(&mut radio, permit, deadline, cancel)
     }
 
     fn release(&self, deadline: Instant) -> Result<()> {
@@ -1649,6 +1663,25 @@ mod tests {
             assert!(!ptt.inner.shared.radio.lock().unwrap().bus.transport.tx());
             assert!(ptt.key(old, deadline()).is_err());
             ptt.release(deadline()).unwrap();
+        }
+    }
+
+    #[test]
+    fn expired_deadline_after_timer_cannot_assert_usb_send() {
+        for kind in [PttKind::SerialRts, PttKind::SerialDtr] {
+            let radio = Ic7760::new(Simulator::default(), ADDRESS);
+            let ptt = PttHandle::enable(radio, kind).unwrap();
+            let permit = ptt.prepare_key().unwrap();
+            let mut radio = ptt.inner.shared.radio.lock().unwrap();
+            assert!(
+                ptt.key_after_timer(&mut radio, permit, Instant::now(), &Cancel::new())
+                    .is_err()
+            );
+            assert!(
+                !radio.bus.transport.tx(),
+                "{kind:?} asserted after deadline"
+            );
+            assert!(ptt.inner.known_released.load(Ordering::Acquire));
         }
     }
 
