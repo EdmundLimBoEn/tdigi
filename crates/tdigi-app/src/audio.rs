@@ -320,12 +320,18 @@ impl Drift {
     }
 }
 
+enum StreamClose {
+    Open(mpsc::Sender<mpsc::Sender<()>>),
+    Confirmed,
+    Unconfirmed,
+}
+
 pub struct CpalSink {
     queue: Arc<PcmQueue>,
     rate: u32,
     epoch: Option<u64>,
     drift: Option<Drift>,
-    stop: Option<mpsc::Sender<mpsc::Sender<()>>>,
+    close: StreamClose,
 }
 
 impl CpalSink {
@@ -364,21 +370,28 @@ impl CpalSink {
             rate,
             epoch: None,
             drift,
-            stop: Some(stop_tx),
+            close: StreamClose::Open(stop_tx),
         })
     }
 
-    fn stop(&mut self) {
-        self.queue.stopped.store(true, Ordering::Release);
-        self.queue.invalidate();
-        if let Some(stop) = self.stop.take() {
-            // CPAL can block in a native write even after the queue is silent.
-            // Wait for ordinary teardown without tying session exit to the driver.
-            let (closed, wait) = mpsc::channel();
-            if stop.send(closed).is_ok() {
-                let _ = wait.recv_timeout(CLOSE_TIMEOUT);
-            }
+    fn stop(&mut self) -> Result<()> {
+        if !self.queue.stopped.swap(true, Ordering::AcqRel) {
+            self.queue.invalidate();
         }
+        if let StreamClose::Open(stop) = &self.close {
+            // CPAL can block in a native write even after the queue is silent.
+            // Keep the first outcome so repeated finish and Drop never wait twice.
+            let (closed, wait) = mpsc::channel();
+            self.close = if stop.send(closed).is_ok() && wait.recv_timeout(CLOSE_TIMEOUT).is_ok() {
+                StreamClose::Confirmed
+            } else {
+                StreamClose::Unconfirmed
+            };
+        }
+        if matches!(self.close, StreamClose::Unconfirmed) {
+            return Err("The audio device did not confirm shutdown.".into());
+        }
+        Ok(())
     }
 }
 
@@ -436,7 +449,7 @@ impl AudioSink for CpalSink {
 
     fn finish(&mut self) -> Result<()> {
         if self.queue.stopped.load(Ordering::Acquire) {
-            return Ok(());
+            return self.stop();
         }
         // EOF has no more input to offer. Give queued frames a bounded tail
         // drain; a Stop or retune should invalidate the epoch before calling.
@@ -454,14 +467,13 @@ impl AudioSink for CpalSink {
         {
             thread::sleep(Duration::from_millis(2));
         }
-        self.stop();
-        Ok(())
+        self.stop()
     }
 }
 
 impl Drop for CpalSink {
     fn drop(&mut self) {
-        self.stop();
+        let _ = self.stop();
     }
 }
 
@@ -706,11 +718,9 @@ mod tests {
             let mut consumer = Consumer::new(Arc::clone(&sink.queue));
             let (done, session) = mpsc::channel();
             let caller = thread::spawn(move || {
-                if finish {
-                    sink.finish().unwrap();
-                }
+                let results = finish.then(|| [sink.finish(), sink.finish()]);
                 drop(sink);
-                done.send(()).unwrap();
+                done.send(results).unwrap();
             });
             started.recv_timeout(timeout).unwrap();
             let mut samples = [1.0_f32; 480];
@@ -720,8 +730,32 @@ mod tests {
             resume.send(()).unwrap();
             finished.recv_timeout(timeout).unwrap();
             caller.join().unwrap();
-            returned.expect("session waited for the blocked driver");
+            let results = returned.expect("session waited for the blocked driver");
+            if finish {
+                for result in results.unwrap() {
+                    assert!(result.unwrap_err().to_string().contains("confirm"));
+                }
+            }
         }
+    }
+
+    #[test]
+    fn confirmed_device_close_is_complete_before_finish_returns() {
+        struct Device(mpsc::Sender<()>);
+        impl Drop for Device {
+            fn drop(&mut self) {
+                self.0.send(()).unwrap();
+            }
+        }
+        let (notice, closed) = mpsc::channel();
+        let mut sink = CpalSink::open_with(false, move || {
+            Ok((queue(48_000, 480), 48_000, Device(notice)))
+        })
+        .unwrap();
+        sink.finish().unwrap();
+        closed.try_recv().expect("the device is still open");
+        sink.finish().unwrap();
+        assert_eq!(closed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
     #[test]
@@ -732,7 +766,7 @@ mod tests {
             rate: 48_000,
             epoch: None,
             drift: None,
-            stop: None,
+            close: StreamClose::Confirmed,
         };
         let mut consumer = Consumer::new(Arc::clone(&queue));
         let report = sink.write_mono(2, &vec![0.5; 1300]).unwrap();
@@ -749,7 +783,7 @@ mod tests {
         queue.failed.store(true, Ordering::Release);
         assert!(sink.write_mono(3, &[0.5; 64]).is_err());
         assert!(sink.stats().device_error);
-        sink.stop();
+        sink.stop().unwrap();
         consumer.render(&mut data, 1);
         assert_eq!(data, [0.0; 64]);
     }
