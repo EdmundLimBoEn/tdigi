@@ -299,7 +299,7 @@ mod tests {
         let (text, error) = receive(Err(std::io::Error::other("input ended").into()));
         assert!(error.is::<std::io::Error>());
         assert_eq!(text, "CQ TEST 73");
-        let (text, error) = receive(Err(CaptureInvalidated("dial changed").into()));
+        let (text, error) = receive(Err(CaptureInvalidated::new("dial changed").into()));
         assert!(error.is::<CaptureInvalidated>());
         assert_eq!(text, "CQ TEST 7");
     }

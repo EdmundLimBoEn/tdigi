@@ -213,10 +213,10 @@ impl crate::source::IqSource for RadioAudioSource {
             if self
                 .radio
                 .with_radio(|radio| radio.frequency(&self.receiver))
-                .map_err(|_| CaptureInvalidated(CONTROL_ERROR))?
+                .map_err(|_| CaptureInvalidated::new(CONTROL_ERROR))?
                 != self.frequency_hz
             {
-                return Err(CaptureInvalidated(FREQUENCY_CHANGED).into());
+                return Err(CaptureInvalidated::new(FREQUENCY_CHANGED).into());
             }
             self.next_check = Instant::now() + Duration::from_secs(1);
         }

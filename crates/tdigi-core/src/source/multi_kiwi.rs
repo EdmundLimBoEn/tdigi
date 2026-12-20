@@ -294,7 +294,10 @@ impl MultiKiwiSource {
                         status.phase = if result
                             .as_ref()
                             .err()
-                            .and_then(|e| e.downcast_ref::<KiwiKick>())
+                            .and_then(|e| {
+                                e.downcast_ref::<KiwiKick>()
+                                    .or_else(|| e.source()?.downcast_ref())
+                            })
                             .is_some_and(|kick| {
                                 matches!(kick, KiwiKick::TooBusy(_) | KiwiKick::Backoff(_))
                             }) {

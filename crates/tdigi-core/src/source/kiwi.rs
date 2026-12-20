@@ -206,9 +206,9 @@ impl Clock {
         }
     }
 
-    fn set_input(&mut self, hz: f64) -> Result<()> {
+    fn set_input(&mut self, hz: f64) -> std::result::Result<(), CaptureInvalidated> {
         if !(0.5..=2.0).contains(&(hz / self.output_hz)) {
-            return Err(CaptureInvalidated(RATE_ERROR).into());
+            return Err(CaptureInvalidated::new(RATE_ERROR));
         }
         self.input_hz = hz;
         Ok(())
@@ -415,7 +415,10 @@ impl KiwiIqSource {
         }
     }
 
-    fn update_tuning(&mut self, text: &str) -> Result<Option<u32>> {
+    fn update_tuning(
+        &mut self,
+        text: &str,
+    ) -> std::result::Result<Option<u32>, CaptureInvalidated> {
         for (key, value) in pairs(text) {
             // Kiwi reports the RF offset in kHz but SET mod expects baseband.
             if key == "freq_offset" {
@@ -424,17 +427,18 @@ impl KiwiIqSource {
                     || offset.abs() > 1e12
                     || (self.tuned && self.offset_hz != offset.round() as i64)
                 {
-                    return Err(CaptureInvalidated("Receiver frequency offset changed or is invalid. Reconnect to check tuning.").into());
+                    return Err(CaptureInvalidated::new(
+                        "Receiver frequency offset changed or is invalid. Reconnect to check tuning.",
+                    ));
                 }
                 self.offset_hz = offset.round() as i64;
             }
         }
         let (audio, sample) = rates(text)?;
         if self.tuned && audio.is_some_and(|rate| rate != self.info.rate_hz) {
-            return Err(CaptureInvalidated(
+            return Err(CaptureInvalidated::new(
                 "Receiver sample rate changed. Reconnect to update the bandwidth.",
-            )
-            .into());
+            ));
         }
         if let Some(sample) = sample {
             self.measured_rate = Some(sample);
@@ -449,9 +453,13 @@ impl KiwiIqSource {
         if let Some(kick) = kick_from(text) {
             self.kick = Some(kick.clone());
             end_socket(&mut self.socket);
-            // A terminal message may also invalidate samples already in the filter.
-            if self.tuned {
-                self.update_tuning(text)?;
+            // Retain the server's retry instruction even when this message
+            // also makes the last samples unsafe to decode.
+            if self.tuned
+                && let Err(mut invalid) = self.update_tuning(text)
+            {
+                invalid.cause = Some(kick.into());
+                return Err(invalid.into());
             }
             return Err(kick.into());
         }
@@ -1027,19 +1035,23 @@ fn ar_ok(audio_rate: u32) -> String {
     format!("SET AR OK in={audio_rate} out=48000")
 }
 
-fn rates(text: &str) -> Result<(Option<u32>, Option<f64>)> {
+fn rates(text: &str) -> std::result::Result<(Option<u32>, Option<f64>), CaptureInvalidated> {
     let mut audio = None;
     let mut sample = None;
     for (key, value) in pairs(text) {
         if key == "audio_rate" {
-            let rate = value.parse().map_err(|_| CaptureInvalidated(RATE_ERROR))?;
+            let rate = value
+                .parse()
+                .map_err(|_| CaptureInvalidated::new(RATE_ERROR))?;
             if audio.replace(rate).is_some_and(|old| old != rate) {
-                return Err(CaptureInvalidated(RATE_ERROR).into());
+                return Err(CaptureInvalidated::new(RATE_ERROR));
             }
         } else if key == "sample_rate" {
-            let rate = value.parse().map_err(|_| CaptureInvalidated(RATE_ERROR))?;
+            let rate = value
+                .parse()
+                .map_err(|_| CaptureInvalidated::new(RATE_ERROR))?;
             if sample.replace(rate).is_some_and(|old| old != rate) {
-                return Err(CaptureInvalidated(RATE_ERROR).into());
+                return Err(CaptureInvalidated::new(RATE_ERROR));
             }
         }
     }
@@ -1860,12 +1872,20 @@ mod tests {
                 "rate"
             };
             assert!(error.to_string().contains(field), "{update}");
-            if update.starts_with("backoff=") {
+            let expected = match update {
+                "backoff=5 freq_offset=0.001" => Some(KiwiKick::Backoff("5".into())),
+                "audio_rate=20250 down=1" => Some(KiwiKick::Down("1".into())),
+                "sample_rate=bad too_busy=2" => Some(KiwiKick::TooBusy("2".into())),
+                _ => None,
+            };
+            assert_eq!(
+                error.source().and_then(|e| e.downcast_ref::<KiwiKick>()),
+                expected.as_ref(),
+                "{update}"
+            );
+            if let Some(kick) = expected {
                 let again = source.read_next(&cancel).unwrap_err();
-                assert_eq!(
-                    again.downcast_ref::<KiwiKick>(),
-                    Some(&KiwiKick::Backoff("5".into()))
-                );
+                assert_eq!(again.downcast_ref::<KiwiKick>(), Some(&kick));
             }
             drop(source);
             assert_eq!(finish(mock), 1);

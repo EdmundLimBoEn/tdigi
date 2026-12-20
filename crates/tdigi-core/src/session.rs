@@ -2293,7 +2293,7 @@ echo '<DecodeFinished> 0 0 0'
         let source = fails_after(
             vec![Complex32::default(); 90_000],
             true,
-            CaptureInvalidated("dial changed").into(),
+            CaptureInvalidated::new("dial changed").into(),
         );
         let session = Session::new_multi(source, &[slice], &decoder).unwrap();
         let progress = session.progress();
