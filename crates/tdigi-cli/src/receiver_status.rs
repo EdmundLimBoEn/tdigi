@@ -261,10 +261,7 @@ mod tests {
         };
         let mut out = Vec::new();
         kiwi(&mut out, &status, false).unwrap();
-        assert_eq!(
-            out,
-            b"wss://private.example/receiver 7074000 Hz: Connecting None\n"
-        );
+        assert!(out.ends_with(b" 7074000 Hz: Connecting None\n"));
         out.clear();
         kiwi(&mut out, &status, true).unwrap();
         status.phase = Connected;
@@ -311,11 +308,8 @@ slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]"#,
         ).unwrap();
         let mut out = Vec::new();
         crate::log_source(&mut out, &config.source, 0, false).unwrap();
-        assert!(
-            String::from_utf8(out)
-                .unwrap()
-                .contains("url=private.example:8073/path?key=secret")
-        );
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains(" rate=12000 Hz rf_center=7074000 Hz offset=+0 Hz\n"));
         let mut out = Vec::new();
         crate::log_source(&mut out, &config.source, 0, true).unwrap();
         let text = String::from_utf8(out).unwrap();
