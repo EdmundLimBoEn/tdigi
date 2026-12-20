@@ -158,6 +158,72 @@ fn verifies_opened_source_and_respects_interrupt_during_setup() {
 }
 
 #[test]
+fn panicking_epoch_observer_releases_idle_decoders() -> Result<()> {
+    use std::{sync::mpsc, thread, time::Duration};
+    use tdigi_core::source::GapKind;
+
+    let (config, _) = profile(KIWI, "N1DQ", "FN42hn")?;
+    for phase in [
+        SlicePhase::Capturing,
+        SlicePhase::Gap,
+        SlicePhase::CaptureEnded,
+    ] {
+        let mut reads = [
+            ReadOutcome::Block(IqBlock {
+                first_index: 0,
+                samples: vec![Default::default(); 2048],
+            }),
+            ReadOutcome::Gap {
+                kind: GapKind::Overflow,
+                missing_samples: None,
+            },
+        ]
+        .into_iter();
+        let source = Input {
+            live: true,
+            provenance: CentreProvenance::Verified,
+            // Exercise the end notification after a failed read as well.
+            read: move || reads.next().ok_or_else(|| "fixture disconnected".into()),
+        };
+        let session =
+            Session::new_multi(Box::new(source), &config.slices, &std::env::current_exe()?)?;
+        let cancel = Cancel::new();
+        let (finished, result) = mpsc::channel();
+        let (record, calls) = mpsc::channel();
+        thread::scope(|scope| {
+            let token = cancel.clone();
+            scope.spawn(move || {
+                let outcome = session.run_with_slot_epochs(
+                    &token,
+                    |state| {
+                        record.send(state.phase).unwrap();
+                        if state.phase == phase {
+                            panic!("observer failed during {phase:?}");
+                        }
+                    },
+                    |_| {},
+                );
+                finished.send(outcome).unwrap();
+            });
+            let outcome = result.recv_timeout(Duration::from_secs(5));
+            if outcome.is_err() {
+                cancel.cancel();
+                panic!("session stalled after {phase:?} observer panic");
+            }
+            assert_eq!(
+                outcome.unwrap().unwrap_err().to_string(),
+                "capture worker panicked"
+            );
+            assert!(cancel.is_cancelled());
+        });
+        let mut calls = calls.into_iter();
+        assert!(calls.any(|seen| seen == phase));
+        assert_eq!(calls.next(), None, "re-entered a failed observer");
+    }
+    Ok(())
+}
+
+#[test]
 fn capture_errors_revoke_reporting_and_propagate() -> Result<()> {
     let (config, receiver) = profile(KIWI, "N1DQ", "FN42hn")?;
     let reporter = Reporter::offline();
@@ -200,11 +266,18 @@ fn broken_output_cancels_capture_before_spotting_the_unwritten_record() {
 }
 
 #[cfg(unix)]
-#[derive(PartialEq)]
+#[test]
+fn receiver_panic_revokes_reporting_before_output_resumes() {
+    deliver_live_spots(End::ReceiverPanic);
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq)]
 enum End {
     Interrupt,
     Disconnect,
     BrokenPipe,
+    ReceiverPanic,
 }
 
 #[cfg(unix)]
@@ -328,7 +401,11 @@ fn deliver_live_spots(end: End) {
                 return Ok(ReadOutcome::Block(block));
             }
             reading.send(())?;
-            Ok(wait.recv_timeout(timeout)?)
+            let next = wait.recv_timeout(timeout)?;
+            if end == End::ReceiverPanic {
+                panic!("receiver failed while output was blocked");
+            }
+            Ok(next)
         },
     };
     reporting.start(&source, 14_074_000, &cancel).unwrap();
@@ -356,6 +433,16 @@ fn deliver_live_spots(end: End) {
                 );
                 assert!(!packet.contains("PRIVATE"));
                 ready.recv_timeout(timeout).unwrap();
+                if end == End::ReceiverPanic {
+                    resume.send(ReadOutcome::End).unwrap();
+                    let released = ready.recv_timeout(timeout);
+                    if released != Err(mpsc::RecvTimeoutError::Disconnected) {
+                        cancel.cancel();
+                    }
+                    assert_eq!(released, Err(mpsc::RecvTimeoutError::Disconnected));
+                    assert!(!reporter.status().enabled);
+                    return Ok(());
+                }
                 if end == End::BrokenPipe {
                     resume.send(ReadOutcome::End).unwrap();
                     return Err(io::ErrorKind::BrokenPipe.into());
@@ -377,6 +464,8 @@ fn deliver_live_spots(end: End) {
                         .unwrap();
                     ready.recv_timeout(timeout).unwrap();
                 }
+            } else if end == End::ReceiverPanic {
+                assert!(!reporter.status().enabled);
             } else if end == End::Disconnect {
                 let after_gap = reporter.status();
                 resume.send(ReadOutcome::End).unwrap();
@@ -418,7 +507,9 @@ fn deliver_live_spots(end: End) {
         assert_eq!((status.sent, status.dropped, status.queued), (1, 0, 0));
         return;
     }
-    if end == End::Disconnect {
+    if end == End::ReceiverPanic {
+        assert_eq!(result.unwrap_err().to_string(), "capture worker panicked");
+    } else if end == End::Disconnect {
         assert_eq!(
             result.unwrap_err().to_string(),
             "live IQ source disconnected"

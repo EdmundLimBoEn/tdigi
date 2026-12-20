@@ -1000,6 +1000,8 @@ impl Session {
     /// For live sources, `on_state` runs on the capture thread before state
     /// updates are coalesced for `consume`. It must not wait for that consumer.
     /// CaptureEnded precedes any final decoder work on buffered samples.
+    /// A live receiver panic still notifies the observer of capture end.
+    /// An observer panic cancels the session without calling the observer again.
     pub fn run_with_slot_epochs(
         mut self,
         cancel: &Cancel,
@@ -1151,21 +1153,22 @@ impl Session {
         // Earlier epochs' workers have been joined; whatever they left queued is gone.
         progress.audio_blocks_pending.store(0, Relaxed);
         let live = source.is_live();
-        let on_state = on_state.filter(|_| live);
+        let on_state = std::cell::Cell::new(on_state.filter(|_| live));
         let send_state = |slice: &SliceCapture, phase| {
             let state = slice.state(phase);
             // The consumer may still be handling old decodes when the live queue
             // replaces a gap with the next capture state.
-            if let Some(observe) = on_state {
+            // Leave a panicking observer disarmed so shutdown cannot re-enter it.
+            if let Some(observe) = on_state.take() {
                 observe(&state);
+                on_state.set(Some(observe));
             }
             capture_tx.send(SessionEvent::SliceState(state))
         };
         // Revoke live eligibility before the filter can finish another slot.
         // The queued end event still follows the drain for ordinary consumers.
-        let mut end_observer = on_state;
-        let mut end_capture = |slices: &[SliceCapture]| {
-            if let Some(observe) = end_observer.take() {
+        let end_capture = |slices: &[SliceCapture]| {
+            if let Some(observe) = on_state.take() {
                 for slice in slices {
                     observe(&slice.state(SlicePhase::CaptureEnded));
                 }
@@ -1261,7 +1264,7 @@ impl Session {
                     })
                 }).collect();
 
-            let result = (|| -> Result<Option<PreparedBand>> {
+            let mut capture = || -> Result<Option<PreparedBand>> {
                 let mut spectrum = if source.is_audio() {
                     None
                 } else {
@@ -1464,8 +1467,24 @@ impl Session {
                     return Err("live IQ source disconnected".into());
                 }
                 Ok(None)
-            })();
-            end_capture(&slices);
+            };
+            let result = if on_state.get().is_some() {
+                use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+                // A stalled consumer cannot revoke reporting for us. End capture
+                // even on a receiver panic, before waiting for scoped decoders.
+                let outcome = catch_unwind(AssertUnwindSafe(capture));
+                let ended = catch_unwind(AssertUnwindSafe(|| end_capture(&slices)));
+                match (outcome, ended) {
+                    (Ok(result), Ok(())) => result,
+                    (Err(payload), _) | (_, Err(payload)) => {
+                        cancel.cancel();
+                        resume_unwind(payload);
+                    }
+                }
+            } else {
+                capture()
+            };
             let end_states = slices.iter().try_for_each(|slice| {
                 capture_tx
                     .send(SessionEvent::SliceState(
