@@ -21,7 +21,7 @@ lists local results by PR number. See [next](#next) for work in progress.
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112), [#116](https://github.com/EdmundLimBoEn/tdigi/pull/116), [#121](https://github.com/EdmundLimBoEn/tdigi/pull/121), [#125](https://github.com/EdmundLimBoEn/tdigi/pull/125), [#128](https://github.com/EdmundLimBoEn/tdigi/pull/128), [#129](https://github.com/EdmundLimBoEn/tdigi/pull/129), [#130](https://github.com/EdmundLimBoEn/tdigi/pull/130), [#134](https://github.com/EdmundLimBoEn/tdigi/pull/134), [#148](https://github.com/EdmundLimBoEn/tdigi/pull/148), [#149](https://github.com/EdmundLimBoEn/tdigi/pull/149), [#151](https://github.com/EdmundLimBoEn/tdigi/pull/151), [#152](https://github.com/EdmundLimBoEn/tdigi/pull/152), [#155](https://github.com/EdmundLimBoEn/tdigi/pull/155), [#156](https://github.com/EdmundLimBoEn/tdigi/pull/156), [#157](https://github.com/EdmundLimBoEn/tdigi/pull/157), [#161](https://github.com/EdmundLimBoEn/tdigi/pull/161) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113), [#119](https://github.com/EdmundLimBoEn/tdigi/pull/119), [#160](https://github.com/EdmundLimBoEn/tdigi/pull/160), [#163](https://github.com/EdmundLimBoEn/tdigi/pull/163) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100), [#135](https://github.com/EdmundLimBoEn/tdigi/pull/135), [#150](https://github.com/EdmundLimBoEn/tdigi/pull/150) |
-| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120), [#123](https://github.com/EdmundLimBoEn/tdigi/pull/123), [#126](https://github.com/EdmundLimBoEn/tdigi/pull/126), [#127](https://github.com/EdmundLimBoEn/tdigi/pull/127), [#136](https://github.com/EdmundLimBoEn/tdigi/pull/136), [#158](https://github.com/EdmundLimBoEn/tdigi/pull/158), [#162](https://github.com/EdmundLimBoEn/tdigi/pull/162) |
+| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120), [#123](https://github.com/EdmundLimBoEn/tdigi/pull/123), [#126](https://github.com/EdmundLimBoEn/tdigi/pull/126), [#127](https://github.com/EdmundLimBoEn/tdigi/pull/127), [#136](https://github.com/EdmundLimBoEn/tdigi/pull/136), [#158](https://github.com/EdmundLimBoEn/tdigi/pull/158), [#162](https://github.com/EdmundLimBoEn/tdigi/pull/162), [#164](https://github.com/EdmundLimBoEn/tdigi/pull/164) |
 
 ### When combining changes
 
@@ -136,8 +136,8 @@ branches. No PRs have been merged.
 
 #### File conflicts in the published branches
 
-Checked 5,995 pairs across the 110 code PRs through #161 on 20 December.
-Git reported 80 conflicting pairs. Only documentation conflicted in 7.
+Checked 6,328 pairs across the 113 code PRs through #164 on 20 December.
+Git reported 94 conflicting pairs. Only documentation conflicted in 8.
 The table lists each pair against every affected file. Changes in disjoint
 paths were skipped. A clean text result still needs a build and a behavior
 check. This used temporary Git objects and left all branches unchanged.
@@ -152,13 +152,13 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-app/src/controller/picker_tests.rs` | #71 + #127 |
 | `crates/tdigi-app/src/transmit_audio.rs` | #140 + #146 |
 | `crates/tdigi-app/src/transmit_session.rs` | #133 + #153, #145 + #154, #153 + #154 |
-| `crates/tdigi-app/src/wsjtx_udp.rs` | #69 + #89, #69 + #126, #89 + #126 |
+| `crates/tdigi-app/src/wsjtx_udp.rs` | #69 + #89, #69 + #126, #69 + #162, #89 + #126, #89 + #162, #126 + #162 |
 | `crates/tdigi-app/tests/transmit.test.mjs` | #133 + #153, #133 + #154, #153 + #154 |
 | `crates/tdigi-app/ui/ipc.js` | #133 + #153 |
 | `crates/tdigi-app/ui/transmit.js` | #133 + #153, #133 + #154, #153 + #154 |
 | `crates/tdigi-cli/Cargo.toml` | #64 + #119 |
-| `crates/tdigi-cli/src/main.rs` | #55 + #93, #55 + #99, #55 + #119, #55 + #160, #64 + #160, #70 + #81, #70 + #99, #70 + #119, #70 + #160, #81 + #93, #81 + #99, #81 + #119, #93 + #160, #99 + #119 |
-| `crates/tdigi-core/src/awards.rs` | #58 + #101 |
+| `crates/tdigi-cli/src/main.rs` | #55 + #93, #55 + #99, #55 + #119, #55 + #160, #55 + #163, #64 + #160, #64 + #163, #70 + #81, #70 + #99, #70 + #119, #70 + #160, #81 + #93, #81 + #99, #81 + #119, #81 + #163, #93 + #160, #93 + #163, #99 + #119, #99 + #163, #119 + #163, #160 + #163 |
+| `crates/tdigi-core/src/awards.rs` | #58 + #101, #58 + #164, #101 + #164, #136 + #164 |
 | `crates/tdigi-core/src/civ.rs` | #52 + #137, #52 + #142, #52 + #147, #137 + #147, #142 + #147 |
 | `crates/tdigi-core/src/decoder.rs` | #105 + #112, #105 + #155 |
 | `crates/tdigi-core/src/js8.rs` | #67 + #70, #67 + #105, #70 + #105, #105 + #155 |
@@ -176,6 +176,7 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-core/src/source/multi_kiwi/tests.rs` | #74 + #80, #77 + #80 |
 | `crates/tdigi-core/src/transmit/controller.rs` | #56 + #131, #131 + #138 |
 | `crates/tdigi-core/src/wsjt_udp/broadcast.rs` | #55 + #69, #55 + #115 |
+| `docs/M1.md` | #113 + #163 |
 | `docs/NEW-STRINGS.md` | #83 + #137, #105 + #151, #105 + #155, #125 + #132, #151 + #155 |
 | `docs/SETTINGS.md` | #69 + #89, #69 + #126, #89 + #126, #100 + #139, #100 + #149, #139 + #149 |
 | `docs/WEBSDR.md` | #74 + #152 |
@@ -189,7 +190,7 @@ that already exist against main at `7a47238`.
 | Other PR | File | Conflict against main | Affected Astra PRs |
 | --- | --- | --- | --- |
 | #45 | `crates/tdigi-app/src/discovery.rs` | New | #112 |
-| #26 | `docs/NEW-STRINGS.md` | Already present | #57, #74, #83, #85, #88, #137, #144, #160 |
+| #26 | `docs/NEW-STRINGS.md` | Already present | #57, #74, #83, #85, #88, #137, #144, #160, #163, #164 |
 | #29 | `crates/tdigi-core/src/radio/audio_input.rs` | Already present | #57, #86, #143, #147 |
 | #29 | `crates/tdigi-core/src/source/kiwi.rs` | Already present | #59 |
 | #29 | `docs/NEW-STRINGS.md` | Already present | #52, #55, #62, #64, #69, #89, #126, #138, #154 |
@@ -354,6 +355,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#161 SoapySDR settling timeout](https://github.com/EdmundLimBoEn/tdigi/pull/161) | `7a47238` | 370 | 306 / 63 / 378 | The virtual driver passed 12 extra cases including startup, retune, overflow, late errors and cancellation. |
 | [#162 WSJT-X multicast scope](https://github.com/EdmundLimBoEn/tdigi/pull/162) | `7a47238` | 372 | 306 / 65 / 380 | Retiring IDs retain their original TTL across a settings change. All 16 kernel socket checks passed with packets redirected to loopback. |
 | [#163 CLI receiver status](https://github.com/EdmundLimBoEn/tdigi/pull/163) | `7a47238` | 377 | 313 / 63 / 385 | Added opt-in live and replay status on stderr. A loopback reconnect reached epoch 2 and reported the failed decode once. |
+| [#164 ADIF submode names and Olivia profiles](https://github.com/EdmundLimBoEn/tdigi/pull/164) | `7a47238` | 374 | 310 / 63 / 382 | All 22 standard names passed. Logged ADIF round trips distinguish both Olivia profiles. Rejected 3,940 malformed cases. |
 
 ## Progress
 
@@ -2272,7 +2274,9 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **20 Dec, multi-receiver presets.** The original 80 m preset connected at 12 kHz after requesting 24 kHz. It tuned 3,574,000 Hz, leaving the FT4 dial 1 kHz below the filter. The reconnect repeated that choice while CW stayed connected. A wider actual rate could also omit a valid FT4 channel. I will extend the unpublished negotiated-rate fix to cover both paths and preserve explicit receiver layouts.
 - **20 Dec, reconnect display.** A loopback receiver changed from 12 to 24 kHz while the consumer was busy. The last 12 kHz spectrum arrived under the new Connected status. A separate canvas test found two old rows after a reconnect. Testing ordered status and spectrum delivery and clearing history for just the reconnected receiver.
 - **20 Dec, desktop Stop.** With stderr full, a synthetic desktop diagnostic held the settings and session lock. Closing the pipe instead panicked and poisoned the lock. A bounded diagnostic writer is under test. [#160](https://github.com/EdmundLimBoEn/tdigi/pull/160) covers the CLI, and its ten hosted checks passed.
+- **20 Dec, profile-specific logbook entries.** [#164](https://github.com/EdmundLimBoEn/tdigi/pull/164) rejects incompatible mode and submode pairs before updating a stored contact. WSJT-X type 5 keeps the parent mode and type 12 records the profile. Retain both lookups when integrating the index optimization in #136.
+- **20 Dec, live 80 m reproduction.** At the correct 12 kHz setting the real `jt9` decoded both FT4 signals and FT8. With the same server samples but a 24 kHz requested rate, main missed the 600 Hz `CQ K2ABC FN31` because its dial was outside the filter. All three slots completed, with no dropped slots or digital events. The reconnect display correction passed 30 repeated socket trials and five canvas comparisons.
 
 ## Next
 
-Finish the Olivia import checks, verify the simulated settings writer and JS8 opt-out, and test receiver-specific preset recalculation across multi-Kiwi reconnects.
+Finish custom Kiwi filter verification, check conflicting ADIF contact locations and JS8 exclusions, and validate desktop Stop against stalled logging.
