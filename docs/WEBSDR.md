@@ -20,6 +20,8 @@ For `kind: kiwi`, only the default pair `low_cut_hz: -5000` and `high_cut_hz: 50
 
 CW and text presets keep zero offset when possible. TDIGI shifts the IQ center as needed to cover the CW search window (350–1100 Hz), RTTY tones (1415 and 1585 Hz), Olivia channel (1250–1750 Hz) or PSK31 carrier (1500 Hz) above the selected RF dial. Explicit plans keep their specified centers and offsets.
 
+For automatic band presets with the default IQ cuts, the desktop and `tdigi m1 live` use each receiver's negotiated rate to choose the center and the modes that fit. A reconnect recalculates only that receiver. The requested plan must pass validation and have an enabled primary slice before connecting. Working Frequencies and mode exclusions still apply. Existing slices take priority over new companions. When a wider passband adds no active dial, the receiver stays at the confirmed center. When a wider receiver adds FT8 or FT4 to a JS8-only plan, TDIGI skips those additional modes if it cannot find an executable `jt9`. A plan that already required `jt9` still needs it. If the center changes, decoding waits for confirmation. The desktop shows the live slices and offsets. The CLI prints adjusted offsets for a single receiver. Explicit plans and fixed custom cuts keep the original center and offsets, which must still fit the connected rate. The saved profile stays unchanged.
+
 For a manual 85-second check on an authorized receiver, run `cargo run --release -p tdigi-core --example kiwi-live -- HOST:8073 /path/to/jt9`. Automated tests use loopback receivers.
 
 OpenWebRX remains deferred. Its socket carries demodulated audio and needs a path outside `UsbSlice`. OpenWebRX+ `mod=iq` is also deferred.

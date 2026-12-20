@@ -328,6 +328,42 @@ decode: {hidden_modes: [JS8Call]}
     }
     assert_eq!(fs::read_to_string(&profile).unwrap(), yaml);
 
+    // On 80 m JS8 only fits after a wider handshake. Its missing helpers
+    // must not force a new tune or lose either confirmed FT decoder.
+    struct Wide;
+    impl tdigi_core::source::IqSource for Wide {
+        fn info(&self) -> tdigi_core::source::SourceInfo {
+            tdigi_core::source::SourceInfo {
+                rate_hz: 24_000,
+                rf_center_hz: 3_572_000,
+                start_utc: time::OffsetDateTime::UNIX_EPOCH,
+            }
+        }
+
+        fn read_block(
+            &mut self,
+            _: &tdigi_core::Cancel,
+        ) -> tdigi_core::Result<Option<tdigi_core::source::IqBlock>> {
+            panic!("planning must not read audio")
+        }
+    }
+    let wider = yaml
+        .replace("meters: 40", "meters: 80")
+        .replace("7077000", "3572000");
+    fs::write(&profile, wider).unwrap();
+    let mut plan = restore(false).unwrap();
+    let initial = [(Mode::Ft8, 3_573_000), (Mode::Ft4, 3_568_000)];
+    assert_eq!(dials(plan.clone()), initial);
+    assert!(
+        plan.apply_kiwi_rate(
+            &mut Wide,
+            &std::env::current_exe().unwrap(),
+            &tdigi_core::Cancel::new()
+        )
+        .unwrap()
+    );
+    assert_eq!(dials(plan), initial);
+
     // The 60 m preset has no JS8 dial to restore.
     let no_js8 = yaml
         .replace("meters: 40", "meters: 60")

@@ -2610,6 +2610,62 @@ fn multi_kiwi_picker_preserves_one_band_and_requires_shared_slot_opt_in() {
 }
 
 #[test]
+fn multi_kiwi_reconnect_replaces_only_the_connected_receivers_decoders() {
+    use tdigi_core::{config::Slice, decoder::Mode};
+
+    let controller = Controller::default();
+    let selected = controller.select_source(0, kiwi_selection(true)).unwrap();
+    let saved = selected.requested.unwrap();
+    let secondary = saved.slices.last().unwrap();
+    assert_eq!(secondary.name, "kiwi2-cw");
+    let mut state = controller.status();
+    state.begin_multi_kiwi(saved.clone(), None, PathBuf::new());
+    let connect = |attempt, center_hz, modes: &[(Mode, i64)]| KiwiSliceStatus {
+        id: 0,
+        receiver: "wss://first.invalid".into(),
+        center_hz,
+        rate_hz: 20_250,
+        phase: ConnectionPhase::Connected,
+        attempt,
+        retry_in_ms: None,
+        error: None,
+        negotiated_slices: modes
+            .iter()
+            .map(|&(mode, offset_hz)| Slice {
+                name: format!("kiwi1-{}", mode.to_string().to_ascii_lowercase()),
+                mode,
+                offset_hz,
+                decoder: mode.decoder_name().into(),
+            })
+            .collect(),
+    };
+    state.update_kiwi_slice(connect(1, 14_075_500, &[(Mode::Ft8, -1_500)]));
+    let live = state.session_requested.as_ref().unwrap();
+    assert_eq!(live.slices.len(), 2);
+    assert_eq!(live.slices[0].name, "kiwi1-ft8");
+    assert!(live.slices[0].decoder_available);
+    assert_eq!(live.slices[1].dial_hz, secondary.dial_hz);
+    assert!(!live.slices[1].decoder_available);
+    state.update_kiwi_slice(connect(
+        2,
+        14_078_500,
+        &[(Mode::Ft8, -4_500), (Mode::Ft4, 1_500)],
+    ));
+    state.update_kiwi_slice(connect(1, 14_075_500, &[(Mode::Ft8, -1_500)]));
+    let live = state.session_requested.as_ref().unwrap();
+    let effective = state.effective.unwrap();
+    assert_eq!(
+        (effective.center_hz, effective.offset_hz, effective.dial_hz),
+        (14_078_500, -4_500, 14_074_000)
+    );
+    assert_eq!(live.slices.len(), 3);
+    assert_eq!(live.slices[1].dial_hz, 14_080_000);
+    assert!(live.slices[1].decoder_available);
+    assert_eq!(live.slices[2].name, secondary.name);
+    assert_eq!(serde_json::json!(state.requested), serde_json::json!(saved));
+}
+
+#[test]
 fn multi_kiwi_readout_follows_only_current_primary_connections() {
     use ConnectionPhase::{Connected, Connecting, Dropped, Reconnecting, TooBusy};
 
@@ -2658,6 +2714,7 @@ fn multi_kiwi_readout_follows_only_current_primary_connections() {
             rate_hz,
             phase,
             attempt,
+            negotiated_slices: Vec::new(),
             retry_in_ms: None,
             error: None,
         });
