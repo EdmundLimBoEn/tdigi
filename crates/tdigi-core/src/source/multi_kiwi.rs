@@ -237,7 +237,13 @@ impl MultiKiwiSource {
                                 KiwiIqSource::connect(plan.receiver.clone(), &attempt)?;
                             let mut resolved;
                             let slices = if let Some(preset) = preset {
-                                resolved = preset.apply(id, &mut source, &attempt)?;
+                                resolved = preset.apply(
+                                    id,
+                                    &mut source,
+                                    &plan.slices,
+                                    decoder,
+                                    &attempt,
+                                )?;
                                 prefix_slices(id, &mut resolved);
                                 &resolved
                             } else {

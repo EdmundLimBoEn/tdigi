@@ -460,7 +460,12 @@ impl Config {
     }
 
     /// Replan a single Kiwi preset at the connected rate before starting a session.
-    pub fn apply_kiwi_rate(&mut self, source: &mut dyn IqSource, cancel: &Cancel) -> Result<bool> {
+    pub fn apply_kiwi_rate(
+        &mut self,
+        source: &mut dyn IqSource,
+        jt9: &Path,
+        cancel: &Cancel,
+    ) -> Result<bool> {
         let Some(preset) = &self.kiwi_preset else {
             return Ok(false);
         };
@@ -476,7 +481,7 @@ impl Config {
         if *rate == source.info().rate_hz || !extra_slices.is_empty() {
             return Ok(false);
         }
-        self.slices = preset.apply(0, source, cancel)?;
+        self.slices = preset.apply(0, source, &self.slices, jt9, cancel)?;
         *rate = source.info().rate_hz;
         *freq_hz = source.info().rf_center_hz;
         Ok(true)

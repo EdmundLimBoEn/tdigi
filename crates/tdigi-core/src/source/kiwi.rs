@@ -1600,7 +1600,10 @@ mod tests {
         let cancel = Cancel::new();
         let mut source = config::open_source(plan.source.clone(), &cancel).unwrap();
         plan.retain_modes(|mode| mode != Mode::Ft8).unwrap();
-        assert!(plan.apply_kiwi_rate(&mut *source, &cancel).unwrap());
+        assert!(
+            plan.apply_kiwi_rate(&mut *source, std::path::Path::new("jt9"), &cancel)
+                .unwrap()
+        );
         assert_eq!(plan.source.rate_and_center(), (12_000, 10_139_550));
         assert_eq!(plan.slices.len(), 1);
         let slice = &plan.slices[0];
@@ -1738,7 +1741,8 @@ mod tests {
         plan.retain_modes(|mode| mode != Mode::Ft4).unwrap();
         let cancel = Cancel::new();
         let mut source = config::open_source(plan.source.clone(), &cancel).unwrap();
-        plan.apply_kiwi_rate(&mut *source, &cancel).unwrap();
+        plan.apply_kiwi_rate(&mut *source, std::path::Path::new("jt9"), &cancel)
+            .unwrap();
         assert_eq!(source.info().rate_hz, 20_250);
         assert_eq!(source.info().rf_center_hz, 14_077_000);
         assert_eq!(plan.slices.len(), 1);

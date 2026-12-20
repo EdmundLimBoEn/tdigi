@@ -481,7 +481,7 @@ pub(crate) struct KiwiPreset {
 }
 
 impl KiwiPreset {
-    fn slices(&self, id: usize, rate: u32) -> Result<(i64, Vec<Slice>)> {
+    fn slices(&self, id: usize, rate: u32, preferred: &[Slice]) -> Result<(i64, Vec<Slice>)> {
         let focus = if id == 0 {
             self.focus
         } else {
@@ -492,7 +492,7 @@ impl KiwiPreset {
                     .ok_or("Choose a mode for each receiver slice.")?,
             )
         };
-        Settings::kiwi_from_rows(self.meters, focus, rate, self.js8, &self.rows)
+        Settings::kiwi_from_rows(self.meters, focus, rate, self.js8, &self.rows, preferred)
     }
 
     pub(crate) fn retain_modes(
@@ -514,15 +514,37 @@ impl KiwiPreset {
         }
     }
 
+    fn negotiated(
+        &self,
+        id: usize,
+        rate: u32,
+        requested: &[Slice],
+        jt9: &Path,
+    ) -> Result<(i64, Vec<Slice>)> {
+        let (center, mut slices) = self.slices(id, rate, requested)?;
+        slices.retain(|slice| DecodeSettings::mode_visible(&self.hidden_modes, slice.mode));
+        // A newly available FT companion must not make a JS8-only receiver
+        // depend on jt9. Keep required FT slices so setup reports a missing decoder.
+        if !requested.iter().any(|s| s.mode.is_jt9())
+            && slices.iter().any(|s| s.mode.is_jt9())
+            && slices.iter().any(|s| !s.mode.is_jt9())
+            && crate::decoder::resolve_executable(jt9).is_err()
+        {
+            slices.retain(|s| !s.mode.is_jt9());
+        }
+        Ok((center, slices))
+    }
+
     pub(crate) fn apply(
         &self,
         id: usize,
         source: &mut dyn crate::source::IqSource,
+        requested: &[Slice],
+        jt9: &Path,
         cancel: &crate::Cancel,
     ) -> Result<Vec<Slice>> {
         let info = source.info();
-        let (center, mut slices) = self.slices(id, info.rate_hz)?;
-        slices.retain(|slice| DecodeSettings::mode_visible(&self.hidden_modes, slice.mode));
+        let (center, slices) = self.negotiated(id, info.rate_hz, requested, jt9)?;
         if slices.is_empty() {
             return Err("No enabled decoder slices remain".into());
         }
@@ -754,7 +776,7 @@ impl Settings {
         js8: bool,
     ) -> Result<(i64, Vec<Slice>)> {
         let rows = self.effective_rows(self.station.iaru_region, meters);
-        Self::kiwi_from_rows(meters, focus, rate, js8, &rows)
+        Self::kiwi_from_rows(meters, focus, rate, js8, &rows, &[])
     }
 
     fn kiwi_from_rows(
@@ -763,6 +785,7 @@ impl Settings {
         rate: u32,
         js8: bool,
         rows: &[WorkingFrequency],
+        preferred: &[Slice],
     ) -> Result<(i64, Vec<Slice>)> {
         let band = bands::preset(meters).ok_or("Unknown band preset")?;
         let dial = |mode, fallback| match rows.iter().find(|row| row.mode == mode) {
@@ -775,7 +798,7 @@ impl Settings {
         let focus = focus
             .or_else(|| ft8.map(|_| Mode::Ft8))
             .unwrap_or(Mode::Ft4);
-        let digital = [
+        let mut digital = [
             (Mode::Ft8, ft8, "ft8", "jt9"),
             (Mode::Ft4, ft4, "ft4", "jt9"),
             (Mode::Js8, js, "js8", "js8call"),
@@ -819,6 +842,9 @@ impl Settings {
         let width = |mode| if mode == Mode::Js8 { 2000 } else { 3000 };
         let mut high = primary + width(focus);
         let mut slices = Vec::new();
+        // Pack requested slices before new companions. Otherwise widening a
+        // filter can let an excluded dial displace a working JS8 decoder.
+        digital.sort_by_key(|(mode, ..)| !preferred.iter().any(|s| s.mode == *mode));
         for (mode, freq, name, decoder) in digital {
             let Some(freq) = freq else { continue };
             let next_low = low.min(freq);
@@ -876,7 +902,7 @@ impl Settings {
                     js8: crate::js8::available(),
                     hidden_modes: self.decode.hidden_modes.clone(),
                 };
-                let (center, slices) = preset.slices(0, *rate)?;
+                let (center, slices) = preset.slices(0, *rate, &[])?;
                 *freq_hz = center;
                 for extra in extra_slices.iter_mut() {
                     let focus = extra
@@ -885,7 +911,7 @@ impl Settings {
                         .ok_or("Choose a mode for each receiver slice.")?
                         .mode;
                     preset.extra_foci.push(focus);
-                    let (center, slices) = preset.slices(preset.extra_foci.len(), 12_000)?;
+                    let (center, slices) = preset.slices(preset.extra_foci.len(), 12_000, &[])?;
                     extra.center_hz = center;
                     extra.slices = slices;
                 }
@@ -1651,9 +1677,84 @@ receive_plan:
         assert_eq!(extra_slices[0].slices.len(), 1);
         assert_eq!(extra_slices[0].slices[0].mode, Mode::Ft8);
         // The first dial anchors the next passband even when only its companion is visible.
-        let (center, dials) = plan.kiwi_preset.unwrap().slices(1, 20_250).unwrap();
+        let (center, dials) = plan.kiwi_preset.unwrap().slices(1, 20_250, &[]).unwrap();
         assert_eq!(center + dials[0].offset_hz, 14_080_000);
         assert_eq!(center + dials[1].offset_hz, 14_074_000);
+    }
+
+    #[test]
+    fn negotiated_kiwi_preset_keeps_js8_when_disabled_ft4_becomes_wide_enough() {
+        let mut settings = Settings::default();
+        settings.working_frequencies.push(WorkingFrequency {
+            region: 3,
+            meters: 30,
+            mode: Mode::Ft4,
+            dial_hz: 10_146_000,
+            enabled: true,
+        });
+        let mut preset = KiwiPreset {
+            meters: 30,
+            focus: Some(Mode::Ft8),
+            extra_foci: vec![],
+            rows: settings.effective_rows(3, 30),
+            js8: true,
+            hidden_modes: vec![Mode::Ft4],
+        };
+        let (_, mut initial) = settings
+            .kiwi_slices(30, preset.focus, 12_000, true)
+            .unwrap();
+        let executable = std::env::current_exe().unwrap();
+        for hide_ft8 in [false, true] {
+            if hide_ft8 {
+                preset.hidden_modes.push(Mode::Ft8);
+                initial.retain(|s| s.mode != Mode::Ft8);
+            }
+            let (center, planned) = preset.negotiated(0, 20_250, &initial, &executable).unwrap();
+            let dials: Vec<_> = planned
+                .iter()
+                .map(|s| (s.mode, center + s.offset_hz))
+                .collect();
+            assert_eq!(dials.last(), Some(&(Mode::Js8, 10_130_000)));
+            assert_eq!(dials.len(), if hide_ft8 { 1 } else { 2 });
+            if !hide_ft8 {
+                assert_eq!(dials[0], (Mode::Ft8, 10_136_000));
+            }
+        }
+    }
+
+    #[test]
+    fn negotiated_kiwi_preset_can_add_ft4_without_making_jt9_mandatory_for_js8() {
+        let settings = Settings::default();
+        let preset = KiwiPreset {
+            meters: 30,
+            focus: Some(Mode::Js8),
+            extra_foci: vec![],
+            rows: settings.effective_rows(3, 30),
+            js8: true,
+            hidden_modes: vec![Mode::Ft8],
+        };
+        let (_, mut initial) = settings
+            .kiwi_slices(30, preset.focus, 12_000, true)
+            .unwrap();
+        initial.retain(|s| s.mode != Mode::Ft8);
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("absent-jt9");
+        let (center, only) = preset.negotiated(0, 20_250, &initial, &missing).unwrap();
+        assert_eq!(only.len(), 1);
+        assert_eq!(
+            (only[0].mode, center + only[0].offset_hz),
+            (Mode::Js8, 10_130_000)
+        );
+
+        let executable = std::env::current_exe().unwrap();
+        let (center, both) = preset.negotiated(0, 20_250, &initial, &executable).unwrap();
+        assert_eq!(both.len(), 2);
+        assert_eq!(
+            (both[1].mode, center + both[1].offset_hz),
+            (Mode::Ft4, 10_140_000)
+        );
+        let (_, required) = preset.negotiated(0, 20_250, &both, &missing).unwrap();
+        assert!(required.iter().any(|s| s.mode == Mode::Ft4));
     }
 
     #[test]

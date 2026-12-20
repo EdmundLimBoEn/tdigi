@@ -1,5 +1,8 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
@@ -302,9 +305,9 @@ fn log_slices(slices: &[Slice]) {
     }
 }
 
-fn open_receiver(config: &mut Config, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+fn open_receiver(config: &mut Config, jt9: &Path, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
     let mut source = open_source(config.source.clone(), cancel)?;
-    if config.apply_kiwi_rate(&mut *source, cancel)? {
+    if config.apply_kiwi_rate(&mut *source, jt9, cancel)? {
         let (rate, center) = config.source.rate_and_center();
         eprintln!("KiwiSDR negotiated {rate} Hz. Using RF center {center} Hz.");
         log_slices(&config.slices);
@@ -435,7 +438,7 @@ fn run(cli: Cli) -> Result<()> {
         eprintln!("{stats:?}");
         return Ok(());
     }
-    let stats = match open_receiver(&mut config, &cancel) {
+    let stats = match open_receiver(&mut config, &jt9, &cancel) {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
         Ok(source) => {
