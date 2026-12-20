@@ -25,6 +25,12 @@ For example, selecting the radio at 14.074 MHz on the default 20 m plan
 receives FT8. Tune to 14.080 MHz and select the source again to receive
 FT4. Explicit audio slices still require zero offset.
 
+If a live band change fails during receiver readback, you can retry the
+requested band. Saving station preferences or turning off PSK Reporter
+keeps the previous receiver and receive plan in `config.yaml`. Reload Settings
+restores that saved receiver. To remember the new band, explicitly apply
+the receiver settings or make a successful band change.
+
 Write switches as YAML booleans, for example `enabled: false`. Older
 versions also accepted quoted text for some switches. If a hand-edited
 profile fails to load, remove the quotes around `true` or `false`.

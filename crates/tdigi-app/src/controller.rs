@@ -512,6 +512,7 @@ struct Inner {
     writing_settings: bool,
     startup_done: bool,
     pending_band: Option<(Applied, Settings, Arc<OnceLock<PathBuf>>)>,
+    failed_retune: bool,
     decoder_resource: PathBuf,
     decoder_fallback: Option<PathBuf>,
     verify_replay: bool,
@@ -560,8 +561,17 @@ impl Inner {
             Err(error) => return Err(settings_error(error)),
         };
         self.settings = candidate;
+        self.failed_retune = false;
         self.configure_reporter()?;
         Ok(warning)
+    }
+
+    fn retain_failed_retune(&mut self) {
+        if let Some((plan, candidate, _)) = self.pending_band.take() {
+            self.settings = candidate;
+            self.failed_retune = true;
+            self.apply(plan);
+        }
     }
 
     fn revoke_reporting(&mut self) -> Result<(), CommandError> {
@@ -696,6 +706,19 @@ pub struct Updates {
     pub records: Vec<Arc<Record>>,
     pub spectrum: Option<Arc<SpectrumFrame>>,
     pub spectrum_frames: Vec<Arc<SpectrumFrame>>,
+}
+
+fn save_preferences(
+    file: &mut SettingsFile,
+    mut candidate: Settings,
+    failed_retune: bool,
+) -> tdigi_core::Result<()> {
+    // A failed band stays editable for retry. Preference changes keep the saved receiver.
+    if failed_retune {
+        candidate.source = file.settings.source.clone();
+        candidate.receive_plan = file.settings.receive_plan.clone();
+    }
+    file.save(candidate)
 }
 
 fn no_selection() -> CommandError {
@@ -1227,8 +1250,9 @@ impl Controller {
             inner.revoke_reporting()?;
         }
         let candidate = inner.settings.clone();
+        let failed_retune = inner.failed_retune;
         if let Some(file) = &mut inner.settings_file {
-            file.save(candidate).map_err(settings_error)?;
+            save_preferences(file, candidate, failed_retune).map_err(settings_error)?;
         } else if inner.settings_path.is_some() {
             return Err(settings_error(
                 inner
@@ -1281,6 +1305,7 @@ impl Controller {
         inner.settings_file = Some(file);
         inner.settings_error = None;
         inner.settings = candidate;
+        inner.failed_retune = false;
         inner.configure_reporter()?;
         if let Some(plan) = applied {
             inner.apply(plan);
@@ -1383,13 +1408,17 @@ impl Controller {
         // while the filesystem performs durable replacement.
         inner.probe = Some(Cancel::new());
         let revocation = inner.reporter_revocation;
+        let failed_retune = inner.failed_retune;
         inner.writing_settings = true;
         let mut file = inner.settings_file.take();
         drop(inner);
         before_write();
-        let mut result = file
-            .as_mut()
-            .map_or(Ok(()), |file| file.save(candidate.clone()));
+        let mut save = |settings: &Settings| {
+            file.as_mut().map_or(Ok(()), |file| {
+                save_preferences(file, settings.clone(), failed_retune)
+            })
+        };
+        let mut result = save(&candidate);
         let committed = result.is_ok()
             || result
                 .as_ref()
@@ -1398,14 +1427,11 @@ impl Controller {
         if committed && revocation != inner.reporter_revocation {
             // A revoke arriving during the write wins over that write.
             candidate.reporting.psk_reporter.revoke();
-            result = file
-                .as_mut()
-                .map_or(Ok(()), |file| file.save(candidate.clone()));
+            result = save(&candidate);
         }
         if !committed
             && revocation != inner.reporter_revocation
-            && let Some(file) = &mut file
-            && let Err(error) = file.save(inner.settings.clone())
+            && let Err(error) = save(&inner.settings)
         {
             inner.state.last_error = Some(settings_error(format!(
                 "PSK Reporter disabled locally; settings not saved: {error}"
@@ -1752,6 +1778,7 @@ impl Controller {
         match SettingsFile::load_desktop(&settings_path, None) {
             Ok(file) => {
                 inner.settings = file.settings.clone();
+                inner.failed_retune = false;
                 inner.settings_file = Some(file);
                 if let Err(e) = inner.configure_reporter() {
                     inner.settings_error = Some(e.message);
@@ -1919,13 +1946,8 @@ impl Controller {
             }
             inner.next_progress = None;
             let stopping = inner.state.phase == Phase::Stopping;
-            if result.is_err()
-                && !stopping
-                && let Some((plan, candidate, _)) = inner.pending_band.take()
-            {
-                // Keep the attempted band editable without persisting unverified readback.
-                inner.settings = candidate;
-                inner.apply(plan);
+            if result.is_err() && !stopping {
+                inner.retain_failed_retune();
             }
             let state = &mut inner.state;
             state.sequence += 1;
@@ -1993,6 +2015,7 @@ impl Controller {
                 }
                 let (plan, candidate) = select_runtime(&inner.settings, plan)?;
                 inner.settings = candidate;
+                inner.failed_retune = false;
                 inner.configure_reporter()?;
                 inner.apply(plan.clone());
                 inner.state.session_requested = inner.state.requested.clone();
@@ -2227,6 +2250,7 @@ impl Controller {
                             Err(error) => Some(error),
                         };
                         inner.settings = candidate;
+                        inner.failed_retune = false;
                         inner.apply(plan);
                         let state = &mut inner.state;
                         state.session_requested = state.requested.clone();
