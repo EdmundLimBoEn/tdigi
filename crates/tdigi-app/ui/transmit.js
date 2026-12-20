@@ -42,6 +42,7 @@ export class TransmitControls {
   }
 
   render(status) {
+    this.requestEpoch = status.requestEpoch;
     this.pollFast = Boolean(status.armed || status.active || status.watchdogArmed);
     const key = JSON.stringify([status, this.stopError]);
     if (key === this.renderKey) return;
@@ -52,12 +53,28 @@ export class TransmitControls {
         if (banner) banner.hidden = Boolean(status.armed || status.active);
       }
       const arm = document.getElementById("tx-arm");
-      if (arm) arm.disabled = !status.hotkeyReady || status.active || status.armed;
+      if (arm) arm.disabled = typeof status.requestEpoch !== "string" || !status.hotkeyReady
+        || status.active || status.armed;
     }
     this.state.textContent = this.stopError ? TX_TEXT.releaseUnconfirmed
       : !status.hotkeyReady && !status.active ? TX_TEXT.hotkeyUnavailable : status.armed ? TX_TEXT.armed : status.state;
     this.watchdog.textContent = status.watchdogArmed
       ? TX_TEXT.watchdogArmed : TX_TEXT.watchdogIdle;
+  }
+
+  async arm(expectedRevision, mode, confirm) {
+    const expectedEpoch = this.requestEpoch;
+    const current = () => expectedEpoch === this.requestEpoch && !this.stopping && !this.stopError;
+    if (typeof expectedEpoch !== "string" || this.stopping || this.stopError) return;
+    if (!confirm() || !current()) return;
+    try {
+      const status = await this.invoke("tx_arm", {expectedRevision, expectedEpoch, mode, licensed: true});
+      if (current()) this.render(status);
+    } catch (_) {
+      // A lost response can trigger a second delivery after the first succeeded.
+      if (current()) await this.refresh();
+      if (current()) this.state.textContent = TX_TEXT.armRequired;
+    }
   }
 
   async refresh() {

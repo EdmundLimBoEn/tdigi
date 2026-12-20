@@ -43,6 +43,36 @@ test("an unconfirmed stop is not hidden by a later status refresh", async () => 
   assert.equal(state.textContent, TX_TEXT.idle);
 });
 
+test("a lost Arm response cannot restore permission after Stop or hide a successful Arm", async () => {
+  for (const stop of [false, true]) {
+    const initial = "9007199254740993";
+    let applied = false, epoch = BigInt(initial);
+    const state = {};
+    const controls = new TransmitControls(async (command, request) => {
+      if (command === "tx_arm") {
+        if (request?.licensed && request.expectedRevision === 7 && request.expectedEpoch === String(epoch)) {
+          applied = true;
+          epoch++;
+        }
+        throw new Error("lost response");
+      }
+      return {active:false, armed:applied, requestEpoch:String(epoch), hotkeyReady:true, state:TX_TEXT.stopped};
+    }, state, {}, []);
+    await controls.refresh();
+    await controls.arm(7, "FT8", () => false);
+    assert.equal(applied, false);
+    await controls.arm(7, "FT8", () => {
+      if (stop) {
+        epoch++;
+        controls.render({active:false, armed:false, requestEpoch:String(epoch), hotkeyReady:true, state:TX_TEXT.stopped});
+      }
+      return true;
+    });
+    assert.equal(applied, !stop);
+    assert.equal(state.textContent, stop ? TX_TEXT.stopped : TX_TEXT.armed);
+  }
+});
+
 test("an old status response cannot undo a stop result", async () => {
   const state = {}, watchdog = {};
   let resolveOld;
@@ -79,7 +109,9 @@ test("SWL banner reflects the session rather than persisted configuration", () =
   try {
     const state = {}, watchdog = {};
     const controls = new TransmitControls(async () => {}, state, watchdog, []);
-    const idle = {active: false, armed: false, hotkeyReady: true, watchdogArmed: false, state: TX_TEXT.idle};
+    const idle = {active: false, armed: false, hotkeyReady: true, watchdogArmed: false, state: TX_TEXT.idle, requestEpoch: "0"};
+    controls.render({...idle, requestEpoch: undefined});
+    assert.equal(elements["tx-arm"].disabled, true);
     controls.render(idle);
     assert.equal(elements.swl.hidden, false);
     assert.equal(elements["swl-dialog"].hidden, false);

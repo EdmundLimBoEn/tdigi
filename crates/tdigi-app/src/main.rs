@@ -196,12 +196,13 @@ fn tx_arm(
     app: AppHandle,
     controller: State<'_, Controller>,
     expected_revision: u64,
+    expected_epoch: String,
     mode: tdigi_core::decoder::Mode,
     licensed: bool,
 ) -> Result<serde_json::Value, String> {
     #[cfg(feature = "audio-output")]
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
-        let (_configuration, epoch) = tx.request_guard();
+        let (_configuration, epoch) = tx.request_guard(&expected_epoch)?;
         let context = controller
             .transmit_context(expected_revision, mode)
             .map_err(|error| error.message)?;
@@ -209,7 +210,14 @@ fn tx_arm(
             .map_err(|error| error.to_string())?;
         return Ok(serde_json::to_value(tx.status()).expect("transmit status is serializable"));
     }
-    let _ = (app, controller, expected_revision, mode, licensed);
+    let _ = (
+        app,
+        controller,
+        expected_revision,
+        expected_epoch,
+        mode,
+        licensed,
+    );
     Err(tdigi_core::transmit::text::HOTKEY_UNAVAILABLE.into())
 }
 
@@ -218,12 +226,13 @@ fn tx_send(
     app: AppHandle,
     controller: State<'_, Controller>,
     expected_revision: u64,
+    expected_epoch: String,
     mode: tdigi_core::decoder::Mode,
     message: String,
 ) -> Result<serde_json::Value, String> {
     #[cfg(feature = "audio-output")]
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
-        let (_configuration, epoch) = tx.request_guard();
+        let (_configuration, epoch) = tx.request_guard(&expected_epoch)?;
         let context = controller
             .transmit_context(expected_revision, mode)
             .map_err(|error| error.message)?;
@@ -237,7 +246,14 @@ fn tx_send(
         })?;
         return Ok(serde_json::to_value(tx.status()).expect("transmit status is serializable"));
     }
-    let _ = (app, controller, expected_revision, mode, message);
+    let _ = (
+        app,
+        controller,
+        expected_revision,
+        expected_epoch,
+        mode,
+        message,
+    );
     Err(tdigi_core::transmit::text::HOTKEY_UNAVAILABLE.into())
 }
 
