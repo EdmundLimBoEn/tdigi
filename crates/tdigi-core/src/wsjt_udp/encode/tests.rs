@@ -165,6 +165,61 @@ fn decode_round_trips_through_the_independent_parser() {
 }
 
 #[test]
+fn ft4_decode_matches_qt_for_every_slot_in_a_utc_day() {
+    use crate::{decoder::Mode, wsjt_udp::parse_decode};
+
+    // Qt 6.4.2 QDataStream (Qt_5_2 and Qt_5_4), with float(-0.2) streamed as a double.
+    let mut qt = [
+        0xAD, 0xBC, 0xCB, 0xDA, 0, 0, 0, 2, 0, 0, 0, 2, // magic, schema, Decode
+        0, 0, 0, 6, 0xF0, 0x9F, 0x93, 0xBB, b'-', b'2', 1, // id, new
+        0, 0, 0x1D, 0x4C, 0xFF, 0xFF, 0xFF, 0xEF, // 00:00:07.500, -17
+        0xBF, 0xC9, 0x99, 0x99, 0xA0, 0, 0, 0, // delta time
+        0, 0, 4, 0xD2, 0, 0, 0, 1, b'+', // 1234 Hz, FT4
+        0, 0, 0, 13, b'C', b'Q', b' ', b'K', b'1', b'A', b'B', b'C', b' ', b'F', b'N', b'4', b'2',
+        0, 0, // low confidence, off air
+    ];
+    let mut instant = datetime!(2026-12-13 08:00 +08:00);
+    let period = time::Duration::nanoseconds(Mode::Ft4.period_nanos().try_into().unwrap());
+    for slot in 0..11_520_u32 {
+        let time_ms = slot * 7_500;
+        let low = slot & 2 != 0;
+        let off = slot & 4 != 0;
+        qt[23..27].copy_from_slice(&time_ms.to_be_bytes());
+        qt[65..].copy_from_slice(&[u8::from(low), u8::from(off)]);
+
+        let decode = Decode {
+            time_ms: ms_since_midnight(instant),
+            dt_s: f64::from(-0.2_f32),
+            mode: decode_symbol(Mode::Ft4).unwrap().into(),
+            message: "CQ K1ABC FN42".into(),
+            low_confidence: low,
+            off_air: off,
+            ..sample_decode()
+        };
+        let bytes = encode("📻-2", &Message::Decode(decode)).unwrap();
+        assert_eq!(bytes, qt, "slot {slot}");
+        for schema in [2_u32, 3] {
+            let mut packet = qt;
+            packet[4..8].copy_from_slice(&schema.to_be_bytes());
+            let parsed = parse_decode(&packet).unwrap().unwrap();
+            assert_eq!(parsed.schema, schema);
+            assert_eq!(parsed.id, "📻-2");
+            assert!(parsed.new);
+            assert_eq!(parsed.snr_db, -17);
+            assert_eq!(parsed.dt_s, f64::from(-0.2_f32));
+            assert_eq!(parsed.df_hz, 1234);
+            assert_eq!(parsed.message, "CQ K1ABC FN42");
+            assert_eq!(parsed.mode, Mode::Ft4);
+            assert_eq!(parsed.time_ms, time_ms, "slot {slot}, schema {schema}");
+            assert_eq!(parsed.low_confidence, Some(low));
+            assert_eq!(parsed.off_air, Some(off));
+        }
+        instant += period;
+    }
+    assert_eq!(ms_since_midnight(instant), 0);
+}
+
+#[test]
 fn decode_rejects_values_wsjtx_cannot_represent() {
     for decode in [
         Decode {
