@@ -1,6 +1,5 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{path::PathBuf, process::ExitCode};
-use tdigi_core::decoder::Depth;
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
@@ -46,7 +45,7 @@ struct Common {
     jt9: Option<PathBuf>,
     /// Set FT8/FT4 decode depth for this run only (fast, normal, or deep).
     #[arg(long, value_parser = parse_depth)]
-    depth: Option<Depth>,
+    depth: Option<tdigi_core::decoder::Depth>,
     #[arg(long)]
     rate: Option<u32>,
     #[arg(long)]
@@ -221,7 +220,8 @@ fn receiver_log(config: &RtlConfig, offset: i64) -> Result<String> {
     ))
 }
 
-fn parse_depth(value: &str) -> Result<Depth> {
+fn parse_depth(value: &str) -> Result<tdigi_core::decoder::Depth> {
+    use tdigi_core::decoder::Depth;
     match value {
         "fast" => Ok(Depth::Fast),
         "normal" => Ok(Depth::Normal),
