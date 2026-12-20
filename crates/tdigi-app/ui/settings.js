@@ -118,7 +118,6 @@ export class ReceiverSettings {
     this.showError(null);
     this.loadReceiver(state);
     el("source-picker").open = !state.requested;
-    setValue("fallback", state.requested?.decoderFallback);
     this.refresh();
     this.preferences.draft = null;
     this.preferences.tab("general");
@@ -136,15 +135,12 @@ export class ReceiverSettings {
 
   loadReceiver(state) {
     this.revision = state.configRevision;
-    const plan = state.phase === "running" && state.sessionRequested?.source === "webSdr" ? state.sessionRequested : state.requested;
+    const plan = state.requested;
     setValue("fallback", plan?.decoderFallback);
     el("settings-form").hidden = !plan;
     if (!plan) return;
     el("selected-label").textContent = plan.label;
-    setValue("center-input", plan.centerHz);
-    setValue("offset-input", plan.offsetHz);
-    setValue("rate-input", plan.rateHz);
-    this.updateDial();
+    this.loadTuning(state);
     const isFile = plan.source === "file";
     const radioAudio = plan.source === "ic7760";
     el("center-input").readOnly = isFile || radioAudio || plan.source === "webSdr";
@@ -180,6 +176,17 @@ export class ReceiverSettings {
       manual.removeAttribute("max");
     }
     setValue("gain-input", plan.gain?.manualDb ?? caps?.manualGain?.minimum);
+  }
+
+  loadTuning({ phase, requested, sessionRequested }) {
+    const plan = requested.source === "webSdr" && phase === "running" && sessionRequested?.source === "webSdr"
+      ? sessionRequested : requested;
+    if (number("rate-input") !== plan.rateHz) setValue("rate-input", plan.rateHz);
+    if (number("center-input") !== plan.centerHz || number("offset-input") !== plan.offsetHz) {
+      setValue("center-input", plan.centerHz);
+      setValue("offset-input", plan.offsetHz);
+      this.updateDial();
+    }
   }
 
   updateDial() {
@@ -240,6 +247,7 @@ export class ReceiverSettings {
     el("select-source").disabled = blocked || !kind || (kind === "soapy" && !el("device").value)
       || (kind === "webSdr" && !this.webSdrConfirmed());
     const webSdr = state?.requested?.source === "webSdr";
+    if (webSdr && el("drawer").open && this.revision === state.configRevision) this.loadTuning(state);
     const driver = state?.requested?.source === "driver";
     const radioAudio = state?.requested?.source === "ic7760";
     el("gain-fields").hidden = state?.requested?.source === "file" || webSdr || driver || radioAudio;
@@ -343,11 +351,13 @@ export class ReceiverSettings {
 
   async applyReceiver() {
     const applied = await this.perform(async () => {
+      const { requested } = this.getState();
       const mode = el("gain-mode").value;
-      const gain = ["file", "webSdr", "driver", "ic7760"].includes(this.getState().requested.source) ? null
+      const gain = ["file", "webSdr", "driver", "ic7760"].includes(requested.source) ? null
         : mode === "manual" ? { manualDb: number("gain-input") } : mode;
-      const receiver = { rateHz: number("rate-input"), centerHz: number("center-input"),
-        offsetHz: number("offset-input"), gain };
+      const receiver = requested.source === "webSdr"
+        ? { rateHz: requested.rateHz, centerHz: requested.centerHz, offsetHz: requested.offsetHz, gain }
+        : { rateHz: number("rate-input"), centerHz: number("center-input"), offsetHz: number("offset-input"), gain };
       const fallback = el("fallback").value.trim() || null;
       const state = await this.invoke("set_receiver", { receiver, fallback, expectedRevision: this.revision });
       this.render(state);

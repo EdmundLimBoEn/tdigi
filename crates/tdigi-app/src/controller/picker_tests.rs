@@ -1431,3 +1431,85 @@ fn multi_kiwi_picker_preserves_one_band_and_requires_shared_slot_opt_in() {
         .unwrap();
     assert_eq!(status.requested.unwrap().source, "webSdr");
 }
+
+#[test]
+fn multi_kiwi_readout_follows_only_current_primary_connections() {
+    use ConnectionPhase::{Connected, Connecting, Dropped, Reconnecting, TooBusy};
+
+    let controller = Controller::default();
+    let url = "ws://first.example:8073";
+    let selected = controller
+        .select_source(
+            0,
+            Selection::WebSdr {
+                url: url.into(),
+                password: None,
+                opted_in: true,
+                allow_shared_receiver: true,
+                extra_slices: vec![crate::picker::ExtraKiwiSelection {
+                    url: url.into(),
+                    mode: tdigi_core::decoder::Mode::Ft8,
+                }],
+            },
+        )
+        .unwrap();
+    let saved = selected.requested.unwrap();
+    assert_eq!(saved.rate_hz, 12_000);
+    let mut inner = controller.0.lock().unwrap();
+    let state = &mut inner.state;
+    state.session_revision = Some(selected.plan_revision);
+    state.begin_multi_kiwi(saved.clone(), None, PathBuf::new());
+    for (id, attempt, phase, rate_hz, expected) in [
+        (1, 1, Connected, 24_000, 12_000),
+        (0, 1, Connecting, 12_000, 12_000),
+        (0, 1, TooBusy, 24_000, 12_000),
+        (0, 2, Reconnecting, 12_000, 12_000),
+        (0, 2, Connected, 20_250, 20_250),
+        (0, 2, Dropped, 12_000, 20_250),
+        (0, 2, Reconnecting, 12_000, 20_250),
+        (0, 2, Connected, 12_000, 20_250),
+        (0, 3, Reconnecting, 12_000, 20_250),
+        (0, 2, Connected, 12_000, 20_250),
+        (0, 3, Connected, 24_000, 24_000),
+        (1, 2, Connected, 12_000, 24_000),
+        (0, 2, Connected, 20_250, 24_000),
+    ] {
+        state.update_kiwi_slice(KiwiSliceStatus {
+            id,
+            receiver: url.into(),
+            center_hz: saved.center_hz,
+            rate_hz,
+            phase,
+            attempt,
+            retry_in_ms: None,
+            error: None,
+        });
+        assert_eq!(state.effective.as_ref().unwrap().rate_hz, expected);
+        assert_eq!(state.session_requested.as_ref().unwrap().rate_hz, expected);
+    }
+    let primary = state.kiwi_slices[&0].clone();
+    state.update_kiwi_slice(KiwiSliceStatus {
+        receiver: "ws://other.example:8073".into(),
+        attempt: 4,
+        rate_hz: 12_000,
+        ..primary
+    });
+    drop(inner);
+    let state = controller.status();
+    let live = state.session_requested.unwrap();
+    let effective = state.effective.unwrap();
+    assert_eq!(state.kiwi_slices[&0].attempt, 3);
+    assert_eq!((effective.rate_hz, live.rate_hz), (24_000, 24_000));
+    assert_eq!(effective.center_hz, saved.center_hz);
+    assert_eq!(effective.dial_hz, saved.dial_hz);
+    assert_eq!(live.offset_hz, saved.offset_hz);
+    assert_eq!(live.slices.len(), saved.slices.len());
+    for (actual, expected) in live.slices.iter().zip(&saved.slices) {
+        assert_eq!(actual.name, expected.name);
+        assert_eq!(actual.dial_hz, expected.dial_hz);
+    }
+    assert_eq!(serde_json::json!(state.requested), serde_json::json!(saved));
+    assert_eq!(state.config_revision, selected.config_revision);
+    assert_eq!(state.plan_revision, selected.plan_revision);
+    assert_eq!(state.session_revision, Some(selected.plan_revision));
+}
