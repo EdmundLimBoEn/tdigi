@@ -25,9 +25,9 @@ lists local results by PR number. See [next](#next) for work in progress.
 
 ### Hosted checks
 
-At 16:46 UTC on 20 December, 137 of the 147 code PRs through #198
-showed passing checks. Four were pending (#191, #196, #197 and #198).
-Six had a failure.
+At 17:27 UTC on 20 December, 139 of the 148 code PRs through #199
+showed passing checks. Two were pending (#81 and #199).
+Seven had a failure.
 [Local results](#review-queue) cover each branch independently.
 These are the failed jobs from that snapshot.
 
@@ -36,6 +36,7 @@ These are the failed jobs from that snapshot.
   [#138 at 063c7b6](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50559785546/job/156007464261),
   [#149 at 4a1df4d](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50576038108/job/156058535936),
   [#151 at 86ba63d](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50579891675/job/156070470792),
+  [#158 at f246c4d](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50653912660/job/156301396573),
   and [#184 at 4c3c490](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50626295829/job/156214876040).
   Closing the fifth connection during setup reproduced that symptom on
   Linux. The hosted output did not identify the frame type. See
@@ -76,6 +77,11 @@ branches. No PRs have been merged.
   after draining idle bytes, before the write. Use this for Dual Watch,
   mode and frequency on each receiver. Leave the PTT OFF path available.
   With #137, use the checked read helper in the malformed-frame tests too.
+  When combining #64 and #147, keep a named ALSA card with no device
+  number reserved against all devices on that PCM and card during startup.
+  Its configured default may be 1 even when 0 is also listed. Two explicitly
+  different devices can start independently. Before checking the direction
+  of a positional alias, resolve the ID and check all matching hints.
 - **WSJT-X (#55, #69, #89, #126, #127).** #55 moves the broadcaster and its tests
   into core. Keep #69’s queued messages separate from the wake-up channel.
   On CLI exit, drain the queue before sending Close for each ID. Disabling
@@ -355,7 +361,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#78 Retain hidden KiwiSDR receivers](https://github.com/EdmundLimBoEn/tdigi/pull/78) | `7a47238` | 378 | 313 / 64 / 386 | A hidden receiver survived a band change and restart. In 14 two-server trials, a hidden JS8 focus kept its tuning without launching a decoder. Primary visibility and consent checks still apply. |
 | [#79 Finite IQ limits](https://github.com/EdmundLimBoEn/tdigi/pull/79) | `7a47238` | 373 | 309 / 63 / 381 | 4,096 component cases, three CLI hangs fixed, valid CW through 2⁴⁰ and a virtual SDR gap. |
 | [#80 Captured slots and text before gaps](https://github.com/EdmundLimBoEn/tdigi/pull/80) | `7a47238` | 376 | 312 / 63 / 384 | Recovered full FT4 slots and final RTTY characters at five alignments. Skipped compromised RF and preserved KiwiSDR backoff. |
-| [#81 CLI band selection](https://github.com/EdmundLimBoEn/tdigi/pull/81) | `7a47238` | 378 | 314 / 63 / 386 | Seven unit tests, three band integrations, 11 rtl_tcp cases and two earlier KiwiSDR trials. The new 13-case two-receiver check avoided six unintended secondary connections and retained both overlapping dials. Saved profiles stayed unchanged. |
+| [#81 Live CLI band presets](https://github.com/EdmundLimBoEn/tdigi/pull/81) | `7a47238` | 379 | 315 / 63 / 387 | Five rtl_tcp wire captures confirmed centers and rates. Three incomplete manual settings failed before connect. Two local Kiwi receivers verified that hidden companions do not reserve a slot. |
 | [#82 QRZ downloads](https://github.com/EdmundLimBoEn/tdigi/pull/82) | `7a47238` | 372 | 306 / 65 / 380 | 16 HTTP fixtures. All four lost tails rejected. Accepted 10,000 complete streams and rejected 9,505 inconsistent streams. |
 | [#83 IC-7760 receive mode](https://github.com/EdmundLimBoEn/tdigi/pull/83) | `7a47238` | 371 | 307 / 63 / 379 | Main and Sub refused LSB. Switching from USB stopped simulated capture in 1.05 and 1.06 seconds. Valid capture stopped normally on Ctrl-C. |
 | [#84 Concurrent award imports](https://github.com/EdmundLimBoEn/tdigi/pull/84) | `7a47238` | 374 | 306 / 67 / 382 | Four processes, 16 rounds. All 32 successful imports persisted and 48 competing writes returned errors. An unreadable cache stayed intact. |
@@ -2497,7 +2503,12 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **20 Dec, ALSA aliases.** Resolving the ID before choosing a direction passed both duplicate-hint regressions, 128 virtual input and output checks, and paced capture. A separate #147 startup trial found all 12 retries through alternate spellings queried the dial while the previous opener was still blocked. I will test a shared reservation for aliases that CPAL resolves to the same input.
 - **20 Dec, #199 at `7391c8d`.** An older click could discard a queued request for silence. Keep the latest explicit Off or mute for the current session, receiver and VFO and retry it once against the current plan. A terminal error remains visible. #98 covers the separate race after the command reaches the audio worker.
 - **20 Dec, #158 at `f246c4d`.** A fractional send deadline and a later failed-send trial both exposed fresh duplicates lost when an earlier spot expired. Keep one newer observation per sender and recheck at actual export. This preserves queue order and the original 15-minute residence limit. All five senders survived retry. No public service was contacted.
+- **20 Dec, #81 at `c759bb3`.** The help and radio guide now distinguish direct rtl_tcp tuning from a band preset. The 40 m live preset selects 7.010 MHz. The 7.050 MHz value belongs to the recorded example. The default preset rate is 2,048,000 samples/s, and saved rates survive band selection.
+- **20 Dec, virtual ALSA and serial startup.** The combined input selector and startup guard sent four fresh dial queries too early when the short card name opened device 1. Repeating all four Stop and restart orders with a shared reservation delayed every query until the cancelled driver returned. The positional and explicit names for device 1 still waited for one another. Device 0 could start independently. This behavior needs the integration step above. The independent #147 follows CPAL’s original default of device 0.
+- **20 Dec, CLI diagnostic trial.** In a disposable combination, malformed Kiwi addresses lost their fixed advice in the generic profile error. Keeping just that fixed advice restored the address hint. The tests also covered desktop PTT JSON, private slice names and receipt of all 2,400 samples from two loopback receivers. Sixteen targeted tests and strict core and CLI Clippy passed.
+- **20 Dec, Apple Silicon on #158.** The KiwiSDR mock stopped at the next setup command. The other 303 enabled tests passed. A disposable copy of `f246c4d` with #61’s test file passed 28 reporter and multi-receiver tests on Linux. The Close regression passed another 40 times on one CPU. No hosted result was replaced.
+- **20 Dec, CLI clock trial.** Ctrl-C left the system clock probe running beyond its timeout in the initial implementation. With cancellation wired through, all 30 interrupted processes exited within 23 ms with no output and no leftover helper. The 60 probe cases and ten parallel-test repetitions also passed.
 
 ## Next
 
-Finish the #52, #64 and #81 matrices. Verify alternate ALSA names for #147, desktop country lookup and the combined receiver diagnostics.
+Finish the IC-705 read-only example, check #64 and #147 against their independent test matrices and verify desktop country lookups. Compare exported ADIF bands with the award store and with #46’s frequency-only importer.
