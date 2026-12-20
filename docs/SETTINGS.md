@@ -58,7 +58,13 @@ client's first decode, on dial/mode change and with every heartbeat, Decode (2)
 for every FT8/FT4 decode (`~` / `+`; replays are flagged off-air), Close (6)
 when output is turned off, reconfigured or a session ends, and QSO Logged (5)
 plus Logged ADIF (12) when a contact is logged through the `wsjtx_log_qso`
-command. Each FT8/FT4 slice is its own client: the first slice in a session uses
+command. A logged contact includes its transmit frequency and, when it
+falls in one of the 33 [ADIF bands](https://www.adif.org/318/ADIF_318.htm#Band_Enumeration),
+its band name. Desktop award lookups use the received frequency (dial
+plus audio offset) and the same band names. The list of tuning presets
+is unchanged.
+
+Each FT8/FT4 slice is its own client. The first slice in a session uses
 the client ID and later ones add `-2`, `-3`… so listeners keep per-band state.
 CW, RTTY, PSK31, Olivia and JS8 decodes are not sent; WSJT-X listeners cannot
 parse them. TDIGI never reads datagrams sent back (Reply, Halt Tx, Free Text,

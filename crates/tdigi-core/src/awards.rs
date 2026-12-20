@@ -269,9 +269,8 @@ impl Qso {
                 .all(|c| c.is_ascii_alphanumeric() || c == b'/')
             || self.band.is_empty()
             || self.band.len() > 16
-            // Only these three names in ADIF's Band enumeration contain a decimal point.
             || (!self.band.bytes().all(|c| c.is_ascii_alphanumeric())
-                && !matches!(self.band.as_str(), "1.25M" | "1.25CM" | "2.5MM"))
+                && !crate::adif::is_standard_band(&self.band))
             || self.mode.is_empty()
             || self.mode.len() > 32
             || !self

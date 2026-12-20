@@ -36,7 +36,7 @@ export const bandFor = (bands, hz) => bands.find(band => hz >= band.lowHz && hz 
 
 export function awardQuery(record, bands) {
   const ownBand = record.band;
-  const band = typeof ownBand === "string" && /^\d+m$/i.test(ownBand) ? ownBand :
+  const band = typeof ownBand === "string" && /^(?:\d+(?:\.\d+)?(?:c|m)?m|submm)$/i.test(ownBand) ? ownBand :
     typeof ownBand === "number" ? ownBand + "m" :
     bands.find(item => record.dialHz + (record.dfHz ?? 0) >= item.lowHz && record.dialHz + (record.dfHz ?? 0) <= item.highHz)?.meters;
   const hz = record.dialHz + (record.dfHz ?? 0);
