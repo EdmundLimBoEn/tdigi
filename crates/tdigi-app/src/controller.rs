@@ -585,6 +585,14 @@ impl Inner {
     fn apply(&mut self, plan: Applied) {
         use tdigi_core::config::Source::WebSdr;
 
+        if self.state.phase == Phase::Failed
+            && self.state.session_id == 0
+            && let Some(error) = &self.state.last_error
+            && error.field == Some("call")
+        {
+            self.state.phase = Phase::Idle;
+            self.state.last_error = None;
+        }
         let plan_key = |plan: &Applied| {
             serde_json::json!([
                 plan.config.source,
@@ -1110,11 +1118,14 @@ impl Controller {
         if requires_idle {
             inner.idle(Some(revision))?;
         }
-        let applied = inner
-            .applied
-            .as_ref()
-            .map(|plan| plan.with_settings(&candidate))
-            .transpose()?;
+        let applied = match (&inner.applied, &candidate.source) {
+            (Some(plan), _) => Some(plan.with_settings(&candidate)?),
+            // An invalid saved My Call can leave startup without a plan to update.
+            (None, Some(tdigi_core::config::Source::WebSdr { .. })) => {
+                Some(Applied::from_settings(&candidate, &Cancel::new())?)
+            }
+            (None, _) => None,
+        };
         if let Some(error) = &inner.settings_error {
             return Err(settings_error(error));
         }
@@ -2032,13 +2043,7 @@ impl Controller {
         cancel: &Cancel,
     ) -> Result<SessionStats, CommandError> {
         use tdigi_core::source::multi_kiwi::{ConnectionPhase, MultiKiwiEvent, MultiKiwiSource};
-        let mut config_source = plan.config.source.clone();
-        if let tdigi_core::config::Source::WebSdr { callsign, .. } = &mut config_source
-            && let Some(call) = plan.config.station_call().filter(|call| !call.is_empty())
-        {
-            *callsign = call.to_owned();
-        }
-        let source = MultiKiwiSource::from_config(&config_source, &plan.config.slices)
+        let source = MultiKiwiSource::from_config(&plan.connection_source(), &plan.config.slices)
             .map_err(settings_error)?;
         let slices: Vec<_> = source
             .plans()

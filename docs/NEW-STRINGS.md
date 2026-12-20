@@ -695,6 +695,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `websdr.one_slice` | One connection can decode several modes. Choose Listen on an inactive mode to move the receiver. |
 | `websdr.opt_in` | Confirm permission to connect to this receiver. |
 | `websdr.opt_in_label` | Connect to this receiver and share my station callsign if set |
+| `websdr.station_call` | KiwiSDR accepts up to 16 characters in My Call (A–Z, 0–9 and /). |
 | `websdr.option` | KiwiSDR / Web-888 |
 | `websdr.password` | Invalid receiver password. Check for spaces or control characters. |
 | `websdr.password_label` | Password (optional, HTTPS or WSS only) |

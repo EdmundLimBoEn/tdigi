@@ -1093,6 +1093,142 @@ fn startup_detection_uses_current_consent() {
     controller.stop(controller.snapshot().session_id);
 }
 
+fn kiwi_selection(two: bool) -> Selection {
+    Selection::WebSdr {
+        url: "https://first.invalid".into(),
+        password: Some("private-password".into()),
+        opted_in: true,
+        allow_shared_receiver: false,
+        extra_slices: if two {
+            vec![crate::picker::ExtraKiwiSelection {
+                url: "https://second.invalid".into(),
+                mode: tdigi_core::decoder::Mode::Cw,
+            }]
+        } else {
+            vec![]
+        },
+    }
+}
+
+fn assert_kiwi_identity(path: &Path, two: bool, saved: &str, effective: &str) {
+    use tdigi_core::source::multi_kiwi::MultiKiwiSource;
+    let plan = Applied::restore(path, &Cancel::new()).unwrap().unwrap();
+    assert_eq!(plan.config.source.kiwi_config().unwrap().callsign, saved);
+    let source = plan.connection_source();
+    assert_eq!(source.kiwi_config().unwrap().callsign, effective);
+    if two {
+        let multi = MultiKiwiSource::from_config(&source, &plan.config.slices).unwrap();
+        assert_eq!(multi.plans().len(), 2);
+        assert_eq!(multi.plans()[1].receiver.callsign, effective);
+    }
+}
+
+#[test]
+fn kiwi_callsign_preferences_check_the_connection_identity_before_saving() {
+    for two in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let app = Controller::default().with_settings_smoke(true);
+        app.configure_startup(path.clone());
+        let selected = app.select_source(0, kiwi_selection(two)).unwrap();
+        let mut draft = app.settings_view().settings;
+        draft.station.call = " k1abc/mobile/tes ".into();
+        app.apply_settings(selected.config_revision, draft).unwrap();
+        let valid = app.status();
+        let bytes = fs::read(&path).unwrap();
+        assert_kiwi_identity(&path, two, "", "K1ABC/MOBILE/TES");
+
+        let mut draft = app.settings_view().settings;
+        draft.station.call = "K1ABC/MOBILE/TEST".into();
+        let error = app
+            .apply_settings(valid.config_revision, draft)
+            .unwrap_err();
+        assert_eq!(error.field, Some("call"));
+        assert!(error.message.contains("16"));
+        for private in ["K1ABC", "first.invalid", "private-password"] {
+            assert!(!error.message.contains(private));
+        }
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let after = app.status();
+        assert_eq!(after.config_revision, valid.config_revision);
+        assert_eq!(after.plan_revision, valid.plan_revision);
+        assert_eq!(
+            app.settings_view().settings.station.call,
+            "K1ABC/MOBILE/TES"
+        );
+    }
+}
+
+#[test]
+fn kiwi_callsign_rejects_switch_without_changing_the_previous_receiver() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let app = Controller::default().with_settings_smoke(true);
+    app.configure_startup(path.clone());
+    let selected = app.select_source(0, rtl("127.0.0.1:1234".into())).unwrap();
+    let mut draft = app.settings_view().settings;
+    draft.station.call = "K1ABC/MOBILE/TEST".into();
+    app.apply_settings(selected.config_revision, draft).unwrap();
+    let valid = app.status();
+    let bytes = fs::read(&path).unwrap();
+    for two in [false, true] {
+        let Err(error) = app.select_source(valid.config_revision, kiwi_selection(two)) else {
+            panic!("accepted an invalid KiwiSDR station callsign");
+        };
+        assert_eq!(error.field, Some("call"));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let after = app.status();
+        assert_eq!(after.config_revision, valid.config_revision);
+        assert_eq!(after.plan_revision, valid.plan_revision);
+        assert_eq!(after.requested.unwrap().source, "rtlTcp");
+    }
+}
+
+#[test]
+fn kiwi_callsign_startup_can_be_repaired_without_losing_the_source_callsign() {
+    for (two, call) in [(false, "K1ABC/MOBILE/TEST"), (true, "K1ABC#BAD")] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let plan =
+            Applied::select(kiwi_selection(two), &Catalog::default(), &Cancel::new()).unwrap();
+        let mut settings = Settings::from_config(plan.config);
+        let Some(tdigi_core::config::Source::WebSdr { callsign, .. }) = &mut settings.source else {
+            unreachable!()
+        };
+        *callsign = "W1AW".into();
+        settings.station.call = call.into();
+        SettingsFile::load(&path).unwrap().save(settings).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert!(Applied::restore(&path, &Cancel::new()).is_err());
+
+        let app = Controller::default().with_settings_smoke(true);
+        app.configure_startup(path.clone());
+        let failed = app
+            .auto_start_with(dir.path().into(), |_| unreachable!())
+            .unwrap();
+        assert_eq!(failed.phase, Phase::Failed);
+        assert_eq!(failed.last_error.unwrap().field, Some("call"));
+        assert_eq!(failed.session_id, 0);
+        assert!(failed.requested.is_none());
+        let revision = failed.config_revision;
+        let mut draft = app.settings_view().settings;
+        draft.station.antenna = "Dipole".into();
+        assert!(app.apply_settings(revision, draft.clone()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+
+        draft.station.call = "K1ABC".into();
+        app.apply_settings(revision, draft.clone()).unwrap();
+        let repaired = app.status();
+        assert_eq!(repaired.phase, Phase::Idle);
+        assert!(repaired.last_error.is_none());
+        assert_eq!(repaired.requested.unwrap().source, "webSdr");
+        assert_kiwi_identity(&path, two, "W1AW", "K1ABC");
+        draft.station.call.clear();
+        app.apply_settings(repaired.config_revision, draft).unwrap();
+        assert_kiwi_identity(&path, two, "W1AW", "W1AW");
+    }
+}
+
 #[test]
 fn receiver_apply_rejects_silent_primary_dial_change() {
     let controller = Controller::default().with_settings_smoke(true);
