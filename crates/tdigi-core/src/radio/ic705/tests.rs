@@ -289,6 +289,65 @@ fn a_malformed_matching_reply_cannot_shift_an_answer_into_the_next_transaction()
 }
 
 #[test]
+fn wfm_has_one_fixed_filter_on_either_vfo() {
+    let mut wire = Wire::default();
+    // Read WFM on the unselected VFO, then copy it to the selected VFO.
+    wire.reply(&[0x26, 1, 0x06, 0, 1]);
+    wire.reply(&[0x25, 1, 0, 0, 0, 0, 1]);
+    wire.reply(&[0xfb]);
+    let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+    let selected = ReceiverId(SELECTED.into());
+    let mut state = radio
+        .receiver_state(&ReceiverId(UNSELECTED.into()))
+        .unwrap();
+    assert_eq!(state.frequency_hz, 100_000_000);
+    assert_eq!(state.mode, "WFM");
+    assert_eq!(state.filter, Some(1));
+    for filter in [2, 3] {
+        state.filter = Some(filter);
+        assert!(radio.set_receiver_mode(&selected, &state).is_err());
+    }
+    state.filter = Some(1);
+    radio.set_receiver_mode(&selected, &state).unwrap();
+    assert_eq!(radio.bus.transport.requests.len(), 3);
+    assert_eq!(
+        radio.bus.transport.requests[2],
+        [0xfe, 0xfe, 0xa4, 0xe0, 0x26, 0, 0x06, 0, 1, 0xfd]
+    );
+}
+
+#[test]
+fn an_impossible_wfm_filter_invalidates_the_reply_before_reading_the_dial() {
+    for filter in [2, 3] {
+        let mut wire = Wire::default();
+        wire.reply(&[0x26, 0, 0x06, 0, filter]);
+        wire.reply(&[0x25, 0, 0, 0, 0, 0, 1]);
+        wire.reply(&[0x03, 0, 0, 0, 0, 1]);
+        let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+        assert!(radio.receiver_state(&ReceiverId(SELECTED.into())).is_err());
+        assert!(radio.frequency().is_err());
+        assert_eq!(radio.bus.transport.requests.len(), 1);
+    }
+}
+
+#[test]
+fn dr_rejections_on_the_unselected_vfo_leave_selected_fm_available() {
+    let mut wire = Wire::default();
+    wire.reply(&[0xfa]);
+    wire.reply(&[0xfa]);
+    wire.reply(&[0x26, 0, 0x05, 0, 3]);
+    wire.reply(&[0x25, 0, 0, 0, 0x50, 0x45, 1]);
+    let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+    let other = ReceiverId(UNSELECTED.into());
+    assert!(radio.receiver_state(&other).is_err());
+    assert!(radio.set_receiver_frequency(&other, 145_500_000).is_err());
+    let fm = radio.receiver_state(&ReceiverId(SELECTED.into())).unwrap();
+    assert_eq!(fm.mode, "FM");
+    assert_eq!(fm.frequency_hz, 145_500_000);
+    assert_eq!(fm.filter, Some(3));
+}
+
+#[test]
 fn data_mode_is_only_selectable_for_ssb_am_and_fm() {
     let mut wire = Wire::default();
     for _ in 0..10 {

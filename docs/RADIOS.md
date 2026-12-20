@@ -107,13 +107,17 @@ fn read_dial(port: &str, baud: u32) -> tdigi_core::Result<u64> {
 - Dial and VFO commands support the [published USA, EUR and UK receive
   ranges](https://www.icomeurope.com/wp-content/uploads/2024/06/IC-705_ENG_IM_Basic_7.pdf#page=87)
   of 30,000–199,999,999 Hz and 400,000,000–470,000,000 Hz, inclusive.
-  These limits say nothing about permission to transmit.
+  Receive performance varies within those ranges. These limits say
+  nothing about permission to transmit.
 - The receiver IDs `selected` and `unselected` follow the front-panel VFO
   selection. Either can be A or B. Only the selected VFO has meters. DATA
   uses `Off` and `Data1` for the radio's off/on flag. Enable DATA only
   for [LSB, USB, AM or FM](https://www.icomeurope.com/wp-content/uploads/2024/06/IC-705_ENG_IM_Basic_7.pdf#page=25).
-  A full mode change includes filter 1, 2 or 3. Power and meter levels range from
-  0 to 255. The split flag cannot represent repeater duplex, so a duplex
+  WFM is receive-only and uses [filter 1 at 200 kHz](https://www.icomfrance.com/uploads/files/produit/not-IC-705_ENG_Basic_3-en.pdf#page=38).
+  Other modes accept filters 1, 2 or 3. In [DR mode](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf#page=27),
+  the radio can reject commands for the unselected VFO with `FA`.
+  Power and meter levels range from 0 to 255.
+  The split flag cannot represent repeater duplex, so a duplex
   reply returns an error. State reads are separate transactions.
 - Commands have a two-second deadline and no retries. A timed-out write
   may have reached the radio. Reconnect and resynchronize before reading back

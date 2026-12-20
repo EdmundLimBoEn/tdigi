@@ -71,6 +71,10 @@ fn supports_data(mode: &str) -> bool {
     matches!(mode, "LSB" | "USB" | "AM" | "FM")
 }
 
+fn supports_filter(mode: &str, filter: u8) -> bool {
+    filter == 1 || (mode != "WFM" && matches!(filter, 2 | 3))
+}
+
 fn level_from_reply(bytes: &[u8]) -> Result<u16> {
     decode_level(bytes).map_err(|_| BAD_REPLY.into())
 }
@@ -138,14 +142,14 @@ impl<T: Transport> ReceiverControl for Ic705<T> {
     fn receiver_state(&mut self, receiver: &ReceiverId) -> Result<ReceiverState> {
         let index = vfo(receiver)?;
         let (mode, data, filter) = self.bus.read_checked(&[0x26, index], |bytes| {
-            let &[code, data @ 0..=1, filter @ 1..=3] = bytes else {
+            let &[code, data @ 0..=1, filter] = bytes else {
                 return Err(BAD_REPLY.into());
             };
             let &(_, mode) = MODES
                 .iter()
                 .find(|(value, _)| *value == code)
                 .ok_or(BAD_REPLY)?;
-            if data == 1 && !supports_data(mode) {
+            if !supports_filter(mode, filter) || (data == 1 && !supports_data(mode)) {
                 return Err(BAD_REPLY.into());
             }
             Ok((mode, data, filter))
@@ -174,9 +178,10 @@ impl<T: Transport> ReceiverControl for Ic705<T> {
             Some(DataMode::Data1) if supports_data(&state.mode) => 1,
             _ => return Err(INVALID_MODE.into()),
         };
-        let Some(filter @ 1..=3) = state.filter else {
-            return Err(INVALID_MODE.into());
-        };
+        let filter = state
+            .filter
+            .filter(|&filter| supports_filter(&state.mode, filter))
+            .ok_or(INVALID_MODE)?;
         self.bus
             .set(&[0x26, vfo(receiver)?, mode_code(&state.mode)?, data, filter])
     }
