@@ -1,0 +1,204 @@
+use std::{
+    cell::Cell,
+    fmt,
+    io::{self, Write},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    thread,
+    time::Duration,
+};
+use tdigi_core::{Cancel, Result};
+
+// A closed diagnostics pipe must not abort capture or hide a valid decode.
+macro_rules! diagnostic {
+    ($console:expr, $($arg:tt)*) => {{
+        $console.diagnostic(format_args!($($arg)*));
+    }};
+}
+pub(super) use diagnostic;
+
+const CANCEL_CHECK: Duration = Duration::from_millis(50);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stream {
+    Decoded,
+    Diagnostic,
+}
+
+pub(super) struct Console {
+    cancel: Cancel,
+    lines: SyncSender<(Stream, String)>,
+    replies: Receiver<io::Result<()>>,
+    abandoned: Cell<bool>,
+}
+
+impl Console {
+    pub(super) fn new() -> io::Result<Self> {
+        Self::with_writer(|stream, line| match stream {
+            Stream::Decoded => writeln!(io::stdout().lock(), "{line}"),
+            Stream::Diagnostic => writeln!(io::stderr().lock(), "{line}"),
+        })
+    }
+
+    fn with_writer(
+        mut write: impl FnMut(Stream, &str) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
+        let (lines, requests) = mpsc::sync_channel::<(Stream, String)>(1);
+        let (done, replies) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("console".into())
+            .spawn(move || {
+                for (stream, line) in requests {
+                    if done.send(write(stream, &line)).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            cancel: Cancel::new(),
+            lines,
+            replies,
+            abandoned: Cell::new(false),
+        })
+    }
+
+    pub(super) fn install_interrupt_handler(&self) -> Result<()> {
+        let interrupt = self.cancel.clone();
+        ctrlc::set_handler(move || interrupt.cancel())?;
+        Ok(())
+    }
+
+    pub(super) fn session_cancel(&self) -> Cancel {
+        // A decoder can stop capture on a later slot. Keep delivering earlier
+        // records and the failure to a slow reader until the operator quits.
+        self.cancel.child()
+    }
+
+    pub(super) fn diagnostic(&self, line: fmt::Arguments<'_>) {
+        let _ = self.write(Stream::Diagnostic, line);
+    }
+
+    fn write(&self, stream: Stream, line: fmt::Arguments<'_>) -> io::Result<()> {
+        if self.abandoned.get() {
+            return Ok(());
+        }
+        self.lines
+            .try_send((stream, line.to_string()))
+            .map_err(io::Error::other)?;
+        // Keep backpressure until cancellation. A blocked OS write cannot be
+        // joined or followed by another write, even for a final diagnostic.
+        loop {
+            match self.replies.recv_timeout(CANCEL_CHECK) {
+                Ok(result) => return result,
+                Err(RecvTimeoutError::Timeout) if !self.cancel.is_cancelled() => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    self.abandoned.set(true);
+                    return Ok(());
+                }
+                Err(error) => return Err(io::Error::other(error)),
+            }
+        }
+    }
+}
+
+pub(super) struct DecodeOutput<'a> {
+    console: &'a Console,
+    error: Option<io::Error>,
+}
+
+impl<'a> DecodeOutput<'a> {
+    pub(super) fn new(console: &'a Console) -> Self {
+        Self {
+            console,
+            error: None,
+        }
+    }
+
+    pub(super) fn line(&mut self, line: fmt::Arguments<'_>) {
+        // A session can deliver queued records after cancellation.
+        if self.error.is_none()
+            && let Err(error) = self.console.write(Stream::Decoded, line)
+        {
+            self.error = Some(error);
+            self.console.cancel.cancel();
+        }
+    }
+
+    pub(super) fn finish<T>(self, result: Result<T>) -> Result<T> {
+        if let Some(error) = self.error
+            && error.kind() != io::ErrorKind::BrokenPipe
+        {
+            return Err(format!("Could not write decoded output: {error}").into());
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blocked_write_waits_for_the_reader_until_cancelled() {
+        let bound = Duration::from_secs(2);
+        for stream in [Stream::Diagnostic, Stream::Decoded] {
+            let (entered, started) = mpsc::sync_channel(1);
+            let (release, wait) = mpsc::sync_channel::<()>(1);
+            let console = Console::with_writer(move |stream, _| {
+                entered.send(stream).unwrap();
+                let _ = wait.recv_timeout(bound * 3);
+                Ok(())
+            })
+            .unwrap();
+            let cancel = console.cancel.clone();
+            let session = console.session_cancel();
+            let (finished, done) = mpsc::sync_channel(1);
+            thread::spawn(move || {
+                let mut decoded = DecodeOutput::new(&console);
+                match stream {
+                    Stream::Diagnostic => diagnostic!(console, "startup"),
+                    Stream::Decoded => decoded.line(format_args!("record")),
+                }
+                decoded.line(format_args!("queued record"));
+                diagnostic!(console, "shutdown");
+                finished.send(decoded.finish(Ok(()))).unwrap();
+            });
+
+            assert_eq!(started.recv_timeout(bound), Ok(stream));
+            session.cancel();
+            assert!(matches!(
+                done.recv_timeout(CANCEL_CHECK * 2),
+                Err(RecvTimeoutError::Timeout)
+            ));
+            cancel.cancel();
+            done.recv_timeout(bound).unwrap().unwrap();
+            drop(release);
+            assert_eq!(
+                started.recv_timeout(bound),
+                Err(RecvTimeoutError::Disconnected)
+            );
+        }
+    }
+
+    #[test]
+    fn responsive_diagnostics_still_report_a_decode_write_error() {
+        let (sent, received) = mpsc::sync_channel(1);
+        let console = Console::with_writer(move |stream, line| match stream {
+            Stream::Decoded => Err(io::Error::other("disk full")),
+            Stream::Diagnostic => {
+                sent.try_send(line.to_owned()).unwrap();
+                Ok(())
+            }
+        })
+        .unwrap();
+        let session = console.session_cancel();
+        let mut decoded = DecodeOutput::new(&console);
+        decoded.line(format_args!("record"));
+        assert!(session.is_cancelled());
+        let error = decoded.finish(Ok(())).unwrap_err();
+        diagnostic!(console, "tdigi: {error}");
+        assert_eq!(
+            received.try_recv().unwrap(),
+            "tdigi: Could not write decoded output: disk full"
+        );
+    }
+}
