@@ -603,7 +603,7 @@ pub(crate) fn parse_legacy_config(input: &str) -> Result<Config> {
 
 pub fn parse_config(input: &str) -> Result<Config> {
     if crate::settings::version(input)?.is_some() {
-        return crate::settings::Settings::parse(input)?.runtime();
+        return crate::settings::Settings::parse_runtime(input);
     }
     parse_legacy_config(input)
 }

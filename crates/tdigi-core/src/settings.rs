@@ -535,14 +535,26 @@ impl KiwiPreset {
 }
 
 impl Settings {
+    fn parse_document(input: &str) -> Result<Self> {
+        match version(input)? {
+            Some(VERSION) => Ok(serde_saphyr::from_str_with_options(input, yaml_options())?),
+            Some(_) => Err("unsupported settings version".into()),
+            None => Ok(Self::from_config(config::parse_legacy_config(input)?)),
+        }
+    }
+
     pub fn parse(input: &str) -> Result<Self> {
-        let mut document = match version(input)? {
-            Some(VERSION) => serde_saphyr::from_str_with_options(input, yaml_options())?,
-            Some(_) => return Err("unsupported settings version".into()),
-            None => Self::from_config(config::parse_legacy_config(input)?),
-        };
+        let mut document = Self::parse_document(input)?;
         document.normalize_validate()?;
         Ok(document)
+    }
+
+    pub(crate) fn parse_runtime(input: &str) -> Result<Config> {
+        // Rebuilding from the filtered slices would promote a visible companion
+        // to the tuning focus when a hidden dial is first on an extra receiver.
+        Self::parse_document(input)?
+            .normalize_and_resolve()?
+            .ok_or_else(|| "expected a receive source".into())
     }
 
     pub fn load(path: &Path, owned: bool) -> Result<Self> {
@@ -849,6 +861,8 @@ impl Settings {
                     rate,
                     freq_hz,
                     extra_slices,
+                    low_cut_hz,
+                    high_cut_hz,
                     ..
                 } = &mut source
                 else {
@@ -875,7 +889,10 @@ impl Settings {
                     extra.center_hz = center;
                     extra.slices = slices;
                 }
-                kiwi_preset = Some(Box::new(preset));
+                // Only the default cuts expand with the negotiated sample rate.
+                if crate::source::kiwi::rate_dependent_cuts(*low_cut_hz, *high_cut_hz) {
+                    kiwi_preset = Some(Box::new(preset));
+                }
                 slices
             }
             ReceivePlan::Band { meters } => {
@@ -914,6 +931,15 @@ impl Settings {
     }
 
     pub fn normalize_validate(&mut self) -> Result<()> {
+        if let Some(config) = self.normalize_and_resolve()?
+            && matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. }))
+        {
+            self.source = Some(config.source);
+        }
+        Ok(())
+    }
+
+    fn normalize_and_resolve(&mut self) -> Result<Option<Config>> {
         if self.version != VERSION || !self.swl {
             return Err("unsupported settings version or non-SWL configuration".into());
         }
@@ -1013,16 +1039,11 @@ impl Settings {
         match (&self.source, &self.receive_plan) {
             (None, None) => {
                 self.validate_rows()?;
+                Ok(None)
             }
-            (Some(_), Some(_)) => {
-                let config = self.runtime()?;
-                if matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
-                    self.source = Some(config.source);
-                }
-            }
-            _ => return Err("receive source and plan must both be present or absent".into()),
+            (Some(_), Some(_)) => self.runtime().map(Some),
+            _ => Err("receive source and plan must both be present or absent".into()),
         }
-        Ok(())
     }
 
     fn validate_rows(&self) -> Result<()> {
@@ -1609,6 +1630,30 @@ receive_plan:
             .unwrap();
         assert_eq!(custom.source.rate_and_center(), (12000, 14_076_000));
         assert_eq!(custom.slices.len(), 1);
+    }
+
+    #[test]
+    fn negotiated_kiwi_preset_keeps_the_first_mode_of_a_filtered_receiver() {
+        let document = serde_json::json!({
+            "version": 1, "swl": true, "station": {"iaru_region": 3},
+            "source": {"type": "web_sdr", "url": "localhost:8073", "rate": 12_000,
+                       "freq_hz": 14_074_000, "opted_in": true, "extra_slices": [{
+                           "url": "secondary.invalid:8074", "center_hz": 14_080_000,
+                           "slices": [{"name":"ft4","mode":"FT4","offset_hz":0,"decoder":"jt9"}]
+                       }]},
+            "receive_plan": {"kind": "kiwi", "meters": 20, "focus": "CW"},
+            "decode": {"hidden_modes": ["FT4", "JS8Call"]}
+        });
+        let plan = config::parse_config(&document.to_string()).unwrap();
+        let Source::WebSdr { extra_slices, .. } = plan.source else {
+            unreachable!()
+        };
+        assert_eq!(extra_slices[0].slices.len(), 1);
+        assert_eq!(extra_slices[0].slices[0].mode, Mode::Ft8);
+        // The first dial anchors the next passband even when only its companion is visible.
+        let (center, dials) = plan.kiwi_preset.unwrap().slices(1, 20_250).unwrap();
+        assert_eq!(center + dials[0].offset_hz, 14_080_000);
+        assert_eq!(center + dials[1].offset_hz, 14_074_000);
     }
 
     #[test]
