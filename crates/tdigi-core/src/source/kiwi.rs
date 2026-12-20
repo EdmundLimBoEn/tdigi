@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+const TLS_ERROR: &str = "Secure connection failed. Check the hostname and certificate.";
+const REDIRECT: &str = "Receiver redirected the connection. Enter the final address directly.";
 const DISCONNECTED: &str = "Receiver disconnected. Try connecting again.";
 const RATE_ERROR: &str = "Unsupported receiver sample rate. Try another receiver.";
 const DIAL_ERROR: &str =
@@ -77,28 +79,15 @@ pub enum KiwiKick {
 
 impl std::fmt::Display for KiwiKick {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::TooBusy(value) => write!(
-                f,
-                "Receiver full. Try later or choose another receiver. Code {value}"
-            ),
-            Self::Down(value) => write!(f, "Receiver offline. Try another receiver. Code {value}"),
-            Self::Redirect(value) => write!(
-                f,
-                "Receiver redirected the connection. Check the new address before connecting to {value}"
-            ),
-            Self::Badp(value) => write!(
-                f,
-                "Access denied. Check your password and receiver permissions. Code {value}"
-            ),
-            Self::Backoff(value) => {
-                write!(f, "Receiver requested a pause. Try later. Reason {value}")
-            }
-            Self::Inactivity(value) => write!(
-                f,
-                "Receiver disconnected after inactivity. Reconnect. Code {value}"
-            ),
-        }
+        // Peer-supplied values can contain private addresses or terminal controls.
+        f.write_str(match self {
+            Self::TooBusy(_) => "Receiver full. Try later or choose another receiver.",
+            Self::Down(_) => "Receiver offline. Try another receiver.",
+            Self::Redirect(_) => REDIRECT,
+            Self::Badp(_) => "Access denied. Check your password and receiver permissions.",
+            Self::Backoff(_) => "Receiver requested a pause. Try later.",
+            Self::Inactivity(_) => "Receiver disconnected after inactivity. Reconnect.",
+        })
     }
 }
 
@@ -725,9 +714,7 @@ fn dial(
                 let mut roots = rustls::RootCertStore::empty();
                 roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
                 if roots.is_empty() {
-                    return Err(
-                        "Secure connection failed. Check the hostname and certificate.".into(),
-                    );
+                    return Err(TLS_ERROR.into());
                 }
                 Arc::new(client_tls_config(roots))
             }
@@ -740,6 +727,10 @@ fn dial(
             match tls.conn.complete_io(&mut tls.sock) {
                 Ok(_) => {}
                 Err(error) if error.kind() == ErrorKind::WouldBlock => thread::sleep(POLL_WAIT),
+                // Certificate errors may name both the requested host and the peer.
+                Err(error) if error.kind() == ErrorKind::InvalidData => {
+                    return Err(TLS_ERROR.into());
+                }
                 Err(error) => return Err(error.into()),
             }
         }
@@ -763,9 +754,7 @@ fn dial(
             Err(HandshakeError::Failure(tungstenite::Error::Http(response)))
                 if response.status().is_redirection() =>
             {
-                return Err(
-                    "Receiver redirected the connection. Enter the final address directly.".into(),
-                );
+                return Err(REDIRECT.into());
             }
             Err(HandshakeError::Failure(error)) => return Err(error.into()),
         }
@@ -1984,8 +1973,7 @@ mod tests {
         assert_eq!(finish(mock), 1);
     }
 
-    #[test]
-    fn websdr_performs_a_trusted_tls_websocket_upgrade() {
+    fn tls_configs() -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
         use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
         // Self-signed loopback certificate with a public, deterministic Ed25519 test key.
@@ -2021,6 +2009,40 @@ mod tests {
                 .with_single_cert(vec![cert], PrivatePkcs8KeyDer::from(key).into())
                 .unwrap(),
         );
+        (client_config, server)
+    }
+
+    #[test]
+    fn websdr_tls_name_mismatch_keeps_peer_addresses_private() {
+        let (client, server) = tls_configs();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        // The trusted certificate identifies the loopback IP, not this DNS name.
+        let url = format!(
+            "wss://localhost:{}/1/SND",
+            listener.local_addr().unwrap().port()
+        );
+        let peer = thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let tls = rustls::StreamOwned::new(rustls::ServerConnection::new(server).unwrap(), tcp);
+            assert!(accept(tls).is_err());
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let Err(error) = dial(&url, &Cancel::default(), deadline, Some(client)) else {
+            panic!("accepted a certificate for a different address");
+        };
+        let message = error.to_string();
+        assert!(
+            !message.contains("localhost") && !message.contains("127.0.0.1"),
+            "{message}"
+        );
+        assert!(message.contains("certificate"), "{message}");
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn websdr_performs_a_trusted_tls_websocket_upgrade() {
+        let (client_config, server) = tls_configs();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("wss://{}/1/SND", listener.local_addr().unwrap());
         let peer = thread::spawn(move || {
@@ -2046,6 +2068,25 @@ mod tests {
             }
         }
         peer.join().unwrap();
+    }
+
+    #[test]
+    fn kiwi_diagnostics_keep_reflected_data_out_of_kick_messages() {
+        for key in [
+            "redirect",
+            "too_busy",
+            "down",
+            "badp",
+            "backoff",
+            "inactivity",
+            "inactivity_timeout",
+        ] {
+            let message = format!("{key}=ws://127.0.0.1/private?x=\x1b[31m");
+            let error = kick_from(&message).unwrap().to_string();
+            assert!(!error.contains("private"), "{error:?}");
+            assert!(!error.chars().any(char::is_control), "{error:?}");
+            assert!(error.contains("Receiver") || error.contains("Access denied"));
+        }
     }
 
     #[test]

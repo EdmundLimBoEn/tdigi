@@ -543,13 +543,15 @@ Placeholder tokens only. Do not treat them as final copy.
 | `crates/tdigi-core` | websdr.not_iq | Reject a `SND` frame that is not IQ. |
 | `crates/tdigi-core` | websdr.sample | Reject a non-finite sample. |
 | `crates/tdigi-core` | websdr.closed | The socket closed before the stream was armed. |
-| `crates/tdigi-core` | websdr.tls | The system did not provide any usable TLS root certificates. |
-| `crates/tdigi-core` | websdr.too_busy {value} | Server has no free channel. Stop. |
-| `crates/tdigi-core` | websdr.down {value} | Receiver disabled. Stop. |
-| `crates/tdigi-core` | websdr.redirect {value} | Overflow redirect. Do not follow it. |
-| `crates/tdigi-core` | websdr.badp {value} | Password or access kick. Stop. |
-| `crates/tdigi-core` | websdr.backoff {value} | Busy backoff. Stop. Do not loop. |
-| `crates/tdigi-core` | websdr.inactivity {value} | Inactivity kick. Stop. |
+| `crates/tdigi-core` | websdr.tls | No system TLS roots were available or the secure handshake rejected invalid data. Omit the requested hostname and the certificate’s names. |
+| `crates/tdigi-core` | websdr.too_busy | Server has no free channel. Stop. |
+| `crates/tdigi-core` | websdr.down | Receiver disabled. Stop. |
+| `crates/tdigi-core` | websdr.redirect | Overflow redirect. Do not follow it. |
+| `crates/tdigi-core` | websdr.badp | Password or access kick. Stop. |
+| `crates/tdigi-core` | websdr.backoff | Busy backoff. Stop. Do not loop. |
+| `crates/tdigi-core` | websdr.inactivity | Inactivity kick. Stop. |
+| `crates/tdigi-cli/src/main.rs` | `web SDR requested: receiver=kiwi1 rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz` | Identify the primary receiver without printing its URL. |
+| `crates/tdigi-cli/src/main.rs` | `kiwi{number} {center_hz} Hz: {phase} {error}` | Use the same receiver number across reconnects. |
 | `crates/tdigi-core` | web SDR discontinuity: {kind:?} | `read_block` saw a sequence gap. `read_next` reports the gap instead. |
 
 ## Bundled decoder diagnostics (bundle/jt9, PR #8)
@@ -680,16 +682,16 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `rigctld.rejected` | Radio rejected the command. Check Hamlib error |
 | `rigctld.timeout` | Radio timed out. Check the rigctld connection. |
 | `rigctld.transport` | Connection failed. Check the rigctld address and port. |
-| `websdr.backoff` | Receiver requested a pause. Try later. Reason |
-| `websdr.badp` | Access denied. Check your password and receiver permissions. Code |
+| `websdr.backoff` | Receiver requested a pause. Try later. |
+| `websdr.badp` | Access denied. Check your password and receiver permissions. |
 | `websdr.callsign` | Invalid station callsign. Check your station settings. |
 | `websdr.closed` | Receiver disconnected. Try connecting again. |
 | `websdr.compressed` | Compressed IQ is unsupported. Choose a regular KiwiSDR channel. |
 | `websdr.dial` | Frequency outside the receiver range. Check the band and receiver offset. |
-| `websdr.down` | Receiver offline. Try another receiver. Code |
+| `websdr.down` | Receiver offline. Try another receiver. |
 | `websdr.frame` | Invalid IQ frame. Reconnect to the receiver. |
 | `websdr.http_redirect` | Receiver redirected the connection. Enter the final address directly. |
-| `websdr.inactivity` | Receiver disconnected after inactivity. Reconnect. Code |
+| `websdr.inactivity` | Receiver disconnected after inactivity. Reconnect. |
 | `websdr.name` | KiwiSDR / Web-888 |
 | `websdr.not_iq` | Expected IQ samples. Choose a regular KiwiSDR channel. |
 | `websdr.one_slice` | One connection can decode several modes. Choose Listen on an inactive mode to move the receiver. |
@@ -700,11 +702,11 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `websdr.password_label` | Password (optional, HTTPS or WSS only) |
 | `websdr.password_tls` | A receiver password needs a secure connection. Use https:// or wss://. |
 | `websdr.rate` | Unsupported receiver sample rate. Try another receiver. |
-| `websdr.redirect` | Receiver redirected the connection. Check the new address before connecting to |
+| `websdr.redirect` | Receiver redirected the connection. Enter the final address directly. |
 | `websdr.sample` | Invalid IQ sample. Reconnect to the receiver. |
 | `websdr.timeout` | Receiver timed out. Check the address and try again. |
 | `websdr.tls` | Secure connection failed. Check the hostname and certificate. |
-| `websdr.too_busy` | Receiver full. Try later or choose another receiver. Code |
+| `websdr.too_busy` | Receiver full. Try later or choose another receiver. |
 | `websdr.url_label` | Receiver address |
 | `websdr.url_placeholder` | host:8073 or https://host |
 | websdr.url | Couldn't read that receiver address. Try host:8073 or http://host:8073. |

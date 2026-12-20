@@ -487,6 +487,69 @@ fn combined_replay_exact_messages() {
 }
 
 #[test]
+fn kiwi_diagnostics_keep_the_private_url_on_the_wire() {
+    use std::io::{BufRead, BufReader};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("kiwi.yaml");
+    fs::write(
+        &profile,
+        format!(
+            r#"
+station: {{call: N0CALL, tz: UTC}}
+swl: true
+source:
+  type: web_sdr
+  opted_in: true
+  url: "ws://{endpoint}/private-path/SND?key=private-query#private-fragment"
+  rate: 12000
+  freq_hz: 14074000
+slices: [{{name: cw, mode: CW, offset_hz: 300, decoder: cw}}]
+"#
+        ),
+    )
+    .unwrap();
+
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let request: Vec<_> = BufReader::new(&socket)
+            .lines()
+            .map(Result::unwrap)
+            .take_while(|line| !line.is_empty())
+            .collect();
+        assert_eq!(request[0], "GET /private-path/SND HTTP/1.1");
+        socket
+            .write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: /private-redirect\r\nContent-Length: 0\r\n\r\n",
+            )
+            .unwrap();
+    });
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "live", "--config"])
+        .arg(profile)
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(err.contains("Receiver redirected"), "{err}");
+    server.join().unwrap();
+    assert!(output.stdout.is_empty());
+    assert!(
+        !err.contains("private-") && !err.contains("127.0.0.1"),
+        "{err}"
+    );
+    assert!(
+        err.contains("receiver=kiwi1 rate=12000 Hz rf_center=14074000 Hz offset=+300 Hz"),
+        "{err}"
+    );
+}
+
+#[test]
 fn live_cli_receiver_log_and_wire_settings() {
     for (flags, expected, log) in [
         (
