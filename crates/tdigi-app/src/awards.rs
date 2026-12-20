@@ -338,9 +338,12 @@ mod extra_tests {
 
         const CHILD_PATH: &str = "TDIGI_TEST_AWARDS_FIFO";
         if let Some(path) = env::var_os(CHILD_PATH) {
-            let data = AwardService::open(path.into()).inner.into_inner().unwrap();
+            let path = PathBuf::from(path);
+            let stamp = path.with_file_name("qrz-last-sync");
+            let data = AwardService::open(path).inner.into_inner().unwrap();
             assert!(data.store.is_none());
             assert_eq!(data.countries.lookup("W1AW").unwrap().dxcc_code, Some(291));
+            assert_eq!(crate::qrz_state::read_last_sync(&stamp), None);
             return;
         }
 
@@ -350,11 +353,12 @@ mod extra_tests {
             Command::new("mkfifo")
                 .arg(&path)
                 .arg(dir.path().join("cty.json"))
+                .arg(dir.path().join("qrz-last-sync"))
                 .status()
                 .unwrap()
                 .success()
         );
-        // Keep a blocking open in either reader from hanging the test suite.
+        // Keep a blocking open in any reader from hanging the test suite.
         let mut child = Command::new(env::current_exe().unwrap())
             .args([
                 "--exact",

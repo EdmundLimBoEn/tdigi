@@ -40,10 +40,14 @@ pub(crate) fn open(path: &Path, description: &str) -> io::Result<(File, Metadata
     Ok((file, metadata))
 }
 
+/// Open a regular file for readers that apply their own byte limit.
+pub fn reader(path: &Path) -> io::Result<impl Read> {
+    Ok(open(path, "file")?.0)
+}
+
 /// Read a regular file, following symlinks and rejecting special files.
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
-    let (mut file, _) = open(path, "file")?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
+    reader(path)?.read_to_end(&mut bytes)?;
     Ok(bytes)
 }
