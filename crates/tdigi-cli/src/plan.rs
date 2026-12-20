@@ -18,6 +18,21 @@ pub(super) fn print(config: &Config) -> Result<()> {
     }
     let mut out = io::stdout().lock();
     let (rate, center) = config.source.rate_and_center();
+    if matches!(config.source, Source::RtlTcp { .. }) {
+        let rtl = config.source.rtl_config()?;
+        writeln!(
+            out,
+            "rtl_tcp tune={} Hz bias_tee={}",
+            rtl.tuner_hz()?,
+            rtl.bias_tee
+        )?;
+        if rtl.bias_tee {
+            writeln!(
+                out,
+                "Live reception will request DC power on the antenna input. This preview sends no commands."
+            )?;
+        }
+    }
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         let kiwi = MultiKiwiSource::from_config(&config.source, &config.slices)?;
         for (index, plan) in kiwi.plans().iter().enumerate() {

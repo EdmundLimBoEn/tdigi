@@ -98,7 +98,46 @@ fn live_shows_the_rf_dial_without_connecting_to_rtl_tcp() {
             "--dx-info",
             "--own-grid=FN42",
         ]),
-        "rate=2048000 Hz center=14050000 Hz\n  \"ft8\" FT8 offset=+24000 Hz dial=14074000 Hz depth=normal\n",
+        "rtl_tcp tune=139050000 Hz bias_tee=false\nrate=2048000 Hz center=14050000 Hz\n  \"ft8\" FT8 offset=+24000 Hz dial=14074000 Hz depth=normal\n",
+    );
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}
+
+#[test]
+fn rtl_preview_shows_the_requested_tuning_and_power_without_sending_either() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private.yaml");
+    let address = listener.local_addr().unwrap();
+    let legacy = include_str!("../../../examples/m1-rtl-tcp.yaml")
+        .replace("127.0.0.1:1234", &address.to_string())
+        .replace("bias_tee: false", "bias_tee: true");
+    let versioned = format!(
+        "version: 1\n{}",
+        legacy.replace("slices: [", "receive_plan:\n  kind: explicit\n  slices: [")
+    );
+    let powered = "Live reception will request DC power on the antenna input. This preview sends no commands.\n";
+    let slices = "rate=2048000 Hz center=14050000 Hz\n  \"ft8\" FT8 offset=+24000 Hz dial=14074000 Hz depth=normal\n";
+    for yaml in [legacy, versioned] {
+        fs::write(&path, yaml).unwrap();
+        assert_plan(
+            preview("live").arg("--config").arg(&path),
+            &format!("rtl_tcp tune=14050000 Hz bias_tee=true\n{powered}{slices}"),
+        );
+    }
+    assert_plan(
+        preview("live").args([
+            "--source=rtl_tcp",
+            &format!("--endpoint={address}"),
+            "--profile=converter",
+            "--converter-offset-mhz=100",
+            "--rate=2048000",
+            "--center=14050000",
+            "--offset=24000",
+            "--bias-tee",
+        ]),
+        &format!("rtl_tcp tune=114050000 Hz bias_tee=true\n{powered}{slices}"),
     );
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
