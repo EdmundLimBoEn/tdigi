@@ -800,8 +800,9 @@ impl Settings {
                 else {
                     return Err("Choose a KiwiSDR source for this plan.".into());
                 };
-                let js8 = crate::js8::available();
-                let (center, slices) = self.kiwi_slices(*meters, *focus, *rate, js8)?;
+                // A hidden JS8 focus still anchors the tuning, but never starts a decoder.
+                let include_js8 = !self.decode.visible(Mode::Js8) || crate::js8::available();
+                let (center, slices) = self.kiwi_slices(*meters, *focus, *rate, include_js8)?;
                 *freq_hz = center;
                 for extra in extra_slices.iter_mut() {
                     let focus = extra
@@ -809,7 +810,12 @@ impl Settings {
                         .first()
                         .ok_or("Choose a mode for each receiver slice.")?
                         .mode;
-                    match self.kiwi_slices_if_available(*meters, Some(focus), 12_000, js8)? {
+                    match self.kiwi_slices_if_available(
+                        *meters,
+                        Some(focus),
+                        12_000,
+                        include_js8,
+                    )? {
                         Some((center, slices)) => {
                             extra.center_hz = center;
                             extra.slices = slices;
@@ -1588,6 +1594,85 @@ receive_plan:
             panic!("expected Kiwi source")
         };
         extra_slices
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn hidden_kiwi_js8_keeps_the_dials_without_running_helpers() {
+        use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+        const MARKER: &str = "TDIGI_TEST_KIWI_JS8_PROBE";
+        let Some(marker) = env::var_os(MARKER) else {
+            // Helper qualification is cached for the lifetime of the process.
+            let dir = tempfile::tempdir().unwrap();
+            let helper = dir.path().join("unavailable");
+            fs::write(
+                &helper,
+                "#!/bin/sh\n: > \"$TDIGI_TEST_KIWI_JS8_PROBE\"\nexit 1\n",
+            )
+            .unwrap();
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+            let output = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "settings::tests::hidden_kiwi_js8_keeps_the_dials_without_running_helpers",
+                ])
+                .env(MARKER, dir.path().join("called"))
+                .env("TDIGI_JS8_TEXT", &helper)
+                .env("TDIGI_JS8", &helper)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        };
+
+        let settings = Settings::parse(
+            r#"
+version: 1
+swl: true
+source:
+  type: web_sdr
+  url: ws://first.example:8073
+  rate: 12000
+  freq_hz: 10134500
+  opted_in: true
+  extra_slices:
+    - url: ws://second.example:8073
+      center_hz: 10134500
+      slices: [{name: js8, mode: JS8Call, decoder: js8call, offset_hz: -4500}]
+receive_plan: {kind: kiwi, meters: 30, focus: JS8Call}
+decode: {hidden_modes: [JS8Call]}
+"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("receiver.yaml");
+        SettingsFile::load(&profile)
+            .unwrap()
+            .save(settings)
+            .unwrap();
+        let mut saved = SettingsFile::load(&profile).unwrap().settings;
+        let extra = &kiwi_extras(saved.source.as_ref().unwrap())[0];
+        assert_eq!(extra.slices[0].mode, Mode::Js8);
+        assert_eq!(extra.center_hz + extra.slices[0].offset_hz, 10_130_000);
+
+        let runtime = saved.runtime().unwrap();
+        let extra = &kiwi_extras(&runtime.source)[0];
+        for (center, slices) in [
+            (runtime.source.rate_and_center().1, &runtime.slices),
+            (extra.center_hz, &extra.slices),
+        ] {
+            assert_eq!(center, 10_134_500);
+            assert_eq!(slices.len(), 1);
+            assert_eq!(slices[0].mode, Mode::Ft8);
+            assert_eq!(center + slices[0].offset_hz, 10_136_000);
+        }
+        assert!(!Path::new(&marker).exists());
+
+        saved.decode.hidden_modes.clear();
+        let error = saved.runtime().unwrap_err();
+        assert!(error.to_string().contains("JS8Call needs"), "{error}");
+        assert!(Path::new(&marker).is_file());
     }
 
     #[test]
