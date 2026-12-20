@@ -681,6 +681,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `rigctld.timeout` | Radio timed out. Check the rigctld connection. |
 | `rigctld.transport` | Connection failed. Check the rigctld address and port. |
 | `websdr.backoff` | Receiver requested a pause. Try later. Reason |
+| `websdr.backlog` | Too much receiver data is queued. Reconnect before changing frequency. |
 | `websdr.badp` | Access denied. Check your password and receiver permissions. Code |
 | `websdr.callsign` | Invalid station callsign. Check your station settings. |
 | `websdr.closed` | Receiver disconnected. Try connecting again. |

@@ -48,6 +48,8 @@ const SETUP_BUDGET: Duration = Duration::from_secs(10);
 const CLOSE_BUDGET: Duration = Duration::from_millis(200);
 const HF_MAX_HZ: i64 = 2_000_000_000;
 const MAX_MESSAGE_BYTES: usize = 256 * 1024;
+// Allow over two seconds of 512-sample frames at 48 kHz. Controls count too.
+const MAX_RETUNE_READS: usize = 256;
 const NEW_FREQ: u8 = 0x04;
 
 /// The peer reset or closed the TCP connection. Windows reports that as
@@ -163,10 +165,17 @@ impl KiwiIqConfig {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum TuneState {
+    Draining,
+    AwaitingBoundary,
+    Streaming,
+}
+
 pub struct KiwiIqSource {
     socket: Socket,
     info: SourceInfo,
-    provenance: CentreProvenance,
+    tune_state: TuneState,
     next_index: u64,
     ready: Vec<Complex32>,
     after_gap: Vec<Complex32>,
@@ -180,7 +189,6 @@ pub struct KiwiIqSource {
     offset_hz: i64,
     tuned: bool,
     measured_rate: Option<f64>,
-    awaiting_boundary: bool,
     discarded: u64,
     interactive: bool,
     config: KiwiIqConfig,
@@ -313,7 +321,7 @@ impl KiwiIqSource {
                 rf_center_hz: config.dial_hz,
                 start_utc: OffsetDateTime::now_utc(),
             },
-            provenance: CentreProvenance::Requested,
+            tune_state: TuneState::AwaitingBoundary,
             next_index: 0,
             ready: Vec::new(),
             after_gap: Vec::new(),
@@ -327,7 +335,6 @@ impl KiwiIqSource {
             offset_hz: 0,
             tuned: false,
             measured_rate: None,
-            awaiting_boundary: true,
             discarded: 0,
             interactive: false,
             config,
@@ -369,27 +376,32 @@ impl KiwiIqSource {
                 return peer_or(error);
             }
             match self.socket.read() {
-                Ok(Message::Ping(payload)) => {
-                    if let Err(error) = write_message(
-                        &mut self.socket,
-                        Message::Pong(payload),
-                        cancel,
-                        write_deadline,
-                    ) {
-                        return peer_or(error);
-                    }
-                }
-                Ok(Message::Pong(_) | Message::Frame(_)) => {}
-                Ok(Message::Close(_)) => {
-                    end_socket(&mut self.socket);
-                    return Ok(Incoming::Closed);
-                }
                 Ok(message) => return Ok(Incoming::Message(message)),
                 Err(error) if waiting(&error) => thread::sleep(POLL_WAIT),
                 Err(error) if peer_closed(&error) => return Ok(Incoming::Closed),
                 Err(error) => return Err(error.into()),
             }
         }
+    }
+
+    fn send_retune(&mut self, line: &str, cancel: &Cancel, deadline: Instant) -> Result<()> {
+        // Read through tungstenite and TLS, which can both hold old frames.
+        // SND has no request ID, so this cannot exclude a frame still in transit.
+        self.tune_state = TuneState::Draining;
+        for _ in 0..MAX_RETUNE_READS {
+            check_budget(cancel, deadline)?;
+            match self.socket.read() {
+                Ok(message) => self.ingest(message, cancel, deadline)?,
+                Err(tungstenite::Error::Io(error)) if error.kind() == ErrorKind::WouldBlock => {
+                    self.tune_state = TuneState::AwaitingBoundary;
+                    return send_text(&mut self.socket, line, cancel, deadline);
+                }
+                Err(tungstenite::Error::Io(error)) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => return socket_error(error),
+            }
+        }
+        check_budget(cancel, deadline)?;
+        Err("Too much receiver data is queued. Reconnect before changing frequency.".into())
     }
 
     fn keepalive(&mut self, cancel: &Cancel, deadline: Instant) -> Result<()> {
@@ -403,6 +415,13 @@ impl KiwiIqSource {
 
     fn ingest(&mut self, message: Message, cancel: &Cancel, deadline: Instant) -> Result<()> {
         match message {
+            Message::Ping(payload) => {
+                write_message(&mut self.socket, Message::Pong(payload), cancel, deadline)
+            }
+            Message::Close(_) => {
+                end_socket(&mut self.socket);
+                Err(PeerDown.into())
+            }
             Message::Binary(bytes) if bytes.starts_with(b"SND") => self.ingest_snd(&bytes),
             Message::Binary(bytes) if bytes.starts_with(b"W/F") => Ok(()),
             Message::Binary(bytes) => match msg_text(&bytes) {
@@ -483,13 +502,21 @@ impl KiwiIqSource {
         }
         let frame = decode_snd(bytes)?;
         self.last_iq = Instant::now();
-        if self.awaiting_boundary {
-            if frame.flags & NEW_FREQ == 0 {
+        if self.tune_state != TuneState::Streaming {
+            // Both receivers increment seq across SET, including on NEW_FREQ.
+            // Keep the old sequence until the new segment actually begins.
+            let fresh = self
+                .last_frame
+                .is_none_or(|(previous, ..)| frame.seq.wrapping_sub(previous) as i32 > 0);
+            if self.tune_state == TuneState::Draining || !fresh || frame.flags & NEW_FREQ == 0 {
                 self.discarded += self.clock.output_count(frame.samples.len() as u64);
+                if fresh && self.last_frame.is_some() {
+                    self.last_frame = Some((frame.seq, frame.samples.len(), self.clock.input_hz));
+                }
                 return Ok(());
             }
-            self.awaiting_boundary = false;
-            self.provenance = CentreProvenance::Verified;
+            self.last_frame = None;
+            self.tune_state = TuneState::Streaming;
         }
         let count = frame.samples.len();
         if count == 0 {
@@ -563,7 +590,10 @@ impl IqSource for KiwiIqSource {
     }
 
     fn centre_provenance(&self) -> CentreProvenance {
-        self.provenance
+        match self.tune_state {
+            TuneState::Streaming => CentreProvenance::Verified,
+            TuneState::Draining | TuneState::AwaitingBoundary => CentreProvenance::Requested,
+        }
     }
 
     fn set_interactive(&mut self, interactive: bool) {
@@ -586,7 +616,6 @@ impl IqSource for KiwiIqSource {
         self.after_gap.clear();
         self.missing = None;
         self.clock.reset();
-        self.last_frame = None;
         self.next_index = 0;
         let deadline = Instant::now() + SETUP_BUDGET;
         if hz != self.info.rf_center_hz {
@@ -595,12 +624,12 @@ impl IqSource for KiwiIqSource {
                 self.config.low_cut_hz,
                 self.config.high_cut_hz,
             )?;
-            self.awaiting_boundary = true;
-            self.provenance = CentreProvenance::Requested;
-            if let Err(error) = send_text(&mut self.socket, &line, cancel, deadline) {
+            if let Err(error) = self.send_retune(&line, cancel, deadline) {
                 end_socket(&mut self.socket);
                 return Err(closed_error(error));
             }
+        } else {
+            self.last_frame = None;
         }
         if let Err(error) = self.wait_for_iq(cancel, deadline) {
             end_socket(&mut self.socket);
@@ -609,7 +638,7 @@ impl IqSource for KiwiIqSource {
         self.info.rf_center_hz = hz;
         Ok(RetuneOutcome {
             info: self.info,
-            provenance: self.provenance,
+            provenance: self.centre_provenance(),
             discarded_samples: self.discarded,
         })
     }
@@ -1751,6 +1780,127 @@ mod tests {
             seen.lock().unwrap().as_str(),
             "SET mod=iq low_cut=-5000 high_cut=5000 freq=7074.000"
         );
+    }
+
+    fn queued_before_retune(
+        messages: Vec<Message>,
+    ) -> (KiwiIqSource, tungstenite::WebSocket<TcpStream>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let peer = thread::spawn(move || {
+            let (tcp, _) = listener.accept().unwrap();
+            tcp.set_nodelay(true).unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let mut socket = accept(tcp).unwrap();
+            expect_handshake(
+                &mut socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "14074.000",
+            )
+            .unwrap();
+            socket
+                .send(Message::binary(snd(0x8c, u32::MAX - 1, &[(10, -10)])))
+                .unwrap();
+            socket
+        });
+        let cancel = Cancel::default();
+        let mut source = KiwiIqSource::connect(config(port), &cancel).unwrap();
+        source.read_block(&cancel).unwrap().unwrap();
+        let mut socket = peer.join().unwrap();
+
+        // Queue only after the last client read. A successful server flush alone
+        // doesn't prove these short, unmasked frames reached the client yet.
+        let mut bytes = 0;
+        for message in messages {
+            assert!(message.len() <= 125);
+            bytes += 2 + message.len();
+            socket.write(message).unwrap();
+        }
+        socket.flush().unwrap();
+        let MaybeTlsStream::Plain(tcp) = source.socket.get_ref() else {
+            unreachable!()
+        };
+        let mut buf = vec![0; bytes];
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match tcp.peek(&mut buf) {
+                Ok(len) if len == bytes => break,
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                Err(error) => panic!("{error}"),
+            }
+            assert!(Instant::now() < deadline, "frames did not arrive");
+            thread::yield_now();
+        }
+        (source, socket)
+    }
+
+    #[test]
+    fn websdr_retune_needs_a_fresh_boundary_after_set() {
+        let old = Message::binary(snd(0x8c, u32::MAX, &[(20, -20); 4]));
+        let (mut source, mut socket) =
+            queued_before_retune(vec![Message::text("MSG sample_rate=24000"), old.clone()]);
+        let peer = thread::spawn(move || {
+            assert_eq!(
+                read_text(&mut socket).unwrap(),
+                "SET mod=iq low_cut=-5000 high_cut=5000 freq=7074.000"
+            );
+            socket.send(old).unwrap();
+            socket
+                .send(Message::binary(snd(0x88, 0, &[(30, -30); 2])))
+                .unwrap();
+            socket
+                .send(Message::binary(snd(0x8c, 1, &[(40, -40); 4])))
+                .unwrap();
+            socket
+        });
+        let cancel = Cancel::default();
+        let outcome = source.set_rx_center(7_074_000, &cancel).unwrap();
+        let block = source.read_block(&cancel).unwrap().unwrap();
+        peer.join().unwrap();
+        assert_eq!(outcome.info.rf_center_hz, 7_074_000);
+        assert_eq!(outcome.provenance, CentreProvenance::Verified);
+        assert_eq!(block.first_index, 0);
+        assert_eq!(block.samples.len(), 2);
+        assert!(block.samples.iter().all(|&sample| near(sample, 40, -40)));
+        // One held sample, two queued, two replayed, one still unflagged.
+        assert_eq!(outcome.discarded_samples, 6);
+    }
+
+    #[test]
+    fn websdr_queued_refusal_prevents_retune() {
+        let (mut source, mut socket) = queued_before_retune(vec![
+            Message::Ping(vec![42].into()),
+            Message::binary(b"MSG inactivity_timeout=10".to_vec()),
+        ]);
+        let cancel = Cancel::default();
+        let error = source.set_rx_center(7_074_000, &cancel).unwrap_err();
+        let reason = KiwiKick::Inactivity("10".into());
+        assert_eq!(error.downcast_ref::<KiwiKick>(), Some(&reason));
+        assert_eq!(source.info().rf_center_hz, 14_074_000);
+        let again = source.read_next(&cancel).unwrap_err();
+        assert_eq!(again.downcast_ref::<KiwiKick>(), Some(&reason));
+        assert_eq!(socket.read().unwrap(), Message::Pong(vec![42].into()));
+        assert!(matches!(socket.read().unwrap(), Message::Close(_)));
+    }
+
+    #[test]
+    fn websdr_retune_stops_before_set_on_invalid_or_excess_queued_data() {
+        for (messages, reason) in [
+            (vec![Message::text("MSG freq_offset=1")], "offset"),
+            (vec![Message::binary(b"SND".to_vec())], "Invalid IQ"),
+            (vec![Message::Close(None)], "disconnected"),
+            (vec![Message::Pong(Default::default()); 512], "queued"),
+        ] {
+            let (mut source, mut socket) = queued_before_retune(messages);
+            let error = source
+                .set_rx_center(7_074_000, &Cancel::default())
+                .unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+            assert_eq!(source.info().rf_center_hz, 14_074_000);
+            assert!(matches!(socket.read().unwrap(), Message::Close(_)));
+        }
     }
 
     #[test]
