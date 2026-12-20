@@ -25,8 +25,8 @@ lists local results by PR number. See [next](#next) for work in progress.
 
 ### Hosted checks
 
-At 17:27 UTC on 20 December, 139 of the 148 code PRs through #199
-showed passing checks. Two were pending (#81 and #199).
+At 17:52 UTC on 20 December, 138 of the 149 code PRs through #200
+showed passing checks. Four were pending (#64, #81, #147 and #200).
 Seven had a failure.
 [Local results](#review-queue) cover each branch independently.
 These are the failed jobs from that snapshot.
@@ -212,8 +212,8 @@ branches. No PRs have been merged.
 
 #### File conflicts in the published branches
 
-Checked 10,731 pairs across the 147 code PRs through #198 on 20 December.
-Git reported 219 conflicting pairs. Only documentation conflicted in 15.
+Checked 11,026 pairs across the 149 code PRs through #200 on 20 December.
+Git reported 222 conflicting pairs. Only documentation conflicted in 15.
 The table lists each pair against every affected file. Changes in disjoint
 paths were skipped. A clean text result still needs a build and a behavior
 check. This used temporary Git objects and left all branches unchanged.
@@ -224,8 +224,8 @@ check. This used temporary Git objects and left all branches unchanged.
 | File | Conflicting PRs |
 | --- | --- |
 | `crates/tdigi-app/src/audio.rs` | #68 + #73, #73 + #98, #73 + #125 |
-| `crates/tdigi-app/src/awards.rs` | #84 + #169 |
-| `crates/tdigi-app/src/controller.rs` | #66 + #186, #78 + #165, #97 + #186, #108 + #112, #108 + #186, #174 + #189, #177 + #180, #180 + #189 |
+| `crates/tdigi-app/src/awards.rs` | #84 + #169, #84 + #200, #187 + #200 |
+| `crates/tdigi-app/src/controller.rs` | #66 + #186, #78 + #165, #93 + #200, #97 + #186, #108 + #112, #108 + #186, #174 + #189, #177 + #180, #180 + #189 |
 | `crates/tdigi-app/src/controller/picker_tests.rs` | #71 + #127, #165 + #189 |
 | `crates/tdigi-app/src/main.rs` | #154 + #194 |
 | `crates/tdigi-app/src/qrz.rs` | #188 + #193 |
@@ -427,7 +427,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#144 IC-7760 picker timeout](https://github.com/EdmundLimBoEn/tdigi/pull/144) | `7a47238` | 374 | 306 / 67 / 382 | A blocked ALSA lookup timed out in 5.003 s without a serial request or settings write. Five cancellations took 43–45 ms. |
 | [#145 Transmit cleanup and receiver loss](https://github.com/EdmundLimBoEn/tdigi/pull/145) | `7a47238` | 380 | 306 / 73 / 388 | 19 session checks and 200 one-CPU cases passed. Receiver cancellation no longer leaves an idle job preparing. Uncertain release still blocks new jobs. |
 | [#146 Stop before transmit audio](https://github.com/EdmundLimBoEn/tdigi/pull/146) | `7a47238` | 372 | 307 / 64 / 380 | 60,000 races between Stop and the first callback frame. Closing an unused stream allows recovery. An undrained frame still blocks transmission. |
-| [#147 Cancel audio startup](https://github.com/EdmundLimBoEn/tdigi/pull/147) | `7a47238` | 380 | 306 / 63 / 388 | 16 simulated CLI cancellations in 49–55 ms. Fresh checks rejected changed dials and stale replies. Repeated startup tests 500 times. |
+| [#147 Cancel audio input startup](https://github.com/EdmundLimBoEn/tdigi/pull/147) | `7a47238` | 381 | 306 / 63 / 389 | All 12 alias retries waited for the cancelled opener and checked the fresh dial. Six default restarts and six input inspections also passed. A native call can still outlive Stop. |
 | [#148 KiwiSDR slot consent](https://github.com/EdmundLimBoEn/tdigi/pull/148) | `7a47238` | 372 | 308 / 63 / 380 | 51 CLI profiles on both versions and 35,203 local address comparisons. No socket opens. Distinct hostnames still cannot be linked. |
 | [#149 JS8 band profiles](https://github.com/EdmundLimBoEn/tdigi/pull/149) | `7a47238` | 371 | 307 / 63 / 379 | Four speeds, four complete decodes from 14.4 million IQ samples. All 22 slots processed. |
 | [#150 Receiver rescans](https://github.com/EdmundLimBoEn/tdigi/pull/150) | `7a47238` | 370 | 306 / 63 / 378 | The picker preserved the requested model, channel and input through 432 SoapySDR cases, 90 audio cases and 16 reorderings in WebKitGTK. |
@@ -2512,8 +2512,10 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **20 Dec, #64 at `0176ff0`.** A missing named ALSA input previously opened device 0. Exact names now stay exact. Positional aliases use the listed ID and select a capture entry even when the first match is playback only. For a handwritten ID that depended on the fallback, copy the full ID from `--list-audio-inputs`.
 - **20 Dec, #200 at `76fc7f5`.** Decodes and awards used different country data after an import. The receiver now takes a snapshot of the current table before looking up a new contact. A failed import leaves the old table active. Existing decode rows keep their original country data. The temporary combination with #84, #93, #101, #109, #184 and #187 passed six replay and import checks.
 - **20 Dec, ADIF bands.** An explicit `1.25m` contact rejected an entire mixed import. Separately, Logged ADIF omitted `BAND` for 21 of the 33 standard bands. The candidate passed 165 full round trips and 99 checks outside those ranges. Applying #46’s diff in a disposable copy and removing the band field recovered the same 165 labels from frequency alone. #46’s parser work remains separate.
-- **20 Dec, CLI grid checks.** Five mixed FT8 and FT4 replays with jt9 yielded 20 expected DXCC and grid results. A missing grid on 2 m made the 2 m square status unknown without affecting 6 m. Unknown senders and JS8 remain distinct from confirmed grids. The highest 40 m test tone crossed the ADIF band edge by 1 kHz and correctly returned an unknown band.
+- **20 Dec, CLI grid checks.** Five mixed FT8 and FT4 replays with jt9 yielded 20 expected DXCC and grid results. A missing grid on 2 m made the 2 m square status unknown without affecting 6 m. Unknown senders and JS8 remain distinct from confirmed grids. The second FT8 signal was 1 kHz above the ADIF 40 m band edge and correctly returned an unknown band.
+- **20 Dec, #147 at `dcfe7be`.** The IC-7760 queried a fresh dial too early in 12 of 12 retries through alternate names for the same ALSA input. With a shared reservation, all 12 waited until the cancelled driver returned and caught the mismatch. Stop returned in 46–49 ms. No physical hardware was used. See the input startup notes for combining #64’s named-device behavior with this change.
+- **20 Dec, overlap through #200.** Checked 11,026 published code pairs. Git reported 222 conflicts, 15 confined to documentation. #200 touches the import order in #84, the sender lookup in #93 and the country file checks in #187. Use one validated table for new desktop decodes and award requests, keep the QRZ and award locks out of reception and retain historical rows. #112 with #45 remains the only new file conflict against the 17 earlier PRs.
 
 ## Next
 
-Finish the IC-705 example, #147’s restart checks and desktop package descriptions. Verify playback device discovery and the CLI’s award results against recorded IQ and synthetic logs.
+Check the IC-705 example, desktop package descriptions, CLI playback device discovery and CW retune timestamps. Continue the combined ADIF and decoder checks independently of the PR branches.
