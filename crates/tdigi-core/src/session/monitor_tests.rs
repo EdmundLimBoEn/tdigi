@@ -167,6 +167,61 @@ fn file_capture_with_listen_off_finishes_reading_while_scope_is_held() {
     assert_eq!(stats.captured_samples, 32 * BLOCK as u64);
 }
 
+#[cfg(unix)]
+#[test]
+fn stop_during_band_probe_does_not_reject_the_request_or_change_epoch() {
+    use std::{fs, os::unix::fs::PermissionsExt, time::Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let decoder = dir.path().join("slow-jt9");
+    let ready = decoder.with_extension("ready");
+    fs::write(&decoder, "#!/bin/sh\n: > \"$0.ready\"\nexec sleep 30\n").unwrap();
+    fs::set_permissions(&decoder, fs::Permissions::from_mode(0o755)).unwrap();
+    let control = MonitorControl::default();
+    control.retune_band_with_decoder(
+        CentreRetune {
+            center_hz: CENTER + 75_000,
+            slices: vec![Slice {
+                name: "ft8".into(),
+                mode: Mode::Ft8,
+                offset_hz: 0,
+                decoder: "jt9".into(),
+            }],
+        },
+        Some(decoder),
+    );
+    let source = Source {
+        live: true,
+        read: |_: &Cancel| panic!("capture resumed after cancellation"),
+    };
+    let (session, monitor) = setup(source, control);
+    let cancel = Cancel::new();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let deadline = Instant::now() + TIMEOUT;
+            while !ready.exists() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            cancel.cancel();
+            assert!(ready.is_file(), "probe did not start");
+        });
+        let stats = session
+            .run_monitored(
+                &cancel,
+                |event| match event {
+                    SessionEvent::BandRetuneRejected(error) => panic!("Stop reported {error}"),
+                    SessionEvent::BandRetuned(_) => panic!("receiver was retuned"),
+                    SessionEvent::SliceState(slice) => assert_eq!(slice.rf_epoch, 0),
+                    SessionEvent::VfoState(vfo) => assert_eq!(vfo.center_hz, CENTER),
+                    _ => {}
+                },
+                monitor,
+            )
+            .unwrap();
+        assert_eq!(stats.captured_samples, 0);
+    });
+}
+
 #[test]
 fn unavailable_new_decoder_rejects_band_before_ending_cw_capture_or_tuning() {
     let control = MonitorControl::default();
