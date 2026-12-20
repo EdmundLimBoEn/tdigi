@@ -206,7 +206,7 @@ fn tx_arm(
         let context = controller
             .transmit_context(expected_revision, mode)
             .map_err(|error| error.message)?;
-        tx.arm(&context.settings, licensed, epoch)
+        tx.arm(&context, licensed, epoch)
             .map_err(|error| error.to_string())?;
         return Ok(serde_json::to_value(tx.status()).expect("transmit status is serializable"));
     }
@@ -228,8 +228,8 @@ fn tx_send(
         let epoch = tx.stop_epoch();
         let context = controller
             .transmit_context(expected_revision, mode)
-            .map_err(|error| error.message)?;
-        tx.queue(context, mode, &message, epoch).map_err(|error| {
+            .map_err(|error| error.message.into());
+        tx.queue(context, &message, epoch).map_err(|error| {
             let text = error.to_string();
             if tdigi_core::transmit::text::is_transmit_message(&text) {
                 text

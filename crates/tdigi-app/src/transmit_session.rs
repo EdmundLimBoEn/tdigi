@@ -1,5 +1,8 @@
 //! Owns one manually requested desktop transmission at a time.
-use crate::{controller::TransmitContext, transmit_audio::CpalTxSink};
+use crate::{
+    controller::{TransmitContext, TransmitTarget},
+    transmit_audio::CpalTxSink,
+};
 use serde::Serialize;
 use std::{
     path::PathBuf,
@@ -44,7 +47,7 @@ struct Job {
 
 struct Request {
     settings: Settings,
-    mode: Mode,
+    target: TransmitTarget,
     message: StandardMessage,
     executable: PathBuf,
     ptt: PttTarget,
@@ -56,10 +59,23 @@ enum PttTarget {
     Ic7760(Arc<dyn PttProvider>),
 }
 
+struct Arm {
+    expiry: Instant,
+    epoch: u64,
+    target: TransmitTarget,
+    receiver_cancel: Cancel,
+}
+
+impl Arm {
+    fn current(&self, epoch: u64) -> bool {
+        self.expiry > Instant::now() && self.epoch == epoch && !self.receiver_cancel.is_cancelled()
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     next_id: u64,
-    arm: Option<(Instant, u64)>,
+    arm: Option<Arm>,
     job: Option<Job>,
     state: &'static str,
 }
@@ -115,19 +131,27 @@ impl TxSession {
         };
         TxStatus {
             active: inner.job.is_some(),
-            armed: inner.arm.is_some_and(|(expiry, epoch)| {
-                expiry > Instant::now() && epoch == self.stop_epoch()
-            }),
+            armed: inner
+                .arm
+                .as_ref()
+                .is_some_and(|arm| arm.current(self.stop_epoch())),
             hotkey_ready: self.hotkey_ready.load(Ordering::Acquire),
             watchdog_armed,
             state,
         }
     }
 
-    pub fn arm(&self, settings: &Settings, licensed: bool, expected_epoch: u64) -> Result<()> {
+    pub fn arm(
+        &self,
+        context: &TransmitContext,
+        licensed: bool,
+        expected_epoch: u64,
+    ) -> Result<()> {
+        let settings = &context.settings;
         if !licensed
             || !settings.transmit.enabled
             || settings.station.call.trim().is_empty()
+            || !context.target.mode.is_jt9()
             || !self.hotkey_ready.load(Ordering::Acquire)
         {
             return Err(tdigi_core::transmit::text::ARM_REQUIRED.into());
@@ -139,20 +163,22 @@ impl TxSession {
         if inner.job.is_some() {
             return Err(tdigi_core::transmit::text::BUSY.into());
         }
-        inner.arm = Some((Instant::now() + Duration::from_secs(60), expected_epoch));
+        if context.receiver_cancel.is_cancelled() {
+            return Err(tdigi_core::transmit::text::RECEIVER_UNAVAILABLE.into());
+        }
+        inner.arm = Some(Arm {
+            expiry: Instant::now() + Duration::from_secs(60),
+            epoch: expected_epoch,
+            target: context.target,
+            receiver_cancel: context.receiver_cancel.clone(),
+        });
         Ok(())
     }
 
-    pub fn queue(
-        &self,
-        context: TransmitContext,
-        mode: Mode,
-        text: &str,
-        expected_epoch: u64,
-    ) -> Result<()> {
+    fn validate_request(&self, context: TransmitContext, text: &str) -> Result<Request> {
         let TransmitContext {
             mut settings,
-            dial_hz,
+            target,
             provider,
             receiver_cancel,
             encoder: executable,
@@ -171,57 +197,76 @@ impl TxSession {
             return Err(tdigi_core::transmit::text::RECEIVER_UNAVAILABLE.into());
         }
         let ptt = match &settings.transmit.ptt {
-            Some(TransmitPtt::Rigctld { address }) => PttTarget::Rigctld(address.parse()?, dial_hz),
+            Some(TransmitPtt::Rigctld { address }) => {
+                PttTarget::Rigctld(address.parse()?, target.dial_hz)
+            }
             Some(TransmitPtt::Ic7760) => {
                 PttTarget::Ic7760(provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?)
             }
             _ => return Err(tdigi_core::transmit::text::PTT_UNAVAILABLE.into()),
         };
-        if !matches!(mode, Mode::Ft8 | Mode::Ft4) {
+        if !matches!(target.mode, Mode::Ft8 | Mode::Ft4) {
             return Err(tdigi_core::transmit::text::UNSUPPORTED_MODE.into());
         }
         let message = StandardMessage::parse(text)
             .map_err(|_| tdigi_core::transmit::text::INVALID_MESSAGE)?;
-        let (id, cancel) =
-            {
-                let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-                if expected_epoch == u64::MAX || self.stop_epoch() != expected_epoch {
-                    return Err(tdigi_core::transmit::text::STOPPED.into());
-                }
-                if inner.job.is_some() {
-                    return Err(tdigi_core::transmit::text::BUSY.into());
-                }
-                if !inner.arm.take().is_some_and(|(expiry, epoch)| {
-                    expiry > Instant::now() && epoch == expected_epoch
-                }) {
-                    return Err(tdigi_core::transmit::text::ARM_REQUIRED.into());
-                }
-                inner.next_id = inner
-                    .next_id
-                    .checked_add(1)
-                    .ok_or(tdigi_core::transmit::text::BUSY)?;
-                let id = inner.next_id;
-                let cancel = Cancel::new();
-                inner.job = Some(Job {
-                    id,
-                    cancel: cancel.clone(),
-                    controller: None,
-                    ptt: None,
-                    ptt_unconfirmed: false,
-                    running: true,
-                });
-                inner.state = tdigi_core::transmit::text::PREPARING;
-                (id, cancel)
-            };
-        let session = self.clone();
-        let request = Request {
+        Ok(Request {
             settings,
-            mode,
+            target,
             message,
             executable,
             ptt,
             receiver_cancel,
-        };
+        })
+    }
+
+    fn prepare(
+        &self,
+        context: Result<TransmitContext>,
+        text: &str,
+        expected_epoch: u64,
+    ) -> Result<(u64, Cancel, Request)> {
+        let request = context.and_then(|context| self.validate_request(context, text));
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if expected_epoch == u64::MAX || self.stop_epoch() != expected_epoch {
+            return Err(tdigi_core::transmit::text::STOPPED.into());
+        }
+        if inner.job.is_some() {
+            return Err(tdigi_core::transmit::text::BUSY.into());
+        }
+        // A failed receiver check must consume this attempt too, but a stale
+        // request from before Stop must never clear a later arm.
+        let arm = inner.arm.take();
+        let request = request?;
+        if !arm.is_some_and(|arm| arm.current(expected_epoch) && arm.target == request.target) {
+            return Err(tdigi_core::transmit::text::ARM_REQUIRED.into());
+        }
+        inner.next_id = inner
+            .next_id
+            .checked_add(1)
+            .ok_or(tdigi_core::transmit::text::BUSY)?;
+        let id = inner.next_id;
+        let cancel = Cancel::new();
+        inner.job = Some(Job {
+            id,
+            cancel: cancel.clone(),
+            controller: None,
+            ptt: None,
+            ptt_unconfirmed: false,
+            running: true,
+        });
+        inner.state = tdigi_core::transmit::text::PREPARING;
+        Ok((id, cancel, request))
+    }
+
+    pub fn queue(
+        &self,
+        context: Result<TransmitContext>,
+        text: &str,
+        expected_epoch: u64,
+    ) -> Result<()> {
+        let (id, cancel, request) = self.prepare(context, text, expected_epoch)?;
+        let session = self.clone();
         let spawn = thread::Builder::new()
             .name("tx-session".into())
             .spawn(move || {
@@ -252,12 +297,13 @@ impl TxSession {
     fn run(&self, id: u64, cancel: Cancel, request: Request) -> Result<()> {
         let Request {
             settings,
-            mode,
+            target,
             message,
             executable,
             ptt,
             receiver_cancel,
         } = request;
+        let mode = target.mode;
         let encoder = WaveEncoder::new(&executable)?;
         let samples = encoder.encode(
             mode,
@@ -527,48 +573,44 @@ mod tests {
         }
     }
 
-    fn context(settings: Settings) -> TransmitContext {
+    fn context() -> TransmitContext {
+        let radio = SharedRadio::new(Ic7760::new(Simulator::default(), ADDRESS));
+        let mut settings = Settings::default();
+        settings.station.call = "K0EDL".into();
+        settings.transmit.enabled = true;
+        settings.transmit.output_device = "simulated".into();
+        settings.transmit.ptt = Some(TransmitPtt::Ic7760);
         TransmitContext {
             settings,
-            dial_hz: 14_074_000,
-            provider: None,
+            target: TransmitTarget {
+                mode: Mode::Ft8,
+                dial_hz: 14_074_000,
+                config_revision: 7,
+                session_id: 2,
+                rf_epoch: 1,
+            },
+            provider: Some(Arc::new(Ic7760PttProvider::new(radio, PttKind::Cat))),
             receiver_cancel: Cancel::new(),
-            encoder: PathBuf::from("missing"),
+            encoder: PathBuf::new(),
         }
     }
 
     #[test]
     fn disabled_or_missing_hotkey_never_starts_a_job() {
+        use tdigi_core::transmit::text;
         let session = TxSession::default();
-        let mut settings = Settings::default();
-        settings.station.call = "K0EDL".into();
-        settings.transmit.enabled = true;
-        settings.transmit.output_device = "default".into();
-        settings.transmit.ptt = Some(TransmitPtt::Rigctld {
-            address: "127.0.0.1:4532".into(),
-        });
-        assert!(
-            session
-                .queue(
-                    context(settings.clone()),
-                    Mode::Ft8,
-                    "CQ K0EDL OJ11",
-                    session.stop_epoch(),
-                )
-                .is_err()
+        let send = |context| session.queue(Ok(context), "CQ K0EDL OJ11", session.stop_epoch());
+        assert_eq!(
+            send(context()).unwrap_err().to_string(),
+            text::HOTKEY_UNAVAILABLE
         );
         assert!(!session.status().active);
         session.set_hotkey_ready(true);
-        settings.transmit.enabled = false;
-        assert!(
-            session
-                .queue(
-                    context(settings),
-                    Mode::Ft8,
-                    "CQ K0EDL OJ11",
-                    session.stop_epoch(),
-                )
-                .is_err()
+        let mut disabled = context();
+        disabled.settings.transmit.enabled = false;
+        assert_eq!(
+            send(disabled).unwrap_err().to_string(),
+            text::NOT_ENABLED_OR_NO_CALL
         );
         assert!(!session.status().active);
     }
@@ -577,31 +619,20 @@ mod tests {
     fn arm_requires_consent_and_expires_without_starting_a_job() {
         let session = TxSession::default();
         session.set_hotkey_ready(true);
-        let mut settings = Settings::default();
-        settings.station.call = "K0EDL".into();
-        settings.transmit.enabled = true;
-        settings.transmit.output_device = "default".into();
-        settings.transmit.ptt = Some(TransmitPtt::Rigctld {
-            address: "127.0.0.1:4532".into(),
-        });
-        assert!(session.arm(&settings, false, session.stop_epoch()).is_err());
+        let approved = context();
+        assert!(session.arm(&approved, false, session.stop_epoch()).is_err());
         assert!(!session.status().armed);
-        session.arm(&settings, true, session.stop_epoch()).unwrap();
+        session.arm(&approved, true, session.stop_epoch()).unwrap();
         assert!(session.status().armed);
-        session.inner.lock().unwrap().arm = Some((Instant::now(), session.stop_epoch()));
+        session.inner.lock().unwrap().arm.as_mut().unwrap().expiry = Instant::now();
         assert!(!session.status().armed);
-        let result = session.queue(
-            context(settings.clone()),
-            Mode::Ft8,
-            "CQ K0EDL OJ11",
-            session.stop_epoch(),
-        );
+        let result = session.queue(Ok(approved), "CQ K0EDL OJ11", session.stop_epoch());
         assert_eq!(
             result.unwrap_err().to_string(),
             tdigi_core::transmit::text::ARM_REQUIRED
         );
         assert!(!session.status().active);
-        session.arm(&settings, true, session.stop_epoch()).unwrap();
+        session.arm(&context(), true, session.stop_epoch()).unwrap();
         session.stop().unwrap();
         assert!(!session.status().armed);
     }
@@ -610,21 +641,88 @@ mod tests {
     fn stop_invalidates_a_request_before_it_is_queued() {
         let session = TxSession::default();
         session.set_hotkey_ready(true);
-        let mut settings = Settings::default();
-        settings.station.call = "K0EDL".into();
-        settings.transmit.enabled = true;
-        settings.transmit.output_device = "default".into();
-        settings.transmit.ptt = Some(TransmitPtt::Rigctld {
-            address: "127.0.0.1:4532".into(),
-        });
         let stale = session.stop_epoch();
         session.stop().unwrap();
-        assert!(
+        session.arm(&context(), true, session.stop_epoch()).unwrap();
+        let result = session.queue(Ok(context()), "CQ K0EDL OJ11", stale);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            tdigi_core::transmit::text::STOPPED
+        );
+        assert!(session.status().armed);
+        assert!(!session.status().active);
+    }
+
+    #[test]
+    fn transmit_arm_rejects_changed_target_and_consumes_consent() {
+        use tdigi_core::transmit::text::ARM_REQUIRED;
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let epoch = session.stop_epoch();
+        let approved = context();
+        let target = approved.target;
+        for changed in [
+            TransmitTarget {
+                mode: Mode::Ft4,
+                ..target
+            },
+            TransmitTarget {
+                dial_hz: 14_080_000,
+                ..target
+            },
+            TransmitTarget {
+                config_revision: 8,
+                ..target
+            },
+            TransmitTarget {
+                session_id: 3,
+                ..target
+            },
+            TransmitTarget {
+                rf_epoch: 2,
+                ..target
+            },
+        ] {
+            session.arm(&approved, true, epoch).unwrap();
+            let mut send = context();
+            send.target = changed;
+            let result = session.queue(Ok(send), "CQ K0EDL OJ11", epoch);
+            assert_eq!(result.unwrap_err().to_string(), ARM_REQUIRED);
+            assert!(!session.status().armed);
+            let replay = session.queue(Ok(context()), "CQ K0EDL OJ11", epoch);
+            assert_eq!(replay.unwrap_err().to_string(), ARM_REQUIRED);
+            assert!(!session.status().active);
+            assert_eq!(session.inner.lock().unwrap().next_id, 0);
+        }
+    }
+
+    #[test]
+    fn transmit_arm_prepares_only_one_matching_request() {
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let epoch = session.stop_epoch();
+        let mut approved = context();
+        approved.target.mode = Mode::Ft4;
+        session.arm(&approved, true, epoch).unwrap();
+        let (id, _, request) = session
+            .prepare(Ok(approved), "CQ K0EDL OJ11", epoch)
+            .unwrap();
+        assert_eq!(request.target.mode, Mode::Ft4);
+        assert_eq!(request.target.dial_hz, 14_074_000);
+        assert!(!session.status().armed);
+        assert!(session.status().active);
+        session.finish(id);
+        let mut replay = context();
+        replay.target = request.target;
+        assert_eq!(
             session
-                .queue(context(settings), Mode::Ft8, "CQ K0EDL OJ11", stale)
-                .is_err()
+                .queue(Ok(replay), "CQ K0EDL OJ11", epoch)
+                .unwrap_err()
+                .to_string(),
+            tdigi_core::transmit::text::ARM_REQUIRED
         );
         assert!(!session.status().active);
+        assert_eq!(session.inner.lock().unwrap().next_id, 1);
     }
 
     #[test]
