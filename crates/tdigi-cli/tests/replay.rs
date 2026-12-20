@@ -873,9 +873,10 @@ fn decode_info_reports_js8_speed_and_assembly_on_a_shared_dial() {
     let output = js8_replay(
         dir.path(),
         "  - {name: first, mode: JS8Fast, offset_hz: 7000, decoder: js8call}
-  - {name: second, mode: JS8Slow, offset_hz: 7000, decoder: js8call}",
+  - {name: second, mode: JS8Slow, offset_hz: 7000, decoder: js8call}
+  - {name: rejected, mode: JS8Call, offset_hz: 7000, decoder: js8call}",
     )
-    .arg("--decode-info")
+    .args(["--decode-info", "--dx-info"])
     .output()
     .unwrap();
     assert!(
@@ -883,14 +884,28 @@ fn decode_info_reports_js8_speed_and_assembly_on_a_shared_dial() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr.matches("rejected JS8 checksum").count(),
+        1,
+        "{stderr}"
+    );
+    for private in ["BAD PAYLOAD", "tYuMzodwMXfN", "uYuMzodwMXfN"] {
+        assert!(!stderr.contains(private), "{stderr}");
+    }
     let stdout = String::from_utf8(output.stdout).unwrap();
     let mut lines: Vec<_> = stdout.lines().collect();
     lines.sort_unstable();
+    let dx = " call= dxcc= prefix= distance_km= bearing_deg= approx=false";
     assert_eq!(
         lines,
         [
-            "2026-12-04T12:00:00Z +12 +0.0 1500 JS8Call HELLO WORLD low_confidence=false provenance=replay js8_speed=B js8_profile=Fast js8_status=complete js8_frames=2",
-            "2026-12-04T12:00:00Z +12 +0.0 1500 JS8Call HELLO low_confidence=true provenance=replay js8_speed=E js8_profile=Slow js8_status=partial js8_frames=1",
+            format!(
+                "2026-12-04T12:00:00Z +12 +0.0 1500 JS8Call HELLO WORLD low_confidence=false provenance=replay js8_speed=B js8_profile=Fast js8_status=complete js8_frames=2{dx}"
+            ),
+            format!(
+                "2026-12-04T12:00:00Z +12 +0.0 1500 JS8Call HELLO low_confidence=true provenance=replay js8_speed=E js8_profile=Slow js8_status=partial js8_frames=1{dx}"
+            ),
         ]
     );
 }
