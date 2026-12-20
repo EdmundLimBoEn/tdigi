@@ -227,6 +227,56 @@ mod tests {
     }
 
     #[test]
+    fn logged_adif_keeps_bands_outside_the_receive_presets() {
+        let countries = CountryFile::bundled();
+        let mut log = crate::awards::AwardStore::default();
+        let mut contact = qso(Mode::Ft8);
+        for (hz, band) in [
+            (135_700, "2190m"),
+            (474_200, "630m"),
+            (502_000, "560m"),
+            (40_680_000, "8m"),
+            (54_000_000, "6m"),
+            (54_000_001, "5m"),
+            (70_154_000, "4m"),
+            (222_100_000, "1.25m"),
+            (432_174_000, "70cm"),
+            (1_296_174_000, "23cm"),
+            (24_100_000_000, "1.25cm"),
+            (122_500_000_000, "2.5mm"),
+            (300_000_000_000, "submm"),
+        ] {
+            contact.tx_frequency_hz = hz;
+            let text = contact.adif("0.1.0");
+            assert!(
+                text.contains(&format!("<band:{}>{band} ", band.len())),
+                "{text}"
+            );
+            let rows = adif::parse(&text, &countries).unwrap();
+            assert_eq!(log.merge(rows).unwrap(), 1, "{band}");
+            assert!(
+                log.index().status(339, band, "FT8").band_mode_worked,
+                "{band}"
+            );
+        }
+        for hz in [
+            135_699,
+            504_001,
+            69_900_001,
+            71_000_001,
+            225_000_001,
+            419_999_999,
+            450_000_001,
+            7_500_000_000_001,
+        ] {
+            contact.tx_frequency_hz = hz;
+            let text = contact.adif("0.1.0");
+            assert!(!text.contains("<band:"), "{text}");
+            assert!(text.contains("<freq:"), "{text}");
+        }
+    }
+
+    #[test]
     fn adif_round_trips_through_the_importer() {
         let countries = CountryFile::bundled();
         for (mode, expected) in [(Mode::Ft8, "FT8"), (Mode::Ft4, "FT4")] {

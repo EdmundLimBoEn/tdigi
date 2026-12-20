@@ -33,6 +33,15 @@ test("award lookups use the decode's own band and award state", () => {
   assert.equal(awardQuery(record,bands).grid,"OJ11");
 });
 
+test("award queries preserve ADIF bands beyond whole metres", () => {
+  const record = {...decode(1, "CQ JA1ABC PM95", "JA1ABC", "PM95"), dialHz:432174000, dfHz:1000};
+  for (const band of ["70cm", "23CM", "1.25m", "1.25cm", "2.5mm", "1mm", "submm"]) {
+    assert.equal(awardQuery({...record, band}, []).band, band);
+  }
+  assert.equal(awardQuery({...record, band:"70cm-extra"}, []).band, "");
+  assert.equal(awardQuery(record, []).band, "");
+});
+
 test("CTY exact exceptions, longest prefix, portable prefixes and WAE-only status", () => {
   assert.equal(entityForCall("9M6/N1UR"), "1S");
   assert.equal(entityForCall("9M6AAA"), "9M6");
