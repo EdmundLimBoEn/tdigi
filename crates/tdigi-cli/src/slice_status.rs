@@ -116,7 +116,8 @@ pub(super) fn field(value: &str) -> String {
     const LIMIT: usize = 160;
     let prefix = value[..value.floor_char_boundary(LIMIT)].to_ascii_lowercase();
     let credential = prefix.match_indices(['=', ':']).any(|(index, _)| {
-        let key = prefix[..index].trim_end();
+        let key = prefix[..index]
+            .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\''));
         [
             "password",
             "passwd",
@@ -130,7 +131,9 @@ pub(super) fn field(value: &str) -> String {
         .any(|suffix| key.ends_with(suffix))
     });
     if credential
-        || prefix.contains("bearer ")
+        || prefix
+            .match_indices("bearer")
+            .any(|(index, word)| prefix[index + word.len()..].starts_with(char::is_whitespace))
         || value.contains("://")
         || (value.contains('@') && value.contains(':'))
     {
@@ -177,6 +180,10 @@ mod tests {
             "password=private",
             "TOKEN=private",
             "Authorization: Bearer private",
+            r#"decoder failed: {"token": "private"}"#,
+            r#"{"client_secret" : "private"}"#,
+            "'PASSWORD' = 'private'",
+            "Bearer\tprivate",
         ] {
             assert_eq!(field(text), "[redacted]");
         }
