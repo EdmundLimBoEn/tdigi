@@ -11,8 +11,8 @@ Arming by itself sends nothing. The current interface has no Send control.
 See [desktop settings](docs/SETTINGS.md#desktop-transmission) for the
 difference between saved settings and session authorization.
 
-- Extensibility and later milestones: [`docs/ROADMAP.md`](docs/ROADMAP.md)
-- Current product spec: [`docs/SPEC.md`](docs/SPEC.md)
+- [Original receive-only roadmap](docs/ROADMAP.md)
+- [Product goals and milestones](docs/SPEC.md)
 - Historical spec: [`docs/SPEC-v1.md`](docs/SPEC-v1.md)
 - Mockup notes: [`docs/NOTES.md`](docs/NOTES.md), drafts in [`docs/mockups/`](docs/mockups/)
 - Radio and SDR interface research: [`docs/RADIOS.md`](docs/RADIOS.md)
