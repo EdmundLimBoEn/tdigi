@@ -9,6 +9,7 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core
 | `tx.idle` | Not transmitting | No transmission is active. |
 | `tx.watchdog_idle` | Watchdog off | Watchdog is not currently armed. |
 | `tx.watchdog_armed` | Watchdog on | Watchdog is armed during PTT and audio transmission. |
+| `tx.watchdog_expired` | The transmit watchdog expired before PTT release was confirmed. | `crates/tdigi-core/src/transmit/controller.rs` reports late confirmation only when both PTT and audio have stopped. |
 | `tx.arm` | Arm TX | Arm button for one transmission. |
 | `tx.armed` | Armed for one transmission | Arm is active for one transmission. |
 | `tx.stop` | Stop TX | Always-visible stop button, also shown in the settings dialog. |
