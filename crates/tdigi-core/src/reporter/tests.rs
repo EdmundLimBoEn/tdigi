@@ -243,6 +243,32 @@ fn worker_loopback_capture() {
 }
 
 #[test]
+fn configuring_a_receiver_does_not_start_a_live_session() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let reporter = Reporter::new(
+        Box::new(|| (Duration::ZERO, Some(BASE))),
+        Box::new(move || Ok(vec![address])),
+        MIN_INTERVAL,
+        2,
+        false,
+    );
+    reporter.configure(Some(receiver())).unwrap();
+    let capture = slice(0, Mode::Ft8, 14_074_000);
+    let record = event(0, decode("CQ W1AW FN31", BASE));
+    reporter.on_event(&capture);
+    reporter.on_event(&record);
+    assert_eq!(reporter.status().queued, 0);
+    reporter.set_session_live(true);
+    assert!(!reporter.status().eligible);
+    reporter.on_event(&record);
+    assert_eq!(reporter.status().queued, 0);
+    reporter.on_event(&capture);
+    reporter.on_event(&record);
+    assert_eq!(reporter.status().queued, 1);
+}
+
+#[test]
 fn session_boundaries_reject_late_events_but_preserve_pending_spots() {
     let listener = socket();
     let address = listener.local_addr().unwrap();
@@ -266,9 +292,18 @@ fn session_boundaries_reject_late_events_but_preserve_pending_spots() {
     reporter.on_event(&event(2, decode("CQ K1ABC FN42", BASE)));
 
     // Reusing the same identifiers with a fresh epoch must work.
-    reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+    let SessionEvent::SliceState(mut state) = slice(0, Mode::Ft8, 14_074_000) else {
+        unreachable!()
+    };
+    reporter.on_event(&SessionEvent::SliceState(state.clone()));
+    assert!(reporter.status().eligible);
+    // A decoder can finish its last captured slot while the controller drains workers.
+    state.phase = SlicePhase::CaptureEnded;
+    reporter.on_event(&SessionEvent::SliceState(state));
+    assert!(!reporter.status().eligible);
     reporter.on_event(&event(0, decode("CQ W5ABC FN31", BASE)));
     reporter.clear_session();
+    reporter.on_event(&event(0, decode("CQ W6ABC FN31", BASE)));
     advance(&reporter, &clock, 300);
     let (packet, _) = receive(&listener);
     let (expected, _) = wire::encode(
