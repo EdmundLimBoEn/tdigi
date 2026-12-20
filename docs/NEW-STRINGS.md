@@ -262,7 +262,7 @@ The dedicated CW panel is integrated from the mockup/presets PR.
 | Core API | CW is not a slotted mode | Reject constructing a UTC slot framer for CW. |
 | Core API | CW reception requires the receive-record callback | Reject using the legacy digital-only callback with a CW slice. |
 | CLI description | TDIGI — receive-only FT8/FT4/CW monitoring | List the available modes. |
-| Desktop CLI description | TDIGI — receive-only FT8/FT4/CW desktop | List the available modes. |
+| Desktop description | TDIGI desktop for amateur radio digital modes | Cargo package description, `tdigi-desktop --help`, Tauri bundle, Arch package and launcher. |
 
 # Mockup 1 — copy for Edmund to review
 

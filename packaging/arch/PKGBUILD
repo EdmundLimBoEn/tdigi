@@ -2,7 +2,7 @@
 pkgname=tdigi-desktop
 pkgver=0.1.0
 pkgrel=1
-pkgdesc='Receive-only amateur radio digital-mode desktop monitor'
+pkgdesc='TDIGI desktop for amateur radio digital modes'
 arch=('x86_64')
 url='https://github.com/EdmundLimBoEn/tdigi'
 license=('GPL-3.0-or-later')

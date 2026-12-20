@@ -39,7 +39,7 @@ Use the native Arch package on the ThinkPad with the RTL-SDR Blog V4 or V4 Lite 
 
 	There must be no missing libraries in the ldd output. The artifact also contains the PKGBUILD and `tdigi-0.1.0.tar.gz`, a checksum-verified source archive for the exact tested revision. To build locally instead, run `makepkg --syncdeps --install` from the directory containing that recipe and archive.
 
-4. Launch `tdigi-desktop` or use the TDIGI application menu entry. Confirm that the permanent receive-only banner is visible and that the heartbeat advances once a second. Close the window and confirm the app exits.
+4. Launch `tdigi-desktop` or use the TDIGI application menu entry. Check for the SWL banner on startup and confirm that the heartbeat advances once a second. Close the window and confirm the app exits.
 
 The packages and checksum files are unsigned CI artifacts, not release installers. See the [signing and distribution decisions](DECISIONS.md).
 
@@ -71,10 +71,12 @@ tdigi-desktop --replay "$fixture/replay.yaml"
 Expect two rows in FT8 (`CQ K1ABC FN42`, `K1ABC W9XYZ -12`) and two
 in FT4 (`CQ K2ABC FN31`, `K2ABC W1XYZ -09`). The other panels show
 Inactive. The 20 m chip and both markers should match the captured
-frequencies; no transmit controls should appear. Close the replay and
-choose the live source in Settings before selecting another band.
+frequencies. The SWL banner should remain visible throughout replay.
+Arm and Stop controls can be visible, but replay cannot authorize a
+transmission. Close the replay and choose the live source in Settings
+before selecting another band.
 
-On Ubuntu 24.04, download the `tdigi-deb-x86_64` artifact, verify its SHA256SUMS, and install with `sudo apt install ./TDIGI_*.deb` (use the actual artifact filename). The package enables native SoapySDR. System packages supply the RTL module, GTK/WebKitGTK, ALSA and wsjtx. AppImage distribution is deferred pending a bundled-library source and notice audit.
+On Ubuntu 24.04, download the `tdigi-deb-x86_64` artifact, verify its SHA256SUMS, and install with `sudo apt install ./TDIGI_*.deb` (use the actual artifact filename). The package enables native SoapySDR. System packages supply the RTL module, GTK/WebKitGTK, ALSA and wsjtx. The separate `tdigi-appimage-x86_64` artifact omits SoapySDR.
 
 ## Reproduce the desktop smoke test on Ubuntu or Debian
 
