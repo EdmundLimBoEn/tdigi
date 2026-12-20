@@ -73,11 +73,13 @@ impl AwardStore {
             if let Some(code) = qso.dxcc {
                 *index.entities.entry(code).or_default() |= qso.confirmed;
                 *index.bands.entry((code, qso.band.clone())).or_default() |= qso.confirmed;
-                *index.modes.entry((code, qso.mode.clone())).or_default() |= qso.confirmed;
-                *index
-                    .band_modes
-                    .entry((code, qso.band.clone(), qso.mode.clone()))
-                    .or_default() |= qso.confirmed;
+                for mode in qso.award_modes() {
+                    *index.modes.entry((code, mode.to_owned())).or_default() |= qso.confirmed;
+                    *index
+                        .band_modes
+                        .entry((code, qso.band.clone(), mode.to_owned()))
+                        .or_default() |= qso.confirmed;
+                }
             }
         }
         index
@@ -201,7 +203,9 @@ impl AwardStore {
             result.entity_worked = true;
             result.entity_confirmed |= qso.confirmed;
             let same_band = qso.band.eq_ignore_ascii_case(band);
-            let same_mode = qso.mode.eq_ignore_ascii_case(mode);
+            let same_mode = qso
+                .award_modes()
+                .any(|name| name.eq_ignore_ascii_case(mode));
             result.band_worked |= same_band;
             result.band_confirmed |= same_band && qso.confirmed;
             result.mode_worked |= same_mode;
@@ -235,6 +239,10 @@ impl AwardIndex {
 }
 
 impl Qso {
+    fn award_modes(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.mode.as_str()).chain(crate::adif::extended_submode_parent(&self.mode))
+    }
+
     fn key(&self) -> (String, String, String, String, String) {
         (
             self.call.clone(),
@@ -272,10 +280,11 @@ impl Qso {
             || !self.band.bytes().all(|c| c.is_ascii_alphanumeric())
             || self.mode.is_empty()
             || self.mode.len() > 32
-            || !self
+            || (!self
                 .mode
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                && crate::adif::extended_submode_parent(&self.mode).is_none())
             || self.date.len() != 8
             || !self.date.bytes().all(|c| c.is_ascii_digit())
             || !matches!(self.time.len(), 4 | 6)
@@ -313,6 +322,81 @@ mod tests {
             state: None,
             cq_zone: Some(28),
             grid: Some("OJ11".into()),
+        }
+    }
+
+    #[test]
+    fn olivia_import_preserves_profiles_and_confirmation_across_sources() {
+        let countries = crate::dxcc::CountryFile::bundled();
+        let contacts = concat!(
+            "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1200<BAND:3>20m<MODE:3>FT8<EOR>",
+            "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1201<BAND:3>20m<MODE:6>OLIVIA<SUBMODE:12>Olivia 8/500<EOR>",
+            "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1201<BAND:3>20m<MODE:6>OLIVIA<SUBMODE:13>OLIVIA 16/500<EOR>",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contacts.json");
+        let mut store = AwardStore::default();
+        let rows = crate::adif::parse(contacts, &countries).unwrap();
+        let mut confirmed = rows[1].clone();
+        confirmed.confirmed = true;
+        store.merge_and_save(&path, rows).unwrap();
+        store
+            .replace_source_and_save(&path, "qrz", [confirmed])
+            .unwrap();
+        let loaded = AwardStore::load(&path).unwrap();
+        assert_eq!(loaded.qsos().count(), 4);
+        let index = loaded.index();
+        for (mode, worked, confirmed) in [
+            ("Olivia", true, true),
+            ("OLIVIA 8/500", true, true),
+            ("olivia 16/500", true, false),
+            ("OLIVIA 4/125", false, false),
+            ("FT8", true, false),
+        ] {
+            let status = loaded.status(291, "20m", mode);
+            assert_eq!(index.status(291, "20m", mode), status);
+            assert_eq!(status.band_mode_worked, worked, "{mode}");
+            assert_eq!(status.band_mode_confirmed, confirmed, "{mode}");
+            assert!(!index.status(291, "40m", mode).band_mode_worked);
+        }
+    }
+
+    #[test]
+    fn submode_separators_do_not_admit_free_text_or_control_characters() {
+        for (submode, parent) in [
+            ("olivia 32/1000", "Olivia"),
+            ("JT9E FAST", "JT9"),
+            ("RIBBIT_PIX", "OFDM"),
+            ("ribbit_sms", "OFDM"),
+            ("SCAMP_OO_SLW", "MTONE"),
+            ("SCAMP_FAST", "FSK"),
+            ("VARA FM 1200", "DYNAMIC"),
+        ] {
+            let mut store = AwardStore::default();
+            store.merge([qso("9V1AA", "40m", submode, true)]).unwrap();
+            assert!(store.status(381, "40m", parent).band_mode_confirmed);
+            assert!(
+                store
+                    .index()
+                    .status(381, "40m", submode)
+                    .band_mode_confirmed
+            );
+        }
+        let mut store = AwardStore::default();
+        for invalid in [
+            "OLIVIA 8/0",
+            "OLIVIA 8//500",
+            "OLIVIA\t8/500",
+            "SCAMP_?",
+            "JT9 FAST",
+        ] {
+            let partial = qso("9V1AA", "20m", "OLIVIA 4/125", true);
+            assert!(
+                store
+                    .merge([partial, qso("9V1AA", "20m", invalid, true)])
+                    .is_err()
+            );
+            assert!(!store.is_initialized());
         }
     }
 

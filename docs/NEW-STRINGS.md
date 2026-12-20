@@ -578,6 +578,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | Key | Placeholder |
 | --- | --- |
 | `dxcc.adif_file` | ADIF log |
+| `adif.submode_mismatch` | ADIF submode does not match the contact mode |
 | `dxcc.band` | New band |
 | `dxcc.band_mode` | New band and mode |
 | `dxcc.country_csv` | Country list (CSV) |
