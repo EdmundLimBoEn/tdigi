@@ -250,6 +250,8 @@ fn parse_response(body: &[u8]) -> Result<BTreeMap<String, String>, Error> {
 fn parse_adif(input: &str) -> Result<Vec<(u64, String)>, Error> {
     let mut pos = 0;
     let mut record_start = 0;
+    let mut header = tdigi_core::adif::HeaderState::default();
+    let mut header_fields = std::collections::HashSet::new();
     let mut logid = None;
     let mut has_fields = false;
     let mut records = Vec::new();
@@ -271,11 +273,8 @@ fn parse_adif(input: &str) -> Result<Vec<(u64, String)>, Error> {
         let tag = &input[start + 1..end];
         pos = end + 1;
         if tag.eq_ignore_ascii_case("eoh") {
-            if !records.is_empty() {
-                return Err(Error::Malformed);
-            }
+            header.end_header().map_err(|_| Error::Malformed)?;
             record_start = pos;
-            logid = None;
             has_fields = false;
             continue;
         }
@@ -300,6 +299,11 @@ fn parse_adif(input: &str) -> Result<Vec<(u64, String)>, Error> {
             .checked_add(len)
             .filter(|end| *end <= input.len() && input.is_char_boundary(*end))
             .ok_or(Error::Malformed)?;
+        // The core reader checks every contact but never sees a stripped page header.
+        if record_start == 0 && !header_fields.insert(name.trim().to_ascii_uppercase()) {
+            return Err(Error::Malformed);
+        }
+        header.observe_field(name.trim());
         if name.eq_ignore_ascii_case("APP_QRZLOG_LOGID") {
             if logid.is_some() {
                 return Err(Error::Malformed);
@@ -480,6 +484,40 @@ mod tests {
         worker.join().unwrap();
         assert!(parse_adif("<CALL:99>K1ABC<EOR>").is_err());
         assert!(parse_adif("<APP_QRZLOG_LOGID:1>1").is_err());
+    }
+
+    #[test]
+    fn a_misplaced_header_cannot_hide_a_contact_from_the_page_count() {
+        let complete = adif(2);
+        let header = "QRZ <adif_ver:5>3.1.5<PROGRAMID:5><EOH><EOH>";
+        assert_eq!(
+            parse_adif(&format!("{header}{complete}")).unwrap(),
+            [(2, complete.clone())]
+        );
+        for first in [
+            "<call:4>W1AW",
+            "Log <PROGRAMID:1>A<programid:1>B",
+            "<APP_QRZLOG_LOGID:1>1",
+            "<App_QrzLog_Status:1>C",
+            "<APP_QRZLOG_QSLDATE:8>20261211",
+            "<QSL_RCVD:1>Y",
+            header,
+        ] {
+            assert!(
+                parse_adif(&format!("{first}<eOh>{complete}")).is_err(),
+                "{first}"
+            );
+        }
+        let broken = format!("{}<EOH>{complete}", adif(1).trim_end_matches("<EOR>"));
+        let (endpoint, worker) = server(vec![
+            response(&[("RESULT", "OK")]),
+            response(&[("RESULT", "OK"), ("COUNT", "1"), ("ADIF", &broken)]),
+        ]);
+        assert!(matches!(
+            mock_client(endpoint).fetch("fixture"),
+            Err(Error::Malformed)
+        ));
+        worker.join().unwrap();
     }
 
     #[test]

@@ -110,6 +110,11 @@ These keys need Edmund's wording before the adapter is exposed in the UI.
 
 ## DXCC logbook
 
+The file reader uses these messages for malformed ADIF boundaries.
+
+- Repeated ADIF field. Check for a missing record separator.
+- Unexpected ADIF header ending. Check the record boundaries.
+
 | Pending key | Context |
 | --- | --- |
 | `dxcc.adif_file` | Label for the operator's ADIF file selector. |

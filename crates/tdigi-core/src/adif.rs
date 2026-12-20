@@ -11,6 +11,54 @@ pub struct AdifRecord {
     pub qrz_log_id: Option<u64>,
 }
 
+/// Both the file reader and the QRZ page splitter must reject an EOH
+/// that would discard part of a contact. Contact fields may precede CALL.
+#[derive(Default)]
+pub struct HeaderState {
+    closed: bool,
+}
+
+impl HeaderState {
+    pub fn observe_field(&mut self, name: &str) {
+        // QRZ puts its log ID, first confirmation date and current status
+        // on contacts. Unknown header extensions remain valid.
+        const CONTACT_FIELDS: &[&str] = &[
+            "CALL",
+            "QSO_DATE",
+            "TIME_ON",
+            "BAND",
+            "FREQ",
+            "MODE",
+            "SUBMODE",
+            "DXCC",
+            "QSL_RCVD",
+            "LOTW_QSL_RCVD",
+            "DCL_QSL_RCVD",
+            "STATE",
+            "CQZ",
+            "GRIDSQUARE",
+            "APP_QRZLOG_LOGID",
+            "APP_QRZLOG_STATUS",
+            "APP_QRZLOG_QSLDATE",
+        ];
+        if !self.closed
+            && CONTACT_FIELDS
+                .iter()
+                .any(|key| name.eq_ignore_ascii_case(key))
+        {
+            self.closed = true;
+        }
+    }
+
+    pub fn end_header(&mut self) -> crate::Result<()> {
+        if self.closed {
+            return Err("Unexpected ADIF header ending. Check the record boundaries.".into());
+        }
+        self.closed = true;
+        Ok(())
+    }
+}
+
 /// Parse a complete ADI file before making any changes to the award store.
 pub fn parse(input: &str, countries: &CountryFile) -> crate::Result<Vec<Qso>> {
     Ok(parse_records(input, countries)?
@@ -27,12 +75,14 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
     let mut remaining = input;
     let mut fields = HashMap::new();
     let mut records = Vec::new();
+    let mut header = HeaderState::default();
     while let Some(start) = remaining.find('<') {
         remaining = &remaining[start + 1..];
         let end = remaining.find('>').ok_or("unterminated ADIF tag")?;
         let tag = &remaining[..end];
         remaining = &remaining[end + 1..];
         if tag.eq_ignore_ascii_case("EOH") {
+            header.end_header()?;
             fields.clear();
             continue;
         }
@@ -61,7 +111,11 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
         }
         let (value, rest) = remaining.split_at(length);
         remaining = rest;
-        fields.insert(name, value.trim().to_string());
+        header.observe_field(&name);
+        // A missing EOR can otherwise attach the previous contact's QSL to a new call.
+        if fields.insert(name, value.trim().to_string()).is_some() {
+            return Err("Repeated ADIF field. Check for a missing record separator.".into());
+        }
     }
     if !fields.is_empty() {
         return Err("incomplete ADIF record".into());
@@ -222,6 +276,67 @@ mod tests {
         assert_eq!(rows[0].qso.state.as_deref(), Some("CT"));
         assert_eq!(rows[0].qso.cq_zone, Some(5));
         assert_eq!(rows[0].qso.grid.as_deref(), Some("FN31"));
+    }
+
+    #[test]
+    fn a_missing_record_boundary_cannot_transfer_a_confirmation() {
+        let countries = CountryFile::bundled();
+        let first =
+            "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8<QSL_RCVD:1>Y";
+        let second = "<call:6>9V1ABC<QSO_DATE:8>20261209<TIME_ON:4>1235<BAND:3>20m<MODE:3>FT8<EOR>";
+        let valid = format!("{first}<eOr>{second}");
+        let mut store = AwardStore::default();
+        store.merge(parse(&valid, &countries).unwrap()).unwrap();
+        assert!(store.status(291, "20M", "FT8").band_mode_confirmed);
+        let second_status = store.status(381, "20M", "FT8");
+        assert!(second_status.band_mode_worked && !second_status.band_mode_confirmed);
+        for boundary in ["", "\n", "<COMMENT:5><EOR>", "<eOh>"] {
+            for header in ["", "Log <EOH>"] {
+                let damaged = format!("{header}{first}{boundary}{second}");
+                assert!(parse_records(&damaged, &countries).is_err(), "{damaged}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_field_belongs_to_one_header_or_record() {
+        let countries = CountryFile::bundled();
+        let body = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8";
+        let repeated_header = format!("Log <PROGRAMID:1>A<programid:1>B<EOH>{body}<EOR>");
+        assert!(parse(&repeated_header, &countries).is_err());
+        for field in ["STATE", "APP_QRZLOG_LOGID", "X_CUSTOM"] {
+            let first = format!("<{field}:1>1");
+            let second = format!("<{}:1>2", field.to_lowercase());
+            let valid = format!("{body}{first}<EOR>{body}{second}<EOR>");
+            assert_eq!(parse(&valid, &countries).unwrap().len(), 2);
+            let field_twice = format!("{body}{first}{second}<EOR>");
+            assert!(parse(&field_twice, &countries).is_err(), "{field_twice}");
+        }
+        assert!(parse(&format!("{body}<EOR>{body}<EOH>"), &countries).is_err());
+    }
+
+    #[test]
+    fn a_header_cannot_erase_contact_details_before_the_callsign() {
+        let countries = CountryFile::bundled();
+        let qso = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8<EOR>";
+        let lead = "<dxcc:3>381<Qsl_Rcvd:1>Y";
+        let valid = format!("Log <PROGRAMID:5><EOH><EOH>{lead}{qso}");
+        let contacts = parse(&valid, &countries).unwrap();
+        assert_eq!(contacts[0].dxcc, Some(381));
+        assert!(contacts[0].confirmed);
+
+        for field in [
+            lead,
+            "<DXCC:1>0",
+            "<LoTw_Qsl_Rcvd:1>Y",
+            "<app_qrzlog_status:1>C",
+            "<App_Qrzlog_QslDate:8>20261211",
+            "<state:2>CT",
+            "<SUBMODE:3>FT4",
+        ] {
+            let broken = format!("{field}<eOh>{qso}");
+            assert!(parse_records(&broken, &countries).is_err(), "{broken}");
+        }
     }
 
     #[test]
