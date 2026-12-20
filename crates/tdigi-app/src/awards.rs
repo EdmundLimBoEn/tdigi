@@ -87,13 +87,7 @@ pub fn import_country_files(
     dat: String,
     csv: String,
 ) -> Result<(), &'static str> {
-    if dat.len() > 5_000_000 || csv.len() > 5_000_000 {
-        return Err(COUNTRY_ERROR);
-    }
-    let countries = CountryFile::parse_with_csv(&dat, &csv).map_err(|_| COUNTRY_ERROR)?;
-    if countries.entity_count() < 300 {
-        return Err(COUNTRY_ERROR);
-    }
+    let countries = CountryFile::parse_big_cty(&dat, &csv).map_err(|_| COUNTRY_ERROR)?;
     let mut data = service.inner.lock().map_err(|_| STORE_ERROR)?;
     let parent = data.country_path.parent().ok_or(COUNTRY_ERROR)?;
     fs::create_dir_all(parent).map_err(|_| COUNTRY_ERROR)?;

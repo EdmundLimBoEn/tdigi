@@ -1,8 +1,11 @@
 use serde::Serialize;
-use std::{collections::HashMap, fmt};
+use std::{collections::HashMap, fmt, fs::OpenOptions, io::Read, path::Path};
 
 const BUNDLED_CTY: &str = include_str!("cty.dat");
 const BUNDLED_CODES: &str = include_str!("cty-codes.txt");
+const MAX_CTY_BYTES: usize = 5_000_000;
+const MAX_CTY_HEADER_BYTES: usize = 512;
+const CTY_TOO_LARGE: &str = "Big CTY file exceeds 5,000,000 bytes";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -125,6 +128,9 @@ impl CountryFile {
 
     /// Parse matching Big CTY DAT and CSV files, including ADIF DXCC codes.
     pub fn parse_with_csv(data: &str, csv: &str) -> Result<Self, ParseError> {
+        // The desktop reopens the saved pair through this path on startup.
+        let data = data.strip_prefix('\u{feff}').unwrap_or(data);
+        let csv = csv.strip_prefix('\u{feff}').unwrap_or(csv);
         let mut countries = Self::parse(data)?;
         let mut codes = HashMap::new();
         for line in csv.lines().filter(|line| !line.trim().is_empty()) {
@@ -153,6 +159,36 @@ impl CountryFile {
             );
         }
         Ok(countries)
+    }
+
+    /// Validate a complete Big CTY import for either frontend.
+    pub fn parse_big_cty(dat: &str, csv: &str) -> Result<Self, ParseError> {
+        if dat.len() > MAX_CTY_BYTES || csv.len() > MAX_CTY_BYTES {
+            return Err(ParseError(CTY_TOO_LARGE));
+        }
+        // DAT headers end in a colon. The alias list can be much longer,
+        // but each alias may copy the header name and country prefix.
+        if dat
+            .strip_prefix('\u{feff}')
+            .unwrap_or(dat)
+            .lines()
+            .map(str::trim)
+            .any(|line| line.len() > MAX_CTY_HEADER_BYTES && line.ends_with(':'))
+        {
+            return Err(ParseError("Big CTY country header exceeds 512 bytes"));
+        }
+        let countries = Self::parse_with_csv(dat, csv)?;
+        if countries.entity_count() < 300 {
+            return Err(ParseError("Big CTY requires at least 300 entities"));
+        }
+        Ok(countries)
+    }
+
+    /// Read a local Big CTY pair without changing the saved desktop data.
+    pub fn load_big_cty(dat: &Path, csv: &Path) -> crate::Result<Self> {
+        let dat = read_cty_file(dat).map_err(|e| format!("Cannot read Big CTY DAT file ({e})"))?;
+        let csv = read_cty_file(csv).map_err(|e| format!("Cannot read Big CTY CSV file ({e})"))?;
+        Ok(Self::parse_big_cty(&dat, &csv)?)
     }
 
     pub fn entity_count(&self) -> usize {
@@ -221,6 +257,32 @@ impl CountryFile {
             .filter(|entity| entity.dxcc)
             .cloned()
     }
+}
+
+fn read_cty_file(path: &Path) -> crate::Result<String> {
+    if !path.metadata()?.is_file() {
+        return Err("not a regular file".into());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A FIFO substituted after the path check must not wait for a writer.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err("not a regular file".into());
+    }
+    if metadata.len() > MAX_CTY_BYTES as u64 {
+        return Err(CTY_TOO_LARGE.into());
+    }
+    let mut text = String::new();
+    file.take(MAX_CTY_BYTES as u64 + 1)
+        .read_to_string(&mut text)?;
+    Ok(text)
 }
 
 fn csv_fields(line: &str) -> Result<Vec<String>, ParseError> {
@@ -406,16 +468,34 @@ mod tests {
         let file = CountryFile::parse_with_csv(data, "F,\"France, test\",227,EU\n").unwrap();
         assert_eq!(file.lookup("F1ABC").unwrap().dxcc_code, Some(227));
         assert!(CountryFile::parse_with_csv(data, "K,United States,291,NA\n").is_err());
-        let csv = BUNDLED_CODES
+        assert!(CountryFile::parse_big_cty(data, "F,France,227\n").is_err());
+        let saved =
+            CountryFile::parse_with_csv(&format!("\u{feff}{data}"), "\u{feff}F,France,227\r\n")
+                .unwrap();
+        assert_eq!(saved.lookup("F1ABC"), file.lookup("F1ABC"));
+    }
+
+    #[test]
+    fn big_cty_import_accepts_the_byte_limit_for_each_file() {
+        let mut dat = BUNDLED_CTY.to_owned();
+        let mut csv = BUNDLED_CODES
             .lines()
             .map(|line| {
                 let (prefix, code) = line.split_once(' ').unwrap();
                 format!("{prefix},entity,{code}\n")
             })
             .collect::<String>();
-        let actual = CountryFile::parse_with_csv(BUNDLED_CTY, &csv).unwrap();
+        for text in [&mut dat, &mut csv] {
+            text.extend(std::iter::repeat_n(' ', 5_000_000 - text.len()));
+        }
+        let actual = CountryFile::parse_big_cty(&dat, &csv).unwrap();
         assert!(actual.entity_count() >= 300);
         assert_eq!(actual.lookup("OR4TN").unwrap().dxcc_code, Some(13));
+        dat.push(' ');
+        assert!(CountryFile::parse_big_cty(&dat, &csv).is_err());
+        dat.pop();
+        csv.push(' ');
+        assert!(CountryFile::parse_big_cty(&dat, &csv).is_err());
     }
 
     #[test]

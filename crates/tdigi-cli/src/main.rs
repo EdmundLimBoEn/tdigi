@@ -35,8 +35,25 @@ enum M1 {
 struct Common {
     #[arg(long = "disable-mode", value_enum)]
     disable_modes: Vec<ModeArg>,
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Append DX fields to digital decodes using bundled or local Big CTY data"
+    )]
     dx_info: bool,
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires_all = ["cty_csv", "dx_info"],
+        help = "Use a local Big CTY DAT file with --cty-csv and --dx-info"
+    )]
+    cty_dat: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires_all = ["cty_dat", "dx_info"],
+        help = "Use the matching Big CTY CSV file with --cty-dat and --dx-info"
+    )]
+    cty_csv: Option<PathBuf>,
     #[arg(long, default_value = "")]
     own_grid: String,
     #[arg(long)]
@@ -143,6 +160,21 @@ impl ModeArg {
     }
 }
 
+fn dx_field(value: &str) -> String {
+    value.replace(
+        |c: char| {
+            // Bidirectional formatting controls can reorder the following fields.
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(
+                    c,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                )
+        },
+        "_",
+    )
+}
+
 fn dx_suffix(
     message: &str,
     sender: Option<&str>,
@@ -166,8 +198,8 @@ fn dx_suffix(
         Some(info) => format!(
             " call={} dxcc={} prefix={} distance_km={} bearing_deg={} approx={}",
             info.call,
-            info.entity.replace(' ', "_"),
-            info.prefix,
+            dx_field(&info.entity),
+            dx_field(&info.prefix),
             info.distance_km.map(|n| n.to_string()).unwrap_or_default(),
             info.bearing_deg.map(|n| n.to_string()).unwrap_or_default(),
             info.approximate
@@ -295,22 +327,19 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
+    let disabled = common.disable_modes.clone();
+    let own_grid = common.own_grid.clone();
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
+    let countries = match (&common.cty_dat, &common.cty_csv) {
+        (Some(dat), Some(csv)) => Some(CountryFile::load_big_cty(dat, csv)?),
+        _ => common.dx_info.then(CountryFile::bundled),
+    };
     let (mut config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
@@ -388,7 +417,6 @@ fn run(cli: Cli) -> Result<()> {
         return Err("No enabled decoder slices remain".into());
     }
     validate(&config, live)?;
-    let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
@@ -550,6 +578,19 @@ mod tests {
             "rtl_tcp: gain=19.7 dB receiver_profile=converter rate=2048000 Hz rf_center=14050000 Hz tune=139050000 Hz offset=+24000 Hz ppm=13 bias_tee=true converter_offset=125000000 Hz invert=true"
         );
     }
+    #[test]
+    fn cty_fields_cannot_split_or_control_a_decode_line() {
+        let countries = CountryFile::parse_with_csv(
+            "New\rReef\u{2028}DX\u{1b}[31m\u{202e}É: 14: 27: EU: 0: 0: 0: Z\tZ\u{85}X\u{7f}Q:\n K;\n",
+            "Z\tZ\u{85}X\u{7f}Q,Test,123\n",
+        )
+        .unwrap();
+        assert_eq!(
+            dx_suffix("CQ K1ABC FN42", None, "", &countries),
+            " call=K1ABC dxcc=New_Reef_DX_[31m_É prefix=Z_Z_X_Q distance_km= bearing_deg= approx=false"
+        );
+    }
+
     #[test]
     fn dx_flags_keep_default_output_opt_in_and_resolve_portable_call() {
         let parsed = Cli::try_parse_from([
