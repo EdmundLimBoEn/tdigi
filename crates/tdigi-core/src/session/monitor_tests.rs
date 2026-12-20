@@ -243,9 +243,7 @@ fn js8_band_retune_with_and_without_jt9_slices() {
     let Some(jt9) = env::var_os("TDIGI_TEST_JS8_RETUNE") else {
         let dir = tempfile::tempdir().unwrap();
         let helper = dir.path().join("helper");
-        fs::write(
-            &helper,
-            r#"#!/bin/sh
+        let script = r#"#!/bin/sh
 echo "$1" >> "$0.calls"
 case "$1" in
     --version) echo 'tdigi-js8-text 2.2.0 protocol 2' ;;
@@ -255,9 +253,15 @@ case "$1" in
     --help) exit 42 ;;
     *) exit 1 ;;
 esac
-"#,
-        )
-        .unwrap();
+"#;
+        // The writer must not be inherited by another test's concurrent fork.
+        let status = Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$2" > "$1""#, "write-fixture"])
+            .arg(&helper)
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(status.success());
         fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
         let result = Command::new(env::current_exe().unwrap())
             .args([
