@@ -222,9 +222,11 @@ impl Controller {
             if cancel.is_cancelled() {
                 return Err("transmit cancelled".into());
             }
-            self.shared
-                .ptt
-                .key(permit, deadline.min(Instant::now() + RELEASE_TIMEOUT))?;
+            self.shared.ptt.key_with_cancel(
+                permit,
+                deadline.min(Instant::now() + RELEASE_TIMEOUT),
+                &cancel,
+            )?;
             {
                 let mut gate = self.shared.lock();
                 if !gate.active.as_ref().is_some_and(|active| active.id == id) {
@@ -915,6 +917,71 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn revoked_capture_during_rigctld_preflight_sends_only_off() {
+        use crate::transmit::rigctld::RigctldPtt;
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::{TcpListener, TcpStream},
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let capture = Cancel::new();
+        let parent = capture.child();
+        let server = thread::spawn(move || {
+            let mut seen = Vec::new();
+            for connection in listener.incoming() {
+                let mut socket = connection.unwrap();
+                let mut line = String::new();
+                if BufReader::new(&socket).read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                let reply = match line.as_str() {
+                    "s\n" => "0\n",
+                    "f\n" => {
+                        capture.cancel();
+                        "14074000\n"
+                    }
+                    "T 1\n" | "T 0\n" => "RPRT 0\n",
+                    _ => panic!("unexpected command {line:?}"),
+                };
+                seen.push(line);
+                socket.write_all(reply.as_bytes()).unwrap();
+            }
+            seen
+        });
+        let ptt = RigctldPtt::for_dial(address, 14_074_000).unwrap();
+        let controller = Controller::new(Arc::new(ptt), Duration::from_secs(2))
+            .unwrap()
+            .with_parent_cancel(parent);
+        controller.enable(&enabled_settings()).unwrap();
+        let tx = LoopbackTx::default();
+        let mut sink = tx.audio_sink(12_000).unwrap();
+        let result = controller.transmit(&mut sink, &[0.2; 120], Instant::now() + KEY_LEAD);
+        let state = controller.state();
+        drop(controller);
+        drop(TcpStream::connect(address).unwrap());
+        let seen = server.join().unwrap();
+        assert!(
+            seen.starts_with(&["T 0\n".into(), "s\n".into(), "f\n".into()]),
+            "{seen:?}"
+        );
+        assert!(
+            seen.len() > 3 && seen[3..].iter().all(|line| line == "T 0\n"),
+            "{seen:?}"
+        );
+        assert!(result.is_err());
+        assert!(matches!(
+            state,
+            State::Fault {
+                output_stopped: true,
+                ..
+            }
+        ));
+        assert!(tx.captured_audio().unwrap().is_empty());
     }
 
     #[test]

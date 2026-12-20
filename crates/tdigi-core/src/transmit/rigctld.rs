@@ -1,6 +1,6 @@
 //! Deadline-bounded PTT control over Hamlib's rigctld protocol.
 use crate::{
-    Result,
+    Cancel, Result,
     radio::interfaces::{
         PttControl, PttControllerId, PttKind, PttPermit, allocate_ptt_controller_id,
     },
@@ -54,17 +54,25 @@ impl RigctldPtt {
         }
     }
 
-    fn reply(&self, request: &[u8], deadline: Instant) -> Result<Vec<u8>> {
+    fn reply(
+        &self,
+        request: &[u8],
+        deadline: Instant,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<Vec<u8>> {
         let remaining = || {
             deadline
                 .checked_duration_since(Instant::now())
                 .filter(|d| !d.is_zero())
                 .ok_or("PTT control timed out")
         };
+        check()?;
         let mut socket = TcpStream::connect_timeout(&self.address, remaining()?)?;
         let mut written = 0;
         while written < request.len() {
             socket.set_write_timeout(Some(remaining()?))?;
+            // The dial check or this connection can outlive the current capture.
+            check()?;
             let n = socket.write(&request[written..])?;
             if n == 0 {
                 return Err("PTT control closed during write".into());
@@ -89,9 +97,9 @@ impl RigctldPtt {
         Err("PTT control reply too long".into())
     }
 
-    fn command(&self, key: bool, deadline: Instant) -> Result<()> {
+    fn command(&self, key: bool, deadline: Instant, check: impl Fn() -> Result<()>) -> Result<()> {
         let request = if key { b"T 1\n" } else { b"T 0\n" };
-        if self.reply(request, deadline)? == b"RPRT 0" {
+        if self.reply(request, deadline, check)? == b"RPRT 0" {
             Ok(())
         } else {
             Err("PTT control rejected command".into())
@@ -110,32 +118,34 @@ impl PttControl for RigctldPtt {
         })
     }
     fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()> {
+        self.key_with_cancel(permit, deadline, &Cancel::new())
+    }
+
+    fn key_with_cancel(&self, permit: PttPermit, deadline: Instant, cancel: &Cancel) -> Result<()> {
         let _guard = self.lock(deadline)?;
-        if permit.controller_id != self.id
-            || permit.generation != self.generation.load(Ordering::Acquire)
-        {
-            return Err("PTT key superseded".into());
-        }
+        let check = || -> Result<()> {
+            if cancel.is_cancelled()
+                || permit.controller_id != self.id
+                || permit.generation != self.generation.load(Ordering::Acquire)
+            {
+                return Err("PTT key superseded".into());
+            }
+            Ok(())
+        };
         if let Some(expected) = self.expected_dial {
-            let split = self.reply(b"s\n", deadline)?;
-            let frequency = self.reply(b"f\n", deadline)?;
+            let split = self.reply(b"s\n", deadline, check)?;
+            let frequency = self.reply(b"f\n", deadline, check)?;
             if split != b"0" || std::str::from_utf8(&frequency)?.parse::<u64>()? != expected {
                 return Err(crate::transmit::text::BAND_UNAVAILABLE.into());
             }
         }
-        if permit.generation != self.generation.load(Ordering::Acquire) {
-            return Err("PTT key superseded".into());
-        }
-        self.command(true, deadline)?;
-        if permit.generation != self.generation.load(Ordering::Acquire) {
-            return Err("PTT key superseded".into());
-        }
-        Ok(())
+        self.command(true, deadline, check)?;
+        check()
     }
     fn release(&self, deadline: Instant) -> Result<()> {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let _guard = self.lock(deadline)?;
-        self.command(false, deadline)
+        self.command(false, deadline, || Ok(()))
     }
 }
 

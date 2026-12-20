@@ -2,7 +2,7 @@
 //! pp. 2–5, 14–16 and 22–25:
 //! <https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_CI-V_0.pdf>.
 use crate::{
-    Result,
+    Cancel, Result,
     civ::{self, Event, ExpectedReply, Frame, Parsed, Parser, Session},
     radio::interfaces::{
         DataMode, MeterControl, Meters, PowerSetting, PttControl, PttControllerId, PttKind,
@@ -693,8 +693,13 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
     }
 
     fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()> {
+        self.key_with_cancel(permit, deadline, &Cancel::new())
+    }
+
+    fn key_with_cancel(&self, permit: PttPermit, deadline: Instant, cancel: &Cancel) -> Result<()> {
         let mut radio = self.lock_before(deadline)?;
-        if permit.controller_id != self.inner.id
+        if cancel.is_cancelled()
+            || permit.controller_id != self.inner.id
             || permit.generation != self.inner.generation.load(Ordering::SeqCst)
         {
             return Err("PTT permit invalidated".into());
@@ -711,7 +716,9 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
         // Three minutes is the shortest documented CI-V timeout. It does not
         // apply to USB SEND, so RTS/DTR still needs an independent timeout.
         radio.set_before(&[0x1a, 0x05, 0x00, 0x56, 0x01], deadline)?;
-        if permit.generation != self.inner.generation.load(Ordering::SeqCst) {
+        if cancel.is_cancelled()
+            || permit.generation != self.inner.generation.load(Ordering::SeqCst)
+        {
             return Err("PTT permit invalidated".into());
         }
         self.inner.known_released.store(false, Ordering::Release);
@@ -1114,6 +1121,73 @@ mod tests {
         assert_eq!(radio.frequency(&ReceiverId(SUB.into())).unwrap(), 7_074_000);
         finished.send(()).unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn capture_loss_during_the_ptt_timer_write_never_keys_the_radio() {
+        use crate::{radio::loopback::LoopbackTx, transmit::controller::Controller};
+        use std::sync::mpsc;
+
+        struct CaptureLoss {
+            simulator: Simulator,
+            capture: Cancel,
+            writes: mpsc::Sender<(PttKind, bool)>,
+        }
+
+        impl Transport for CaptureLoss {
+            fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+                match bytes.get(4..) {
+                    // The first timer write enables PTT. The next one precedes TX.
+                    Some([0x1a, 5, 0, 0x56, 1, 0xfd]) if self.simulator.timeout_setting() == 1 => {
+                        self.capture.cancel();
+                    }
+                    Some([0x1c, 0, on, 0xfd]) => self.writes.send((PttKind::Cat, *on != 0))?,
+                    _ => {}
+                }
+                self.simulator.write_frame(bytes, deadline)
+            }
+
+            fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+                self.simulator.read_byte(deadline)
+            }
+        }
+
+        impl PttTransport for CaptureLoss {
+            fn set_line(&mut self, kind: PttKind, enabled: bool) -> Result<()> {
+                self.writes.send((kind, enabled))?;
+                self.simulator.set_line(kind, enabled)
+            }
+        }
+
+        for kind in [PttKind::Cat, PttKind::SerialDtr, PttKind::SerialRts] {
+            let (writes, seen) = mpsc::channel();
+            let capture = Cancel::new();
+            let peer = CaptureLoss {
+                simulator: Simulator::default(),
+                capture: capture.clone(),
+                writes,
+            };
+            let ptt = PttHandle::enable(Ic7760::new(peer, ADDRESS), kind).unwrap();
+            let controller = Controller::new(Arc::new(ptt), Duration::from_secs(2))
+                .unwrap()
+                .with_parent_cancel(capture.child());
+            let mut settings = crate::settings::Settings::default();
+            settings.transmit.enabled = true;
+            settings.station.call = "K0EDL".into();
+            controller.enable(&settings).unwrap();
+            assert_eq!(seen.try_recv().unwrap(), (kind, false));
+            assert!(!capture.is_cancelled());
+
+            let audio = LoopbackTx::default();
+            let mut sink = audio.audio_sink(12_000).unwrap();
+            let start = Instant::now() + Duration::from_millis(200);
+            assert!(controller.transmit(&mut sink, &[0.2; 120], start).is_err());
+            assert!(capture.is_cancelled());
+            assert_eq!(seen.try_iter().collect::<Vec<_>>(), [(kind, false)]);
+            assert!(audio.captured_audio().unwrap().is_empty());
+            controller.stop().unwrap();
+            assert_eq!(seen.try_iter().collect::<Vec<_>>(), [(kind, false)]);
+        }
     }
 
     #[test]
