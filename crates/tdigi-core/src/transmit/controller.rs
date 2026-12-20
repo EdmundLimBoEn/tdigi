@@ -148,13 +148,25 @@ impl Controller {
         samples: &[f32],
         start_at: Instant,
     ) -> Result<()> {
+        self.transmit_with_start_clock(sink, samples, start_at, Instant::now)
+    }
+
+    // Only scheduling uses this clock. Transport deadlines, the watchdog
+    // and emergency release always use elapsed real time.
+    fn transmit_with_start_clock(
+        &self,
+        sink: &mut dyn TxAudioSink,
+        samples: &[f32],
+        start_at: Instant,
+        now: impl Fn() -> Instant,
+    ) -> Result<()> {
         if sink.rate_hz() != 12_000
             || samples.is_empty()
             || samples
                 .iter()
                 .any(|sample| !sample.is_finite() || sample.abs() > 1.0)
             || Duration::from_secs_f64(samples.len() as f64 / 12_000.0) + KEY_LEAD >= self.watchdog
-            || start_at > Instant::now() + Duration::from_secs(60)
+            || start_at > now() + Duration::from_secs(60)
         {
             return Err("invalid transmit waveform or timing".into());
         }
@@ -186,7 +198,7 @@ impl Controller {
             reason: Fault::Transport,
         };
         let key_at = start_at.checked_sub(KEY_LEAD).unwrap_or(start_at);
-        if !wait_until(key_at, &cancel) || Instant::now() > start_at + MAX_LATENESS {
+        if !wait_until(key_at, &cancel) || now() > start_at + MAX_LATENESS {
             self.shared.fail(id, Fault::Watchdog);
             return Err("transmit start missed or cancelled".into());
         }
@@ -207,11 +219,18 @@ impl Controller {
                 shared.fail(id, Fault::Watchdog);
             }
         });
-        let deadline = Instant::now() + self.watchdog;
+        let key_check = Instant::now();
+        let deadline = key_check + self.watchdog;
         let result = (|| -> Result<()> {
-            self.shared
-                .ptt
-                .key(permit, deadline.min(Instant::now() + RELEASE_TIMEOUT))?;
+            // Starting the watchdog can consume the rest of the slot's grace.
+            // Limit any subsequent wait inside the PTT provider as well.
+            let remaining = (start_at + MAX_LATENESS).saturating_duration_since(now());
+            if remaining.is_zero() || cancel.is_cancelled() {
+                guard.reason = Fault::Watchdog;
+                return Err("transmit start missed or cancelled".into());
+            }
+            let key_deadline = deadline.min(key_check + remaining.min(RELEASE_TIMEOUT));
+            self.shared.ptt.key(permit, key_deadline)?;
             {
                 let mut gate = self.shared.lock();
                 if !gate.active.as_ref().is_some_and(|active| active.id == id) {
@@ -221,10 +240,11 @@ impl Controller {
                     .transition(Event::Keyed)
                     .map_err(|_| "invalid keyed transition")?;
             }
-            guard.reason = Fault::Audio;
-            if !wait_until(start_at, &cancel) || Instant::now() > start_at + MAX_LATENESS {
+            if !wait_until(start_at, &cancel) || now() > start_at + MAX_LATENESS {
+                guard.reason = Fault::Watchdog;
                 return Err("transmit start missed or cancelled".into());
             }
+            guard.reason = Fault::Audio;
             guard.sink.write_audio(samples, &cancel, deadline)?;
             guard.sink.finish(&cancel, deadline)?;
             let mut gate = self.shared.lock();
@@ -598,7 +618,7 @@ mod tests {
 
     struct DelayedKey {
         ptt: LoopbackPtt,
-        entered: mpsc::Sender<()>,
+        entered: mpsc::Sender<(Instant, Instant)>,
         proceed: Mutex<mpsc::Receiver<()>>,
     }
 
@@ -610,7 +630,7 @@ mod tests {
             self.ptt.prepare_key()
         }
         fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()> {
-            let _ = self.entered.send(());
+            let _ = self.entered.send((Instant::now(), deadline));
             self.proceed
                 .lock()
                 .unwrap()
@@ -902,6 +922,100 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    fn disconnected_key(radio: &LoopbackTx) -> (Controller, mpsc::Receiver<(Instant, Instant)>) {
+        let (entered, attempts) = mpsc::channel();
+        let (_, proceed) = mpsc::channel();
+        let ptt = DelayedKey {
+            ptt: radio.ptt(),
+            entered,
+            proceed: Mutex::new(proceed),
+        };
+        let controller = Controller::new(Arc::new(ptt), Duration::from_secs(5)).unwrap();
+        controller.enable(&enabled_settings()).unwrap();
+        (controller, attempts)
+    }
+
+    #[test]
+    fn start_window_expired_during_watchdog_startup_never_keys() {
+        let radio = LoopbackTx::default();
+        let before = radio.ptt().prepare_key().unwrap();
+        let (controller, attempts) = disconnected_key(&radio);
+        let mut sink = radio.audio_sink(12_000).unwrap();
+        let start = Instant::now();
+        let result = controller.transmit_with_start_clock(&mut sink, &[0.2; 120], start, || {
+            if controller.state() == State::Keying {
+                start + MAX_LATENESS + Duration::from_nanos(1)
+            } else {
+                start
+            }
+        });
+        assert!(attempts.try_recv().is_err());
+        assert!(result.unwrap_err().to_string().contains("start missed"));
+        assert_ne!(before, radio.ptt().prepare_key().unwrap());
+        assert!(!radio.is_keyed());
+        assert!(radio.captured_audio().unwrap().is_empty());
+        assert_eq!(
+            controller.state(),
+            State::Fault {
+                reason: Fault::Watchdog,
+                output_stopped: true
+            }
+        );
+    }
+
+    #[test]
+    fn start_window_limits_a_pending_key_and_preserves_transport_errors() {
+        let radio = LoopbackTx::default();
+        let (controller, attempts) = disconnected_key(&radio);
+        let mut sink = radio.audio_sink(12_000).unwrap();
+        let start = Instant::now();
+        // The transport fails with only 10 ms left in the start window.
+        let result = controller.transmit_with_start_clock(&mut sink, &[0.2; 120], start, || {
+            start + Duration::from_millis(90)
+        });
+        let (called, deadline) = attempts.try_recv().unwrap();
+        assert!(deadline <= called + Duration::from_millis(10));
+        assert!(result.is_err());
+        assert!(!radio.is_keyed());
+        assert!(radio.captured_audio().unwrap().is_empty());
+        assert_eq!(
+            controller.state(),
+            State::Fault {
+                reason: Fault::Transport,
+                output_stopped: true
+            }
+        );
+    }
+
+    #[test]
+    fn start_window_missed_after_key_is_not_an_audio_failure() {
+        let radio = LoopbackTx::default();
+        let controller = Controller::new(Arc::new(radio.ptt()), Duration::from_secs(5)).unwrap();
+        controller.enable(&enabled_settings()).unwrap();
+        let mut sink = radio.audio_sink(12_000).unwrap();
+        let start = Instant::now();
+        let saw_key = std::cell::Cell::new(false);
+        let result = controller.transmit_with_start_clock(&mut sink, &[0.2; 120], start, || {
+            if radio.is_keyed() {
+                saw_key.set(true);
+                start + MAX_LATENESS + Duration::from_nanos(1)
+            } else {
+                start
+            }
+        });
+        assert!(result.unwrap_err().to_string().contains("start missed"));
+        assert!(saw_key.get());
+        assert!(!radio.is_keyed());
+        assert!(radio.captured_audio().unwrap().is_empty());
+        assert_eq!(
+            controller.state(),
+            State::Fault {
+                reason: Fault::Watchdog,
+                output_stopped: true
+            }
+        );
     }
 
     #[test]
