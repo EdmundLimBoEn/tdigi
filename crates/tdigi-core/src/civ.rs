@@ -88,6 +88,7 @@ pub struct Parser {
     body: Vec<u8>,
     collecting: bool,
     overflow: bool,
+    body_tail: [u8; 4],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +124,7 @@ impl Parser {
             return None;
         }
         if byte == END {
+            self.body_tail = [0; 4];
             self.collecting = false;
             let valid = !self.overflow && self.body.len() >= 3;
             self.overflow = false;
@@ -135,6 +137,9 @@ impl Parser {
                 })
             });
         }
+        // Keep a possible embedded reply header even while discarding overflow.
+        self.body_tail.copy_within(1.., 0);
+        self.body_tail[3] = byte;
         if !self.overflow {
             if self.body.len() == MAX_FRAME_BODY {
                 self.body.clear();
@@ -204,6 +209,31 @@ struct Pending {
     timeout: Duration,
     retries: u8,
     retried: bool,
+    nested_prefix: usize,
+}
+
+impl Pending {
+    // A truncated frame can swallow a complete reply. FE is legal in a
+    // payload, so check both addresses and the full query before giving up.
+    fn nested_reply(&mut self, parser: &Parser, byte: u8) -> bool {
+        if parser.body_tail == [PREAMBLE, PREAMBLE, self.frame.from, self.frame.to] {
+            self.nested_prefix = 0;
+            if matches!(byte, NG | OK) {
+                return true;
+            }
+        } else if self.nested_prefix == 0 {
+            return false;
+        }
+        let ExpectedReply::Data(prefix) = &self.expected else {
+            return false;
+        };
+        if prefix.get(self.nested_prefix) != Some(&byte) {
+            self.nested_prefix = 0;
+            return false;
+        }
+        self.nested_prefix += 1;
+        self.nested_prefix == prefix.len()
+    }
 }
 
 /// A single outstanding exchange. The transport sends `Send` events and feeds
@@ -267,6 +297,7 @@ impl Session {
             timeout,
             retries,
             retried: false,
+            nested_prefix: 0,
         });
         Ok(Event::Send(frame))
     }
@@ -278,9 +309,15 @@ impl Session {
         })
     }
 
-    // Catch an extra status byte or an overflowing answer before Parser
-    // discards the prefix that identifies it as a reply to this exchange.
-    pub(crate) fn invalid_reply_tail(&self, parser: &Parser, byte: u8) -> bool {
+    pub(crate) fn invalid_reply_tail(&mut self, parser: &Parser, byte: u8) -> bool {
+        if self
+            .pending
+            .as_mut()
+            .is_some_and(|p| p.nested_reply(parser, byte))
+        {
+            return true;
+        }
+        // Reject extra status bytes or overflowing replies before the parser loses the prefix.
         if matches!(byte, END | JAM) {
             return false;
         }
@@ -326,6 +363,7 @@ impl Session {
             if let Some(deadline) = now.checked_add(pending.timeout) {
                 pending.deadline = deadline;
                 pending.retried = true;
+                pending.nested_prefix = 0;
                 return Some(Event::Send(pending.frame.clone()));
             }
         }

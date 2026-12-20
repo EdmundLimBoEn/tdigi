@@ -134,6 +134,18 @@ fn unselected_vfo_uses_single_data_flag_and_five_byte_frequency() {
 }
 
 #[test]
+fn truncated_header_must_not_hide_a_rejected_split_change() {
+    let mut wire = Wire::default();
+    wire.input.extend([0xfe, 0xfe, 0xe0]);
+    wire.reply(&[0xfa]);
+    wire.reply(&[0xfb]);
+    let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+    assert!(radio.set_split(true).is_err());
+    assert!(radio.set_split(false).is_err());
+    assert_eq!(radio.bus.transport.requests.len(), 1);
+}
+
+#[test]
 fn malformed_status_cannot_be_followed_by_a_successful_ack_or_read() {
     for status in [0xfa, 0xfb] {
         for extra in (0..=255).filter(|b| !matches!(b, 0xfc | 0xfd)) {

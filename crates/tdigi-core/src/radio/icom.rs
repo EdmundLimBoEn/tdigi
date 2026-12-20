@@ -647,6 +647,64 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_reply_cannot_be_replaced_by_a_later_reading() {
+        for address in [0xa4, 0xb2] {
+            for padding in [0, 1, 4088, 4093, 4094, 4097] {
+                let mut bytes = vec![0xfe, 0xfe, 0xe1, 0x94, 0x03];
+                bytes.extend(std::iter::repeat_n(0x11, padding));
+                // The foreign frame lacked an FD. The first complete reply
+                // reports RX and a later (stale) one reports TX.
+                bytes.extend([0xfe, 0xfe, 0xe0, address, 0x1c, 0x00, 0x00, 0xfd]);
+                bytes.extend([0xfe, 0xfe, 0xe0, address, 0x1c, 0x00, 0x01, 0xfd]);
+                for idle in [&[][..], &[0xfe]] {
+                    let mut bus = interrupted(address, idle, idle.len(), &bytes);
+                    let result = bus.read(&[0x1c, 0x00]);
+                    assert!(result.is_err(), "padding={padding}: {result:?}");
+                    assert!(bus.read(&[0x1c, 0x00]).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn payload_preambles_and_foreign_headers_are_not_replies() {
+        for (to, from, command) in [(0xe1, 0xa4, 0xfa), (0xe0, 0x94, 0xfa), (0xe0, 0xa4, 0x03)] {
+            let data = [0x15, 0xfe, 0xfe, to, from, command];
+            let mut bytes = vec![0xfe, 0xfe, 0x00, 0x94];
+            bytes.extend(data);
+            bytes.extend([0xfd, 0xfe, 0xfe, 0xfe, 0xe0, 0xa4, 0xfb, 0xfd]);
+            let mut bus = interrupted(0xa4, &[], 0, &bytes);
+            bus.set(&[0x0f, 0x01]).unwrap();
+            assert_eq!(bus.next_broadcast().unwrap().body, data);
+        }
+    }
+
+    #[test]
+    fn nested_prefix_must_include_the_entire_query() {
+        for command in [&[0x1c, 0x00][..], &[0x1a, 0x05, 0x00, 0x56]] {
+            let mut payload = vec![0x15, 0xfe, 0xfe, 0xfe, 0xe0, 0xb2];
+            payload.extend(command);
+            for matched in [true, false] {
+                if !matched {
+                    *payload.last_mut().unwrap() ^= 1;
+                }
+                let mut bytes = vec![0xfe, 0xfe, 0, 0x94];
+                bytes.extend(&payload);
+                bytes.extend([0xfd, 0xfe, 0xfe, 0xe0, 0xb2]);
+                bytes.extend(command);
+                bytes.extend([1, 0xfd]);
+                let mut bus = interrupted(0xb2, &[], 0, &bytes);
+                if matched {
+                    assert!(bus.read(command).is_err());
+                } else {
+                    assert_eq!(bus.read(command).unwrap(), [1]);
+                    assert_eq!(bus.next_broadcast().unwrap().body, payload);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn oversized_data_is_matched_by_both_addresses_and_full_query() {
         for address in [0xa4, 0xb2] {
             let answer = [0xfe, 0xfe, 0xe0, address, 0x1c, 0x00, 0x01, 0xfd];

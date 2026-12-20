@@ -134,7 +134,11 @@ fn read_dial(port: &str, baud: u32) -> tdigi_core::Result<u64> {
   shorter, stops the command. Reconnect if this happens.
 - A frame started before the command can finish afterward. If those new
   bytes alone also form a matching reply, the driver reports an ambiguous
-  response and requires reconnection. CI-V has no transaction ID. A complete
+  response and requires reconnection. This also applies if another frame
+  starts after the command and its payload contains an addressed status or
+  the full reply prefix for this query. The bus cannot distinguish payload
+  bytes from a reply following a missing terminator, even in an oversized
+  frame. CI-V has no transaction ID. A complete
   late reply arriving after the last input check may still look like a
   current reply. Use a dedicated controller address and a single client.
   Custom asynchronous transports must implement `Transport::buffered_bytes`.
