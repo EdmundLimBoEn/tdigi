@@ -770,6 +770,9 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.no_slices` | No enabled decoder slices remain | CLI error after `--disable-mode` removes all slices. |
 | `cli.own_grid_invalid` | --own-grid must be a four or six character Maidenhead locator | CLI grid validation. |
 | `cli.disable_mode` | --disable-mode | CLI option to skip configured decoder slices. |
+| `cli.text_lines` | --text-lines | Replay option for continuous text. |
+| `cli.decode_write` | Could not write decoded output: {error} | Writing a replay line failed. |
+| `cli.text_lines_help` | Group CW, RTTY, PSK31 and Olivia text into lines per slice | Help for `tdigi m1 replay --text-lines`. |
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |
