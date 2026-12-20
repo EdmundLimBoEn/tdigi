@@ -25,9 +25,9 @@ lists local results by PR number. See [next](#next) for work in progress.
 
 ### Hosted checks
 
-At 20:06 UTC on 20 December, 143 of the 156 code PRs through #207
-showed passing checks, including #52 and #54. The latest revisions of
-#173, #205, #206 and #207 were pending. Nine had a failure.
+At 20:33 UTC on 20 December, 145 of 157 code PRs through #208
+showed passing checks, including #52, #54, #173, #205 and #206.
+#65 and #208 were pending. Ten had a failure.
 [Local results](#review-queue) cover each branch independently.
 These are the failed jobs from that snapshot.
 
@@ -52,6 +52,9 @@ These are the failed jobs from that snapshot.
   creation by 180 ms reproduced the assertion in all 12 Linux runs.
   Repeating that trial with #56 passed 12 times. The original branch
   remains independent. The exact macOS scheduling delays are unknown.
+- [#207 at `f229145`](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50672791072/job/156360470750)
+  passed 299 core tests and the packaged-app probes. The Apple Silicon
+  job then failed during artifact upload with `ENOTFOUND`.
 
 ### 48 changes checked together
 
@@ -60,7 +63,8 @@ conflicts in the comparison through #200. These 48 patches produced
 identical files in forward and reverse order in disposable copies of
 `7a47238`. Neither order needed a manual edit. This is a Linux check
 of the specific revisions below, including the new IC-705 example.
-The tested example is now on #52 at `3e0aaa3`.
+The combined check used #52 at `3e0aaa3`. The later mode command change
+at `e838d4b` passed the same 24 example trials on its own branch.
 
 The workspace build, 466 debug tests, 80 JavaScript tests, formatting,
 five strict Clippy checks, notices and packaging fetch tests passed.
@@ -385,7 +389,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | Change | Base | Debug workspace | Release tests | Direct check |
 | --- | --- | ---: | --- | --- |
 | [#51 Run log](https://github.com/EdmundLimBoEn/tdigi/pull/51) | `7a47238` | 370 | 306 / 63 / 378 | Markdown link and log-only diff |
-| [#52 Native IC-705 CI-V control](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 404 | 340 / 63 / 412 | 53 focused tests, 23,970 split streams, 131,140 VFO cases, 280 more serial and TCP trials and 24 example runs passed. Truncated matching replies require reconnection. No IC-705 PTT, audio or physical verification. |
+| [#52 Native IC-705 CI-V control](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 406 | 342 / 63 / 414 | 55 focused tests, 23,970 split streams, 131,140 VFO cases, 280 truncated replies and 24 example trials. The short form passed another 800 wire cases and rejected 104,680 malformed requests locally. No IC-705 PTT, audio or physical verification. |
 | [#53 rigctld deadlines](https://github.com/EdmundLimBoEn/tdigi/pull/53) | `7a47238` | 371 | 307 / 63 / 379 | Three slow operations timed out, the next read reconnected, and a real Hamlib dummy round trip passed. |
 | [#54 Stalled-worker test](https://github.com/EdmundLimBoEn/tdigi/pull/54) | `7a47238` | 370 | 306 / 63 / 378 | 10 debug and 80 release runs passed, including 56 on one loaded CPU. Six more loaded runs passed for the held spectrum observer. |
 | [#55 CLI WSJT-X UDP](https://github.com/EdmundLimBoEn/tdigi/pull/55) | `7a47238` | 372 | 315 / 56 / 380 | Four FT8/FT4 decodes, status and Close on loopback. Checked mapped IPv4, TTL 7, Ctrl-C and injected send failures. Seven desktop tests moved to core. |
@@ -2605,7 +2609,12 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **20 Dec, tuning.** For a 24 kS/s USB receiver at 14,170,000 Hz, the selected center left zero headroom. A valid center 5 kHz from the passband midpoint had 4,500 Hz on the nearer edge. Checking stepped ranges against an exhaustive search. A separate public Kiwi planning call overflowed on an invalid frequency override. Normal settings loading already checks that row.
 - **20 Dec, [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65) replay boundaries.** Pushed `56efb38` after all local suites passed. The CLI and profile loaders now agree on 192 valid and 192 out-of-range inputs before opening files. With #80 in an isolated copy, both final FT4 messages reached the callback before a growing file crossed the UTC limit. The same inputs with #99 yielded matching preview results. No system clock changes.
 - **20 Dec, settings revocation recheck.** The first release desktop run on the transmit timing branch timed out waiting for the reopened profile. Its focused test passed under tracing and on 12 ordinary runs. The trace included a real clock-status query. A deliberately stalled `busctl` reproduced the timeout on main three times. The same three trials with [#111](https://github.com/EdmundLimBoEn/tdigi/pull/111) and the transmit changes passed without launching a clock query and checked the saved antenna and consent after reload. This reproduces a cause of the timeout. The original run had no timing trace.
+- **20 Dec, CLI and receiver checks.** On #207, localizing the mode filter reduced the number of conflicts with 59 overlapping Astra PRs from 35 blocks across 15 PRs to seven blocks across six. The revised branch passed the same 64 combinations and awaits the full suite. The earlier Apple Silicon job failed during artifact upload. The Listen tuning candidate now matches an exhaustive scan of 121,475,563 choices over 7,200 plans. A separate planner validation fix rejected 1,159 invalid inputs and kept the exact first dial on 504 valid plans. Real desktop snapshots passed ten reconnect sequences, 810 phase combinations and four same-mode overlaps in the feed.
+- **20 Dec, [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52) at `e838d4b`.** The IC-705 now accepts the short `26` command when both optional fields are absent. The command selects the mode’s default filter with DATA off. Readback still requires all three fields. Ten serial and TCP passes covered every mode on both VFOs, including radio rejections. The original read-only example passed again. This remains simulator coverage.
+- **20 Dec, QRZ and live status.** A malformed QRZ key containing a NUL reached the local HTTP fixture and could trigger deletion of a previously cached contact. The revised check preserved the key and cached entry on all 38 invalid replacements in a simulated service. Both isolated Linux credential checks and 1,213,057 validator cases passed. An unexpected credential store failure on a valid-looking replacement remains a separate risk.
+- **20 Dec, integration check.** In the disposable source copy, 124 selected Rust tests and strict workspace Clippy passed. The combined CLI reported all 14 expected changes from three local receivers, both with and without slice status. The first harness expected the old URL placeholder. Updating it to require the new stable receiver ID retained all privacy checks and passed. Six refusal cases, 14 address and input checks, and 266 invocation errors also passed.
+- **20 Dec, open follow-ups.** A panicking observation callback on #191 stalled both decoder workers. Cancellation before scoped joins passed capture, gap and end cases. I am checking receiver failures during blocked output separately. On 80 m an excluded FT4 companion can crowd an enabled JS8 signal out of a saved 12 kHz preset. Re-selecting the same band in the combined CLI recovers both active signals.
 
 ## Next
 
-Finish full checks for #52, #99 and the new transmit window. Exercise the receiver tuning fixes, reduce overlapping CLI edits and check the desktop reconnect phase. Speaker shutdown, the retune tail and the remaining CLI and parser work follow.
+Finish the CLI preview, speaker, transmit timing and decoder profile runs. Check the 80 m preset, stalled CLI output, and retained FT4 and FT8 slots at a Listen retune. Continue the queued independent CLI, parser and session checks.
