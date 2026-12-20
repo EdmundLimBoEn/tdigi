@@ -1,9 +1,9 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{path::PathBuf, process::ExitCode};
 use tdigi_core::{
-    Cancel, Cancelled, Result, Session, SessionStats,
+    Cancel, Cancelled, Decode, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
-    decoder::Mode,
+    decoder::{Mode, Provenance},
     dx_info,
     dxcc::CountryFile,
     reporter::parse_message,
@@ -37,6 +37,9 @@ struct Common {
     disable_modes: Vec<ModeArg>,
     #[arg(long)]
     dx_info: bool,
+    /// Append confidence, provenance and JS8 frame details to digital records
+    #[arg(long)]
+    decode_info: bool,
     #[arg(long, default_value = "")]
     own_grid: String,
     #[arg(long)]
@@ -141,6 +144,31 @@ impl ModeArg {
             Self::Psk31 => mode == Mode::Psk31,
         }
     }
+}
+
+fn decode_suffix(decode: &Decode) -> String {
+    let provenance = match decode.provenance {
+        Provenance::Live => "live",
+        Provenance::Replay => "replay",
+    };
+    let info = format!(
+        " low_confidence={} provenance={provenance}",
+        decode.low_confidence
+    );
+    let Some((speed, _)) = decode.mode.js8_speed() else {
+        return info;
+    };
+    let profile = decode.mode.profile().unwrap_or("unknown");
+    let (status, frames) = match &decode.js8 {
+        Some(meta) => (
+            if meta.complete { "complete" } else { "partial" },
+            meta.frames.len().to_string(),
+        ),
+        None => ("unknown", "unknown".into()),
+    };
+    format!(
+        "{info} js8_speed={speed} js8_profile={profile} js8_status={status} js8_frames={frames}"
+    )
 }
 
 fn dx_suffix(
@@ -295,19 +323,14 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
+    let disabled = common.disable_modes.clone();
+    let dx_enabled = common.dx_info;
+    let decode_info = common.decode_info;
+    let own_grid = common.own_grid.clone();
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
@@ -389,6 +412,24 @@ fn run(cli: Cli) -> Result<()> {
     }
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
+    let digital_suffix = |decode: &Decode| {
+        let dx = countries
+            .as_ref()
+            .map(|countries| {
+                dx_suffix(
+                    &decode.message,
+                    decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
+                    &own_grid,
+                    countries,
+                )
+            })
+            .unwrap_or_default();
+        if decode_info {
+            decode_suffix(decode) + &dx
+        } else {
+            dx
+        }
+    };
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
@@ -412,18 +453,8 @@ fn run(cli: Cli) -> Result<()> {
             ),
             MultiKiwiEvent::Session(event) => {
                 if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
-                    if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
-                        (&countries, &record)
-                    {
-                        println!(
-                            "{record:?}{}",
-                            dx_suffix(
-                                &decode.message,
-                                decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                &own_grid,
-                                countries
-                            )
-                        );
+                    if let tdigi_core::session::ReceiveRecord::Digital(decode) = &record {
+                        println!("{record:?}{}", digital_suffix(decode));
                     } else {
                         println!("{record:?}");
                     }
@@ -445,19 +476,7 @@ fn run(cli: Cli) -> Result<()> {
                 &cancel,
                 |record| match record {
                     tdigi_core::session::ReceiveRecord::Digital(decode) => {
-                        if let Some(countries) = &countries {
-                            println!(
-                                "{decode}{}",
-                                dx_suffix(
-                                    &decode.message,
-                                    decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                    &own_grid,
-                                    countries
-                                )
-                            );
-                        } else {
-                            println!("{decode}");
-                        }
+                        println!("{decode}{}", digital_suffix(&decode));
                     }
                     tdigi_core::session::ReceiveRecord::Text(record) => println!(
                         "{} {} {} {} {} Hz {}",
@@ -550,6 +569,29 @@ mod tests {
             "rtl_tcp: gain=19.7 dB receiver_profile=converter rate=2048000 Hz rf_center=14050000 Hz tune=139050000 Hz offset=+24000 Hz ppm=13 bias_tee=true converter_offset=125000000 Hz invert=true"
         );
     }
+
+    #[test]
+    fn decode_info_keeps_live_speed_when_js8_assembly_is_unknown() {
+        let decode = Decode {
+            slot_utc: time::OffsetDateTime::UNIX_EPOCH,
+            snr_db: -5,
+            dt_s: 0.0,
+            df_hz: 1500,
+            mode: Mode::Js8Turbo,
+            message: "HELLO".into(),
+            slice: "normal".into(),
+            dial_hz: 14_078_000,
+            low_confidence: false,
+            off_air: None,
+            provenance: Provenance::Live,
+            js8: None,
+        };
+        assert_eq!(
+            decode_suffix(&decode),
+            " low_confidence=false provenance=live js8_speed=C js8_profile=Turbo js8_status=unknown js8_frames=unknown"
+        );
+    }
+
     #[test]
     fn dx_flags_keep_default_output_opt_in_and_resolve_portable_call() {
         let parsed = Cli::try_parse_from([
