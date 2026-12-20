@@ -143,16 +143,23 @@ pub struct Decode {
     pub js8: Option<crate::js8::Js8Metadata>,
 }
 
+pub(crate) fn checked_slot_utc(slot: OffsetDateTime) -> Result<OffsetDateTime> {
+    // RFC 3339 requires four year digits even when the time library supports more.
+    slot.checked_to_offset(UtcOffset::UTC)
+        .filter(|utc| (0..=9999).contains(&utc.year()))
+        .ok_or_else(|| "Decoder slots require a UTC year from 0000 through 9999.".into())
+}
+
 impl fmt::Display for Decode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let utc = self
-            .slot_utc
-            .to_offset(UtcOffset::UTC)
+        // Callers can construct a Decode with a timestamp outside the decoder's range.
+        let timestamp = checked_slot_utc(self.slot_utc)
+            .unwrap_or(self.slot_utc)
             .format(&Rfc3339)
-            .map_err(|_| fmt::Error)?;
+            .unwrap_or_else(|_| self.slot_utc.to_string());
         write!(
             f,
-            "{utc} {:+} {:+.1} {} {} {}",
+            "{timestamp} {:+} {:+.1} {} {} {}",
             self.snr_db, self.dt_s, self.df_hz, self.mode, self.message
         )
     }
@@ -238,7 +245,7 @@ impl Jt9Backend {
                 format!("jt9 requires exactly one complete {} audio slot", self.mode).into(),
             );
         }
-        let utc = slot.utc.to_offset(UtcOffset::UTC);
+        let utc = checked_slot_utc(slot.utc)?;
         if utc
             .unix_timestamp_nanos()
             .rem_euclid(self.mode.period_nanos())
@@ -809,7 +816,7 @@ pub fn parse_jt9_mode(
     if !mode.is_jt9() {
         return Err("not a jt9 mode".into());
     }
-    let utc = slot_utc.to_offset(UtcOffset::UTC);
+    let utc = checked_slot_utc(slot_utc)?;
     let hhmmss = utc.format(time::macros::format_description!("[hour][minute][second]"))?;
     let mut records = Vec::new();
     let mut finished = None;
@@ -886,6 +893,98 @@ mod tests {
     use time::macros::datetime;
 
     const UTC: OffsetDateTime = datetime!(2026-12-04 12:00 UTC);
+    const OUTSIDE_UTC_RANGE: [&str; 4] = [
+        "0000-01-01T00:00:00+01:00",
+        "0000-01-01T00:59:59.999999999+01:00",
+        "9999-12-31T16:00:00-08:00",
+        "9999-12-31T23:59:45-08:00",
+    ];
+
+    #[test]
+    fn jt9_utc_range_is_checked_before_parsing_or_running_the_decoder() {
+        let mut backend = Jt9Backend {
+            executable: PathBuf::new(),
+            workdir: tempfile::tempdir().unwrap(),
+            slice: "rx".into(),
+            dial_hz: 14_074_000,
+            timeout: Duration::from_secs(1),
+            mode: Mode::Ft8,
+            depth: Depth::Normal,
+        };
+        for input in OUTSIDE_UTC_RANGE {
+            let utc = OffsetDateTime::parse(input, &Rfc3339).unwrap();
+            let error = parse_jt9_mode("<DecodeFinished> 0 0 0", utc, "rx", 14_074_000, Mode::Ft8)
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Decoder slots require a UTC year from 0000 through 9999."
+            );
+            let slot = Slot {
+                utc,
+                ..silent_slot()
+            };
+            let backend_error = backend.decode_slot(slot, &Cancel::new()).unwrap_err();
+            assert_eq!(backend_error.to_string(), error.to_string());
+        }
+    }
+
+    #[test]
+    fn jt9_utc_range_includes_both_endpoints_and_midnight_crossings() {
+        for (input, clock, expected) in [
+            (
+                "0000-01-01T01:00:00+01:00",
+                "000000",
+                "0000-01-01T00:00:00Z",
+            ),
+            (
+                "9999-12-31T15:59:59.999999999-08:00",
+                "235959",
+                "9999-12-31T23:59:59.999999999Z",
+            ),
+            (
+                "2026-12-05T00:00:00+01:00",
+                "230000",
+                "2026-12-04T23:00:00Z",
+            ),
+            (
+                "2026-12-31T23:00:00-01:00",
+                "000000",
+                "2027-01-01T00:00:00Z",
+            ),
+        ] {
+            let input = OffsetDateTime::parse(input, &Rfc3339).unwrap();
+            let stdout = format!("{clock} -12 -0.2 2200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0");
+            let mut record = parse_jt9(&stdout, input, "rx", 14_074_000)
+                .unwrap()
+                .remove(0);
+            let expected = format!("{expected} -12 -0.2 2200 FT8 CQ K1ABC FN42");
+            assert_eq!(record.slot_utc.offset(), UtcOffset::UTC);
+            assert_eq!(record.to_string(), expected);
+            record.slot_utc = input;
+            assert_eq!(record.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn decode_display_preserves_the_original_offset_outside_the_utc_range() {
+        let stdout = "120000 -12 -0.2 2200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0";
+        let mut record = parse_jt9(stdout, UTC, "rx", 14_074_000).unwrap().remove(0);
+        for input in OUTSIDE_UTC_RANGE {
+            record.slot_utc = OffsetDateTime::parse(input, &Rfc3339).unwrap();
+            assert_eq!(
+                record.to_string(),
+                format!("{input} -12 -0.2 2200 FT8 CQ K1ABC FN42")
+            );
+        }
+        let earliest = time::Date::MIN
+            .midnight()
+            .assume_offset(time::macros::offset!(+01:00));
+        record.slot_utc = earliest;
+        assert_eq!(
+            record.to_string(),
+            format!("{earliest} -12 -0.2 2200 FT8 CQ K1ABC FN42")
+        );
+    }
 
     #[test]
     fn parse_candidates_and_annotations() {
