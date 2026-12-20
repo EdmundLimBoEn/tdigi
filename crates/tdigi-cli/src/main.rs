@@ -252,8 +252,9 @@ fn describe_audio_outputs(device: Option<&str>) -> Result<()> {
 
     let result = match device {
         Some(id) => {
-            let config = output::preferred_config(id)
-                .map_err(|error| format!("Could not inspect audio output: {error}"))?;
+            let config = output::resolve(id)
+                .map_err(|error| format!("Could not inspect audio output: {error}"))?
+                .preferred;
             json!({
                 "audio_device": id,
                 "rate": config.sample_rate(),

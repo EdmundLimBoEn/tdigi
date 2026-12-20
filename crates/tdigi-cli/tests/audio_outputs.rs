@@ -115,6 +115,35 @@ fn alsa_outputs_are_listed_by_id_and_inspected_only_on_request() {
         fails(&["--audio-output-info", id]);
     }
 
+    std::fs::write(
+        &path,
+        r#"
+pcm.tdigi_solo { @args [ CARD ] @args.CARD { type string } type null }
+pcm.tdigi_dual {
+    @args [ CARD DEV ]
+    @args.CARD { type string }
+    @args.DEV { type integer }
+    type null
+}
+namehint.pcm.0 "tdigi_solo:CARD=USB|Test output|IOIDOutput"
+namehint.pcm.1 "tdigi_dual:CARD=USB|Test input|IOIDInput"
+namehint.pcm.2 "tdigi_dual:CARD=USB,DEV=0|Test output|IOIDOutput"
+namehint.pcm.3 "tdigi_dual:CARD=OTHER,DEV=0|Another output|IOIDOutput"
+"#,
+    )
+    .unwrap();
+    for id in ["alsa:tdigi_dual:USB,0", "alsa:tdigi_dual:CARD=USB,DEV=0"] {
+        assert_eq!(read(&["--audio-output-info", id])["rate"], 48_000);
+    }
+    // A missing or input-only named device must not turn into a different output.
+    for id in [
+        "alsa:tdigi_dual:CARD=USB",
+        "ALSA:tdigi_dual:CARD=USB",
+        "alsa:tdigi_dual:CARD=OTHER",
+    ] {
+        fails(&["--audio-output-info", id]);
+    }
+
     std::fs::write(&path, "# empty\n").unwrap();
     let cleared = read(&["--list-audio-outputs"]);
     assert!(

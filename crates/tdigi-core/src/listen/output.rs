@@ -54,20 +54,49 @@ pub fn devices() -> Result<Vec<(String, String)>> {
         .collect())
 }
 
-/// Query the configuration that desktop playback would try first.
-pub fn preferred_config(id: &str) -> Result<SupportedStreamConfig> {
+fn device(id: &str) -> Result<Option<cpal::Device>> {
     let host = host()?;
-    let device = if id == "default" {
-        host.default_output_device()
-    } else {
-        // CPAL's ALSA lookup can append DEV=0 to an ID returned by enumeration.
-        // Match the listed ID before querying the direction of the selected device.
-        host.devices()?.find(|device| {
-            device.id().is_ok_and(|found| found.to_string() == id) && device.supports_output()
-        })
+    if id == "default" {
+        return Ok(host.default_output_device());
     }
-    .ok_or("No audio output device")?;
+    let Ok(id) = id.parse::<cpal::DeviceId>() else {
+        return Ok(None);
+    };
+    let mut exact = host
+        .devices()?
+        .filter(|device| device.id().ok().as_ref() == Some(&id))
+        .peekable();
+    if exact.peek().is_some() {
+        return Ok(exact.find(DeviceTrait::supports_output));
+    }
+
+    // Keep positional ALSA aliases such as hw:USB,0. CPAL also adds DEV=0 to
+    // named IDs, which can turn a missing output into a different device.
+    if id
+        .id()
+        .split_once(':')
+        .is_some_and(|(_, args)| !args.is_empty() && !args.contains('='))
+    {
+        return Ok(host.device_by_id(&id).filter(DeviceTrait::supports_output));
+    }
+    Ok(None)
+}
+
+pub struct PlaybackDevice {
+    pub device: cpal::Device,
+    pub default: SupportedStreamConfig,
+    pub preferred: SupportedStreamConfig,
+}
+
+/// Resolve once so a fallback format cannot change the selected device.
+pub fn resolve(id: &str) -> Result<PlaybackDevice> {
+    let device = device(id)?.ok_or("No audio output device")?;
     let default = device.default_output_config()?;
     let ranges = device.supported_output_configs().ok().into_iter().flatten();
-    select_config(default, ranges)
+    let preferred = select_config(default, ranges)?;
+    Ok(PlaybackDevice {
+        device,
+        default,
+        preferred,
+    })
 }

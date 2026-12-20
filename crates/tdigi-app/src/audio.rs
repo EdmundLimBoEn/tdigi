@@ -2,7 +2,7 @@
 use cpal::{
     BufferSize, Device, ErrorKind, FromSample, I24, SampleFormat, SizedSample, Stream,
     SupportedBufferSize, SupportedStreamConfig, U24,
-    traits::{DeviceTrait, HostTrait, StreamTrait},
+    traits::{DeviceTrait, StreamTrait},
 };
 use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
@@ -16,7 +16,6 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-pub(crate) use tdigi_core::listen::output::select_config;
 use tdigi_core::{
     Result,
     listen::output::{self, pcm_supported},
@@ -462,16 +461,11 @@ pub fn output_devices() -> Vec<(String, String)> {
 }
 
 fn open_stream(output: &str) -> Result<(Arc<PcmQueue>, u32, Stream)> {
-    let host = cpal::default_host();
-    let device = if output == "default" {
-        host.default_output_device()
-    } else {
-        host.device_by_id(&output.parse()?)
-    }
-    .ok_or("No audio output device")?;
-    let default = device.default_output_config()?;
-    let ranges = device.supported_output_configs().ok().into_iter().flatten();
-    let preferred = select_config(default, ranges)?;
+    let output::PlaybackDevice {
+        device,
+        default,
+        preferred,
+    } = output::resolve(output)?;
     open_config(&device, preferred).or_else(|error| {
         if preferred != default && pcm_supported(&default) {
             open_config(&device, default)
@@ -586,6 +580,7 @@ fn queue_for_device_period(
 mod tests {
     use super::*;
     use cpal::SupportedStreamConfigRange;
+    use tdigi_core::listen::output::select_config;
 
     fn queue(rate: u32, period: usize) -> Arc<PcmQueue> {
         Arc::new(PcmQueue::new(rate, period, Arc::default()).unwrap())
