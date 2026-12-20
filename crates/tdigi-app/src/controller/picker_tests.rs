@@ -52,6 +52,31 @@ fn generic_driver_selection_opens_the_registered_receiver() {
     assert!(source.read_block(&cancel).unwrap().is_none());
 }
 
+#[cfg(feature = "audio-output")]
+#[test]
+fn ic7760_controller_address_is_rejected_before_probing_devices() {
+    let controller = Controller::default();
+    let selection = Selection::Ic7760 {
+        port: "fixture".into(),
+        virtual_port: "a".into(),
+        baud: 19_200,
+        address: 0xe0,
+        ptt_method: "cat".into(),
+        audio_device: "fixture".into(),
+        audio_channel: 0,
+        receiver: "main".into(),
+    };
+    let Err(error) = controller.select_source(0, selection) else {
+        panic!("accepted the controller's address")
+    };
+    assert_eq!(error.code, "Config");
+    assert_eq!(
+        error.message,
+        "Invalid radio settings. Check the port, address and baud rate."
+    );
+    assert_eq!(controller.status().config_revision, 0);
+}
+
 #[test]
 fn selected_source_and_band_are_persisted_atomically() {
     let temp = tempfile::tempdir().unwrap();

@@ -559,8 +559,7 @@ impl Applied {
                 {
                     if port.is_empty()
                         || baud == 0
-                        || address == 0
-                        || address >= 0xfc
+                        || !tdigi_core::radio::ic7760::valid_address(address)
                         || !matches!(virtual_port.as_str(), "a" | "b")
                         || !matches!(ptt_method.as_str(), "cat" | "rts" | "dtr")
                         || !matches!(receiver.as_str(), "main" | "sub")

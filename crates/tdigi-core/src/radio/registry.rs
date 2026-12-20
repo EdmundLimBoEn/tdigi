@@ -281,11 +281,10 @@ pub fn open_ic7760_channels(
             other.freq_hz,
         ));
     }
-    if port.is_empty()
-        || baud == 0
-        || address == 0
-        || address >= 0xfc
-        || audio_device.is_empty()
+    if port.is_empty() || baud == 0 || !super::ic7760::valid_address(address) {
+        return Err("Invalid radio settings. Check the port, address and baud rate.".into());
+    }
+    if audio_device.is_empty()
         || mappings
             .iter()
             .any(|(receiver, _, hz)| !matches!(receiver.0.as_str(), "main" | "sub") || *hz <= 0)
