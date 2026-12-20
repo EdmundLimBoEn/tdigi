@@ -146,18 +146,28 @@ fn discover_with_locations(
     fallback: Option<&Path>,
     cancel: &Cancel,
 ) -> tdigi_core::Result<PathBuf> {
+    // Exhausting PATH and looking up the platform defaults can happen in
+    // the same call to next(). Do not start a second lookup after Stop.
+    let standard = || {
+        if cancel.is_cancelled() {
+            Vec::new()
+        } else {
+            standard()
+        }
+    };
     let mut candidates = std::iter::once(resource.join("decoders/ws"))
         .chain(path)
         .chain(std::iter::once_with(standard).flatten())
         .filter(|dir| !dir.as_os_str().is_empty())
         .map(|dir| dir.join(BASENAME))
         .chain(fallback.filter(|p| p.is_absolute()).map(Path::to_owned));
-    loop {
+    while !cancel.is_cancelled() {
+        let next = candidates.next();
         if cancel.is_cancelled() {
-            return Err(Cancelled.into());
-        }
-        let Some(candidate) = candidates.next() else {
             break;
+        }
+        let Some(candidate) = next else {
+            return Err("jt9 not found: install WSJT-X (https://wsjt.sourceforge.io/wsjtx.html), then add its bin directory to PATH or supply the absolute jt9 path in Settings".into());
         };
         let Ok(path) = candidate.canonicalize() else {
             continue;
@@ -171,7 +181,7 @@ fn discover_with_locations(
             }
         }
     }
-    Err("jt9 not found: install WSJT-X (https://wsjt.sourceforge.io/wsjtx.html), then add its bin directory to PATH or supply the absolute jt9 path in Settings".into())
+    Err(Cancelled.into())
 }
 
 #[cfg(test)]
@@ -282,6 +292,41 @@ pub(crate) mod tests {
             good
         );
         assert!(discover_with_locations(&resources, [bad_bin], Vec::new, None, &cancel).is_err());
+    }
+
+    #[test]
+    fn cancellation_during_location_search_precedes_a_missing_decoder() {
+        let root = tempfile::tempdir().unwrap();
+        let cancel = Cancel::new();
+        let result = discover_with_locations(
+            root.path(),
+            [],
+            || {
+                cancel.cancel();
+                Vec::new()
+            },
+            None,
+            &cancel,
+        );
+        assert!(result.unwrap_err().is::<Cancelled>());
+    }
+
+    #[test]
+    fn cancelled_path_search_does_not_open_the_standard_locations() {
+        let root = tempfile::tempdir().unwrap();
+        let cancel = Cancel::new();
+        let path = std::iter::from_fn(|| {
+            cancel.cancel();
+            None
+        });
+        let result = discover_with_locations(
+            root.path(),
+            path,
+            || panic!("queried the OS after cancellation"),
+            None,
+            &cancel,
+        );
+        assert!(result.unwrap_err().is::<Cancelled>());
     }
 
     #[test]
