@@ -1,0 +1,70 @@
+version: 1
+swl: true
+station:
+  call: K0EDL
+  grid: EN34
+  tz: America/Chicago
+  iaru_region: 2
+  antenna: 20 m dipole
+source:
+  type: rtl_tcp
+  endpoint: 127.0.0.1:1234
+  rate: 2048000
+  freq_hz: 14050000
+  receiver_profile: tuner
+  converter_offset_hz: 0
+  converter_offset_mhz: null
+  invert: false
+  bias_tee: false
+  ppm: 2
+  gain: auto
+receive_plan:
+  kind: explicit
+  slices:
+    - name: ft8
+      mode: FT8
+      offset_hz: 24000
+      decoder: jt9
+working_frequencies:
+  - region: 2
+    meters: 20
+    mode: FT8
+    dial_hz: 14074000
+    enabled: true
+# imported_config and decode.fallback_path require OS-specific absolute paths.
+decode:
+  depth: deep
+  hidden_modes: [FT4]
+  columns:
+    call: false
+    entity: true
+    prefix: true
+    distance: false
+    bearing: true
+audio:
+  listen_output: profile-speaker
+highlights:
+  cq: {enabled: false, fg: '#ffffff', bg: '#113322'}
+  own_call: {enabled: true, fg: '#ffffff', bg: '#331122'}
+  new_grid: {enabled: true, fg: '#ffffff', bg: '#332211'}
+  new_dxcc: {enabled: false, fg: '#ffffff', bg: '#112233'}
+reporting:
+  psk_reporter:
+    enabled: true
+    confirmed_call: K0EDL
+    confirmed_grid: EN34
+  wsjtx_udp:
+    enabled: true
+    host: 127.0.0.1
+    port: 2238
+    client_id: TDIGI profile
+    multicast_ttl: 2
+transmit:
+  enabled: true
+  auto_sequence: true
+  output_device: profile-transmitter
+  ptt: {kind: rigctld, address: '127.0.0.1:4532'}
+  offset_hz: 1600
+  level: 0.25
+  parity: odd
+  watchdog_seconds: 25
