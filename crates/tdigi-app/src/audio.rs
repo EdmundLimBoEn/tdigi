@@ -667,15 +667,8 @@ mod tests {
 
     #[test]
     fn stale_sink_epochs_and_device_errors_are_reported() {
-        let queue = queue(48_000, 480);
-        let mut sink = CpalSink {
-            queue: Arc::clone(&queue),
-            rate: 48_000,
-            epoch: None,
-            drift: None,
-            stop: None,
-            stream_thread: None,
-        };
+        let mut sink = replay_sink();
+        let queue = Arc::clone(&sink.queue);
         let mut consumer = Consumer::new(Arc::clone(&queue));
         let report = sink.write_mono(2, &vec![0.5; 1300]).unwrap();
         assert_eq!(report.written, 1300);
@@ -696,18 +689,21 @@ mod tests {
         assert_eq!(data, [0.0; 64]);
     }
 
-    #[test]
-    fn mute_during_drain_silences_the_remaining_callback_frames() {
-        let queue = queue(48_000, 480);
-        let mut sink = CpalSink {
-            queue: Arc::clone(&queue),
+    fn replay_sink() -> CpalSink {
+        CpalSink {
+            queue: queue(48_000, 480),
             rate: 48_000,
             epoch: None,
             drift: None,
             stop: None,
             stream_thread: None,
-        };
-        let mut consumer = Consumer::new(Arc::clone(&queue));
+        }
+    }
+
+    #[test]
+    fn mute_during_drain_silences_the_remaining_callback_frames() {
+        let mut sink = replay_sink();
+        let mut consumer = Consumer::new(Arc::clone(&sink.queue));
         sink.write_mono(1, &[0.5; 256]).unwrap();
         let mut played = Vec::new();
         sink.finish_interruptible(&mut || {

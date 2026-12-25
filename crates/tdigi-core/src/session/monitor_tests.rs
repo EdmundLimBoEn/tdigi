@@ -77,10 +77,12 @@ fn held_sink(
     entered: mpsc::Sender<()>,
     held: mpsc::Receiver<()>,
     drained: mpsc::Sender<(u64, f32)>,
+    fail_write: bool,
 ) -> Box<dyn crate::listen::AudioSink> {
     use crate::listen::{AudioSink, WriteReport};
 
     struct HeldSink {
+        fail_write: bool,
         queued: NullSink,
         entered: Option<mpsc::Sender<()>>,
         release: mpsc::Receiver<()>,
@@ -96,6 +98,9 @@ fn held_sink(
                 assert!(self.queued.peak() > 0.001);
                 entered.send(())?;
                 self.release.recv_timeout(TIMEOUT)?;
+                if self.fail_write {
+                    return Err("fixture write failure".into());
+                }
             }
             Ok(report)
         }
@@ -110,6 +115,7 @@ fn held_sink(
         }
     }
     Box::new(HeldSink {
+        fail_write,
         queued: NullSink::new(48_000),
         entered: Some(entered),
         release: held,
@@ -154,7 +160,7 @@ fn listen_off_or_mute_during_the_final_read_discards_pending_audio() {
             },
         };
         let (session, mut monitor) = setup(source, control);
-        let mut sink = Some(held_sink(entered, held, drained));
+        let mut sink = Some(held_sink(entered, held, drained, false));
         monitor.sink = Box::new(move || Ok(sink.take().unwrap()));
         monitor.offline_drain = true;
         session
@@ -177,12 +183,22 @@ fn listen_off_or_mute_during_the_final_read_discards_pending_audio() {
 
 #[test]
 fn listen_off_or_mute_while_the_last_decoder_is_running_discards_audio() {
-    for (enabled, volume, failed_read) in [
-        (false, 0.5, false),
-        (true, 0.0, false),
-        (false, 0.5, true),
-        (true, 0.0, true),
-    ] {
+    #[derive(Clone, Copy, Debug)]
+    enum End {
+        Eof,
+        ReadError,
+        Discontinuity,
+        FailedWrite,
+    }
+    for (enabled, volume, end) in [
+        End::Eof,
+        End::ReadError,
+        End::Discontinuity,
+        End::FailedWrite,
+    ]
+    .into_iter()
+    .flat_map(|end| [(false, 0.5, end), (true, 0.0, end)])
+    {
         let control = MonitorControl::default();
         let plan = VfoPlan::new(CENTER, ListenMode::Usb);
         control.listen(1, true, plan);
@@ -201,20 +217,35 @@ fn listen_off_or_mute_while_the_last_decoder_is_running_discards_audio() {
                     return Ok(Some(block));
                 }
                 waiting.recv_timeout(TIMEOUT)?;
-                if failed_read {
-                    return Err("fixture read failure".into());
+                match end {
+                    End::Eof | End::FailedWrite => Ok(None),
+                    End::ReadError => Err("fixture read failure".into()),
+                    End::Discontinuity => Ok(Some(IqBlock {
+                        first_index: BLOCK as u64 + 1,
+                        samples: tone(),
+                    })),
                 }
-                Ok(None)
             },
         };
         let (mut session, mut monitor) = setup(source, control.clone());
         session.continuous_gate = Some(gate);
-        let mut sink = Some(held_sink(entered, held, drained));
+        let mut sink = Some(held_sink(
+            entered,
+            held,
+            drained,
+            matches!(end, End::FailedWrite),
+        ));
         monitor.sink = Box::new(move || Ok(sink.take().unwrap()));
         monitor.offline_drain = true;
+        let mut errors = Vec::new();
         let result = session.run_monitored(
             &Cancel::new(),
             |event| {
+                if let SessionEvent::VfoState(state) = &event
+                    && state.phase == "audioUnavailable"
+                {
+                    errors.push(state.error.clone().unwrap());
+                }
                 if let SessionEvent::SliceState(state) = event
                     && state.phase == SlicePhase::CaptureEnded
                 {
@@ -225,12 +256,28 @@ fn listen_off_or_mute_while_the_last_decoder_is_running_discards_audio() {
             },
             monitor,
         );
-        if failed_read {
-            assert_eq!(result.unwrap_err().to_string(), "fixture read failure");
-        } else {
-            result.unwrap();
+        match end {
+            End::Eof | End::FailedWrite => {
+                result.unwrap();
+            }
+            End::ReadError => {
+                assert_eq!(result.unwrap_err().to_string(), "fixture read failure")
+            }
+            End::Discontinuity => assert_eq!(
+                result.unwrap_err().to_string(),
+                "discontinuous IQ block; start a new slice"
+            ),
         }
-        assert_eq!(output.try_recv().unwrap(), (0, 0.0), "enabled={enabled}");
+        if matches!(end, End::FailedWrite) {
+            assert_eq!(errors, ["fixture write failure"]);
+        } else {
+            assert!(errors.is_empty(), "{errors:?}");
+        }
+        assert_eq!(
+            output.try_recv().unwrap(),
+            (0, 0.0),
+            "{end:?}, enabled={enabled}"
+        );
         assert!(output.try_recv().is_err());
     }
 }
@@ -718,7 +765,7 @@ fn disconnect_after_gap_and_disable_discards_held_audio() {
     let (entered, waiting) = mpsc::channel();
     let (release, held) = mpsc::channel();
     let (drained, output) = mpsc::channel();
-    let mut sink = Some(held_sink(entered, held, drained));
+    let mut sink = Some(held_sink(entered, held, drained, false));
     let mut source = Source {
         live: true,
         read: |_: &Cancel| Ok(None),

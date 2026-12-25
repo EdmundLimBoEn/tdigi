@@ -411,7 +411,11 @@ impl Runtime {
                     failed.error = Some(error.to_string());
                     let _ = tx.send(SessionEvent::VfoState(failed));
                     if let Some(mut sink) = sink.take() {
-                        let _ = sink.finish();
+                        // A failed write may already have queued part of the block.
+                        if stop_audio() {
+                            sink.invalidate(pcm_epoch + 1);
+                        }
+                        let _ = sink.finish_interruptible(&mut stop_audio);
                     }
                     dsp = None;
                 }

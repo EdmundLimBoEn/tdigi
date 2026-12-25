@@ -1420,6 +1420,12 @@ impl Session {
                 }
                 Ok(None)
             })();
+            // Processing a block can also end capture before the next read.
+            if result.is_err()
+                && let Some(runtime) = monitor.as_ref()
+            {
+                runtime.end_input();
+            }
             let end_states = slices.iter().try_for_each(|slice| {
                 capture_tx
                     .send(slice.state(SlicePhase::CaptureEnded))
