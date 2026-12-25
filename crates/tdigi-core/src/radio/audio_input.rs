@@ -142,19 +142,34 @@ impl AudioSource for CaptureChannel {
         self.rate
     }
     fn read_audio(&mut self, cancel: &Cancel) -> Result<Option<AudioBlock>> {
-        loop {
-            if cancel.is_cancelled() {
-                return Ok(None);
-            }
-            if let Some(&error) = self.failure.get() {
-                return Err(error.into());
-            }
-            match self.received.recv_timeout(Duration::from_millis(50)) {
-                Ok(block) => return Ok(Some(block)),
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(CAPTURE_ERROR.into());
-                }
+        receive_audio(cancel, &self.failure, |timeout| {
+            self.received.recv_timeout(timeout)
+        })
+    }
+}
+
+fn receive_audio(
+    cancel: &Cancel,
+    failure: &OnceLock<&'static str>,
+    mut wait: impl FnMut(Duration) -> std::result::Result<AudioBlock, mpsc::RecvTimeoutError>,
+) -> Result<Option<AudioBlock>> {
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        if let Some(&error) = failure.get() {
+            return Err(error.into());
+        }
+        let result = wait(Duration::from_millis(50));
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        match result {
+            Ok(block) => return Ok(Some(block)),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                // The callback may have reported a gap just before dropping its sender.
+                return Err(failure.get().copied().unwrap_or(CAPTURE_ERROR).into());
             }
         }
     }
@@ -394,6 +409,75 @@ mod tests {
         deliver(14_400, 12); // 1,000 ms late
         assert_eq!(failure.get(), Some(&AUDIO_INTERRUPTED));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn capture_gap_survives_callback_exit_while_the_reader_waits() {
+        let failure = Arc::new(OnceLock::new());
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut capture = capture_callback(
+            cpal::StreamConfig {
+                channels: 1,
+                sample_rate: 12_000,
+                buffer_size: cpal::BufferSize::Default,
+            },
+            vec![0],
+            vec![tx],
+            failure.clone(),
+        );
+        let stamp = |ms| InputStreamTimestamp {
+            capture: cpal::StreamInstant::from_millis(ms),
+            callback: cpal::StreamInstant::from_millis(ms + 1),
+        };
+        capture(&[0.5_f32; 12], stamp(100));
+        let cancel = Cancel::new();
+        let block = receive_audio(&cancel, &failure, |t| rx.recv_timeout(t))
+            .unwrap()
+            .unwrap();
+        assert_eq!(block.first_index, 0);
+        assert_eq!(block.samples, [0.5; 12]);
+
+        let mut callback = Some(capture);
+        let error = receive_audio(&cancel, &failure, |timeout| {
+            let mut capture = callback.take().unwrap();
+            capture(&[0.25_f32; 12], stamp(1101));
+            drop(capture);
+            rx.recv_timeout(timeout)
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error.to_string(), AUDIO_INTERRUPTED);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn capture_stop_during_wait_wins_over_data_or_disconnect() {
+        for queued in [false, true] {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let mut sender = Some(tx);
+            let cancel = Cancel::new();
+            let result = receive_audio(&cancel, &OnceLock::new(), |timeout| {
+                let tx = sender.take().unwrap();
+                cancel.cancel();
+                if queued {
+                    tx.send(AudioBlock {
+                        first_index: 0,
+                        samples: vec![0.5],
+                    })
+                    .unwrap();
+                } else {
+                    drop(tx);
+                }
+                rx.recv_timeout(timeout)
+            });
+            assert!(matches!(result, Ok(None)));
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        drop(tx);
+        let error = receive_audio(&Cancel::new(), &OnceLock::new(), |t| rx.recv_timeout(t))
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), CAPTURE_ERROR);
     }
 
     #[test]
