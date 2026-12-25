@@ -43,14 +43,39 @@ test("an unconfirmed stop is not hidden by a later status refresh", async () => 
   assert.equal(state.textContent, TX_TEXT.idle);
 });
 
-test("a lost Arm response cannot restore permission after Stop or hide a successful Arm", async () => {
+test("an Arm reply lost after Stop cannot restore the armed display", async () => {
+  const state = {};
+  const idle = {active:false, armed:false, hotkeyReady:true, state:TX_TEXT.idle, requestEpoch:"1"};
+  const stopped = {...idle, state:TX_TEXT.stopped, requestEpoch:"3"};
+  let failArm;
+  let latest = idle;
+  const controls = new TransmitControls(async (command, request) => {
+    if (command === "tx_arm" && request.expectedSessionId === 41 && request.expectedEpoch === "1") {
+      latest = {...idle, armed:true, requestEpoch:"2"};
+      return new Promise((_, reject) => { failArm = reject; });
+    }
+    if (command === "tx_stop") latest = stopped;
+    return latest;
+  }, state, {}, []);
+  await controls.refresh();
+  const pending = controls.arm(7, 41, "FT8", () => true);
+  assert.equal(latest.armed, true);
+  await controls.stop();
+  failArm(new Error("lost response"));
+  await pending;
+  assert.equal(state.textContent, TX_TEXT.stopped);
+  assert.equal(controls.pollFast, false);
+});
+
+test("Arm respects Stop during confirmation and refreshes after a lost reply", async () => {
   for (const stop of [false, true]) {
     const initial = "9007199254740993";
     let applied = false, epoch = BigInt(initial);
     const state = {};
     const controls = new TransmitControls(async (command, request) => {
       if (command === "tx_arm") {
-        if (request?.licensed && request.expectedRevision === 7 && request.expectedEpoch === String(epoch)) {
+        if (request?.licensed && request.expectedRevision === 7 &&
+            request.expectedSessionId === 41 && request.expectedEpoch === String(epoch)) {
           applied = true;
           epoch++;
         }
@@ -59,9 +84,9 @@ test("a lost Arm response cannot restore permission after Stop or hide a success
       return {active:false, armed:applied, requestEpoch:String(epoch), hotkeyReady:true, state:TX_TEXT.stopped};
     }, state, {}, []);
     await controls.refresh();
-    await controls.arm(7, "FT8", () => false);
+    await controls.arm(7, 41, "FT8", () => false);
     assert.equal(applied, false);
-    await controls.arm(7, "FT8", () => {
+    await controls.arm(7, 41, "FT8", () => {
       if (stop) {
         epoch++;
         controls.render({active:false, armed:false, requestEpoch:String(epoch), hotkeyReady:true, state:TX_TEXT.stopped});

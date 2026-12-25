@@ -764,11 +764,13 @@ impl Controller {
     pub fn transmit_context(
         &self,
         revision: u64,
+        session_id: u64,
         mode: tdigi_core::decoder::Mode,
     ) -> Result<TransmitContext, CommandError> {
         let inner = self.0.lock().unwrap();
         if inner.closing
             || inner.state.config_revision != revision
+            || inner.state.session_id != session_id
             || inner.state.phase != Phase::Running
             || inner.state.retuning
             || inner.state.decoding_paused
@@ -2473,13 +2475,14 @@ mod tests {
     fn transmit_context_requires_current_live_receiver_and_mode() {
         use tdigi_core::decoder::Mode;
         let controller = Controller::default();
-        assert!(controller.transmit_context(0, Mode::Ft8).is_err());
+        assert!(controller.transmit_context(0, 0, Mode::Ft8).is_err());
         let cancel = Cancel::new();
         {
             let mut inner = controller.0.lock().unwrap();
             inner.cancel = Some(cancel.clone());
             inner.state.phase = Phase::Running;
             inner.state.config_revision = 7;
+            inner.state.session_id = 41;
             inner.state.plan_revision = 2;
             inner.state.session_revision = Some(2);
             inner.state.session_requested = Some(Requested {
@@ -2518,13 +2521,22 @@ mod tests {
                 decoder_path: PathBuf::from("jt9"),
             });
         }
-        assert!(controller.transmit_context(6, Mode::Ft8).is_err());
-        assert!(controller.transmit_context(7, Mode::Ft4).is_err());
-        let context = controller.transmit_context(7, Mode::Ft8).unwrap();
+        assert!(controller.transmit_context(6, 41, Mode::Ft8).is_err());
+        assert!(controller.transmit_context(7, 41, Mode::Ft4).is_err());
+        let context = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
         assert!(!context.receiver_cancel.is_cancelled());
         cancel.cancel();
         assert!(context.receiver_cancel.is_cancelled());
-        assert!(controller.transmit_context(7, Mode::Ft8).is_err());
+        assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
+        // Restarting the same receiver need not change the configuration revision.
+        {
+            let mut inner = controller.0.lock().unwrap();
+            inner.cancel = Some(Cancel::new());
+            inner.state.session_id = 42;
+        }
+        assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
+        let current = controller.transmit_context(7, 42, Mode::Ft8).unwrap();
+        assert!(!current.receiver_cancel.is_cancelled());
     }
 
     #[test]

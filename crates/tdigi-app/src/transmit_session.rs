@@ -71,7 +71,9 @@ pub struct TxSession {
     inner: Arc<Mutex<Inner>>,
     hotkey_ready: Arc<AtomicBool>,
     configuration: Arc<Mutex<()>>,
-    request_epoch: Arc<AtomicU64>,
+    // Stop invalidates pending requests. Arm also advances this counter so a
+    // retried command cannot extend or consume a later consent.
+    stop_epoch: Arc<AtomicU64>,
 }
 
 impl TxSession {
@@ -95,20 +97,20 @@ impl TxSession {
     ) -> std::result::Result<(MutexGuard<'a, ()>, u64), &'static str> {
         // Stop can run before an IPC retry or while settings hold the lock.
         // Arm and Send recheck this same generation under the session lock.
-        let epoch = self.request_epoch();
+        let epoch = self.stop_epoch();
         if epoch == u64::MAX || observed != epoch.to_string() {
             return Err(tdigi_core::transmit::text::STOPPED);
         }
         Ok((lock(), epoch))
     }
 
-    fn request_epoch(&self) -> u64 {
-        self.request_epoch.load(Ordering::Acquire)
+    fn stop_epoch(&self) -> u64 {
+        self.stop_epoch.load(Ordering::Acquire)
     }
 
     fn invalidate_pending(&self) {
         let _ = self
-            .request_epoch
+            .stop_epoch
             .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
                 value.checked_add(1)
             });
@@ -136,7 +138,7 @@ impl TxSession {
         } else {
             inner.state
         };
-        let epoch = self.request_epoch();
+        let epoch = self.stop_epoch();
         TxStatus {
             request_epoch: epoch.to_string(),
             active: inner.job.is_some(),
@@ -158,7 +160,7 @@ impl TxSession {
             return Err(tdigi_core::transmit::text::ARM_REQUIRED.into());
         }
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-        if expected_epoch == u64::MAX || self.request_epoch() != expected_epoch {
+        if expected_epoch == u64::MAX || self.stop_epoch() != expected_epoch {
             return Err(tdigi_core::transmit::text::STOPPED.into());
         }
         if inner.job.is_some() {
@@ -169,7 +171,7 @@ impl TxSession {
         let next = expected_epoch + 1;
         if next == u64::MAX
             || self
-                .request_epoch
+                .stop_epoch
                 .compare_exchange(expected_epoch, next, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
         {
@@ -221,7 +223,7 @@ impl TxSession {
         let (id, cancel) =
             {
                 let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-                if expected_epoch == u64::MAX || self.request_epoch() != expected_epoch {
+                if expected_epoch == u64::MAX || self.stop_epoch() != expected_epoch {
                     return Err(tdigi_core::transmit::text::STOPPED.into());
                 }
                 if inner.job.is_some() {
@@ -589,7 +591,7 @@ mod tests {
                     context(settings.clone()),
                     Mode::Ft8,
                     "CQ K0EDL OJ11",
-                    session.request_epoch(),
+                    session.stop_epoch(),
                 )
                 .is_err()
         );
@@ -602,7 +604,7 @@ mod tests {
                     context(settings),
                     Mode::Ft8,
                     "CQ K0EDL OJ11",
-                    session.request_epoch(),
+                    session.stop_epoch(),
                 )
                 .is_err()
         );
@@ -620,32 +622,24 @@ mod tests {
         settings.transmit.ptt = Some(TransmitPtt::Rigctld {
             address: "127.0.0.1:4532".into(),
         });
-        assert!(
-            session
-                .arm(&settings, false, session.request_epoch())
-                .is_err()
-        );
+        assert!(session.arm(&settings, false, session.stop_epoch()).is_err());
         assert!(!session.status().armed);
-        session
-            .arm(&settings, true, session.request_epoch())
-            .unwrap();
+        session.arm(&settings, true, session.stop_epoch()).unwrap();
         assert!(session.status().armed);
-        session.inner.lock().unwrap().arm = Some((Instant::now(), session.request_epoch()));
+        session.inner.lock().unwrap().arm = Some((Instant::now(), session.stop_epoch()));
         assert!(!session.status().armed);
         let result = session.queue(
             context(settings.clone()),
             Mode::Ft8,
             "CQ K0EDL OJ11",
-            session.request_epoch(),
+            session.stop_epoch(),
         );
         assert_eq!(
             result.unwrap_err().to_string(),
             tdigi_core::transmit::text::ARM_REQUIRED
         );
         assert!(!session.status().active);
-        session
-            .arm(&settings, true, session.request_epoch())
-            .unwrap();
+        session.arm(&settings, true, session.stop_epoch()).unwrap();
         session.stop().unwrap();
         assert!(!session.status().armed);
     }
@@ -657,10 +651,10 @@ mod tests {
         let mut settings = Settings::default();
         settings.transmit.enabled = true;
         settings.station.call = "K0EDL".into();
-        let before_confirmation = session.request_epoch();
+        let before_confirmation = session.stop_epoch();
         session.arm(&settings, true, before_confirmation).unwrap();
         assert!(session.status().armed);
-        session.inner.lock().unwrap().arm = Some((Instant::now(), session.request_epoch()));
+        session.inner.lock().unwrap().arm = Some((Instant::now(), session.stop_epoch()));
         assert!(!session.status().armed);
 
         let retry = session.arm(&settings, true, before_confirmation);
@@ -682,15 +676,11 @@ mod tests {
         settings.transmit.ptt = Some(TransmitPtt::Rigctld {
             address: "127.0.0.1:4532".into(),
         });
-        session
-            .arm(&settings, true, session.request_epoch())
-            .unwrap();
-        let first_arm = session.request_epoch();
+        session.arm(&settings, true, session.stop_epoch()).unwrap();
+        let first_arm = session.stop_epoch();
         session.inner.lock().unwrap().arm = Some((Instant::now(), first_arm));
         assert!(!session.status().armed);
-        session
-            .arm(&settings, true, session.request_epoch())
-            .unwrap();
+        session.arm(&settings, true, session.stop_epoch()).unwrap();
         let stale = session.queue(context(settings), Mode::Ft8, "CQ K0EDL OJ11", first_arm);
         assert_eq!(
             stale.unwrap_err().to_string(),
@@ -704,9 +694,7 @@ mod tests {
     fn stop_rejects_a_retried_arm_before_the_settings_lock() {
         let session = TxSession::default();
         session.set_hotkey_ready(true);
-        session
-            .request_epoch
-            .store((1 << 53) + 1, Ordering::Release);
+        session.stop_epoch.store((1 << 53) + 1, Ordering::Release);
         let before = serde_json::to_value(session.status()).unwrap();
         let observed = before["requestEpoch"].as_str().unwrap();
         assert_eq!(observed, "9007199254740993");
@@ -802,7 +790,7 @@ mod tests {
         settings.transmit.ptt = Some(TransmitPtt::Rigctld {
             address: "127.0.0.1:4532".into(),
         });
-        let stale = session.request_epoch();
+        let stale = session.stop_epoch();
         session.stop().unwrap();
         let result = session.queue(context(settings), Mode::Ft8, "CQ K0EDL OJ11", stale);
         assert_eq!(

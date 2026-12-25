@@ -62,13 +62,13 @@ export class TransmitControls {
       ? TX_TEXT.watchdogArmed : TX_TEXT.watchdogIdle;
   }
 
-  async arm(expectedRevision, mode, confirm) {
+  async arm(expectedRevision, expectedSessionId, mode, confirm) {
     const expectedEpoch = this.requestEpoch;
     const current = () => expectedEpoch === this.requestEpoch && !this.stopping && !this.stopError;
     if (typeof expectedEpoch !== "string" || this.stopping || this.stopError) return;
-    if (!confirm() || !current()) return;
+    if (!Number.isSafeInteger(expectedSessionId) || expectedSessionId <= 0 || !confirm() || !current()) return;
     try {
-      const status = await this.invoke("tx_arm", {expectedRevision, expectedEpoch, mode, licensed: true});
+      const status = await this.invoke("tx_arm", {expectedRevision, expectedSessionId, expectedEpoch, mode, licensed: true});
       if (current()) this.render(status);
     } catch (_) {
       // A lost response can trigger a second delivery after the first succeeded.

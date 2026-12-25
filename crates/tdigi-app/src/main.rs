@@ -196,6 +196,7 @@ fn tx_arm(
     app: AppHandle,
     controller: State<'_, Controller>,
     expected_revision: u64,
+    expected_session_id: u64,
     expected_epoch: String,
     mode: tdigi_core::decoder::Mode,
     licensed: bool,
@@ -204,7 +205,7 @@ fn tx_arm(
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
         let (_configuration, epoch) = tx.request_guard(&expected_epoch)?;
         let context = controller
-            .transmit_context(expected_revision, mode)
+            .transmit_context(expected_revision, expected_session_id, mode)
             .map_err(|error| error.message)?;
         tx.arm(&context.settings, licensed, epoch)
             .map_err(|error| error.to_string())?;
@@ -214,6 +215,7 @@ fn tx_arm(
         app,
         controller,
         expected_revision,
+        expected_session_id,
         expected_epoch,
         mode,
         licensed,
@@ -226,6 +228,7 @@ fn tx_send(
     app: AppHandle,
     controller: State<'_, Controller>,
     expected_revision: u64,
+    expected_session_id: u64,
     expected_epoch: String,
     mode: tdigi_core::decoder::Mode,
     message: String,
@@ -234,7 +237,7 @@ fn tx_send(
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
         let (_configuration, epoch) = tx.request_guard(&expected_epoch)?;
         let context = controller
-            .transmit_context(expected_revision, mode)
+            .transmit_context(expected_revision, expected_session_id, mode)
             .map_err(|error| error.message)?;
         tx.queue(context, mode, &message, epoch).map_err(|error| {
             let text = error.to_string();
@@ -250,6 +253,7 @@ fn tx_send(
         app,
         controller,
         expected_revision,
+        expected_session_id,
         expected_epoch,
         mode,
         message,

@@ -39,7 +39,7 @@ el("tx-arm").disabled = true;
 el("tx-arm").onclick = async () => {
   if (!state) return;
   const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
-  if (mode) await tx.arm(state.configRevision, mode, () => window.confirm(TX_TEXT.licenceConfirmation));
+  if (mode) await tx.arm(state.configRevision, state.sessionId, mode, () => window.confirm(TX_TEXT.licenceConfirmation));
 };
 
 async function pollTx() {
