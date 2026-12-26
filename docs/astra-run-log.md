@@ -460,7 +460,7 @@ checks. No PRs have been merged.
 #### File conflicts in the published branches
 
 Checked 15,931 pairs across the 179 code PRs through #231 on 26 December.
-Git reported 326 conflicting pairs. Only documentation conflicted in 21.
+Git reported 330 conflicting pairs. Only documentation conflicted in 21.
 The table lists each pair against every affected file. Changes in disjoint
 paths were skipped. A clean text result still needs a build and a behavior
 check. This used temporary Git objects and left all branches unchanged.
@@ -497,7 +497,7 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-core/src/decoder.rs` | #105 + #112, #105 + #155 |
 | `crates/tdigi-core/src/js8.rs` | #67 + #70, #67 + #105, #70 + #105, #70 + #181, #95 + #231, #105 + #155, #105 + #181, #155 + #181, #181 + #231 |
 | `crates/tdigi-core/src/listen/audio.rs` | #73 + #98 |
-| `crates/tdigi-core/src/radio/audio_input.rs` | #57 + #86, #57 + #143, #57 + #147, #64 + #147, #86 + #143, #86 + #147, #143 + #147 |
+| `crates/tdigi-core/src/radio/audio_input.rs` | #57 + #86, #57 + #143, #57 + #147, #57 + #180, #64 + #147, #86 + #143, #86 + #147, #86 + #180, #143 + #147, #143 + #180, #147 + #180 |
 | `crates/tdigi-core/src/radio/ic7760.rs` | #52 + #83, #52 + #137, #52 + #141, #52 + #142, #52 + #147, #52 + #180, #52 + #209, #52 + #222, #80 + #83, #83 + #137, #83 + #147, #137 + #141, #137 + #222, #141 + #142, #141 + #222, #142 + #222 |
 | `crates/tdigi-core/src/radio/rigctld.rs` | #53 + #225, #90 + #225 |
 | `crates/tdigi-core/src/session.rs` | #54 + #180, #70 + #129, #70 + #157, #72 + #112, #72 + #129, #80 + #98, #80 + #129, #80 + #180, #80 + #181, #80 + #191, #98 + #191, #108 + #112, #129 + #157, #129 + #173, #129 + #181, #129 + #203, #173 + #180, #173 + #191, #173 + #217, #180 + #191, #191 + #217 |
@@ -534,7 +534,7 @@ that already exist against main at `7a47238`.
 | #26 | `crates/tdigi-app/src/controller.rs` | Already present | #133, #177, #180 |
 | #26 | `docs/NEW-STRINGS.md` | Already present | #57, #74, #83, #85, #88, #137, #144, #160, #163, #164, #165, #168, #169, #171, #183, #187, #196, #207, #208, #212, #225 |
 | #29 | `crates/tdigi-app/src/controller.rs` | Already present | #133, #177, #180 |
-| #29 | `crates/tdigi-core/src/radio/audio_input.rs` | Already present | #57, #86, #143, #147 |
+| #29 | `crates/tdigi-core/src/radio/audio_input.rs` | Already present | #57, #86, #143, #147, #180 |
 | #29 | `crates/tdigi-core/src/source/kiwi.rs` | Already present | #59 |
 | #29 | `docs/NEW-STRINGS.md` | Already present | #52, #55, #62, #64, #69, #89, #126, #138, #154, #191 |
 
@@ -722,7 +722,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#177 Transmit mode and dial](https://github.com/EdmundLimBoEn/tdigi/pull/177) | `7a47238` | 376 | 306 / 69 / 384 | Ten two-socket trials admitted only the primary FT4 mode and dial. Reject Send if the approved session, settings, RF epoch or mode changed. |
 | [#178 KiwiSDR sample activity](https://github.com/EdmundLimBoEn/tdigi/pull/178) | `7a47238` | 372 | 308 / 63 / 380 | Empty frames, repeated frames and alternating old frames all timed out within 20.3 s. Checked sequence wrap and 40 repeated cases. |
 | [#179 CLI KiwiSDR negotiated presets](https://github.com/EdmundLimBoEn/tdigi/pull/179) | `7a47238` | 376 | 312 / 63 / 384 | The real decoder recovered all three 30 m messages and a missing 600 Hz FT4 call on 80 m. Simulated receivers negotiated 12, 20.25 and 24 kHz. |
-| [#180 Scheduled TX after capture loss](https://github.com/EdmundLimBoEn/tdigi/pull/180) | `7a47238` | 375 | 311 / 63 / 383 | In 12 delayed rigctld connections a primary outage prevented every ON and preserved every OFF. Repeated two-receiver tests distinguished primary and secondary outages. Simulated PTT only. |
+| [#180 Scheduled TX after capture loss](https://github.com/EdmundLimBoEn/tdigi/pull/180) | `7a47238` | 377 | 311 / 63 / 385 | All 12 delayed rigctld outages preserved OFF with no ON. All 40 audio faults revoked permission during a pending dial query. All 16 controls retained it. Simulated PTT only. |
 | [#181 Unix executable fixtures](https://github.com/EdmundLimBoEn/tdigi/pull/181) | `7a47238` | 370 | 306 / 63 / 378 | An inherited writer caused 50/50 Linux launch failures. The revised runner held no writable descriptor in 25 trials. All 576 stress checks passed. |
 | [#182 Shared-dial profile labels](https://github.com/EdmundLimBoEn/tdigi/pull/182) | `7a47238` | 370 | 306 / 63 / 378 | All 33 Node tests and 5,000 simulated layouts checked. The new labels fit when the row has room. |
 | [#183 KiwiSDR retune queue](https://github.com/EdmundLimBoEn/tdigi/pull/183) | `7a47238` | 375 | 311 / 63 / 383 | Six socket cases passed 180 repetitions. The first debug run hit #111’s timeout. All debug checks passed on rerun. |
@@ -2924,7 +2924,10 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, CLI cancellation and resampling.** Testing Ctrl-C during each new helper check exposed surviving children and temporary files. The corrected command trials exited 130 after 9 ms for jt9 and 15–25 ms for each JS8 probe, including the WAV step. Both cleaned up and stopped on full output pipes. Closed stderr kept the original failure status. In a separate clock experiment, 39 packets at 12,300 Hz yielded 19,480 output samples before a gap instead of 19,481. Compensated addition recovered the final point there and at three measured fractional rates. All 105 rate cases and 315 changing frames passed again. Repeat the full checks before opening those PRs.
 - **26 Dec, integration planning.** The 178 published code PRs through #230 fit into eleven disjoint test sets. Eleven CLI changes each overlap the other ten. The nine groups unaffected by changes to #52, #180 or #230 produced identical paths, file bytes and permissions in both application orders. Formatting and all nine JavaScript runs passed. Started checking the Rust builds of those disposable copies.
 - **26 Dec, JS8 qualification** — [#231](https://github.com/EdmundLimBoEn/tdigi/pull/231) verifies the exact text of the known Normal frame before caching success. Eight malformed or incorrect replies were rejected. All six direct trials cleaned up. A combined trial with cancellation and related JS8 fixes passed 39 focused cases and all three real IQ cases. I reran the full matrix from scratch after the server interruption.
+- **26 Dec, primary audio failure.** [#180](https://github.com/EdmundLimBoEn/tdigi/pull/180) at `dbeab85f` now revokes queued transmit permission from the input callback. The earlier branch kept permission during all 15 injected faults while the receiver thread was in a dial query. All 40 new fault trials cancelled permission without losing the original diagnostic. Unused stereo channels and healthy controls were unaffected. See #177 for the separate Arm check.
+- **26 Dec, combined checks.** Restored missing QRZ validation and the transmit-offset, mode exclusion and band-selection cases in a temporary test copy. All 120 desktop JS tests and 65 targeted Rust cases passed, including guarded PTT on Hamlib’s dummy backend. The eight Linux recipe tests and the Arch cache and branch-check fixtures passed. A fast synthetic KiwiSDR sender overran a live queue by three blocks on the loaded host. The same four signals at receiver cadence returned exactly `CQ TEST` on the intended dial with no image or overload.
+- **26 Dec, timeout diagnosis.** A larger combined release run failed one of 658 core tests. Holding the frequency client after sending `f` gave the mock time to close its socket. All five delayed runs on unchanged main reproduced a disconnect where the test expected a timeout. This is the radio query test. #219 exercises the separate PTT path. Testing a silent peer that waits for the client to disconnect, with a bounded wait of its own.
 
 ## Next
 
-Finish the capture cancellation and Alpine archive corrections, then verify the offline ADIF award rule and zoomed CLI spectrum. Repeat full checks for both CLI helper probes and KiwiSDR interpolation after the interruption and clock boundary fixes. Continue testing combined changes in disposable copies.
+Finish the AppImage archive and CLI helper checks. Reproduce and isolate the rigctld timeout seen in the combined release suite. Verify the offline award rule, zoomed CLI spectrum and KiwiSDR interpolation.
