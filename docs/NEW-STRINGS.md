@@ -769,6 +769,9 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `settings.plan_mode_required` | Enable at least one decoder mode used by this receive plan | Validation when the plan has no remaining decoder slices. |
 | `cli.no_slices` | No enabled decoder slices remain | CLI error after `--disable-mode` removes all slices. |
 | `cli.own_grid_invalid` | --own-grid must be a four or six character Maidenhead locator | CLI grid validation. |
+| `cli.depth` | `--depth <DEPTH>` | CLI option on replay and live. |
+| `cli.depth_help` | Set FT8/FT4 decode depth for this run only (fast, normal, or deep) | CLI help on replay and live. |
+| `cli.depth_invalid` | `invalid value '{value}' for '--depth <DEPTH>': expected fast, normal, or deep` | CLI validation on replay and live. |
 | `cli.disable_mode` | --disable-mode | CLI option to skip configured decoder slices. |
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
