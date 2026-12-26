@@ -46,6 +46,9 @@ class TxWaveTest(unittest.TestCase):
             output = Path(tmp) / "audio.raw"
             for mode, message, freq, level in [
                 (8, "CQ K0EDL OJ11 EXTRA", "1500", "0.5"),
+                (8, "CQ 3DA0ABC KG53", "1500", "0.5"),
+                (4, "W1AW K1ABC/P", "1500", "0.5"),
+                (8, "W1AW K1ABC R-00", "1500", "0.5"),
                 (4, "CQ K0EDL OJ11", "NaN", "0.5"),
                 (8, "CQ K0EDL OJ11", "1500", "NaN"),
                 (4, "CQ K0EDL OJ11", "1500", "1.1"),
