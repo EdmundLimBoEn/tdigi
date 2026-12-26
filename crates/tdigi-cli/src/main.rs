@@ -25,6 +25,7 @@ mod band;
 mod listen_wav;
 mod lookup_awards;
 mod plan;
+mod replay_wav;
 mod spectrum;
 mod waterfall;
 
@@ -92,6 +93,8 @@ enum M1 {
         after_help = "For IQ file replay with --config, --offset sets the first enabled slice's dial offset in Hz for this run only."
     )]
     Replay(Box<Replay>),
+    /// Decode a recorded mono WAV in complete UTC slots
+    ReplayWav(Box<replay_wav::ReplayWav>),
     Live(Box<Live>),
     /// List working frequencies for the saved IARU region without starting a receiver
     WorkingFrequencies {
@@ -114,17 +117,9 @@ enum M1 {
 }
 
 #[derive(Args)]
-struct Common {
+struct DecoderOptions {
     #[command(flatten)]
     wsjtx: wsjtx::Options,
-    /// Include a hidden decoder family from the profile for this session. Repeat as needed
-    #[arg(
-        long = "enable-mode",
-        value_enum,
-        value_name = "MODE",
-        requires = "config"
-    )]
-    enable_modes: Vec<ModeArg>,
     /// Skip a mode for this session. Repeat as needed. Use js8call for all speeds or olivia for both profiles
     #[arg(long = "disable-mode", value_enum, value_name = "MODE")]
     disable_modes: Vec<ModeArg>,
@@ -147,21 +142,43 @@ struct Common {
         help = "Use the matching Big CTY CSV file with --cty-dat and --dx-info"
     )]
     cty_csv: Option<PathBuf>,
+    /// Maidenhead locator for distance and bearing with --dx-info
     #[arg(long, default_value = "")]
     own_grid: String,
     /// Append DXCC and 6 m/2 m VUCC status from a local ADIF log to digital decodes
     #[arg(long, value_name = "FILE")]
     awards_adif: Option<PathBuf>,
-    #[arg(long)]
-    config: Option<PathBuf>,
-    /// Print the validated receive plan and exit without opening the source
-    #[arg(long)]
-    show_plan: bool,
+    /// Path to the jt9 decoder (defaults to jt9 on PATH)
     #[arg(long)]
     jt9: Option<PathBuf>,
     /// Set FT8/FT4 decode depth for this run only (fast, normal, or deep).
     #[arg(long, value_parser = parse_depth)]
     depth: Option<tdigi_core::decoder::Depth>,
+}
+
+impl DecoderOptions {
+    fn jt9(&self) -> &Path {
+        self.jt9.as_deref().unwrap_or_else(|| Path::new("jt9"))
+    }
+}
+
+#[derive(Args)]
+struct Common {
+    #[command(flatten)]
+    decoder: DecoderOptions,
+    /// Include a hidden decoder family from the profile for this session. Repeat as needed
+    #[arg(
+        long = "enable-mode",
+        value_enum,
+        value_name = "MODE",
+        requires = "config"
+    )]
+    enable_modes: Vec<ModeArg>,
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Print the validated receive plan and exit without opening the source
+    #[arg(long)]
+    show_plan: bool,
     #[arg(long)]
     rate: Option<u32>,
     #[arg(long)]
@@ -511,7 +528,7 @@ impl Common {
         cancel: &Cancel,
     ) -> Result<Config> {
         if self.enable_modes.iter().any(|include| {
-            self.disable_modes.iter().any(|exclude| {
+            self.decoder.disable_modes.iter().any(|exclude| {
                 include.matches((*exclude).into()) || exclude.matches((*include).into())
             })
         }) {
@@ -520,7 +537,12 @@ impl Common {
         let visibility = |mode| {
             if self.enable_modes.iter().any(|family| family.matches(mode)) {
                 Some(true)
-            } else if self.disable_modes.iter().any(|family| family.matches(mode)) {
+            } else if self
+                .decoder
+                .disable_modes
+                .iter()
+                .any(|family| family.matches(mode))
+            {
                 Some(false)
             } else {
                 None
@@ -550,7 +572,11 @@ impl Common {
         self.rate.is_some() || self.center.is_some()
     }
     fn enabled(&self, mode: Mode) -> bool {
-        !self.disable_modes.iter().any(|flag| flag.matches(mode))
+        !self
+            .decoder
+            .disable_modes
+            .iter()
+            .any(|flag| flag.matches(mode))
     }
 
     fn config(&self, source: Source) -> Result<Config> {
@@ -567,7 +593,7 @@ impl Common {
     }
 
     fn with_depth(&self, mut config: Config) -> Config {
-        if let Some(depth) = self.depth {
+        if let Some(depth) = self.decoder.depth {
             config.depth = depth;
         }
         config
@@ -923,7 +949,7 @@ fn run(cli: Cli) -> Result<()> {
     };
     // A saved KiwiSDR preset can qualify the JS8 helpers during loading.
     let cancel = Cancel::new();
-    if matches!(&command, M1::Replay(_))
+    if matches!(&command, M1::Replay(_) | M1::ReplayWav(_))
         || matches!(&command, M1::Live(args) if !args.list_serial_ports && !args.list_bands)
     {
         let interrupt = cancel.clone();
@@ -933,7 +959,7 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn receive(command: M1, cancel: Cancel) -> Result<()> {
-    let common = match &command {
+    let decoder = match &command {
         M1::CheckJt9 { jt9 } => {
             let path = run_interruptible(|cancel| {
                 tdigi_core::decoder::Jt9Backend::check_launch(jt9, cancel)
@@ -950,21 +976,21 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
         M1::ListenWav(args) => return args.run(),
         M1::WorkingFrequencies { config } => return working_frequencies(config),
         M1::LookupAwards(args) => return args.run(),
-        M1::Replay(args) => &args.common,
-        M1::Live(args) => &args.common,
+        M1::Replay(args) => &args.common.decoder,
+        M1::Live(args) => &args.common.decoder,
+        M1::ReplayWav(args) => &args.decoder,
     };
-    let own_grid = common.own_grid.clone();
-    let udp = common.wsjtx.config()?;
+    let own_grid = decoder.own_grid.clone();
+    let udp = decoder.wsjtx.config()?;
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
-    let show_plan = common.show_plan;
-    let dx_enabled = common.dx_info;
-    let countries = match (&common.cty_dat, &common.cty_csv) {
+    let dx_enabled = decoder.dx_info;
+    let countries = match (&decoder.cty_dat, &decoder.cty_csv) {
         (Some(dat), Some(csv)) => Some(CountryFile::load_big_cty(dat, csv)?),
-        _ => (dx_enabled || common.awards_adif.is_some()).then(CountryFile::bundled),
+        _ => (dx_enabled || decoder.awards_adif.is_some()).then(CountryFile::bundled),
     };
-    let awards = common
+    let awards = decoder
         .awards_adif
         .as_deref()
         .zip(countries.as_ref())
@@ -985,10 +1011,13 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
         text
     };
     let mut replay_offset = None;
-    let (mut config, jt9, live) = match command {
+    let jt9 = decoder.jt9().to_owned();
+    let (mut config, live, show_plan) = match command {
+        M1::ReplayWav(args) => {
+            return run_session(args.session(&cancel), &cancel, "CAT", udp, false, suffix);
+        }
         M1::Replay(args) => {
             let common = args.common;
-            let jt9 = common.jt9.clone();
             let config = if let Some(path) = &common.config {
                 if common.source_flags_present()
                     || args.iq.is_some()
@@ -1009,7 +1038,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 };
                 common.config(source)?
             };
-            (common.with_depth(config), jt9, false)
+            (common.with_depth(config), false, common.show_plan)
         }
         M1::Live(args) if args.list_bands => return band::list(),
         M1::Live(args) if args.list_serial_ports => {
@@ -1025,7 +1054,6 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
             let args = *args;
             use tdigi_core::radio::registry::usb_audio::{Channel, Settings as UsbSettings};
             let mut common = args.common;
-            let jt9 = common.jt9.clone();
             let usb_flags = args.device.is_some()
                 || args.channel.is_some()
                 || args.iq_swap
@@ -1204,7 +1232,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                     common.config(source)?
                 }
             };
-            (common.with_depth(config), jt9, true)
+            (common.with_depth(config), true, common.show_plan)
         }
         M1::CheckJt9 { .. }
         | M1::CheckJs8
@@ -1227,7 +1255,6 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     if show_plan {
         return plan::print(&config);
     }
-    let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
     log_source(&config.source, config.slices[0].offset_hz)?;
     if config.slices.len() > 1 {
         log_slices(&config.slices);
@@ -1277,6 +1304,17 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
         }
         Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)
     });
+    run_session(session, &cancel, cat, udp, live, suffix)
+}
+
+fn run_session(
+    session: Result<Session>,
+    cancel: &Cancel,
+    cat: &str,
+    udp: Option<tdigi_core::wsjt_udp::broadcast::Config>,
+    live: bool,
+    suffix: impl Fn(&tdigi_core::Decode) -> String,
+) -> Result<()> {
     let stats = match session {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
@@ -1285,7 +1323,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
             use tdigi_core::session::SessionEvent;
             let output = wsjtx::start(udp, live);
             let result = session.run_events(
-                &cancel,
+                cancel,
                 |event| {
                     output.on_event(&event);
                     match event {
@@ -1711,8 +1749,8 @@ mod tests {
                 } => args.common,
                 _ => panic!("expected m1 command"),
             };
-            assert!(!common.dx_info);
-            assert!(common.own_grid.is_empty());
+            assert!(!common.decoder.dx_info);
+            assert!(common.decoder.own_grid.is_empty());
         }
 
         let parsed = Cli::try_parse_from([
@@ -1734,8 +1772,8 @@ mod tests {
         else {
             panic!("expected replay")
         };
-        assert!(replay.common.disable_modes[0].matches(Mode::Js8Fast));
-        assert!(replay.common.dx_info);
+        assert!(replay.common.decoder.disable_modes[0].matches(Mode::Js8Fast));
+        assert!(replay.common.decoder.dx_info);
         let countries = CountryFile::bundled();
         let suffix = dx_suffix(&ft8("CQ 9V1/K0EDL OJ11"), "OJ11", &countries);
         assert!(suffix.contains("dxcc=Singapore"), "{suffix}");

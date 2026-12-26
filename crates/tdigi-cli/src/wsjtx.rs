@@ -97,7 +97,7 @@ mod tests {
             else {
                 unreachable!()
             };
-            live.common.wsjtx.config()
+            live.common.decoder.wsjtx.config()
         }
 
         assert!(output(&[]).unwrap().is_none());
