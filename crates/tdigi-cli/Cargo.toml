@@ -12,15 +12,18 @@ path = "src/main.rs"
 [dependencies]
 tdigi-core = { path = "../tdigi-core" }
 clap = { version = "4.6", features = ["derive"] }
+hound.workspace = true
 time.workspace = true
 ctrlc = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [features]
 soapy = ["tdigi-core/soapy"]
 
 [dev-dependencies]
 num-complex.workspace = true
-hound.workspace = true
 tempfile.workspace = true
 rustfft = "=6.4.1"
 rand = "=0.8.5"

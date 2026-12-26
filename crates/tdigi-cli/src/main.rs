@@ -10,6 +10,8 @@ use tdigi_core::{
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
+mod replay_wav;
+
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
 struct Cli {
@@ -28,21 +30,33 @@ enum Command {
 #[derive(Subcommand)]
 enum M1 {
     Replay(Replay),
+    /// Decode a recorded mono WAV in complete UTC slots
+    ReplayWav(replay_wav::ReplayWav),
     Live(Live),
+}
+
+#[derive(Args, Clone)]
+struct DecoderOptions {
+    /// Skip this decoder mode (repeatable)
+    #[arg(long = "disable-mode", value_enum)]
+    disable_modes: Vec<ModeArg>,
+    /// Append DX information to digital decodes
+    #[arg(long)]
+    dx_info: bool,
+    /// Maidenhead locator for distance and bearing with --dx-info
+    #[arg(long, default_value = "")]
+    own_grid: String,
+    /// Path to the jt9 decoder (defaults to jt9 on PATH)
+    #[arg(long)]
+    jt9: Option<PathBuf>,
 }
 
 #[derive(Args)]
 struct Common {
-    #[arg(long = "disable-mode", value_enum)]
-    disable_modes: Vec<ModeArg>,
-    #[arg(long)]
-    dx_info: bool,
-    #[arg(long, default_value = "")]
-    own_grid: String,
+    #[command(flatten)]
+    decoder: DecoderOptions,
     #[arg(long)]
     config: Option<PathBuf>,
-    #[arg(long)]
-    jt9: Option<PathBuf>,
     #[arg(long)]
     rate: Option<u32>,
     #[arg(long)]
@@ -295,26 +309,32 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-    };
-    let disabled = disabled.clone();
+    let DecoderOptions {
+        disable_modes: disabled,
+        dx_info: dx_enabled,
+        own_grid,
+        jt9,
+    } = match &command {
+        M1::Replay(args) => &args.common.decoder,
+        M1::ReplayWav(args) => &args.decoder,
+        M1::Live(args) => &args.common.decoder,
+    }
+    .clone();
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
-    let (mut config, jt9, live) = match command {
+    let countries = dx_enabled.then(CountryFile::bundled);
+    let cancel = Cancel::new();
+    let interrupt = cancel.clone();
+    ctrlc::set_handler(move || interrupt.cancel())?;
+    let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
+    let (mut config, live) = match command {
+        M1::ReplayWav(args) => {
+            let session = args.session(&jt9, &cancel);
+            return run_session(session, &cancel, countries.as_ref(), &own_grid);
+        }
         M1::Replay(args) => {
             let common = args.common;
-            let jt9 = common.jt9.clone();
             let config = if let Some(path) = &common.config {
                 if common.flags_present()
                     || args.iq.is_some()
@@ -334,11 +354,10 @@ fn run(cli: Cli) -> Result<()> {
                 };
                 common.config(source)?
             };
-            (config, jt9, false)
+            (config, false)
         }
         M1::Live(args) => {
             let common = args.common;
-            let jt9 = common.jt9.clone();
             let config = if let Some(path) = &common.config {
                 if common.flags_present()
                     || args.source.is_some()
@@ -370,7 +389,7 @@ fn run(cli: Cli) -> Result<()> {
                 };
                 common.config(source)?
             };
-            (config, jt9, true)
+            (config, true)
         }
     };
     config
@@ -388,11 +407,6 @@ fn run(cli: Cli) -> Result<()> {
         return Err("No enabled decoder slices remain".into());
     }
     validate(&config, live)?;
-    let countries = dx_enabled.then(CountryFile::bundled);
-    let cancel = Cancel::new();
-    let interrupt = cancel.clone();
-    ctrlc::set_handler(move || interrupt.cancel())?;
-    let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
     log_source(&config.source, config.slices[0].offset_hz)?;
     if config.slices.len() > 1 {
         for slice in &config.slices {
@@ -434,24 +448,34 @@ fn run(cli: Cli) -> Result<()> {
         eprintln!("{stats:?}");
         return Ok(());
     }
-    let stats = match open_source(config.source, &cancel) {
+    let session = open_source(config.source, &cancel).and_then(|source| {
+        Session::new_multi_with_depth(source, &config.slices, &jt9, config.depth)
+    });
+    run_session(session, &cancel, countries.as_ref(), &own_grid)
+}
+
+fn run_session(
+    session: Result<Session>,
+    cancel: &Cancel,
+    countries: Option<&CountryFile>,
+    own_grid: &str,
+) -> Result<()> {
+    let stats = match session {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
-        Ok(source) => {
-            let session =
-                Session::new_multi_with_depth(source, &config.slices, &jt9, config.depth)?;
+        Ok(session) => {
             let progress = session.progress();
             let result = session.run_received(
-                &cancel,
+                cancel,
                 |record| match record {
                     tdigi_core::session::ReceiveRecord::Digital(decode) => {
-                        if let Some(countries) = &countries {
+                        if let Some(countries) = countries {
                             println!(
                                 "{decode}{}",
                                 dx_suffix(
                                     &decode.message,
                                     decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                    &own_grid,
+                                    own_grid,
                                     countries
                                 )
                             );
@@ -571,8 +595,8 @@ mod tests {
         else {
             panic!("expected replay")
         };
-        assert!(replay.common.disable_modes[0].matches(Mode::Js8Fast));
-        assert!(replay.common.dx_info);
+        assert!(replay.common.decoder.disable_modes[0].matches(Mode::Js8Fast));
+        assert!(replay.common.decoder.dx_info);
         let countries = CountryFile::bundled();
         let suffix = dx_suffix("CQ 9V1/K0EDL OJ11", None, "OJ11", &countries);
         assert!(suffix.contains("dxcc=Singapore"), "{suffix}");

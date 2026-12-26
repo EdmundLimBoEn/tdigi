@@ -773,3 +773,32 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |
+
+## Offline WAV replay
+
+| CLI context | English text |
+| --- | --- |
+| `m1 replay-wav` | Decode a recorded mono WAV in complete UTC slots |
+| `--wav <FILE>` | Mono 16-bit PCM or 32-bit float WAV file |
+| `--dial-hz <DIAL_HZ>` | USB dial frequency in Hz when the audio was recorded |
+| `--start-utc <START_UTC>` | Time of the first sample in RFC 3339 format with a time zone |
+| `--mode <MODE>` (`ft8`, `ft4`) | Decode one mode at the recorded dial |
+| `--disable-mode` | Skip this decoder mode (repeatable) |
+| `--dx-info` | Append DX information to digital decodes |
+| `--own-grid` | Maidenhead locator for distance and bearing with --dx-info |
+| `--jt9` | Path to the jt9 decoder (defaults to jt9 on PATH) |
+| Source diagnostic | `WAV: rate={rate} Hz dial={dial} Hz mode={mode}` |
+| Invalid timestamp | Use an RFC 3339 timestamp with a time zone for --start-utc |
+| UTC conversion | The WAV start time is outside the UTC range |
+| Recording duration | The WAV recording extends beyond the UTC range |
+| File type | --wav must point to a regular file |
+| RIFF size | WAV file length does not match its header |
+| RIFF chunks | Use a WAV file with one format chunk followed by one audio data chunk |
+| Header or sample read | Could not read WAV file ({error}) |
+| Channels or encoding | Use a mono 16-bit PCM or 32-bit float WAV file |
+| Sample rate | Use a WAV sample rate between 12000 and 3200000 Hz in multiples of 50 Hz |
+| Empty recording | The WAV file contains no samples |
+| Float sample | WAV samples must be finite and between -1 and 1 |
+| Sample index | WAV sample count overflow |
+
+The command reuses the standard argument parser for missing or invalid values, the existing decoder and grid options, and the usual session errors and completion statistics.
