@@ -2075,8 +2075,9 @@ impl Controller {
             inner.reporter.set_session_live(true);
             inner.wsjtx.begin_session(true);
         }
+        let depth = plan.config.depth;
         source
-            .run(cancel, generation, &decoder, plan.config.depth, |event| {
+            .run_with_attempt(cancel, generation, &decoder, depth, |attempt, event| {
                 let mut inner = self.0.lock().unwrap();
                 if inner.state.session_id != generation || inner.state.phase != Phase::Running {
                     return;
@@ -2114,7 +2115,9 @@ impl Controller {
                             SessionEvent::DecodeInEpoch { context, record } => inner
                                 .state
                                 .record_received_at(record, Some(context), parsed, &own_grid),
-                            SessionEvent::SliceState(slice) => {
+                            SessionEvent::SliceState(mut slice) => {
+                                // The feed matches connection attempts. The reporter above needs the capture epoch.
+                                slice.rf_epoch = attempt;
                                 inner.state.slice_states.insert(slice.slice.clone(), slice);
                                 inner.state.sequence += 1;
                             }

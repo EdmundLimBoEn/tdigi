@@ -80,7 +80,7 @@ pub struct KiwiSliceStatus {
     pub error: Option<String>,
 }
 
-type SpectrumUpdate = (SourceInfo, Box<[u8; BINS]>);
+type SpectrumUpdate = (u64, SourceInfo, Box<[u8; BINS]>);
 
 struct Latest {
     /// Every phase change in order. A worker can pass through Dropped and on
@@ -182,6 +182,22 @@ impl MultiKiwiSource {
         depth: Depth,
         mut consume: impl FnMut(MultiKiwiEvent),
     ) -> Result<SessionStats> {
+        self.run_with_attempt(cancel, session_id, decoder, depth, |_, event| {
+            consume(event)
+        })
+    }
+
+    /// Supply the originating connection attempt alongside each event. A status
+    /// update can overtake queued decodes, and one connection can span several
+    /// periods of uninterrupted IQ.
+    pub fn run_with_attempt(
+        self,
+        cancel: &Cancel,
+        session_id: u64,
+        decoder: &Path,
+        depth: Depth,
+        mut consume: impl FnMut(u64, MultiKiwiEvent),
+    ) -> Result<SessionStats> {
         let (tx, rx) = mpsc::sync_channel(128);
         let latest = Arc::new(Mutex::new(Latest {
             statuses: Vec::new(),
@@ -204,10 +220,13 @@ impl MultiKiwiSource {
                         retry_in_ms: None,
                         error: None,
                     };
+                    let receiver_id = format!("kiwi{}", id + 1);
+                    let mut epoch = 0;
                     let mut delay = retry.initial;
                     let mut total = SessionStats::default();
                     while !cancel.is_cancelled() {
                         status.attempt += 1;
+                        epoch += 1;
                         status.phase = if status.attempt == 1 {
                             ConnectionPhase::Connecting
                         } else {
@@ -221,12 +240,13 @@ impl MultiKiwiSource {
                             let source = KiwiIqSource::connect(plan.receiver.clone(), &attempt)?;
                             status.center_hz = source.info().rf_center_hz;
                             status.rate_hz = source.info().rate_hz;
-                            let session = Session::new_multi_with_depth(
+                            let mut session = Session::new_multi_with_depth(
                                 Box::new(source),
                                 &plan.slices,
                                 decoder,
                                 depth,
                             )?;
+                            session.set_slot_origin(&receiver_id, session_id, epoch);
                             status.phase = ConnectionPhase::Connected;
                             status.error = None;
                             latest.lock().unwrap().statuses.push(status.clone());
@@ -234,15 +254,18 @@ impl MultiKiwiSource {
                             let mut observer = |info, bins| {
                                 if let Some(bins) = bins {
                                     latest.lock().unwrap().spectra[id] =
-                                        Some((info, Box::new(bins)));
+                                        Some((status.attempt, info, Box::new(bins)));
                                 }
                             };
                             let result = session.run_events(
                                 &attempt,
                                 |event| {
                                     let event = match event {
-                                        SessionEvent::Decode(record)
-                                        | SessionEvent::DecodeInEpoch { record, .. } => {
+                                        SessionEvent::DecodeInEpoch { ref context, .. } => {
+                                            epoch = epoch.max(context.rf_epoch);
+                                            event
+                                        }
+                                        SessionEvent::Decode(record) => {
                                             let slice_id = match &record {
                                                 ReceiveRecord::Digital(d) => &d.slice,
                                                 ReceiveRecord::Cw(d) => &d.slice,
@@ -251,7 +274,7 @@ impl MultiKiwiSource {
                                             .clone();
                                             SessionEvent::DecodeInEpoch {
                                                 context: RfContext {
-                                                    receiver_id: format!("kiwi{}", id + 1),
+                                                    receiver_id: receiver_id.clone(),
                                                     session_id,
                                                     rf_epoch: status.attempt,
                                                     slice_id,
@@ -260,14 +283,19 @@ impl MultiKiwiSource {
                                             }
                                         }
                                         SessionEvent::SliceState(mut state) => {
-                                            state.receiver_id = format!("kiwi{}", id + 1);
-                                            state.session_id = session_id;
-                                            state.rf_epoch = status.attempt;
+                                            if state.mode.period_nanos() == 0 {
+                                                // Continuous modes use the connection and their own segment counter.
+                                                state.receiver_id = receiver_id.clone();
+                                                state.session_id = session_id;
+                                                state.rf_epoch = status.attempt;
+                                            } else {
+                                                epoch = epoch.max(state.rf_epoch);
+                                            }
                                             SessionEvent::SliceState(state)
                                         }
                                         other => other,
                                     };
-                                    let mut item = (id, event);
+                                    let mut item = (id, status.attempt, event);
                                     while !cancel.is_cancelled() {
                                         match tx.try_send(item) {
                                             Ok(()) => break,
@@ -330,26 +358,28 @@ impl MultiKiwiSource {
                             .iter_mut()
                             .enumerate()
                             .filter_map(|(id, frame)| {
-                                frame.take().map(|(info, bins)| (id, info, bins))
+                                frame
+                                    .take()
+                                    .map(|(attempt, info, bins)| (id, attempt, info, bins))
                             })
                             .collect::<Vec<_>>(),
                     )
                 };
                 for status in updates.0 {
-                    consume(MultiKiwiEvent::Status(status));
+                    consume(status.attempt, MultiKiwiEvent::Status(status));
                 }
-                for (id, info, bins) in updates.1 {
-                    consume(MultiKiwiEvent::Spectrum { id, info, bins });
+                for (id, attempt, info, bins) in updates.1 {
+                    consume(attempt, MultiKiwiEvent::Spectrum { id, info, bins });
                 }
                 match rx.recv_timeout(Duration::from_millis(25)) {
-                    Ok((id, event)) => {
+                    Ok((id, attempt, event)) => {
                         let record = match &event {
                             SessionEvent::Decode(record)
                             | SessionEvent::DecodeInEpoch { record, .. } => Some(record),
                             _ => None,
                         };
                         if record.is_none_or(|record| dedup.accept(id, record)) {
-                            consume(MultiKiwiEvent::Session(Box::new(event)));
+                            consume(attempt, MultiKiwiEvent::Session(Box::new(event)));
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -365,7 +395,7 @@ impl MultiKiwiSource {
             }
             let statuses = latest.lock().unwrap().take_statuses();
             for status in statuses {
-                consume(MultiKiwiEvent::Status(status));
+                consume(status.attempt, MultiKiwiEvent::Status(status));
             }
             Ok(total)
         })
