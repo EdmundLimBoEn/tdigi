@@ -67,6 +67,12 @@ struct Replay {
 struct Live {
     #[command(flatten)]
     common: Common,
+    /// List audio input IDs and names as JSON, then exit
+    #[arg(long, exclusive = true)]
+    list_audio_inputs: bool,
+    /// Show the default sample rate and channel count for one input as JSON, then exit
+    #[arg(long, exclusive = true, value_name = "ID")]
+    audio_input_info: Option<String>,
     #[arg(long, value_enum)]
     source: Option<LiveSource>,
     #[arg(long)]
@@ -238,6 +244,36 @@ impl Common {
     }
 }
 
+#[cfg(feature = "audio-input")]
+fn describe_audio_inputs(device: Option<&str>) -> Result<()> {
+    use serde_json::json;
+    use std::io::Write;
+    use tdigi_core::radio::audio_input;
+
+    let result = match device {
+        Some(id) => {
+            let (rate, channels) = audio_input::input_info(id)
+                .map_err(|error| format!("Could not inspect audio input: {error}"))?;
+            json!({"audio_device": id, "rate": rate, "channels": channels})
+        }
+        // Probing every device's configuration can open unrelated ALSA inputs.
+        None => audio_input::try_devices()
+            .map_err(|error| format!("Could not list audio inputs: {error}"))?
+            .into_iter()
+            .map(|(id, name)| json!({"audio_device": id, "name": name}))
+            .collect(),
+    };
+    let mut out = std::io::stdout().lock();
+    serde_json::to_writer(&mut out, &result)?;
+    writeln!(out)?;
+    Ok(())
+}
+
+#[cfg(not(feature = "audio-input"))]
+fn describe_audio_inputs(_: Option<&str>) -> Result<()> {
+    Err("Build tdigi-cli with --features audio-input to inspect audio inputs.".into())
+}
+
 fn log_source(source: &Source, offset: i64) -> Result<()> {
     match source {
         Source::File { rate, freq_hz, .. } => {
@@ -337,6 +373,9 @@ fn run(cli: Cli) -> Result<()> {
             (config, jt9, false)
         }
         M1::Live(args) => {
+            if args.list_audio_inputs || args.audio_input_info.is_some() {
+                return describe_audio_inputs(args.audio_input_info.as_deref());
+            }
             let common = args.common;
             let jt9 = common.jt9.clone();
             let config = if let Some(path) = &common.config {
