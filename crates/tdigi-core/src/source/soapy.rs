@@ -251,6 +251,9 @@ fn no_receivers_message(modules: &[ModuleStatus]) -> Option<String> {
 
 /// Why a scan that found no devices came up empty, if the cause is the setup.
 pub fn explain_empty_scan() -> Option<String> {
+    if !runtime_available() {
+        return Some(MISSING_RUNTIME.into());
+    }
     no_receivers_message(&module_statuses())
 }
 
@@ -340,9 +343,17 @@ impl Diagnostics {
     }
 }
 
-fn scan(mut args: Args, cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
+fn scan(filter: Option<(&str, &str)>, cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
     check_cancel(cancel)?;
     ensure_runtime()?;
+    // Even dropping an empty Args calls into the weak-linked library on macOS.
+    let mut args = Args::new();
+    if let Some((driver, serial)) = filter {
+        args.set("driver", driver);
+        if driver != "rtlsdr" && !serial.is_empty() {
+            args.set("serial", serial);
+        }
+    }
     args.set("soapy_remote_no_deeper", "");
     let devices = soapysdr::enumerate(args)?;
     check_cancel(cancel)?;
@@ -364,19 +375,14 @@ fn scan(mut args: Args, cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
 }
 
 pub fn enumerate(cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
-    scan(Args::new(), cancel)
+    scan(None, cancel)
 }
 
 fn scan_driver(driver: &str, serial: &str, cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
     if !local_soapy_driver(driver) || serial.contains('\0') {
         return Err("unsupported Soapy driver or invalid serial".into());
     }
-    let mut args = Args::new();
-    args.set("driver", driver);
-    if driver != "rtlsdr" && !serial.is_empty() {
-        args.set("serial", serial);
-    }
-    Ok(scan(args, cancel)?
+    Ok(scan(Some((driver, serial)), cancel)?
         .into_iter()
         .filter(|device| device.driver == driver && (serial.is_empty() || device.serial == serial))
         .collect())
