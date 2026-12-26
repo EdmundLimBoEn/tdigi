@@ -191,6 +191,7 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `radio.audio.timeline_overflow` | The audio sample counter exceeds its supported range. |
 | `radio.audio.nonzero_offset` | An audio receive slice specifies an RF offset instead of the radio dial. |
 | `radio.audio.input_failed` | The input stream failed, overflowed, or delivered malformed frames. |
+| `radio.audio.input_timeout` | The input remained connected but delivered no samples for five seconds. |
 | `radio.audio.invalid_channels` | The selected input channels are missing, duplicated, or out of range. |
 | `radio.audio.input_missing` | The selected audio input device cannot be found. |
 | `radio.audio.unsupported_format` | The input device's default sample format is unsupported. |
@@ -651,6 +652,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `radio.audio.cancelled` | Audio capture cancelled. Start again to resume. |
 | `radio.audio.discontinuous_block` | Audio interrupted. Restart capture. |
 | `radio.audio.input_failed` | Audio capture failed. Check the input and permissions. |
+| `radio.audio.input_timeout` | No audio received. Check the input and restart capture. |
 | `radio.audio.input_missing` | Audio input missing. Select an available input. |
 | `radio.audio.invalid_channels` | Invalid audio channel. Choose a channel on this input. |
 | `radio.audio.invalid_dial` | Invalid audio dial. Check the receiver frequency. |
