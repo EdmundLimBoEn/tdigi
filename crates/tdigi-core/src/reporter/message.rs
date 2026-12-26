@@ -78,13 +78,37 @@ fn report(token: &str) -> bool {
         && token.as_bytes()[1..].iter().all(u8::is_ascii_digit)
 }
 
+// Standard messages have at most two prefix characters and three suffix
+// letters around the area digit. Some legacy prefixes have a short wire form.
+fn fits_standard_call(call: &str) -> bool {
+    let base = call
+        .strip_suffix("/P")
+        .or_else(|| call.strip_suffix("/R"))
+        .unwrap_or(call);
+    // WSJT-X reserves Q prefixes other than its QU1RK placeholder.
+    if base.starts_with('Q') && !base.starts_with("QU1RK") {
+        return false;
+    }
+    let Some(area) = base.rfind(|c: char| c.is_ascii_digit()) else {
+        return false;
+    };
+    let prefix = &base[..area];
+    let suffix = &base[area + 1..];
+    let compressed = area == 3
+        && (base.starts_with("3DA0")
+            || (prefix.starts_with("3X") && prefix.as_bytes()[2].is_ascii_uppercase()));
+    (compressed || (matches!(area, 1 | 2) && prefix.bytes().all(|b| b.is_ascii_alphanumeric())))
+        && (1..=3).contains(&suffix.len())
+        && suffix.bytes().all(|b| b.is_ascii_uppercase())
+}
+
 pub fn parse_message(message: &str) -> Option<ParsedMessage> {
     if !message.is_ascii() || message.len() > 96 || message.chars().any(char::is_control) {
         return None;
     }
     let upper = message.to_ascii_uppercase();
     let tokens: Vec<_> = upper.split_ascii_whitespace().collect();
-    match tokens.as_slice() {
+    let parsed = match tokens.as_slice() {
         ["CQ", rest @ ..] => {
             let parts = if rest.first().is_some_and(|t| cq_modifier(t)) {
                 &rest[1..]
@@ -127,7 +151,29 @@ pub fn parse_message(message: &str) -> Option<ParsedMessage> {
             })
         }
         _ => None,
+    }?;
+
+    // jt9 doesn't label free text. Within its 13-character limit a word like
+    // QSY2M can look like a station. A bare CQ can carry a nonstandard call
+    // (type 4), and angle brackets identify resolved hashes.
+    if upper.trim().len() <= 13
+        && !upper.contains(['<', '>'])
+        && !matches!(tokens.as_slice(), ["CQ", _])
+    {
+        // A modified CQ cannot encode /P or /R without a grid.
+        if parsed.cq && parsed.grid.is_none() && parsed.sender.contains('/') {
+            return None;
+        }
+        if !fits_standard_call(&parsed.sender)
+            || parsed
+                .addressee
+                .as_deref()
+                .is_some_and(|call| !fits_standard_call(call))
+        {
+            return None;
+        }
     }
+    Some(parsed)
 }
 
 #[cfg(test)]
@@ -174,6 +220,41 @@ mod tests {
             } else {
                 assert!(parse_message(message).is_none(), "{message}");
             }
+        }
+    }
+
+    #[test]
+    fn short_free_text_must_not_identify_a_sender() {
+        for message in [
+            "W1AW QSY2M 73",
+            "W1AW QRP5W 73",
+            "QSY2M W1AW 73",
+            "CQ DX FN42AA",
+            "CQ DX GB22GD",
+            "cq dx GB22GD ",
+            "CQ DX E51D/P",
+            "CQ DX W1A/R",
+            "K1A Q5W 73",
+            "W1A QR5W 73",
+            "K1A W1ABCD 73",
+        ] {
+            assert_eq!(parse_message(message), None, "{message}");
+        }
+        for (message, sender) in [
+            ("CQ GB22GD", "GB22GD"),
+            ("CQ FN42AA", "FN42AA"),
+            ("CQ DX A61AA", "A61AA"),
+            ("CQ DX 3X1ABC", "3X1ABC"),
+            ("CQ E51D/P", "E51D/P"),
+            ("CQ DX E51D/P BG08", "E51D/P"),
+            ("CQ W1A/R FN42", "W1A/R"),
+            ("K1A QU1RK 73", "QU1RK"),
+            ("CQ W1ABCD", "W1ABCD"),
+            ("K1A W1AW/P 73", "W1AW/P"),
+            ("W1AW <GB22GD> 73", "GB22GD"),
+            ("<W1AW> GB22GD 73", "GB22GD"),
+        ] {
+            assert_eq!(parse_message(message).unwrap().sender, sender, "{message}");
         }
     }
 

@@ -195,6 +195,51 @@ fn wire_field_extremes_and_packet_size() {
 }
 
 #[test]
+fn short_free_text_never_becomes_a_live_spot() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let (reporter, clock) = fake_reporter(Box::new(move || Ok(vec![address])), QUEUE_LIMIT);
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.set_session_live(true);
+    for (mode, message) in [
+        (Mode::Ft8, "W1AW QSY2M 73"),
+        (Mode::Ft4, "W1AW QRP5W 73"),
+        (Mode::Ft4, "CQ DX FN42AA"),
+        (Mode::Ft8, "QSY2M W1AW 73"),
+        (Mode::Ft8, "CQ GB22GD"),
+        (Mode::Ft4, "CQ DX A61AA"),
+    ] {
+        let mut record = decode(message, BASE);
+        record.mode = mode;
+        record.slice = mode.to_string().to_lowercase();
+        record.dial_hz = if mode == Mode::Ft8 {
+            14_074_000
+        } else {
+            14_080_000
+        };
+        reporter.on_event(&slice(0, mode, record.dial_hz));
+        reporter.on_event(&event(0, record));
+    }
+    advance(&reporter, &clock, 300);
+    let (packet, _) = receive(&listener);
+    for call in ["GB22GD", "A61AA"] {
+        assert!(
+            packet.windows(call.len()).any(|s| s == call.as_bytes()),
+            "{call}"
+        );
+    }
+    for fragment in ["QSY2M", "QRP5W", "FN42AA", "W1AW"] {
+        assert!(
+            !packet
+                .windows(fragment.len())
+                .any(|s| s == fragment.as_bytes()),
+            "{fragment}"
+        );
+    }
+    wait(&reporter, |s| s.sent == 2 && s.queued == 0);
+}
+
+#[test]
 fn worker_loopback_capture() {
     let listener = socket();
     let address = listener.local_addr().unwrap();
