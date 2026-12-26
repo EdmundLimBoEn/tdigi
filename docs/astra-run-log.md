@@ -45,10 +45,11 @@ and pin the exact revisions tested.
 
 ### Hosted checks
 
-At 13:01 UTC on 26 December, 167 of the 195 code PRs through #247
-had passed and 28 had a failed job. Eight branches had simulator
-failures, eighteen had incomplete WS downloads and two had Qt download
-failures. Some jobs were still running. #52 at `1b20021c`, #231 at
+At 14:02 UTC on 26 December, 165 of the 197 code PRs through #249
+had passed, 30 had a failed job and two were still running (#83 and
+#248). Eight branches had simulator failures, nineteen had incomplete
+WS downloads, two had Qt download failures and one stopped retrieving
+an Alpine recipe. #52 at `1b20021c`, #231 at
 `10c587c3` and #118 at `ec2f91e2` each passed all ten jobs.
 
 - On #180 the [AppImage retry](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51922744123/job/160541194619)
@@ -101,6 +102,14 @@ failures. Some jobs were still running. #52 at `1b20021c`, #231 at
   and [#69 on macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51951079024/job/160622921907). The [#246 Linux transfer](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51948638464/job/160615263499)
   and [#247 macOS transfer](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51949802684/job/160618941551) timed out on the initial
   download and resume. #247 then received HTTP 504.
+- The [#247 AppImage job](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51949802547/job/160618941440) reached HTTP 503 on WS
+  after two timeouts, and [#69 on Linux](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51951079003/job/160622922097) received HTTP 503.
+  On #52 at `a8e94d77`, [macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51954993005/job/160635189800) hit HTTP 503
+  and [Linux](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51954993115/job/160635191366) timed out twice downloading WS.
+  [#249 on Linux](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51957050964/job/160641635557) received HTTP 503
+  while downloading an Alpine recipe file, the specific failure
+  exercised by #230. [Arch on the log branch](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51957475562/job/160643071070) at `58b95581`
+  stopped at the KDE Qt WebSockets download with HTTP 403.
 
 On the log branch at `1354ed77`, [Arch](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51923774108/job/160537048007)
 stopped at KDE’s HTTP 403 and [macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51923774088/job/160536956545)
@@ -162,6 +171,7 @@ with `custom-protocol,soapy`. The runtime checks below are separate.
 | --- | --- |
 | 02 | 401 non-desktop and 96 desktop release tests passed. With SoapySDR the simulated audio stop test disconnected. Delaying thread creation reproduced it. |
 | 02b | Adding #56 kept the test connected. 499 debug, 507 release with SoapySDR and 33 JavaScript tests passed, along with the five Clippy checks. |
+| 03 | 441 debug, 358 non-desktop release, 79 desktop release, 451 release with SoapySDR and 30 JavaScript tests passed. All five Clippy checks passed. |
 
 <details>
 <summary>Compile a set in the listed order using its pinned commits</summary>
@@ -3217,7 +3227,9 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, #249.** The CLI can show only CQ calls in live and replay sessions. Single and multi-receiver loopback, JS8 metadata and CW output checks passed. The first debug run hit the known empty KiwiSDR setup read at `multi_kiwi/tests.rs:149`. Repeating the full debug checks on `16f64aa5` passed. The PR leaves the separate mock fix in #61.
 - **26 Dec, #83.** At `543b1cf3`, Stop during a CI-V mode reply prevents the next dial request. Verified eight interrupted paths, both mode changes without Stop and twelve more process runs with virtual audio. The combined #52 and #83 trial also passed the same ten Main and Sub checks.
 - **26 Dec, comparison through #249.** Across 19,306 pairs of code PRs, 500 had overlapping edits, including 31 sharing only documentation. #248 introduced no conflict. For #249, keep CQ filtering after reporting, and preserve the DX lookup on visible calls. The revised #83 and #222 introduce the same `read_before` helper. Keep one copy and both sets of IC-7760 tests at the shared insertion point. The temporary combined radio trial ran both sets.
+- **26 Dec, replay and integration checks.** The third pinned group passed all four Rust suites, 30 JavaScript tests and the five strict Clippy runs. In a separate temporary copy with the new CLI options combined, four messages decoded from the mixed IQ fixture. CQ filtering kept two JSON lines while the two loopback WSJT-X IDs received two decodes each and both Close packets. A closed reader exited quietly. A full destination reported one write error. A separate WAV trial missed an entire FT4 slot when six 48 kHz samples preceded its boundary. Fourteen of 56 timing cases failed. Testing alignment before conversion to 12 kHz.
+- **26 Dec, fractional capture boundaries.** The mono WAV candidate now drops the initial partial slot at the recorded rate. All 56 alignment cases passed, including nonfinite samples in the skipped prefix, as did the 594 header cases, 35 recording checks and four cancelled decoders. The existing IQ path also missed six of twelve boundary cases at several rates. In a separate branch the original core test lost the exact slot. The correction preserved the complete slot, rejected a start one nanosecond early for the same sample count and matched every PCM sample of a longer recording with real trailing silence.
 
 ## Next
 
-Finish the audio device, CI-V cancellation and recording checks. Continue combined verification of the receiver filters, JSON Lines, WAV replay and the pinned revisions.
+Finish the recording and audio checks, including current CLI argument inventories. Verify the shared IQ clock against real decodes, RF changes and every supported rate. Continue combined CLI and pinned group checks.
