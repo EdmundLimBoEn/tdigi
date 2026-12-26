@@ -94,7 +94,9 @@ pub(crate) fn records_to_qsos(
         if parsed.qrz_log_id != Some(record.logid) {
             return Err(INVALID_RESPONSE);
         }
-        let mut qso = parsed.qso;
+        let Some(mut qso) = parsed.into_contact() else {
+            continue;
+        };
         qso.confirmed = record.confirmed;
         qsos.push(qso);
     }
