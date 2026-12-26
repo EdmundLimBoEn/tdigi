@@ -591,6 +591,82 @@ fn overdue_heartbeat_reaches_quiet_receiver_without_starving_the_queue() {
 }
 
 #[test]
+fn delayed_station_edits_do_not_relabel_receivers_across_sessions() {
+    for boundary in [Command::End, Command::Begin(false), Command::Begin(true)] {
+        let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+        listener
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut station = config(listener.local_addr().unwrap());
+        let mut planner = Planner::default();
+        planner.configure(Some(station.clone()));
+        planner.begin_session(true);
+        planner.slice("ft8", 14_074_000, Mode::Ft8);
+        planner.slice("ft4", 14_080_000, Mode::Ft4);
+        let mut pending = Outbox {
+            config: Some(station.clone()),
+            ..Outbox::default()
+        };
+
+        station.de_call = "K1OLD".into();
+        pending
+            .push(Command::Configure(Some(station.clone())))
+            .unwrap();
+        let ended = matches!(boundary, Command::End);
+        pending.push(boundary).unwrap();
+        station.de_call = "K1NEW".into();
+        station.multicast_ttl = 7;
+        for _ in 0..2 * QUEUE {
+            station.tx_df += 1;
+            pending
+                .push(Command::Configure(Some(station.clone())))
+                .unwrap();
+        }
+        if !ended {
+            pending
+                .push(Command::slice("new".into(), 7_074_000, Mode::Ft8))
+                .unwrap();
+        }
+
+        // A delayed worker sees the whole burst before sending its first packet.
+        let (tx, rx) = mpsc::sync_channel(1);
+        drop(tx);
+        run(
+            planner,
+            rx,
+            Arc::new(Mutex::new(pending)),
+            HEARTBEAT_INTERVAL,
+        );
+
+        let mut expected = vec![
+            ("TDIGI", 1, "K1OLD"),
+            ("TDIGI-2", 1, "K1OLD"),
+            ("TDIGI", 6, ""),
+            ("TDIGI-2", 6, ""),
+        ];
+        if !ended {
+            expected.push(("TDIGI", 1, "K1NEW"));
+        }
+        expected.push(("TDIGI", 6, ""));
+        for (id, kind, call) in expected {
+            let packet = loop {
+                let packet = receive(&listener);
+                if header(&packet).1 != 0 {
+                    break packet;
+                }
+            };
+            assert_eq!(header(&packet), (2, kind, id.into()));
+            if kind == 1 {
+                assert!(
+                    packet.windows(call.len()).any(|w| w == call.as_bytes()),
+                    "{id} expected {call}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn station_edit_before_end_keeps_the_queued_contacts_slice_id() {
     let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
     listener

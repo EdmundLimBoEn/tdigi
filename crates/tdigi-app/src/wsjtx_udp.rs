@@ -415,14 +415,15 @@ struct Outbox {
 }
 
 impl Outbox {
-    // Coalesce adjacent edits and boundaries, never across accepted data.
-    // At most one of each can sit behind a full queue.
+    // Keep the last edit on each side of a session boundary so closing
+    // receivers use their own settings. With no intervening data, only
+    // the latest boundary matters, even behind a full queue.
     fn queue_control(&mut self, command: Command) {
         let configuring = matches!(command, Command::Configure(_));
         for queued in self.commands.iter_mut().rev() {
             let replace = match queued {
                 Command::Configure(_) => configuring,
-                Command::Begin(_) | Command::End => !configuring,
+                Command::Begin(_) | Command::End if !configuring => true,
                 _ => break,
             };
             if replace {
