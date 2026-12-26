@@ -9,7 +9,6 @@ pub mod text;
 
 use crate::{Cancel, Result, decoder::Mode, decoder_process::ProcessTree};
 use std::{
-    fs,
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -265,13 +264,7 @@ impl WaveEncoder {
         if !status.success() {
             return Err(format!("transmit encoder exited with {status}").into());
         }
-        let mut bytes = Vec::with_capacity(frames * 2);
-        fs::File::open(output)?
-            .take((frames * 2 + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() != frames * 2 {
-            return Err("transmit encoder produced an invalid audio length".into());
-        }
+        let bytes = read_encoded_audio(&output, frames)?;
         Ok(bytes
             .as_chunks::<2>()
             .0
@@ -281,10 +274,69 @@ impl WaveEncoder {
     }
 }
 
+fn read_encoded_audio(output: &Path, frames: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(frames * 2);
+    crate::regular_file::reader(output)?
+        .take((frames * 2 + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() != frames * 2 {
+        return Err("transmit encoder produced an invalid audio length".into());
+    }
+    Ok(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[test]
+    fn transmit_audio_requires_the_entire_expected_pcm_and_no_extra_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wave.pcm");
+        let pcm = [0x25, 0xff, 0x04, 0x01, 0x30, 0x09];
+        std::fs::write(&path, pcm).unwrap();
+        assert_eq!(read_encoded_audio(&path, 3).unwrap(), pcm);
+        for len in [0, 2, 3, 5, 6] {
+            std::fs::write(&path, &pcm[..len]).unwrap();
+            assert!(read_encoded_audio(&path, 2).is_err(), "{len} bytes");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn transmit_audio_rejects_a_fifo_without_a_writer() {
+        use std::{os::unix::fs::OpenOptionsExt, sync::mpsc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wave.pcm");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let (send, receive) = mpsc::channel();
+        let fifo = path.clone();
+        let reader = thread::spawn(move || {
+            send.send(read_encoded_audio(&fifo, 60_480)).unwrap();
+        });
+        let result = receive
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|error| {
+                // Let a regressed blocking open return before the test exits.
+                let _ = std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&path);
+                panic!("waiting for a transmit audio pipe writer: {error}");
+            });
+        reader.join().unwrap();
+        let error = result.unwrap_err().downcast::<std::io::Error>().unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
 
     #[test]
     fn ft8_slots_are_aligned_and_alternate_across_midnight() {
