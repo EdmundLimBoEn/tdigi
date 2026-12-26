@@ -137,15 +137,15 @@ namehint.pcm.5 "tdigi_dual:CARD=DUAL,DEV=0|Speaker|IOIDOutput"
     for id in [
         "alsa:tdigi_dual:USB,0",
         "alsa:tdigi_dual:CARD=USB,DEV=0",
-        "alsa:tdigi_dual:OTHER",
         "alsa:tdigi_dual:CARD=DUAL,DEV=0",
         "alsa:tdigi_dual:DUAL,0",
-        "alsa:tdigi_dual:DUAL",
     ] {
         assert_eq!(read(&["--audio-output-info", id])["rate"], 48_000);
     }
     // A missing or input-only named device must not turn into a different output.
     for id in [
+        "alsa:tdigi_dual:DUAL",
+        "alsa:tdigi_dual:OTHER",
         "alsa:tdigi_dual:CARD=USB",
         "ALSA:tdigi_dual:CARD=USB",
         "alsa:tdigi_dual:CARD=OTHER",
@@ -165,4 +165,52 @@ namehint.pcm.5 "tdigi_dual:CARD=DUAL,DEV=0|Speaker|IOIDOutput"
     std::fs::write(&path, "pcm.bad {").unwrap();
     fails(&["--list-audio-outputs"]);
     fails(&["--audio-output-info", "default"]);
+}
+
+#[cfg(all(feature = "audio-output", target_os = "linux"))]
+#[test]
+fn missing_positional_hint_cannot_redirect_to_another_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("asound.conf");
+    let config = r#"
+pcm.radio {
+    @args [ CARD DEV ]
+    @args.CARD { type string }
+    @args.DEV { type integer default 1 }
+    type plug
+    slave.pcm { @func concat strings [ "mock_" $CARD "_" $DEV ] }
+}
+pcm.mock_USB_0 { type null }
+pcm.mock_USB_1 { type null }
+pcm.mock_USB_8 { type null }
+pcm.mock_USB_10 { type null }
+namehint.pcm.0 "radio:CARD=USB,DEV=0|Device zero|IOIDOutput"
+namehint.pcm.1 "radio:CARD=USB,DEV=1|Device one|IOIDOutput"
+namehint.pcm.2 "radio:CARD=USB,DEV=10|Device ten|IOIDOutput"
+"#;
+    let inspect = |id: &str| {
+        live()
+            .env("ALSA_CONFIG_PATH", &path)
+            .args(["--audio-output-info", id])
+            .output()
+            .unwrap()
+    };
+    let hint = r#"namehint.pcm.3 "radio:USB|Configured default|IOIDOutput"
+namehint.pcm.4 "radio:USB,010|Octal eight|IOIDOutput""#;
+    std::fs::write(&path, format!("{config}{hint}\n")).unwrap();
+    let ids = ["alsa:radio:USB", "alsa:radio:USB,010"];
+    for id in ids {
+        assert!(inspect(id).status.success(), "{id}");
+    }
+
+    // Only the hints disappeared. USB still defaults to 1 and 010 means 8.
+    std::fs::write(&path, config).unwrap();
+    for id in ids {
+        let stale = inspect(id);
+        assert_eq!(stale.status.code(), Some(1), "{id}: {stale:?}");
+        assert!(stale.stdout.is_empty());
+    }
+    for id in ["alsa:radio:USB,0", "alsa:radio:USB,1", "alsa:radio:USB,10"] {
+        assert!(inspect(id).status.success(), "{id}");
+    }
 }

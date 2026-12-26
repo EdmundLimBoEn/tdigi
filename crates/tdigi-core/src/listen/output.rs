@@ -69,12 +69,19 @@ fn device(id: &str) -> Result<Option<cpal::Device>> {
         .filter_map(|device| Some((device.id().ok()?, device)))
         .collect();
 
-    // Adding DEV=0 to an absent named hint can open a different PCM.
+    // CPAL adds a missing DEV=0 and reads padded numbers as decimal.
+    // ALSA may use a different default or interpret the number as octal.
     if !devices.iter().any(|(key, _)| *key == id)
         && id
             .id()
             .split_once(':')
-            .is_some_and(|(_, args)| !args.is_empty() && !args.contains('='))
+            .and_then(|(_, args)| args.split_once(','))
+            .is_some_and(|(card, device)| {
+                !card.is_empty()
+                    && card == card.trim()
+                    && !card.contains('=')
+                    && device.parse::<u32>().is_ok_and(|n| n.to_string() == device)
+            })
         && let Some(alias) = host.device_by_id(&id)
     {
         id = alias.id()?;
