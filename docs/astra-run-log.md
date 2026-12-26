@@ -349,7 +349,7 @@ branches. No PRs have been merged.
 #### File conflicts in the published branches
 
 Checked 13,041 pairs across the 162 code PRs through #214 on 26 December.
-Git reported 286 conflicting pairs. Only documentation conflicted in 19.
+Git reported 285 conflicting pairs. Only documentation conflicted in 18.
 The table lists each pair against every affected file. Changes in disjoint
 paths were skipped. A clean text result still needs a build and a behavior
 check. This used temporary Git objects and left all branches unchanged.
@@ -403,7 +403,7 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-core/src/wsjt_udp/encode.rs` | #123 + #198 |
 | `docs/M1.md` | #55 + #187, #55 + #191, #64 + #168, #64 + #171, #64 + #191, #85 + #168, #85 + #212, #113 + #163, #113 + #202, #119 + #204, #163 + #202, #168 + #171, #187 + #191 |
 | `docs/NEW-STRINGS.md` | #64 + #191, #68 + #125, #68 + #132, #74 + #196, #83 + #137, #85 + #168, #85 + #187, #105 + #151, #105 + #155, #125 + #132, #125 + #202, #151 + #155, #163 + #171, #163 + #212, #168 + #187, #171 + #212, #179 + #196, #183 + #196 |
-| `docs/SETTINGS.md` | #69 + #89, #69 + #126, #89 + #126, #100 + #139, #100 + #149, #139 + #149 |
+| `docs/SETTINGS.md` | #69 + #89, #69 + #126, #89 + #126, #100 + #139, #149 + #201 |
 | `docs/WEBSDR.md` | #74 + #152, #165 + #179 |
 
 </details>
@@ -416,7 +416,7 @@ that already exist against main at `7a47238`.
 | --- | --- | --- | --- |
 | #45 | `crates/tdigi-app/src/discovery.rs` | New | #112 |
 | #210 | `crates/tdigi-core/src/settings.rs` | New | #190 |
-| #210 | `docs/SETTINGS.md` | New | #139, #149 |
+| #210 | `docs/SETTINGS.md` | New | #139 |
 | #26 | `crates/tdigi-app/src/controller.rs` | Already present | #133, #177, #180 |
 | #26 | `docs/NEW-STRINGS.md` | Already present | #57, #74, #83, #85, #88, #137, #144, #160, #163, #164, #165, #168, #169, #171, #183, #187, #196, #207, #208, #212 |
 | #29 | `crates/tdigi-app/src/controller.rs` | Already present | #133, #177, #180 |
@@ -425,10 +425,12 @@ that already exist against main at `7a47238`.
 | #29 | `docs/NEW-STRINGS.md` | Already present | #52, #55, #62, #64, #69, #89, #126, #138, #154, #191 |
 
 These comparisons use each PR's full branch. #210 is based on #100.
-Its own change adds only two test files. The three overlaps shown
+Its own change adds only two test files. The overlaps shown
 for #210 are inherited from #100. Keep the strict boolean visitor
 and annotations from #100 with the diagnostic handling from #190.
-The three notes in the settings guide can coexist before PSK Reporter.
+Keep the boolean and IC-7760 notes together before PSK Reporter.
+Keep #149’s wideband profile example next to #201’s distinct
+desktop transmission section.
 
 For #45 with #112, keep one resolution of each candidate and pass
 the cancellation flag to its launch check. Cancellation must stop
@@ -478,7 +480,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | Change | Base | Debug workspace | Release tests | Direct check |
 | --- | --- | ---: | --- | --- |
 | [#51 Run log](https://github.com/EdmundLimBoEn/tdigi/pull/51) | `7a47238` | 370 | 306 / 63 / 378 | Markdown link and log-only diff |
-| [#52 Native IC-705 CI-V control](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 406 | 342 / 63 / 414 | 55 focused tests, 23,970 split streams, 131,140 VFO cases, 280 truncated replies and 24 example trials. The short form passed another 800 wire cases and rejected 104,680 malformed requests locally. No IC-705 PTT, audio or physical verification. |
+| [#52 Native IC-705 CI-V control](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 407 | 343 / 63 / 415 | 56 focused tests, 23,970 split streams, 131,140 VFO cases, 280 truncated replies and 24 example trials. Zero writes for 40 expired attempts and 40 retries. No IC-705 PTT, audio or physical verification. |
 | [#53 rigctld deadlines](https://github.com/EdmundLimBoEn/tdigi/pull/53) | `7a47238` | 371 | 307 / 63 / 379 | Three slow operations timed out, the next read reconnected, and a real Hamlib dummy round trip passed. |
 | [#54 Stalled-worker test](https://github.com/EdmundLimBoEn/tdigi/pull/54) | `7a47238` | 370 | 306 / 63 / 378 | 10 debug and 80 release runs passed, including 56 on one loaded CPU. Six more loaded runs passed for the held spectrum observer. |
 | [#55 CLI WSJT-X UDP](https://github.com/EdmundLimBoEn/tdigi/pull/55) | `7a47238` | 372 | 315 / 56 / 380 | Four FT8/FT4 decodes, status and Close on loopback. Checked mapped IPv4, TTL 7, Ctrl-C and injected send failures. Seven desktop tests moved to core. |
@@ -575,7 +577,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#146 Stop before transmit audio](https://github.com/EdmundLimBoEn/tdigi/pull/146) | `7a47238` | 372 | 307 / 64 / 380 | 60,000 races between Stop and the first callback frame. Closing an unused stream allows recovery. An undrained frame still blocks transmission. |
 | [#147 Cancel audio input startup](https://github.com/EdmundLimBoEn/tdigi/pull/147) | `7a47238` | 381 | 306 / 63 / 389 | All 12 alias retries waited for the cancelled opener and checked the fresh dial. Six default restarts and six input inspections also passed. A native call can still outlive Stop. |
 | [#148 KiwiSDR slot consent](https://github.com/EdmundLimBoEn/tdigi/pull/148) | `7a47238` | 372 | 308 / 63 / 380 | 51 CLI profiles on both versions and 35,203 local address comparisons. No socket opens. Distinct hostnames still cannot be linked. |
-| [#149 JS8 band profiles](https://github.com/EdmundLimBoEn/tdigi/pull/149) | `7a47238` | 371 | 307 / 63 / 379 | Four speeds, four complete decodes from 14.4 million IQ samples. All 22 slots processed. |
+| [#149 Wideband decoder profiles](https://github.com/EdmundLimBoEn/tdigi/pull/149) | `7a47238` | 372 | 308 / 63 / 380 | All four JS8 speeds decoded. RTTY, PSK31 and both Olivia widths each yielded CQ TEST 73 on simultaneous stations with both band and explicit plans. No drops. |
 | [#150 Receiver rescans](https://github.com/EdmundLimBoEn/tdigi/pull/150) | `7a47238` | 370 | 306 / 63 / 378 | The picker preserved the requested model, channel and input through 432 SoapySDR cases, 90 audio cases and 16 reorderings in WebKitGTK. |
 | [#151 Decoder UTC boundaries](https://github.com/EdmundLimBoEn/tdigi/pull/151) | `7a47238` | 374 | 310 / 63 / 382 | Across 28,790 offset and year cases, 23,034 timestamps survived exactly and 5,756 returned a controlled error. |
 | [#152 KiwiSDR primary bandwidth](https://github.com/EdmundLimBoEn/tdigi/pull/152) | `7a47238` | 371 | 307 / 63 / 379 | All 24 simulated two-receiver trials passed. A narrow initial connection retried while CW stayed connected. |
@@ -2735,7 +2737,11 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, source integration.** The revised capture, audio, transmit and receiver changes passed 104 CLI, 98 core, 60 desktop and 118 JavaScript checks in a disposable combined copy. Both strict Clippy runs passed. In seven loopback sessions Ctrl-C preserved one CW character, returned success on Stop and preserved failure after disconnect even with a full stderr pipe. Draining the pipe recovered the expected spectrum peak at bin 1,235.
 - **26 Dec, [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81) follow-up.** A 40 m override could change which KiwiSDR sockets opened for a 20 m preset. Generated secondary receivers should look for visible companions on the requested band. Explicit FT4-only lists stay inactive when FT4 is disabled. Confirmed the old behavior on two servers. The candidate passed all 14 new and 15 earlier WebSocket trials and the ten-band rtl_tcp check.
 - **26 Dec, hosted checks.** All ten jobs passed on #133 at `afc6771`. The log-only #51 head `a787f8e` passed 298 Apple Silicon tests and failed the same KiwiSDR mock as #87, #138, #147, #149, #151, #158 and #184. An empty frame reached the rate acknowledgement assertion during shutdown. #61 handles that fixture. Requested one retry of the failed Arch job on #167 after the upstream Qt WebSockets repository returned HTTP 403. No CI edits.
+- **26 Dec, IC-705 bus deadline.** Updated [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52) to `79ef2223`. A slow final idle check could previously send a command after its deadline. TCP and serial pseudo-terminals accepted 20 timely commands and emitted no bytes after 40 deadlines or on 40 retries. Repeated 800 short mode requests and rejected 104,680 malformed requests before I/O. All four local test configurations and five Clippy invocations passed. No hardware was attached.
+- **26 Dec, wideband profiles.** Updated [#149](https://github.com/EdmundLimBoEn/tdigi/pull/149) to `2c2c650f`. The same jt9 mapping error affected four text profiles. The exhaustive mode match now covers these alongside JS8. Synthetic 24 kHz IQ produced the four expected messages in both explicit and band replays. A loopback receiver accepted the four-speed JS8 plan and six tuner commands. No physical receiver was used. The temporary 23-branch integration exposed a compile failure between #81 and #207 despite clean file application. Checking the shared mode conversion next.
+- **26 Dec, combined receive trials.** After combining the KiwiSDR gap handling with the CLI, desktop, spectrum and transmit changes in a disposable copy, 150 focused Rust tests, 118 JavaScript tests and strict Clippy passed. So did 32 preset connection trials, 18 WAV and interrupt cases and seven blocked-output shutdown checks. Across four desktop runs, a 3,000-sample gap and a reconnect produced three capture epochs. All three decodes remained local. Only the two current calls reached the loopback PSK Reporter. No public reporting service was contacted.
+- **26 Dec, integration findings.** The same temporary build showed a remaining interaction. Reselecting 80 m changed the center of a secondary receiver with hidden JS8 from 3,576,500 to 3,572,000 Hz. That unexpectedly admitted FT4 at 12 kHz. Fourteen of 23 band-override checks failed while all 18 checks without an override passed. Treating a hidden tuning reference separately from the enabled decoders needs another check across #78, #81, #167 and #179.
 
 ## Next
 
-Continue the independent radio, capture, Stop and band-profile checks. Verify the reporting changes with the other KiwiSDR work and recheck the combined WAV interruption path.
+Finish the independent Stop, audio and radio checks. Check the CLI profile exclusions with band selection and both output branches. Verify the hidden KiwiSDR focus at narrow and wide rates, then repeat the combined build.
