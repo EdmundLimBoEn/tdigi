@@ -594,6 +594,62 @@ fn mixed_receiver_addresses_normalize_and_overlap_decodes_are_deduplicated() {
 }
 
 #[test]
+fn overlapping_cw_breaks_the_line_only_where_a_character_was_suppressed() {
+    let mut dedup = Dedup::default();
+    let mut deliver = |id: usize, name: &str, text: &str, ms, segment| {
+        let slice = format!("kiwi{}-{name}", id + 1);
+        let start = time::OffsetDateTime::UNIX_EPOCH + time::Duration::milliseconds(ms);
+        let mut event = SessionEvent::DecodeInEpoch {
+            context: RfContext {
+                receiver_id: format!("kiwi{}", id + 1),
+                session_id: 1,
+                rf_epoch: 1,
+                slice_id: slice.clone(),
+            },
+            record: ReceiveRecord::Cw(crate::session::CwRecord {
+                segment,
+                slice,
+                dial_hz: 14_030_000,
+                provenance: crate::decoder::Provenance::Live,
+                event: crate::cw::CwEvent {
+                    utc: start + time::Duration::milliseconds(450),
+                    mark_start_utc: start,
+                    tone_hz: 700.,
+                    wpm: 20.,
+                    confidence: 1.,
+                    text: text.into(),
+                },
+            }),
+        };
+        if !dedup.accept_event(id, &mut event) {
+            return None;
+        }
+        let SessionEvent::DecodeInEpoch {
+            record: ReceiveRecord::Cw(cw),
+            ..
+        } = event
+        else {
+            panic!()
+        };
+        Some(cw.segment)
+    };
+
+    let c = deliver(0, "a", "C", 0, 1).unwrap();
+    let x = deliver(1, "b", "X", 950, 1).unwrap();
+    assert_eq!(deliver(0, "a", "X", 1000, 1), None);
+    let q = deliver(0, "a", "Q", 2000, 1).unwrap();
+    assert_ne!(c, q, "the missing X would turn CXQ into CQ");
+    assert_eq!(deliver(0, "a", "R", 3000, 1), Some(q));
+    assert_eq!(deliver(1, "b", "S", 3100, 1), Some(x));
+    assert_eq!(deliver(0, "other", "T", 3200, 1), Some(c));
+    let after_gap = deliver(0, "a", "E", 3500, 2).unwrap();
+    assert_ne!(after_gap, q);
+    assert_eq!(deliver(1, "b", "T", 3800, 1), Some(x));
+    assert_eq!(deliver(0, "a", "T", 3850, 2), None);
+    assert_ne!(deliver(0, "a", "U", 4600, 2).unwrap(), after_gap);
+}
+
+#[test]
 fn every_slice_uses_smart_parser_and_duplicate_receivers_require_opt_in() {
     for (raw, normalized) in [
         ("host:8073", "ws://host:8073"),
@@ -663,7 +719,7 @@ fn digital_dedup_matches_absolute_frequency_and_slot_not_slice_offset() {
     for second in 0..5000 {
         assert!(dedup.accept(0, &make(14_074_000, 1200, second, "bounded")));
     }
-    assert!(dedup.0.len() <= 4096);
+    assert!(dedup.seen.len() <= 4096);
 }
 
 #[test]

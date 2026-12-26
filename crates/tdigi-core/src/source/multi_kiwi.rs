@@ -12,7 +12,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     path::Path,
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -342,13 +342,8 @@ impl MultiKiwiSource {
                     consume(MultiKiwiEvent::Spectrum { id, info, bins });
                 }
                 match rx.recv_timeout(Duration::from_millis(25)) {
-                    Ok((id, event)) => {
-                        let record = match &event {
-                            SessionEvent::Decode(record)
-                            | SessionEvent::DecodeInEpoch { record, .. } => Some(record),
-                            _ => None,
-                        };
-                        if record.is_none_or(|record| dedup.accept(id, record)) {
+                    Ok((id, mut event)) => {
+                        if dedup.accept_event(id, &mut event) {
                             consume(MultiKiwiEvent::Session(Box::new(event)));
                         }
                     }
@@ -407,7 +402,11 @@ fn add_stats(total: &mut SessionStats, stats: SessionStats) {
 }
 
 #[derive(Default)]
-struct Dedup(VecDeque<Seen>);
+struct Dedup {
+    seen: VecDeque<Seen>,
+    skipped_cw: BTreeMap<String, u64>,
+}
+
 struct Seen {
     origins: u8,
     mode: Mode,
@@ -416,6 +415,24 @@ struct Seen {
     text: String,
 }
 impl Dedup {
+    fn accept_event(&mut self, id: usize, event: &mut SessionEvent) -> bool {
+        let (SessionEvent::Decode(record) | SessionEvent::DecodeInEpoch { record, .. }) = event
+        else {
+            return true;
+        };
+        let keep = self.accept(id, record);
+        if let ReceiveRecord::Cw(cw) = record {
+            // Slice names are unique across sockets. Break the line on the
+            // receiver that lost a character, even when its IQ was contiguous.
+            if keep {
+                cw.segment += self.skipped_cw.get(&cw.slice).copied().unwrap_or(0);
+            } else {
+                *self.skipped_cw.entry(cw.slice.clone()).or_default() += 1;
+            }
+        }
+        keep
+    }
+
     fn accept(&mut self, id: usize, record: &ReceiveRecord) -> bool {
         let (mode, hz, utc, text, tolerance) = match record {
             ReceiveRecord::Digital(d) => (
@@ -441,7 +458,7 @@ impl Dedup {
             ),
         };
         let utc = utc.unix_timestamp_nanos();
-        if let Some(old) = self.0.iter_mut().find(|old| {
+        if let Some(old) = self.seen.iter_mut().find(|old| {
             old.origins & (1 << id) == 0
                 && old.mode == mode
                 && old.text == *text
@@ -451,10 +468,10 @@ impl Dedup {
             old.origins |= 1 << id;
             return false;
         }
-        if self.0.len() == 4096 {
-            self.0.pop_front();
+        if self.seen.len() == 4096 {
+            self.seen.pop_front();
         }
-        self.0.push_back(Seen {
+        self.seen.push_back(Seen {
             origins: 1 << id,
             mode,
             hz,
