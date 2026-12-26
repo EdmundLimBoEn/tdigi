@@ -542,7 +542,10 @@ impl Js8Backend {
 
     pub fn decode_slot(&mut self, slot: Slot, cancel: &Cancel) -> Result<Js8Slot> {
         let mut rejections = Vec::new();
-        let decodes = self.decode_with_rejections(slot, cancel, &mut rejections)?;
+        // Only the session worker can flush a partial before accepting another slot.
+        let decodes = self
+            .decode_with_rejections(slot, cancel, &mut rejections)
+            .inspect_err(|_| self.assembly.pending.clear())?;
         Ok(Js8Slot {
             decodes,
             rejections,
@@ -1249,6 +1252,46 @@ esac"#,
 
     #[cfg(unix)]
     #[test]
+    fn direct_retry_does_not_join_frames_across_a_helper_failure() {
+        let mut backend = fake_backend(
+            r#"for wav do :; done
+case "$wav" in
+  *120000.wav) echo '120000  -5  0.0 1500 A  DATA00000001         1   ' ;;
+  *120015.wav)
+    if ! test -f retried; then
+      : > retried
+      echo 'decoder interrupted' >&2
+      exit 1
+    fi
+    echo '120015  -5  0.0 1502 A  DATA00000002         2   ' ;;
+  *) exit 1 ;;
+esac
+echo '<DecodeFinished>   1'"#,
+            r#"case "$3" in
+  DATA00000001) text=BEFORE ;;
+  DATA00000002) text=AFTER ;;
+  *) exit 1 ;;
+esac
+printf '{"kind":4,"message":"%s","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}\n' "$text""#,
+        );
+        let cancel = Cancel::new();
+        let start = backend.decode_slot(slot(0), &cancel).unwrap();
+        assert!(start.decodes.is_empty());
+        let error = backend.decode_slot(slot(15), &cancel).unwrap_err();
+        assert!(error.to_string().contains("decoder interrupted"), "{error}");
+
+        let retry = backend.decode_slot(slot(15), &cancel).unwrap();
+        assert_eq!(retry.decodes.len(), 1);
+        let record = &retry.decodes[0];
+        assert_eq!(record.message, "AFTER");
+        assert_eq!(record.df_hz, 1502);
+        let meta = record.js8.as_ref().unwrap();
+        assert!(record.low_confidence && !meta.complete);
+        assert_eq!(meta.frames.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn failed_slots_preserve_only_previously_accepted_frames() {
         let mut backend = fake_backend(
             r#"for wav do :; done
@@ -1280,7 +1323,11 @@ esac"#,
             let utc = first.utc;
             let first = backend.decode_slot(first, &cancel).unwrap();
             assert!(first.decodes.is_empty() && first.rejections.is_empty());
-            let error = backend.decode_slot(slot(second + 15), &cancel).unwrap_err();
+            let mut rejected = Vec::new();
+            let error = backend
+                .decode_with_rejections(slot(second + 15), &cancel, &mut rejected)
+                .unwrap_err();
+            assert!(rejected.is_empty());
             assert!(error.to_string().contains(failure), "{error}");
             let partials = backend.finish_segment();
             assert_eq!(partials.len(), 1, "{partials:?}");
