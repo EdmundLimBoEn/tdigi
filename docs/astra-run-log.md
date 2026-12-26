@@ -12,7 +12,9 @@ Start with [#52, native IC-705 control](https://github.com/EdmundLimBoEn/tdigi/p
 and [#54, the stalled-worker regression](https://github.com/EdmundLimBoEn/tdigi/pull/54).
 The IC-705 tests used simulated CI-V traffic. Physical USB, firmware, audio
 and transmission remain unverified. The [verification table](#review-queue)
-lists local results by PR number. See [next](#next) for work in progress.
+lists local results by PR number. Pick an area below, then check the
+[combination notes](#when-combining-changes) for interactions that can
+survive a clean Git diff. See [next](#next) for work in progress.
 
 | Area | Pull requests |
 | --- | --- |
@@ -25,29 +27,25 @@ lists local results by PR number. See [next](#next) for work in progress.
 
 ### Hosted checks
 
-At 01:09 UTC on 26 December, 150 of the 161 Astra code PRs through
-#213 passed, including #52, #54, #191 and #211–#213. Ten had at
-least one failure. Checks on #133 and the separate run log were
-pending. #210 belongs to a separate series.
+At 02:33 UTC on 26 December, 153 of the 162 Astra code PRs through
+#214 passed, including #52, #54, #133, #149, #167 and #211–#214.
+Eight had a failed job and #194 was still running. The log-only
+branch had a separate failure. #210 belongs to a separate series.
 [Local results](#review-queue) cover each branch independently.
 These are the failed jobs from that snapshot.
-
-- On [#167 at 700ebbe](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51874927370/job/160380546240)
-  the Arch packaging job stopped before building TDIGI because KDE
-  returned HTTP 403 for the Qt WebSockets source. GitHub declined a
-  rerun while the workflow was active.
 
 - The Apple Silicon mock received an empty message while waiting for
   the next KiwiSDR setup command on [#87 at bb56068](https://github.com/EdmundLimBoEn/tdigi/actions/runs/49896582196/job/153791534707),
   [#138 at 063c7b6](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50559785546/job/156007464261),
   [#147 at dcfe7be](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50658947429/job/156317183466),
-  [#149 at 4a1df4d](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50576038108/job/156058535936),
   [#151 at 86ba63d](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50579891675/job/156070470792),
   [#158 at f246c4d](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50653912660/job/156301396573),
   and [#184 at 4c3c490](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50626295829/job/156214876040).
   Closing the fifth connection during setup reproduced that symptom on
   Linux. The hosted output did not identify the frame type. See
   [#61’s shutdown handling](https://github.com/EdmundLimBoEn/tdigi/pull/61).
+  The [log-only job at 96c3dee](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51881229862/job/160400787834)
+  had the same assertion after 298 other tests passed.
 - On [#108 at b77b45a](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50516294591/job/155871446116)
   the IC-7760 simulator disconnected during startup. A controlled delay
   reproduced this in 12 of 12 trials. The same 12 passed with
@@ -116,6 +114,42 @@ exposed an obsolete input fixture in #57 after applying #86. I left
 with revised tests in #194 and the updated #133 passed 26 Rust tests,
 eight JavaScript tests and strict desktop Clippy with #145.
 
+### 33 more changes checked together
+
+I kept #54, #56 and #61 from the 95-change run and selected 30 other
+changes. The original combination exposed a failure in #119 with #160.
+Interrupting WAV export discarded the file but reported success. The
+smaller two-PR reproduction failed the same way. With the local #119
+candidate `d8352bff`, all 12 interrupted exports across both builds returned a
+failure status and left no file. All 12 uninterrupted exports matched
+byte for byte, and all 12 Ctrl-C stops during live reception exited
+successfully.
+
+The revised set applied to `7a47238` in both orders with identical
+contents and permissions across 362 files. I checked those files against
+the tested copy, excluding only Tauri's four generated schema files.
+The Linux build, formatting, five strict Clippy checks, 493 debug tests
+and 33 JavaScript tests passed. Release tests passed for 396 tests
+outside the desktop, 95 desktop tests with the custom protocol and
+501 workspace tests with SoapySDR and the custom protocol.
+
+<details>
+<summary>Tested PR numbers and commit prefixes for this set</summary>
+
+```text
+#54  1b96299ff   #56  beb990b22   #61  0fd964f89   #65  56efb3847
+#73  c8b456618   #78  ec43255a6   #80  863309305   #89  6e019a2bf
+#100 f96afa8f1   #101 d68257318   #112 f450800c3   #119 d8352bff5
+#127 e933f4fcb   #130 fb7ddc58d   #132 bf4a2b79a   #137 b88934453
+#142 d3ccf7946   #143 f95bfdf01   #145 fe7c3e001   #146 c0ab751fc
+#155 5341aaf91   #160 4e85d3272   #169 0053609f8   #175 b608ea6e0
+#183 a53c44a13   #186 4cf63d937   #189 b60aa8821   #193 ada311fea
+#198 f7465f819   #200 76fc7f510   #206 c4dbf1ee0   #211 af3547ce8
+#213 7d49cd312
+```
+
+</details>
+
 ### 48 changes checked together
 
 I tested #52, #54 and #56 with 45 other changes that had no textual
@@ -154,9 +188,31 @@ connected. The release results in the table are for each PR individually.
 
 ### When combining changes
 
-Each branch stands alone. These notes come from inspecting the patches and
-pairwise Git conflict checks. The test results below are for individual
-branches. No PRs have been merged.
+Each PR starts on main. The combined tests above overlap and pin specific
+revisions. The [per-PR table](#review-queue) records the independent
+checks. No PRs have been merged.
+
+#### Combinations that applied cleanly but failed checks
+
+- #119 at `75c93bb9` with #160 reported success on an interrupted
+  export. The [33-change run](#33-more-changes-checked-together)
+  exercised a corrected candidate.
+- #81 with #207 exposed missing CLI mode names and a removed matching
+  method. #160 and #163 also changed the private entry point used in
+  #207’s tests. The local #207 revision `1280352d` passed with each.
+- #70 and #91 changed private fixtures used by #80. The candidate
+  `e0cb3848` uses a real session with an independent capture clock.
+  All eight RTTY and delivery tests passed together, including minimodem.
+- #54 changes the test gate used by #98. Use `CaptureGate::new` and
+  `GateEvent::Release` for the decoder gate. Keep the separate audio
+  gate. In a 23-branch copy this adjustment enabled 149 focused Rust
+  tests, 30 JavaScript tests and strict workspace Clippy to pass.
+- #133 adds the session ID to the transmitter check. Pass
+  `running.session_id` between the revision and mode in both #108
+  picker test calls. With #177, the #154 arm tests need the full
+  transmit context. Keep both the allowed and refused cases.
+
+#### Integration details by area
 
 - **IC-705 and IC-7760 (#52, #80, #83, #106, #137, #141, #142).**
   Keep the shared CI-V bus,
@@ -240,7 +296,12 @@ branches. No PRs have been merged.
   Pass the receiver’s low and high cuts to the planner for that focus.
   When JS8Call is disabled for one invocation, preserve its tuning role,
   skip its helper checks and remove it from the active slices. Check the
-  second receiver as well as the first. With #207, skip helper discovery
+  second receiver as well as the first. In a combined copy, 14 of 23
+  overrides failed when the first active companion replaced a hidden
+  JS8 focus. Keeping the original dial through #179’s rate negotiation
+  passed all 41 checks. On 80 m, the secondary started at 3,576,500 Hz
+  with FT8 alone. At 20,250 samples/s it moved to 3,574,000 Hz and
+  added FT4. With #207, skip helper discovery
   for the family switch only. Apply individual profile exclusions again
   after #179 updates the receiver plan at the negotiated rate.
   #189 moves the primary status handler. Keep that change and the
@@ -622,7 +683,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#191 CLI live reporting](https://github.com/EdmundLimBoEn/tdigi/pull/191) | `7a47238` | 381 | 317 / 63 / 389 | Revoked before blocked output resumed. Three loopback spots with permission, none by default or on broken pipe. All 75 negative cases passed. |
 | [#192 Duplicate award source names](https://github.com/EdmundLimBoEn/tdigi/pull/192) | `7a47238` | 372 | 308 / 63 / 380 | Both QRZ operations refused malformed input without modifying the file. All 736 literal, escaped and Unicode name cases passed. |
 | [#193 ADIF record boundaries](https://github.com/EdmundLimBoEn/tdigi/pull/193) | `7a47238` | 374 | 309 / 64 / 382 | Both readers rejected 1,088 misplaced headers. The QRZ splitter rejected 768 repeated names and accepted 768 controls. Nine damaged imports left the saved file unchanged. |
-| [#194 Receiver Stop after transmit faults](https://github.com/EdmundLimBoEn/tdigi/pull/194) | `7a47238` | 372 | 306 / 65 / 380 | Sixty single-CPU checks passed. A simulated stalled output kept its fault while the receiver disconnected. |
+| [#194 Stop reception during a transmit fault](https://github.com/EdmundLimBoEn/tdigi/pull/194) | `7a47238` | 372 | 306 / 65 / 380 | A busy simulated IC-7760 left PTT unconfirmed twice. The live rtl_tcp socket closed, restart stayed blocked, and Stop TX confirmed release after the port recovered. |
 | [#195 Offline QRZ confirmations](https://github.com/EdmundLimBoEn/tdigi/pull/195) | `7a47238` | 372 | 308 / 63 / 380 | All 864 local combinations survived save and reload. A second import upgraded existing contacts with no duplicates. A 251-row loopback sync kept the service’s confirmed IDs authoritative. |
 | [#196 KiwiSDR diagnostic privacy](https://github.com/EdmundLimBoEn/tdigi/pull/196) | `7a47238` | 373 | 309 / 63 / 381 | All 24 original trials exposed a private value. None did after the change. Tested redirect, certificate and reconnect failures on loopback. |
 | [#197 FM and AM audio filtering](https://github.com/EdmundLimBoEn/tdigi/pull/197) | `7a47238` | 372 | 308 / 63 / 380 | All 1,920,864 samples matched exactly. Median CPU savings ranged from 30% to 63% across five AM and FM cases. |
@@ -2741,7 +2802,12 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, wideband profiles.** Updated [#149](https://github.com/EdmundLimBoEn/tdigi/pull/149) to `2c2c650f`. The same jt9 mapping error affected four text profiles. The exhaustive mode match now covers these alongside JS8. Synthetic 24 kHz IQ produced the four expected messages in both explicit and band replays. A loopback receiver accepted the four-speed JS8 plan and six tuner commands. No physical receiver was used. The temporary 23-branch integration exposed a compile failure between #81 and #207 despite clean file application. Checking the shared mode conversion next.
 - **26 Dec, combined receive trials.** After combining the KiwiSDR gap handling with the CLI, desktop, spectrum and transmit changes in a disposable copy, 150 focused Rust tests, 118 JavaScript tests and strict Clippy passed. So did 32 preset connection trials, 18 WAV and interrupt cases and seven blocked-output shutdown checks. Across four desktop runs, a 3,000-sample gap and a reconnect produced three capture epochs. All three decodes remained local. Only the two current calls reached the loopback PSK Reporter. No public reporting service was contacted.
 - **26 Dec, integration findings.** The same temporary build showed a remaining interaction. Reselecting 80 m changed the center of a secondary receiver with hidden JS8 from 3,576,500 to 3,572,000 Hz. That unexpectedly admitted FT4 at 12 kHz. Fourteen of 23 band-override checks failed while all 18 checks without an override passed. Treating a hidden tuning reference separately from the enabled decoders needs another check across #78, #81, #167 and #179.
+- **26 Dec, receiver shutdown.** Updated [#194](https://github.com/EdmundLimBoEn/tdigi/pull/194) to `cf408bf0`. The loopback test now uses a live rtl_tcp connection and the simulated radio directly. A busy control port prevented release confirmation twice. Reception still stopped. Restart remained blocked until a later Stop TX verified release. Restoring the early return broke the test. All local configurations passed, as did 26 Rust and eight JavaScript tests with #133 and #145 in a disposable copy.
+- **26 Dec, 02:09 UTC hosted checks.** All ten jobs on #167 passed at `700ebbe4` after one rerun of the Arch build. The upstream Qt WebSockets download had returned HTTP 403. The updated #86 and new #214 also passed, as did #133. The eight remaining failed code branches in this snapshot have the KiwiSDR or IC-7760 simulator failures described above.
+- **26 Dec, 02:33 UTC hosted checks.** All ten checks passed on the updated #52 and #149. The log-only run at `96c3dee4` reproduced the same empty KiwiSDR setup message at line 149 as six code heads. It did not change any source files. #61 covers the simulator shutdown race separately. No CI changes or retries.
+- **26 Dec, combined verification.** The [33-change copy](#33-more-changes-checked-together) passed all local configurations with the local WAV correction. A second, 23-branch copy exposed a change in the type of a decoder gate. After adapting the two test lines in that disposable copy, 149 focused Rust tests and 30 JavaScript tests passed. The new [combination notes](#combinations-that-applied-cleanly-but-failed-checks) call out the clean diffs that still require attention.
+- **26 Dec, band selection.** Keeping the original secondary dial in the combined receiver plan passed 41 of 41 checks. In the independent #81 trial, three targeted tests failed before the additional fix. The revised plan passed nine CLI tests, four band tests and 32 private KiwiSDR trials including a custom JS8 frequency, empty companion set and explicit single-mode opt-out. Initial settings import and negotiated rate changes remain separate.
 
 ## Next
 
-Finish the independent Stop, audio and radio checks. Check the CLI profile exclusions with band selection and both output branches. Verify the hidden KiwiSDR focus at narrow and wide rates, then repeat the combined build.
+Finish independent checks on the audio, receiver activity and logged-contact updates. Verify the candidate changes to #80, #81, #119 and #207 before publishing them. Continue the [cross-branch checks](#when-combining-changes) with exact local revisions.
