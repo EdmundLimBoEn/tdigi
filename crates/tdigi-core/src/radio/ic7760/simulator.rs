@@ -26,6 +26,8 @@ pub struct Simulator {
     dual: bool,
     timeout: u8,
     echo: bool,
+    #[cfg(test)]
+    pub(super) read_data: std::collections::HashMap<Vec<u8>, Vec<u8>>,
 }
 
 impl PttTransport for Simulator {
@@ -53,6 +55,8 @@ impl Default for Simulator {
             dual: false,
             timeout: 0,
             echo: true,
+            #[cfg(test)]
+            read_data: Default::default(),
         }
     }
 }
@@ -164,6 +168,7 @@ impl Simulator {
                 self.tx = *value == 1;
                 Some(vec![civ::OK])
             }
+            [0x21, 0x02] => Some(vec![0x21, 0x02, 0]),
             [0x1a, 0x05, 0x00, 0x56] => Some(vec![0x1a, 0x05, 0x00, 0x56, self.timeout]),
             [0x1a, 0x05, 0x00, 0x56, value] if *value <= 5 => {
                 self.timeout = *value;
@@ -176,6 +181,12 @@ impl Simulator {
             }
             _ => None,
         };
+        #[cfg(test)]
+        let result = self
+            .read_data
+            .get(data)
+            .map(|payload| [data, payload.as_slice()].concat())
+            .or(result);
         let reply = Frame {
             to: frame.from,
             from: self.address,
