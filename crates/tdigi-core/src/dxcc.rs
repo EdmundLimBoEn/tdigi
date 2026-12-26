@@ -173,8 +173,15 @@ impl CountryFile {
             return None;
         }
         let mut parts: Vec<&str> = call.split('/').collect();
+        // MM and AM before a callsign are operating prefixes (Scotland and
+        // Spain). As suffixes they mean maritime or aeronautical mobile.
         if parts.iter().any(|part| part.is_empty())
-            || parts.iter().any(|part| matches!(*part, "MM" | "AM"))
+            || parts
+                .iter()
+                .skip(1)
+                .any(|part| matches!(*part, "MM" | "AM"))
+            || (matches!(parts[0], "MM" | "AM")
+                && !parts.get(1).is_some_and(|part| complete_call(part)))
         {
             return None;
         }
@@ -184,8 +191,13 @@ impl CountryFile {
         if parts.len() > 3 {
             return None;
         }
-        if parts.len() > 1 && portable_suffix(parts[parts.len() - 1]) {
+        if let Some((base, suffix)) = call.rsplit_once('/')
+            && portable_suffix(suffix)
+        {
             parts.pop();
+            if let Some(entity) = self.exact.get(base) {
+                return entity.dxcc.then(|| entity.clone());
+            }
         }
         let operating = match parts.as_slice() {
             [only] => *only,
@@ -207,13 +219,8 @@ impl CountryFile {
             }
             _ => return None,
         };
-        if parts.len() == 1 {
-            if let Some(entity) = self.exact.get(operating) {
-                return entity.dxcc.then(|| entity.clone());
-            }
-            if operating.starts_with("KG4") && operating.len() != 5 {
-                return self.prefixes.get("K").filter(|entity| entity.dxcc).cloned();
-            }
+        if parts.len() == 1 && operating.starts_with("KG4") && operating.len() != 5 {
+            return self.prefixes.get("K").filter(|entity| entity.dxcc).cloned();
         }
         (1..=operating.len())
             .rev()
@@ -343,6 +350,10 @@ mod tests {
         let cty = CountryFile::bundled();
         for (call, prefix) in [
             ("9M6/N1UR", "1S"),
+            ("9M6/N1UR/QRP", "1S"),
+            ("9M2/PG5M", "1S"),
+            ("9M2/PG5M/6", "9M6"),
+            ("GM0GFL/P", "GM"),
             ("9M6AAA", "9M6"),
             ("OR4TN", "CE9"),
             ("VP2E/K0EDL", "VP2E"),
@@ -364,6 +375,7 @@ mod tests {
             "",
             "/",
             "K0EDL//P",
+            "GM0GFL",
             "!",
             "K0EDL/AM/P",
         ] {
@@ -374,6 +386,40 @@ mod tests {
         assert_eq!(antarctica.dxcc_code, Some(13));
         assert_eq!(cty.lookup("9V1AA").unwrap().continent, "AS");
         assert_eq!(cty.lookup("9V1AA").unwrap().dxcc_code, Some(381));
+    }
+
+    #[test]
+    fn mobile_suffixes_can_be_operating_prefixes_before_a_call() {
+        let file = CountryFile::bundled();
+        for (call, prefix) in [
+            ("MM/F5BLC/P", "GM"),
+            ("MM/DL5SE/LH", "GM"),
+            ("mm/k0edl", "GM"),
+            ("AM/K0EDL", "EA"),
+            ("AM/K0EDL/QRP", "EA"),
+        ] {
+            assert_eq!(
+                file.lookup(call).map(|e| e.prefix),
+                Some(prefix.into()),
+                "{call}"
+            );
+        }
+        for call in [
+            "MM",
+            "AM",
+            "MM/P",
+            "AM/1",
+            "MM/AM",
+            "MM/DJ6OZ", // Exact non-DXCC Shetland entry takes precedence over Scotland.
+            "MM/DJ6OZ/P",
+            "mm/dj6oz/qrp",
+            "AM/K0EDL/MM",
+            "K0EDL/AM/P",
+            "N2NL/MM",
+            "NQ4I/AM",
+        ] {
+            assert!(file.lookup(call).is_none(), "{call}");
+        }
     }
 
     #[test]
