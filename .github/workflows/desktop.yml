@@ -127,12 +127,19 @@ jobs:
           digest=$(sha256sum dist/arch/tdigi-0.1.0.tar.gz | cut -d' ' -f1)
           sed "s/@SOURCE_SHA256@/$digest/" packaging/arch/PKGBUILD > dist/arch/PKGBUILD
           cp packaging/THIRD-PARTY-NOTICES.md dist/arch/
+      - uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/tdigi-arch-qt/qt.pack
+          key: arch-qt-source-${{ hashFiles('packaging/arch/build-in-container.sh', 'packaging/arch/qt-source.sh') }}
       - name: Build and verify native Arch package with makepkg
         run: |
+          mkdir -p "$RUNNER_TEMP/tdigi-arch-qt"
           docker pull archlinux:latest
           docker image inspect archlinux:latest --format '{{json .RepoDigests}}' > dist/arch/container-image.txt
           docker run --rm \
             -e TDIGI_SOURCE_SHA="$(git rev-parse HEAD)" \
+            -e TDIGI_ARCH_QT_PACK=/qt-cache/qt.pack \
+            -v "$RUNNER_TEMP/tdigi-arch-qt:/qt-cache" \
             -v "$PWD:/repo:ro" -v "$PWD/dist/arch:/out" \
             archlinux:latest bash /repo/packaging/arch/build-in-container.sh
           (
