@@ -297,12 +297,31 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn check_js8() -> Result<()> {
     use std::io::Write;
-    let (decoder, text) = tdigi_core::js8::check_helpers()
-        .map_err(|error| error.to_string().escape_debug().to_string())?;
+    let (decoder, text) = check_decoder(tdigi_core::js8::check_helpers)?;
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "js8 (Normal reference frame): {decoder:?}")?;
     writeln!(stdout, "tdigi-js8-text (version check): {text:?}")?;
     Ok(())
+}
+
+fn check_decoder<T>(probe: impl FnOnce(&Cancel) -> Result<T>) -> Result<T> {
+    use std::sync::{Arc, Mutex};
+
+    // Helpers run in their own process group. Give the probe time to reap
+    // them first, then keep Ctrl-C effective even if output is blocked.
+    let cancel = Cancel::new();
+    let active = Arc::new(Mutex::new(Some(cancel.clone())));
+    let interrupt = active.clone();
+    ctrlc::set_handler(move || match &*interrupt.lock().unwrap() {
+        Some(token) => token.cancel(),
+        None => std::process::exit(130),
+    })?;
+    let result = probe(&cancel);
+    *active.lock().unwrap() = None;
+    if cancel.is_cancelled() {
+        std::process::exit(130);
+    }
+    result.map_err(|error| error.to_string().escape_debug().to_string().into())
 }
 
 fn run(cli: Cli) -> Result<()> {
@@ -533,7 +552,8 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("tdigi: {error}");
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr().lock(), "tdigi: {error}");
             ExitCode::FAILURE
         }
     }

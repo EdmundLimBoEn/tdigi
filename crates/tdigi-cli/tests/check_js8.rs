@@ -92,6 +92,42 @@ esac"#;
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
+    #[test]
+    fn interrupting_each_check_removes_the_temporary_files() {
+        for stage in ["--version", "-h", "-8"] {
+            let dir = tempfile::tempdir().unwrap();
+            let tmp = dir.path().join("scratch");
+            fs::create_dir(&tmp).unwrap();
+            let stop = r#"if test "$1" = "$STAGE"; then
+    kill -INT "$PPID"
+    exec /bin/sleep 4
+fi"#;
+            script(
+                &dir.path().join("tdigi-js8-text"),
+                &format!("{stop}\n{TEXT}"),
+            );
+            script(&dir.path().join("js8"), &format!("{stop}\n{WAV}"));
+            let output = check(dir.path())
+                .env("STAGE", stage)
+                .env("TMPDIR", &tmp)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(130), "{stage} {output:?}");
+            assert!(output.stdout.is_empty() && output.stderr.is_empty());
+            assert!(fs::read_dir(tmp).unwrap().next().is_none());
+        }
+    }
+
+    #[test]
+    fn closed_error_pipe_preserves_lookup_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = check(dir.path()).stderr(writer).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+    }
+
     #[track_caller]
     fn success(cli: &mut Command, decoder: &Path, text: &Path) {
         let output = cli.output().unwrap();
