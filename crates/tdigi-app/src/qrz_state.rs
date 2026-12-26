@@ -59,11 +59,21 @@ fn cache_path(app: &AppHandle) -> Result<PathBuf, &'static str> {
         .join("qrz-last-sync"))
 }
 
+pub(crate) fn read_last_sync(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    const LIMIT: usize = 64;
+    let mut value = String::new();
+    tdigi_core::regular_file::reader(path)
+        .ok()?
+        .take(LIMIT as u64)
+        .read_to_string(&mut value)
+        .ok()?;
+    (value.len() < LIMIT && OffsetDateTime::parse(&value, &Rfc3339).is_ok()).then_some(value)
+}
+
 fn status(app: &AppHandle) -> Result<Status, &'static str> {
     let has_key = qrz::load_key().map_err(map_error)?.is_some();
-    let last_sync = std::fs::read_to_string(cache_path(app)?)
-        .ok()
-        .filter(|value| value.len() < 64 && OffsetDateTime::parse(value, &Rfc3339).is_ok());
+    let last_sync = read_last_sync(&cache_path(app)?);
     Ok(Status { has_key, last_sync })
 }
 
@@ -189,6 +199,27 @@ mod tests {
                 assert!(now.duration_since(last_accepted) >= Duration::from_secs(60));
                 last_accepted = now;
             }
+        }
+    }
+
+    #[test]
+    fn last_sync_accepts_only_a_complete_short_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qrz-last-sync");
+        assert_eq!(read_last_sync(&path), None);
+        assert_eq!(read_last_sync(dir.path()), None);
+        for digits in [3, 42, 43, 44] {
+            let stamp = format!("2026-12-20T03:40:00.{}Z", "7".repeat(digits));
+            std::fs::write(&path, &stamp).unwrap();
+            assert_eq!(read_last_sync(&path), (digits <= 42).then_some(stamp));
+        }
+        for bytes in [
+            b"2026-12-20T03:40:00Z\n".as_slice(),
+            b"2026-12-20T03",
+            b"\xff",
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_eq!(read_last_sync(&path), None);
         }
     }
 }
