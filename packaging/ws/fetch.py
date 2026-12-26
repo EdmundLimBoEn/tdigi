@@ -187,9 +187,24 @@ def fetch(cache, key, local=None):
         retries = []
         saved = part.with_name("best.part")
         best = None
-        for url in mirrors:
+        deferred = []
+        resumed = 0
+        slow_limit = 0
+
+        def streams():
+            for url in mirrors:
+                yield url, None
+            # A single saved attempt is too short for the recovery below.
+            # Let that mirror resume normally, even if the next one failed.
+            if len(deferred) == 1:
+                _, url, partial = deferred.pop()
+                yield url, partial
+
+        for url, partial in streams():
             part.unlink(missing_ok=True)
-            for _attempt in range(attempts):
+            if partial is not None:
+                partial.replace(part)
+            for attempt in range(0 if partial is None else 1, attempts):
                 start = part.stat().st_size if part.exists() else 0
                 code = stream(url, STREAM_TIMEOUT)
                 if verify(part, item):
@@ -200,12 +215,26 @@ def fetch(cache, key, local=None):
                         retries.append((monotonic() + retry_delay(headers), url))
                 if code not in (18, 28, 56):
                     break
-                # Only keep a mirror that actually resumed and made progress.
-                if start and part.exists():
-                    size = part.stat().st_size
-                    if start < size < item["bytes"] and (best is None or size > best[0]):
+                size = part.stat().st_size if part.exists() else 0
+                # After two working resumes, keep the second window of a
+                # slower fresh timeout for the most advanced transfer.
+                if attempt == 0 and code == 28 and resumed >= 2 and 0 < size <= slow_limit:
+                    backup = part.with_name(f"deferred-{len(deferred)}.part")
+                    part.replace(backup)
+                    deferred.append((size, url, backup))
+                    break
+                if start and start < size < item["bytes"]:
+                    resumed += 1
+                    if best is None or size > best[0]:
                         part.replace(saved)
-                        best = size, url
+                        best = size, url, saved
+                        # Avoid delaying another resume unless this mirror
+                        # could finish at the slower of its two observed rates.
+                        slower = min(start, size - start)
+                        needed = (item["bytes"] - size) * STREAM_TIMEOUT
+                        slow_limit = 0
+                        if 2 * size < item["bytes"] and needed <= slower * (mirror_budget + retry_budget):
+                            slow_limit = slower
 
         # Multiple mirrors can redirect to the same host. Give it one
         # recovery window only after every immediate alternative has failed.
@@ -223,15 +252,21 @@ def fetch(cache, key, local=None):
                 return accept(url, "from")
         # A slow resume must not starve a mirror that has asked us to retry.
         if best is not None:
-            size, url = best
-            # Spend at most one mirror's unused time on a working stream.
-            # Keep the total request budget even if every mirror was slow.
-            if 2 * size >= item["bytes"]:
+            if deferred or 2 * best[0] >= item["bytes"]:
                 deadline = min(stream_deadline, deadline + mirror_budget)
-            remaining = int(deadline - monotonic())
-            if remaining > 0:
-                saved.replace(part)
-                stream(url, remaining, "--speed-time", "30", "--speed-limit", "1024")
+            # A redirect may no longer support ranges on the preferred URL.
+            candidates = [best, *sorted(deferred, reverse=True)]
+            for index, (size, url, partial) in enumerate(candidates):
+                remaining = int(deadline - monotonic())
+                if remaining < 1:
+                    break
+                partial.replace(part)
+                # Switch only if there is another partial to try. On the last
+                # mirror allow a temporary slowdown right up to the deadline.
+                limit = 1024
+                if index + 1 < len(candidates):
+                    limit = max(limit, (item["bytes"] - size) // remaining)
+                stream(url, remaining, "--speed-time", "30", "--speed-limit", str(limit))
                 if verify(part, item):
                     return accept(url, "from")
         raise RuntimeError(f"Unable to download verified WS input {key}")

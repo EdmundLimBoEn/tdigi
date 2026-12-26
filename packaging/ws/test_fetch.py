@@ -113,13 +113,44 @@ class RangeDownloadTest(unittest.TestCase):
             seconds = int(command[command.index("--max-time") + 1])
             # On CI the resumed body sometimes arrived more slowly than the first.
             rate = (2200 if start else 4300) if case == "unavailable" else 3072
+            if case in ("slow mirrors", "fast last"):
+                # A full WS source transfer at the observed 145 to 185 KiB/s
+                # takes seven to nine minutes. Scale down both rate and size.
+                rate = 1850 if command[-1].endswith("/download") else 2200
+            if case == "fast last" and "pilotfiber" in command[-1]:
+                rate = 8000
+            if case == "too slow":
+                rate = 1050
+            if case == "fading":
+                # The best mirror slips below the rate needed to finish.
+                # A slower start elsewhere can still turn into a fast resume.
+                rate = 2200
+                if "netix" in command[-1] or "pilotfiber" in command[-1]:
+                    rate = 4200 if start else 1900
+                elif start >= 2 * 90 * rate:
+                    rate = 1400
+            if case in ("late surge", "empty start"):
+                if "pilotfiber" in command[-1]:
+                    return subprocess.CompletedProcess(command, 7)
+                rate = 2200
+                if "netix" in command[-1]:
+                    if case == "empty start" and elapsed == 360:
+                        wait(seconds)
+                        return subprocess.CompletedProcess(command, 28)
+                    rate = 4200 if start else 1900
+                elif case == "late surge" and start >= 2 * 90 * rate:
+                    # A redirect now leads to a mirror that rejects Range.
+                    return subprocess.CompletedProcess(command, 33)
+            if "--speed-limit" in command and rate < int(command[command.index("--speed-limit") + 1]):
+                seconds = min(seconds, int(command[command.index("--speed-time") + 1]))
             block = data[start:start + seconds * rate]
             with path.open("ab" if start else "wb") as output:
                 output.write(block)
             wait(len(block) / rate)
             return subprocess.CompletedProcess(command, 0 if start + len(block) == len(data) else 28)
 
-        for case in ("steady", "unavailable", "all slow"):
+        for case in ("steady", "unavailable", "all slow", "slow mirrors", "fast last",
+                     "too slow", "late surge", "empty start", "fading"):
             elapsed = 0
             with (
                 self.subTest(case=case),
@@ -131,12 +162,16 @@ class RangeDownloadTest(unittest.TestCase):
                 patch.object(subprocess, "run", transfer),
             ):
                 cache = Path(tmp)
-                if case == "all slow":
+                if case in ("all slow", "too slow", "empty start"):
                     with self.assertRaisesRegex(RuntimeError, "Unable to download verified"):
                         fetch.fetch(cache, "fixture")
                     self.assertFalse(any(p.is_file() for p in cache.rglob("*")))
                 else:
                     self.assertEqual(fetch.fetch(cache, "fixture").read_bytes(), data)
+                if case == "fast last":
+                    self.assertLess(elapsed, 7 * 90)
+                if case == "empty start":
+                    self.assertLessEqual(elapsed, 6 * 90 + 120)
                 self.assertLessEqual(elapsed, 4 * 2 * 90 + 120)
 
     def test_resume_the_largest_partial_after_trying_every_mirror(self):
