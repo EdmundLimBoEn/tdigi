@@ -527,7 +527,7 @@ fn native_receiver_contract() {
 #[test]
 fn diagnostics_report_plugins_the_loader_rejects() {
     let Some(dir) = env::var_os("TDIGI_TEST_SOAPY_DIR").map(PathBuf::from) else {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::Builder::new().suffix("so").tempdir().unwrap();
         harness::run_isolated(dir.path(), "diagnostics_report_plugins_the_loader_rejects");
         return;
     };
