@@ -45,11 +45,11 @@ and pin the exact revisions tested.
 
 ### Hosted checks
 
-At 12:21 UTC on 26 December, 167 of the 190 code PRs through #242
-had passed, 22 had a failed job and #118 was pending. The updated
-#52 at `1b20021c` and #231 at `10c587c3` each passed all ten jobs.
-Eight branches had simulator failures, twelve had incomplete WS downloads
-and two had Qt download failures. Some other jobs were still running.
+At 13:01 UTC on 26 December, 167 of the 195 code PRs through #247
+had passed and 28 had a failed job. Eight branches had simulator
+failures, eighteen had incomplete WS downloads and two had Qt download
+failures. Some jobs were still running. #52 at `1b20021c`, #231 at
+`10c587c3` and #118 at `ec2f91e2` each passed all ten jobs.
 
 - On #180 the [AppImage retry](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51922744123/job/160541194619)
   ran out of time after the earlier Alpine HTTP 503.
@@ -94,6 +94,13 @@ and two had Qt download failures. Some other jobs were still running.
   The [updated #118 macOS job](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51941921622/job/160594177135) passed.
 - The log branch at `05610017` also failed to retrieve WS on
   [macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51944539713/job/160602461844) and [AppImage](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51944539782/job/160602462194). The latter included HTTP 503.
+- The updated [#118 AppImage build](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51941921794/job/160594177929) passed too.
+  Other branches still use the original downloader. WS returned HTTP 503 on
+  #243 ([macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51947761447/job/160612478523), [AppImage](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51947761469/job/160612478953)), #244 ([macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51948116496/job/160613612686), [AppImage](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51948116487/job/160613612695)),
+  [#245 on Linux](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51948430189/job/160614607127), [#246 on macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51948638444/job/160615261932)
+  and [#69 on macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51951079024/job/160622921907). The [#246 Linux transfer](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51948638464/job/160615263499)
+  and [#247 macOS transfer](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51949802684/job/160618941551) timed out on the initial
+  download and resume. #247 then received HTTP 504.
 
 On the log branch at `1354ed77`, [Arch](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51923774108/job/160537048007)
 stopped at KDE’s HTTP 403 and [macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51923774088/job/160536956545)
@@ -147,8 +154,8 @@ comparisons. The comparison excluded Git metadata and generated Tauri
 schemas in two previously built copies. Building and running the sets is
 a separate check.
 
-The published function also passed a real all-target Cargo check for
-sets `01`, `02`, `02b`, `03`, `04`, `05` and `13`, using Rust 1.100.1
+The published function also passed an all-target Cargo check for all 15
+groups through #242 (`01` to `14`, including `02b`), using Rust 1.100.1
 with `custom-protocol,soapy`. The runtime checks below are separate.
 
 | Set | Local results |
@@ -827,7 +834,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#66 Desktop replay imports](https://github.com/EdmundLimBoEn/tdigi/pull/66) | `7a47238` | 371 | 306 / 64 / 379 | Old listener received Close, imported endpoint stayed silent, local decoder and disk settings survived. 30 loaded runs and four messages with real jt9. |
 | [#67 Decoder record validation](https://github.com/EdmundLimBoEn/tdigi/pull/67) | `7a47238` | 372 | 308 / 63 / 380 | 6,208 mutations, four bad CLI replies rejected and five additional real-helper IQ tests passed. LF remains a record separator. |
 | [#68 Bound speaker shutdown](https://github.com/EdmundLimBoEn/tdigi/pull/68) | `7a47238` | 372 | 306 / 65 / 380 | 16 ALSA trials. Stalled finishes returned an error in 1,100–1,104 ms, ordinary ones succeeded in 2–10 ms. All owners exited when the private pipes drained. |
-| [#69 WSJT-X control queue](https://github.com/EdmundLimBoEn/tdigi/pull/69) | `7a47238` | 381 | 306 / 74 / 389 | Retained pending receiver order, current dials and station identity across 120 switches and 7,776 command sequences. Queued data for an old listener stays discarded. |
+| [#69 WSJT-X listener changes](https://github.com/EdmundLimBoEn/tdigi/pull/69) | `7a47238` | 383 | 306 / 76 / 391 | A queued edit crossed a session boundary and reassigned the earlier session. Verified the old and new identities on loopback, 10,922 session sequences, 104,121 packets and contact admission after reverting settings. |
 | [#70 JS8 startup cancellation](https://github.com/EdmundLimBoEn/tdigi/pull/70) | `7a47238` | 372 | 307 / 64 / 380 | Interrupted all 27 CLI trials. Ten guarded desktop closes kept settings unchanged and reaped the stalled helper. |
 | [#71 PSK Reporter consent](https://github.com/EdmundLimBoEn/tdigi/pull/71) | `7a47238` | 371 | 306 / 64 / 379 | A stale edit re-enabled reporting and sent a 200-byte packet on main. The loopback listener stayed silent after the fix. Correcting a field preserves edits with reporting off. |
 | [#72 USB passband bounds](https://github.com/EdmundLimBoEn/tdigi/pull/72) | `7a47238` | 371 | 307 / 63 / 379 | Six of 37 boundary cases exposed a panic or wrapping. Both builds now match all 37 cases and 512 seeded inputs, including usable edge retunes. |
@@ -3199,7 +3206,9 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, #247.** `--awards-adif` builds an in-memory index for live or replay. A US sender was confirmed on 20 m and new on 40 m. A portable JS8 sender now has matching DX and award output. With #187, pass the chosen country table to both lookups. With #234, retain the heard-only exclusion.
 - **26 Dec, comparison through #247.** Of 18,915 branch pairs, 480 had overlapping edits and 31 overlapped only in documentation. The 3,510 comparisons with other open PRs found 53 overlaps. #247 touches a new hunk shared with #43 in the desktop award code. A separate trial applied #243, #245 and #246 in both orders with identical results across 357 files. Formatting and all 29 JavaScript tests passed.
 - **26 Dec, audio routing.** Removing only the listed `radio:1,0` alias redirected a custom ALSA plugin with device before card. Both capture and playback opened card 1 device 0 instead of card 0 device 1. The direct ALSA control kept the original device. Holding the pending input and output updates for a narrower fallback and checking whether the same names bypass the startup reservation.
+- **26 Dec, WSJT-X listener order.** Updated [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69) to `00fc85c7`. The previous queue could replace settings across Begin or End and send an earlier session under the next station’s call and multicast TTL. Verified both boundaries, 20 loopback runs, 40 further repetitions and 10,000 edits behind a full queue. A separate full-queue test caught a lost contact when the operator undid an edit. All four Rust suites and strict checks passed. UDP tests cover local acceptance and loopback delivery.
+- **26 Dec, combined verification.** Ran the commands in the review guide for each of the 15 pinned groups through #242, including the alternative `02b`. All 15 compiled with the desktop, SoapySDR and test targets. These checks cover the exact revisions in that table. Later commits, including the latest change to #69, are verified separately. The current #118 passed all ten hosted jobs. Other branches continue to hit HTTP 503 or timeouts while fetching the upstream WS archive.
 
 ## Next
 
-Continue the audio and radio checks, including Stop and interrupted file exports. Finish the pinned compilation trials and check the queued reception filters against real or simulated signals.
+Check audio cancellation with multiple names for the same native input. Complete the workspace runs for the queued reception filters, the waterfall export and the radio and WAV updates. Continue runtime trials on the pinned groups.
