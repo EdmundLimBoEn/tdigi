@@ -4,7 +4,9 @@
 
 `KiwiIqSource` in `crates/tdigi-core` receives KiwiSDR and Web-888 IQ on one `SND` socket. It never follows HTTP upgrade redirects. A receiver password requires `https://` or `wss://` and lives only in memory. `badp=0` means authentication succeeded. Nonzero `badp`, `too_busy`, `down`, `redirect`, `backoff`, and inactivity stop the socket. There is no reconnect.
 
-The pipeline rate comes from `MSG audio_rate`. The measured rate in `MSG sample_rate` must be within 0.5× to 2× the pipeline rate. Startup and retune wait for the `SND` new-frequency flag and timestamp the first retained IQ frame before handing it to the decoder. Following [kiwiclient](https://github.com/jks-prv/kiwiclient/blob/master/kiwi/client.py), TDIGI subtracts the advertised `freq_offset` in kHz before tuning. Displayed frequencies remain RF frequencies. An invalid or changing offset stops reception.
+The pipeline rate comes from `MSG audio_rate`. The measured rate in `MSG sample_rate` must cover TDIGI's usable RF span at that rate. For a 12 kHz receiver this means at least 10,800 samples per second to cover ±5,400 Hz. A lower input clock can produce a mirror of one signal on another dial after interpolation. TDIGI checks the rate when both fields arrive and on later updates. The resampler still limits the ratio to 0.5× through 2×. A receiver without a measured rate starts at the nominal rate.
+
+Startup and retune wait for the `SND` new-frequency flag and timestamp the first retained IQ frame before handing it to the decoder. Following [kiwiclient](https://github.com/jks-prv/kiwiclient/blob/master/kiwi/client.py), TDIGI subtracts the advertised `freq_offset` in kHz before tuning. Displayed frequencies remain RF frequencies. An invalid or changing offset stops reception.
 
 Paste a browser URL or type a hostname, IPv4 address or bracketed IPv6 address. Bare addresses use port 8073. HTTP and WS default to 80, HTTPS and WSS to 443. Explicit ports and proxy paths are preserved. Browser queries and fragments are discarded. Camping and wideband paths are unsupported.
 

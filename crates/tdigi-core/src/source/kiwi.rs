@@ -188,17 +188,17 @@ pub struct KiwiIqSource {
 
 struct Clock {
     input_hz: f64,
-    output_hz: f64,
+    output_hz: u32,
     pos: f64,
     origin: f64,
     held: VecDeque<Complex32>,
 }
 
 impl Clock {
-    fn new(input_hz: f64, output_hz: u32) -> Self {
+    fn new(output_hz: u32) -> Self {
         Self {
-            input_hz,
-            output_hz: f64::from(output_hz),
+            input_hz: f64::from(output_hz),
+            output_hz,
             pos: 0.0,
             origin: 0.0,
             held: VecDeque::new(),
@@ -206,7 +206,11 @@ impl Clock {
     }
 
     fn set_input(&mut self, hz: f64) -> Result<()> {
-        if !(0.5..=2.0).contains(&(hz / self.output_hz)) {
+        // Interpolation cannot recover RF outside the input Nyquist interval.
+        // Otherwise a mirrored carrier can decode on a second, unrelated dial.
+        let usable_span = 2.0 * crate::radio::usable_half_width(self.output_hz) as f64;
+        let output = f64::from(self.output_hz);
+        if !(usable_span.max(output / 2.0)..=2.0 * output).contains(&hz) {
             return Err(RATE_ERROR.into());
         }
         self.input_hz = hz;
@@ -214,7 +218,7 @@ impl Clock {
     }
 
     fn output_count(&self, wire_samples: u64) -> u64 {
-        (wire_samples as f64 * self.output_hz / self.input_hz).round() as u64
+        (wire_samples as f64 * f64::from(self.output_hz) / self.input_hz).round() as u64
     }
 
     fn reset(&mut self) {
@@ -229,7 +233,7 @@ impl Clock {
 
     fn push(&mut self, samples: &[Complex32]) -> Vec<Complex32> {
         self.held.extend(samples.iter().copied());
-        let step = self.input_hz / self.output_hz;
+        let step = self.input_hz / f64::from(self.output_hz);
         let mut out = Vec::new();
         // At a minimum step of 0.5, one held sample can straddle frame boundaries.
         for _ in 0..2 * (samples.len() + 1) {
@@ -318,7 +322,7 @@ impl KiwiIqSource {
             ready: Vec::new(),
             after_gap: Vec::new(),
             missing: None,
-            clock: Clock::new(12_000.0, 12_000),
+            clock: Clock::new(12_000),
             last_frame: None,
             kick: None,
             last_keepalive: Instant::now(),
@@ -445,7 +449,7 @@ impl KiwiIqSource {
             && !self.tuned
         {
             validate_rate(audio).map_err(|_| RATE_ERROR)?;
-            self.clock = Clock::new(f64::from(audio), audio);
+            self.clock = Clock::new(audio);
             if let Some(sample) = self.measured_rate {
                 self.clock.set_input(sample)?;
             }
@@ -1622,6 +1626,64 @@ mod tests {
             "wss://[::1]:8073/1/SND"
         );
         assert!(prepare_url("ws://[::1]/1/SND").is_ok());
+    }
+
+    #[test]
+    fn websdr_refuses_an_input_clock_too_narrow_for_the_usable_band() {
+        for messages in [
+            &["audio_rate=12000 sample_rate=6000"][..],
+            &["sample_rate=6000", "audio_rate=12000"],
+            &["audio_rate=12000 sample_rate=10799.99"],
+            &["audio_rate=20250 sample_rate=18223.99"],
+            &["audio_rate=24000 sample_rate=12000"],
+        ] {
+            let mock = serve(move |socket| {
+                read_text(socket)?;
+                read_text(socket)?;
+                for message in messages {
+                    send_msg(socket, message)?;
+                }
+                if read_text(socket).is_ok() {
+                    return Err("receiver was tuned with an inconsistent clock".into());
+                }
+                Ok(())
+            });
+            let Err(error) = KiwiIqSource::connect(config(mock.port), &Cancel::new()) else {
+                panic!("accepted {messages:?}");
+            };
+            assert_eq!(error.to_string(), RATE_ERROR, "{messages:?}");
+            assert_eq!(finish(mock), 1);
+        }
+    }
+
+    #[test]
+    fn websdr_keeps_the_full_usable_band_at_the_clock_boundary() {
+        let mock = serve(|socket| {
+            read_text(socket)?;
+            read_text(socket)?;
+            send_msg(socket, "sample_rate=10800 audio_rate=12000")?;
+            for _ in 0..7 {
+                read_text(socket)?;
+            }
+            let ramp: Vec<_> = (0..=9).map(|i| (100 * i, 0)).collect();
+            push(socket, Message::binary(snd(0x8c, 1, &ramp)))?;
+            send_msg(socket, "sample_rate=6000")
+        });
+        let cancel = Cancel::new();
+        let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+        let block = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(block.first_index, 0);
+        assert_eq!(block.samples.len(), 11);
+        for (n, sample) in block.samples.iter().enumerate() {
+            assert!((sample.re * 32768.0 - 90.0 * n as f32).abs() < 0.001);
+            assert_eq!(sample.im, 0.0);
+        }
+        assert_eq!(
+            source.read_next(&cancel).unwrap_err().to_string(),
+            RATE_ERROR
+        );
+        drop(source);
+        assert_eq!(finish(mock), 1);
     }
 
     #[test]
