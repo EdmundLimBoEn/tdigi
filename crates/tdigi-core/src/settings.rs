@@ -1052,9 +1052,10 @@ impl SettingsFile {
             Some(input) => Settings::parse(input)?,
             None => Settings::default(),
         };
-        // The old desktop picker default had only one receiver.
+        // The old desktop picker default was a single 12 kHz receiver.
         if settings.imported_config.is_none()
             && let Some(Source::WebSdr {
+                rate: 12_000,
                 freq_hz: 14_074_000,
                 low_cut_hz: -5000,
                 high_cut_hz: 5000,
@@ -1585,6 +1586,28 @@ receive_plan:
             .unwrap();
         assert_eq!(custom.source.rate_and_center(), (12000, 14_076_000));
         assert_eq!(custom.slices.len(), 1);
+
+        // The old picker always created a 12 kHz receiver. A different
+        // rate came from an explicit edit, even on the default FT8 dial.
+        for rate in [20_250, 24_000] {
+            std::fs::write(&file, document.replace("12000", &rate.to_string())).unwrap();
+            let mut profile = SettingsFile::load(&file).unwrap();
+            let mut edited = profile.settings.clone();
+            edited.station.antenna = "Dipole".into();
+            profile.save(edited).unwrap();
+
+            let saved = SettingsFile::load(&file).unwrap().settings;
+            assert_eq!(saved.station.antenna, "Dipole");
+            let runtime = saved.runtime().unwrap();
+            assert_eq!(runtime.source.rate_and_center(), (rate, 14_074_000));
+            assert!(matches!(
+                saved.receive_plan,
+                Some(ReceivePlan::Explicit { .. })
+            ));
+            assert_eq!(runtime.slices.len(), 1);
+            assert_eq!(runtime.slices[0].mode, Mode::Ft8);
+            assert_eq!(runtime.slices[0].offset_hz, 0);
+        }
     }
 
     #[test]
