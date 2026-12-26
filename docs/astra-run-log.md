@@ -119,8 +119,8 @@ eight JavaScript tests and strict desktop Clippy with #145.
 I kept #54, #56 and #61 from the 95-change run and selected 30 other
 changes. The original combination exposed a failure in #119 with #160.
 Interrupting WAV export discarded the file but reported success. The
-smaller two-PR reproduction failed the same way. With the local #119
-candidate `d8352bff`, all 12 interrupted exports across both builds returned a
+smaller two-PR reproduction failed the same way. With the updated #119
+at `d8352bff`, all 12 interrupted exports across both builds returned a
 failure status and left no file. All 12 uninterrupted exports matched
 byte for byte, and all 12 Ctrl-C stops during live reception exited
 successfully.
@@ -608,7 +608,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#116 Short CW replay endings](https://github.com/EdmundLimBoEn/tdigi/pull/116) | `7a47238` | 375 | 311 / 63 / 383 | Recovered all 484 CLI cases. A separate timing sweep missed four complete ET endings, with zero wrong decodes and all 3,784 short gaps silent. |
 | [#117 WSJT-X mapped addresses](https://github.com/EdmundLimBoEn/tdigi/pull/117) | `7a47238` | 372 | 307 / 64 / 380 | Four loopback address forms delivered the expected packets. Checked TTL 7 and multicast loopback without sending to a group. |
 | [#118 WS source recovery](https://github.com/EdmundLimBoEn/tdigi/pull/118) | `7a47238` | 370 | 306 / 63 / 378 | Four local 503s recovered at 30.62 s. A partial transfer resumed at byte 153. Verified 5,013 header cases on two Python versions. |
-| [#119 CLI Listen WAV export](https://github.com/EdmundLimBoEn/tdigi/pull/119) | `7a47238` | 384 | 320 / 63 / 392 | All six modes in both IQ formats. 190 AM/NFM rate and offset cases plus 32 RF limits. A 15 s export decoded both FT8 messages. |
+| [#119 CLI Listen WAV export](https://github.com/EdmundLimBoEn/tdigi/pull/119) | `7a47238` | 384 | 320 / 63 / 392 | All six modes in both formats. 190 AM/NFM cases and 32 RF limits. Cancelled exports failed without leaving files on their own and with #160. |
 | [#120 WSJT-X client IDs](https://github.com/EdmundLimBoEn/tdigi/pull/120) | `7a47238` | 372 | 307 / 64 / 380 | Rust and JavaScript agreed on 2,264 inputs. Qt preserved all 2,622 base and secondary IDs derived from accepted values. |
 | [#121 KiwiSDR confidence upgrades](https://github.com/EdmundLimBoEn/tdigi/pull/121) | `7a47238` | 371 | 307 / 63 / 379 | Two loopback receivers reproduced suppression of a confident FT4 reply. Opposite order, equal confidence and a unique final decode passed. |
 | [#122 Rigctld reply boundaries](https://github.com/EdmundLimBoEn/tdigi/pull/122) | `7a47238` | 372 | 308 / 63 / 380 | A mixed reply left 15,000 Hz in the socket as the next dial. All 888 follow-up reads and 1,000 dummy-daemon state reads passed. |
@@ -2811,7 +2811,10 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, [#215](https://github.com/EdmundLimBoEn/tdigi/pull/215).** Whitespace around a valid grid could change its exported length. Both logged-contact messages now agree on the trimmed identifier. Qt previously found 4,095 incorrect records in each format. All packets passed both on this branch and in a temporary combination with the relevant changes from #62, #164 and #206. No live logging service was used.
 - **26 Dec, [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57) at `ba875b3a`.** Tested the shared stereo capture owner through the real channel constructor. Only closing the final channel requested shutdown. Reran the simulated IC-7760 and local ALSA FIFO cases. A separate combination with #86 passed all 13 audio tests and detected the interrupted clock. A stuck driver may outlive the caller. No physical hardware was used.
 - **26 Dec, local check regression.** A first version of the optional branch check compiled a valid pair and left Cargo reporting success on the caller’s unchanged syntax error. A separate target still failed. A new regression now checks a deliberately broken caller before and after the successful snapshot. Isolating both Cargo output directories preserved the error. The updated radio and CLI combination checks are running in an isolated cache.
+- **26 Dec, [#119](https://github.com/EdmundLimBoEn/tdigi/pull/119) at `d8352bff`.** Interrupting an export just before publication had returned success with #160. The export now reports interrupted I/O. Repeated the real CLI tests on its own and with #160. Twelve interrupts left no files and returned failure, 12 successful exports matched byte for byte and 12 live receiver cancellations still succeeded. All local configurations passed.
+- **26 Dec, transmit dial checks in progress.** The Hamlib 4.5.5 dummy continued to report split off and 14,074,000 Hz with an active 1,500 Hz transmit offset. The [Hamlib protocol](https://manpages.debian.org/trixie/libhamlib-utils/rigctld.1.en.html) exposes activation and offset separately. On the IC-7760, the [basic manual, p. 3-2](https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_Basic_1.pdf#page=27) says Main transmits outside split even when Sub is selected. The [advanced manual, p. 2-8](https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_Advanced_0.pdf#page=18) describes a transmit shift that leaves the displayed frequency unchanged. Testing the two backends separately with local simulations. No physical tests.
+- **26 Dec, decoder and CAT diagnostics in progress.** A wrapper that deleted its JS8 input file hid the process exit code, a malformed frame and a completion-count error in three separate CLI runs. A separate helper could pass the version check but silently lose the message. Hamlib’s dummy accepted 17 unknown mode names without switching modes. These findings have independent reproducers.
 
 ## Next
 
-Finish verification for the active audio, KiwiSDR and CLI changes. Recheck the [branch combinations](#when-combining-changes) and review the hosted results. The local branch checker also needs its independent full suite.
+Verify the selected transmit dial and effective offset, JS8 helper behavior and rigctld mode readback. Continue the workspace checks on the audio, CLI and KiwiSDR changes. Recheck the branch combinations as heads move.
