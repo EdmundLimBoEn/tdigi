@@ -212,11 +212,10 @@ impl crate::source::IqSource for RadioAudioSource {
             return Ok(None);
         }
         if Instant::now() >= self.next_check {
-            let state = self
-                .radio
-                .with_radio(|radio| radio.read_mode(&self.receiver))
-                .map_err(|_| CONTROL_ERROR)?;
-            verify_audio_receiver(&state, self.frequency_hz)?;
+            match verify_live_receiver(&self.radio, &self.receiver, self.frequency_hz, cancel) {
+                Err(error) if error.is::<crate::Cancelled>() => return Ok(None),
+                result => result?,
+            }
             self.next_check = Instant::now() + Duration::from_secs(1);
         }
         self.audio.read_block(cancel)
@@ -278,6 +277,25 @@ fn verify_audio_receiver(state: &ReceiverState, frequency_hz: u64) -> Result<()>
         return Err(USB_REQUIRED.into());
     }
     Ok(())
+}
+
+#[cfg(any(feature = "audio-input", test))]
+fn verify_live_receiver<T: Transport>(
+    radio: &SharedRadio<T>,
+    receiver: &ReceiverId,
+    frequency_hz: u64,
+    cancel: &crate::Cancel,
+) -> Result<()> {
+    let check = || -> Result<()> {
+        if cancel.is_cancelled() {
+            Err(crate::Cancelled.into())
+        } else {
+            Ok(())
+        }
+    };
+    let state = radio.with_radio(|radio| radio.read_mode_checked(receiver, check));
+    check()?;
+    verify_audio_receiver(&state.map_err(|_| CONTROL_ERROR)?, frequency_hz)
 }
 
 /// Enable dual watch when needed and verify each dial and sideband before capture.
@@ -438,12 +456,24 @@ impl<T: Transport> Ic7760<T> {
     }
 
     pub fn read_mode(&mut self, receiver: &ReceiverId) -> Result<ReceiverState> {
+        self.read_mode_checked(receiver, || Ok(()))
+    }
+
+    fn read_mode_checked(
+        &mut self,
+        receiver: &ReceiverId,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<ReceiverState> {
+        check()?;
         // Both requests share one control timeout while the receiver lock is held.
         let deadline = Instant::now() + Duration::from_secs(2);
         let bytes = self.read_before(&[0x26, receiver_byte(receiver)?], deadline)?;
         if bytes.len() != 3 || bytes[1] > 3 || !(1..=3).contains(&bytes[2]) {
             return Err("invalid IC-7760 mode response".into());
         }
+        // CI-V replies carry no transaction number. Finish the mode exchange
+        // before honoring Stop, so the next user of this link sees a clean bus.
+        check()?;
         Ok(ReceiverState {
             frequency_hz: self.frequency_before(receiver, deadline)?,
             mode: mode_name(bytes[0])?.into(),
@@ -934,6 +964,62 @@ mod tests {
             .is_err()
         );
         assert!(!shared.with_radio(|radio| radio.tx_active()).unwrap());
+    }
+
+    #[test]
+    fn stop_during_live_verification_drains_only_the_current_reply() {
+        struct StoppingRadio {
+            radio: Simulator,
+            cancel: crate::Cancel,
+            stop_on: u8,
+            sent: Vec<u8>,
+        }
+        impl Transport for StoppingRadio {
+            fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+                let command = bytes[4];
+                self.sent.push(command);
+                self.radio.write_frame(bytes, deadline)?;
+                if command == self.stop_on {
+                    self.cancel.cancel();
+                }
+                Ok(())
+            }
+
+            fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+                self.radio.read_byte(deadline)
+            }
+        }
+
+        for (stop_on, expected) in [(0, &[][..]), (0x26, &[0x26][..]), (0x25, &[0x26, 0x25][..])] {
+            let cancel = crate::Cancel::new();
+            let peer = StoppingRadio {
+                radio: Simulator::default(),
+                cancel: cancel.clone(),
+                stop_on,
+                sent: Vec::new(),
+            };
+            let radio = SharedRadio::new(Ic7760::new(peer, ADDRESS));
+            if stop_on == 0 {
+                cancel.cancel();
+            }
+            // A stale dial must not replace Stop with a frequency error.
+            let error = verify_live_receiver(
+                &radio,
+                &ReceiverId(MAIN.into()),
+                14_075_000,
+                &cancel.child(),
+            )
+            .unwrap_err();
+            radio
+                .with_radio(|rig| {
+                    assert_eq!(rig.transport.sent, expected);
+                    assert_eq!(rig.transport.read_byte(Instant::now())?, None);
+                    assert_eq!(rig.frequency(&ReceiverId(SUB.into()))?, 7_074_000);
+                    Ok(())
+                })
+                .unwrap();
+            assert!(error.is::<crate::Cancelled>());
+        }
     }
 
     #[test]
