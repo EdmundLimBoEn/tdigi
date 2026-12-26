@@ -59,6 +59,28 @@ struct CaptureOwner {
     stop: mpsc::Sender<mpsc::Sender<()>>,
 }
 
+impl CaptureOwner {
+    fn channels(
+        self,
+        rate: u32,
+        started_utc: time::OffsetDateTime,
+        receivers: Vec<mpsc::Receiver<AudioBlock>>,
+        failed: Arc<AtomicBool>,
+    ) -> Vec<CaptureChannel> {
+        let owner = Arc::new(self);
+        receivers
+            .into_iter()
+            .map(|received| CaptureChannel {
+                rate,
+                started_utc,
+                received,
+                failed: failed.clone(),
+                _owner: owner.clone(),
+            })
+            .collect()
+    }
+}
+
 impl Drop for CaptureOwner {
     fn drop(&mut self) {
         // Normally the device must be released before a restart. A driver
@@ -213,17 +235,7 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
             },
         )?;
     let (rate, started_utc) = ready_rx.recv_timeout(CAPTURE_TIMEOUT)??;
-    let owner = Arc::new(CaptureOwner { stop: stop_tx });
-    Ok(receivers
-        .into_iter()
-        .map(|received| CaptureChannel {
-            rate,
-            started_utc,
-            received,
-            failed: failed.clone(),
-            _owner: owner.clone(),
-        })
-        .collect())
+    Ok(CaptureOwner { stop: stop_tx }.channels(rate, started_utc, receivers, failed))
 }
 
 fn start_input(
@@ -350,13 +362,10 @@ mod tests {
             closed.unwrap().send(()).unwrap();
         });
         let started_utc = time::OffsetDateTime::UNIX_EPOCH;
-        let channel = CaptureChannel {
-            rate: 48_000,
-            started_utc,
-            received,
-            failed: Arc::new(AtomicBool::new(false)),
-            _owner: Arc::new(owner),
-        };
+        let channel = owner
+            .channels(48_000, started_utc, vec![received], Arc::default())
+            .pop()
+            .unwrap();
         let mut source = AudioDecodeSource::new(
             Box::new(channel),
             14_074_000,
@@ -384,6 +393,50 @@ mod tests {
         );
         drop(source);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn input_stays_open_until_the_last_channel_is_released() {
+        let (left, lrx) = mpsc::sync_channel(1);
+        let (right, rrx) = mpsc::sync_channel(1);
+        let (stop, stopping) = mpsc::channel();
+        let started = time::OffsetDateTime::UNIX_EPOCH;
+        let mut channels = CaptureOwner { stop }
+            .channels(48_000, started, vec![lrx, rrx], Arc::default())
+            .into_iter();
+        let mut left_source = channels.next().unwrap();
+        let mut right_source = channels.next().unwrap();
+        let senders = [left, right];
+        let cancel = Cancel::new();
+        let mut first = 0;
+        dispatch(&[0.5f32, -0.25], 2, &[0, 1], &senders, &mut first).unwrap();
+        assert_eq!(
+            left_source.read_audio(&cancel).unwrap().unwrap().samples,
+            [0.5]
+        );
+        assert_eq!(
+            right_source.read_audio(&cancel).unwrap().unwrap().samples,
+            [-0.25]
+        );
+
+        drop(left_source);
+        assert!(matches!(
+            stopping.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        dispatch(&[0.1f32, 0.75, 0.2, -0.5], 2, &[0, 1], &senders, &mut first).unwrap();
+        let remaining = right_source.read_audio(&cancel).unwrap().unwrap();
+        assert_eq!(remaining.first_index, 1);
+        assert_eq!(remaining.samples, [0.75, -0.5]);
+
+        let close = thread::spawn(move || drop(right_source));
+        let ack = stopping.recv_timeout(Duration::from_secs(5)).unwrap();
+        ack.send(()).unwrap();
+        close.join().unwrap();
+        assert!(matches!(
+            stopping.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
     }
 
     #[test]
