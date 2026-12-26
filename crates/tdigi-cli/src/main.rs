@@ -1,5 +1,11 @@
+mod jsonl;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
@@ -7,8 +13,16 @@ use tdigi_core::{
     dx_info,
     dxcc::CountryFile,
     reporter::parse_message,
+    session::{ReceiveRecord, SessionEvent},
     source::{Gain, ReceiverProfile, RtlConfig},
 };
+
+// A disconnected diagnostics reader must not interrupt the decode stream.
+macro_rules! diagnostic {
+    ($($args:tt)*) => {{
+        let _ = writeln!(io::stderr().lock(), $($args)*);
+    }};
+}
 
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
@@ -33,6 +47,9 @@ enum M1 {
 
 #[derive(Args)]
 struct Common {
+    /// Write one JSON object per digital decode, CW character or text fragment to stdout
+    #[arg(long)]
+    jsonl: bool,
     #[arg(long = "disable-mode", value_enum)]
     disable_modes: Vec<ModeArg>,
     #[arg(long)]
@@ -143,14 +160,14 @@ impl ModeArg {
     }
 }
 
-fn dx_suffix(
+fn lookup_dx(
     message: &str,
     sender: Option<&str>,
     own_grid: &str,
     countries: &CountryFile,
-) -> String {
+) -> Option<dx_info::DxInfo> {
     let parsed = parse_message(message);
-    let info = parsed
+    parsed
         .as_ref()
         .map(|m| m.sender.as_str())
         .or(sender)
@@ -161,7 +178,10 @@ fn dx_suffix(
                 parsed.as_ref().and_then(|m| m.grid.as_deref()),
                 own_grid,
             )
-        });
+        })
+}
+
+fn dx_suffix(info: Option<&dx_info::DxInfo>) -> String {
     match info {
         Some(info) => format!(
             " call={} dxcc={} prefix={} distance_km={} bearing_deg={} approx={}",
@@ -173,6 +193,116 @@ fn dx_suffix(
             info.approximate
         ),
         None => " call= dxcc= prefix= distance_km= bearing_deg= approx=false".into(),
+    }
+}
+
+enum OutputFormat {
+    Plain,
+    KiwiDebug,
+    Jsonl,
+}
+
+struct DecodeOutput<'a, W> {
+    writer: W,
+    format: OutputFormat,
+    dx: Option<(&'a CountryFile, &'a str)>,
+    cancel: &'a Cancel,
+    error: Option<io::Error>,
+}
+
+impl<'a, W: Write> DecodeOutput<'a, W> {
+    fn new(
+        writer: W,
+        cancel: &'a Cancel,
+        jsonl: bool,
+        multi_kiwi: bool,
+        dx: Option<(&'a CountryFile, &'a str)>,
+    ) -> Self {
+        Self {
+            writer,
+            format: if jsonl {
+                OutputFormat::Jsonl
+            } else if multi_kiwi {
+                OutputFormat::KiwiDebug
+            } else {
+                OutputFormat::Plain
+            },
+            dx,
+            cancel,
+            error: None,
+        }
+    }
+
+    fn kiwi_session(&mut self, event: SessionEvent) {
+        if let SessionEvent::DecodeInEpoch { record, .. } | SessionEvent::Decode(record) = event {
+            self.receive(record);
+        }
+    }
+
+    fn receive(&mut self, record: ReceiveRecord) {
+        // Cancellation can leave queued records behind a partially written line.
+        if self.error.is_none()
+            && let Err(error) = self.write_record(&record)
+        {
+            self.error = Some(error);
+            self.cancel.cancel();
+        }
+    }
+
+    fn write_record(&mut self, record: &ReceiveRecord) -> io::Result<()> {
+        let dx = match (self.dx, record) {
+            (Some((countries, grid)), ReceiveRecord::Digital(decode)) => lookup_dx(
+                &decode.message,
+                decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
+                grid,
+                countries,
+            ),
+            _ => None,
+        };
+        if matches!(self.format, OutputFormat::Jsonl) {
+            return jsonl::write(&mut self.writer, record, dx.as_ref());
+        }
+        let suffix = if self.dx.is_some() && matches!(record, ReceiveRecord::Digital(_)) {
+            dx_suffix(dx.as_ref())
+        } else {
+            String::new()
+        };
+        if matches!(self.format, OutputFormat::KiwiDebug) {
+            return writeln!(self.writer, "{record:?}{suffix}");
+        }
+        match record {
+            ReceiveRecord::Digital(decode) => writeln!(self.writer, "{decode}{suffix}"),
+            ReceiveRecord::Text(record) => writeln!(
+                self.writer,
+                "{} {} {} {} {} Hz {}",
+                record.event.utc,
+                record.mode,
+                record.slice,
+                record.dial_hz,
+                record.event.audio_hz,
+                record.event.text
+            ),
+            ReceiveRecord::Cw(record) => writeln!(
+                self.writer,
+                "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
+                record.event.utc,
+                record.slice,
+                record.dial_hz,
+                record.event.tone_hz,
+                record.event.wpm,
+                record.event.confidence,
+                record.event.text
+            ),
+        }
+    }
+
+    fn finish(self, result: Result<SessionStats>) -> Result<SessionStats> {
+        if let Some(error) = self.error
+            && error.kind() != io::ErrorKind::BrokenPipe
+        {
+            return Err(format!("Could not write decoded output: {error}").into());
+        }
+        result
     }
 }
 
@@ -241,12 +371,12 @@ impl Common {
 fn log_source(source: &Source, offset: i64) -> Result<()> {
     match source {
         Source::File { rate, freq_hz, .. } => {
-            eprintln!(
+            diagnostic!(
                 "file: gain=n/a receiver_profile=file rate={rate} Hz rf_center={freq_hz} Hz tune=n/a offset={offset:+} Hz ppm=n/a bias_tee=n/a converter_offset=n/a invert=n/a"
             );
         }
         Source::RtlTcp { .. } => {
-            eprintln!("{}", receiver_log(&source.rtl_config()?, offset)?);
+            diagnostic!("{}", receiver_log(&source.rtl_config()?, offset)?);
         }
         Source::Soapy {
             driver,
@@ -256,14 +386,14 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
             freq_hz,
             gain,
         } => {
-            eprintln!(
+            diagnostic!(
                 "SoapySDR requested: {driver} serial={serial} RX channel={channel} gain={gain:?} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
         Source::WebSdr {
             url, rate, freq_hz, ..
         } => {
-            eprintln!(
+            diagnostic!(
                 "web SDR requested: url={url} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
@@ -273,7 +403,7 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
             freq_hz,
             ..
         } => {
-            eprintln!("Receiver driver {driver} {rate} {freq_hz} {offset}");
+            diagnostic!("Receiver driver {driver} {rate} {freq_hz} {offset}");
         }
         Source::Ic7760 {
             port,
@@ -282,11 +412,11 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
             freq_hz,
             ..
         } => {
-            eprintln!("IC-7760 receiver {port} {receiver} {rate} {freq_hz}");
+            diagnostic!("IC-7760 receiver {port} {receiver} {rate} {freq_hz}");
         }
     }
     if source.is_live() {
-        eprintln!(
+        diagnostic!(
             "warning: FT8/FT4 need the PC clock synchronized to UTC within ~1 s (enable NTP)"
         );
     }
@@ -295,19 +425,14 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
+    let disabled = common.disable_modes.clone();
+    let dx_enabled = common.dx_info;
+    let jsonl = common.jsonl;
+    let own_grid = common.own_grid.clone();
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
@@ -396,42 +521,41 @@ fn run(cli: Cli) -> Result<()> {
     log_source(&config.source, config.slices[0].offset_hz)?;
     if config.slices.len() > 1 {
         for slice in &config.slices {
-            eprintln!(
+            diagnostic!(
                 "slice: {} {} offset={:+} Hz",
-                slice.name, slice.mode, slice.offset_hz
+                slice.name,
+                slice.mode,
+                slice.offset_hz
             );
         }
     }
-    if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
+    let multi_kiwi =
+        matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty());
+    let mut output = DecodeOutput::new(
+        io::stdout(),
+        &cancel,
+        jsonl,
+        multi_kiwi,
+        countries
+            .as_ref()
+            .map(|countries| (countries, own_grid.as_str())),
+    );
+    if multi_kiwi {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
         let source = MultiKiwiSource::from_config(&config.source, &config.slices)?;
-        let stats = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
-            MultiKiwiEvent::Status(status) => eprintln!(
+        let result = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
+            MultiKiwiEvent::Status(status) => diagnostic!(
                 "{} {} Hz: {:?} {:?}",
-                status.receiver, status.center_hz, status.phase, status.error
+                status.receiver,
+                status.center_hz,
+                status.phase,
+                status.error
             ),
-            MultiKiwiEvent::Session(event) => {
-                if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
-                    if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
-                        (&countries, &record)
-                    {
-                        println!(
-                            "{record:?}{}",
-                            dx_suffix(
-                                &decode.message,
-                                decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                &own_grid,
-                                countries
-                            )
-                        );
-                    } else {
-                        println!("{record:?}");
-                    }
-                }
-            }
+            MultiKiwiEvent::Session(event) => output.kiwi_session(*event),
             _ => {}
-        })?;
-        eprintln!("{stats:?}");
+        });
+        let stats = output.finish(result)?;
+        diagnostic!("{stats:?}");
         return Ok(());
     }
     let stats = match open_source(config.source, &cancel) {
@@ -443,43 +567,8 @@ fn run(cli: Cli) -> Result<()> {
             let progress = session.progress();
             let result = session.run_received(
                 &cancel,
-                |record| match record {
-                    tdigi_core::session::ReceiveRecord::Digital(decode) => {
-                        if let Some(countries) = &countries {
-                            println!(
-                                "{decode}{}",
-                                dx_suffix(
-                                    &decode.message,
-                                    decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                    &own_grid,
-                                    countries
-                                )
-                            );
-                        } else {
-                            println!("{decode}");
-                        }
-                    }
-                    tdigi_core::session::ReceiveRecord::Text(record) => println!(
-                        "{} {} {} {} {} Hz {}",
-                        record.event.utc,
-                        record.mode,
-                        record.slice,
-                        record.dial_hz,
-                        record.event.audio_hz,
-                        record.event.text
-                    ),
-                    tdigi_core::session::ReceiveRecord::Cw(record) => println!(
-                        "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
-                        record.event.utc,
-                        record.slice,
-                        record.dial_hz,
-                        record.event.tone_hz,
-                        record.event.wpm,
-                        record.event.confidence,
-                        record.event.text
-                    ),
-                },
-                |diagnostic| eprintln!("warning: {diagnostic}"),
+                |record| output.receive(record),
+                |diagnostic| diagnostic!("warning: {diagnostic}"),
                 None,
             );
             let delivery_stats = progress.snapshot();
@@ -491,23 +580,25 @@ fn run(cli: Cli) -> Result<()> {
             ] {
                 for (slice, count) in drops {
                     if count > 0 {
-                        eprintln!(
+                        diagnostic!(
                             "warning: dropped {count} overloaded live {kind} events on slice {slice}"
                         );
                     }
                 }
             }
-            result?
+            output.finish(result)?
         }
     };
-    eprintln!(
+    diagnostic!(
         "SWL: decoded {} slots, dropped {}, clipped {} samples",
-        stats.slots_decoded, stats.slots_dropped, stats.clipped_samples
+        stats.slots_decoded,
+        stats.slots_dropped,
+        stats.clipped_samples
     );
     for (slice, dropped) in &stats.slots_dropped_by_slice {
         let failed = stats.slots_failed_by_slice[slice];
         if *dropped > 0 || failed > 0 {
-            eprintln!(
+            diagnostic!(
                 "SWL: slice {slice}: dropped {dropped} queued slots, {failed} decoder failures"
             );
         }
@@ -518,8 +609,10 @@ fn run(cli: Cli) -> Result<()> {
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
+        // A source can observe cancellation while flushing a control message.
+        Err(error) if error.is::<Cancelled>() => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("tdigi: {error}");
+            diagnostic!("tdigi: {error}");
             ExitCode::FAILURE
         }
     }
@@ -528,7 +621,123 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tdigi_core::config::parse_config;
+    use serde_json::{Value, json};
+    use tdigi_core::{
+        config::parse_config,
+        decoder::{Provenance, parse_jt9_mode},
+        session::RfContext,
+    };
+
+    #[test]
+    fn jsonl_is_opt_in_for_both_commands() {
+        for command in ["live", "replay"] {
+            for enabled in [false, true] {
+                let mut args = vec!["tdigi", "m1", command, "--config", "test.yaml", "--dx-info"];
+                if enabled {
+                    args.push("--jsonl");
+                }
+                let Command::M1 { command } = Cli::try_parse_from(args).unwrap().command;
+                let common = match command {
+                    M1::Live(args) => args.common,
+                    M1::Replay(args) => args.common,
+                };
+                assert_eq!(common.jsonl, enabled);
+                assert!(common.dx_info);
+            }
+        }
+    }
+
+    fn kiwi_decode() -> ReceiveRecord {
+        let mut decode = parse_jt9_mode(
+            "120007 -12 -0.2 1500 +  CQ K2ABC FN31\n<DecodeFinished> 0 1 0",
+            time::macros::datetime!(2026-12-04 12:00:07.5 UTC),
+            "kiwi2-RX \"B\"",
+            14_080_000,
+            Mode::Ft4,
+        )
+        .unwrap()
+        .remove(0);
+        decode.provenance = Provenance::Live;
+        decode.low_confidence = true;
+        ReceiveRecord::Digital(decode)
+    }
+
+    #[test]
+    fn jsonl_multi_kiwi_keeps_the_slice_and_omits_receiver_context() {
+        let render = |jsonl| {
+            let cancel = Cancel::new();
+            let mut bytes = Vec::new();
+            let mut output = DecodeOutput::new(&mut bytes, &cancel, jsonl, true, None);
+            output.kiwi_session(SessionEvent::BandRetuneRejected("unrelated status".into()));
+            output.kiwi_session(SessionEvent::DecodeInEpoch {
+                context: RfContext {
+                    receiver_id: "https://receiver.invalid".into(),
+                    session_id: 1,
+                    rf_epoch: 2,
+                    slice_id: "internal".into(),
+                },
+                record: kiwi_decode(),
+            });
+            output.finish(Ok(SessionStats::default())).unwrap();
+            String::from_utf8(bytes).unwrap()
+        };
+        assert_eq!(render(false), format!("{:?}\n", kiwi_decode()));
+        assert_eq!(
+            serde_json::from_str::<Value>(&render(true)).unwrap(),
+            json!({
+                "kind": "digital", "utc": "2026-12-04T12:00:07.5Z", "mode": "FT4",
+                "slice": "kiwi2-RX \"B\"", "dial_hz": 14080000, "df_hz": 1500,
+                "rf_hz": 14081500, "provenance": "live", "message": "CQ K2ABC FN31",
+                "snr_db": -12, "dt_s": -0.2, "low_confidence": true
+            })
+        );
+    }
+
+    #[test]
+    fn jsonl_handles_unrepresentable_frequency_and_time_without_wrapping() {
+        let ReceiveRecord::Digital(mut decode) = kiwi_decode() else {
+            unreachable!()
+        };
+        let mut bytes = Vec::new();
+        decode.dial_hz = i64::MAX;
+        jsonl::write(&mut bytes, &ReceiveRecord::Digital(decode.clone()), None).unwrap();
+        let row: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(row.get("rf_hz"), Some(&Value::Null));
+
+        decode.slot_utc = time::Date::MIN.midnight().assume_utc();
+        let len = bytes.len();
+        assert!(jsonl::write(&mut bytes, &ReceiveRecord::Digital(decode), None).is_err());
+        assert_eq!(bytes.len(), len);
+    }
+
+    #[test]
+    fn jsonl_stops_after_a_partial_write_even_with_queued_records() {
+        struct ShortWrite(usize);
+        impl Write for ShortWrite {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                self.0 += 1;
+                if self.0 == 1 {
+                    Ok(1)
+                } else {
+                    Err(io::Error::other("disk full"))
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let cancel = Cancel::new();
+        let mut output = DecodeOutput::new(ShortWrite(0), &cancel, true, false, None);
+        output.receive(kiwi_decode());
+        assert!(cancel.is_cancelled());
+        output.receive(kiwi_decode());
+        assert_eq!(output.writer.0, 2);
+        let error = output.finish(Ok(SessionStats::default())).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Could not write decoded output: disk full"
+        );
+    }
 
     #[test]
     fn live_config_receiver_log() {
@@ -574,7 +783,8 @@ mod tests {
         assert!(replay.common.disable_modes[0].matches(Mode::Js8Fast));
         assert!(replay.common.dx_info);
         let countries = CountryFile::bundled();
-        let suffix = dx_suffix("CQ 9V1/K0EDL OJ11", None, "OJ11", &countries);
+        let info = lookup_dx("CQ 9V1/K0EDL OJ11", None, "OJ11", &countries);
+        let suffix = dx_suffix(info.as_ref());
         assert!(suffix.contains("dxcc=Singapore"), "{suffix}");
         assert!(suffix.contains("approx=false"), "{suffix}");
         assert!(suffix.contains("distance_km=0"), "{suffix}");
