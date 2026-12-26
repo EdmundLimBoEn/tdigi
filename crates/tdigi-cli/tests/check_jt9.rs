@@ -82,6 +82,10 @@ mod unix {
     };
 
     fn stub(dir: &Path, status: u8) -> PathBuf {
+        script(dir, &format!("exit {status}"))
+    }
+
+    fn script(dir: &Path, body: &str) -> PathBuf {
         fs::create_dir_all(dir).unwrap();
         let path = dir.join("jt9");
         // Keep the writable descriptor out of concurrent test forks (ETXTBSY).
@@ -93,7 +97,7 @@ mod unix {
 printf '%s\n' "$#" "$@" >> "$0.args"
 echo "child stdout"
 echo "child stderr" >&2
-exit {status}
+{body}
 "#
             ))
             .status()
@@ -101,6 +105,43 @@ exit {status}
         assert!(writer.success());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         path
+    }
+
+    #[test]
+    fn interrupting_help_removes_the_work_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("scratch");
+        fs::create_dir(&tmp).unwrap();
+        let helper = script(
+            dir.path(),
+            r#"kill -INT "$PPID" || exit 23
+exec /bin/sleep 4"#,
+        );
+        let output = check()
+            .arg("--jt9")
+            .arg(&helper)
+            .env("TMPDIR", &tmp)
+            .output()
+            .unwrap();
+        assert_help_only(&helper);
+        assert_eq!(output.status.code(), Some(130), "{output:?}");
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        assert!(fs::read_dir(tmp).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn closed_error_pipe_preserves_lookup_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = check()
+            .arg("--jt9")
+            .arg(dir.path().join("missing"))
+            .stderr(writer)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
     }
 
     fn assert_help_only(path: &Path) {

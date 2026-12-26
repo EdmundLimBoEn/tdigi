@@ -190,13 +190,17 @@ pub struct Jt9Backend {
 impl Jt9Backend {
     /// Run --help on the executable this backend would select, without
     /// falling through to a different PATH entry if that launch fails.
-    pub fn check_launch(path: &Path) -> Result<PathBuf> {
+    pub fn check_launch(path: &Path, cancel: &Cancel) -> Result<PathBuf> {
         let selected = resolve_executable(path)?;
-        launch_probe(&selected).map_err(|error| {
+        launch_probe(&selected, cancel).map_err(|error| -> crate::Error {
+            if error.is::<crate::Cancelled>() {
+                return error;
+            }
             format!(
                 "jt9 at '{}' failed its launch check: {error}",
                 selected.display()
             )
+            .into()
         })?;
         Ok(selected)
     }
@@ -706,11 +710,14 @@ fn check_execute_access(path: &Path) -> std::io::Result<()> {
 pub fn probe_executable(path: &Path) -> Result<PathBuf> {
     resolve_with(path, |candidate| {
         check_execute_access(candidate)?;
-        launch_probe(candidate)
+        launch_probe(candidate, &Cancel::new())
     })
 }
 
-fn launch_probe(executable: &Path) -> Result<()> {
+fn launch_probe(executable: &Path, cancel: &Cancel) -> Result<()> {
+    if cancel.is_cancelled() {
+        return Err(crate::Cancelled.into());
+    }
     let workdir = tempfile::tempdir()?;
     let mut command = Command::new(executable);
     command
@@ -733,6 +740,7 @@ fn launch_probe(executable: &Path) -> Result<()> {
     let completion: Result<()> = loop {
         match tree.has_exited(&mut child) {
             Ok(true) => break Ok(()),
+            Ok(false) if cancel.is_cancelled() => break Err(crate::Cancelled.into()),
             Ok(false) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
             Ok(false) => break Err("jt9 launch probe timed out".into()),
             Err(error) => break Err(error.into()),
