@@ -756,7 +756,14 @@ fn js8_replay(seconds: u64, args: &[&str]) -> std::process::Output {
     let dir = tempfile::tempdir().unwrap();
     let script = |name: &str, body: &str| {
         let path = dir.path().join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        // A concurrent test fork must not inherit an open script writer.
+        let status = Command::new("/bin/sh")
+            .args(["-c", r#"printf '%s' "$2" > "$1""#, "write-fixture"])
+            .arg(&path)
+            .arg(format!("#!/bin/sh\n{body}\n"))
+            .status()
+            .unwrap();
+        assert!(status.success());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
         path
     };
@@ -770,13 +777,18 @@ fi
 for wav do :; done
 case "$wav" in
     *_120000.wav) echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   ' ;;
-    *_120015.wav) echo '120015  12  0.0 1500 A  uYuMzodwMXfN         2   ' ;;
-    *_120030.wav)
-        echo '120030  12  0.0 1100 A  PartialFrame         0   '
-        echo '120030  12  0.0 1200 A  NoSenderHere         3   '
-        echo '120030  12  0.0 1250 A  BadSender123         3   '
-        echo '120030  12  0.0 1300 A  SenderOnAir1         3   '
-        echo '120030  12  0.0 1400 A  SenderOnAir2         3   '
+    *_120015.wav)
+        echo '120015  12  0.0 1500 A  DIRECTED0001         1   '
+        echo '120015  12  0.0 1800 A  UNKNOWN00001         3   '
+        echo '<DecodeFinished>   2'
+        exit ;;
+    *_120030.wav) echo '120030  12  0.0 1500 A  DIRECTED0002         2   ' ;;
+    *_120045.wav)
+        echo '120045  12  0.0 1100 A  PartialFrame         0   '
+        echo '120045  12  0.0 1200 A  NoSenderHere         3   '
+        echo '120045  12  0.0 1250 A  BadSender123         3   '
+        echo '120045  12  0.0 1300 A  SenderOnAir1         3   '
+        echo '120045  12  0.0 1400 A  SenderOnAir2         3   '
         echo '<DecodeFinished>   5'
         exit ;;
     *) exit 1 ;;
@@ -787,18 +799,20 @@ echo '<DecodeFinished>   1'
     let text = script(
         "tdigi-js8-text",
         r#"
-case "$1" in
+case "$*" in
     --version) echo 'tdigi-js8-text 2.2.0 protocol 2' ;;
-    --verify) exit 0 ;;
-    1) echo '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}' ;;
-    2) echo '{"kind":4,"message":"BAD PAYLOAD CRC","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
-    0|3)
+    "--verify "*|"3 0 UNKNOWN00001") exit 0 ;;
+    "1 0 tYuMzodwMXfN") printf '%s' '{"kind":4,"message":"HELLO WORLD THIS IS A ","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+    "1 0 DIRECTED0001") echo '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}' ;;
+    "2 0 DIRECTED0002") echo '{"kind":4,"message":"BAD PAYLOAD CRC","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+    "0 0 "*|"3 0 "*)
         case "$3" in
             PartialFrame) from=OR4TN; message='PARTIAL' ;;
             NoSenderHere) from=''; message='CQ K1ABC FN42' ;;
             BadSender123) from=K; message='HELLO' ;;
             SenderOnAir1) from=or4tn/p; message='CQ W1AW FN31' ;;
             SenderOnAir2) from=OR4TN; message='CQ G2XYZ IO91' ;;
+            *) exit 1 ;;
         esac
         printf '{"kind":0,"message":"%s","compound":"","from":"%s","to":"","command":"","extra":"","checksum":0,"cq":false}\n' "$message" "$from" ;;
     *) exit 1 ;;
@@ -819,7 +833,7 @@ source:
   format: cf32le
   rate: 24000
   freq_hz: 14071000
-  start_utc: "2026-12-04T12:00:00Z"
+  start_utc: "2026-12-04T12:00:15Z"
 slices:
   - {name: js8, mode: JS8Call, offset_hz: 7000, decoder: js8call}
 "#,
