@@ -584,15 +584,13 @@ impl Applied {
                             "Invalid radio settings. Check the port, address and baud rate.",
                         ));
                     }
-                    static PROBING: AtomicBool = AtomicBool::new(false);
                     let device = audio_device.clone();
                     let path = port.clone();
                     let selected = ReceiverId(receiver.clone());
-                    let deadline = Instant::now() + Duration::from_secs(5);
                     let (rate, freq_hz) = probe_ic7760(
-                        &PROBING,
+                        &AUDIO_PROBE_BUSY,
                         cancel,
-                        move || deadline.saturating_duration_since(Instant::now()),
+                        probe_deadline(),
                         audio_channel,
                         move || audio_input::input_info(&device),
                         move || SerialTransport::open(&path, baud),
@@ -903,6 +901,40 @@ impl Applied {
     }
 }
 
+#[cfg(feature = "audio-output")]
+static AUDIO_PROBE_BUSY: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "audio-output")]
+fn probe_deadline() -> impl Fn() -> Duration + Copy {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    move || deadline.saturating_duration_since(Instant::now())
+}
+
+#[cfg(feature = "audio-output")]
+pub fn list_audio_inputs() -> Result<Vec<(String, String)>, CommandError> {
+    scan_audio_inputs(
+        &AUDIO_PROBE_BUSY,
+        probe_deadline(),
+        tdigi_core::radio::audio_input::devices,
+    )
+}
+
+#[cfg(any(feature = "audio-output", test))]
+fn scan_audio_inputs(
+    busy: &'static AtomicBool,
+    time_left: impl Fn() -> Duration + Send + Copy + 'static,
+    devices: impl FnOnce() -> Vec<(String, String)> + Send + 'static,
+) -> Result<Vec<(String, String)>, CommandError> {
+    run_audio_probe(
+        busy,
+        &Cancel::new(),
+        time_left,
+        "Audio input scan timed out. Check your audio devices and try again.",
+        "Could not list audio inputs. Try again.",
+        move |_| Ok(devices()),
+    )
+}
+
 #[cfg(any(feature = "audio-output", test))]
 fn probe_ic7760<Port>(
     busy: &'static AtomicBool,
@@ -914,8 +946,39 @@ fn probe_ic7760<Port>(
     frequency: impl FnOnce(Port) -> tdigi_core::Result<u64> + Send + 'static,
 ) -> Result<(u32, i64), CommandError> {
     const CONTROL_ERROR: &str = "Radio control failed. Check the CI-V port and address.";
-    const WORKER_ERROR: &str = "Could not check the IC-7760. Try again.";
+    run_audio_probe(
+        busy,
+        cancel,
+        time_left,
+        "IC-7760 check timed out. Check the audio input and CI-V port.",
+        "Could not check the IC-7760. Try again.",
+        move |check| {
+            let (rate, channels) = input_info().map_err(config_error)?;
+            if channel >= channels {
+                return Err(config_error(
+                    "Invalid audio channel. Choose a channel on this input.",
+                ));
+            }
+            check()?;
+            let port = open().map_err(|_| config_error(CONTROL_ERROR))?;
+            check()?;
+            let dial = frequency(port).map_err(|_| config_error(CONTROL_ERROR))?;
+            Ok((rate, i64::try_from(dial).map_err(config_error)?))
+        },
+    )
+}
 
+#[cfg(any(feature = "audio-output", test))]
+fn run_audio_probe<T: Send + 'static>(
+    busy: &'static AtomicBool,
+    cancel: &Cancel,
+    time_left: impl Fn() -> Duration + Send + Copy + 'static,
+    timeout: &'static str,
+    worker_error: &'static str,
+    probe: impl FnOnce(&dyn Fn() -> Result<(), CommandError>) -> Result<T, CommandError>
+    + Send
+    + 'static,
+) -> Result<T, CommandError> {
     // Close can be waiting for the configuration guard before it can cancel us.
     let remaining = move |cancel: &Cancel| {
         if cancel.is_cancelled() {
@@ -923,9 +986,7 @@ fn probe_ic7760<Port>(
         }
         let left = time_left();
         if left.is_zero() {
-            return Err(config_error(
-                "IC-7760 check timed out. Check the audio input and CI-V port.",
-            ));
+            return Err(config_error(timeout));
         }
         Ok(left)
     };
@@ -940,25 +1001,16 @@ fn probe_ic7760<Port>(
     remaining(cancel)?;
     if busy.swap(true, Ordering::AcqRel) {
         return Err(config_error(
-            "A previous IC-7760 check is still running. Try again shortly.",
+            "An audio input scan or IC-7760 check is still running. Try again shortly.",
         ));
     }
     let active = Active(busy);
     let worker_cancel = cancel.clone();
     let run = move || {
         let _active = active;
-        remaining(&worker_cancel)?;
-        let (rate, channels) = input_info().map_err(config_error)?;
-        if channel >= channels {
-            return Err(config_error(
-                "Invalid audio channel. Choose a channel on this input.",
-            ));
-        }
-        remaining(&worker_cancel)?;
-        let port = open().map_err(|_| config_error(CONTROL_ERROR))?;
-        remaining(&worker_cancel)?;
-        let dial = frequency(port).map_err(|_| config_error(CONTROL_ERROR))?;
-        Ok((rate, i64::try_from(dial).map_err(config_error)?))
+        let check = || remaining(&worker_cancel).map(|_| ());
+        check()?;
+        probe(&check)
     };
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
@@ -966,14 +1018,14 @@ fn probe_ic7760<Port>(
         .spawn(move || {
             let _ = tx.send(run());
         })
-        .map_err(|_| config_error(WORKER_ERROR))?;
+        .map_err(|_| config_error(worker_error))?;
     loop {
         let wait = remaining(cancel)?.min(Duration::from_millis(50));
         match rx.recv_timeout(wait) {
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             result => {
                 remaining(cancel)?;
-                return result.map_err(|_| config_error(WORKER_ERROR))?;
+                return result.map_err(|_| config_error(worker_error))?;
             }
         }
     }
@@ -1017,6 +1069,87 @@ mod ic7760_tests {
     use super::*;
 
     const WATCHDOG: Duration = Duration::from_secs(10);
+    const BUSY_MESSAGE: &str =
+        "An audio input scan or IC-7760 check is still running. Try again shortly.";
+
+    fn time_left(expired: &AtomicBool) -> Duration {
+        if expired.load(Ordering::Acquire) {
+            Duration::ZERO
+        } else {
+            WATCHDOG
+        }
+    }
+
+    fn wait_for_release(busy: &AtomicBool) {
+        let deadline = Instant::now() + WATCHDOG;
+        while busy.load(Ordering::Acquire) {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+    }
+
+    fn assert_scan_blocked(busy: &'static AtomicBool) {
+        let scan = scan_audio_inputs(busy, || WATCHDOG, || panic!("second scan started"));
+        assert_eq!(scan.unwrap_err().message, BUSY_MESSAGE);
+    }
+
+    #[test]
+    fn stalled_scan_rejects_scans_and_selection_until_the_late_catalog_is_discarded() {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        static EXPIRED: AtomicBool = AtomicBool::new(false);
+        let (resume, gate) = mpsc::channel();
+        let result = scan_audio_inputs(
+            &BUSY,
+            || time_left(&EXPIRED),
+            move || {
+                EXPIRED.store(true, Ordering::Release);
+                gate.recv_timeout(WATCHDOG).unwrap();
+                vec![("old".into(), "Old input".into())]
+            },
+        );
+        assert_eq!(
+            result.unwrap_err().message,
+            "Audio input scan timed out. Check your audio devices and try again."
+        );
+        for _ in 0..3 {
+            assert_scan_blocked(&BUSY);
+        }
+        let selection = probe_ic7760(
+            &BUSY,
+            &Cancel::new(),
+            || WATCHDOG,
+            0,
+            || panic!("selection probed an input during enumeration"),
+            || Ok(()),
+            |()| Ok(14_074_000),
+        );
+        assert_eq!(selection.unwrap_err().message, BUSY_MESSAGE);
+        resume.send(()).unwrap();
+        wait_for_release(&BUSY);
+        let fresh = || vec![("new".to_owned(), "New input".to_owned())];
+        assert_eq!(
+            scan_audio_inputs(&BUSY, || WATCHDOG, fresh).unwrap(),
+            fresh()
+        );
+    }
+
+    #[test]
+    fn scan_rechecks_the_deadline_before_returning_a_successful_catalog() {
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        static EXPIRED: AtomicBool = AtomicBool::new(false);
+        let result = scan_audio_inputs(
+            &BUSY,
+            || time_left(&EXPIRED),
+            || {
+                EXPIRED.store(true, Ordering::Release);
+                vec![("old".into(), "Old input".into())]
+            },
+        );
+        assert_eq!(
+            result.unwrap_err().message,
+            "Audio input scan timed out. Check your audio devices and try again."
+        );
+    }
 
     #[test]
     fn probe_preserves_input_and_radio_errors() {
@@ -1062,13 +1195,7 @@ mod ic7760_tests {
         let result = probe_ic7760(
             &BUSY,
             &Cancel::new(),
-            || {
-                if EXPIRED.load(Ordering::Acquire) {
-                    Duration::ZERO
-                } else {
-                    WATCHDOG
-                }
-            },
+            || time_left(&EXPIRED),
             0,
             move || {
                 input.send("input")?;
@@ -1099,21 +1226,15 @@ mod ic7760_tests {
             )
         };
         for _ in 0..3 {
-            assert_eq!(
-                retry().unwrap_err().message,
-                "A previous IC-7760 check is still running. Try again shortly."
-            );
+            assert_eq!(retry().unwrap_err().message, BUSY_MESSAGE);
         }
+        assert_scan_blocked(&BUSY);
         resume.send(()).unwrap();
         assert_eq!(
             trace.recv_timeout(WATCHDOG),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
-        let deadline = Instant::now() + WATCHDOG;
-        while BUSY.load(Ordering::Acquire) {
-            assert!(Instant::now() < deadline);
-            thread::yield_now();
-        }
+        wait_for_release(&BUSY);
         assert_eq!(retry().unwrap(), (96_000, 7_074_000));
     }
 

@@ -377,18 +377,14 @@ fn list_serial_ports() -> Vec<String> {
 
 #[tauri::command]
 async fn list_audio_inputs() -> Result<Vec<(String, String)>, CommandError> {
-    tauri::async_runtime::spawn_blocking(|| {
-        #[cfg(feature = "audio-output")]
-        {
-            tdigi_core::radio::audio_input::devices()
-        }
-        #[cfg(not(feature = "audio-output"))]
-        {
-            Vec::new()
-        }
-    })
-    .await
-    .map_err(|e| CommandError::new("Worker", e, None))
+    #[cfg(feature = "audio-output")]
+    {
+        tauri::async_runtime::spawn_blocking(picker::list_audio_inputs)
+            .await
+            .map_err(|e| CommandError::new("Worker", e, None))?
+    }
+    #[cfg(not(feature = "audio-output"))]
+    Ok(Vec::new())
 }
 
 #[tauri::command]

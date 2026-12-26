@@ -213,8 +213,10 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `ic7760.audio_device` | Receive audio input device. |
 | `ic7760.audio_default` | System default input device. |
 | `ic7760.audio_scan` | Refresh input devices. |
+| `ic7760.audio_scan_failed` | The input scan worker could not start or exited without a result. |
+| `ic7760.audio_scan_timeout` | Listing audio inputs exceeded the five-second deadline. |
 | `ic7760.audio_channel` | Explicit input channel index. |
-| `ic7760.probe_busy` | A previous source selection is still waiting on a native driver. |
+| `ic7760.probe_busy` | A previous audio input scan or source selection is still waiting on a native driver. |
 | `ic7760.probe_cancelled` | The picker received the existing cancellation signal during source selection. |
 | `ic7760.probe_failed` | The picker could not start its worker or the worker exited without a result. |
 | `ic7760.probe_timeout` | The audio input and radio dial check exceeded the shared five-second deadline. |
@@ -606,6 +608,8 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `ic7760.audio_device` | Audio input |
 | `ic7760.audio_rate_changed` | Audio rate changed. Select the input again. |
 | `ic7760.audio_scan` | Refresh inputs |
+| `ic7760.audio_scan_failed` | Could not list audio inputs. Try again. |
+| `ic7760.audio_scan_timeout` | Audio input scan timed out. Check your audio devices and try again. |
 | `ic7760.audio_unavailable` | Audio input unavailable. Use a build with audio support. |
 | `ic7760.baud` | Baud rate |
 | `ic7760.cli` | IC-7760 receiver |
@@ -619,7 +623,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `ic7760.no_iq_controls` | IQ controls unavailable. Tune on the radio. |
 | `ic7760.option` | Icom IC-7760 |
 | `ic7760.port` | Serial port |
-| `ic7760.probe_busy` | A previous IC-7760 check is still running. Try again shortly. |
+| `ic7760.probe_busy` | An audio input scan or IC-7760 check is still running. Try again shortly. |
 | `ic7760.probe_cancelled` | cancelled by operator |
 | `ic7760.probe_failed` | Could not check the IC-7760. Try again. |
 | `ic7760.probe_timeout` | IC-7760 check timed out. Check the audio input and CI-V port. |
