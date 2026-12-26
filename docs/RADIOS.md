@@ -83,8 +83,9 @@ For SDRplay, a user-installed SDK behind a separately installed Soapy module is 
 
 `tdigi_core::radio::ic705::Ic705` implements `RigControl`, `ReceiverControl`
 and `MeterControl`. It appears in `registry::control_manifests()` as `ic705`.
-Use the CI-V serial port (USB A), the station's baud setting and the configured
-radio address. The default is `A4` and TDIGI uses controller `E0`.
+Use a micro-USB data cable and the radio's CI-V serial port (USB A).
+With Icom's driver it is named `IC-705 Serial Port A (CI-V)`. The default
+radio address is `A4` and TDIGI uses controller `E0`.
 See [Icom's CI-V guide](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf)
 and [USB and CI-V settings](https://www.icomeurope.com/wp-content/uploads/2024/06/IC-705_ENG_IM_Basic_7.pdf#page=69).
 
@@ -95,12 +96,15 @@ mapping transmit or keying to USB A's DTR or RTS. [Linux can briefly
 assert DTR](https://docs.rs/serialport/4.10.1/src/serialport/lib.rs.html#404-411)
 even when the application requests it off at open.
 
-After checking those settings, use the read-only example to compare the
-selected VFO with the front panel. Set `CIV_PORT` to the serial port path
-and `CIV_BAUD` to the matching decimal baud rate. Leave the VFO unchanged
-until all three queries finish.
+After checking those settings, close other CI-V programs and put the radio
+in VFO receive mode. Set `CIV_PORT` to the serial port path. The example
+uses [19,200 baud on the host](https://github.com/Hamlib/Hamlib/blob/ba5c3640c8b7873217517c6d4da6d0c1e0828883/rigs/icom/ic705.c#L305-L310).
+The [IC-705 has no matching CI-V baud setting](https://www.icomeurope.com/wp-content/uploads/2022/12/RS-BA1_Ver2_ENG_IM_4.pdf#page=14)
+to change on the radio. Compare the result with the front panel and leave
+the VFO unchanged until all three read-only queries finish.
 
 ```sh
+CIV_BAUD=19200
 cargo run --locked -p tdigi-core --example ic705-read -- "$CIV_PORT" "$CIV_BAUD"
 ```
 
