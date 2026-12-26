@@ -181,25 +181,6 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
     PendingInput::reserve(device_id, &Cancel::new())?.open(channels)
 }
 
-// Reserve CPAL's positional and named ALSA aliases together before calling
-// the driver. Keep the original ID for device selection.
-fn alsa_opening_key(name: &str) -> String {
-    if name == "default" {
-        return name.to_owned();
-    }
-    if let Some((pcm, args)) = name.split_once(':') {
-        let (card, dev) = args.split_once(',').unwrap_or((args, "0"));
-        if !card.contains('=') {
-            if let Ok(dev) = dev.trim().parse::<u32>() {
-                return format!("alsa:{pcm}:CARD={},DEV={dev}", card.trim());
-            }
-        } else if !args.contains(',') {
-            return format!("alsa:{name},DEV=0");
-        }
-    }
-    format!("alsa:{name}")
-}
-
 pub(super) struct PendingInput {
     device_id: String,
     opening: Opening,
@@ -306,7 +287,62 @@ impl PendingInput {
 #[derive(Clone, Eq, PartialEq)]
 enum Device {
     Input(String),
+    Alsa {
+        pcm: String,
+        card: Option<String>,
+        device: Option<u32>,
+    },
     Serial(std::path::PathBuf),
+}
+
+impl Device {
+    fn alsa(name: &str) -> Self {
+        let (pcm, args) = name.split_once(':').unwrap_or((name, ""));
+        if pcm == "default" {
+            return Self::Input("default".into());
+        }
+        // CPAL exposes both paths to each physical input. Custom plugins can
+        // put DEV before CARD, so only hw and plughw have a known order.
+        let hardware = matches!(pcm, "hw" | "plughw");
+        let (mut card, mut device) = (None, None);
+        for (index, arg) in args.split(',').enumerate() {
+            let arg = arg.trim();
+            match arg.split_once('=') {
+                Some(("CARD", value)) => card = Some(value.trim()),
+                Some(("DEV", value)) => device = Some(value.trim()),
+                None if hardware && index == 0 => card = Some(arg),
+                None if hardware && index == 1 => device = Some(arg),
+                _ => {}
+            }
+        }
+        // Device discovery itself may block. Reserve ambiguous hints before
+        // discovery, including omitted defaults and possible octal numbers.
+        let card = card.filter(|s| !s.is_empty());
+        let device = device.and_then(|s| s.parse::<u32>().ok().filter(|n| n.to_string() == s));
+        Self::Alsa {
+            pcm: if hardware { "hw" } else { pcm }.into(),
+            card: card.map(str::to_owned),
+            device,
+        }
+    }
+
+    fn conflicts(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Alsa { pcm, card, device },
+                Self::Alsa {
+                    pcm: other_pcm,
+                    card: other_card,
+                    device: other_device,
+                },
+            ) => {
+                pcm == other_pcm
+                    && (card.is_none() || other_card.is_none() || card == other_card)
+                    && (device.is_none() || other_device.is_none() || device == other_device)
+            }
+            _ => self == other,
+        }
+    }
 }
 
 static STARTING: Mutex<Vec<(Device, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
@@ -362,7 +398,7 @@ impl Startup {
             if remaining.is_zero() {
                 return Err(mpsc::RecvTimeoutError::Timeout.into());
             }
-            let Some((_, failed)) = active.iter().find(|(other, _)| *other == device) else {
+            let Some((_, failed)) = active.iter().find(|(other, _)| device.conflicts(other)) else {
                 let failed = Arc::new(AtomicBool::new(false));
                 active.push((device.clone(), failed.clone()));
                 return Ok(Opening { device, failed });
@@ -379,12 +415,11 @@ impl Startup {
     }
 
     fn reserve_input(&self, device_id: &str) -> Result<Opening> {
-        let key = match device_id.split_once(':') {
-            Some((host, name)) if host.eq_ignore_ascii_case("alsa") => alsa_opening_key(name),
-            Some((host, name)) => format!("{}:{name}", host.to_ascii_lowercase()),
-            None => device_id.to_owned(),
-        };
-        self.reserve(Device::Input(key))
+        self.reserve(match device_id.split_once(':') {
+            Some((host, name)) if host.eq_ignore_ascii_case("alsa") => Device::alsa(name),
+            Some((host, name)) => Device::Input(format!("{}:{name}", host.to_ascii_lowercase())),
+            None => Device::Input(device_id.to_owned()),
+        })
     }
 
     pub(super) fn reserve_serial(&self, path: &str) -> Result<Opening> {
@@ -680,6 +715,88 @@ mod tests {
         assert_eq!(retry.join().unwrap().unwrap().0, 48_000);
     }
 
+    fn assert_input_busy(alias: &str) {
+        let retry = Startup::new(
+            &Cancel::new(),
+            Some(Instant::now() + Duration::from_millis(10)),
+        );
+        let blocked = retry.reserve_input(alias).err().expect(alias);
+        assert_eq!(
+            blocked.downcast_ref::<mpsc::RecvTimeoutError>(),
+            Some(&mpsc::RecvTimeoutError::Timeout)
+        );
+    }
+
+    #[test]
+    fn audio_startup_custom_pcm_can_take_device_before_card() {
+        let startup = Startup::new(&Cancel::new(), None);
+        let named = "alsa:radio:CARD=CODEC,DEV=1";
+        let positional = "ALSA:radio:1,CODEC";
+        for (first, retry) in [(named, positional), (positional, named)] {
+            let held = startup.reserve_input(first).unwrap();
+            let _other = startup.reserve_input("alsa:radio2:1,CODEC").unwrap();
+            assert_input_busy(retry);
+            drop(held);
+            let _reopened = startup.reserve_input(retry).unwrap();
+        }
+    }
+
+    #[test]
+    fn audio_startup_hardware_aliases_share_only_the_matching_input() {
+        let startup = Startup::new(&Cancel::new(), None);
+        let direct = "alsa:hw:97,0";
+        let converted = "alsa:plughw:CARD=97,DEV=0";
+        for (first, retry) in [(direct, converted), (converted, direct)] {
+            let held = startup.reserve_input(first).unwrap();
+            let _device = startup.reserve_input("alsa:plughw:97,1").unwrap();
+            let _card = startup.reserve_input("alsa:hw:197,0").unwrap();
+            assert_input_busy(retry);
+            assert_input_busy("alsa:hw:DEV=0,CARD=97");
+            assert_input_busy("alsa:plughw:97");
+            drop(held);
+            let _opened = startup.reserve_input(retry).unwrap();
+        }
+    }
+
+    #[test]
+    fn audio_startup_custom_pcm_keeps_explicit_endpoints_independent() {
+        let startup = Startup::new(&Cancel::new(), None);
+        let _held = startup.reserve_input("alsa:dsnoop:CARD=RX,DEV=1").unwrap();
+        let independent = Startup::new(
+            &Cancel::new(),
+            Some(Instant::now() + Duration::from_secs(1)),
+        );
+        let _device = independent
+            .reserve_input("alsa:dsnoop:CARD=RX,DEV=2")
+            .unwrap();
+        let _card = independent
+            .reserve_input("alsa:dsnoop:CARD=TX,DEV=1")
+            .unwrap();
+        assert_input_busy("alsa:dsnoop:DEV=1,CARD=RX");
+        assert_input_busy("alsa:dsnoop:CARD=RX");
+        assert_input_busy("alsa:dsnoop:1,RX");
+    }
+
+    #[test]
+    fn audio_startup_ambiguous_alsa_numbers_wait_for_the_card() {
+        let startup = Startup::new(&Cancel::new(), None);
+        for hint in [
+            "alsa:hw:CARD=RX_ALIAS",
+            "alsa:hw:RX_ALIAS,010",
+            "alsa:hw:CARD=RX_ALIAS,DEV=010",
+        ] {
+            let _held = startup.reserve_input(hint).unwrap();
+            let _other = startup.reserve_input("alsa:hw:RX_ALIAS2,8").unwrap();
+            for alias in [
+                "alsa:hw:RX_ALIAS,0",
+                "alsa:hw:RX_ALIAS,8",
+                "alsa:plughw:CARD=RX_ALIAS,DEV=10",
+            ] {
+                assert_input_busy(alias);
+            }
+        }
+    }
+
     #[test]
     fn audio_startup_alias_cannot_bypass_a_blocked_alsa_input() {
         let startup = Startup::new(&Cancel::new(), None);
@@ -694,15 +811,7 @@ mod tests {
             "alsa:hw:USB, 000",
             "alsa:hw:CARD=USB",
         ] {
-            let retry = Startup::new(
-                &Cancel::new(),
-                Some(Instant::now() + Duration::from_millis(10)),
-            );
-            let blocked = retry.reserve_input(alias).err().expect(alias);
-            assert_eq!(
-                blocked.downcast_ref::<mpsc::RecvTimeoutError>(),
-                Some(&mpsc::RecvTimeoutError::Timeout)
-            );
+            assert_input_busy(alias);
         }
         drop(held);
         let _reopened = startup.reserve_input("ALSA:hw:USB,0").unwrap();
