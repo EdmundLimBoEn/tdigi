@@ -1,5 +1,5 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{path::PathBuf, process::ExitCode};
+use std::{io::Write, path::PathBuf, process::ExitCode};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
@@ -9,6 +9,8 @@ use tdigi_core::{
     reporter::parse_message,
     source::{Gain, ReceiverProfile, RtlConfig},
 };
+
+mod spectrum;
 
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
@@ -29,6 +31,8 @@ enum Command {
 enum M1 {
     Replay(Replay),
     Live(Live),
+    /// Export peak levels for each spectrum bin in an IQ recording as CSV
+    Spectrum(spectrum::Options),
 }
 
 #[derive(Args)]
@@ -296,6 +300,7 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
     let (disabled, dx_enabled, own_grid) = match &command {
+        M1::Spectrum(args) => return args.run(),
         M1::Replay(args) => (
             &args.common.disable_modes,
             args.common.dx_info,
@@ -372,6 +377,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             (config, jt9, true)
         }
+        M1::Spectrum(_) => unreachable!("spectrum returns before receiver setup"),
     };
     config
         .slices
@@ -519,7 +525,7 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("tdigi: {error}");
+            let _ = writeln!(std::io::stderr().lock(), "tdigi: {error}");
             ExitCode::FAILURE
         }
     }
