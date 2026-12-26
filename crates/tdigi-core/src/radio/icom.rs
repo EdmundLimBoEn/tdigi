@@ -236,11 +236,19 @@ impl<T: Transport> Bus<T> {
 
     /// Read unsolicited CI-V traffic while no command is in flight.
     pub fn poll_broadcast(&mut self, deadline: Instant) -> Result<Option<Frame>> {
+        self.poll_with_clock(deadline, Instant::now)
+    }
+
+    fn poll_with_clock(
+        &mut self,
+        deadline: Instant,
+        now: impl Fn() -> Instant,
+    ) -> Result<Option<Frame>> {
         self.session.ensure_ready()?;
         if let Some(frame) = self.broadcasts.pop_front() {
             return Ok(Some(frame));
         }
-        while Instant::now() < deadline {
+        while now() < deadline {
             let Some(byte) = self
                 .transport
                 .read_byte(deadline)
@@ -249,6 +257,10 @@ impl<T: Transport> Bus<T> {
                 continue;
             };
             match self.parser.push(byte) {
+                Some(Parsed::Frame(frame)) if now() >= deadline => {
+                    self.queue(frame);
+                    return Ok(None);
+                }
                 Some(Parsed::Frame(frame)) => return Ok(Some(frame)),
                 Some(Parsed::Collision) => {
                     self.session.collision();
@@ -499,6 +511,68 @@ mod tests {
             assert_eq!(bus.parser.push(byte), None);
         }
         bus
+    }
+
+    #[test]
+    fn broadcast_completion_at_or_after_deadline_defers_the_frame_once() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct Stream<'a> {
+            bytes: std::vec::IntoIter<u8>,
+            complete: &'a AtomicBool,
+        }
+
+        impl Transport for Stream<'_> {
+            fn read_byte(&mut self, _: Instant) -> Result<Option<u8>> {
+                let byte = self.bytes.next().expect("no second frame on the wire");
+                if byte == 0xfd {
+                    self.complete.store(true, Ordering::Relaxed);
+                }
+                Ok(Some(byte))
+            }
+
+            fn write_frame(&mut self, _: &[u8], _: Instant) -> Result<()> {
+                panic!("polling must not write")
+            }
+        }
+
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(1);
+        for address in [0xa4, 0xb2] {
+            for finish in [
+                deadline - Duration::from_nanos(1),
+                deadline,
+                deadline + Duration::from_nanos(1),
+            ] {
+                let complete = AtomicBool::new(false);
+                let bytes = vec![0xfe, 0xfe, 0, address, 0, 0, 0x40, 0x07, 0x14, 0, 0xfd];
+                let mut bus = Bus::new(
+                    Stream {
+                        bytes: bytes.into_iter(),
+                        complete: &complete,
+                    },
+                    address,
+                );
+                let received = bus
+                    .poll_with_clock(deadline, || {
+                        if complete.load(Ordering::Relaxed) {
+                            finish
+                        } else {
+                            start
+                        }
+                    })
+                    .unwrap();
+                let frame = if finish < deadline {
+                    received.unwrap()
+                } else {
+                    assert_eq!(received, None);
+                    bus.poll_broadcast(start).unwrap().unwrap()
+                };
+                assert_eq!((frame.to, frame.from), (0, address));
+                assert_eq!(frame.body, [0, 0, 0x40, 0x07, 0x14, 0]);
+                assert_eq!(bus.next_broadcast(), None);
+            }
+        }
     }
 
     #[test]

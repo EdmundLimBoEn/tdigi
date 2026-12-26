@@ -146,6 +146,8 @@ impl<T: Transport> Ic705<T> {
         self.bus.next_broadcast()
     }
 
+    /// Return queued traffic immediately. If a new frame finishes at or after
+    /// the deadline, keep it for the next poll and return `None`.
     pub fn poll_broadcast(&mut self, deadline: Instant) -> Result<Option<Frame>> {
         self.bus.poll_broadcast(deadline)
     }

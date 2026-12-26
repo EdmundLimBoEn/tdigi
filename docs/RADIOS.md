@@ -98,7 +98,7 @@ even when the application requests it off at open.
 
 After checking those settings, close other CI-V programs and put the radio
 in VFO receive mode. Set `CIV_PORT` to the serial port path. The example
-uses [19,200 baud on the host](https://github.com/Hamlib/Hamlib/blob/ba5c3640c8b7873217517c6d4da6d0c1e0828883/rigs/icom/ic705.c#L305-L310).
+uses [19,200 baud on the host](https://github.com/Hamlib/Hamlib/blob/ba5c3640c8b7873217517c6d4da6d0c1e0828883/rigs/icom/ic705.c#L317-L321).
 The [IC-705 has no matching CI-V baud setting](https://www.icomeurope.com/wp-content/uploads/2022/12/RS-BA1_Ver2_ENG_IM_4.pdf#page=14)
 to change on the radio. Compare the result with the front panel and leave
 the VFO unchanged until all three read-only queries finish.
@@ -113,7 +113,11 @@ For a nondefault radio address, append its two hex digits without a
 `IC-705 selected VFO: 14074000 Hz USB DATA on FIL1`. The example sends
 [the transceiver ID query](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf#page=6)
 (`19 00`) first. It expects `A4` in the reply data even when the radio
-uses a custom address. This follows [Hamlib's model lookup](https://github.com/Hamlib/Hamlib/blob/ba5c3640c8b7873217517c6d4da6d0c1e0828883/rigs/icom/icom.c#L9731-L9749).
+uses a custom address. TDIGI follows [Hamlib's convention for a successful
+ID reply](https://github.com/Hamlib/Hamlib/blob/ba5c3640c8b7873217517c6d4da6d0c1e0828883/rigs/icom/icom.c#L10392-L10411)
+and compares the returned ID with the
+[IC-705 default address](https://github.com/Hamlib/Hamlib/blob/ba5c3640c8b7873217517c6d4da6d0c1e0828883/rigs/icom/ic705.c#L173-L176).
+Hamlib's generic lookup table at that revision omits the IC-705.
 It then reads mode and frequency. A failed check exits without printing
 a reading. No command changes the dial or requests PTT.
 
