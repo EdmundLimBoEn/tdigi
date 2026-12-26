@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent
 LOCK = json.loads((ROOT / "inputs.lock.json").read_text())
 BASE = "https://sourceforge.net/projects/wsjt-x-improved/files/WS_v3.2.0/"
 RANGE_TIMEOUT = 15
+STREAM_TIMEOUT = 90
 
 
 def digest(path):
@@ -171,11 +172,11 @@ def fetch(cache, key, local=None):
                 return accept(url, "via ranges from")
         headers_path = part.parent / "stream.headers"
 
-        def stream(url, timeout):
+        def stream(url, timeout, *options):
             return subprocess.run(
                 ["curl", "-q", "--fail", "--location", "--connect-timeout", "15",
                  "--max-time", str(timeout), "--continue-at", "-", "--output", str(part),
-                 "--dump-header", str(headers_path), url],
+                 "--dump-header", str(headers_path), *options, url],
                 stdout=sys.stderr,
             ).returncode
 
@@ -186,7 +187,7 @@ def fetch(cache, key, local=None):
             part.unlink(missing_ok=True)
             for _attempt in range(2):
                 start = part.stat().st_size if part.exists() else 0
-                code = stream(url, 90)
+                code = stream(url, STREAM_TIMEOUT)
                 if verify(part, item):
                     return accept(url, "from")
                 if code == 22:
@@ -204,12 +205,13 @@ def fetch(cache, key, local=None):
 
         # Multiple mirrors can redirect to the same host. Give it one
         # recovery window only after every immediate alternative has failed.
-        deadline = monotonic() + 120
+        recovery_start = monotonic()
+        deadline = recovery_start + 120
         for ready, url in sorted(retries):
             if ready >= deadline - 1:
                 break
             sleep(max(0, ready - monotonic()))
-            timeout = min(90, int(deadline - monotonic()))
+            timeout = min(STREAM_TIMEOUT, int(deadline - monotonic()))
             if timeout < 1:
                 break
             part.unlink(missing_ok=True)
@@ -217,13 +219,18 @@ def fetch(cache, key, local=None):
             if verify(part, item):
                 return accept(url, "from")
         # A slow resume must not starve a mirror that has asked us to retry.
-        remaining = int(deadline - monotonic())
-        if best is not None and remaining > 0:
-            _, url = best
-            saved.replace(part)
-            stream(url, remaining)
-            if verify(part, item):
-                return accept(url, "from")
+        if best is not None:
+            size, url = best
+            # If two attempts got at least halfway, the same time again can
+            # finish at the observed rate. Delayed HTTP retries count against it.
+            if 2 * size >= item["bytes"]:
+                deadline = recovery_start + 2 * STREAM_TIMEOUT
+            remaining = int(deadline - monotonic())
+            if remaining > 0:
+                saved.replace(part)
+                stream(url, remaining, "--speed-time", "30", "--speed-limit", "1024")
+                if verify(part, item):
+                    return accept(url, "from")
         raise RuntimeError(f"Unable to download verified WS input {key}")
 
 

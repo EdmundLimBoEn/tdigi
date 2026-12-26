@@ -91,6 +91,37 @@ class RangeDownloadTest(unittest.TestCase):
                     server.shutdown()
                     worker.join()
 
+    def test_steady_stream_can_finish_after_two_timeouts(self):
+        # The CI runner kept downloading, but needed over five minutes for the input.
+        data = bytes(range(256)) * 4096
+        item = {"file": "input", "path": "fixture", "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest()}
+        elapsed = 0
+
+        def transfer(command, **_kwargs):
+            nonlocal elapsed
+            if not command[-1].endswith("/download"):
+                return subprocess.CompletedProcess(command, 7)
+            path = Path(command[command.index("--output") + 1])
+            start = path.stat().st_size if path.exists() and "--continue-at" in command else 0
+            seconds = int(command[command.index("--max-time") + 1])
+            block = data[start:start + seconds * 3072]
+            with path.open("ab" if start else "wb") as output:
+                output.write(block)
+            elapsed += len(block) / 3072
+            return subprocess.CompletedProcess(command, 0 if start + len(block) == len(data) else 28)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(fetch, "LOCK", {"fixture": item}),
+            patch.object(fetch, "range_download", return_value=False),
+            patch.object(fetch, "monotonic", lambda: elapsed),
+            patch.object(subprocess, "run", transfer),
+        ):
+            dest = fetch.fetch(Path(tmp), "fixture")
+            self.assertEqual(dest.read_bytes(), data)
+            self.assertLessEqual(elapsed, 360)
+
     def test_resume_the_largest_partial_after_trying_every_mirror(self):
         data = bytes(range(256)) * 4
         requests = []
