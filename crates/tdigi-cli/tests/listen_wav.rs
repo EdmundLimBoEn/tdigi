@@ -412,7 +412,9 @@ fn interruption_and_whole_sample_truncation_discard_in_progress_audio() {
             input.set_len(0).unwrap();
             "IQ file ended earlier than expected"
         };
-        failure(&child.wait_with_output().unwrap(), message);
+        let output = child.wait_with_output().unwrap();
+        failure(&output, message);
+        assert_eq!(output.status.code(), Some(1));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

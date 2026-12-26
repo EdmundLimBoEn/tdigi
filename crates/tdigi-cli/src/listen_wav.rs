@@ -115,9 +115,7 @@ impl Options {
             write_audio(&mut sink, &dsp.push(&block.samples)?, &mut remaining)?;
         }
         // FileSource also signals cancellation with end of input.
-        if cancel.is_cancelled() {
-            return Err(Cancelled.into());
-        }
+        check_export(&cancel)?;
         if read != source.sample_count() {
             return Err("IQ file ended earlier than expected".into());
         }
@@ -127,12 +125,18 @@ impl Options {
         }
         sink.finish()?;
         temp.as_file().sync_all()?;
-        if cancel.is_cancelled() {
-            return Err(Cancelled.into());
-        }
+        check_export(&cancel)?;
         temp.persist_noclobber(self.output)?;
         Ok(())
     }
+}
+
+fn check_export(cancel: &Cancel) -> std::io::Result<()> {
+    if cancel.is_cancelled() {
+        // Stopping reception can succeed. An interrupted export has no output file.
+        return Err(std::io::Error::new(ErrorKind::Interrupted, Cancelled));
+    }
+    Ok(())
 }
 
 fn output_frames(source: &FileSource) -> Result<u64> {
