@@ -91,36 +91,53 @@ class RangeDownloadTest(unittest.TestCase):
                     server.shutdown()
                     worker.join()
 
-    def test_steady_stream_can_finish_after_two_timeouts(self):
-        # The CI runner kept downloading, but needed over five minutes for the input.
+    def test_slow_stream_reuses_only_unspent_mirror_time(self):
         data = bytes(range(256)) * 4096
         item = {"file": "input", "path": "fixture", "bytes": len(data),
                 "sha256": hashlib.sha256(data).hexdigest()}
-        elapsed = 0
+
+        def wait(seconds):
+            nonlocal elapsed
+            elapsed += seconds
 
         def transfer(command, **_kwargs):
-            nonlocal elapsed
             if not command[-1].endswith("/download"):
-                return subprocess.CompletedProcess(command, 7)
+                if case == "unavailable":
+                    headers = Path(command[command.index("--dump-header") + 1])
+                    headers.write_bytes(b"HTTP/1.1 503 Service Unavailable\r\n\r\n")
+                    return subprocess.CompletedProcess(command, 22)
+                if case == "steady":
+                    return subprocess.CompletedProcess(command, 7)
             path = Path(command[command.index("--output") + 1])
             start = path.stat().st_size if path.exists() and "--continue-at" in command else 0
             seconds = int(command[command.index("--max-time") + 1])
-            block = data[start:start + seconds * 3072]
+            # On CI the resumed body sometimes arrived more slowly than the first.
+            rate = (2200 if start else 4300) if case == "unavailable" else 3072
+            block = data[start:start + seconds * rate]
             with path.open("ab" if start else "wb") as output:
                 output.write(block)
-            elapsed += len(block) / 3072
+            wait(len(block) / rate)
             return subprocess.CompletedProcess(command, 0 if start + len(block) == len(data) else 28)
 
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.object(fetch, "LOCK", {"fixture": item}),
-            patch.object(fetch, "range_download", return_value=False),
-            patch.object(fetch, "monotonic", lambda: elapsed),
-            patch.object(subprocess, "run", transfer),
-        ):
-            dest = fetch.fetch(Path(tmp), "fixture")
-            self.assertEqual(dest.read_bytes(), data)
-            self.assertLessEqual(elapsed, 360)
+        for case in ("steady", "unavailable", "all slow"):
+            elapsed = 0
+            with (
+                self.subTest(case=case),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(fetch, "LOCK", {"fixture": item}),
+                patch.object(fetch, "range_download", return_value=False),
+                patch.object(fetch, "monotonic", lambda: elapsed),
+                patch.object(fetch, "sleep", wait),
+                patch.object(subprocess, "run", transfer),
+            ):
+                cache = Path(tmp)
+                if case == "all slow":
+                    with self.assertRaisesRegex(RuntimeError, "Unable to download verified"):
+                        fetch.fetch(cache, "fixture")
+                    self.assertFalse(any(p.is_file() for p in cache.rglob("*")))
+                else:
+                    self.assertEqual(fetch.fetch(cache, "fixture").read_bytes(), data)
+                self.assertLessEqual(elapsed, 4 * 2 * 90 + 120)
 
     def test_resume_the_largest_partial_after_trying_every_mirror(self):
         data = bytes(range(256)) * 4

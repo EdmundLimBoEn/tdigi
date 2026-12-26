@@ -180,12 +180,16 @@ def fetch(cache, key, local=None):
                 stdout=sys.stderr,
             ).returncode
 
+        attempts = 2
+        mirror_budget = attempts * STREAM_TIMEOUT
+        retry_budget = 120
+        stream_deadline = monotonic() + len(mirrors) * mirror_budget + retry_budget
         retries = []
         saved = part.with_name("best.part")
         best = None
         for url in mirrors:
             part.unlink(missing_ok=True)
-            for _attempt in range(2):
+            for _attempt in range(attempts):
                 start = part.stat().st_size if part.exists() else 0
                 code = stream(url, STREAM_TIMEOUT)
                 if verify(part, item):
@@ -205,8 +209,7 @@ def fetch(cache, key, local=None):
 
         # Multiple mirrors can redirect to the same host. Give it one
         # recovery window only after every immediate alternative has failed.
-        recovery_start = monotonic()
-        deadline = recovery_start + 120
+        deadline = min(stream_deadline, monotonic() + retry_budget)
         for ready, url in sorted(retries):
             if ready >= deadline - 1:
                 break
@@ -221,10 +224,10 @@ def fetch(cache, key, local=None):
         # A slow resume must not starve a mirror that has asked us to retry.
         if best is not None:
             size, url = best
-            # If two attempts got at least halfway, the same time again can
-            # finish at the observed rate. Delayed HTTP retries count against it.
+            # Spend at most one mirror's unused time on a working stream.
+            # Keep the total request budget even if every mirror was slow.
             if 2 * size >= item["bytes"]:
-                deadline = recovery_start + 2 * STREAM_TIMEOUT
+                deadline = min(stream_deadline, deadline + mirror_budget)
             remaining = int(deadline - monotonic())
             if remaining > 0:
                 saved.replace(part)
