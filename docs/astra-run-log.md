@@ -46,9 +46,9 @@ and pin the exact revisions tested.
 
 ### Hosted checks
 
-At 14:02 UTC on 26 December, 165 of the 197 code PRs through #249
-had passed, 30 had a failed job and two were still running (#83 and
-#248). Eight branches had simulator failures, nineteen had incomplete
+At 14:53 UTC on 26 December, 164 of the 198 code PRs through #250
+had passed, 32 had at least one failed job and #147 and #202 were
+still running. Seven branches had simulator failures, 22 had incomplete
 WS downloads, two had Qt download failures and one stopped retrieving
 an Alpine recipe. #52 at `1b20021c`, #231 at
 `10c587c3` and #118 at `ec2f91e2` each passed all ten jobs.
@@ -111,6 +111,13 @@ an Alpine recipe. #52 at `1b20021c`, #231 at
   while downloading an Alpine recipe file, the specific failure
   exercised by #230. [Arch on the log branch](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51957475562/job/160643071070) at `58b95581`
   stopped at the KDE Qt WebSockets download with HTTP 403.
+- Both WS attempts timed out on #83 ([macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51957219696/job/160642168853)
+  and [AppImage](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51957219656/job/160642168348)) and #248
+  ([macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51956768759/job/160640762595) and
+  [AppImage](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51956768796/job/160640763174)).
+  [#250 on macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51962354816/job/160658266764) received 21,428,920 bytes
+  of 80,018,734 before the first timeout and 24,367,080 more before
+  the second. #118 addresses this interrupted transfer pattern.
 
 On the log branch at `1354ed77`, [Arch](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51923774108/job/160537048007)
 stopped at KDE’s HTTP 403 and [macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51923774088/job/160536956545)
@@ -149,17 +156,18 @@ The remaining entries document simulator failures and earlier packaging incident
   regression reproduced this failure before any runtime source pack
   was created.
 
-### Reproducing the 190 code revisions through #242
+### Reproducing the 198 code PRs through #250
 
-These 14 sets cover each Astra code PR from #52 through #242 once.
-#210 belongs to a separate series. The entries below pin the revisions
-from 26 December, so later updates to those PRs do not change the trial.
-For the extra set `02b`, I also included the simulator correction in #56.
+The first 14 sets cover #52 through #242 once, excluding the separate
+series in #210. Sets `15` to `18` add #243 through #250 and include
+newer revisions of #52, #69, #83, #147 and #202. The entries below pin
+the revisions from 26 December, so later updates to those PRs do not
+change the trial. Set `02b` adds the simulator correction in #56.
 
 I used [the checker from #218](https://github.com/EdmundLimBoEn/tdigi/pull/218)
 to apply each set in both orders to separate copies of `7a47238`.
-For this comparison I replaced Cargo with a file comparator. All 30 trees
-matched the expected contents and executable bits, covering 10,808 file
+For this comparison I replaced Cargo with a file comparator. All 38 trees
+matched the expected contents and executable bits, covering 13,680 file
 comparisons. The comparison excluded Git metadata and generated Tauri
 schemas in two previously built copies. Building and running the sets is
 a separate check.
@@ -275,6 +283,18 @@ tdigi_check_set() {
     ) ;;
     14) tips=(
       239=7abfdfc9a170 240=afefba567b1a 241=80a26a6dcff6 242=686d48bb0dc4
+    ) ;;
+    15) tips=(
+      243=a0bd894ce265 245=f880dd5247d7 246=689745912a87
+    ) ;;
+    16) tips=(
+      52=a8e94d77e595 69=00fc85c7539b 244=df91d0d1aaef 248=c31e3d56d92c
+    ) ;;
+    17) tips=(
+      83=543b1cf31794 202=f624d67987f8 247=32a6800fbc4b 250=351f6684f716
+    ) ;;
+    18) tips=(
+      147=3ac0966ec342 249=16f64aa5577a
     ) ;;
     *) return 2 ;;
   esac
@@ -697,7 +717,7 @@ checks. No PRs have been merged.
 #### File conflicts in the published branches
 
 Checked 19,503 pairs across the 198 code PRs through #250 on 26 December.
-Git reported 500 conflicting pairs. Only documentation conflicted in 31.
+Git reported 501 conflicting pairs. Only documentation conflicted in 31.
 The table lists each pair against every affected file. Changes in disjoint
 paths were skipped. A clean text result still needs a build and a behavior
 check. This used temporary Git objects and left all branches unchanged.
@@ -744,7 +764,7 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-core/src/session/monitor_tests.rs` | #63 + #211, #98 + #240, #112 + #125 |
 | `crates/tdigi-core/src/settings.rs` | #70 + #78, #70 + #167, #70 + #179, #70 + #191, #70 + #204, #70 + #221, #78 + #165, #78 + #167, #78 + #179, #78 + #204, #78 + #221, #100 + #190, #149 + #221, #165 + #167, #167 + #179, #167 + #190, #167 + #191, #167 + #204, #167 + #221, #179 + #190, #179 + #191, #179 + #204, #179 + #207, #179 + #221, #190 + #191, #190 + #204, #191 + #204 |
 | `crates/tdigi-core/src/slot.rs` | #65 + #129 |
-| `crates/tdigi-core/src/source.rs` | #59 + #65, #59 + #130, #65 + #128 |
+| `crates/tdigi-core/src/source.rs` | #59 + #65, #59 + #130, #65 + #119, #65 + #128 |
 | `crates/tdigi-core/src/source/kiwi.rs` | #59 + #80, #74 + #196, #80 + #224, #178 + #183, #183 + #224, #224 + #232 |
 | `crates/tdigi-core/src/source/multi_kiwi.rs` | #63 + #174, #70 + #180, #70 + #217, #74 + #80, #77 + #179, #77 + #180, #77 + #217, #148 + #179, #152 + #179, #174 + #217, #175 + #217, #179 + #180, #180 + #217 |
 | `crates/tdigi-core/src/source/multi_kiwi/tests.rs` | #63 + #175, #74 + #80, #74 + #217, #77 + #80, #77 + #174, #77 + #180, #174 + #180 |
@@ -901,7 +921,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#116 Short CW replay endings](https://github.com/EdmundLimBoEn/tdigi/pull/116) | `7a47238` | 375 | 311 / 63 / 383 | Recovered all 484 CLI cases. A separate timing sweep missed four complete ET endings, with zero wrong decodes and all 3,784 short gaps silent. |
 | [#117 WSJT-X mapped addresses](https://github.com/EdmundLimBoEn/tdigi/pull/117) | `7a47238` | 372 | 307 / 64 / 380 | Four loopback address forms delivered the expected packets. Checked TTL 7 and multicast loopback without sending to a group. |
 | [#118 WS source recovery](https://github.com/EdmundLimBoEn/tdigi/pull/118) | `7a47238` | 370 | 306 / 63 / 378 | Six real-curl replays of stalled WS transfers finished and verified the complete file, receipt and warm cache. Checked 5,013 header cases on two Python versions. |
-| [#119 CLI Listen WAV export](https://github.com/EdmundLimBoEn/tdigi/pull/119) | `7a47238` | 384 | 320 / 63 / 392 | All six modes in both formats. 190 AM/NFM cases and 32 RF limits. Cancelled exports failed without leaving files on their own and with #160. |
+| [#119 CLI Listen WAV export](https://github.com/EdmundLimBoEn/tdigi/pull/119) | `7a47238` | 387 | 323 / 63 / 395 | 105 filter and WAV checks, eight mid-read input length changes and 16 output or cancellation controls passed. Six modes, no hardware. |
 | [#120 WSJT-X client IDs](https://github.com/EdmundLimBoEn/tdigi/pull/120) | `7a47238` | 372 | 307 / 64 / 380 | Rust and JavaScript agreed on 2,264 inputs. Qt preserved all 2,622 base and secondary IDs derived from accepted values. |
 | [#121 KiwiSDR confidence upgrades](https://github.com/EdmundLimBoEn/tdigi/pull/121) | `7a47238` | 371 | 307 / 63 / 379 | Two loopback receivers reproduced suppression of a confident FT4 reply. Opposite order, equal confidence and a unique final decode passed. |
 | [#122 Rigctld reply boundaries](https://github.com/EdmundLimBoEn/tdigi/pull/122) | `7a47238` | 372 | 308 / 63 / 380 | A mixed reply left 15,000 Hz in the socket as the next dial. All 888 follow-up reads and 1,000 dummy-daemon state reads passed. |
@@ -3242,7 +3262,9 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, combined verification.** A private integration copy through the CLI filter work passed 1,059 debug tests, 884 non-desktop release tests, 148 desktop release tests, 1,070 full release tests with SoapySDR, 120 JavaScript tests and all five strict Clippy checks. Separately ran 17 QRZ tests, 89 radio and decoder checks, the Hamlib dummy, an IC-705 serial fixture and the simulated receiver band test. The source comparison was clean after testing. This copy preceded the latest device selection changes. No combined commit or PR.
 - **26 Dec, shared input after cancellation.** #147 at `3ac0966e` covers two additional paths to the same physical input. Custom ALSA plugins can place the device argument before the card argument, and `hw` and `plughw` can address the same device. The earlier version read the dial while an old open still held the input on six trials of each kind. The final 24 retries waited for release and ran a fresh query, including 12 with a mismatched dial. Stop still returns even if the driver remains stuck. Checked only virtual devices and serial pseudo-terminals.
 - **26 Dec, decoder samples.** The private build combining the slotted IQ correction with WAV replay, JSON Lines, CQ filtering and UDP delivery passed all 12 IQ and 56 WAV boundary runs. The mixed FT8/FT4 file produced four plain records, two displayed JSON CQ rows and four WSJT-X decodes across two IDs. A closed reader stopped cleanly and the full-output device gave one write error. A second loopback test reproduced identical RTTY segment numbers after reconnect. Retaining the numeric connection attempt separated the 12 RTTY rows without exposing receiver addresses.
+- **26 Dec, Listen export.** #119 at `39e0f8b2` accepts the low and high filter edges together. Checked 105 exported files, rejected half specifications and unsupported modes, and matched the nine labels in help. Synchronized file shortening and growth now fail safely, including when the writer supplied an entire final block. The eight file-change cases and 16 publication and cancellation controls all passed. Earlier revisions could publish a shorter or longer recording. Same-length edits remain undetectable.
+- **26 Dec, reproducible combinations.** Added four pinned sets to the guide. They include #243 through #250 plus newer revisions of #52, #69, #83, #147 and #202. Applying each set both ways in temporary copies matched the expected source and executable bits in 2,872 more comparisons. All four passed formatting and 29 Node tests per set. The comparison keeps #119’s earlier revision. Its new filter and file checks were tested independently.
 
 ## Next
 
-Finish the slotted clock and custom filter checks, check JS8 frame limits against synthetic long messages, and continue the independent CLI and ADIF work.
+Finish checking the grouped branches and the slotted clock. Reproduce missing and duplicated text at CW queue and JS8 assembly limits, then continue with CLI output and saved logbooks.
