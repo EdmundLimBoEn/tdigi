@@ -188,6 +188,19 @@ pub struct Jt9Backend {
 }
 
 impl Jt9Backend {
+    /// Run --help on the executable this backend would select, without
+    /// falling through to a different PATH entry if that launch fails.
+    pub fn check_launch(path: &Path) -> Result<PathBuf> {
+        let selected = resolve_executable(path)?;
+        launch_probe(&selected).map_err(|error| {
+            format!(
+                "jt9 at '{}' failed its launch check: {error}",
+                selected.display()
+            )
+        })?;
+        Ok(selected)
+    }
+
     pub fn new(path: &Path, slice: String, dial_hz: i64) -> Result<Self> {
         Self::with_mode(path, slice, dial_hz, Mode::Ft8)
     }

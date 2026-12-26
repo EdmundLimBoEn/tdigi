@@ -29,6 +29,11 @@ enum Command {
 enum M1 {
     Replay(Replay),
     Live(Live),
+    /// Run jt9 --help without opening a receiver or reading IQ
+    CheckJt9 {
+        #[arg(long, value_name = "PATH", default_value = "jt9")]
+        jt9: PathBuf,
+    },
 }
 
 #[derive(Args)]
@@ -296,6 +301,16 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
     let (disabled, dx_enabled, own_grid) = match &command {
+        M1::CheckJt9 { jt9 } => {
+            use std::io::Write;
+            let path = tdigi_core::decoder::Jt9Backend::check_launch(jt9)
+                .map_err(|error| error.to_string().escape_debug().to_string())?;
+            writeln!(
+                std::io::stdout().lock(),
+                "jt9 --help succeeded for {path:?}"
+            )?;
+            return Ok(());
+        }
         M1::Replay(args) => (
             &args.common.disable_modes,
             args.common.dx_info,
@@ -372,6 +387,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             (config, jt9, true)
         }
+        M1::CheckJt9 { .. } => unreachable!("check-jt9 returns before receiver setup"),
     };
     config
         .slices
