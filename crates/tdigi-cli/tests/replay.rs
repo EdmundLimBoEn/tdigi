@@ -273,6 +273,34 @@ fn assert_combined(records: &[Record]) {
     );
 }
 
+fn assert_cq_replay(config: &Path, jt9: &Path) {
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "replay", "--cq-only", "--config"])
+        .arg(config)
+        .arg("--jt9")
+        .arg(jt9)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("SWL: decoded 3 slots, dropped 0"),
+        "{stderr}"
+    );
+    let mut calls: Vec<_> = parse_terminal(&output.stdout)
+        .into_iter()
+        .map(|r| (r.mode, r.message))
+        .collect();
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            ("FT4".to_string(), "CQ K2ABC FN31".to_string()),
+            ("FT8".to_string(), "CQ K1ABC FN42".to_string()),
+        ]
+    );
+}
+
 #[test]
 fn listening_preserves_combined_replay_and_isolates_a_stalled_monitor() {
     use std::sync::{
@@ -436,6 +464,7 @@ fn combined_replay_exact_messages() {
         include_str!("../../../examples/m3-ft8-ft4-file.yaml"),
     )
     .unwrap();
+    assert_cq_replay(&config_path, &jt9);
     let cancel = Cancel::new();
     let config = load_config(&config_path).unwrap();
     validate(&config, false).unwrap();

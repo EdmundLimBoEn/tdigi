@@ -771,5 +771,7 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.own_grid_invalid` | --own-grid must be a four or six character Maidenhead locator | CLI grid validation. |
 | `cli.disable_mode` | --disable-mode | CLI option to skip configured decoder slices. |
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
+| `cli.cq_only` | --cq-only | Display filter for `m1 replay` and `m1 live`. |
+| `cli.cq_only_help` | Show only CQ calls for FT8, FT4 and JS8Call | Help for `--cq-only`. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |
