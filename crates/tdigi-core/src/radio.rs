@@ -105,10 +105,8 @@ pub fn slice_usable(center_hz: i64, half_width: i64, footprint: RfFootprint) -> 
         .is_some_and(|(low, high)| (low..=high).contains(&center_hz))
 }
 
-/// Preserve the greatest feasible number of absolute slices; retain the
-/// current centre if the VFO already fits. The score is piecewise constant
-/// between feasible-centre interval endpoints, so sampling endpoints (and
-/// adjacent stepped tuner frequencies) finds a maximal overlap.
+/// Keep the current centre if the VFO fits. Otherwise preserve as many slices
+/// as possible, then prefer DC clearance and margin to the tuning limits.
 pub fn plan_center(
     cap: &TuningCapability,
     current_hz: i64,
@@ -125,6 +123,7 @@ pub fn plan_center(
         return Err("fixed source: frequency outside usable RF span".into());
     }
 
+    const DC_CLEARANCE_HZ: i64 = 5_000;
     let dial_midpoint = vfo.low_hz + (vfo.high_hz - vfo.low_hz) / 2;
     let narrow = vfo.high_hz - vfo.low_hz < 20_000;
     let preferred = if narrow {
@@ -143,24 +142,26 @@ pub fn plan_center(
         if low > high {
             continue;
         }
-        // Feasible slice counts can change only at these endpoints. Evaluate
-        // their neighbours, also considering centre candidates away from DC.
-        let mut points = vec![
-            low,
-            high,
-            low + (high - low) / 2,
-            preferred.clamp(low, high),
-        ];
+        // Within each slice overlap and DC-safe region, headroom peaks at
+        // the range midpoint or a boundary. Try both middle Hz for odd spans
+        // and the tuner steps on either side of every candidate.
+        let radius = (high - low) / 2;
+        let mut points = vec![low, high, low + radius, high - radius];
+        if narrow {
+            points.extend([
+                dial_midpoint
+                    .saturating_sub(DC_CLEARANCE_HZ)
+                    .clamp(low, high),
+                dial_midpoint
+                    .saturating_add(DC_CLEARANCE_HZ)
+                    .clamp(low, high),
+            ]);
+        }
         for &(a, b) in &intervals {
             points.extend([a.clamp(low, high), b.clamp(low, high)]);
         }
         points.sort_unstable();
         points.dedup();
-        let midpoints: Vec<_> = points
-            .windows(2)
-            .map(|pair| pair[0] + (pair[1] - pair[0]) / 2)
-            .collect();
-        points.extend(midpoints);
         for hz in points.into_iter().flat_map(|p| range.neighbours(p)) {
             if !(low..=high).contains(&hz) || !range.contains(hz) {
                 continue;
@@ -170,7 +171,7 @@ pub fn plan_center(
                 .filter(|&&(a, b)| (a..=b).contains(&hz))
                 .count();
             // Do not accidentally favour DC for a narrow listening channel.
-            let dc_safe = !narrow || hz.abs_diff(dial_midpoint) >= 5_000;
+            let dc_safe = !narrow || hz.abs_diff(dial_midpoint) >= DC_CLEARANCE_HZ as u64;
             let headroom = (hz - low).min(high - hz);
             let score = (
                 preserved,
@@ -249,6 +250,44 @@ mod tests {
         let centre = plan_center(&cap, centre, 108_000, farther, &slices).unwrap();
         assert!(slice_usable(centre, 108_000, farther));
         assert!(!slices.iter().any(|s| slice_usable(centre, 108_000, *s)));
+    }
+
+    #[test]
+    fn maximizes_headroom_at_the_narrow_channel_dc_boundary() {
+        let cap = TuningCapability::Verified(vec![TuningRange {
+            minimum_hz: 13_000_000,
+            maximum_hz: 15_000_000,
+            step_hz: 0,
+        }]);
+        let usb = span(14_170_200, 14_172_800);
+        // Both 5 kHz offsets leave 4.5 kHz of margin. Prefer the lower centre.
+        let hz = plan_center(&cap, 14_050_000, usable_half_width(24_000), usb, &[]).unwrap();
+        assert_eq!(hz, 14_166_500);
+    }
+
+    #[test]
+    fn keeps_both_slices_on_the_last_step_outside_dc() {
+        let cap = TuningCapability::Verified(vec![TuningRange {
+            minimum_hz: 14_159_500,
+            maximum_hz: 14_174_300,
+            step_hz: 600,
+        }]);
+        let am = span(14_164_200, 14_175_800);
+        let slices = [span(14_074_100, 14_077_300), span(14_263_100, 14_266_300)];
+        let hz = plan_center(&cap, 14_050_000, usable_half_width(240_000), am, &slices).unwrap();
+        assert_eq!(hz, 14_164_900);
+    }
+
+    #[test]
+    fn wide_channel_uses_the_closer_of_two_equal_margin_centres() {
+        let cap = TuningCapability::RequestedOnly(vec![TuningRange {
+            minimum_hz: 100_080_001,
+            maximum_hz: 100_108_000,
+            step_hz: 0,
+        }]);
+        let wfm = span(99_993_000, 100_207_000);
+        let hz = plan_center(&cap, 99_900_000, usable_half_width(320_000), wfm, &[]).unwrap();
+        assert_eq!(hz, 100_094_001);
     }
 
     #[test]
