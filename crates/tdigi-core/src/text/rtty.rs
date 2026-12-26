@@ -236,6 +236,83 @@ mod tests {
     }
 
     #[test]
+    fn captured_stop_bits_reach_rtty_before_a_gap_or_read_error() {
+        use crate::source::{CaptureInvalidated, GapKind, ReadOutcome};
+
+        struct Interrupted(Option<Vec<Complex32>>, Option<Result<ReadOutcome>>);
+        impl IqSource for Interrupted {
+            fn info(&self) -> SourceInfo {
+                SourceInfo {
+                    rate_hz: RATE,
+                    rf_center_hz: 7_035_000,
+                    start_utc: datetime!(2026-12-04 09:15 UTC),
+                }
+            }
+            fn is_live(&self) -> bool {
+                true
+            }
+            fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+                Ok(self.0.take().map(|samples| IqBlock {
+                    first_index: 0,
+                    samples,
+                }))
+            }
+            fn read_next(&mut self, cancel: &Cancel) -> Result<ReadOutcome> {
+                match self.read_block(cancel)? {
+                    Some(block) => Ok(ReadOutcome::Block(block)),
+                    None => self.1.take().unwrap_or(Ok(ReadOutcome::End)),
+                }
+            }
+        }
+
+        let mut samples = signal("CQ TEST 73", 45.45, 170.0, false);
+        // End at the last 1.5 stop bits, removing only the trailing mark interval.
+        samples.truncate(samples.len() - (14.0 * f64::from(RATE) / 45.45).round() as usize);
+        let receive = |boundary| {
+            let slice = Slice {
+                name: "rtty".into(),
+                mode: Mode::Rtty,
+                offset_hz: OFFSET,
+                decoder: "rtty".into(),
+            };
+            let source = Interrupted(Some(samples.clone()), Some(boundary));
+            let start = source.info().start_utc;
+            let end = start + time::Duration::seconds_f64(samples.len() as f64 / f64::from(RATE));
+            let session =
+                Session::new_multi(Box::new(source), &[slice], Path::new("unused")).unwrap();
+            let mut text = String::new();
+            let error = session
+                .run_received(
+                    &Cancel::new(),
+                    |record| {
+                        let ReceiveRecord::Text(record) = record else {
+                            panic!("expected RTTY")
+                        };
+                        assert_eq!(record.segment, 1);
+                        assert_eq!(record.dial_hz, 7_042_000);
+                        assert!((start..end).contains(&record.event.utc));
+                        text.push_str(&record.event.text);
+                    },
+                    |diagnostic| panic!("{diagnostic}"),
+                    None,
+                )
+                .unwrap_err();
+            (text, error)
+        };
+        let (text, _) = receive(Ok(ReadOutcome::Gap {
+            kind: GapKind::Overflow,
+            missing_samples: Some(42),
+        }));
+        assert_eq!(text, "CQ TEST 73");
+        let (text, error) = receive(Err(std::io::Error::other("input ended").into()));
+        assert!(error.is::<std::io::Error>());
+        assert_eq!(text, "CQ TEST 73");
+        let (text, error) = receive(Err(CaptureInvalidated::new("dial changed").into()));
+        assert!(error.is::<CaptureInvalidated>());
+        assert_eq!(text, "CQ TEST 7");
+    }
+
+    #[test]
     fn baudot_iq_known_text_and_negative_controls() {
         assert_eq!(
             replay(signal("CQ TEST 73", 45.45, 170.0, false), OFFSET),

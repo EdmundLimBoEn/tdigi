@@ -53,12 +53,47 @@ pub enum ReadOutcome {
     End,
 }
 
+/// The dial or sample clock of the buffered signal can no longer be trusted.
+#[derive(Debug)]
+pub struct CaptureInvalidated {
+    reason: &'static str,
+    cause: Option<crate::Error>,
+}
+
+impl CaptureInvalidated {
+    pub fn new(reason: &'static str) -> Self {
+        Self {
+            reason,
+            cause: None,
+        }
+    }
+}
+
+impl std::fmt::Display for CaptureInvalidated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason)?;
+        if let Some(cause) = &self.cause {
+            write!(f, " {cause}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for CaptureInvalidated {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.cause.as_deref().map(|e| e as _)
+    }
+}
+
 pub trait IqSource: Send {
     /// After a gap, the first good read updates start_utc to that block's origin.
     fn info(&self) -> SourceInfo;
     fn gain_db(&self) -> Option<f64> {
         None
     }
+    /// On a read error the session can still decode a slot or character buffered
+    /// in the filter. Return [`CaptureInvalidated`] from this method or
+    /// [`Self::read_next`] if previously returned samples are no longer valid.
     fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>>;
     fn read_next(&mut self, cancel: &Cancel) -> Result<ReadOutcome> {
         Ok(match self.read_block(cancel)? {

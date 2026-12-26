@@ -730,6 +730,28 @@ impl SliceCapture {
                     return Ok(Vec::new());
                 }
                 if state.audio.len() == AUDIO_QUEUE_CAPACITY {
+                    // A filter tail is part of the last input block. It must
+                    // not evict a full block or cross a discontinuity.
+                    if self.mode != Mode::Cw && self.slice.is_finished() {
+                        if let Some(last) = state.audio.back_mut()
+                            && last.segment == self.segment
+                            && last.block.rate_hz == audio.rate_hz
+                            && last
+                                .block
+                                .first_index
+                                .checked_add(last.block.mono.len() as u64)
+                                == Some(audio.first_index)
+                        {
+                            last.block.mono.extend(audio.mono);
+                        } else {
+                            SessionProgress::count(
+                                &progress.audio_blocks_dropped_by_slice,
+                                &self.name,
+                                1,
+                            );
+                        }
+                        return Ok(Vec::new());
+                    }
                     state.audio.pop_front();
                     progress.audio_blocks_pending.fetch_sub(1, Relaxed);
                     SessionProgress::count(&progress.audio_blocks_dropped_by_slice, &self.name, 1);
@@ -1219,6 +1241,7 @@ impl Session {
                     })
                 }).collect();
 
+            let mut read_error = None;
             let result = (|| -> Result<Option<PreparedBand>> {
                 let mut spectrum = if source.is_audio() {
                     None
@@ -1312,7 +1335,45 @@ impl Session {
                         reanchor = true;
                         capturing = false;
                     }
-                    match source.read_next(cancel)? {
+                    let outcome = match source.read_next(cancel) {
+                        Ok(outcome) => outcome,
+                        Err(error)
+                            if error.is::<crate::Cancelled>()
+                                || error.is::<crate::source::CaptureInvalidated>() =>
+                        {
+                            return Err(error);
+                        }
+                        Err(error) => {
+                            read_error = Some(error);
+                            ReadOutcome::End
+                        }
+                    };
+                    if matches!(outcome, ReadOutcome::Gap { .. } | ReadOutcome::End)
+                        && capturing
+                        && !cancel.is_cancelled()
+                    {
+                        // A slot or character can end inside the USB filter's delay.
+                        // Drain only captured time, still under the original epoch.
+                        let eof = read_error.is_none() && matches!(outcome, ReadOutcome::End);
+                        for (slice, queue) in slices.iter_mut().zip(&queues) {
+                            if slice.paused.is_some() {
+                                continue;
+                            }
+                            // CW needs an ordinary end, and the live event queue
+                            // cannot yet deliver text carrying an RF epoch.
+                            if !eof
+                                && matches!(slice.capture_decoder, CaptureDecoder::Continuous)
+                                && (slice.mode == Mode::Cw || (live && slice.receiver_id.is_some()))
+                            {
+                                continue;
+                            }
+                            if let Some(audio) = slice.slice.finish()? {
+                                let slots = slice.audio(audio, queue, live, cancel, progress)?;
+                                slice.enqueue(slots, queue, live, cancel, progress, capture_tx);
+                            }
+                        }
+                    }
+                    match outcome {
                         ReadOutcome::Block(mut block) => {
                             if reanchor {
                                 let info = source.info();
@@ -1398,18 +1459,7 @@ impl Session {
                         ReadOutcome::End => break,
                     }
                 }
-                if !cancel.is_cancelled() && !reanchor {
-                    for (slice, queue) in slices.iter_mut().zip(&queues) {
-                        if slice.paused.is_some() {
-                            continue;
-                        }
-                        if let Some(audio) = slice.slice.finish()? {
-                            let slots = slice.audio(audio, queue, live, cancel, progress)?;
-                            slice.enqueue(slots, queue, live, cancel, progress, capture_tx);
-                        }
-                    }
-                }
-                if live && !cancel.is_cancelled() {
+                if live && read_error.is_none() && !cancel.is_cancelled() {
                     return Err("live IQ source disconnected".into());
                 }
                 Ok(None)
@@ -1424,11 +1474,21 @@ impl Session {
                 state.closed = true;
                 queue.1.notify_all();
             }
+            let mut decoded = Ok(());
             for worker in workers {
-                worker.join().map_err(|_| "decoder worker panicked")??;
+                let outcome = worker.join().map_err(|_| "decoder worker panicked")?;
+                decoded = decoded.and(outcome);
             }
-            end_states?;
-            result
+            let result = decoded.and_then(|_| {
+                end_states?;
+                result
+            });
+            match (read_error, result) {
+                // Live reconnect policy depends on the original error type.
+                (Some(read), Err(other)) if !live => Err(format!("{read}\n{other}").into()),
+                (Some(read), _) => Err(read),
+                (None, result) => result,
+            }
         })
     }
 }
@@ -1512,6 +1572,79 @@ mod delivery_tests {
             SessionEvent::Decode(ReceiveRecord::Digital(record)) if record.provenance == Provenance::Live)).count(), 195);
         assert!(events[195..].iter().all(|event| matches!(event,
             SessionEvent::SliceState(state) if state.phase == SlicePhase::CaptureEnded)));
+    }
+
+    #[test]
+    fn a_text_filter_tail_does_not_evict_queued_audio_or_join_segments() {
+        use crate::source::IqBlock;
+
+        struct Burst(u64);
+        impl IqSource for Burst {
+            fn info(&self) -> SourceInfo {
+                SourceInfo {
+                    rate_hz: 12_000,
+                    rf_center_hz: 14_080_000,
+                    start_utc: OffsetDateTime::UNIX_EPOCH,
+                }
+            }
+            fn is_live(&self) -> bool {
+                true
+            }
+            fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+                let first_index = self.0;
+                self.0 += 1200;
+                Ok(Some(IqBlock {
+                    first_index,
+                    samples: vec![num_complex::Complex32::default(); 1200],
+                }))
+            }
+        }
+
+        let slices = [Slice {
+            name: "rtty".into(),
+            mode: Mode::Rtty,
+            offset_hz: 0,
+            decoder: "rtty".into(),
+        }];
+        let mut session =
+            Session::new_multi(Box::new(Burst(0)), &slices, Path::new("unused")).unwrap();
+        let progress = session.progress();
+        let (mut capture, _) = session.slices.pop().unwrap();
+        let queue = Queue::default();
+        let cancel = Cancel::new();
+        for _ in 0..AUDIO_QUEUE_CAPACITY {
+            let iq = session.source.read_block(&cancel).unwrap().unwrap();
+            let audio = capture.slice.push(&iq).unwrap().unwrap();
+            capture
+                .audio(audio, &queue, true, &cancel, &progress)
+                .unwrap();
+        }
+        let end = capture.slice.finish().unwrap().unwrap();
+        capture
+            .audio(end, &queue, true, &cancel, &progress)
+            .unwrap();
+        assert_eq!(progress.snapshot().audio_blocks_dropped_by_slice["rtty"], 0);
+
+        // A short second segment produces only a tail. There is no room for it.
+        capture.reanchor(session.source.info()).unwrap();
+        let short = IqBlock {
+            first_index: 0,
+            samples: vec![num_complex::Complex32::default(); 48],
+        };
+        assert!(capture.slice.push(&short).unwrap().is_none());
+        let end = capture.slice.finish().unwrap().unwrap();
+        capture
+            .audio(end, &queue, true, &cancel, &progress)
+            .unwrap();
+        assert_eq!(progress.snapshot().audio_blocks_dropped_by_slice["rtty"], 1);
+        let state = queue.0.lock().unwrap();
+        assert_eq!(state.audio.len(), AUDIO_QUEUE_CAPACITY);
+        let mut next = 0;
+        for work in &state.audio {
+            assert_eq!(work.block.first_index, next);
+            next += work.block.mono.len() as u64;
+        }
+        assert_eq!(next, (AUDIO_QUEUE_CAPACITY * 1200) as u64);
     }
 
     #[test]
@@ -1990,9 +2123,8 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
         check_gaps(true);
     }
 
-    fn check_gaps(multi: bool) {
-        let dir = tempfile::tempdir().unwrap();
-        let decoder = dir.path().join("jt9");
+    fn capture_wavs(dir: &Path) -> std::path::PathBuf {
+        let decoder = dir.join("jt9");
         // Capture the WAVs handed to the decoder; detect a second submission of a UTC.
         fs::write(
             &decoder,
@@ -2007,13 +2139,19 @@ echo '<DecodeFinished> 0 0 0'
         )
         .unwrap();
         fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+        decoder
+    }
+
+    fn check_gaps(multi: bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = capture_wavs(dir.path());
 
         let rate = 12_000;
         let start = datetime!(2026-12-04 12:00 UTC);
-        let block = |first_index, seconds, amplitude| {
+        let block = |first_index, count, amplitude| {
             ReadOutcome::Block(IqBlock {
                 first_index,
-                samples: vec![Complex32::new(amplitude, 0.0); seconds * rate as usize],
+                samples: vec![Complex32::new(amplitude, 0.0); count],
             })
         };
         let gap = |kind, missing_samples| {
@@ -2026,6 +2164,9 @@ echo '<DecodeFinished> 0 0 0'
             )
         };
         let later = start + time::Duration::seconds(30);
+        let second = rate as usize;
+        // End one sample short of a third FT4 slot. Draining must not create it.
+        let initial = 45 * second / 2 - 1;
         let source = ScriptedSource {
             info: SourceInfo {
                 rate_hz: rate,
@@ -2033,13 +2174,15 @@ echo '<DecodeFinished> 0 0 0'
                 start_utc: start,
             },
             steps: [
-                (None, block(0, 22, 1.0)),
+                (None, block(0, initial, 1.0)),
                 gap(GapKind::Overflow, None),
                 gap(GapKind::Corruption, Some(7)),
-                (Some(later), block(300_000, 16, 0.0)),
+                (Some(later), block(300_000, 16 * second, 0.0)),
                 gap(GapKind::Discontinuity, Some(19)),
                 // A wall-clock correction overlaps the previously completed slot.
-                (Some(later), block(0, 30, 0.0)),
+                (Some(later), block(0, 30 * second, 0.0)),
+                // Both modes end exactly at the gap, before EOF can drain the filter.
+                gap(GapKind::Overflow, None),
             ]
             .into(),
         };
@@ -2049,10 +2192,10 @@ echo '<DecodeFinished> 0 0 0'
             Session::new(Box::new(source), "rx".into(), 0, &decoder)
         };
         let stats = session.unwrap().run(&Cancel::new(), |_| {}).unwrap();
-        assert_eq!(stats.captured_samples, (22 + 16 + 30) * u64::from(rate));
+        assert_eq!(stats.captured_samples, (initial + 46 * second) as u64);
         assert_eq!(stats.dropped_samples, 26);
-        assert_eq!(stats.overflows, 1);
-        assert_eq!(stats.unknown_gaps, 1);
+        assert_eq!(stats.overflows, 2);
+        assert_eq!(stats.unknown_gaps, 2);
         assert_eq!(stats.slots_decoded, if multi { 9 } else { 3 });
         assert!(dir.path().join("261204_120000.wav").is_file());
         assert!(!dir.path().join("261204_120015.wav").exists());
@@ -2066,6 +2209,158 @@ echo '<DecodeFinished> 0 0 0'
                 let path = dir.path().join(format!("ft4-261204_1200{second}.wav"));
                 let wav = hound::WavReader::open(path).unwrap();
                 assert_eq!(wav.duration(), 90_000);
+            }
+        }
+    }
+
+    fn fails_after(samples: Vec<Complex32>, live: bool, error: crate::Error) -> Box<dyn IqSource> {
+        struct FailingSource {
+            block: Option<IqBlock>,
+            live: bool,
+            error: Option<crate::Error>,
+        }
+
+        impl IqSource for FailingSource {
+            fn info(&self) -> SourceInfo {
+                SourceInfo {
+                    rate_hz: 12_000,
+                    rf_center_hz: 14_080_000,
+                    start_utc: datetime!(2026-12-04 12:00 UTC),
+                }
+            }
+
+            fn is_live(&self) -> bool {
+                self.live
+            }
+
+            fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+                if let Some(block) = self.block.take() {
+                    Ok(Some(block))
+                } else {
+                    Err(self.error.take().expect("read after terminal error"))
+                }
+            }
+        }
+        Box::new(FailingSource {
+            block: Some(IqBlock {
+                first_index: 0,
+                samples,
+            }),
+            live,
+            error: Some(error),
+        })
+    }
+
+    #[test]
+    fn hard_read_failure_keeps_a_complete_slot_and_the_original_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = capture_wavs(dir.path());
+        let wav = dir.path().join("ft4-261204_120000.wav");
+        let mut slice = test_slices()[1].clone();
+        slice.offset_hz = 0;
+        for frames in [89_999, 90_000] {
+            // The only signal is inside the filter delay at the instant the read fails.
+            let mut samples = vec![Complex32::default(); frames];
+            for (i, sample) in samples[frames - 240..].iter_mut().enumerate() {
+                *sample = Complex32::from_polar(0.5, std::f32::consts::TAU * i as f32 / 8.0);
+            }
+            let session = Session::new_multi(
+                fails_after(
+                    samples,
+                    false,
+                    std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into(),
+                ),
+                std::slice::from_ref(&slice),
+                &decoder,
+            )
+            .unwrap();
+            let progress = session.progress();
+            let error = session.run(&Cancel::new(), |_| {}).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+            assert_eq!(
+                progress.snapshot().slots_decoded,
+                u64::from(frames == 90_000)
+            );
+            assert_eq!(wav.exists(), frames == 90_000);
+        }
+        let mut audio = hound::WavReader::open(wav).unwrap();
+        assert_eq!(audio.duration(), 90_000);
+        assert!(
+            audio
+                .samples::<i16>()
+                .skip(89_800)
+                .any(|s| s.unwrap() > 12_000)
+        );
+    }
+
+    #[test]
+    fn hard_read_failure_does_not_finish_a_slot_with_unverified_tuning() {
+        use crate::source::CaptureInvalidated;
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = capture_wavs(dir.path());
+        let mut slice = test_slices()[1].clone();
+        slice.offset_hz = 0;
+        let source = fails_after(
+            vec![Complex32::default(); 90_000],
+            true,
+            CaptureInvalidated::new("dial changed").into(),
+        );
+        let session = Session::new_multi(source, &[slice], &decoder).unwrap();
+        let progress = session.progress();
+        let error = session
+            .run(&Cancel::new(), |_| panic!("unverified decode"))
+            .unwrap_err();
+        assert!(error.is::<CaptureInvalidated>());
+        assert_eq!(progress.snapshot().captured_samples, 90_000);
+        assert_eq!(progress.snapshot().slots_decoded, 0);
+        assert!(!dir.path().join("ft4-261204_120000.wav").exists());
+    }
+
+    #[test]
+    fn hard_read_failure_and_final_decoder_failure_are_both_reported() {
+        use crate::source::kiwi::KiwiKick;
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = capture_wavs(dir.path());
+        fs::write(&decoder, "#!/bin/sh\nexit 7\n").unwrap();
+        let mut slice = test_slices()[1].clone();
+        slice.offset_hz = 0;
+        for live in [false, true] {
+            let failure: crate::Error = if live {
+                KiwiKick::Backoff("5".into()).into()
+            } else {
+                std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into()
+            };
+            let source = fails_after(vec![Complex32::default(); 90_000], live, failure);
+            let session =
+                Session::new_multi(source, std::slice::from_ref(&slice), &decoder).unwrap();
+            let mut diagnostics = Vec::new();
+            let error = session
+                .run_with_diagnostics(
+                    &Cancel::new(),
+                    |_| panic!("unexpected decode"),
+                    |event| diagnostics.push(event),
+                )
+                .unwrap_err();
+            if live {
+                assert_eq!(
+                    error.downcast_ref::<KiwiKick>(),
+                    Some(&KiwiKick::Backoff("5".into()))
+                );
+                assert!(
+                    matches!(diagnostics.as_slice(), [Diagnostic::DecoderFailed { slice, mode: Mode::Ft4, .. }] if slice == "ft4")
+                );
+            } else {
+                let error = error.to_string();
+                assert!(
+                    error.contains(
+                        &std::io::Error::from(std::io::ErrorKind::UnexpectedEof).to_string()
+                    ),
+                    "{error}"
+                );
+                assert!(error.contains("decoder failed for replay slot"), "{error}");
             }
         }
     }

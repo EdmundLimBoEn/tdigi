@@ -30,6 +30,7 @@ struct Mock {
 enum Behavior {
     Healthy,
     Busy(i64),
+    BackoffWithInvalidTuning { streaming: bool },
     DropOnce(i64),
 }
 
@@ -168,6 +169,18 @@ fn serve_peer(
     if matches!(behavior, Behavior::Busy(hz) if hz == center) {
         send(&mut socket, Message::text("MSG too_busy=4"))?;
         return Some(());
+    }
+    if let Behavior::BackoffWithInvalidTuning { streaming } = behavior {
+        if streaming {
+            let mut packet = b"SND\x8c\x01\x00\x00\x00".to_vec();
+            packet.extend([0; 12]);
+            packet.extend([1, 0, 2, 0]);
+            send(&mut socket, Message::binary(packet))?;
+        }
+        return send(
+            &mut socket,
+            Message::text("MSG backoff=5 freq_offset=0.001"),
+        );
     }
     if let Some(barrier) = barrier {
         barrier.wait();
@@ -664,6 +677,28 @@ fn digital_dedup_matches_absolute_frequency_and_slot_not_slice_offset() {
         assert!(dedup.accept(0, &make(14_074_000, 1200, second, "bounded")));
     }
     assert!(dedup.0.len() <= 4096);
+}
+
+#[test]
+fn backoff_keeps_its_retry_status_when_the_same_message_invalidates_tuning() {
+    for streaming in [false, true] {
+        let mock = Mock::new(Behavior::BackoffWithInvalidTuning { streaming }, None, 0);
+        let (states, _, _) = run(vec![plan(mock.url(), 14_030_000, 0)], false, |states, _| {
+            states.iter().any(|s| s.retry_in_ms.is_some())
+        });
+        let retry = states.iter().find(|s| s.retry_in_ms.is_some()).unwrap();
+        assert_eq!(retry.phase, ConnectionPhase::TooBusy, "{states:?}");
+        assert_eq!(retry.retry_in_ms, Some(150));
+        let reason = retry.error.as_deref().unwrap();
+        assert!(
+            reason.contains("pause") && reason.contains("offset"),
+            "{reason}"
+        );
+        assert_eq!(
+            states.iter().any(|s| s.phase == ConnectionPhase::Connected),
+            streaming
+        );
+    }
 }
 
 #[test]
