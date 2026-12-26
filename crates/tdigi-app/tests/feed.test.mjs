@@ -161,7 +161,8 @@ const cwRecords = [..."CQ TEST"].map((message, i) => ({
   ...record, sessionId: 2, sequence: i + 11, slice: "cw", mode: "CW", dialHz: 14059300,
   dfHz: 700, toneHz: 700.1, wpm: 20, confidence: 0.9, snrDb: null, dtS: null, message
 }));
-feed.render([{ ...record, sessionId: 2, sequence: 10 }, ...cwRecords], mixed);
+feed.render([{ ...record, sessionId: 2, sequence: 10, confidence: 0.25 }, ...cwRecords], mixed);
+assert(!ft8.body.children[0].classList.has("low-confidence"));
 assert.equal(cw.body.children.length, 1);
 assert.equal(cw.body.children[0].children.length, 9);
 assert.equal(cw.body.children[0].children[8].textContent, "CQ TEST");
@@ -172,8 +173,17 @@ assert.equal(cw.body.children[0].children[8].textContent, "CQ TEST");
 assert.equal(cw.empty.hidden, true);
 assert.equal(ft8.body.children[0].children[3].textContent, "-0.2");
 const later = { ...cwRecords[0], slotUtc: "2026-12-04T16:00:25Z", sequence: 18, message: "TEST" };
+const cwRows = () => cw.body.children.map(row => [row.children.at(-1).textContent, row.classList.has("low-confidence")]);
 feed.render([...cwRecords, later], mixed);
-assert.deepEqual(cw.body.children.map(row => row.children[8].textContent), ["TEST", "CQ TEST"]);
+assert.deepEqual(cwRows(), [["TEST", false], ["CQ TEST", false]]);
+for (const [first, second, low] of [
+  [0.9, 0.25, true], [0.25, 0.9, true], [0.5, 0.9, false],
+  [undefined, 0.25, true], [null, 0.9, false], [0.9, null, false], [null, undefined, false]
+]) {
+  const pair = [first, second].map((confidence, i) => Object.freeze({ ...cwRecords[i], confidence }));
+  feed.render([...pair, later], mixed, true);
+  assert.deepEqual(cwRows(), [["TEST", false], ["CQ", low]]);
+}
 feed.render(cwRecords, { ...mixed, sliceStates: {} });
 assert.equal(cw.pane.dataset.active, "false");
 
