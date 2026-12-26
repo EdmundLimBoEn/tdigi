@@ -18,6 +18,10 @@ impl Wire {
 }
 
 impl Transport for Wire {
+    fn idle_clock(start: Instant) -> impl FnMut() -> Instant {
+        crate::radio::icom::simulated_idle_clock(start)
+    }
+
     fn write_frame(&mut self, bytes: &[u8], _: Instant) -> Result<()> {
         self.requests.push(bytes.to_vec());
         Ok(())

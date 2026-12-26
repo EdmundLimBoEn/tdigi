@@ -186,6 +186,11 @@ impl Simulator {
 }
 
 impl Transport for Simulator {
+    #[cfg(test)]
+    fn idle_clock(start: Instant) -> impl FnMut() -> Instant {
+        crate::radio::icom::simulated_idle_clock(start)
+    }
+
     fn buffered_bytes(&self) -> Result<usize> {
         Ok(self.output.len())
     }

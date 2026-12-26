@@ -21,6 +21,24 @@ pub trait Transport: Send {
     fn buffered_bytes(&self) -> Result<usize> {
         Ok(0)
     }
+
+    #[cfg(test)]
+    fn idle_clock(_start: Instant) -> impl FnMut() -> Instant
+    where
+        Self: Sized,
+    {
+        Instant::now
+    }
+}
+
+// Synchronous peers consume scripted input without waiting on a device.
+// Charge each idle check a tick so host preemption cannot exhaust the budget.
+#[cfg(test)]
+pub(super) fn simulated_idle_clock(mut time: Instant) -> impl FnMut() -> Instant {
+    move || {
+        time += Duration::from_micros(1);
+        time
+    }
 }
 
 // A short write or EINTR must not restart the original timeout.
@@ -296,9 +314,9 @@ impl<T: Transport> Bus<T> {
 
     // A duplicate acknowledgement already waiting on the link could
     // otherwise confirm an unrelated command. Never wait for an idle tail.
-    fn drain_idle(&mut self, deadline: Instant) -> Result<()> {
+    fn drain_idle(&mut self, deadline: Instant, mut now: impl FnMut() -> Instant) -> Result<()> {
         const BUSY: &str = "CI-V input is still busy. Reconnect and try again.";
-        while Instant::now() < deadline {
+        while now() < deadline {
             let buffered = self.transport.buffered_bytes();
             if let Err(error) = &buffered
                 && let Some(io) = error.downcast_ref::<std::io::Error>()
@@ -307,14 +325,14 @@ impl<T: Transport> Bus<T> {
                 continue;
             }
             let n = buffered?;
-            if Instant::now() >= deadline {
+            if now() >= deadline {
                 return Err(BUSY.into());
             }
             if n == 0 {
                 return Ok(());
             }
             for _ in 0..n {
-                if Instant::now() >= deadline {
+                if now() >= deadline {
                     return Err(BUSY.into());
                 }
                 let byte = self.transport.read_byte(deadline)?.ok_or(BUSY)?;
@@ -355,7 +373,11 @@ impl<T: Transport> Bus<T> {
         self.session.ensure_ready()?;
         // Preserve time for a best-effort PTT OFF even under continuous input.
         let idle_deadline = now + (remaining / 2).min(Duration::from_millis(50));
-        self.drain_idle(idle_deadline)
+        #[cfg(test)]
+        let clock = T::idle_clock(now);
+        #[cfg(not(test))]
+        let clock = Instant::now;
+        self.drain_idle(idle_deadline, clock)
             .inspect_err(|_| self.session.invalidate())?;
         if Instant::now() >= deadline {
             return Err("CI-V deadline elapsed".into());
@@ -566,15 +588,20 @@ mod tests {
     fn failed_or_expired_idle_probes_block_the_command() {
         use std::io::ErrorKind;
 
-        struct FailedProbe(ErrorKind, std::cell::Cell<bool>);
+        struct FailedProbe(Option<ErrorKind>, std::cell::Cell<bool>);
 
         impl Transport for FailedProbe {
+            fn idle_clock(start: Instant) -> impl FnMut() -> Instant {
+                let mut first = Some(start);
+                move || first.take().unwrap_or(start + Duration::from_millis(50))
+            }
+
             fn buffered_bytes(&self) -> Result<usize> {
                 assert!(!self.1.replace(true), "unexpected retry");
-                if self.0 == ErrorKind::Interrupted {
-                    std::thread::sleep(Duration::from_millis(50));
+                match self.0 {
+                    Some(kind) => Err(std::io::Error::from(kind).into()),
+                    None => Ok(0),
                 }
-                Err(std::io::Error::from(self.0).into())
             }
 
             fn read_byte(&mut self, _: Instant) -> Result<Option<u8>> {
@@ -586,13 +613,21 @@ mod tests {
             }
         }
 
-        for kind in [ErrorKind::BrokenPipe, ErrorKind::Interrupted] {
+        // An empty probe that finishes on the deadline is also too late.
+        for kind in [
+            Some(ErrorKind::BrokenPipe),
+            Some(ErrorKind::Interrupted),
+            None,
+        ] {
             let mut bus = Bus::new(FailedProbe(kind, std::cell::Cell::new(false)), 0xa4);
             let error = bus.read(&[3]).unwrap_err();
-            if kind == ErrorKind::Interrupted {
-                assert!(error.to_string().contains("still busy"), "{error}");
+            if kind == Some(ErrorKind::BrokenPipe) {
+                assert_eq!(
+                    error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                    ErrorKind::BrokenPipe
+                );
             } else {
-                assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), kind);
+                assert!(error.to_string().contains("still busy"), "{error}");
             }
             assert!(bus.read(&[3]).is_err());
         }
