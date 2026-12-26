@@ -65,6 +65,13 @@ fn list_distinguishes_built_in_sources_from_attached_devices() {
             }
         );
         assert!(!label.is_empty());
+        if id == "soapy" {
+            assert_eq!(
+                label.contains("scan and probe unavailable"),
+                status == "enabled" && !cfg!(feature = "soapy"),
+                "{list}"
+            );
+        }
     }
 }
 
@@ -128,7 +135,12 @@ fn scan_and_probe_virtual_receivers_without_streaming() {
             .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
             .count()
     };
+    let loads = dir.join("module-loads");
+    fs::write(&loads, []).unwrap();
+    radio.report(&["list"]);
+    assert!(fs::read(&loads).unwrap().is_empty(), "list loaded a module");
     let scan = radio.report(&["scan"]);
+    assert!(fs::read_to_string(loads).unwrap().contains("loaded"));
     assert!(
         scan.contains(r#"driver="tdigi_fixture" serial="cf32" label="Test cf32""#),
         "{scan}"
@@ -186,8 +198,18 @@ fn scan_and_probe_virtual_receivers_without_streaming() {
         &["probe", "--driver=tdigi_fixture", "--serial=bad-scale"],
         "no documented CS16 full scale",
     );
-    assert_eq!(opened_count(), 4);
-    for serial in ["cf32", "v4l", "cs16", "bad-scale"] {
+
+    fs::write(dir.join("dual-rx"), []).unwrap();
+    let dual = radio.report(&["probe", "--driver=tdigi_fixture", "--channel=1"]);
+    for field in [
+        r#"driver="tdigi_fixture" serial="dual-rx" label="Test dual-rx""#,
+        "RX channel: 1 (2 available)",
+        "Sample rates (S/s): 480000",
+    ] {
+        assert!(dual.lines().any(|line| line == field), "{dual}");
+    }
+    assert_eq!(opened_count(), 5);
+    for serial in ["cf32", "v4l", "cs16", "bad-scale", "dual-rx"] {
         let events = fs::read_to_string(dir.join(format!("{serial}.log"))).unwrap();
         assert_eq!(events, "make\nunmake\n", "unexpected activity for {serial}");
     }

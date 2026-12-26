@@ -98,6 +98,7 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-app/
 | Probe | `Automatic gain: yes`, `Automatic gain: no`, `Manual gain (dB): {range}`, `Manual gain (dB): unavailable` | Gain controls. |
 | Probe | `{minimum} to {maximum}`, `{minimum} to {maximum} (step {step})`, `not reported` | Continuous, stepped and missing ranges. Single values appear as numbers. |
 | Empty scan | No local SoapySDR receivers found. | Modules loaded successfully but found no local receivers. |
+| Mixed workspace features | (scan and probe unavailable) | SoapySDR reception is enabled in core but the CLI discovery feature is off. |
 | Build without SoapySDR | Build tdigi-cli with --features soapy to scan or inspect local receivers. | Both commands require the optional feature. |
 
 The CLI reuses the receiver labels, module diagnostics, selector errors and RX

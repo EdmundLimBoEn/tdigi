@@ -45,7 +45,13 @@ pub(super) fn run(command: Command) -> Result<()> {
                 } else {
                     "disabled"
                 };
-                writeln!(out, "{}\t{status}\t{}", driver.id, driver.label)?;
+                // Another workspace member can enable live Soapy reception in core.
+                let note = if driver.id == "soapy" && driver.enabled && !cfg!(feature = "soapy") {
+                    " (scan and probe unavailable)"
+                } else {
+                    ""
+                };
+                writeln!(out, "{}\t{status}\t{}{note}", driver.id, driver.label)?;
             }
         }
         #[cfg(not(feature = "soapy"))]

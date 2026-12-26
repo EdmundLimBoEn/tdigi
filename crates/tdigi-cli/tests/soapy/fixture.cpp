@@ -30,6 +30,13 @@ std::string root() {
     return dir;
 }
 
+struct ModuleLoad {
+    ModuleLoad() {
+        if (std::getenv("TDIGI_TEST_SOAPY_DIR") && std::ifstream(root() + "/module-loads"))
+            std::ofstream(root() + "/module-loads", std::ios::app) << "loaded\n";
+    }
+} moduleLoad;
+
 class Receiver final : public SoapySDR::Device {
     std::string serial, format;
     SoapySDR::Kwargs settings = {{"direct_samp", "2"}, {"biastee", "true"}};
@@ -54,7 +61,10 @@ public:
     ~Receiver() override { log("unmake"); }
     std::string getDriverKey() const override { return rtl() ? "rtlsdr" : driver; }
     std::string getHardwareKey() const override { return "TDIGI test receiver"; }
-    size_t getNumChannels(int dir) const override { return (dir == SOAPY_SDR_RX || serial == "stream-stall") ? 1 : 0; }
+    size_t getNumChannels(int dir) const override {
+        if (dir == SOAPY_SDR_RX && serial == "dual-rx") return 2;
+        return (dir == SOAPY_SDR_RX || serial == "stream-stall") ? 1 : 0;
+    }
     std::vector<std::string> getStreamFormats(int, size_t) const override {
         // List CS16 first to detect code that assumes the first advertised format is preferable.
         if (serial == "cs16" || serial == "bad-scale") return {"CS16"};
@@ -64,7 +74,10 @@ public:
         fullScale = serial == "bad-scale" ? 0.0 : 2048.0;
         return "CS16";
     }
-    SoapySDR::RangeList getSampleRateRange(int, size_t) const override { return {{rate, rate}}; }
+    SoapySDR::RangeList getSampleRateRange(int dir, size_t channel) const override {
+        if (dir == SOAPY_SDR_RX && serial == "dual-rx" && channel == 1) return {{480000, 480000}};
+        return {{rate, rate}};
+    }
     void setSampleRate(int, size_t, double hz) override {
         if (serial == "setup-stall") {
             log("setting-rate");
@@ -105,6 +118,7 @@ public:
 
     SoapySDR::Stream *setupStream(int dir, const std::string &fmt, const std::vector<size_t> &channels,
                                   const SoapySDR::Kwargs &) override {
+        if (serial == "dual-rx") log("setup");
         if (dir != SOAPY_SDR_RX || channels != std::vector<size_t>{0} ||
             (fmt != "CF32" && fmt != "CS16") || (serial == "cs16" && fmt != "CS16"))
             throw std::runtime_error("unsupported channel or format");
@@ -216,7 +230,9 @@ public:
 SoapySDR::KwargsList findDevices(const SoapySDR::Kwargs &args) {
     SoapySDR::KwargsList found;
     if (std::getenv("TDIGI_TEST_SOAPY_DIR") && std::ifstream(root() + "/enumerate-none")) return found;
-    for (const auto &serial : serials) {
+    static const std::vector<std::string> dualRx = {"dual-rx"};
+    const bool onlyDualRx = std::getenv("TDIGI_TEST_SOAPY_DIR") && std::ifstream(root() + "/dual-rx");
+    for (const auto &serial : onlyDualRx ? dualRx : serials) {
         if (args.count("serial") && args.at("serial") != serial) continue;
         found.push_back({{"driver", driver}, {"serial", serial}, {"label", "Test " + serial},
                          {"fixture_key", "enumerated-only"}});
