@@ -228,6 +228,12 @@ impl Transport for SerialTransport {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct BroadcastMark {
+    queued: usize,
+    ambiguous: usize,
+}
+
 /// Owns the CI-V bus. No second command may be in flight on this session.
 pub(super) struct Bus<T: Transport> {
     pub(super) transport: T,
@@ -235,7 +241,7 @@ pub(super) struct Bus<T: Transport> {
     parser: Parser,
     session: Session,
     broadcasts: VecDeque<Frame>,
-    queued: usize,
+    mark: BroadcastMark,
 }
 
 impl<T: Transport> Bus<T> {
@@ -246,7 +252,7 @@ impl<T: Transport> Bus<T> {
             parser: Parser::default(),
             session: Session::new(civ::DEFAULT_CONTROLLER, address),
             broadcasts: VecDeque::new(),
-            queued: 0,
+            mark: BroadcastMark::default(),
         }
     }
 
@@ -276,7 +282,7 @@ impl<T: Transport> Bus<T> {
             else {
                 continue;
             };
-            match self.parser.push(byte) {
+            match self.parse(byte) {
                 Some(Parsed::Frame(frame)) if now() >= deadline => {
                     self.queue(frame);
                     return Ok(None);
@@ -292,22 +298,37 @@ impl<T: Transport> Bus<T> {
         Ok(None)
     }
 
+    fn parse(&mut self, byte: u8) -> Option<Parsed> {
+        // A lost FD can fold a new dial or mode report into unrelated traffic.
+        // FE is legal payload, so distrust the snapshot without inventing a frame.
+        if self.parser.nested_update(self.address, byte) {
+            self.mark.ambiguous = self.mark.ambiguous.wrapping_add(1);
+        }
+        self.parser.push(byte)
+    }
+
     fn queue(&mut self, frame: Frame) {
         if self.broadcasts.len() == 256 {
             self.broadcasts.pop_front();
         }
-        self.queued = self.queued.wrapping_add(1);
+        self.mark.queued = self.mark.queued.wrapping_add(1);
         self.broadcasts.push_back(frame);
     }
 
-    pub(super) fn broadcast_mark(&self) -> usize {
-        self.queued
+    pub(super) fn broadcast_mark(&self) -> BroadcastMark {
+        self.mark
     }
 
     // Look across successive queries without taking events away from the caller.
     // If the queue wrapped past the mark, we cannot vouch for the missing frames.
-    pub(super) fn broadcasts_since(&self, mark: usize) -> Option<impl Iterator<Item = &Frame>> {
-        let count = self.queued.wrapping_sub(mark);
+    pub(super) fn broadcasts_since(
+        &self,
+        mark: BroadcastMark,
+    ) -> Option<impl Iterator<Item = &Frame>> {
+        if self.mark.ambiguous != mark.ambiguous {
+            return None;
+        }
+        let count = self.mark.queued.wrapping_sub(mark.queued);
         let start = self.broadcasts.len().checked_sub(count)?;
         Some(self.broadcasts.iter().skip(start))
     }
@@ -336,7 +357,7 @@ impl<T: Transport> Bus<T> {
                     return Err(BUSY.into());
                 }
                 let byte = self.transport.read_byte(deadline)?.ok_or(BUSY)?;
-                match self.parser.push(byte) {
+                match self.parse(byte) {
                     Some(Parsed::Frame(frame)) => self.queue(frame),
                     Some(Parsed::Collision) => {
                         return Err("CI-V collision; reconnect before another command".into());
@@ -418,7 +439,7 @@ impl<T: Transport> Bus<T> {
                 self.session.invalidate();
                 return Err(AMBIGUOUS.into());
             }
-            let parsed = self.parser.push(byte);
+            let parsed = self.parse(byte);
             let idle_frame = after_write.is_some();
             if !self.parser.in_progress() {
                 after_write = None;

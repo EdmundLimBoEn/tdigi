@@ -1,7 +1,7 @@
 //! Native IC-705 CAT. See Icom's CI-V Reference Guide, pp. 2–5, 13, 15–16 and 26.
 //! <https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf>
 use super::{
-    icom::{Bus, Transport, decode_level, encode_level},
+    icom::{BroadcastMark, Bus, Transport, decode_level, encode_level},
     interfaces::{
         DataMode, MeterControl, Meters, PowerSetting, ReceiverControl, ReceiverId, ReceiverState,
         RigControl, RigState,
@@ -158,7 +158,7 @@ impl<T: Transport> Ic705<T> {
 
     fn check_updates(
         &self,
-        mark: usize,
+        mark: BroadcastMark,
         mode: &str,
         filter: Option<u8>,
         dial: Option<u64>,

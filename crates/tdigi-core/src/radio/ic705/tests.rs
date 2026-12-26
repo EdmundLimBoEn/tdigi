@@ -341,6 +341,71 @@ fn vfo_mode_readback_requires_both_fields() {
 }
 
 #[test]
+fn truncated_echo_cannot_hide_a_mode_change_between_queries() {
+    let selected = ReceiverId(SELECTED.into());
+    for destination in [0, 0xe0] {
+        let mut wire = Wire::default();
+        wire.reply(&[0x26, 0, 1, 1, 2]); // USB-D, FIL2
+        wire.input.extend([0xfe, 0xfe, 0xa4, 0xe0, 0x25, 0]); // echo without FD
+        wire.input
+            .extend([0xfe, 0xfe, destination, 0xa4, 1, 5, 3, 0xfd]); // FM, FIL3
+        wire.reply(&[0x25, 0, 0, 0, 0x50, 0x45, 1]);
+        wire.reply(&[0x26, 0, 5, 0, 3]);
+        wire.reply(&[0x25, 0, 0, 0, 0x50, 0x45, 1]);
+        let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+        let error = radio.receiver_state(&selected).unwrap_err();
+        assert!(error.to_string().contains("may have changed"));
+        let fresh = radio.receiver_state(&selected).unwrap();
+        assert_eq!(
+            (fresh.frequency_hz, fresh.mode.as_str(), fresh.filter),
+            (145_500_000, "FM", Some(3))
+        );
+    }
+}
+
+#[test]
+fn truncated_traffic_cannot_hide_a_change_during_a_rig_snapshot() {
+    for (destination, source, command, ambiguous) in [
+        (0, 0x94, 0, false),
+        (0xe1, 0xa4, 0, false),
+        (0, 0xa4, 0x15, false),
+        (0, 0xa4, 0, true),
+        (0xe0, 0xa4, 0, true),
+    ] {
+        for padding in [0, 4095, 4096, 5000] {
+            let mut wire = Wire::default();
+            wire.reply(&[0x26, 0, 1, 1, 2]);
+            wire.reply(&[0x25, 0, 0, 0x40, 7, 0x14, 0]);
+            wire.reply(&[0x0f, 0]);
+            wire.reply(&[0x14, 0x0a, 2, 0x55]);
+            wire.input.extend([0xfe, 0xfe, 0x94, 0xe0, 0x19]);
+            wire.input.extend(std::iter::repeat_n(0, padding));
+            wire.input.extend([
+                0xfe,
+                0xfe,
+                destination,
+                source,
+                command,
+                0,
+                0,
+                0x50,
+                0x45,
+                1,
+                0xfd,
+            ]);
+            wire.reply(&[0x1c, 0, 0]);
+            let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+            let state = radio.state();
+            if ambiguous {
+                assert!(state.unwrap_err().to_string().contains("may have changed"));
+            } else {
+                assert_eq!(state.unwrap().frequency_hz, 14_074_000);
+            }
+        }
+    }
+}
+
+#[test]
 fn truncated_header_must_not_hide_a_rejected_split_change() {
     let mut wire = Wire::default();
     wire.input.extend([0xfe, 0xfe, 0xe0]);

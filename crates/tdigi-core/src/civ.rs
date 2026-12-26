@@ -102,6 +102,11 @@ impl Parser {
         self.collecting || self.preamble != 0
     }
 
+    pub(crate) fn nested_update(&self, radio: u8, byte: u8) -> bool {
+        matches!(byte, 0x00 | 0x01)
+            && matches!(self.body_tail, [PREAMBLE, PREAMBLE, BROADCAST | DEFAULT_CONTROLLER, from] if from == radio)
+    }
+
     pub fn push(&mut self, byte: u8) -> Option<Parsed> {
         if byte == JAM {
             *self = Self::default();

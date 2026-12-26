@@ -124,8 +124,11 @@ a reading. No command changes the dial or requests PTT.
 The mode and frequency are separate queries. If the radio announces a
 conflicting change to the selected VFO while a read is in progress, the
 driver returns an error. Read the settings again on the same connection.
-The announcements remain available through `next_broadcast` up to the
-queue limit. Unannounced changes, including changes to the DATA flag,
+Complete announcements remain available through `next_broadcast` up to
+the queue limit. A missing terminator can hide a mode or dial announcement
+inside another frame. The driver rejects that combined reading even if
+the apparent announcement was actually payload. It does not extract a
+second frame. Unannounced changes, including changes to the DATA flag,
 can still go undetected.
 
 In Rust, `new_verified` checks the reported model. Use `new` only if the
