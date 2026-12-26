@@ -89,6 +89,18 @@ impl RigctldPtt {
         Err("PTT control reply too long".into())
     }
 
+    fn transmit_offset_clear(&self, deadline: Instant) -> Result<bool> {
+        // XIT activation and its stored Hz value are independent. Some backends
+        // expose only the value, which is sufficient when it is exactly zero.
+        match self.reply(b"u XIT\n", deadline)?.as_slice() {
+            b"0" => Ok(true),
+            b"1" | b"RPRT -1" | b"RPRT -4" | b"RPRT -11" => {
+                Ok(self.reply(b"z\n", deadline)? == b"0")
+            }
+            _ => Ok(false),
+        }
+    }
+
     fn command(&self, key: bool, deadline: Instant) -> Result<()> {
         let request = if key { b"T 1\n" } else { b"T 0\n" };
         if self.reply(request, deadline)? == b"RPRT 0" {
@@ -119,7 +131,10 @@ impl PttControl for RigctldPtt {
         if let Some(expected) = self.expected_dial {
             let split = self.reply(b"s\n", deadline)?;
             let frequency = self.reply(b"f\n", deadline)?;
-            if split != b"0" || std::str::from_utf8(&frequency)?.parse::<u64>()? != expected {
+            if split != b"0"
+                || std::str::from_utf8(&frequency)?.parse::<u64>()? != expected
+                || !self.transmit_offset_clear(deadline)?
+            {
                 return Err(crate::transmit::text::BAND_UNAVAILABLE.into());
             }
         }
@@ -182,6 +197,7 @@ mod tests {
             for (expected, response) in [
                 ("s\n", b"0\n".as_slice()),
                 ("f\n", b"14074000\n".as_slice()),
+                ("u XIT\n", b"0\n".as_slice()),
                 ("T 1\n", b"RPRT 0\n".as_slice()),
                 ("T 0\n", b"RPRT 0\n".as_slice()),
             ] {
@@ -200,6 +216,71 @@ mod tests {
         ptt.release(Instant::now() + Duration::from_secs(2))
             .unwrap();
         server.join().unwrap();
+    }
+
+    #[test]
+    fn guarded_ptt_requires_no_effective_transmit_offset() {
+        for (active, offset, allowed) in [
+            ("1\n", "1500\n", false),
+            ("1\r\n", "-1\r\n", false),
+            ("1\n", "0\r\n", true),
+            ("0\r\n", "-1500\n", true),
+            ("RPRT -1\n", "0\n", true),
+            ("RPRT -4\n", "0\n", true),
+            ("RPRT -11\n", "0\n", true),
+            ("RPRT -11\n", "1500\n", false),
+            ("RPRT -4\n", "42\n", false),
+            ("RPRT -1\n", "RPRT -11\n", false),
+            ("RPRT -9\n", "0\n", false),
+            ("RPRT 0\n", "0\n", false),
+            ("2\n", "0\n", false),
+            ("0 \n", "0\n", false),
+            ("1\n", "RPRT 0\n", false),
+            ("1\n", "0\0\n", false),
+            ("1\n", "0", false),
+            ("1\n", "00\n", false),
+            ("1\n", "0.0\n", false),
+            ("1\n", "", false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let ptt = RigctldPtt::for_dial(listener.local_addr().unwrap(), 14_074_000).unwrap();
+            let (done, observed) = mpsc::channel();
+            let server = thread::spawn(move || {
+                let mut keys = 0;
+                for socket in listener.incoming().take(6) {
+                    let mut socket = socket.unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut line = String::new();
+                    BufReader::new(&socket).read_line(&mut line).unwrap();
+                    let response = match line.as_str() {
+                        "s\n" => "0\nVFOA\n",
+                        "f\n" => "14074000\n",
+                        "u XIT\n" => active,
+                        "z\n" => offset,
+                        "T 1\n" => {
+                            keys += 1;
+                            "RPRT 0\n"
+                        }
+                        "T 0\n" => {
+                            socket.write_all(b"RPRT 0\n").unwrap();
+                            done.send(keys).unwrap();
+                            return;
+                        }
+                        _ => panic!("unexpected rig command {line:?}"),
+                    };
+                    socket.write_all(response.as_bytes()).unwrap();
+                }
+            });
+            let deadline = || Instant::now() + Duration::from_secs(3);
+            let result = ptt.key(ptt.prepare_key().unwrap(), deadline());
+            ptt.release(deadline()).unwrap();
+            let keys = observed.recv_timeout(Duration::from_secs(3)).unwrap();
+            server.join().unwrap();
+            assert_eq!(keys, i32::from(allowed), "{active:?}, {offset:?}");
+            assert_eq!(result.is_ok(), allowed, "{active:?}, {offset:?}");
+        }
     }
 
     #[test]
