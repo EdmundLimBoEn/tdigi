@@ -209,6 +209,10 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `ic7760.usb_b` | Virtual port B option. |
 | `ic7760.address` | CI-V address entered in hexadecimal. |
 | `ic7760.baud` | Serial port baud rate. |
+| `ic7760.ptt_method` | Select the radio's keying method. This setting does not enable or arm transmission. |
+| `ic7760.ptt_cat` | CI-V command option, selected by default. |
+| `ic7760.ptt_rts` | Serial RTS line option. |
+| `ic7760.ptt_dtr` | Serial DTR line option. |
 | `ic7760.usb_send_off` | Keep USB SEND disabled while opening/configuring the port because Linux can pulse DTR. |
 | `ic7760.audio_device` | Receive audio input device. |
 | `ic7760.audio_default` | System default input device. |
@@ -617,6 +621,10 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `ic7760.no_iq_controls` | IQ controls unavailable. Tune on the radio. |
 | `ic7760.option` | Icom IC-7760 |
 | `ic7760.port` | Serial port |
+| `ic7760.ptt_cat` | CAT |
+| `ic7760.ptt_dtr` | DTR |
+| `ic7760.ptt_method` | Push-to-talk method |
+| `ic7760.ptt_rts` | RTS |
 | `ic7760.receiver` | Receiver |
 | `ic7760.sub` | Sub |
 | `ic7760.usb_a` | USB A |

@@ -65,8 +65,15 @@ export class ReceiverSettings {
     this.soapyDevices = null;
     this.audioInputs = null;
     this.initialAudio = null;
+    this.savedInput = null;
+    this.radioDefaults = Object.fromEntries(["port", "baud", "address", "keying", "receiver", "virtual-port", "channel"]
+      .map(name => [name, el("ic7760-" + name).value]));
     this.scanRevision = 0;
-    this.preferences = new StationPreferences(invoke, action => this.perform(action), onPreferences);
+    this.preferences = new StationPreferences(invoke, action => this.perform(action), (snapshot, rebuild) => {
+      const radio = this.getState()?.requested?.source === "ic7760" || snapshot.settings?.source?.type === "ic7760";
+      onPreferences?.(snapshot, rebuild && (!radio || snapshot.revision >= this.revision));
+      if (!this.busy && el("drawer").open && el("kind").value === "ic7760") this.refresh();
+    });
     this.qrz = new QrzSettings(invoke);
     this.pollTimer = null;
 
@@ -161,19 +168,37 @@ export class ReceiverSettings {
     }, 4000);
   }
 
+  resetInput(id) {
+    this.audioInputs = null;
+    this.initialAudio = id;
+    const selected = id === "default" ? id : "";
+    replaceDevices(el("ic7760-audio"), [new Option("System default", "default")], selected, "Choose an audio input");
+  }
+
   restoreInput() {
-    if (this.audioInputs || this.initialAudio) return;
     const snapshot = this.preferences.snapshot;
     const saved = snapshot?.settings?.source;
-    if (saved?.type !== "ic7760" && this.getState()?.requested?.source !== "ic7760") return;
-    if (saved?.type === "ic7760" && snapshot.revision === this.revision) {
-      this.initialAudio = saved.audio_device;
-      setValue("ic7760-receiver", saved.receiver);
-      setValue("ic7760-virtual-port", saved.virtual_port);
-      setValue("ic7760-channel", saved.audio_channel);
+    const state = this.getState();
+    const radio = state?.requested?.source === "ic7760";
+    if (!state || (snapshot?.revision ?? this.revision) !== state.configRevision || (radio && saved?.type !== "ic7760")) {
+      if (radio && !this.savedInput && !this.audioInputs && el("ic7760-audio").value) this.resetInput(null);
+      return false;
     }
-    const selected = this.initialAudio === "default" ? "default" : "";
-    replaceDevices(el("ic7760-audio"), [new Option("System default", "default")], selected, "Choose an audio input");
+    // Preserve edits across station-only polls, but never carry keying or audio
+    // choices over to a different saved receiver.
+    const input = saved?.type === "ic7760" ? saved : null;
+    if (!input && !this.savedInput) return true;
+    if (input && this.savedInput && ["port", "baud", "address", "ptt_method", "virtual_port", "receiver", "audio_device", "audio_channel"]
+      .every(key => this.savedInput[key] === input[key])) return true;
+    this.savedInput = input;
+    const values = {
+      port: input?.port, baud: input?.baud, address: input?.address?.toString(16).toUpperCase().padStart(2, "0"),
+      keying: input?.ptt_method, receiver: input?.receiver, "virtual-port": input?.virtual_port, channel: input?.audio_channel,
+    };
+    for (const [name, value] of Object.entries(values)) setValue("ic7760-" + name, value ?? this.radioDefaults[name]);
+    if (input && this.audioInputs?.has(input.audio_device)) setValue("ic7760-audio", input.audio_device);
+    else this.resetInput(input?.audio_device ?? "default");
+    return true;
   }
 
   loadReceiver(state) {
@@ -269,6 +294,7 @@ export class ReceiverSettings {
       return !!id && this.soapyDevices?.some(device => device.id === id);
     }
     if (kind === "ic7760") {
+      if (!this.restoreInput()) return false;
       const id = el("ic7760-audio").value;
       return this.audioInputs ? this.audioInputs.has(id) : id === "default";
     }
@@ -429,12 +455,14 @@ export class ReceiverSettings {
         selection = { type: "driver", driver: type, settings, rateHz: number("driver-rate"), centerHz: number("driver-center") };
       } else if (type === "ic7760") {
         selection = { type, port: el("ic7760-port").value.trim(), virtualPort: el("ic7760-virtual-port").value,
-          baud: number("ic7760-baud"), address: parseInt(el("ic7760-address").value, 16), pttMethod: "cat",
+          baud: number("ic7760-baud"), address: parseInt(el("ic7760-address").value, 16), pttMethod: el("ic7760-keying").value,
           audioDevice: el("ic7760-audio").value, audioChannel: number("ic7760-channel"), receiver: el("ic7760-receiver").value };
       } else {
         selection = { type, id: el("device").value, channel: number("channel") };
       }
-      const state = await this.invoke("select_source", { selection, expectedRevision: this.revision });
+      // A settings poll can refresh the input picker while the receiver form still has older edits.
+      const expectedRevision = type === "ic7760" ? this.preferences.snapshot?.revision ?? this.revision : this.revision;
+      const state = await this.invoke("select_source", { selection, expectedRevision });
       this.render(state);
       this.loadReceiver(this.getState());
       el("source-picker").open = false;

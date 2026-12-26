@@ -4,7 +4,7 @@ import { ReceiverSettings } from "../ui/settings.js";
 
 const sdr = (id, serial, driver = "rtlsdr", label = "RTL-SDR") => ({ id, driver, serial, label });
 
-function picker(t, kind) {
+function picker(t, kind, profile) {
   const elements = new Map([["drawer", new EventTarget()]]);
   const el = id => {
     if (!elements.has(id)) elements.set(id, {
@@ -41,17 +41,25 @@ function picker(t, kind) {
   el("ic7760-virtual-port").value = "a";
   el("ic7760-address").value = "B2";
   el("ic7760-baud").value = "19200";
+  el("ic7760-keying").value = "cat";
   el("ic7760-receiver").value = "main";
   const state = { configRevision: 7, enabledSourceTypes: [kind] };
   const sent = [];
   let catalog;
   const settings = new ReceiverSettings(async (command, args) => {
-    if (command === "select_source") { sent.push(args); return state; }
+    if (profile && (command === "get_settings" || command === "reload_settings")) return structuredClone(profile);
+    if (command === "select_source") {
+      sent.push(args);
+      return profile ? { ...state, configRevision: profile.revision } : state;
+    }
     assert.equal(command, soapy ? "list_sources" : "list_audio_inputs");
     return soapy ? { soapyAvailable: true, devices: await catalog } : catalog;
-  }, () => state, () => {}, () => settings.updateControls(false, false));
+  }, () => state, view => Object.assign(state, view), () => settings.updateControls(false, false), (view, rebuild) => {
+    if (rebuild) settings.revision = view.revision;
+  });
   settings.preferences.updateControls = () => {};
-  settings.preferences.refresh = async () => {};
+  if (profile) settings.preferences.load = () => {};
+  else settings.preferences.refresh = async () => {};
   settings.loadReceiver(state);
   settings.updateControls(false, false);
   const scan = devices => {
@@ -199,6 +207,97 @@ test("IC-7760 restores the receiver independently of channel and keeps edits acr
     type: "ic7760", port: "/dev/ttyUSB1", virtualPort: "b", baud: 19200, address: 0xb2,
     pttMethod: "cat", audioDevice: "line-in", audioChannel: 1, receiver: "main",
   });
+});
+
+async function radioPicker(t) {
+  const profile = { revision: 7, settings: { source: { type: "ic7760", port: "COM7",
+    address: 0xb2, baud: 19200, ptt_method: "cat", virtual_port: "a",
+    receiver: "main", audio_device: "default", audio_channel: 0 } } };
+  const p = picker(t, "ic7760", profile);
+  const state = p.settings.getState();
+  state.requested = { source: "ic7760", centerHz: 14_074_000, offsetHz: 0, rateHz: 48_000 };
+  await p.settings.preferences.open();
+  p.settings.loadReceiver(state);
+  p.settings.preferences.tab("receiver");
+  return { ...p, state, profile };
+}
+
+for (const operation of ["Reload settings", "YAML import"]) {
+  test(operation + " replaces the previous IC-7760 mapping in the open drawer", async t => {
+    const { el, settings, profile, state, scan, device, submit, sent } = await radioPicker(t);
+    profile.revision++;
+    Object.assign(profile.settings.source, { port: "COM8", address: 0xa4, baud: 9600, ptt_method: "rts",
+      audio_device: "line-in", audio_channel: 1, receiver: "sub", virtual_port: "b" });
+    if (operation === "Reload settings") {
+      settings.preferences.tab("general");
+      await el("settings-reload").onclick();
+      state.configRevision = profile.revision;
+      settings.loadReceiver(state);
+      settings.preferences.tab("receiver");
+    } else {
+      await scan([["usb-a", "Codec"]]);
+      el("kind").value = "file";
+      el("kind").onchange();
+      el("config").value = "radio.yaml";
+      await settings.selectSource();
+      assert.equal(sent.shift().selection.type, "file");
+    }
+    el("kind").value = "ic7760";
+    el("kind").onchange();
+    assert.equal(device.value, "");
+    assert.equal(submit.disabled, true);
+    await settings.selectSource();
+    assert.deepEqual(sent, []);
+    await scan([["usb-a", "Codec"], ["line-in", "Codec"]]);
+    await settings.selectSource();
+    assert.deepEqual(sent, [{ expectedRevision: 8, selection: {
+      type: "ic7760", port: "COM8", virtualPort: "b", baud: 9600, address: 0xa4,
+      pttMethod: "rts", audioDevice: "line-in", audioChannel: 1, receiver: "sub",
+    } }]);
+  });
+}
+
+test("a matching settings poll unlocks IC-7760 selection without rebasing other receiver edits", async t => {
+  const { settings, el, profile, state, submit, sent, scan, choose, channel } = await radioPicker(t);
+  await scan([["usb-a", "Codec"]]);
+  choose("usb-a");
+  channel.value = "1";
+  el("fallback").value = "/pending/decoder";
+  // While Receiver is active, status events update controls but leave its draft alone.
+  state.configRevision++;
+  settings.updateControls(false, false);
+  assert.equal(submit.disabled, true);
+  await settings.selectSource();
+  assert.deepEqual(sent, []);
+  profile.revision = state.configRevision;
+  await settings.preferences.refresh();
+  assert.equal(submit.disabled, false);
+  assert.equal(settings.revision, 7);
+  assert.equal(el("fallback").value, "/pending/decoder");
+  await settings.selectSource();
+  assert.equal(sent[0].expectedRevision, 8);
+  assert.equal(sent[0].selection.audioDevice, "usb-a");
+  assert.equal(sent[0].selection.audioChannel, 1);
+});
+
+test("a delayed settings reply cannot roll back the IC-7760 picker or select a missing input", async t => {
+  const { settings, profile, state, submit, sent, scan, device } = await radioPicker(t);
+  state.configRevision++;
+  settings.loadReceiver(state);
+  await settings.preferences.refresh(true);
+  assert.equal(settings.revision, 8);
+  assert.equal(submit.disabled, true);
+  profile.revision = state.configRevision;
+  profile.settings.source.audio_device = "usb-b";
+  await settings.preferences.refresh();
+  await scan([["usb-a", "Codec"]]);
+  profile.revision = ++state.configRevision;
+  await settings.preferences.refresh();
+  await scan([["usb-b", "Codec"]]);
+  assert.equal(device.value, "");
+  assert.equal(submit.disabled, true);
+  await settings.selectSource();
+  assert.deepEqual(sent, []);
 });
 
 test("losing a Soapy device never falls back to another device, even after another scan", async t => {
