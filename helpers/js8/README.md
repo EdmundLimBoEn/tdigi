@@ -69,8 +69,9 @@ same capture segment. The tested directed MSG sequence verifies the upstream
 both calls. A failed live slot ends any unfinished message. TDIGI keeps the
 earlier frames as partials and skips the failed slot. The single-receiver
 CLI identifies incomplete messages by slice, UTC and audio frequency on
-stderr so stdout retains its existing format. Checksum failures are
-diagnostics only. Unresolved placeholders and ambiguous sequences remain
+stderr so stdout retains its existing format. A rejected checksum remains
+diagnostic only, even if verification of a different message in that
+slot fails. Unresolved placeholders and ambiguous sequences remain
 partial. Some compound variants remain unverified.
 `helpers/js8/fixture.cpp` is an offline-only generator for the
 directed and compound frame vectors used by the tests, and is not part of

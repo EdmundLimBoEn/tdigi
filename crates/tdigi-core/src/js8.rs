@@ -541,6 +541,20 @@ impl Js8Backend {
     }
 
     pub fn decode_slot(&mut self, slot: Slot, cancel: &Cancel) -> Result<Js8Slot> {
+        let mut rejections = Vec::new();
+        let decodes = self.decode_with_rejections(slot, cancel, &mut rejections)?;
+        Ok(Js8Slot {
+            decodes,
+            rejections,
+        })
+    }
+
+    pub(crate) fn decode_with_rejections(
+        &mut self,
+        slot: Slot,
+        cancel: &Cancel,
+        rejections: &mut Vec<Js8ChecksumRejection>,
+    ) -> Result<Vec<Decode>> {
         if cancel.is_cancelled() {
             return Err("decoder cancelled".into());
         }
@@ -668,7 +682,6 @@ impl Js8Backend {
         assembly.flush_expired(utc, mode.period_nanos(), &mut out);
         assembly.push_slot(interpreted, &mut out);
         let mut decodes = Vec::new();
-        let mut rejections = Vec::new();
         for mut record in out {
             let meta = record.js8.as_mut().unwrap();
             let rejected = if let Some((header_len, bits)) = meta.checksum.take() {
@@ -690,6 +703,12 @@ impl Js8Backend {
                 false
             };
             if rejected {
+                // A later helper failure must not restore a known-bad payload as a partial.
+                self.assembly.pending.retain(|pending| {
+                    !meta
+                        .frames
+                        .starts_with(&pending.record.js8.as_ref().unwrap().frames)
+                });
                 rejections.push(Js8ChecksumRejection {
                     slice: record.slice,
                     slot_utc: record.slot_utc,
@@ -700,10 +719,7 @@ impl Js8Backend {
             }
         }
         self.assembly = assembly;
-        Ok(Js8Slot {
-            decodes,
-            rejections,
-        })
+        Ok(decodes)
     }
 }
 
@@ -1284,6 +1300,75 @@ esac"#,
         let orphan = &next.decodes[0];
         assert_eq!(orphan.message, "AFTER");
         assert!(orphan.low_confidence && !orphan.js8.as_ref().unwrap().complete);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_verifier_does_not_restore_an_already_rejected_message() {
+        let mut backend = fake_backend(
+            r#"for wav do :; done
+case "$wav" in
+  *120000.wav)
+    echo '120000  -5  0.0 1500 A  DIRECTED0001         1   '
+    echo '120000  -5  0.0 1600 A  DIRECTED0001         1   ' ;;
+  *120015.wav)
+    echo '120015  -5  0.0 1502 A  DATA00000001         0   '
+    echo '120015  -5  0.0 1602 A  DATA00000002         0   ' ;;
+  *120030.wav)
+    echo '120030  -5  0.0 1504 A  DATA00000003         2   '
+    echo '120030  -5  0.0 1604 A  DATA00000003         2   ' ;;
+  *) exit 1 ;;
+esac
+echo '<DecodeFinished>   2'"#,
+            r#"if test "$1" = --verify; then
+  case "$3" in
+    BADPAYLOADEND) : > rejected; exit 0 ;;
+    KEEPEND) test -f rejected && echo 'second verification failed' >&2; exit 1 ;;
+    *) exit 1 ;;
+  esac
+fi
+case "$3" in
+  DIRECTED0001) echo '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}'; exit 0 ;;
+  DATA00000001) text=BADPAYLOAD ;;
+  DATA00000002) text=KEEP ;;
+  DATA00000003) text=END ;;
+  *) exit 1 ;;
+esac
+printf '{"kind":4,"message":"%s","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}\n' "$text""#,
+        );
+        let cancel = Cancel::new();
+        for second in [0, 15] {
+            let result = backend.decode_slot(slot(second), &cancel).unwrap();
+            assert!(result.decodes.is_empty() && result.rejections.is_empty());
+        }
+        let mut rejected = Vec::new();
+        let error = backend
+            .decode_with_rejections(slot(30), &cancel, &mut rejected)
+            .unwrap_err();
+        assert_eq!(
+            rejected,
+            [Js8ChecksumRejection {
+                slice: "js8".into(),
+                slot_utc: slot(0).utc,
+                df_hz: 1500,
+            }]
+        );
+        assert!(
+            error.to_string().contains("second verification failed"),
+            "{error}"
+        );
+        let partials = backend.finish_segment();
+        assert_eq!(partials.len(), 1, "{partials:?}");
+        let partial = &partials[0];
+        assert_eq!(partial.df_hz, 1600);
+        assert_eq!(partial.message, "K1ABC: K2ABC MSG KEEP");
+        let meta = partial.js8.as_ref().unwrap();
+        assert!(partial.low_confidence && !meta.complete);
+        assert_eq!(meta.sender.as_deref(), Some("K1ABC"));
+        assert_eq!(meta.frames.len(), 2);
+        assert_eq!(meta.frames[1].token, "DATA00000002");
+        assert_eq!(meta.frames[1].df_hz, 1602);
+        assert!(backend.finish_segment().is_empty());
     }
 
     #[cfg(unix)]
