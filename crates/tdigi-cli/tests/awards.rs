@@ -229,6 +229,8 @@ case "$1" in
       echo '<DecodeFinished>   4'
     fi ;;
   *) case "$3" in
+    tYuMzodwMXfN) test "$*" = '1 0 tYuMzodwMXfN' || exit 1
+      printf '%s' '{"kind":4,"message":"HELLO WORLD THIS IS A ","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
     DATA00000001) echo '{"kind":4,"message":"CQ K1ABC FN42","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
     DATA00000002) echo '{"kind":0,"message":"CQ W1AW FN31","compound":"or4tn/p","from":"","to":"","command":"","extra":"","checksum":0,"cq":true}' ;;
     2URtg4DOPiD1) echo '{"kind":0,"message":"K1ABC: @ALLCALL CQ DX FN42 ","compound":"K1ABC","from":"","to":"","command":"","extra":"","checksum":0,"cq":true}' ;;
