@@ -46,12 +46,13 @@ and pin the exact revisions tested.
 
 ### Hosted checks
 
-At 18:12 UTC on 26 December, 162 of the 212 code PRs through #264
-had passed all hosted checks. The other 50 had at least one failed job,
-including PRs still running other jobs. The first observed failures
-include seven simulator cases, 36 incomplete WS downloads, five Qt
-downloads and two Alpine recipe downloads. #52 at `1b20021c`, #231 at
-`10c587c3` and #118 at `ec2f91e2` each passed all ten jobs.
+At 19:12 UTC on 26 December, 161 of the 215 code PRs through #267
+had passed all hosted checks. The other heads included 51 with at least
+one failed job and three still running without a reported failure
+(#118, #266 and #267). The first observed failures include seven simulator
+cases, 37 incomplete WS downloads, five Qt downloads and two Alpine recipe
+downloads. Earlier builds of #52 at `1b20021c`, #231 at `10c587c3` and #118 at
+`ec2f91e2` each passed all ten jobs.
 
 - On #180 the [AppImage retry](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51922744123/job/160541194619)
   ran out of time after the earlier Alpine HTTP 503.
@@ -162,6 +163,10 @@ downloads and two Alpine recipe downloads. #52 at `1b20021c`, #231 at
   [AppImage](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51984784218/job/160729242148)), #264 ([macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51985781705/job/160732405112),
   [AppImage](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51985781678/job/160732405093)) and the [log build](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51986543728/job/160734800318) at
   `801d7750`.
+- During #265, the [macOS transfer](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51990441456/job/160747182253) ended
+  18,463,858 bytes short and hit HTTP 504 then 503. The
+  [AppImage job](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51990441469/job/160747183016) also stopped fetching
+  the same verified WS input with HTTP 503.
 
 On the log branch at `1354ed77`, [Arch](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51923774108/job/160537048007)
 stopped at KDE’s HTTP 403 and [macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51923774088/job/160536956545)
@@ -789,7 +794,7 @@ checks. No PRs have been merged.
 #### File conflicts in the published branches
 
 Checked 23,005 pairs across the 215 code PRs through #267 on 26 December.
-Git reported 661 conflicting pairs. Only documentation conflicted in 34.
+Git reported 662 conflicting pairs. Only documentation conflicted in 35.
 The table lists each pair against every affected file. Changes in disjoint
 paths were skipped. A clean text result still needs a build and a behavior
 check. This used temporary Git objects and left all branches unchanged.
@@ -847,7 +852,7 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-core/src/wsjt_udp/broadcast.rs` | #55 + #69, #55 + #115, #55 + #174 |
 | `crates/tdigi-core/src/wsjt_udp/encode.rs` | #123 + #198 |
 | `docs/M1.md` | #55 + #187, #55 + #191, #55 + #251, #55 + #256, #64 + #168, #64 + #171, #64 + #191, #64 + #236, #64 + #243, #64 + #252, #79 + #254, #85 + #168, #85 + #212, #85 + #227, #85 + #247, #99 + #233, #99 + #235, #99 + #244, #113 + #163, #113 + #202, #119 + #204, #119 + #233, #119 + #242, #163 + #202, #167 + #249, #167 + #256, #168 + #171, #168 + #227, #168 + #236, #168 + #243, #168 + #252, #171 + #236, #171 + #243, #171 + #252, #187 + #191, #187 + #251, #187 + #256, #191 + #251, #191 + #256, #204 + #242, #207 + #253, #212 + #247, #233 + #235, #233 + #244, #235 + #244, #236 + #243, #236 + #252, #243 + #252, #249 + #256, #251 + #256 |
-| `docs/NEW-STRINGS.md` | #64 + #191, #68 + #125, #68 + #132, #74 + #196, #83 + #137, #85 + #168, #85 + #187, #85 + #251, #85 + #253, #99 + #252, #105 + #151, #105 + #155, #105 + #236, #119 + #233, #125 + #132, #125 + #202, #151 + #155, #163 + #171, #163 + #212, #168 + #187, #168 + #251, #168 + #253, #171 + #212, #179 + #196, #183 + #196, #187 + #243, #187 + #247, #187 + #249, #187 + #251, #187 + #253, #187 + #254, #187 + #256, #218 + #226, #218 + #235, #226 + #235, #229 + #236, #243 + #247, #243 + #254, #243 + #256, #247 + #254, #247 + #256, #251 + #253, #254 + #256 |
+| `docs/NEW-STRINGS.md` | #64 + #191, #68 + #125, #68 + #132, #74 + #196, #83 + #137, #85 + #168, #85 + #187, #85 + #251, #85 + #253, #99 + #252, #105 + #151, #105 + #155, #105 + #236, #119 + #233, #125 + #132, #125 + #202, #144 + #150, #151 + #155, #163 + #171, #163 + #212, #168 + #187, #168 + #251, #168 + #253, #171 + #212, #179 + #196, #183 + #196, #187 + #243, #187 + #247, #187 + #249, #187 + #251, #187 + #253, #187 + #254, #187 + #256, #218 + #226, #218 + #235, #226 + #235, #229 + #236, #243 + #247, #243 + #254, #243 + #256, #247 + #254, #247 + #256, #251 + #253, #254 + #256 |
 | `docs/RIGCTLD.md` | #53 + #225, #92 + #220 |
 | `docs/SETTINGS.md` | #69 + #89, #69 + #126, #89 + #126, #100 + #139, #149 + #201 |
 | `docs/WEBSDR.md` | #74 + #152, #165 + #179 |
@@ -867,7 +872,7 @@ that already exist against main at `7a47238`.
 | #210 | `crates/tdigi-core/src/settings.rs` | New | #190 |
 | #210 | `docs/SETTINGS.md` | New | #139 |
 | #26 | `crates/tdigi-app/src/controller.rs` | Already present | #133, #177, #180 |
-| #26 | `docs/NEW-STRINGS.md` | Already present | #57, #74, #83, #85, #88, #137, #144, #160, #163, #164, #165, #168, #169, #171, #183, #187, #196, #207, #208, #212, #225, #239, #242, #243, #246, #247, #249, #251, #253, #254, #256 |
+| #26 | `docs/NEW-STRINGS.md` | Already present | #57, #74, #83, #85, #88, #137, #144, #150, #160, #163, #164, #165, #168, #169, #171, #183, #187, #196, #207, #208, #212, #225, #239, #242, #243, #246, #247, #249, #251, #253, #254, #256 |
 | #29 | `crates/tdigi-app/src/controller.rs` | Already present | #133, #177, #180 |
 | #29 | `crates/tdigi-core/src/radio/audio_input.rs` | Already present | #57, #86, #143, #147, #180 |
 | #29 | `crates/tdigi-core/src/source/kiwi.rs` | Already present | #59 |
@@ -1027,7 +1032,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#147 Cancel audio input startup](https://github.com/EdmundLimBoEn/tdigi/pull/147) | `7a47238` | 385 | 306 / 63 / 393 | All 24 retries waited for the cancelled opener before reading the dial. The final 15 startup tests also passed 30 concurrent runs. |
 | [#148 KiwiSDR slot consent](https://github.com/EdmundLimBoEn/tdigi/pull/148) | `7a47238` | 372 | 308 / 63 / 380 | 51 CLI profiles on both versions and 35,203 local address comparisons. No socket opens. Distinct hostnames still cannot be linked. |
 | [#149 Wideband decoder profiles](https://github.com/EdmundLimBoEn/tdigi/pull/149) | `7a47238` | 372 | 308 / 63 / 380 | All four JS8 speeds decoded. RTTY, PSK31 and both Olivia widths each yielded CQ TEST 73 on simultaneous stations with both band and explicit plans. No drops. |
-| [#150 Receiver rescans](https://github.com/EdmundLimBoEn/tdigi/pull/150) | `7a47238` | 370 | 306 / 63 / 378 | The picker preserved the requested model, channel and input through 432 SoapySDR cases, 90 audio cases and 16 reorderings in WebKitGTK. |
+| [#150 Remember receiver selection across rescans](https://github.com/EdmundLimBoEn/tdigi/pull/150) | `7a47238` | 370 | 306 / 63 / 378 | 53 JavaScript tests. WebKitGTK retained serial setup, PTT, audio channels and Soapy device identity. Four controller applications passed with simulated input and a virtual serial port. |
 | [#151 Decoder UTC boundaries](https://github.com/EdmundLimBoEn/tdigi/pull/151) | `7a47238` | 374 | 310 / 63 / 382 | Across 28,790 offset and year cases, 23,034 timestamps survived exactly and 5,756 returned a controlled error. |
 | [#152 KiwiSDR primary bandwidth](https://github.com/EdmundLimBoEn/tdigi/pull/152) | `7a47238` | 371 | 307 / 63 / 379 | All 24 simulated two-receiver trials passed. A narrow initial connection retried while CW stayed connected. |
 | [#153 Transmit status recovery](https://github.com/EdmundLimBoEn/tdigi/pull/153) | `7a47238` | 370 | 306 / 63 / 378 | Checked 1,080 reply orders, 16 button cases and nine desktop session tests. Status recovers on a current poll and uncertain release still blocks Arm. |
@@ -3383,6 +3388,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, pending PTT.** I corrected the limitation in #180. On that branch the 50 ms receive poll alone cannot detect a silently stalled device. In a six-case simulator run, waiting past five seconds after the last audio callback still allowed CAT, RTS and DTR to assert. All three released correctly. I am testing a five-second callback deadline for the transmit permission. Zero samples arriving continuously must stay valid. The independent #57 limits the wait after entering the audio reader.
 - **26 Dec, mirror progress.** [#118](https://github.com/EdmundLimBoEn/tdigi/pull/118) now reserves time for a feasible continuation when several WS source mirrors run slowly. Replaying the stalled 52,707,802-byte prefix on a local Unix socket finished in 812.59 s. The previous revision expired after 839.71 s. Six earlier traces, slowing and HTTP 416 fallbacks, 5,013 header checks on each of Python 3.12 and 3.14 and the full workspace matrix passed. The larger scheduling model finished 9,496 of 12,453 transfers, up from 9,469 with no regressions. No change to the verification requirements. Public servers can still remain unavailable.
 - **26 Dec, free text and spot identity.** [#267](https://github.com/EdmundLimBoEn/tdigi/pull/267) stops short decoded phrases from turning into spurious reports. A real jt9 decode sent QSY2M to a private listener before the fix. Afterward it received only GB22GD and A61AA. Checked all 96 audio cases, including six shortened by the codec, plus 20,000 malformed strings. A short phrase spelled exactly like a valid exchange remains ambiguous because jt9 omits the wire type. No public reporting.
+- **26 Dec, receiver reselection.** [#150](https://github.com/EdmundLimBoEn/tdigi/pull/150) now checks the whole saved selection together. An earlier fix could preserve the USB channel while replacing a custom port, baud, CI-V address and RTS/DTR choice with defaults. An open drawer could also submit the old device after a profile reload. Twelve regressions failed on the previous head. All 53 JavaScript tests, seven IPC scenarios, 120 mappings and 72 missing-device checks passed on `db5f7202`. WebKitGTK and the desktop controller agreed on Sub, USB B, channel 1, 9600 baud, A4 and RTS. A real switch to another saved device discards the earlier keying choice. No radio or PTT ON was involved.
 
 ## Next
 
