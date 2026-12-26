@@ -149,10 +149,7 @@ impl Controller {
         start_at: Instant,
     ) -> Result<()> {
         if sink.rate_hz() != 12_000
-            || samples.is_empty()
-            || samples
-                .iter()
-                .any(|sample| !sample.is_finite() || sample.abs() > 1.0)
+            || !super::valid_waveform(samples)
             || Duration::from_secs_f64(samples.len() as f64 / 12_000.0) + KEY_LEAD >= self.watchdog
             || start_at > Instant::now() + Duration::from_secs(60)
         {
@@ -310,6 +307,33 @@ mod tests {
             .acquire()
             .unwrap();
         (radio, ptt)
+    }
+
+    #[test]
+    fn tx_pcm_silence_does_not_key_or_consume_the_ptt_permit() {
+        let radio = LoopbackTx::default();
+        let controller = Controller::new(Arc::new(radio.ptt()), Duration::from_secs(20)).unwrap();
+        controller.enable(&enabled_settings()).unwrap();
+        let mut sink = radio.audio_sink(12_000).unwrap();
+        let permit = radio.ptt().prepare_key().unwrap();
+        let silence = vec![0.0; 60_480];
+        for samples in [
+            &silence[..],
+            &[0.0, -0.0],
+            &[0.2, f32::NAN],
+            &[0.2, -1.01],
+            &[],
+        ] {
+            assert!(
+                controller
+                    .transmit(&mut sink, samples, Instant::now())
+                    .is_err()
+            );
+            assert_eq!(controller.state(), State::Ready);
+            assert_eq!(radio.ptt().prepare_key().unwrap(), permit);
+            assert!(!radio.is_keyed());
+            assert!(radio.captured_audio().unwrap().is_empty());
+        }
     }
 
     #[test]

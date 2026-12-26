@@ -269,22 +269,56 @@ impl WaveEncoder {
         fs::File::open(output)?
             .take((frames * 2 + 1) as u64)
             .read_to_end(&mut bytes)?;
-        if bytes.len() != frames * 2 {
-            return Err("transmit encoder produced an invalid audio length".into());
-        }
-        Ok(bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|sample| i16::from_le_bytes([sample[0], sample[1]]) as f32 / 32767.0)
-            .collect())
+        decode_pcm(&bytes, frames)
     }
+}
+
+fn decode_pcm(bytes: &[u8], frames: usize) -> Result<Vec<f32>> {
+    if bytes.len() != frames * 2 {
+        return Err("transmit encoder produced an invalid audio length".into());
+    }
+    let samples: Vec<_> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|sample| i16::from_le_bytes(*sample) as f32 / 32767.0)
+        .collect();
+    if !valid_waveform(&samples) {
+        return Err(
+            "Transmit audio is silent or out of range. Check the level and encoder.".into(),
+        );
+    }
+    Ok(samples)
+}
+
+fn valid_waveform(samples: &[f32]) -> bool {
+    samples.iter().any(|&sample| sample != 0.0) && samples.iter().all(|sample| sample.abs() <= 1.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[test]
+    fn tx_pcm_must_retain_a_signal_after_quantization() {
+        for frames in [60_480, 151_680] {
+            let mut pcm = vec![0_u8; frames * 2];
+            assert!(decode_pcm(&pcm, frames).is_err());
+
+            // A single quantization step must survive without amplification.
+            let last = (frames - 1) * 2;
+            pcm[last..].copy_from_slice(&(-1_i16).to_le_bytes());
+            let audio = decode_pcm(&pcm, frames).unwrap();
+            assert_eq!(audio.len(), frames);
+            assert_eq!(audio[frames - 1], -1.0 / 32767.0);
+            assert!(audio[..frames - 1].iter().all(|&sample| sample == 0.0));
+            assert!(decode_pcm(&pcm[..last], frames).is_err());
+
+            pcm[..2].copy_from_slice(&i16::MIN.to_le_bytes());
+            assert!(decode_pcm(&pcm, frames).is_err());
+        }
+    }
 
     #[test]
     fn ft8_slots_are_aligned_and_alternate_across_midnight() {
@@ -417,6 +451,17 @@ mod tests {
         let message = StandardMessage::parse("CQ K0EDL OJ11").unwrap();
         let cancel = Cancel::new();
         for mode in [Mode::Ft8, Mode::Ft4] {
+            assert!(
+                encoder
+                    .encode(mode, &message, 1500.0, 0.000001, &cancel)
+                    .is_err()
+            );
+            let quiet = encoder
+                .encode(mode, &message, 1500.0, 0.00002, &cancel)
+                .unwrap();
+            assert!(quiet.contains(&(1.0 / 32767.0)));
+            assert!(quiet.contains(&(-1.0 / 32767.0)));
+
             let radio = LoopbackTx::default();
             let controller = controller::Controller::new(
                 std::sync::Arc::new(radio.ptt()),

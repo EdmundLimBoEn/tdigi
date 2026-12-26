@@ -32,6 +32,7 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core
 | `tx.scheduled` | Waiting for the next slot | A transmission is waiting for its UTC slot. |
 | `tx.complete` | Transmission complete | The transmission completed and PTT was released. |
 | `tx.band_unavailable` | Transmit is not allowed on this frequency. | Dial or offset is outside the allowed transmit band, or the IC-7760 dial moved. |
+| `tx.invalid_waveform` | Transmit audio is silent or out of range. Check the level and encoder. | Encoder output contains only zero samples or exceeds the permitted amplitude after conversion. |
 | `tx.invalid_settings` | Invalid transmit settings. Check level, offset, watchdog and device. | Transmit audio level, offset, watchdog, or device identifier is invalid. |
 | `tx.invalid_ptt_address` | Invalid rigctld address. Use a numeric IP and port. | The rigctld PTT address is not a numeric socket address. |
 | `tx.invalid_ptt_port` | Invalid PTT serial port. | The serial PTT port is empty or contains invalid text. |
