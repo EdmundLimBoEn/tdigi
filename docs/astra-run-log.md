@@ -123,6 +123,132 @@ The remaining entries document simulator failures and earlier packaging incident
   regression reproduced this failure before any runtime source pack
   was created.
 
+### Reproducing the 190 code revisions through #242
+
+These 14 sets cover each Astra code PR from #52 through #242 once.
+#210 belongs to a separate series. The entries below pin the revisions
+from 26 December, so later updates to those PRs do not change the trial.
+For the extra set `02b`, I also included the simulator correction in #56.
+
+I used [the checker from #218](https://github.com/EdmundLimBoEn/tdigi/pull/218)
+to apply each set in both orders to separate copies of `7a47238`.
+For this comparison I replaced Cargo with a file comparator. All 30 trees
+matched the expected contents and executable bits, covering 10,808 file
+comparisons. The comparison excluded Git metadata and generated Tauri
+schemas in two previously built copies. Building and running the sets is
+a separate check.
+
+| Set | Local results |
+| --- | --- |
+| 02 | 401 non-desktop and 96 desktop release tests passed. With SoapySDR the simulated audio stop test disconnected. Delaying thread creation reproduced it. |
+| 02b | Adding #56 kept the test connected. 499 debug, 507 release with SoapySDR and 33 JavaScript tests passed, along with the five Clippy checks. |
+
+<details>
+<summary>Check a set locally using its PR numbers and pinned commits</summary>
+
+Run this Bash function in a TDIGI checkout containing the listed commits.
+Use only revisions you trust. The checker compiles all targets, including
+build scripts, with the desktop and SoapySDR features enabled. It keeps
+the combined source outside the checkout and leaves branch tips unchanged.
+For example, `tdigi_check_set 13` checks #233 with #238. A nonzero exit
+can also indicate a missing commit or missing native dependency.
+
+```bash
+tdigi_check_set() {
+  local checker=6b1c8c5d8bae521b2f9889f5b81563b0d2552dd9
+  local base=7a47238ee7840cc4eb44dcab39782ccbdf88ac8d
+  local -a tips
+  case "${1-}" in
+    01) tips=(
+      52=1b20021cc034 53=baf19e1e827c 54=1b96299ffa5e 56=beb990b2243c 58=eb3c7b1835b4
+      59=30dde2d99989 60=b825cef3429b 61=0fd964f89353 62=05f0da3d38d9 63=026fec0b2fb5
+      64=0176ff077ef6 66=5f821cbb50fc 67=8e4f405ac0fa 68=903c711ad910 71=711a877f5dd2
+      72=248e5821dd2b 75=f6d044128e1b 76=4be22b40ce5b 77=976d7b70a203 79=c0e12f9679fc
+      82=1fdb23f4a34b 84=e1b60d9aa1c7 85=177b9f80c5b0 86=755de7fbe697 87=bb5606800df1
+      88=ffe0420ec87b 90=e3909bfdde93 91=6612ecd2c4ae 92=d7635dbbf0ce 93=4d25fe8a97ae
+      94=efdb64d691c2 95=7c0bbdeee7ae 96=969a96b54c71 97=dc086130ae8e 99=7f157768b586
+      102=40f709ad1e90 103=6cd989993169 104=a93816e4bc07 106=299e4458c5ab
+      107=82f5aefe5e22 109=2a74cb31417d 110=f47cf8f53c13 111=81dc8bbeb2a7
+      113=6981769e6350 114=7f0894f23f49 115=00b30c009394 116=c49927685068
+      117=55f5a796394a 118=ec2f91e210fe 120=40be4f9ba4bd 121=2fe7e639a405
+      122=074a2bbeaaee 123=10ad3be8b355 124=af0a106f1f79 126=806a9388a393
+      128=0f57e3b57933 133=afc6771256af 134=2e7ba4bd2576 135=c2501136c86e
+      136=c0bfdd7a5f70 138=063c7b6d9724 139=5134bfa9a875 140=8ba516886117
+      144=f55a7b2dac54 148=122d0b19f745 150=eb53d51c3866 151=86ba63d2e903
+      152=36012aee0d4f 156=4bfa006f0c3f 157=454a289f0f17 158=f246c4d21dcc
+      159=11f4078809c1 161=08f30476f082 165=63bca9710c56 166=e226d5a79d79
+      172=083b252fb4fe 173=73538b42d3f1 176=5848df351ab5 178=7501ef319f66
+      181=4de9b630f7de 182=9bf853dbc69e 184=4c3c490452e6 185=9d4c0e61a7cf
+      188=b94e489fb306 190=ed59a1869d09 192=eba8a40b0138 195=368a2ee2ace7
+      196=53d3abd08387 197=f0ff052aab46 199=7391c8dc01b9 201=ecc5dc2f0c99
+      203=dcdd7053925b 205=d0849c6804f5 208=ba0935e95e08 223=2257123f4f03
+      224=ec37f86e1c35 226=6f8c9c152b5c 230=2da058a26dbe
+    ) ;;
+    02|02b) tips=(
+      65=56efb3847070 73=c8b4566185ff 78=ec43255a690e 80=e0cb3848900a 89=6e019a2bf6ac
+      100=f96afa8f1fca 101=d68257318fe7 112=f450800c3916 119=d8352bff5e46
+      127=e933f4fcb08b 130=fb7ddc58dce5 132=bf4a2b79a9db 137=b88934453a7f
+      142=d3ccf79462e6 143=f95bfdf0141d 145=fe7c3e0011f8 146=c0ab751fc2bc
+      155=5341aaf911a6 160=4e85d3272fad 169=0053609f815f 175=b608ea6e06f8
+      183=a53c44a1379f 186=4cf63d937291 189=b60aa8821fcd 193=ada311fea147
+      198=f7465f819e98 200=76fc7f5105b7 206=c4dbf1ee0352 211=af3547ce8d40
+      213=7d49cd312f20 215=770e6a039c5f 218=6b1c8c5d8bae 228=42864826bc09
+      229=1112d40ecdac
+    ) ;;
+    03) tips=(
+      57=ba875b3aa790 74=d635b1934193 81=b6a5ed7c9578 83=da6c64155b49 98=7d5b1fba8af4
+      105=b13054f1c3f3 108=b77b45a58ae9 129=ea55b381993b 141=16808db8bc16
+      149=2c2c650f9142 162=4c44bb425b12 164=10373ed34058 170=eb160368cfc2
+      177=c10dbcd20291 187=272d4c971ddf 194=cf408bf02417 202=4316989f7863
+      207=1280352d5857 214=3dba1528f5fc
+    ) ;;
+    04) tips=(
+      154=fc43a5ac42f5 204=66665aa48bf1 209=8eef4fa55ab0 219=29f0e844f7e2
+      220=981b01eecbb1 222=61c3668bac6c 225=9964d1c1956b
+    ) ;;
+    05) tips=(
+      174=0a0d5f73bd5c 179=8ca4ec79c142 212=054634426425 216=73c4ca441ee2
+    ) ;;
+    06) tips=(
+      55=fc1574674451 131=04ce0a84cbc5 147=dcfe7be764db 153=c1c13cd8dac6
+    ) ;;
+    07) tips=(
+      70=956444b09915 125=e3d13ae55cd8 163=4878d865ffb9
+    ) ;;
+    08) tips=(
+      171=e0c95e11d33e 180=dbeab85fb018 227=aba365251087 231=10c587c33fc8
+    ) ;;
+    09) tips=(
+      167=700ebbe4ee82 217=81cbc5edc57b 232=1ad42de8fd8b
+    ) ;;
+    10) tips=(
+      69=3f3c39bba8d6 168=10753c6b2c71 235=4ebf74eeb5a9
+    ) ;;
+    11) tips=(
+      191=0146583713cc 221=d4823d631f78 237=eb59b2b38dd2
+    ) ;;
+    12) tips=(
+      234=37692ea2d390 236=bc6af20176f8
+    ) ;;
+    13) tips=(
+      233=cb94dffdc9ac 238=659a4664553c
+    ) ;;
+    14) tips=(
+      239=7abfdfc9a170 240=afefba567b1a 241=80a26a6dcff6 242=686d48bb0dc4
+    ) ;;
+    *) return 2 ;;
+  esac
+  if [[ $1 == 02b ]]; then
+    tips=(56=beb990b2243c "${tips[@]}")
+  fi
+  (set -o pipefail
+    git show "$checker:scripts/check-branches.sh" |
+      bash -s -- "$base" "${tips[@]#*=}")
+}
+```
+
+</details>
+
 ### 95 changes checked together
 
 I applied the 95 revisions below to two disposable copies of `7a47238`
@@ -716,7 +842,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#115 WSJT-X live retuning](https://github.com/EdmundLimBoEn/tdigi/pull/115) | `7a47238` | 371 | 306 / 64 / 379 | Two old receiver IDs closed after the last FT4 decode. The new 40 m status and decode stayed live across 160 loopback repetitions. |
 | [#116 Short CW replay endings](https://github.com/EdmundLimBoEn/tdigi/pull/116) | `7a47238` | 375 | 311 / 63 / 383 | Recovered all 484 CLI cases. A separate timing sweep missed four complete ET endings, with zero wrong decodes and all 3,784 short gaps silent. |
 | [#117 WSJT-X mapped addresses](https://github.com/EdmundLimBoEn/tdigi/pull/117) | `7a47238` | 372 | 307 / 64 / 380 | Four loopback address forms delivered the expected packets. Checked TTL 7 and multicast loopback without sending to a group. |
-| [#118 WS source recovery](https://github.com/EdmundLimBoEn/tdigi/pull/118) | `7a47238` | 370 | 306 / 63 / 378 | Four local 503s recovered at 30.62 s. A partial transfer resumed at byte 153. Verified 5,013 header cases on two Python versions. |
+| [#118 WS source recovery](https://github.com/EdmundLimBoEn/tdigi/pull/118) | `7a47238` | 370 | 306 / 63 / 378 | Six real-curl replays of stalled WS transfers finished and verified the complete file, receipt and warm cache. Checked 5,013 header cases on two Python versions. |
 | [#119 CLI Listen WAV export](https://github.com/EdmundLimBoEn/tdigi/pull/119) | `7a47238` | 384 | 320 / 63 / 392 | All six modes in both formats. 190 AM/NFM cases and 32 RF limits. Cancelled exports failed without leaving files on their own and with #160. |
 | [#120 WSJT-X client IDs](https://github.com/EdmundLimBoEn/tdigi/pull/120) | `7a47238` | 372 | 307 / 64 / 380 | Rust and JavaScript agreed on 2,264 inputs. Qt preserved all 2,622 base and secondary IDs derived from accepted values. |
 | [#121 KiwiSDR confidence upgrades](https://github.com/EdmundLimBoEn/tdigi/pull/121) | `7a47238` | 371 | 307 / 63 / 379 | Two loopback receivers reproduced suppression of a confident FT4 reply. Opposite order, equal confidence and a unique final decode passed. |
@@ -3021,7 +3147,11 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, reporter lifecycle.** [#241](https://github.com/EdmundLimBoEn/tdigi/pull/241) closes a gap in the public API before start and after either stop method. One earlier test delivered four stale spots and lost a fresh one. Events now require a live session. Admitted spots survive a normal stop and consent revocation remains separate. Loopback only. No desktop report to the public service was observed.
 - **26 Dec, CLI receiver status.** [#242](https://github.com/EdmundLimBoEn/tdigi/pull/242) adds `--receiver-status` for live and replay. It keeps decoded text on stdout and reports clocks, actual device values and connection attempts on stderr. The trials covered busy receivers, disconnects, retry timing, typed kick guidance and redaction. Third-party drivers can still print their own messages independently.
 - **26 Dec, comparison through #242.** Of 17,955 code pairs, 412 have overlapping edits and 27 of those touch only documentation. The new CLI readback shares the live event path with the WSJT-X, reporting and slice status changes. Keep its diagnostics on stderr and forward receiver events independently of display filtering.
+- **26 Dec, #118 at `ec2f91e2`.** An interrupted archive that had already advanced on a second request could still run out of time. Five of six local curl replays initially succeeded. The Linux pattern from #135 failed. The last attempt can now use up to 180 seconds of unused mirror time while retaining the original total limit of 840 seconds. All six verified the full 80,018,734-byte fixture. The slowest took 580.81 seconds. The app build still fails on a bad checksum or exhausted budget.
+- **26 Dec, combined build.** A private integration copy passed 1,035 debug tests, 862 non-desktop release tests, 147 desktop release tests, 1,046 release tests with SoapySDR, 120 JavaScript tests and all strict Clippy variants. It also passed virtual IC-705 serial checks, the Hamlib dummy test and a separate simulated receiver and band change. A full directory comparison found no changes after testing. The latest CLI, ALSA, WS packaging and WSJT-X changes are being verified in a separate copy.
+- **26 Dec, recovery after the stream interruption.** Confirmed the 191 open Astra PRs, restarted the incomplete suites and kept the completed results on their original commits. The two additional curl trials modelled the #238 macOS and AppImage download failures using local sockets. Both resumed and verified the entire archive in 442 and 468 seconds respectively. These timings measure the local replay. The hosted failures are still listed above.
+- **26 Dec, integration checks.** The private combination of audio-device selection and WSJT-X changes passed 54 focused cases and strict Clippy. Each device direction passed all 65 virtual ALSA selection checks. The queue tests cover listener changes around session starts and stops. Full tests of each individual revision are running separately.
 
 ## Next
 
-Finish the queued WSJT-X, CLI receiver and audio-device checks. Compare the current PR heads in both orders and finish the interrupted WS download trials. The native and combined suites use isolated local simulators.
+Finish the individual receiver, CLI and WSJT-X checks, and exercise the pinned sets above. Recheck the IC-705 references and CI-V deadlines against the simulator. Keep hardware verification separate from loopback and replay tests.
