@@ -19,13 +19,26 @@ const editable = state => state.phase === "idle" || state.phase === "failed";
 export const sessionPlan = state => editable(state) || !state.sessionId ? state.requested : state.sessionRequested;
 export const displayPlan = state => editable(state) ? state.requested : state.effective ?? sessionPlan(state);
 
+function currentKiwiCapture(state, name, live) {
+  // A single receiver can have a user-named "kiwi1-..." slice. Only multi-Kiwi tags the receiver.
+  const receiver = /^kiwi([1-9]\d*)$/.exec(live.receiverId);
+  if (!receiver) return Object.keys(state.kiwiSlices ?? {}).length === 0;
+  const id = Number(receiver[1]) - 1;
+  const status = state.kiwiSlices?.[id];
+  return status?.id === id && status.phase === "connected" && status.attempt > 0
+    && live.slice === name && name.startsWith(`${live.receiverId}-`)
+    && live.sessionId === state.sessionId && live.rfEpoch === status.attempt;
+}
+
 function slicesOf(state, field) {
   const plan = sessionPlan(state);
   const center = plan?.centerHz ?? state.effective?.centerHz;
   return (plan?.[field] ?? []).map(slice => {
     const dialHz = slice.dialHz ?? center + slice.offsetHz;
     const live = state.sliceStates?.[slice.name];
-    return {...slice, dialHz, phase: live?.dialHz == null || live.dialHz === dialHz ? live?.phase : undefined, key: modeKey(slice.mode)};
+    const sameDial = live?.dialHz == null || live.dialHz === dialHz;
+    const current = live?.phase !== "capturing" || plan.source !== "webSdr" || currentKiwiCapture(state, slice.name, live);
+    return {...slice, dialHz, phase: sameDial && current ? live?.phase : undefined, key: modeKey(slice.mode)};
   });
 }
 
