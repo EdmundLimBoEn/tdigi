@@ -278,6 +278,47 @@ impl Pending {
             _ => false,
         }
     }
+
+    // Leave the first partial intact if the new frame must be emitted separately.
+    fn try_extend(&mut self, next: &mut Decode, text: &FrameText, last: bool) -> bool {
+        const MAX_FRAMES: usize = 128;
+        const MAX_BYTES: usize = 4096;
+        let meta = self.record.js8.as_mut().unwrap();
+        let incoming = next.js8.as_mut().unwrap();
+        if meta.frames.len() + incoming.frames.len() > MAX_FRAMES {
+            return false;
+        }
+        match self.parts {
+            Parts::Data | Parts::Directed { .. } => {
+                if self.record.message.len() + text.message.len() > MAX_BYTES {
+                    return false;
+                }
+                self.record.message.push_str(&text.message);
+            }
+            Parts::Compound => {
+                let sender = meta.sender.as_deref().unwrap_or("");
+                let mut header = format!("{sender}: {}{} ", text.to, text.command);
+                if !text.extra.is_empty() {
+                    header.push_str(&text.extra);
+                    header.push(' ');
+                }
+                if header.len() > MAX_BYTES {
+                    return false;
+                }
+                self.parts = Parts::Directed {
+                    header_len: header.len(),
+                    checksum: if last { 0 } else { text.checksum },
+                };
+                self.record.message = header;
+            }
+        }
+        self.record.low_confidence |= next.low_confidence;
+        meta.cq |= incoming.cq;
+        meta.frames.append(&mut incoming.frames);
+        self.last = next.slot_utc;
+        self.anchor_hz = next.df_hz;
+        true
+    }
 }
 
 #[derive(Default)]
@@ -304,17 +345,6 @@ fn complete(record: &mut Decode, parts: &Parts) {
     {
         meta.checksum = Some((*header_len, *checksum));
     }
-}
-
-fn merge_metadata(target: &mut Decode, mut next: Decode) {
-    target.low_confidence |= next.low_confidence;
-    target.js8.as_mut().unwrap().cq |= next.js8.as_ref().unwrap().cq;
-    target
-        .js8
-        .as_mut()
-        .unwrap()
-        .frames
-        .append(&mut next.js8.as_mut().unwrap().frames);
 }
 
 impl Assembly {
@@ -407,35 +437,7 @@ impl Assembly {
         if !first && matches.len() == 1 {
             let i = matches[0];
             let mut p = self.pending.remove(i);
-            match p.parts {
-                Parts::Data | Parts::Directed { .. } => {
-                    p.record.message.push_str(&text.message);
-                }
-                Parts::Compound => {
-                    let sender = p
-                        .record
-                        .js8
-                        .as_ref()
-                        .unwrap()
-                        .sender
-                        .as_deref()
-                        .unwrap_or("");
-                    p.record.message = format!("{sender}: {}{} ", text.to, text.command);
-                    if !text.extra.is_empty() {
-                        p.record.message.push_str(&text.extra);
-                        p.record.message.push(' ');
-                    }
-                    p.parts = Parts::Directed {
-                        header_len: p.record.message.len(),
-                        checksum: if last { 0 } else { text.checksum },
-                    };
-                }
-            }
-            if p.record.message.len() <= 4096 && p.record.js8.as_ref().unwrap().frames.len() < 128 {
-                let df_hz = record.df_hz;
-                merge_metadata(&mut p.record, record);
-                p.last = utc;
-                p.anchor_hz = df_hz;
+            if p.try_extend(&mut record, &text, last) {
                 if last {
                     complete(&mut p.record, &p.parts);
                     out.push(p.record);
@@ -968,6 +970,108 @@ fi"#,
             message: message.into(),
             ..Default::default()
         }
+    }
+
+    fn assemble_frames(frames: Vec<FrameText>) -> Vec<Decode> {
+        let start = datetime!(2026-12-04 12:00 UTC);
+        let count = frames.len();
+        let mut assembly = Assembly::default();
+        let mut out = Vec::new();
+        for (i, text) in frames.into_iter().enumerate() {
+            let utc = start + time::Duration::seconds(15 * i as i64);
+            let flags = u8::from(i == 0) | (u8::from(i + 1 == count) << 1);
+            let mut input = record(utc, 1500);
+            input.js8.as_mut().unwrap().frames.push(Js8Frame {
+                slot_utc: utc
+                    .format(&time::format_description::well_known::Rfc3339)
+                    .unwrap(),
+                token: format!("{i:012}"),
+                flags,
+                speed: 'A',
+                snr_db: -5,
+                dt_s: 0.0,
+                df_hz: 1500,
+                low_confidence: false,
+            });
+            assembly.push_slot(vec![(input, flags, text)], &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn assembly_frame_limit_preserves_the_accepted_prefix() {
+        let frames = |n| {
+            (0..n)
+                .map(|i| data(if i == n - 1 { "Z" } else { "A" }))
+                .collect()
+        };
+        let exact = assemble_frames(frames(128));
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].message, "A".repeat(127) + "Z");
+        assert!(exact[0].js8.as_ref().unwrap().complete);
+
+        let out = assemble_frames(frames(129));
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].message, "A".repeat(128));
+        assert_eq!(out[1].message, "Z");
+        assert_eq!(out[1].slot_utc, datetime!(2026-12-04 12:32 UTC));
+        for (d, n) in out.iter().zip([128, 1]) {
+            let meta = d.js8.as_ref().unwrap();
+            assert!(d.low_confidence && !meta.complete);
+            assert_eq!(meta.frames.len(), n);
+        }
+        let tokens: Vec<_> = out
+            .iter()
+            .flat_map(|d| &d.js8.as_ref().unwrap().frames)
+            .map(|frame| frame.token.parse::<usize>().unwrap())
+            .collect();
+        assert_eq!(tokens, (0..129).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn assembly_byte_limit_keeps_the_next_frame_whole() {
+        let exact = assemble_frames(vec![data(&"A".repeat(4094)), data("é")]);
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].message, "A".repeat(4094) + "é");
+        assert!(exact[0].js8.as_ref().unwrap().complete);
+
+        let head = "A".repeat(4095);
+        let out = assemble_frames(vec![data(&head), data("é")]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].message, head);
+        assert_eq!(out[1].message, "é");
+        assert!(
+            out.iter()
+                .all(|d| d.low_confidence && !d.js8.as_ref().unwrap().complete)
+        );
+    }
+
+    #[test]
+    fn assembly_limit_keeps_the_original_compound_sender() {
+        let out = assemble_frames(vec![
+            FrameText {
+                kind: 1,
+                message: "K1ABC/P".into(),
+                compound: "K1ABC/P".into(),
+                ..Default::default()
+            },
+            FrameText {
+                kind: 2,
+                message: "K2ABC MSG".into(),
+                from: "<....>".into(),
+                to: "K2ABC".into(),
+                command: " MSG".into(),
+                extra: "A".repeat(4090),
+                ..Default::default()
+            },
+        ]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].message, "K1ABC/P");
+        assert_eq!(out[1].message, "K2ABC MSG");
+        assert!(
+            out.iter()
+                .all(|d| d.low_confidence && !d.js8.as_ref().unwrap().complete)
+        );
     }
 
     #[test]
