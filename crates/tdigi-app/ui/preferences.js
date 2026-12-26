@@ -24,6 +24,15 @@ const setControl = (id, val) => {
   else set(id, val);
 };
 
+function selectAudioOutput(output, devices = []) {
+  const select = el("audio-output");
+  if (![...select.options].some(option => option.value === output)) {
+    select.append(new Option(output === "default" ? "System default" : output, output));
+  }
+  select.value = output;
+  el("audio-device-status").textContent = output !== "default" && !devices.some(device => device.id === output) ? "Audio unavailable" : "";
+}
+
 const key = row => [row.region, row.meters, row.mode].join("/");
 export function mhzToHz(mhz) {
   const match = mhz.trim().match(/^(\d+)(?:\.(\d{1,6}))?$/);
@@ -175,13 +184,9 @@ export class StationPreferences {
     set("decode-depth", decode.depth);
     for (const [index, mode] of modeChoices.entries()) el("mode-visible-" + index).checked = !(decode.hidden_modes ?? []).includes(mode);
     for (const name of Object.keys(columnChoices)) el("column-" + name).checked = decode.columns?.[name] ?? defaultColumns[name];
-    const select = el("audio-output");
     const devices = snapshot.audioDevices ?? [];
-    select.replaceChildren(...devices.map(device => new Option(device.label, device.id)));
-    const output = audio.listen_output ?? "default";
-    if (![...select.options].some(option => option.value === output)) select.append(new Option(output === "default" ? "System default" : output, output));
-    select.value = output;
-    el("audio-device-status").textContent = output !== "default" && !devices.some(device => device.id === output) ? "Audio unavailable" : "";
+    el("audio-output").replaceChildren(...devices.map(device => new Option(device.label, device.id)));
+    selectAudioOutput(audio.listen_output ?? "default", devices);
     const band = el("frequency-band");
     const meters = [...new Set([...(snapshot.defaultWorkingFrequencies ?? []), ...(snapshot.workingFrequencies ?? []), ...(this.draft.working_frequencies ?? [])].map(row => row.meters))].sort((a,b) => b-a);
     const activeBand = this.draft.receive_plan?.meters ?? (Number(band.value) || 20);
@@ -244,7 +249,8 @@ export class StationPreferences {
       // Never carry a pending enable to a different receiver identity.
       if (id === "reporting-enabled" && val &&
           (oldStation.call !== this.draft.station.call || oldStation.grid !== this.draft.station.grid)) continue;
-      setControl(id,val);
+      if (id === "audio-output") selectAudioOutput(val, snapshot.audioDevices);
+      else setControl(id,val);
     }
     for (const [id,patch] of frequencyEdits) {
       if (!patch) this.frequencyDrafts.delete(id);

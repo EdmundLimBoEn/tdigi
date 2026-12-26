@@ -441,9 +441,9 @@ async fn apply_settings(
     let controller = controller.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         with_tx_quiesced(&app, || {
-            controller.apply_settings(expected_revision, settings)?;
-            Ok(controller.settings_view())
-        })
+            controller.apply_settings(expected_revision, settings)
+        })?;
+        Ok(controller.settings_view())
     })
     .await
     .map_err(|e| CommandError::new("Worker", e, None))?
@@ -477,10 +477,8 @@ async fn reload_settings(
 ) -> Result<controller::SettingsView, CommandError> {
     let controller = controller.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        with_tx_quiesced(&app, || {
-            controller.reload_settings()?;
-            Ok(controller.settings_view())
-        })
+        with_tx_quiesced(&app, || controller.reload_settings())?;
+        Ok(controller.settings_view())
     })
     .await
     .map_err(|e| CommandError::new("Worker", e, None))?
