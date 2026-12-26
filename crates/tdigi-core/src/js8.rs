@@ -90,10 +90,18 @@ fn qualify(decoder: PathBuf, text: PathBuf) -> Result<(PathBuf, PathBuf)> {
         0,
         Mode::Js8,
     )?;
-    if !frames.iter().any(|frame| {
-        frame.token == "tYuMzodwMXfN" && frame.flags == 1 && !frame.decode.low_confidence
-    }) {
-        return Err("JS8 WAV decoder failed v2.2 reference-frame qualification".into());
+    let reference = frames
+        .iter()
+        .find(|frame| {
+            frame.token == "tYuMzodwMXfN" && frame.flags == 1 && !frame.decode.low_confidence
+        })
+        .ok_or("JS8 WAV decoder failed v2.2 reference-frame qualification")?;
+    // The trailing space separates this data frame from the next one.
+    if !reference
+        .decode_text(&text, probe.path(), 0, &Cancel::new())?
+        .is_some_and(|text| text.kind == 4 && text.message == "HELLO WORLD THIS IS A ")
+    {
+        return Err("JS8 text helper failed v2.2 reference-frame qualification".into());
     }
     Ok((decoder, text))
 }
@@ -175,6 +183,31 @@ struct Frame {
     decode: Decode,
     token: String,
     flags: u8,
+}
+
+impl Frame {
+    fn decode_text(
+        &self,
+        helper: &Path,
+        dir: &Path,
+        number: u8,
+        cancel: &Cancel,
+    ) -> Result<Option<FrameText>> {
+        let mut command = Command::new(helper);
+        command
+            .current_dir(dir)
+            .arg(self.flags.to_string())
+            .arg(number.to_string())
+            .arg(&self.token);
+        let output = run_decoder(command, helper, Duration::from_secs(5), cancel)?;
+        // The adapter exits successfully without output for FrameUnknown.
+        if output.is_empty() {
+            return Ok(None);
+        }
+        let text =
+            serde_json::from_str(&output).map_err(|_| "malformed JS8 text helper response")?;
+        Ok(Some(text))
+    }
 }
 
 fn parse(
@@ -612,17 +645,9 @@ impl Js8Backend {
             .collect();
         let mut decoded = Vec::new();
         for (i, frame) in frames.into_iter().enumerate() {
-            let mut command = Command::new(&self.text);
-            command.current_dir(self.dir.path()).args([
-                frame.flags.to_string(),
-                number.to_string(),
-                frame.token.clone(),
-            ]);
-            let text = run_decoder(command, &self.text, Duration::from_secs(5), cancel)?;
-            if text.is_empty() {
+            let Some(text) = frame.decode_text(&self.text, self.dir.path(), number, cancel)? else {
                 continue;
-            }
-            let text: FrameText = serde_json::from_str(&text)?;
+            };
             if text.message.is_empty() || text.message.chars().any(char::is_control) {
                 continue;
             }
@@ -735,7 +760,35 @@ echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   '
 echo '<DecodeFinished>   1'
 fi"#,
         );
-        let text = script("text", "echo 'tdigi-js8-text 2.2.0 protocol 2'");
+        let text = script(
+            "text",
+            r#"if test "$1" = "--version"; then
+    printf 'tdigi-js8-text 2.2.0 protocol 2\r\n'
+else
+    test "$#" = 3 && test "$1" = 1 && test "$2" = 0 && test "$3" = tYuMzodwMXfN || exit 1
+    cat "$0.reply"
+fi"#,
+        );
+        let reply = text.with_extension("reply");
+        let reference = r#"{"checksum":0,"command":"","compound":"","cq":false,"extra":"","from":"","kind":4,"message":"HELLO WORLD THIS IS A ","to":""}"#;
+        for response in [
+            String::new(),
+            "tdigi-js8-text 2.2.0 protocol 2\n".into(),
+            "{".into(),
+            r#"{"kind":4,"message":"HELLO WORLD THIS IS A "}"#.into(),
+            reference.replace("HELLO", "GOODBYE"),
+            reference.replace("\"kind\":4", "\"kind\":3"),
+            reference.replace("IS A ", "IS A"),
+            reference.replace("IS A ", "IS A  "),
+        ] {
+            std::fs::write(&reply, &response).unwrap();
+            let error = qualify(decoder.clone(), text.clone()).unwrap_err();
+            assert!(
+                error.to_string().contains("JS8 text helper"),
+                "{response:?}: {error}"
+            );
+        }
+        std::fs::write(reply, format!("{reference}\r\n")).unwrap();
         let wrong = script("wrong", "echo incompatible");
         assert!(qualify(decoder.clone(), text.clone()).is_ok());
         assert!(qualify(wrong.clone(), text).is_err());
