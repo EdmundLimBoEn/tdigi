@@ -27,18 +27,17 @@ survive a clean Git diff. See [next](#next) for work in progress.
 
 ### Hosted checks
 
-At 06:31 UTC on 26 December, 161 of the 175 Astra code PRs through
-#227 passed, including all ten checks on #52 at `bc7b8baa`. Eight prior
-simulator failures remain. KDE returned HTTP 403 while fetching Qt for
-[#221 Arch](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51902436487/job/160468783204),
-[#222 Arch](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51903127465/job/160471037446)
-and [#224 Arch](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51904808481/job/160476347409).
-The Alpine source server returned HTTP 503 on
-[#222 AppImage](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51903127465/job/160471037513)
-and [#223 AppImage](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51903780863/job/160473089842).
-I requested one rerun for each affected job without changing commits.
-#221 passed. The other jobs on #224 passed. #222, #223 and #225–227
-were in progress. #210 belongs to a separate series.
+At 07:43 UTC on 26 December, 169 of 178 Astra code PRs through
+#230 passed. All ten checks passed on #52 at `bc7b8baa`, #222–224
+and #226–229. The prior HTTP 403 and 503 failures on #221–224
+cleared on the same commits. Eight earlier simulator failures remain.
+The [AppImage rebuild on #230](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51911102440/job/160496344123)
+produced an identical runtime binary but different source archive digests.
+A local correction keeps Alpine’s temporary symlinks outside the archive.
+The [Apple Silicon check on the log](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51911237303/job/160496776914)
+reproduced the same empty KiwiSDR setup message covered by #61.
+The [Arch job on the log](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51911237285/job/160496861349)
+stopped at KDE’s HTTP 403. #210 belongs to a separate series.
 [Local results](#review-queue) cover each branch independently.
 Details of the eight simulator failures and two earlier packaging failures follow.
 
@@ -2915,7 +2914,11 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, decoded frequencies.** #229 checks reported signal offsets against the 6 kHz Nyquist frequency of 12 kHz audio. Every profile accepted 5,999 Hz and refused 6,000 Hz or more. Six long malformed responses produced no partial results.
 - **26 Dec, Alpine recipe retrieval.** #230 addresses the raw recipe HTTP 503 failures seen on the log and on #222 and #223. A private HTTP service exercised the actual archive writer, with a synthetic package database and verifier. No changes to CI or package verification. Local Docker access was denied.
 - **26 Dec, integration through #230.** The three new branches added no textual conflicts in 15,753 code pairs. A separate temporary build of #224 and the native capture update passed 33 focused checks. Holding an FT4 decode while the primary Kiwi clock failed kept the completed pre-error call and the live sibling. Replaying the old event after reconnection added no duplicate to the loopback reporter. The JS8 qualification and CLI trial passed 10 command tests, 23 core tests and two replay tests, including the real reference probe.
+- **26 Dec, recovery and AppImage verification.** After the server restarted, I confirmed the same `origin/main`, the open PRs and the pending commits. Restarted all six incomplete matrices from the beginning. On #230 at `9a07cb71`, Alpine’s pinned `abuild` linked local patches and downloads to a random path. Six runs with the real tool on synthetic recipes produced six digests and eight broken links per archive. With a separate working directory, three builds under each Python version agreed byte for byte and retained every file. Bad source bytes stopped each verifier. The full container remains a hosted check.
+- **26 Dec, combined radio and JS8 checks.** The temporary radio build passed 114 core and 36 desktop tests, 90 interrupted reads, nine interrupted writes and 285 IC-705 pseudo-terminal cases. It kept the two expected contacts across a primary clock failure and reconnect. The separate JS8 build passed 49 focused core, ten command and two replay checks plus the three real-helper IQ tests. A 6,000 Hz result with a removed WAV reported the signal error.
+- **26 Dec, mapped audio.** The separate queue-drain experiment remains deferred. Earlier transmit revocation still leaves dial and reporting freshness unresolved. #29 already isolates a full channel queue, so I did not duplicate that change.
+- **26 Dec, combined CLI checks.** On a disposable copy with the radio, JS8, IQ and file replay changes, 26 decoder discovery and spectrum tests, four replay cases, 51 core checks and strict CLI and core Clippy passed. The installed jt9 ran its help command, and both real JS8 helpers passed qualification. A separate 35-case offline spectrum check covered two sample formats, 12 kHz to 2.4 MHz, and malformed input. Both blocked output streams responded to Ctrl-C. The first trial command omitted the expected outcome argument. Supplying it fixed the harness invocation without source changes.
 
 ## Next
 
-Verify the offline helper commands and finish the IC-705, audio capture, Kiwi and JS8 updates. Continue checking integration on temporary source copies.
+Verify #230’s correction on the full workspace. Complete the two existing radio updates, the Kiwi resampler, JS8 qualification and the two decoder checks. Continue the independent queue and check interactions in temporary source trees.
