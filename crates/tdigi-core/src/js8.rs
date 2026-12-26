@@ -26,21 +26,58 @@ fn executable(env: &str, default: &str) -> Result<PathBuf> {
 // js8 2.2 does not implement --version. Qualify its WAV command interface
 // as well as the versioned text protocol; a path alone is not sufficient.
 fn qualify(decoder: PathBuf, text: PathBuf, cancel: &Cancel) -> Result<(PathBuf, PathBuf)> {
-    let probe = tempfile::tempdir()?;
-    let run = |command, path: &Path, timeout| {
-        if cancel.is_cancelled() {
-            return Err(Cancelled.into());
-        }
-        run_decoder(command, path, timeout, cancel)
+    let probe = tempfile::tempdir().map_err(|error| {
+        format!("Cannot create a temporary directory for the JS8 check: {error}")
+    })?;
+    let text_error = |error: crate::Error| {
+        format!(
+            "Check tdigi-js8-text (TDIGI_JS8_TEXT) at {}: {error}",
+            text.display()
+        )
     };
-    let mut command = Command::new(&text);
-    command.current_dir(probe.path()).arg("--version");
-    if run(command, &text, Duration::from_secs(5))?.trim() != "tdigi-js8-text 2.2.0 protocol 2" {
+    check_text_version(&text, probe.path(), cancel).map_err(text_error)?;
+    let reference = check_wav_decoder(&decoder, probe.path(), cancel)
+        .map_err(|error| format!("Check js8 (TDIGI_JS8) at {}: {error}", decoder.display()))?;
+    // The trailing space separates this data frame from the next one.
+    if !reference
+        .decode_text(&text, probe.path(), 0, cancel)
+        .map_err(text_error)?
+        .is_some_and(|text| text.kind == 4 && text.message == "HELLO WORLD THIS IS A ")
+    {
+        return Err(
+            text_error("JS8 text helper failed v2.2 reference-frame qualification".into()).into(),
+        );
+    }
+    Ok((decoder, text))
+}
+
+fn run_check(
+    command: Command,
+    executable: &Path,
+    timeout: Duration,
+    cancel: &Cancel,
+) -> Result<String> {
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
+    }
+    run_decoder(command, executable, timeout, cancel)
+}
+
+fn check_text_version(text: &Path, dir: &Path, cancel: &Cancel) -> Result<()> {
+    let mut command = Command::new(text);
+    command.current_dir(dir).arg("--version");
+    if run_check(command, text, Duration::from_secs(5), cancel)?.trim()
+        != "tdigi-js8-text 2.2.0 protocol 2"
+    {
         return Err("JS8 frame helper must be version 2.2.0 protocol 2".into());
     }
-    let mut command = Command::new(&decoder);
-    command.current_dir(probe.path()).arg("-h");
-    let help = run(command, &decoder, Duration::from_secs(5))?;
+    Ok(())
+}
+
+fn check_wav_decoder(decoder: &Path, dir: &Path, cancel: &Cancel) -> Result<Frame> {
+    let mut command = Command::new(decoder);
+    command.current_dir(dir).arg("-h");
+    let help = run_check(command, decoder, Duration::from_secs(5), cancel)?;
     if ![
         "Reads data from *.wav files.",
         "--js8",
@@ -56,7 +93,7 @@ fn qualify(decoder: PathBuf, text: PathBuf, cancel: &Cancel) -> Result<(PathBuf,
     // protocol and known normal-speed frame rather than guessing from a path.
     let name = "261204_120000.wav";
     let mut wav = hound::WavWriter::create(
-        probe.path().join(name),
+        dir.join(name),
         hound::WavSpec {
             channels: 1,
             sample_rate: AUDIO_RATE_HZ,
@@ -77,15 +114,12 @@ fn qualify(decoder: PathBuf, text: PathBuf, cancel: &Cancel) -> Result<(PathBuf,
         wav.write_sample(sample)?;
     }
     wav.finalize()?;
-    let mut command = Command::new(&decoder);
-    command
-        .current_dir(probe.path())
-        .env("OMP_NUM_THREADS", "1")
-        .args([
-            "-8", "-b", "A", "-L", "300", "-H", "3000", "-d", "2", "-m", "1", "-w", "0", "-a", ".",
-            name,
-        ]);
-    let output = run(command, &decoder, TIMEOUT)?;
+    let mut command = Command::new(decoder);
+    command.current_dir(dir).env("OMP_NUM_THREADS", "1").args([
+        "-8", "-b", "A", "-L", "300", "-H", "3000", "-d", "2", "-m", "1", "-w", "0", "-a", ".",
+        name,
+    ]);
+    let output = run_check(command, decoder, TIMEOUT, cancel)?;
     let frames = parse(
         &output,
         time::macros::datetime!(2026-12-04 12:00 UTC),
@@ -93,20 +127,29 @@ fn qualify(decoder: PathBuf, text: PathBuf, cancel: &Cancel) -> Result<(PathBuf,
         0,
         Mode::Js8,
     )?;
-    let reference = frames
-        .iter()
+    frames
+        .into_iter()
         .find(|frame| {
             frame.token == "tYuMzodwMXfN" && frame.flags == 1 && !frame.decode.low_confidence
         })
-        .ok_or("JS8 WAV decoder failed v2.2 reference-frame qualification")?;
-    // The trailing space separates this data frame from the next one.
-    if !reference
-        .decode_text(&text, probe.path(), 0, cancel)?
-        .is_some_and(|text| text.kind == 4 && text.message == "HELLO WORLD THIS IS A ")
-    {
-        return Err("JS8 text helper failed v2.2 reference-frame qualification".into());
+        .ok_or_else(|| "JS8 WAV decoder failed v2.2 reference-frame qualification".into())
+}
+
+/// Check the current installation without reading or populating the session cache.
+/// Returns the resolved WAV decoder and text helper paths, in that order.
+pub fn check_helpers(cancel: &Cancel) -> Result<(PathBuf, PathBuf)> {
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
     }
-    Ok((decoder, text))
+    let result = qualify(
+        executable("TDIGI_JS8", "js8")?,
+        executable("TDIGI_JS8_TEXT", "tdigi-js8-text")?,
+        cancel,
+    );
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
+    }
+    result
 }
 
 fn helpers(cancel: &Cancel) -> Result<(PathBuf, PathBuf)> {
@@ -127,14 +170,7 @@ fn helpers(cancel: &Cancel) -> Result<(PathBuf, PathBuf)> {
     if let Some(result) = &*cache {
         return result.clone().map_err(Into::into);
     }
-    let probe = || {
-        qualify(
-            executable("TDIGI_JS8", "js8")?,
-            executable("TDIGI_JS8_TEXT", "tdigi-js8-text")?,
-            cancel,
-        )
-    };
-    let result = probe().map_err(|error| error.to_string());
+    let result = check_helpers(cancel).map_err(|error| error.to_string());
     if cancel.is_cancelled() {
         return Err(Cancelled.into());
     }

@@ -94,6 +94,8 @@ enum M1 {
         #[arg(long, value_name = "PATH", default_value = "jt9")]
         jt9: PathBuf,
     },
+    /// Check the JS8 WAV decoder and text helper without reading IQ or opening a receiver
+    CheckJs8,
     /// Export peak levels for each spectrum bin in an IQ recording as CSV
     Spectrum(spectrum::Options),
     /// Demodulate an IQ file to a 48 kHz mono float WAV
@@ -705,6 +707,17 @@ fn openhpsdr_tx(
     })
 }
 
+fn check_js8() -> Result<()> {
+    let (decoder, text) = check_decoder(tdigi_core::js8::check_helpers)?;
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "js8 (Normal reference frame): {decoder:?}")?;
+    writeln!(
+        stdout,
+        "tdigi-js8-text (version and reference frame): {text:?}"
+    )?;
+    Ok(())
+}
+
 fn check_decoder<T>(probe: impl FnOnce(&Cancel) -> Result<T>) -> Result<T> {
     use std::sync::{Arc, Mutex};
 
@@ -873,6 +886,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
             )?;
             return Ok(());
         }
+        M1::CheckJs8 => return check_js8(),
         M1::Spectrum(args) => return args.run(),
         M1::ListenWav(args) => return args.run(),
         M1::WorkingFrequencies { config } => return working_frequencies(config),
@@ -1131,6 +1145,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
             (common.with_depth(config), jt9, true)
         }
         M1::CheckJt9 { .. }
+        | M1::CheckJs8
         | M1::Spectrum(_)
         | M1::ListenWav(_)
         | M1::LookupAwards(_)

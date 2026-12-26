@@ -512,6 +512,19 @@ No new static UI wording. Existing “Requested settings” / “rtl_tcp has no 
 | Desktop retune | missing pending receive plan |
 | Desktop config | Invalid config path |
 
+## CLI JS8 helper check
+
+| Context | Text or format |
+| --- | --- |
+| `tdigi m1 check-js8` help | Check the JS8 WAV decoder and text helper without reading IQ or opening a receiver |
+| WAV decoder result | `js8 (Normal reference frame): "{resolved path}"` |
+| Text helper result | `tdigi-js8-text (version and reference frame): "{resolved path}"` |
+| CLI error | `tdigi: {escaped error}` |
+| Temporary directory | `Cannot create a temporary directory for the JS8 check: {error}` |
+| Text helper failure | `Check tdigi-js8-text (TDIGI_JS8_TEXT) at {path}: {error}` |
+| WAV decoder failure | `Check js8 (TDIGI_JS8) at {path}: {error}` |
+| WAV compatibility errors | `incompatible JS8 WAV decoder (requires JS8Call 2.2)` or `JS8 WAV decoder failed v2.2 reference-frame qualification` |
+
 ## JS8 receive integration
 
 The JS8 panel uses the mockup's UTC/SNR/Freq/Call/Message headings. Plain data
@@ -520,7 +533,7 @@ has no sender field; its Call cell remains empty.
 | Location | Text / format | Purpose |
 | --- | --- | --- |
 | Decoder lookup (`tdigi-core/src/js8.rs`, `decoder.rs`) | `{helper} executable '{path}' was not found` or `{helper} at '{path}' is not executable: {error}` | Identify `js8 (TDIGI_JS8)`, `tdigi-js8-text (TDIGI_JS8_TEXT)` or `jt9` and the requested command or file that failed the check. |
-| JS8 helper configuration | JS8 frame helper must be version 2.2.0 | Reject a mismatched codec. |
+| JS8 helper configuration | JS8 frame helper must be version 2.2.0 protocol 2 | Reject an incompatible text helper version or protocol. |
 | Shared WAV decoder diagnostics | {mode} decoder reported an audio offset of {df_hz} Hz (must be below {nyquist_hz} Hz) | Reject the entire FT8, FT4 or JS8Call slot if any offset reaches or exceeds the WAV Nyquist frequency. |
 | JS8 backend | not a JS8 mode; JS8 requires a complete aligned slot | Reject unsupported mode and incomplete UTC slots. |
 | JS8 text helper qualification | JS8 text helper failed v2.2 reference-frame qualification | Reject a helper that returns no text or the wrong frame type or message for the known Normal frame. |
