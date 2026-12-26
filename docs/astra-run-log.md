@@ -46,14 +46,17 @@ and pin the exact revisions tested.
 
 ### Hosted checks
 
-At 19:12 UTC on 26 December, 161 of the 215 code PRs through #267
-had passed all hosted checks. The other heads included 51 with at least
-one failed job and three still running without a reported failure
-(#118, #266 and #267). The first observed failures include seven simulator
-cases, 37 incomplete WS downloads, five Qt downloads and two Alpine recipe
+At 19:43 UTC on 26 December, 161 of the 216 code PRs through #268
+had passed all hosted checks. The other heads included 53 with at least
+one failed job and two still running without a reported failure
+(#118 and #268). The first observed failures include seven simulator
+cases, 39 incomplete WS downloads, five Qt downloads and two Alpine recipe
 downloads. Earlier builds of #52 at `1b20021c`, #231 at `10c587c3` and #118 at
 `ec2f91e2` each passed all ten jobs.
 
+- #266 passed all ten checks. The [#150 macOS job](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51995376808/job/160762902213)
+  and [#267 AppImage job](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51993892194/job/160758182702) each timed out while fetching
+  the WS source archive, including the resumed transfer.
 - On #180 the [AppImage retry](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51922744123/job/160541194619)
   ran out of time after the earlier Alpine HTTP 503.
 - The [first #230 rebuild](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51911102440/job/160496344123)
@@ -939,7 +942,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | Change | Base | Debug workspace | Release tests | Direct check |
 | --- | --- | ---: | --- | --- |
 | [#51 Run log](https://github.com/EdmundLimBoEn/tdigi/pull/51) | `7a47238` | 370 | 306 / 63 / 378 | Markdown link and log-only diff |
-| [#52 Native IC-705 CI-V control](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 412 | 348 / 63 / 420 | 61 focused tests and 285 pseudo-terminal cases, including model identification and queued broadcasts. Also exercised 90 interrupted reads and nine interrupted writes without duplicate commands. No physical radio testing. |
+| [#52 Native Icom IC-705 CI-V control](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 418 | 354 / 63 / 426 | 369 pseudo-terminal cases, 108 interrupted operations and 800 repeats of the integrated idle-clock case passed. No physical radio. |
 | [#53 rigctld deadlines](https://github.com/EdmundLimBoEn/tdigi/pull/53) | `7a47238` | 371 | 307 / 63 / 379 | Three slow operations timed out, the next read reconnected, and a real Hamlib dummy round trip passed. |
 | [#54 Stalled-worker test](https://github.com/EdmundLimBoEn/tdigi/pull/54) | `7a47238` | 370 | 306 / 63 / 378 | 10 debug and 80 release runs passed, including 56 on one loaded CPU. Six more loaded runs passed for the held spectrum observer. |
 | [#55 CLI WSJT-X UDP](https://github.com/EdmundLimBoEn/tdigi/pull/55) | `7a47238` | 372 | 315 / 56 / 380 | Four FT8/FT4 decodes, status and Close on loopback. Checked mapped IPv4, TTL 7, Ctrl-C and injected send failures. Seven desktop tests moved to core. |
@@ -3397,7 +3400,10 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, receiver reselection.** [#150](https://github.com/EdmundLimBoEn/tdigi/pull/150) now checks the whole saved selection together. An earlier fix could preserve the USB channel while replacing a custom port, baud, CI-V address and RTS/DTR choice with defaults. An open drawer could also submit the old device after a profile reload. Twelve regressions failed on the previous head. All 53 JavaScript tests, seven IPC scenarios, 120 mappings and 72 missing-device checks passed on `db5f7202`. WebKitGTK and the desktop controller agreed on Sub, USB B, channel 1, 9600 baud, A4 and RTS. A real switch to another saved device discards the earlier keying choice. No radio or PTT ON was involved.
 - **26 Dec, message fidelity.** [#268](https://github.com/EdmundLimBoEn/tdigi/pull/268) checks standard messages before encoding. The packaged codec had dropped fields, changed the sign on a zero report or packed the input as free text in 980 cases. All 32,400 four-character grids were included. The opt-in packaged Python round trip exceeded 30 seconds at reduced priority under load. Its three tests passed at normal priority without any timeout change. No transmitter was used.
 - **26 Dec, output checks in progress.** At very low accepted levels the bundled encoder produced all-zero PCM. The unmodified controller keyed simulated PTT in six such FT8 and FT4 trials and reported success. A separate helper that returned a named pipe blocked both modes after exiting. I am extending #101’s shared reader to the encoder and checking signal presence independently. Review also identified two KiwiSDR mode-restoration cases in #253 and a pending desktop input scan that can hold the main controls busy.
+- **26 Dec, IC-705 verification.** [#52](https://github.com/EdmundLimBoEn/tdigi/pull/52) at `089c39a5` rejects conflicting readbacks and resumes interrupted serial input checks under the original deadline. Both pseudo-terminal suites passed, including 285 protocol cases and 84 extra announcement cases. Simulated input counts failed in all nine interrupted baseline trials and recovered in all nine corrected runs. The other 99 interrupted reads and writes also passed. Only simulated peers get a controlled idle clock. Nine production-path checks with a slow input count refused extra writes after expiry. The final workspace runs passed 418 debug and 426 full-feature release tests.
+- **26 Dec, encoder and profile trials.** The final shared-file reader rejected two writerless encoder pipes in under half a second in the FT8 and FT4 process trials. All 20 file cases and the real bundled encoder round trip passed. A separate waveform probe checked all 65,536 PCM codes, 24,000 generated buffers, every subnormal and nonfinite f32 pattern, and both signs of zero. Positive levels that produced silence now stopped before simulated PTT in all six reproductions. Eight nonzero controls stayed sample-exact.
+- **26 Dec, restoring hidden modes.** I reproduced two problems on #253. On 80 m restoring JS8 silently removed FT4 from a secondary receiver. On 40 m absent JS8 helpers allowed FT8 to start by itself. After the correction, 4,244 of 4,256 generated override calls succeeded and 12 reported an explicit conflict. All 3,480 checked surviving dials matched. Sixteen underlying presets lacked the requested focus before any override. The two bad 80 m combinations and both missing-helper scenarios opened no sockets. The existing profile stayed unchanged through all 17 loopback cases and the real decoder trials.
 
 ## Next
 
-Check desktop imports against the IC-7760 channel map, verify the latest radio and reporting fixes and compare silent and malformed encoder output with controls using simulated PTT.
+Run the complete workspace checks on the encoder and KiwiSDR corrections. Check the real desktop input command against a stalled ALSA configuration. Rehearse mode restoration with saved focus and negotiated passbands together.
