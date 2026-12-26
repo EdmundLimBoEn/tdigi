@@ -67,12 +67,13 @@ fn input_device(device_id: &str) -> Result<cpal::Device> {
             .filter_map(|device| Some((device.id().ok()?, device)))
             .collect();
 
-        // CPAL adds a missing DEV=0 and reads padded numbers as decimal.
-        // ALSA may use a different default or interpret the number as octal.
+        // Only hw and plughw have a known CARD,DEV order. Custom plugins may reverse it.
+        // Unlike CPAL, ALSA can default to a nonzero device and read a padded number as octal.
         if !devices.iter().any(|(key, _)| *key == id)
             && id
                 .id()
                 .split_once(':')
+                .filter(|(pcm, _)| matches!(*pcm, "hw" | "plughw"))
                 .and_then(|(_, args)| args.split_once(','))
                 .is_some_and(|(card, device)| {
                     !card.is_empty()
