@@ -543,33 +543,59 @@ mod tests {
     }
 
     #[test]
+    fn closing_without_a_reply_is_a_transport_error() {
+        let (mut rig, server) = one_reply(Vec::new());
+        let error = rig.frequency().unwrap_err();
+        server.join().unwrap();
+        assert!(
+            matches!(
+                error.downcast_ref::<ProtocolError>(),
+                Some(ProtocolError::Transport)
+            ),
+            "{error:?}"
+        );
+    }
+
+    #[test]
     fn stalled_peer_obeys_the_total_deadline() {
+        assert_frequency_timeout(Duration::from_millis(50), |socket| {
+            // Keep the peer silent until the client discards the timed-out connection.
+            assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        });
+    }
+
+    fn assert_frequency_timeout(timeout: Duration, respond: fn(&mut TcpStream)) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
+        let guard = Duration::from_secs(2);
+        let mut rig = Rigctld::new(address, timeout).unwrap();
+        // Establish the connection before starting the short command deadline.
+        rig.socket = Some(TcpStream::connect_timeout(&address, guard).unwrap());
+        let (mut socket, _) = listener.accept().unwrap();
         let server = thread::spawn(move || {
-            let (socket, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(&socket).read_line(&mut line).unwrap();
-            thread::sleep(Duration::from_millis(150));
+            socket.set_read_timeout(Some(guard)).unwrap();
+            socket.set_write_timeout(Some(guard)).unwrap();
+            let mut command = [0; 2];
+            socket.read_exact(&mut command).unwrap();
+            assert_eq!(&command, b"f\n");
+            respond(&mut socket);
         });
-        let mut rig = Rigctld::new(address, Duration::from_millis(50)).unwrap();
         let started = Instant::now();
-        assert!(matches!(
-            rig.frequency().unwrap_err().downcast_ref::<ProtocolError>(),
-            Some(ProtocolError::Timeout)
-        ));
+        let error = rig.frequency().unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<ProtocolError>(),
+                Some(ProtocolError::Timeout)
+            ),
+            "{error:?}"
+        );
         assert!(started.elapsed() < Duration::from_secs(2));
         server.join().unwrap();
     }
 
     #[test]
     fn a_trickling_reply_cannot_extend_the_command_deadline() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut request = String::new();
-            BufReader::new(&socket).read_line(&mut request).unwrap();
+        assert_frequency_timeout(Duration::from_millis(65), |socket| {
             for byte in b"14074000\n" {
                 if socket.write_all(&[*byte]).is_err() {
                     break;
@@ -577,14 +603,6 @@ mod tests {
                 thread::sleep(Duration::from_millis(20));
             }
         });
-        let mut rig = Rigctld::new(address, Duration::from_millis(65)).unwrap();
-        let started = Instant::now();
-        assert!(matches!(
-            rig.frequency().unwrap_err().downcast_ref::<ProtocolError>(),
-            Some(ProtocolError::Timeout)
-        ));
-        assert!(started.elapsed() < Duration::from_secs(2));
-        server.join().unwrap();
     }
 
     #[test]
