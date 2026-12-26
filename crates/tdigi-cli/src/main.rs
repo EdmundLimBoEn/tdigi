@@ -6,8 +6,8 @@ use std::{
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{
-        Config, Format, Profile, Slice, Source, load_config_with_mode_overrides, open_source,
-        validate,
+        Config, Format, Profile, Slice, Source, load_config, load_config_with_mode_overrides,
+        open_source, validate,
     },
     decoder::Mode,
     dx_info,
@@ -237,6 +237,9 @@ fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
 
 impl Common {
     fn load_profile(&self, path: &Path) -> Result<Config> {
+        if self.enable_modes.is_empty() {
+            return load_config(path);
+        }
         if self
             .enable_modes
             .iter()
@@ -244,27 +247,15 @@ impl Common {
         {
             return Err("--enable-mode and --disable-mode cannot name the same family".into());
         }
-        let config = load_config_with_mode_overrides(path, |mode| {
+        load_config_with_mode_overrides(path, |mode| {
             if self.enable_modes.iter().any(|family| family.matches(mode)) {
                 Some(true)
-            } else if !self.enable_modes.is_empty()
-                && self.disable_modes.iter().any(|family| family.matches(mode))
-            {
+            } else if self.disable_modes.iter().any(|family| family.matches(mode)) {
                 Some(false)
             } else {
                 None
             }
-        })?;
-        if self.enable_modes.contains(&ModeArg::Js8call) {
-            let needs_js8 = |slice: &Slice| slice.mode.js8_speed().is_some();
-            let active = config.slices.iter().any(needs_js8)
-                || matches!(&config.source, Source::WebSdr { extra_slices, .. }
-                    if extra_slices.iter().any(|extra| extra.slices.iter().any(needs_js8)));
-            if active && !tdigi_core::js8::available() {
-                return Err("JS8Call needs the js8 and tdigi-js8-text helpers. Install both and restart TDIGI.".into());
-            }
-        }
-        Ok(config)
+        })
     }
 
     fn flags_present(&self) -> bool {

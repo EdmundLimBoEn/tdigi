@@ -221,3 +221,139 @@ decode: {hidden_modes: [CW, PSK31]}
     let error = load().unwrap_err().to_string();
     assert!(error.contains("Confirm permission"), "{error}");
 }
+
+#[test]
+fn enable_mode_leaves_visible_js8_and_legacy_loading_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile.yaml");
+    let visible = REPLAY.replace(
+        "mode: CW, offset_hz: 0, decoder: cw",
+        "mode: JS8Fast, offset_hz: 0, decoder: js8call",
+    );
+    let legacy = include_str!("../../../examples/m1-file.yaml")
+        .replace("../demo-iq/sample.cf32", "missing.cf32")
+        .replace("mode: FT8", "mode: JS8Call")
+        .replace("decoder: jt9", "decoder: js8call");
+    for yaml in [legacy, visible] {
+        fs::write(&profile, yaml).unwrap();
+        let mut cli = Command::new(env!("CARGO_BIN_EXE_tdigi"));
+        cli.args(["m1", "replay", "--config"])
+            .arg(&profile)
+            .env("TDIGI_JS8", dir.path().join("missing-js8"));
+        let plain = cli.output().unwrap();
+        assert!(!plain.status.success());
+        let error = String::from_utf8_lossy(&plain.stderr);
+        assert!(error.contains("receiver_profile="), "{error}");
+        let enabled = cli.arg("--enable-mode=js8call").output().unwrap();
+        assert_eq!(enabled.status, plain.status);
+        assert_eq!(String::from_utf8_lossy(&enabled.stderr), error);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn enable_mode_keeps_other_kiwi_receivers_on_their_saved_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    if std::env::var_os("TDIGI_TEST_MODE_PLAN").is_none() {
+        // Qualify the helpers in a separate process so the global cache stays isolated.
+        let helper = dir.path().join("probe");
+        assert!(Command::new("/bin/sh")
+            .args(["-ec", r#"printf '%s\n' "$2" > "$1"; chmod 700 "$1""#, "write"])
+            .arg(&helper).arg(r#"#!/bin/sh
+case "$1" in
+  --version) echo 'tdigi-js8-text 2.2.0 protocol 2' ;;
+  -h) echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats' ;;
+  -8) echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   '
+      echo '<DecodeFinished>   1' ;;
+  1) echo '{"kind":4,"message":"HELLO WORLD THIS IS A ","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+  *) exit 1 ;;
+esac"#).status().unwrap().success());
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "enable_mode_keeps_other_kiwi_receivers_on_their_saved_plan",
+            ])
+            .env("TDIGI_TEST_MODE_PLAN", "1")
+            .env("TDIGI_JS8", &helper)
+            .env("TDIGI_JS8_TEXT", &helper)
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "{child:?}"
+        );
+        return;
+    }
+    let profile = dir.path().join("kiwi.yaml");
+    let yaml = r#"version: 1
+swl: true
+source:
+  type: web_sdr
+  url: "ws://127.0.0.1:8073"
+  rate: 12000
+  freq_hz: 3583000
+  opted_in: true
+  extra_slices:
+    - url: "ws://127.0.0.2:8073"
+      center_hz: 3578000
+      slices: [{name: other, mode: JS8Call, offset_hz: 0, decoder: js8call}]
+receive_plan: {kind: kiwi, meters: 80, focus: RTTY}
+decode: {hidden_modes: [JS8Call, CW]}
+"#;
+    let other = |config: tdigi_core::config::Config| {
+        let Source::WebSdr { extra_slices, .. } = config.source else {
+            panic!()
+        };
+        let first = &extra_slices[0];
+        (
+            first.center_hz,
+            first
+                .slices
+                .iter()
+                .map(|s| (s.mode, s.offset_hz))
+                .collect::<Vec<_>>(),
+        )
+    };
+    fs::write(&profile, yaml).unwrap();
+    let saved = other(load_config(&profile).unwrap());
+    assert!(
+        saved
+            .1
+            .iter()
+            .any(|(mode, offset)| *mode == Mode::Ft8 && saved.0 + offset == 3_573_000)
+    );
+    let restore_cw = |mode| (mode == Mode::Cw).then_some(true);
+    assert_eq!(
+        other(load_config_with_mode_overrides(&profile, restore_cw).unwrap()),
+        saved
+    );
+    let swap = load_config_with_mode_overrides(&profile, |mode| match mode {
+        Mode::Ft8 => Some(false),
+        Mode::Cw => Some(true),
+        _ => None,
+    })
+    .unwrap();
+    assert_eq!(other(swap), (3_572_000, vec![(Mode::Ft4, -4_000)]));
+    let with_cw = yaml.replace(
+        "receive_plan:",
+        r#"    - url: "ws://127.0.0.3:8073"
+      center_hz: 3560000
+      slices: [{name: cw, mode: CW, offset_hz: 0, decoder: cw}]
+receive_plan:"#,
+    );
+    fs::write(&profile, &with_cw).unwrap();
+    let config = load_config_with_mode_overrides(&profile, restore_cw).unwrap();
+    let Source::WebSdr { extra_slices, .. } = &config.source else {
+        panic!()
+    };
+    assert_eq!(extra_slices.len(), 2);
+    assert_eq!(extra_slices[1].slices[0].mode, Mode::Cw);
+    assert_eq!(other(config), saved);
+    let restored = other(
+        load_config_with_mode_overrides(&profile, |mode| (mode == Mode::Js8).then_some(true))
+            .unwrap(),
+    );
+    assert_eq!(restored.1[0].0, Mode::Js8);
+    assert_eq!(restored.0 + restored.1[0].1, 3_578_000);
+    assert_eq!(fs::read_to_string(profile).unwrap(), with_cw);
+}

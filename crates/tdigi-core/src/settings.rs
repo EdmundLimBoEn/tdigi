@@ -464,6 +464,9 @@ pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
     })
 }
 
+const JS8_REQUIRED: &str =
+    "JS8Call needs the js8 and tdigi-js8-text helpers. Install both and restart TDIGI.";
+
 impl Settings {
     fn from_yaml(input: &str) -> Result<Self> {
         match version(input)? {
@@ -484,21 +487,20 @@ impl Settings {
         visibility: impl Fn(Mode) -> Option<bool>,
     ) -> Result<Config> {
         let mut document = Self::from_yaml(input)?;
-        if document
-            .decode
-            .hidden_modes
-            .iter()
-            .any(|&mode| visibility(mode) == Some(true))
+        // Check saved consent before admitting any additional receivers.
+        document.validate_profile()?;
+        let config = document.runtime_selected(Some(&visibility))?;
+        let restored_js8 = |slice: &Slice| {
+            slice.mode.js8_speed().is_some() && !document.decode.visible(slice.mode)
+        };
+        if (config.slices.iter().any(restored_js8)
+            || matches!(&config.source, Source::WebSdr { extra_slices, .. }
+                if extra_slices.iter().any(|extra| extra.slices.iter().any(restored_js8))))
+            && !crate::js8::available()
         {
-            // Validate the saved plan without replacing each Kiwi's original focus
-            // or dropping receivers that currently have no visible slices.
-            document.validate_profile()?;
-        } else {
-            document.normalize_validate()?;
+            return Err(JS8_REQUIRED.into());
         }
-        document.runtime_visible(|mode| {
-            visibility(mode).unwrap_or_else(|| document.decode.visible(mode))
-        })
+        Ok(config)
     }
 
     pub fn load(path: &Path, owned: bool) -> Result<Self> {
@@ -717,10 +719,7 @@ impl Settings {
         let unavailable =
             "No enabled frequency for this mode. Check Working Frequencies or choose another band.";
         if focus == Mode::Js8 && !js8 {
-            return Err(
-                "JS8Call needs the js8 and tdigi-js8-text helpers. Install both and restart TDIGI."
-                    .into(),
-            );
+            return Err(JS8_REQUIRED.into());
         }
         if !digital.iter().any(|entry| entry.0 == focus) {
             let (name, fallback) = match focus {
@@ -780,10 +779,15 @@ impl Settings {
     }
 
     pub fn runtime(&self) -> Result<Config> {
-        self.runtime_visible(|mode| self.decode.visible(mode))
+        self.runtime_selected(None)
     }
 
-    fn runtime_visible(&self, visible: impl Fn(Mode) -> bool) -> Result<Config> {
+    fn runtime_selected(&self, overrides: Option<&dyn Fn(Mode) -> Option<bool>>) -> Result<Config> {
+        let visible = |mode| {
+            overrides
+                .and_then(|select| select(mode))
+                .unwrap_or_else(|| self.decode.visible(mode))
+        };
         let mut source = self.source.clone().ok_or("expected a receive source")?;
         let (_, center) = source.rate_and_center();
         self.validate_rows()?;
@@ -812,8 +816,19 @@ impl Settings {
                         .first()
                         .ok_or("Choose a mode for each receiver slice.")?
                         .mode;
-                    let (center, slices) =
-                        self.kiwi_slices(*meters, Some(focus), 12_000, crate::js8::available())?;
+                    let plan = |mode| {
+                        self.kiwi_slices(*meters, Some(mode), 12_000, crate::js8::available())
+                    };
+                    let (mut center, mut slices) = plan(focus)?;
+                    // Normal loading uses the first saved visible companion as the
+                    // next focus. Keep it unless restoring this receiver's focus.
+                    if overrides.is_some()
+                        && !self.decode.visible(focus)
+                        && !visible(focus)
+                        && let Some(saved) = slices.iter().find(|s| self.decode.visible(s.mode))
+                    {
+                        (center, slices) = plan(saved.mode)?;
+                    }
                     extra.center_hz = center;
                     extra.slices = slices;
                 }
