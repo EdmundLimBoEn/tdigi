@@ -14,3 +14,21 @@ node --test crates/tdigi-app/tests/*.test.mjs
 ```
 
 On edserve, set `CARGO_TARGET_DIR="$HOME/.cache/cargo-target-shared"` before running Cargo. Check Linux and Windows paths when changing hardware or platform code.
+
+## Checking several branches together
+
+To catch incompatible code or tests across independent changes, run this
+from the repository root with a common base and at least two distinct local revisions. Use only
+trusted changes because Cargo can execute build scripts. You need the
+desktop and SoapySDR build dependencies.
+
+```sh
+scripts/check-branches.sh origin/main radio-change cli-change
+```
+
+The script applies each committed diff in order in a temporary directory.
+It stops on conflicts and otherwise runs Cargo check on all workspace
+targets, including tests. It leaves your checkout and branches alone.
+For example, this catches a test that still calls a function whose
+signature changed on another branch. Run the normal tests separately
+to check behavior.
