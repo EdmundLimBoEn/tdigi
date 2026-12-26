@@ -598,8 +598,10 @@ impl Js8Backend {
                 &name,
             ]);
         let result = run_decoder(command, &self.decoder, TIMEOUT, cancel);
-        std::fs::remove_file(path)?;
+        // A wrapper may remove its own input. Keep the decoder or parse error in that case.
+        let cleanup = std::fs::remove_file(path);
         let mut frames = parse(&result?, utc, &self.slice, self.dial_hz, mode)?;
+        cleanup?;
         frames.sort_by(|a, b| {
             (a.decode.df_hz, &a.token, a.flags).cmp(&(b.decode.df_hz, &b.token, b.flags))
         });
@@ -1265,6 +1267,74 @@ esac"#,
         assert_eq!(second.rejections[0].slice, "js8");
         assert_eq!(second.rejections[0].df_hz, 1500);
         assert!(!format!("{second:?}").contains("BADPAYLOAD"));
+    }
+
+    #[cfg(unix)]
+    mod wav_cleanup {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        fn decode_error(body: &str) -> crate::Error {
+            let dir = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            let decoder = dir.path().join("js8");
+            // Keep the writable executable out of concurrent test forks.
+            let status = Command::new("/bin/sh")
+                .args(["-c", r#"printf '%s\n' "$1" > "$0" && chmod 700 "$0""#])
+                .arg(&decoder)
+                .arg(format!(
+                    "#!/bin/sh\nset -eu\nfor wav do :; done\ntest -s \"$wav\"\n{body}"
+                ))
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let mut backend = Js8Backend {
+                decoder,
+                text: PathBuf::new(),
+                dir: tempfile::tempdir_in(dir.path()).unwrap(),
+                mode: Mode::Js8,
+                slice: "js8".into(),
+                dial_hz: 14_078_000,
+                assembly: Assembly::default(),
+            };
+            let slot = Slot {
+                utc: datetime!(2026-12-04 12:00 UTC),
+                pcm: vec![0; Mode::Js8.frames_per_slot()],
+                clipped: 0,
+            };
+            let error = backend.decode_slot(slot, &Cancel::new()).unwrap_err();
+            assert!(backend.dir.path().read_dir().unwrap().next().is_none());
+            error
+        }
+
+        #[test]
+        fn preserves_exit_status_and_stderr_with_or_without_wav() {
+            for body in [
+                r#"rm "$wav"; echo 'wrapper failed' >&2; exit 23"#,
+                "echo 'wrapper failed' >&2; exit 23",
+            ] {
+                let error = decode_error(body).to_string();
+                assert!(error.contains("exit status: 23"), "{error}");
+                assert!(error.contains("wrapper failed"), "{error}");
+            }
+        }
+
+        #[test]
+        fn preserves_parse_error_after_wav_removal() {
+            let error = decode_error(r#"rm "$wav"; echo '120000 malformed'"#).to_string();
+            assert!(error.contains("unexpected JS8 frame"), "{error}");
+        }
+
+        #[test]
+        fn reports_missing_wav_after_valid_output() {
+            let error = decode_error(r#"rm "$wav"; echo '<DecodeFinished> 0'"#);
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
     }
 }
 
