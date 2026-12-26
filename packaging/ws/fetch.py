@@ -4,6 +4,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from email import message_from_bytes
+from email.utils import parsedate_to_datetime
 import hashlib
 import json
 import os
@@ -12,11 +13,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from time import monotonic, sleep
 
 ROOT = Path(__file__).resolve().parent
 LOCK = json.loads((ROOT / "inputs.lock.json").read_text())
 BASE = "https://sourceforge.net/projects/wsjt-x-improved/files/WS_v3.2.0/"
 RANGE_TIMEOUT = 15
+STREAM_TIMEOUT = 90
 
 
 def digest(path):
@@ -33,6 +36,17 @@ def verify(path, item):
         and path.stat().st_size == item["bytes"]
         and digest(path) == item["sha256"]
     )
+
+
+def last_response(header_path):
+    # Redirect and proxy responses may precede the final HTTP response.
+    responses = header_path.read_bytes().split(b"\r\n\r\n")
+    status, _, headers = next(
+        (response.partition(b"\r\n") for response in reversed(responses)
+         if response.startswith(b"HTTP/")), (b"", b"", b""),
+    )
+    fields = status.split()
+    return fields[1] if len(fields) > 1 else b"", message_from_bytes(headers)
 
 
 def range_download(url, part, size):
@@ -63,15 +77,9 @@ def range_download(url, part, size):
             if transfer.wait() != 0 or len(data) != length:
                 return None
 
-        # Redirect and proxy responses may precede the final HTTP response.
-        responses = header_path.read_bytes().split(b"\r\n\r\n")
-        status, _, headers = next(
-            (response.partition(b"\r\n") for response in reversed(responses)
-             if response.startswith(b"HTTP/")), (b"", b"", b""),
-        )
+        status, headers = last_response(header_path)
         expected = f"bytes {start}-{end}/{size}"
-        if (status.split()[1:2] != [b"206"]
-                or message_from_bytes(headers).get("Content-Range") != expected):
+        if status != b"206" or headers.get("Content-Range") != expected:
             return None
         path = part.parent / f"range-{start}"
         path.write_bytes(data)
@@ -97,6 +105,22 @@ def range_download(url, part, size):
             with pieces[start].open("rb") as data:
                 shutil.copyfileobj(data, out)
     return True
+
+
+def retry_delay(headers):
+    value = str(headers.get("Retry-After", "")).strip()
+    delay = 30
+    if value.isascii() and value.isdigit():
+        return max(delay, float(value))
+    if value:
+        try:
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:  # The asctime form of HTTP-date implies GMT.
+                date = date.replace(tzinfo=timezone.utc)
+            delay = max(delay, (date - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return delay
 
 
 def record(dest, item, origin):
@@ -146,18 +170,105 @@ def fetch(cache, key, local=None):
             part.unlink(missing_ok=True)
             if range_download(url, part, item["bytes"]) and verify(part, item):
                 return accept(url, "via ranges from")
-        for url in mirrors:
+        headers_path = part.parent / "stream.headers"
+
+        def stream(url, timeout, *options):
+            return subprocess.run(
+                ["curl", "-q", "--fail", "--location", "--connect-timeout", "15",
+                 "--max-time", str(timeout), "--continue-at", "-", "--output", str(part),
+                 "--dump-header", str(headers_path), *options, url],
+                stdout=sys.stderr,
+            ).returncode
+
+        attempts = 2
+        mirror_budget = attempts * STREAM_TIMEOUT
+        retry_budget = 120
+        stream_deadline = monotonic() + len(mirrors) * mirror_budget + retry_budget
+        retries = []
+        saved = part.with_name("best.part")
+        best = None
+        deferred = []
+        resumed = 0
+        slow_limit = 0
+
+        def streams():
+            for url in mirrors:
+                yield url, None
+            # A single saved attempt is too short for the recovery below.
+            # Let that mirror resume normally, even if the next one failed.
+            if len(deferred) == 1:
+                _, url, partial = deferred.pop()
+                yield url, partial
+
+        for url, partial in streams():
             part.unlink(missing_ok=True)
-            for _attempt in range(2):
-                result = subprocess.run(
-                    ["curl", "--fail", "--location", "--connect-timeout", "15",
-                     "--max-time", "90", "--continue-at", "-", "--output", str(part), url],
-                    stdout=sys.stderr,
-                )
+            if partial is not None:
+                partial.replace(part)
+            for attempt in range(0 if partial is None else 1, attempts):
+                start = part.stat().st_size if part.exists() else 0
+                code = stream(url, STREAM_TIMEOUT)
                 if verify(part, item):
                     return accept(url, "from")
-                if result.returncode not in (18, 28, 56):
+                if code == 22:
+                    status, headers = last_response(headers_path)
+                    if status in (b"408", b"429", b"500", b"502", b"503", b"504"):
+                        retries.append((monotonic() + retry_delay(headers), url))
+                if code not in (18, 28, 56):
                     break
+                size = part.stat().st_size if part.exists() else 0
+                # After two working resumes, keep the second window of a
+                # slower fresh timeout for the most advanced transfer.
+                if attempt == 0 and code == 28 and resumed >= 2 and 0 < size <= slow_limit:
+                    backup = part.with_name(f"deferred-{len(deferred)}.part")
+                    part.replace(backup)
+                    deferred.append((size, url, backup))
+                    break
+                if start and start < size < item["bytes"]:
+                    resumed += 1
+                    if best is None or size > best[0]:
+                        part.replace(saved)
+                        best = size, url, saved
+                        # Avoid delaying another resume unless this mirror
+                        # could finish at the slower of its two observed rates.
+                        slower = min(start, size - start)
+                        needed = (item["bytes"] - size) * STREAM_TIMEOUT
+                        slow_limit = 0
+                        if 2 * size < item["bytes"] and needed <= slower * (mirror_budget + retry_budget):
+                            slow_limit = slower
+
+        # Multiple mirrors can redirect to the same host. Give it one
+        # recovery window only after every immediate alternative has failed.
+        deadline = min(stream_deadline, monotonic() + retry_budget)
+        for ready, url in sorted(retries):
+            if ready >= deadline - 1:
+                break
+            sleep(max(0, ready - monotonic()))
+            timeout = min(STREAM_TIMEOUT, int(deadline - monotonic()))
+            if timeout < 1:
+                break
+            part.unlink(missing_ok=True)
+            stream(url, timeout)
+            if verify(part, item):
+                return accept(url, "from")
+        # A slow resume must not starve a mirror that has asked us to retry.
+        if best is not None:
+            if deferred or 2 * best[0] >= item["bytes"]:
+                deadline = min(stream_deadline, deadline + mirror_budget)
+            # A redirect may no longer support ranges on the preferred URL.
+            candidates = [best, *sorted(deferred, reverse=True)]
+            for index, (size, url, partial) in enumerate(candidates):
+                remaining = int(deadline - monotonic())
+                if remaining < 1:
+                    break
+                partial.replace(part)
+                # Switch only if there is another partial to try. On the last
+                # mirror allow a temporary slowdown right up to the deadline.
+                limit = 1024
+                if index + 1 < len(candidates):
+                    limit = max(limit, (item["bytes"] - size) // remaining)
+                stream(url, remaining, "--speed-time", "30", "--speed-limit", str(limit))
+                if verify(part, item):
+                    return accept(url, "from")
         raise RuntimeError(f"Unable to download verified WS input {key}")
 
 
