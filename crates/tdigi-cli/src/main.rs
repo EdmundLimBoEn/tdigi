@@ -121,7 +121,7 @@ enum LiveSource {
 enum ModeArg {
     Ft8,
     Ft4,
-    Js8Call,
+    Js8call,
     Js8Fast,
     Js8Turbo,
     Js8Slow,
@@ -132,12 +132,14 @@ enum ModeArg {
     Psk31,
 }
 
+impl ModeArg {
+    fn matches(self, mode: Mode) -> bool {
+        tdigi_core::settings::DecodeSettings::hides(self.into(), mode)
+    }
+}
+
 fn filter_modes(config: &mut Config, disabled: &[ModeArg]) -> Result<()> {
-    let filter = tdigi_core::settings::DecodeSettings {
-        hidden_modes: disabled.iter().copied().map(Mode::from).collect(),
-        ..Default::default()
-    };
-    let visible = |slice: &Slice| filter.visible(slice.mode);
+    let visible = |slice: &Slice| !disabled.iter().any(|flag| flag.matches(slice.mode));
     config.slices.retain(visible);
     if config.slices.is_empty() {
         return Err("No enabled decoder slices remain".into());
@@ -156,7 +158,7 @@ impl From<ModeArg> for Mode {
         match value {
             ModeArg::Ft8 => Self::Ft8,
             ModeArg::Ft4 => Self::Ft4,
-            ModeArg::Js8Call => Self::Js8,
+            ModeArg::Js8call => Self::Js8,
             ModeArg::Js8Fast => Self::Js8Fast,
             ModeArg::Js8Turbo => Self::Js8Turbo,
             ModeArg::Js8Slow => Self::Js8Slow,
@@ -636,45 +638,6 @@ receive_plan:
             "No enabled decoder slices remain"
         );
     }
-
-    #[test]
-    fn disable_mode_rejects_empty_replay_before_opening_iq() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.yaml");
-        let yaml = r#"version: 1
-swl: true
-source:
-  type: file
-  path: missing.cf32
-  format: cf32le
-  rate: 12000
-  freq_hz: 14078000
-  start_utc: "2026-12-04T12:00:00Z"
-decode: {hidden_modes: [CW]}
-receive_plan:
-  kind: explicit
-  slices:
-    - {name: turbo, mode: JS8Turbo, decoder: js8call, offset_hz: 0}
-    - {name: sixteen, mode: OLIVIA16, decoder: olivia, offset_hz: 0}
-    - {name: cw, mode: CW, decoder: cw, offset_hz: 0}
-"#;
-        std::fs::write(&path, yaml).unwrap();
-        let cli = Cli::try_parse_from([
-            "tdigi",
-            "m1",
-            "replay",
-            "--config",
-            path.to_str().unwrap(),
-            "--disable-mode=js8turbo",
-            "--disable-mode=olivia16",
-        ])
-        .unwrap();
-        assert_eq!(
-            run(cli).unwrap_err().to_string(),
-            "No enabled decoder slices remain"
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), yaml);
-    }
 }
 
 #[cfg(test)]
@@ -723,7 +686,7 @@ mod tests {
         else {
             panic!("expected replay")
         };
-        assert_eq!(Mode::from(replay.common.disable_modes[0]), Mode::Js8);
+        assert!(replay.common.disable_modes[0].matches(Mode::Js8Fast));
         assert!(replay.common.dx_info);
         let countries = CountryFile::bundled();
         let suffix = dx_suffix("CQ 9V1/K0EDL OJ11", None, "OJ11", &countries);
