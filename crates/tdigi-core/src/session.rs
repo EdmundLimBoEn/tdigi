@@ -1577,35 +1577,44 @@ mod delivery_tests {
     #[test]
     fn a_text_filter_tail_does_not_evict_queued_audio_or_join_segments() {
         use crate::source::IqBlock;
-        let info = SourceInfo {
-            rate_hz: 12_000,
-            rf_center_hz: 14_080_000,
-            start_utc: OffsetDateTime::UNIX_EPOCH,
-        };
+
+        struct Burst(u64);
+        impl IqSource for Burst {
+            fn info(&self) -> SourceInfo {
+                SourceInfo {
+                    rate_hz: 12_000,
+                    rf_center_hz: 14_080_000,
+                    start_utc: OffsetDateTime::UNIX_EPOCH,
+                }
+            }
+            fn is_live(&self) -> bool {
+                true
+            }
+            fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+                let first_index = self.0;
+                self.0 += 1200;
+                Ok(Some(IqBlock {
+                    first_index,
+                    samples: vec![num_complex::Complex32::default(); 1200],
+                }))
+            }
+        }
+
         let slices = [Slice {
             name: "rtty".into(),
             mode: Mode::Rtty,
             offset_hz: 0,
             decoder: "rtty".into(),
         }];
-        let progress = SessionProgress::new(&slices);
-        let (mut capture, _) =
-            Session::build_slices(info, &slices, Path::new("unused"), Depth::Normal)
-                .unwrap()
-                .pop()
-                .unwrap();
+        let mut session =
+            Session::new_multi(Box::new(Burst(0)), &slices, Path::new("unused")).unwrap();
+        let progress = session.progress();
+        let (mut capture, _) = session.slices.pop().unwrap();
         let queue = Queue::default();
         let cancel = Cancel::new();
-        let block = |first_index, len| IqBlock {
-            first_index,
-            samples: vec![num_complex::Complex32::default(); len],
-        };
-        for i in 0..AUDIO_QUEUE_CAPACITY {
-            let audio = capture
-                .slice
-                .push(&block((i * 1200) as u64, 1200))
-                .unwrap()
-                .unwrap();
+        for _ in 0..AUDIO_QUEUE_CAPACITY {
+            let iq = session.source.read_block(&cancel).unwrap().unwrap();
+            let audio = capture.slice.push(&iq).unwrap().unwrap();
             capture
                 .audio(audio, &queue, true, &cancel, &progress)
                 .unwrap();
@@ -1617,8 +1626,12 @@ mod delivery_tests {
         assert_eq!(progress.snapshot().audio_blocks_dropped_by_slice["rtty"], 0);
 
         // A short second segment produces only a tail. There is no room for it.
-        capture.reanchor(info).unwrap();
-        assert!(capture.slice.push(&block(0, 48)).unwrap().is_none());
+        capture.reanchor(session.source.info()).unwrap();
+        let short = IqBlock {
+            first_index: 0,
+            samples: vec![num_complex::Complex32::default(); 48],
+        };
+        assert!(capture.slice.push(&short).unwrap().is_none());
         let end = capture.slice.finish().unwrap().unwrap();
         capture
             .audio(end, &queue, true, &cancel, &progress)

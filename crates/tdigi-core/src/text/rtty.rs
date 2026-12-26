@@ -242,7 +242,11 @@ mod tests {
         struct Interrupted(Option<Vec<Complex32>>, Option<Result<ReadOutcome>>);
         impl IqSource for Interrupted {
             fn info(&self) -> SourceInfo {
-                Fixture(vec![], 0).info()
+                SourceInfo {
+                    rate_hz: RATE,
+                    rf_center_hz: 7_035_000,
+                    start_utc: datetime!(2026-12-04 09:15 UTC),
+                }
             }
             fn is_live(&self) -> bool {
                 true
@@ -272,6 +276,8 @@ mod tests {
                 decoder: "rtty".into(),
             };
             let source = Interrupted(Some(samples.clone()), Some(boundary));
+            let start = source.info().start_utc;
+            let end = start + time::Duration::seconds_f64(samples.len() as f64 / f64::from(RATE));
             let session =
                 Session::new_multi(Box::new(source), &[slice], Path::new("unused")).unwrap();
             let mut text = String::new();
@@ -283,6 +289,8 @@ mod tests {
                             panic!("expected RTTY")
                         };
                         assert_eq!(record.segment, 1);
+                        assert_eq!(record.dial_hz, 7_042_000);
+                        assert!((start..end).contains(&record.event.utc));
                         text.push_str(&record.event.text);
                     },
                     |diagnostic| panic!("{diagnostic}"),
