@@ -30,7 +30,24 @@ build_aur() {
     [[ $(as_builder git -C "$work/$name" rev-parse HEAD) == "$revision" ]]
     (
         cd "$work/$name"
-        as_builder env MAKEFLAGS=-j2 makepkg --cleanbuild --noconfirm
+        local hold=() cache=
+        if [[ $name == qt5-websockets ]]; then
+            cache=${TDIGI_ARCH_QT_PACK:-}
+            if [[ -f $cache && ! -L $cache && -s $cache ]]; then
+                # --holdver only skips the refresh of the pinned mirror.
+                # makepkg still checks the source archive against the AUR SHA-256.
+                if as_builder bash /repo/packaging/arch/qt-source.sh restore < "$cache"; then
+                    hold=(--holdver)
+                else
+                    echo 'Discarding invalid Qt source cache. Fetching from KDE.' >&2
+                fi
+            fi
+        fi
+        as_builder env MAKEFLAGS=-j2 makepkg --cleanbuild --noconfirm "${hold[@]}"
+        if [[ -n $cache && ${#hold[@]} == 0 ]]; then
+            as_builder bash /repo/packaging/arch/qt-source.sh save > "$cache.tmp"
+            mv -- "$cache.tmp" "$cache"
+        fi
         mapfile -t packages < <(as_builder makepkg --packagelist)
         # Exclude debug subpackages; install the exact runtime package.
         local package

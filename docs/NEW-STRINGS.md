@@ -552,6 +552,11 @@ Placeholder tokens only. Do not treat them as final copy.
 | `crates/tdigi-core` | websdr.inactivity {value} | Inactivity kick. Stop. |
 | `crates/tdigi-core` | web SDR discontinuity: {kind:?} | `read_block` saw a sequence gap. `read_next` reports the gap instead. |
 
+## Arch package build
+
+The package builder prints `Discarding invalid Qt source cache. Fetching from KDE.`
+when a saved Qt source pack fails validation.
+
 ## Bundled decoder diagnostics (bundle/jt9, PR #8)
 
 Bundle/jt9 adds no application UI, installer-page, or marketing strings. The
