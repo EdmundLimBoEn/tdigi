@@ -111,7 +111,17 @@ pub(super) fn kiwi(mut out: impl Write, status: &KiwiSliceStatus, enabled: bool)
     if let Some(delay) = status.retry_in_ms {
         write!(out, " retry_in_ms={delay}")?;
     }
-    writeln!(out)
+    writeln!(out)?;
+    // Reconnecting and Stopped can carry the previous attempt's error.
+    if matches!(
+        status.phase,
+        ConnectionPhase::Dropped | ConnectionPhase::TooBusy
+    ) && let Some(message) = status.error.as_deref()
+        && let Some(reason) = public_error(message)
+    {
+        writeln!(out, "receiver {}: {reason}", status.id + 1)?;
+    }
+    Ok(())
 }
 
 // Keep labels aligned with the filtered receive plan. A slice name is
@@ -165,6 +175,9 @@ fn bounded(value: impl fmt::Display, bytes: &mut [u8; LIMIT]) -> Option<&str> {
 fn public_error(message: &str) -> Option<&str> {
     // Do not try to recognize every way a path, remote notice or third-party
     // driver might embed private data. Prefix matches return fixed text only.
+    if message.len() > LIMIT {
+        return None;
+    }
     let reason = match message {
         "live IQ source disconnected"
         | "Soapy returned nonfinite manual gain"
@@ -194,8 +207,11 @@ fn public_error(message: &str) -> Option<&str> {
         }
         _ if message.starts_with("not a regular IQ file:") => "Choose a regular IQ file.",
         _ if message.starts_with("not a regular config file:") => "Choose a regular config file.",
-        _ if message.starts_with("jt9 executable ") => {
-            "Check the jt9 executable or specify it with --jt9."
+        // The same lookup failure can refer to jt9 or either JS8 helper.
+        _ if (message.contains(" executable '") && message.ends_with("' was not found"))
+            || (message.contains(" at '") && message.contains("' is not executable: ")) =>
+        {
+            "Check the decoder path for the selected mode."
         }
         _ => return None,
     };
@@ -383,6 +399,47 @@ mod tests {
              receiver status: receiver=2 source=web_sdr attempt=2 state=stopped\n"
         );
         assert!(kiwi(&mut [][..], &status, true).is_err());
+    }
+
+    #[test]
+    fn decoder_advice_belongs_only_to_the_failed_receiver_attempt() {
+        use ConnectionPhase::*;
+        let mut status = KiwiSliceStatus {
+            id: 1,
+            receiver: "private-slice".into(),
+            center_hz: 7_074_000,
+            rate_hz: 12_000,
+            phase: Dropped,
+            attempt: 1,
+            retry_in_ms: Some(2000),
+            error: Some("jt9 executable '/private/path' was not found".into()),
+        };
+        let mut out = Vec::new();
+        kiwi(&mut out, &status, true).unwrap();
+        let message = std::str::from_utf8(&out).unwrap();
+        assert!(message.contains("state=dropped retry_in_ms=2000"));
+        assert!(
+            message.contains("receiver 2: Check the decoder"),
+            "{message}"
+        );
+        assert!(!message.contains("private"));
+        status.attempt += 1;
+        status.retry_in_ms = None;
+        for phase in [Reconnecting, Connected, Stopped] {
+            status.phase = phase;
+            out.clear();
+            kiwi(&mut out, &status, true).unwrap();
+            let message = std::str::from_utf8(&out).unwrap();
+            assert!(!message.contains("decoder") && !message.contains("private"));
+        }
+        status.phase = Dropped;
+        status.error = Some(format!("jt9 executable {}", "x".repeat(LIMIT)));
+        out.clear();
+        kiwi(&mut out, &status, true).unwrap();
+        assert_eq!(
+            out,
+            b"receiver status: receiver=2 source=web_sdr attempt=2 state=dropped\n"
+        );
     }
 
     #[test]

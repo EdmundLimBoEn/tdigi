@@ -148,6 +148,7 @@ slices: [{name: secret, mode: FT8, offset_hz: 0, decoder: jt9}]"#,
             .arg(path)
             .arg("--jt9")
             .arg(private.join("no-such-jt9"))
+            .env("TDIGI_JS8", private.join("no-such-js8"))
             .output()
             .unwrap();
         let err = String::from_utf8(output.stderr).unwrap();
@@ -158,6 +159,7 @@ slices: [{name: secret, mode: FT8, offset_hz: 0, decoder: jt9}]"#,
             "{err}"
         );
         assert!(err.contains(hint), "{err}");
+        assert!(!err.contains("--jt9"), "{err}");
         assert_eq!(err.matches("receiver status:").count(), opened, "{err}");
     };
     check(&private, "config file", 0);
@@ -165,7 +167,15 @@ slices: [{name: secret, mode: FT8, offset_hz: 0, decoder: jt9}]"#,
     fs::write(dir.path().join("empty.iq"), []).unwrap();
     let text = fs::read_to_string(&config).unwrap();
     fs::write(&config, text.replace("private-fixture", "empty.iq")).unwrap();
-    check(&config, "jt9", 1);
+    check(&config, "Check the decoder", 1);
+    fs::write(
+        &config,
+        text.replace("private-fixture", "empty.iq")
+            .replace("mode: FT8", "mode: JS8Call")
+            .replace("decoder: jt9", "decoder: js8call"),
+    )
+    .unwrap();
+    check(&config, "Check the decoder", 1);
 }
 
 #[test]
