@@ -91,6 +91,31 @@ Working placeholders; Edmund will rewrite them.
 | `soapy.modules_rejected` | `no_receivers_message`: a scan found nothing and some plugins could not load. Currently: SoapySDR found no receivers, and it could not load: {file} ({loader error}). |
 | `soapy.diagnostics` | Hidden `--soapy-diagnostics` command-line report (library version, search paths, plugin load results, devices). Developer output, not shown in the UI. |
 
+## IC-705 CAT adapter
+
+Working wording for review. The control adapter is available to core callers.
+
+| Key | Placeholder |
+| --- | --- |
+| `ic705.option` | Icom IC-705 |
+| `ic705.example.usage` | Usage: ic705-read PORT BAUD [RADIO_HEX]. Check USB SEND and keying in docs/RADIOS.md first. |
+| `ic705.example.reading` | IC-705 selected VFO: {frequency} Hz {mode} DATA {on/off} FIL{filter} |
+| `ic705.example.incomplete` | Incomplete IC-705 VFO settings. |
+| `ic705.identity` | The radio did not identify itself as an IC-705. Check the CI-V address. |
+| `ic705.address` | Choose a valid IC-705 CI-V address. |
+| `ic705.frequency` | Choose a frequency within the IC-705 receive bands. |
+| `ic705.vfo` | Choose the selected or unselected IC-705 VFO. |
+| `ic705.mode` | Check the IC-705 mode, data setting and filter. |
+| `ic705.reply` | Invalid IC-705 response. Reconnect before sending another command. |
+| `ic705.duplex` | The IC-705 is in duplex mode. Split status is unavailable. |
+| `ic705.changed` | The IC-705 settings may have changed. Read the radio again. |
+| `ic705.power` | Choose an IC-705 power setting from 0 to 255. |
+| `ic705.meters` | IC-705 meters are available only for the selected VFO. |
+| `civ.level` | Invalid CI-V level. Check the radio response. |
+| `civ.write` | CI-V could not send the complete command. Reconnect and try again. |
+| `civ.busy` | CI-V input is still busy. Reconnect and try again. |
+| `civ.ambiguous` | Ambiguous CI-V response. Reconnect before sending another command. |
+
 ## rigctld CAT adapter
 
 These keys need Edmund's wording before the adapter is exposed in the UI.

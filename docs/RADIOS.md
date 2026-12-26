@@ -18,7 +18,7 @@ TDIGI currently receives IQ from files, `rtl_tcp`, KiwiSDR, Web-888, and SoapySD
 | [Icom IC-7760](radios/IC-7760.md) | Controller USB audio/CI-V, deck LAN and dedicated USB 3 I/Q. One Main or Sub I/Q stream at 1.92 Msample/s, 1.66 MHz bandwidth. | USB or LAN audio plus CI-V PTT. I/Q TX **UNVERIFIED**. | H serial model 3092; network model 3099 is Hamlib master 5.x. Icom Windows USB I/Q package; other platforms and licence clearance **UNVERIFIED**. **P0: Edmund's day-one test rig.** | **Yes, radio:** independent Main/Sub on different bands, headphone Main/Sub can be separated. USB and LAN stereo channel mapping **UNVERIFIED**; one I/Q stream selects Main or Sub. [Details](radios/IC-7760.md#hardware-and-signal-paths). |
 | Icom IC-7300, [USB settings](https://www.icomjapan.com/support/manual/2574/) | USB audio and serial. Exported RX I/Q and rate **UNVERIFIED**; need an Icom I/Q-port specification. The USB codec is not proof of I/Q. | USB audio plus CI-V PTT is the intended digital-mode path; confirm data-mode routing against the manual. I/Q TX **UNVERIFIED**. | H; L/W/M, model-specific audio/serial setup **UNVERIFIED**; Windows [Icom USB driver](https://www.icomjapan.com/support/firmware_driver/1974/). P1: common CAT plus audio test target. | Separate simultaneously tunable host streams **UNVERIFIED**. |
 | Icom [IC-7610](https://www.icomjapan.com/lineup/products/IC-7610/) | USB audio and serial plus separate USB 2 I/Q port. RX I/Q yes, firmware 1.20+; rate **UNVERIFIED**, see [I/Q port guide](https://www.icomjapan.com/support/manual/1792/) and [Icom package](https://www.icomjapan.com/support/firmware_driver/1956/). | USB audio plus [CI-V](https://www.icomjapan.com/support/manual/1745/) PTT; TX I/Q **UNVERIFIED**. LAN remote audio/control also exists. | H for CAT; vendor I/Q package for HDSDR, Windows. Linux/macOS I/Q driver **UNVERIFIED**. P2: a real I/Q port, but its driver and licence constrain portability. | **Yes, radio:** two independent receivers on different bands. Separate host audio/I/Q channels and routing **UNVERIFIED**; [Hamlib](https://github.com/Hamlib/Hamlib/blob/master/rigs/icom/ICOM.md) describes stereo LAN for dual receivers generally. |
-| Icom [IC-705](https://www.icomjapan.com/lineup/products/IC-705/) | USB audio, serial, Wi-Fi. RX I/Q export and rate **UNVERIFIED**; Icom describes USB as COM plus audio. | USB audio and [CI-V](https://www.icomjapan.com/support/manual/3064/) PTT; I/Q TX **UNVERIFIED**. | H; L/W/M candidate, individual audio/serial support **UNVERIFIED**; [Windows USB driver](https://www.icomjapan.com/support/firmware_driver/4768/). P1: portable audio/CAT test target. | Independent simultaneous band streams **UNVERIFIED**. |
+| Icom [IC-705](https://www.icomjapan.com/lineup/products/IC-705/) | USB audio, serial, Wi-Fi. RX I/Q export and rate **UNVERIFIED**; Icom describes USB as COM plus audio. | USB audio and [CI-V](https://www.icomjapan.com/support/manual/3064/) PTT; I/Q TX **UNVERIFIED**. | H; L/W/M candidate, individual audio/serial support **UNVERIFIED**; [Windows USB driver](https://www.icomjapan.com/support/firmware_driver/4768/). P1: [native CI-V control](#ic-705-native-control) tested in simulation. Audio and hardware checks pending. | Independent simultaneous band streams **UNVERIFIED**. |
 | Icom [IC-9700](https://www.icomjapan.com/lineup/products/IC-9700/) | USB audio/serial and LAN. RX I/Q export and rate **UNVERIFIED**; scope output is not evidence of streamed I/Q. | Audio plus [CI-V](https://www.icomjapan.com/support/manual/2161/) PTT; I/Q TX **UNVERIFIED**. | H; L/W/M candidate, device audio support **UNVERIFIED**; [Windows USB driver](https://www.icomjapan.com/support/firmware_driver/1974/). P1: VHF/UHF CAT and audio. | **Yes, radio:** simultaneous reception on two bands; [Hamlib network guide](https://github.com/Hamlib/Hamlib/blob/master/rigs/icom/ICOM.md) documents stereo dual-receiver streaming. USB mapping **UNVERIFIED**. |
 | Icom [IC-905](https://www.icomjapan.com/lineup/products/IC-905/) | USB-C and remote control. RX I/Q export/rate and host audio routing **UNVERIFIED**; the 50 MHz scope is a display span. | Audio TX route **UNVERIFIED**; [CI-V](https://www.icomjapan.com/support/manual/3792/) and PTT capability require model test. | H; L/W/M candidate, device support **UNVERIFIED**; [Windows USB driver](https://www.icomjapan.com/support/firmware_driver/4768/). P2: microwave rig, fewer likely testers. | Independent host streams on separate bands **UNVERIFIED**. |
 | Kenwood [TS-890S](https://www.kenwood.com/usa/com/amateur/ts-890s/) | USB/serial and network controls; exact host I/Q output/rate **UNVERIFIED**. [Manuals](https://www.kenwood.com/usa/com/amateur/ts-890s/support.html). | Audio plus Kenwood CAT/PTT is the candidate; exact USB data routing and I/Q TX **UNVERIFIED**. | H; L/W/M candidate; per-OS driver and audio support **UNVERIFIED**. P1: supported CAT rig. | Independent simultaneous band streams **UNVERIFIED**. |
@@ -78,6 +78,117 @@ The licence conclusions below concern the identified files and versions, not eve
 GPL-2.0-only code cannot be incorporated into a GPL-3.0-or-later combined work; GPL-2.0-or-later permits choosing GPL-3. The presence of a GPL-2 licence text alone does not establish either grant. Independent programs communicating over a protocol require a separate combination analysis; a subprocess or dynamic load is not an automatic legal exemption.
 
 For SDRplay, a user-installed SDK behind a separately installed Soapy module is a possible operational arrangement. It does **not** by itself establish that distributing a GPL executable designed to load that module and proprietary SDK is compliant, or that TDIGI's free-dependencies policy permits it. Do not bundle the SDK or advertise distribution clearance without checking its actual terms and the complete linkage/distribution arrangement. A truly independent service over a documented protocol is another design to evaluate, not an automatic exemption.
+
+## IC-705 native control
+
+`tdigi_core::radio::ic705::Ic705` implements `RigControl`, `ReceiverControl`
+and `MeterControl`. It appears in `registry::control_manifests()` as `ic705`.
+Use a micro-USB data cable and the radio's CI-V serial port (USB A).
+With Icom's driver it is named `IC-705 Serial Port A (CI-V)`. The default
+radio address is `A4` and TDIGI uses controller `E0`.
+See [Icom's CI-V guide](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf)
+and [USB and CI-V settings](https://www.icomeurope.com/wp-content/uploads/2024/06/IC-705_ENG_IM_Basic_7.pdf#page=69).
+
+**Before opening the serial port**, check USB SEND, USB Keying (CW) and
+USB Keying (RTTY) in the [radio's USB SEND/Keying settings](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf#page=9).
+For control-only use, leave those assignments off. In particular, avoid
+mapping transmit or keying to USB A's DTR or RTS. [Linux can briefly
+assert DTR](https://docs.rs/serialport/4.10.1/src/serialport/lib.rs.html#404-411)
+even when the application requests it off at open.
+
+After checking those settings, close other CI-V programs and put the radio
+in VFO receive mode. Set `CIV_PORT` to the serial port path. The example
+uses [19,200 baud on the host](https://github.com/Hamlib/Hamlib/blob/ba5c3640c8b7873217517c6d4da6d0c1e0828883/rigs/icom/ic705.c#L317-L321).
+The [IC-705 has no matching CI-V baud setting](https://www.icomeurope.com/wp-content/uploads/2022/12/RS-BA1_Ver2_ENG_IM_4.pdf#page=14)
+to change on the radio. Compare the result with the front panel and leave
+the VFO unchanged until all three read-only queries finish.
+
+```sh
+CIV_BAUD=19200
+cargo run --locked -p tdigi-core --example ic705-read -- "$CIV_PORT" "$CIV_BAUD"
+```
+
+For a nondefault radio address, append its two hex digits without a
+`0x` prefix. A successful read prints a line such as
+`IC-705 selected VFO: 14074000 Hz USB DATA on FIL1`. The example sends
+[the transceiver ID query](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf#page=6)
+(`19 00`) first. It expects `A4` in the reply data even when the radio
+uses a custom address. TDIGI follows [Hamlib's convention for a successful
+ID reply](https://github.com/Hamlib/Hamlib/blob/ba5c3640c8b7873217517c6d4da6d0c1e0828883/rigs/icom/icom.c#L10392-L10411)
+and compares the returned ID with the
+[IC-705 default address](https://github.com/Hamlib/Hamlib/blob/ba5c3640c8b7873217517c6d4da6d0c1e0828883/rigs/icom/ic705.c#L173-L176).
+Hamlib's generic lookup table at that revision omits the IC-705.
+It then reads mode and frequency. A failed check exits without printing
+a reading. No command changes the dial or requests PTT.
+
+The mode and frequency are separate queries. If the radio announces a
+conflicting change to the selected VFO while a read is in progress, the
+driver returns an error. Read the settings again on the same connection.
+The announcements remain available through `next_broadcast` up to the
+queue limit. Unannounced changes, including changes to the DATA flag,
+can still go undetected.
+
+In Rust, `new_verified` checks the reported model. Use `new` only if the
+radio is already known and you need to skip the ID query.
+
+```rust
+use tdigi_core::radio::{ic705::{ADDRESS, Ic705}, icom::SerialTransport};
+
+fn read_dial(port: &str, baud: u32) -> tdigi_core::Result<u64> {
+    let serial = SerialTransport::open(port, baud)?;
+    Ic705::new_verified(serial, ADDRESS)?.frequency()
+}
+```
+
+- Dial and VFO commands support the [published USA, EUR and UK receive
+  ranges](https://www.icomeurope.com/wp-content/uploads/2024/06/IC-705_ENG_IM_Basic_7.pdf#page=87)
+  of 30,000–199,999,999 Hz and 400,000,000–470,000,000 Hz, inclusive.
+  Receive performance varies within those ranges. These limits say
+  nothing about permission to transmit.
+- The receiver IDs `selected` and `unselected` follow the front-panel VFO
+  selection. Either can be A or B. Only the selected VFO has meters. DATA
+  uses `Off` and `Data1` for the radio's off/on flag. Enable DATA only
+  for [LSB, USB, AM or FM](https://www.icomeurope.com/wp-content/uploads/2024/06/IC-705_ENG_IM_Basic_7.pdf#page=25).
+  WFM is receive-only and uses [filter 1 at 200 kHz](https://www.icomfrance.com/uploads/files/produit/not-IC-705_ENG_Basic_3-en.pdf#page=38).
+  Other modes accept filters 1, 2 or 3. With `set_receiver_mode`, supply
+  both DATA and filter or omit both. Omitting both
+  [turns DATA off and selects the mode's default filter](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf#page=27).
+  In [DR mode](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf#page=27),
+  the radio can reject commands for the unselected VFO with `FA`.
+  Power and meter levels range from 0 to 255.
+  The split flag cannot represent repeater duplex, so a duplex
+  reply returns an error. State reads are separate transactions.
+- Each command has one two-second deadline. Interrupted reads and short
+  writes resume within that deadline without resending the command.
+  A timed-out write
+  may have reached the radio. Reconnect and resynchronize before reading back
+  state after a timeout, collision, transport error or malformed reply
+  to the active query. This includes an addressed reply with the matching
+  command and subcommand that exceeds the 4,096-byte parser limit (addresses
+  included). Acknowledgements (`FB`) and rejections (`FA`) must
+  contain exactly one byte between the addresses and the terminator.
+  A normal command rejection or duplex response leaves the connection usable.
+- Before sending a command, the serial and TCP transports check for queued
+  input. Completed frames enter the unsolicited queue, which retains the
+  latest 256 frames. A continuous stream that prevents this check from
+  finishing within 50 ms or half the remaining deadline, whichever is
+  shorter, stops the command. Reconnect if this happens.
+- A frame started before the command can finish afterward. If those new
+  bytes alone also form a matching reply, the driver reports an ambiguous
+  response and requires reconnection. This also applies if another frame
+  starts after the command and its payload contains an addressed status or
+  the full reply prefix for this query. The bus cannot distinguish payload
+  bytes from a reply following a missing terminator, even in an oversized
+  frame. CI-V has no transaction ID. A complete
+  late reply arriving after the last input check may still look like a
+  current reply. Use a dedicated controller address and a single client.
+  Custom asynchronous transports must implement `Transport::buffered_bytes`.
+- Linux tests use simulated byte streams, a pseudo-terminal and TCP loopback.
+  Run `cargo test --locked -p tdigi-core --lib radio::ic705`. No physical
+  IC-705, firmware version, USB connection, audio route or RF operation has
+  been verified. The adapter reads TX status only. It supplies no PTT
+  provider, audio, I/Q or new source-picker entry. TCP here means a raw
+  CI-V bridge. Native Wi-Fi sessions are outside this adapter.
 
 ## Recommended build order
 

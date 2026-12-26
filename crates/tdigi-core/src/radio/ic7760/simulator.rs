@@ -186,6 +186,15 @@ impl Simulator {
 }
 
 impl Transport for Simulator {
+    #[cfg(test)]
+    fn idle_clock(start: Instant) -> impl FnMut() -> Instant {
+        crate::radio::icom::simulated_idle_clock(start)
+    }
+
+    fn buffered_bytes(&self) -> Result<usize> {
+        Ok(self.output.len())
+    }
+
     fn write_frame(&mut self, bytes: &[u8], _: Instant) -> Result<()> {
         for &byte in bytes {
             if let Some(Parsed::Frame(frame)) = self.parser.push(byte) {
