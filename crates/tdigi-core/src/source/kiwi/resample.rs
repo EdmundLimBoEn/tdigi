@@ -141,6 +141,7 @@ impl Point {
 #[derive(Default)]
 pub(super) struct Resampler {
     position: f64,
+    roundoff: f64,
     origin: f64,
     held: Vec<Complex32>,
     pending: VecDeque<Point>,
@@ -170,10 +171,30 @@ impl Resampler {
         }
     }
 
+    fn advance(&mut self, step: f64) {
+        // Compensated addition keeps the last real point eligible at a gap
+        // or EOF, even after millions of fractional clock steps.
+        let delta = step - self.roundoff;
+        let next = self.position + delta;
+        self.roundoff = (next - self.position) - delta;
+        self.position = next;
+    }
+
+    fn sample_position(&self) -> f64 {
+        // Division can round the step itself. Snap only the point we render,
+        // never the running clock, when it is within one ulp of a wire sample.
+        let nearest = self.position.round();
+        if (self.position - nearest).abs() <= self.position * f64::EPSILON {
+            nearest
+        } else {
+            self.position
+        }
+    }
+
     pub(super) fn push(&mut self, samples: &[Complex32], step: f64) -> Vec<Complex32> {
         if step == 1.0
             && self.pending.is_empty()
-            && self.position == self.origin + self.held.len() as f64
+            && self.sample_position() == self.origin + self.held.len() as f64
         {
             // Preserve history in case the next frame reports a new clock.
             if samples.len() >= MAX_RADIUS {
@@ -185,27 +206,25 @@ impl Resampler {
                 self.held
                     .drain(..self.held.len().saturating_sub(MAX_RADIUS));
             }
-            self.position += samples.len() as f64;
-            self.origin = self.position - self.held.len() as f64;
+            self.advance(samples.len() as f64);
+            self.origin = self.sample_position() - self.held.len() as f64;
             return samples.to_vec();
         }
         self.held.extend_from_slice(samples);
         let mut out = Vec::with_capacity(samples.len());
         self.render_pending(false, &mut out);
-        let kernel =
-            (step != 1.0 || self.position.fract() >= 1e-12).then(|| Kernel::for_step(step));
+        let kernel = (step != 1.0 || self.sample_position().fract() >= 1e-12)
+            .then(|| Kernel::for_step(step));
         // A fractional position needs the next input sample even at EOF.
         // Only positions waiting for the right half of the FIR stay queued.
         for _ in 0..2 * (samples.len() + 1) {
-            let x = self.position - self.origin;
+            let position = self.sample_position();
+            let x = position - self.origin;
             let right = x as usize + usize::from(x.fract() >= 1e-12);
             if right >= self.held.len() {
                 break;
             }
-            let point = Point {
-                position: self.position,
-                kernel,
-            };
+            let point = Point { position, kernel };
             if self.pending.is_empty()
                 && let Some(iq) = point.render(&self.held, self.origin, false)
             {
@@ -213,12 +232,12 @@ impl Resampler {
             } else {
                 self.pending.push_back(point);
             }
-            self.position += step;
+            self.advance(step);
         }
         let oldest = self
             .pending
             .front()
-            .map_or(self.position, |point| point.position);
+            .map_or_else(|| self.sample_position(), |point| point.position);
         let drop = ((oldest - self.origin) as usize).saturating_sub(MAX_RADIUS);
         self.held.drain(..drop);
         self.origin += drop as f64;

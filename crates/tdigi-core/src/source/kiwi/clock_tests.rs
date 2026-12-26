@@ -89,6 +89,35 @@ fn rate_changes_and_small_frames_keep_the_same_sample_times() {
 }
 
 #[test]
+fn the_clock_reaches_the_last_captured_instant_before_a_gap() {
+    // 487 groups of 41 input intervals each span exactly 40 output
+    // intervals. The second case spans one second at both rates.
+    for (input, last_wire, last_output) in
+        [(12_300.0, 487 * 41, 487 * 40), (12_001.0, 12_001, 12_000)]
+    {
+        for chunk in [37, 512] {
+            for short in [false, true] {
+                let mut clock = Clock::new(input, 12_000);
+                let count = last_wire + usize::from(!short);
+                let mut wire = vec![Complex32::default(); count];
+                let marker = Complex32::new(0.25, -0.75);
+                wire[count - 1] = marker;
+                let mut samples = Vec::new();
+                for frame in wire.chunks(chunk) {
+                    samples.extend(clock.push(frame));
+                }
+                samples.extend(clock.resampler.finish());
+                assert_eq!(samples.len(), last_output + usize::from(!short));
+                if !short {
+                    assert_eq!(samples.last(), Some(&marker));
+                }
+                assert!(clock.resampler.finish().is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn nominal_rate_preserves_every_bit_and_does_not_wait_for_more_iq() {
     let mut clock = Clock::new(12_000.0, 12_000);
     for count in [1, 4096, 2, 37, 1] {
