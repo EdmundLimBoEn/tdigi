@@ -244,6 +244,7 @@ fn parse(
     if finished != Some(frames.len()) {
         return Err("JS8 completion count mismatch".into());
     }
+    crate::decoder::validate_wav_offsets(frames.iter().map(|frame| &frame.decode))?;
     Ok(frames)
 }
 
@@ -792,6 +793,33 @@ fi"#,
             "HELLO WORLD THIS IS A RECEIVE ONLY RADIO TEST"
         );
     }
+
+    #[test]
+    fn js8_wav_offsets_are_checked_after_the_completion_count() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        for mode in [Mode::Js8, Mode::Js8Fast, Mode::Js8Turbo, Mode::Js8Slow] {
+            let speed = mode.js8_speed().unwrap().0;
+            let wav = |df_hz: u32, count: usize| {
+                let stdout = format!(
+                    "120000  12  0.0 1500 {speed}  tYuMzodwMXfN         1   \n\
+                     120000  -5  0.0{df_hz:5} {speed}  DATA00000002         2   \n\
+                     <DecodeFinished>   {count}"
+                );
+                parse(&stdout, utc, "js8", 14_078_000, mode)
+            };
+            let frames = wav(5999, 2).unwrap();
+            assert_eq!(frames.len(), 2);
+            assert_eq!(frames[1].decode.df_hz, 5999);
+            for hz in [6000, 12345] {
+                let error = wav(hz, 2).unwrap_err().to_string();
+                assert!(error.contains(&format!("{hz} Hz")), "{error}");
+                assert!(error.contains("below 6000 Hz"), "{error}");
+            }
+            let error = wav(12345, 1).unwrap_err().to_string();
+            assert_eq!(error, "JS8 completion count mismatch");
+        }
+    }
+
     fn record(utc: OffsetDateTime, df_hz: u32) -> Decode {
         Decode {
             slot_utc: utc,

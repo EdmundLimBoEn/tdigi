@@ -158,6 +158,23 @@ impl fmt::Display for Decode {
     }
 }
 
+pub(crate) fn validate_wav_offsets<'a>(
+    records: impl IntoIterator<Item = &'a Decode>,
+) -> Result<()> {
+    // A signal with nonzero bandwidth cannot start at the mono WAV's Nyquist frequency.
+    const NYQUIST_HZ: u32 = AUDIO_RATE_HZ / 2;
+    for record in records {
+        if record.df_hz >= NYQUIST_HZ {
+            return Err(format!(
+                "{} decoder reported an audio offset of {} Hz (must be below {NYQUIST_HZ} Hz)",
+                record.mode, record.df_hz
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Depth {
@@ -252,7 +269,7 @@ impl Jt9Backend {
         let wav = self.workdir.path().join(&basename);
         let result = self
             .write_and_decode(&wav, &basename, slot, cancel)
-            .and_then(|stdout| parse_jt9_mode(&stdout, utc, &self.slice, self.dial_hz, self.mode));
+            .and_then(|stdout| parse_jt9_wav(&stdout, utc, &self.slice, self.dial_hz, self.mode));
         let cleanup = fs::remove_file(&wav);
         match result {
             Err(error) => Err(error),
@@ -315,6 +332,18 @@ impl Jt9Backend {
             .stderr(Stdio::piped());
         run_decoder(command, &self.executable, self.timeout, cancel)
     }
+}
+
+fn parse_jt9_wav(
+    stdout: &str,
+    slot_utc: OffsetDateTime,
+    slice: &str,
+    dial_hz: i64,
+    mode: Mode,
+) -> Result<Vec<Decode>> {
+    let records = parse_jt9_mode(stdout, slot_utc, slice, dial_hz, mode)?;
+    validate_wav_offsets(&records)?;
+    Ok(records)
 }
 
 pub(crate) fn run_decoder(
@@ -906,6 +935,33 @@ mod tests {
             "2026-12-04T12:00:00Z -12 -0.2 2200 FT8 K1ABC <W9XYZ> RR73; CQ TEST"
         );
         assert!(!records[1].low_confidence);
+    }
+
+    #[test]
+    fn jt9_wav_offsets_are_checked_after_the_completion_count() {
+        for (mode, marker) in [(Mode::Ft8, '~'), (Mode::Ft4, '+')] {
+            let output = |df_hz: u32, count: usize| {
+                format!(
+                    "120000  23  0.0 1200 {marker}  CQ K1ABC FN42\n\
+                     120000  24 -0.2{df_hz:5} {marker}  K2ABC W1XYZ -09\n\
+                     <DecodeFinished> 0 {count} 0"
+                )
+            };
+            let wav = |stdout: &str| parse_jt9_wav(stdout, UTC, "slice", 0, mode);
+            let records = wav(&output(5999, 2)).unwrap();
+            assert_eq!(records.len(), 2);
+            assert_eq!(records[1].df_hz, 5999);
+            for hz in [6000, 12345] {
+                let stdout = output(hz, 2);
+                let parsed = parse_jt9_mode(&stdout, UTC, "slice", 0, mode).unwrap();
+                assert_eq!(parsed[1].df_hz, hz);
+                let error = wav(&stdout).unwrap_err().to_string();
+                assert!(error.contains(&format!("{hz} Hz")), "{error}");
+                assert!(error.contains("below 6000 Hz"), "{error}");
+            }
+            let error = wav(&output(12345, 1)).unwrap_err().to_string();
+            assert!(error.contains("jt9 completion count"), "{error}");
+        }
     }
 
     #[test]
