@@ -241,6 +241,23 @@ pub struct Jt9Backend {
 }
 
 impl Jt9Backend {
+    /// Run --help on the executable this backend would select, without
+    /// falling through to a different PATH entry if that launch fails.
+    pub fn check_launch(path: &Path, cancel: &Cancel) -> Result<PathBuf> {
+        let selected = resolve_executable(path)?;
+        launch_probe(&selected, cancel).map_err(|error| -> crate::Error {
+            if error.is::<crate::Cancelled>() {
+                return error;
+            }
+            format!(
+                "jt9 at '{}' failed its launch check: {error}",
+                selected.display()
+            )
+            .into()
+        })?;
+        Ok(selected)
+    }
+
     pub fn new(path: &Path, slice: String, dial_hz: i64) -> Result<Self> {
         Self::with_mode(path, slice, dial_hz, Mode::Ft8)
     }
@@ -866,6 +883,9 @@ pub fn probe_executable_cancellable(path: &Path, cancel: &Cancel) -> Result<Path
 }
 
 fn launch_probe(executable: &Path, cancel: &Cancel) -> Result<()> {
+    if cancel.is_cancelled() {
+        return Err(crate::Cancelled.into());
+    }
     let workdir = tempfile::tempdir()?;
     let mut command = Command::new(executable);
     command
