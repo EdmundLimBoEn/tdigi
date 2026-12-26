@@ -252,6 +252,7 @@ fn parse_adif(input: &str) -> Result<Vec<(u64, String)>, Error> {
     let mut record_start = 0;
     let mut logid = None;
     let mut has_fields = false;
+    let mut saw_swl = false;
     let mut records = Vec::new();
     while pos < input.len() {
         if input[pos..].trim().is_empty() {
@@ -271,7 +272,7 @@ fn parse_adif(input: &str) -> Result<Vec<(u64, String)>, Error> {
         let tag = &input[start + 1..end];
         pos = end + 1;
         if tag.eq_ignore_ascii_case("eoh") {
-            if !records.is_empty() {
+            if saw_swl || !records.is_empty() {
                 return Err(Error::Malformed);
             }
             record_start = pos;
@@ -300,6 +301,8 @@ fn parse_adif(input: &str) -> Result<Vec<(u64, String)>, Error> {
             .checked_add(len)
             .filter(|end| *end <= input.len() && input.is_char_boundary(*end))
             .ok_or(Error::Malformed)?;
+        // Do not strip a report flag as part of the page header.
+        saw_swl |= name.trim().eq_ignore_ascii_case("SWL");
         if name.eq_ignore_ascii_case("APP_QRZLOG_LOGID") {
             if logid.is_some() {
                 return Err(Error::Malformed);
@@ -398,6 +401,43 @@ mod tests {
             "<CALL:5>K1ABC<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8<DXCC:3>291<STATE:2>CT<CQZ:1>5<GRIDSQUARE:4>FN31<APP_QRZLOG_LOGID:{}>{id}<EOR>",
             id.len()
         )
+    }
+
+    #[test]
+    fn swl_reports_keep_qrz_ids_aligned_but_never_confirm_contacts() {
+        assert!(parse_adif(&format!("<sWl:1>Y<EOH>{}", adif(1))).is_err());
+        let report = adif(2).replace("<EOR>", "<SWL:1>Y<EOR>");
+        let other = adif(3).replace("K1ABC", "K1XYZ");
+        let page = format!("{}{report}{other}", adif(1));
+        let (endpoint, worker) = server(vec![
+            response(&[("RESULT", "OK"), ("DATA", "book")]),
+            response(&[("RESULT", "OK"), ("COUNT", "3"), ("ADIF", &page)]),
+            response(&[("RESULT", "OK"), ("COUNT", "2"), ("LOGIDS", "2,3")]),
+        ]);
+        let records = mock_client(endpoint).fetch("test-key").unwrap();
+        worker.join().unwrap();
+        let countries = tdigi_core::dxcc::CountryFile::bundled();
+        let parse = |s: &str| tdigi_core::adif::parse_records(s, &countries).map_err(|_| "invalid");
+        let qsos = crate::qrz_state::records_to_qsos(records, parse).unwrap();
+        let contacts: Vec<_> = qsos
+            .iter()
+            .map(|q| (q.call.as_str(), q.confirmed))
+            .collect();
+        assert_eq!(contacts, [("K1ABC", false), ("K1XYZ", true)]);
+
+        let invalid = Record {
+            logid: 2,
+            adif: report.replace("<CALL:5>K1ABC", "<CALL:5>K!ABC"),
+            confirmed: false,
+        };
+        assert!(crate::qrz_state::records_to_qsos(vec![invalid], parse).is_err());
+
+        let mismatch = Record {
+            logid: 42,
+            adif: report,
+            confirmed: true,
+        };
+        assert!(crate::qrz_state::records_to_qsos(vec![mismatch], parse).is_err());
     }
 
     #[test]

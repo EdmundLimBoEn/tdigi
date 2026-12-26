@@ -9,17 +9,26 @@ const MAX_BYTES: usize = 64 * 1024 * 1024;
 pub struct AdifRecord {
     pub qso: Qso,
     pub qrz_log_id: Option<u64>,
+    pub swl: bool,
+}
+
+impl AdifRecord {
+    /// Listening reports can have their own confirmations, but don't count as contacts.
+    pub fn into_contact(self) -> Option<Qso> {
+        (!self.swl).then_some(self.qso)
+    }
 }
 
 /// Parse a complete ADI file before making any changes to the award store.
+/// Only two-way contacts count towards awards.
 pub fn parse(input: &str, countries: &CountryFile) -> crate::Result<Vec<Qso>> {
     Ok(parse_records(input, countries)?
         .into_iter()
-        .map(|record| record.qso)
+        .filter_map(AdifRecord::into_contact)
         .collect())
 }
 
-/// Parse records including QRZ's log ID for confirmation reconciliation.
+/// Keep every record, including SWL reports, in order for QRZ log ID reconciliation.
 pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<AdifRecord>> {
     if input.len() > MAX_BYTES {
         return Err("ADIF file too large".into());
@@ -33,12 +42,25 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
         let tag = &remaining[..end];
         remaining = &remaining[end + 1..];
         if tag.eq_ignore_ascii_case("EOH") {
+            if fields.contains_key("SWL") {
+                return Err("invalid ADIF field".into());
+            }
             fields.clear();
             continue;
         }
         if tag.eq_ignore_ascii_case("EOR") {
+            let mut qso = to_qso(&fields, countries)?;
+            let swl = fields
+                .get("SWL")
+                .is_some_and(|v| v.eq_ignore_ascii_case("Y"));
+            if swl {
+                // Filtering bypasses the store's validation. A malformed report
+                // must still abort a full QRZ replacement or local import.
+                qso.normalize()?;
+            }
             records.push(AdifRecord {
-                qso: to_qso(&fields, countries)?,
+                qso,
+                swl,
                 qrz_log_id: fields
                     .get("APP_QRZLOG_LOGID")
                     .filter(|s| !s.is_empty())
@@ -60,6 +82,11 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
             return Err("invalid ADIF field".into());
         }
         let (value, rest) = remaining.split_at(length);
+        if name == "SWL"
+            && (fields.contains_key(&name) || !matches!(value, "" | "Y" | "y" | "N" | "n"))
+        {
+            return Err("invalid ADIF field".into());
+        }
         remaining = rest;
         fields.insert(name, value.trim().to_string());
     }
@@ -238,6 +265,66 @@ mod tests {
                 bytes[index] = (seed >> 24) as u8;
             }
             let _ = parse(&String::from_utf8_lossy(&bytes), &countries);
+        }
+    }
+
+    #[test]
+    fn swl_reports_cannot_create_awards_or_confirm_a_matching_contact() {
+        let countries = CountryFile::bundled();
+        let key =
+            "<CALL:4>W1AW<QSO_DATE:8>20261225<TIME_ON:6>000000<BAND:2>6m<MODE:3>FT8<DXCC:3>291";
+        let report = format!("{key}<GRIDSQUARE:4>FN31<SWL:1:B>Y<QSL_RCVD:1>Y<EOR>");
+        let mut store = AwardStore::default();
+        store.merge(parse(&report, &countries).unwrap()).unwrap();
+        assert!(!store.index().status(291, "6M", "FT8").entity_worked);
+
+        let contact = format!("{key}<EOR>");
+        store.merge(parse(&contact, &countries).unwrap()).unwrap();
+        let mixed = format!("{report}{key}<swl:1>y<LOTW_QSL_RCVD:1>Y<EOR>{contact}");
+        let records = parse_records(&mixed, &countries).unwrap();
+        assert_eq!(
+            records.iter().map(|r| r.swl).collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        assert!(records[0].qso.confirmed && records[1].qso.confirmed);
+        let contacts = parse(&mixed, &countries).unwrap();
+        assert_eq!(store.merge(contacts).unwrap(), 1);
+        let status = store.index().status(291, "6M", "FT8");
+        assert!(status.band_mode_worked && !status.entity_confirmed);
+        assert_eq!(store.qsos().next().unwrap().grid, None);
+
+        let confirmed = format!("{key}<SWL:1>n<DCL_QSL_RCVD:1>Y<EOR>");
+        store.merge(parse(&confirmed, &countries).unwrap()).unwrap();
+        assert_eq!(store.qsos().count(), 1);
+        assert!(store.index().status(291, "6M", "FT8").band_mode_confirmed);
+    }
+
+    #[test]
+    fn swl_field_obeys_record_boundaries_and_boolean_syntax() {
+        let countries = CountryFile::bundled();
+        let contact = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8";
+        let malformed = contact.replace("20261209", "abcdefgh");
+        assert!(
+            parse(
+                &format!("{contact}<EOR>{malformed}<SWL:1>Y<EOR>"),
+                &countries
+            )
+            .is_err()
+        );
+        let misplaced = format!("<SWL:1>Y<EOH>{contact}<EOR>");
+        assert!(parse(&misplaced, &countries).is_err());
+        for field in ["<SWL:0>", "<SWL:1>N", "<COMMENT:8><SWL:1>Y"] {
+            let text = format!("{contact}<SWL:1>Y<EOR>{contact}{field}<EOR>");
+            assert_eq!(parse(&text, &countries).unwrap().len(), 1, "{field}");
+        }
+        for field in [
+            "<SWL:1>1",
+            "<SWL:2> N",
+            "<SWL:1>Y<swl:1>n",
+            "<SWL:1>N<SWL:0>",
+        ] {
+            let text = format!("{contact}<EOR>{contact}{field}<EOR>");
+            assert!(parse(&text, &countries).is_err(), "{field}");
         }
     }
 }
