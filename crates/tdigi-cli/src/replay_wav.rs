@@ -58,17 +58,25 @@ impl ReplayWav {
             .checked_to_offset(UtcOffset::UTC)
             .filter(|utc| (0..=9999).contains(&utc.year()))
             .ok_or("The WAV start time is outside the UTC range")?;
-        let audio = WavAudio::open(&self.wav, cancel)?;
+        let mut audio = WavAudio::open(&self.wav, cancel)?;
         let rate = audio.rate_hz();
         let nanos = (u64::from(audio.reader.duration()) * 1_000_000_000).div_ceil(u64::from(rate));
         start
             .checked_add(Duration::nanoseconds(i64::try_from(nanos)?))
             .filter(|end| end.year() <= 9999)
             .ok_or("The WAV recording extends beyond the UTC range")?;
+        // A partial slot can end between two 12 kHz frames. Discard it at
+        // the recording rate so rounding cannot shorten the final full slot.
+        let origin = start.unix_timestamp_nanos();
+        let delay = (-origin).rem_euclid(mode.period_nanos());
+        let frames = u128::try_from(delay)? * u128::from(rate);
+        audio.skip = usize::try_from(frames.div_ceil(1_000_000_000))?;
+        let first_slot = OffsetDateTime::from_unix_timestamp_nanos(origin + delay)
+            .map_err(|_| "The WAV recording extends beyond the UTC range")?;
         let source = AudioDecodeSource::new(
             Box::new(audio),
             self.dial_hz,
-            start,
+            first_slot,
             CentreProvenance::Verified,
             false,
         )?;
@@ -161,6 +169,7 @@ fn wave_reader<R: Read + Seek>(
 struct WavAudio {
     reader: WavReader<AudioStream<BufReader<File>>>,
     next_index: u64,
+    skip: usize,
 }
 
 impl WavAudio {
@@ -195,6 +204,7 @@ impl WavAudio {
         Ok(Self {
             reader,
             next_index: 0,
+            skip: 0,
         })
     }
 }
@@ -210,28 +220,36 @@ impl AudioSource for WavAudio {
 
     fn read_audio(&mut self, cancel: &Cancel) -> Result<Option<AudioBlock>> {
         const BLOCK: usize = 8192;
-        if cancel.is_cancelled() {
-            return Ok(None);
-        }
-        let samples: hound::Result<Vec<f32>> = match self.reader.spec().sample_format {
-            SampleFormat::Int => self
-                .reader
-                .samples::<i16>()
-                .take(BLOCK)
-                .map(|s| s.map(|v| f32::from(v) / 32768.0))
-                .collect(),
-            SampleFormat::Float => self.reader.samples::<f32>().take(BLOCK).collect(),
+        let samples = loop {
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
+            let samples: hound::Result<Vec<f32>> = match self.reader.spec().sample_format {
+                SampleFormat::Int => self
+                    .reader
+                    .samples::<i16>()
+                    .take(BLOCK)
+                    .map(|s| s.map(|v| f32::from(v) / 32768.0))
+                    .collect(),
+                SampleFormat::Float => self.reader.samples::<f32>().take(BLOCK).collect(),
+            };
+            if cancel.is_cancelled() {
+                return Ok(None);
+            }
+            let mut samples = samples.map_err(wav_error)?;
+            if samples.is_empty() {
+                return Ok(None);
+            }
+            if samples.iter().any(|s| !(-1.0..=1.0).contains(s)) {
+                return Err("WAV samples must be finite and between -1 and 1".into());
+            }
+            let skip = self.skip.min(samples.len());
+            self.skip -= skip;
+            if skip < samples.len() {
+                samples.drain(..skip);
+                break samples;
+            }
         };
-        if cancel.is_cancelled() {
-            return Ok(None);
-        }
-        let samples = samples.map_err(wav_error)?;
-        if samples.is_empty() {
-            return Ok(None);
-        }
-        if samples.iter().any(|s| !(-1.0..=1.0).contains(s)) {
-            return Err("WAV samples must be finite and between -1 and 1".into());
-        }
         let first_index = self.next_index;
         self.next_index = first_index
             .checked_add(u64::try_from(samples.len())?)

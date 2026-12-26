@@ -237,6 +237,46 @@ fn replay_wav_decodes_pcm_and_float_at_the_recorded_rate() {
 }
 
 #[test]
+fn replay_wav_keeps_a_full_slot_after_six_leading_source_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unaligned.wav");
+    let jt9 = support::executable("TDIGI_JT9", "jt9");
+    let spec = WavSpec {
+        sample_rate: 48_000,
+        sample_format: SampleFormat::Int,
+        bits_per_sample: 16,
+        channels: 1,
+    };
+    // 125 µs is six recorded frames but only one and a half decoder frames.
+    for (length, expected) in [(360_005, 0), (360_006, 1)] {
+        let mut wav = WavWriter::create(&path, spec).unwrap();
+        let slot = ft4_pcm().into_iter().flat_map(|s| [s; 4]);
+        for sample in std::iter::repeat_n(0, 6).chain(slot).take(length) {
+            wav.write_sample(sample).unwrap();
+        }
+        wav.finalize().unwrap();
+        let output = wav_cli(&path, "2026-12-04T11:59:59.999875Z", "ft4")
+            .arg("--jt9")
+            .arg(&jt9)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        assert!(
+            stderr.contains(&format!("decoded {expected} slots, dropped 0")),
+            "{stderr}"
+        );
+        if expected == 0 {
+            assert!(stdout.is_empty(), "{stdout}");
+        } else {
+            assert!(stdout.starts_with("2026-12-04T12:00:00Z "), "{stdout}");
+            assert!(stdout.contains("FT4 CQ K2ABC FN31"), "{stdout}");
+        }
+    }
+}
+
+#[test]
 fn replay_wav_discards_partial_slots_at_both_ends() {
     let dir = tempfile::tempdir().unwrap();
     let padded = dir.path().join("one slot.wav");
