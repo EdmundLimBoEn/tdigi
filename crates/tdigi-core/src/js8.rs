@@ -27,17 +27,35 @@ fn executable(env: &str, default: &str) -> Result<PathBuf> {
 // js8 2.2 does not implement --version. Qualify its WAV command interface
 // as well as the versioned text protocol; a path alone is not sufficient.
 fn qualify(decoder: PathBuf, text: PathBuf) -> Result<(PathBuf, PathBuf)> {
-    let probe = tempfile::tempdir()?;
-    let mut command = Command::new(&text);
-    command.current_dir(probe.path()).arg("--version");
-    if run_decoder(command, &text, Duration::from_secs(5), &Cancel::new())?.trim()
+    let probe = tempfile::tempdir().map_err(|error| {
+        format!("Cannot create a temporary directory for the JS8 check: {error}")
+    })?;
+    check_text_version(&text, probe.path()).map_err(|error| {
+        format!(
+            "Check tdigi-js8-text (TDIGI_JS8_TEXT) at {}: {error}",
+            text.display()
+        )
+    })?;
+    check_wav_decoder(&decoder, probe.path())
+        .map_err(|error| format!("Check js8 (TDIGI_JS8) at {}: {error}", decoder.display()))?;
+    Ok((decoder, text))
+}
+
+fn check_text_version(text: &Path, dir: &Path) -> Result<()> {
+    let mut command = Command::new(text);
+    command.current_dir(dir).arg("--version");
+    if run_decoder(command, text, Duration::from_secs(5), &Cancel::new())?.trim()
         != "tdigi-js8-text 2.2.0 protocol 2"
     {
         return Err("JS8 frame helper must be version 2.2.0 protocol 2".into());
     }
-    let mut command = Command::new(&decoder);
-    command.current_dir(probe.path()).arg("-h");
-    let help = run_decoder(command, &decoder, Duration::from_secs(5), &Cancel::new())?;
+    Ok(())
+}
+
+fn check_wav_decoder(decoder: &Path, dir: &Path) -> Result<()> {
+    let mut command = Command::new(decoder);
+    command.current_dir(dir).arg("-h");
+    let help = run_decoder(command, decoder, Duration::from_secs(5), &Cancel::new())?;
     if ![
         "Reads data from *.wav files.",
         "--js8",
@@ -53,7 +71,7 @@ fn qualify(decoder: PathBuf, text: PathBuf) -> Result<(PathBuf, PathBuf)> {
     // protocol and known normal-speed frame rather than guessing from a path.
     let name = "261204_120000.wav";
     let mut wav = hound::WavWriter::create(
-        probe.path().join(name),
+        dir.join(name),
         hound::WavSpec {
             channels: 1,
             sample_rate: AUDIO_RATE_HZ,
@@ -74,15 +92,12 @@ fn qualify(decoder: PathBuf, text: PathBuf) -> Result<(PathBuf, PathBuf)> {
         wav.write_sample(sample)?;
     }
     wav.finalize()?;
-    let mut command = Command::new(&decoder);
-    command
-        .current_dir(probe.path())
-        .env("OMP_NUM_THREADS", "1")
-        .args([
-            "-8", "-b", "A", "-L", "300", "-H", "3000", "-d", "2", "-m", "1", "-w", "0", "-a", ".",
-            name,
-        ]);
-    let output = run_decoder(command, &decoder, TIMEOUT, &Cancel::new())?;
+    let mut command = Command::new(decoder);
+    command.current_dir(dir).env("OMP_NUM_THREADS", "1").args([
+        "-8", "-b", "A", "-L", "300", "-H", "3000", "-d", "2", "-m", "1", "-w", "0", "-a", ".",
+        name,
+    ]);
+    let output = run_decoder(command, decoder, TIMEOUT, &Cancel::new())?;
     let frames = parse(
         &output,
         time::macros::datetime!(2026-12-04 12:00 UTC),
@@ -95,21 +110,36 @@ fn qualify(decoder: PathBuf, text: PathBuf) -> Result<(PathBuf, PathBuf)> {
     }) {
         return Err("JS8 WAV decoder failed v2.2 reference-frame qualification".into());
     }
-    Ok((decoder, text))
+    Ok(())
+}
+
+fn probe(find: impl Fn(&str, &str) -> Result<PathBuf>) -> Result<(PathBuf, PathBuf)> {
+    qualify(
+        find("TDIGI_JS8", "js8")?,
+        find("TDIGI_JS8_TEXT", "tdigi-js8-text")?,
+    )
+}
+
+/// Check the current installation without reading or populating the session cache.
+/// Returns the resolved WAV decoder and text helper paths, in that order.
+pub fn check_helpers() -> Result<(PathBuf, PathBuf)> {
+    probe(|env, default| {
+        executable(env, default).map_err(|_| {
+            // The low-level lookup error can name jt9 even for a JS8 helper.
+            let requested = std::env::var_os(env).unwrap_or_else(|| default.into());
+            format!(
+                "Cannot find or execute {default} at {}. Check {env} or PATH.",
+                Path::new(&requested).display()
+            )
+            .into()
+        })
+    })
 }
 
 fn helpers() -> Result<(PathBuf, PathBuf)> {
     static HELPERS: OnceLock<std::result::Result<(PathBuf, PathBuf), String>> = OnceLock::new();
     HELPERS
-        .get_or_init(|| {
-            (|| {
-                qualify(
-                    executable("TDIGI_JS8", "js8")?,
-                    executable("TDIGI_JS8_TEXT", "tdigi-js8-text")?,
-                )
-            })()
-            .map_err(|e| e.to_string())
-        })
+        .get_or_init(|| probe(executable).map_err(|e| e.to_string()))
         .clone()
         .map_err(Into::into)
 }

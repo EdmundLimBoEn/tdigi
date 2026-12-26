@@ -29,6 +29,8 @@ enum Command {
 enum M1 {
     Replay(Replay),
     Live(Live),
+    /// Check the JS8 WAV decoder and text helper without reading IQ or opening a receiver
+    CheckJs8,
 }
 
 #[derive(Args)]
@@ -293,9 +295,20 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
     Ok(())
 }
 
+fn check_js8() -> Result<()> {
+    use std::io::Write;
+    let (decoder, text) = tdigi_core::js8::check_helpers()
+        .map_err(|error| error.to_string().escape_debug().to_string())?;
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "js8 (Normal reference frame): {decoder:?}")?;
+    writeln!(stdout, "tdigi-js8-text (version check): {text:?}")?;
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
     let (disabled, dx_enabled, own_grid) = match &command {
+        M1::CheckJs8 => return check_js8(),
         M1::Replay(args) => (
             &args.common.disable_modes,
             args.common.dx_info,
@@ -372,6 +385,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             (config, jt9, true)
         }
+        M1::CheckJs8 => unreachable!("check-js8 returns before receiver setup"),
     };
     config
         .slices

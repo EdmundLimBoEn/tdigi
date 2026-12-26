@@ -389,6 +389,20 @@ No new static UI wording. Existing “Requested settings” / “rtl_tcp has no 
 | Desktop retune | missing pending receive plan |
 | Desktop config | Invalid config path |
 
+## CLI JS8 helper check
+
+| Context | Text or format |
+| --- | --- |
+| `tdigi m1 check-js8` help | Check the JS8 WAV decoder and text helper without reading IQ or opening a receiver |
+| WAV decoder result | `js8 (Normal reference frame): "{resolved path}"` |
+| Text helper result | `tdigi-js8-text (version check): "{resolved path}"` |
+| CLI error | `tdigi: {escaped error}` |
+| Helper lookup | `Cannot find or execute {helper} at {path}. Check {variable} or PATH.` |
+| Temporary directory | `Cannot create a temporary directory for the JS8 check: {error}` |
+| Text helper failure | `Check tdigi-js8-text (TDIGI_JS8_TEXT) at {path}: {error}` |
+| WAV decoder failure | `Check js8 (TDIGI_JS8) at {path}: {error}` |
+| WAV compatibility errors | `incompatible JS8 WAV decoder (requires JS8Call 2.2)` or `JS8 WAV decoder failed v2.2 reference-frame qualification` |
+
 ## JS8 receive integration
 
 The JS8 panel uses the mockup's UTC/SNR/Freq/Call/Message headings. Plain data
@@ -396,7 +410,7 @@ has no sender field; its Call cell remains empty.
 
 | Location | Text / format | Purpose |
 | --- | --- | --- |
-| JS8 helper configuration | JS8 frame helper must be version 2.2.0 | Reject a mismatched codec. |
+| JS8 helper configuration | JS8 frame helper must be version 2.2.0 protocol 2 | Reject an incompatible text helper version or protocol. |
 | JS8 backend | not a JS8 mode; JS8 requires a complete aligned slot | Reject unsupported mode and incomplete UTC slots. |
 | JS8 decoder diagnostics | unexpected JS8 frame; invalid JS8 frame; invalid JS8 flag; duplicate JS8 completion; JS8 completion count mismatch; malformed JS8 text helper response | Report malformed backend output rather than displaying packed tokens. |
 | Shared decoder diagnostics | decoder executable {path} was not found; decoder timed out; decoder exited; decoder output pipes did not close; decoder stdout exceeded its limit | Use mode-independent process errors for JT9 and JS8. |
