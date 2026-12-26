@@ -58,3 +58,21 @@ from sending a release command; use the radio's physical controls to recover.
 Use the [IC-7760 hardware checklist](radios/IC-7760-CHECKLIST.md) from the
 IC-7760 driver branch. Verify the CI-V port or USB SEND line, USB audio routing,
 and radio data-mode settings before running the dummy-load checks above.
+
+For native IC-7760 PTT with an expected dial, check these cases with CAT, RTS
+and DTR. The [basic manual, p. 3-2](https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_Basic_1.pdf#page=27)
+identifies Main as the transmitter outside split. The
+[advanced manual, p. 2-8](https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_Advanced_0.pdf#page=18)
+explains how ΔTX shifts transmission without changing the displayed dial.
+
+- Require split off (`0F`) and both the operating frequency (`03`) and Main
+  frequency (`25 00`) to match the expected dial. Select Sub and check that a
+  change to either dial blocks keying. A dial change must never block release.
+- With ΔTX off (`21 02`), a nonzero RIT offset alone must still allow keying.
+  With ΔTX on, require a new `21 00` reply showing zero (`00 00 00` or
+  `00 00 01`). Missing or malformed data must block keying. See the
+  [CI-V reference, pp. 3, 14–16 and 22](https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_CI-V_0.pdf#page=16).
+
+These sequential reads share the key deadline. They cannot prevent a later
+front-panel change or verify mode, audio routing or actual RF output. The new
+cases are simulator-only. Hardware and RF behavior remain unverified.
