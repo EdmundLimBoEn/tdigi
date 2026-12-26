@@ -186,11 +186,18 @@ impl Default for DecodeColumns {
 }
 
 impl DecodeSettings {
+    /// A family exclusion also covers its profiles. A profile exclusion is exact.
+    pub fn hides(exclusion: Mode, mode: Mode) -> bool {
+        exclusion == mode
+            || (exclusion == Mode::Js8 && mode.js8_speed().is_some())
+            || (exclusion == Mode::Olivia && mode == Mode::Olivia16)
+    }
+
     pub fn visible(&self, mode: Mode) -> bool {
-        !self.hidden_modes.contains(&mode)
-            && !(matches!(mode, Mode::Js8Fast | Mode::Js8Turbo | Mode::Js8Slow)
-                && self.hidden_modes.contains(&Mode::Js8))
-            && !(mode == Mode::Olivia16 && self.hidden_modes.contains(&Mode::Olivia))
+        !self
+            .hidden_modes
+            .iter()
+            .any(|&hidden| Self::hides(hidden, mode))
     }
 }
 

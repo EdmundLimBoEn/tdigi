@@ -767,6 +767,10 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `feed.approximate` | Approximate: DXCC country centre | Tooltip on estimated distance and bearing. |
 | `settings.mode_required` | Keep at least one decoder mode visible | Validation when every mode is hidden. |
 | `settings.plan_mode_required` | Enable at least one decoder mode used by this receive plan | Validation when the plan has no remaining decoder slices. |
+| `cli.disable_mode_help` | Skip a mode for this session. Repeat as needed. Use js8call for all speeds or olivia for both profiles | Help for `--disable-mode <MODE>` on live and replay. |
+| `cli.disable_mode_values` | ft8, ft4, js8call, js8fast, js8turbo, js8slow, olivia, olivia16, rtty, cw, psk31 | Choices in help and invalid-value errors. |
+| `cli.disable_mode_invalid` | `invalid value '{value}' for '--disable-mode <MODE>'` | Unknown mode. |
+| `cli.disable_mode_missing` | `a value is required for '--disable-mode <MODE>' but none was supplied` | Missing mode name. |
 | `cli.no_slices` | No enabled decoder slices remain | CLI error after `--disable-mode` removes all slices. |
 | `cli.own_grid_invalid` | --own-grid must be a four or six character Maidenhead locator | CLI grid validation. |
 | `cli.disable_mode` | --disable-mode | CLI option to skip configured decoder slices. |
