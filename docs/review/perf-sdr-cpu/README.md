@@ -14,7 +14,7 @@ From the repository root, build a release desktop binary using this worktree's
 
 ```sh
 xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- \
-  python3 scripts/benchmark-sdr-cpu.py --app target/release/tdigi-desktop \
+  python3 scripts/benchmark-sdr-cpu.py --app "${CARGO_TARGET_DIR:-target}/release/tdigi-desktop" \
   --out docs/review/perf-sdr-cpu/after
 ```
 
