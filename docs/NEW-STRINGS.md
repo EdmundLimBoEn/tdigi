@@ -455,15 +455,16 @@ The CLI prefixes errors with `tdigi:`. Existing IQ reader, listening filter, ope
 | Location | Text | Purpose |
 | --- | --- | --- |
 | `m1 listen-wav` | Demodulate an IQ file to a 48 kHz mono float WAV | Command help. |
-| `--iq` | Raw interleaved IQ recording | Input file, with `--format cf32le` or `--format s16le`. |
-| `--rate` | IQ sample rate | Input samples per second. |
-| `--center` | Recorded RF center frequency | Frequency in Hz. |
-| `--offset` | Listening dial relative to the RF center | Signed frequency difference in Hz. |
-| `--mode` | `am`, `nfm`, `wfm`, `usb`, `lsb`, `cw` | Available listening modes. |
-| `--low-hz` | Lower filter edge relative to the dial, in Hz (requires --high-hz) | Optional signed edge. |
-| `--high-hz` | Upper filter edge relative to the dial, in Hz (requires --low-hz) | Optional signed edge. |
+| `--iq <FILE>` | Raw interleaved IQ recording | Input file. |
+| `--format <FORMAT>` | `cf32le`, `s16le` | Available IQ formats. |
+| `--rate <HZ>` | IQ sample rate | Input samples per second. |
+| `--center <HZ>` | Recorded RF center frequency | Frequency in Hz. |
+| `--offset <SIGNED_HZ>` | Listening dial relative to the RF center | Signed frequency difference in Hz. |
+| `--mode <MODE>` | `am`, `nfm`, `wfm`, `usb`, `lsb`, `cw` | Available listening modes. |
+| `--low-hz <SIGNED_HZ>` | Lower filter edge relative to the dial, in Hz (requires --high-hz) | Optional signed edge. |
+| `--high-hz <SIGNED_HZ>` | Upper filter edge relative to the dial, in Hz (requires --low-hz) | Optional signed edge. |
 | Filter | NFM requires at least 15 kS/s | Minimum rate for an explicit NFM filter. |
-| `--output` | New WAV file to create without overwriting an existing path | Destination. |
+| `--output <FILE>` | New WAV file to create without overwriting an existing path | Destination. |
 | Output | Output already exists. Choose a new WAV file. | Protect existing files and links. |
 | Input | The IQ recording is empty. | No samples. |
 | Input | The IQ recording is too short for one audio frame. | Less than one frame at 48 kHz. |
