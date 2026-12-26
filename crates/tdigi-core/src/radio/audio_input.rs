@@ -1,20 +1,19 @@
 //! Explicitly mapped audio capture channels sharing one device clock.
 use crate::{
     Cancel, Result,
-    radio::interfaces::{AudioBlock, AudioSource, ReceiverBank, ReceiverDescriptor, ReceiverId},
+    radio::{
+        audio::AUDIO_INTERRUPTED,
+        interfaces::{AudioBlock, AudioSource, ReceiverBank, ReceiverDescriptor, ReceiverId},
+    },
     source::IqSource,
 };
 use cpal::{
-    FromSample, Sample, SampleFormat, SizedSample,
+    FromSample, InputStreamTimestamp, Sample, SampleFormat, SizedSample,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use std::{
     collections::{HashMap, HashSet},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, OnceLock, mpsc},
     thread,
     time::Duration,
 };
@@ -71,7 +70,7 @@ pub struct CaptureChannel {
     rate: u32,
     started_utc: time::OffsetDateTime,
     received: mpsc::Receiver<AudioBlock>,
-    failed: Arc<AtomicBool>,
+    failure: Arc<OnceLock<&'static str>>,
     _owner: Arc<CaptureOwner>,
 }
 
@@ -143,19 +142,34 @@ impl AudioSource for CaptureChannel {
         self.rate
     }
     fn read_audio(&mut self, cancel: &Cancel) -> Result<Option<AudioBlock>> {
-        loop {
-            if cancel.is_cancelled() {
-                return Ok(None);
-            }
-            if self.failed.load(Ordering::Acquire) {
-                return Err(CAPTURE_ERROR.into());
-            }
-            match self.received.recv_timeout(Duration::from_millis(50)) {
-                Ok(block) => return Ok(Some(block)),
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(CAPTURE_ERROR.into());
-                }
+        receive_audio(cancel, &self.failure, |timeout| {
+            self.received.recv_timeout(timeout)
+        })
+    }
+}
+
+fn receive_audio(
+    cancel: &Cancel,
+    failure: &OnceLock<&'static str>,
+    mut wait: impl FnMut(Duration) -> std::result::Result<AudioBlock, mpsc::RecvTimeoutError>,
+) -> Result<Option<AudioBlock>> {
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        if let Some(&error) = failure.get() {
+            return Err(error.into());
+        }
+        let result = wait(Duration::from_millis(50));
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        match result {
+            Ok(block) => return Ok(Some(block)),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                // The callback may have reported a gap just before dropping its sender.
+                return Err(failure.get().copied().unwrap_or(CAPTURE_ERROR).into());
             }
         }
     }
@@ -175,14 +189,14 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
         senders.push(tx);
         receivers.push(rx);
     }
-    let failed = Arc::new(AtomicBool::new(false));
-    let worker_failed = failed.clone();
+    let failure = Arc::new(OnceLock::new());
+    let worker_failure = failure.clone();
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     let (stop_tx, stop_rx) = mpsc::channel();
     let worker = thread::Builder::new()
         .name("receiver-audio-input".into())
         .spawn(
-            move || match start_input(&device_id, channels, senders, worker_failed) {
+            move || match start_input(&device_id, channels, senders, worker_failure) {
                 Ok((rate, started_utc, stream)) => {
                     if ready_tx.send(Ok((rate, started_utc))).is_ok() {
                         let _ = stop_rx.recv();
@@ -205,7 +219,7 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
             rate,
             started_utc,
             received,
-            failed: failed.clone(),
+            failure: failure.clone(),
             _owner: owner.clone(),
         })
         .collect())
@@ -215,7 +229,7 @@ fn start_input(
     device_id: &str,
     channels: Vec<usize>,
     senders: Vec<mpsc::SyncSender<AudioBlock>>,
-    failed: Arc<AtomicBool>,
+    failure: Arc<OnceLock<&'static str>>,
 ) -> Result<(u32, time::OffsetDateTime, cpal::Stream)> {
     let device = input_device(device_id)?;
     let config = device.default_input_config()?;
@@ -226,9 +240,9 @@ fn start_input(
     let rate = config.sample_rate();
     let stream_config = config.config();
     let stream = match config.sample_format() {
-        SampleFormat::F32 => build::<f32>(&device, &stream_config, channels, senders, failed)?,
-        SampleFormat::I16 => build::<i16>(&device, &stream_config, channels, senders, failed)?,
-        SampleFormat::U16 => build::<u16>(&device, &stream_config, channels, senders, failed)?,
+        SampleFormat::F32 => build::<f32>(&device, &stream_config, channels, senders, failure)?,
+        SampleFormat::I16 => build::<i16>(&device, &stream_config, channels, senders, failure)?,
+        SampleFormat::U16 => build::<u16>(&device, &stream_config, channels, senders, failure)?,
         _ => return Err("Unsupported audio format. Choose another input.".into()),
     };
     let started_utc = time::OffsetDateTime::now_utc();
@@ -236,31 +250,72 @@ fn start_input(
     Ok((rate, started_utc, stream))
 }
 
-fn build<T: SizedSample + Copy>(
+fn build<T: SizedSample + Copy + 'static>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     channels: Vec<usize>,
     senders: Vec<mpsc::SyncSender<AudioBlock>>,
-    failed: Arc<AtomicBool>,
+    failure: Arc<OnceLock<&'static str>>,
 ) -> Result<cpal::Stream>
 where
     f32: FromSample<T>,
 {
-    let count = usize::from(config.channels);
-    let mut first = 0u64;
-    let callback_failed = failed.clone();
+    let mut input = capture_callback::<T>(*config, channels, senders, failure.clone());
     Ok(device.build_input_stream(
         *config,
-        move |data: &[T], _| {
-            if dispatch(data, count, &channels, &senders, &mut first).is_err() {
-                callback_failed.store(true, Ordering::Release);
-            }
-        },
+        move |data, info| input(data, info.timestamp()),
         move |_| {
-            failed.store(true, Ordering::Release);
+            let _ = failure.set(CAPTURE_ERROR);
         },
         None,
     )?)
+}
+
+fn capture_callback<T: Copy>(
+    config: cpal::StreamConfig,
+    channels: Vec<usize>,
+    senders: Vec<mpsc::SyncSender<AudioBlock>>,
+    failure: Arc<OnceLock<&'static str>>,
+) -> impl FnMut(&[T], InputStreamTimestamp)
+where
+    f32: FromSample<T>,
+{
+    let count = usize::from(config.channels);
+    let mut first = 0;
+    let mut previous: Option<(InputStreamTimestamp, Duration)> = None;
+    move |data, timestamp| {
+        if data.is_empty() || failure.get().is_some() {
+            return;
+        }
+        if count == 0 || config.sample_rate == 0 {
+            let _ = failure.set(CAPTURE_ERROR);
+            return;
+        }
+        let span =
+            Duration::from_secs_f64((data.len() / count) as f64 / f64::from(config.sample_rate));
+        // Delayed delivery can still carry contiguous audio. Stop only when
+        // both the capture and callback clocks show a missing second, enough
+        // to invalidate UTC slot timing. The capture stamp marks the first frame.
+        if let Some((last, last_span)) = previous
+            && timestamp
+                .capture
+                .saturating_duration_since(last.capture)
+                .saturating_sub(last_span)
+                >= Duration::from_secs(1)
+            && timestamp
+                .callback
+                .saturating_duration_since(last.callback)
+                .saturating_sub(span)
+                >= Duration::from_secs(1)
+        {
+            let _ = failure.set(AUDIO_INTERRUPTED);
+            return;
+        }
+        previous = (timestamp.capture != cpal::StreamInstant::ZERO).then_some((timestamp, span));
+        if dispatch(data, count, &channels, &senders, &mut first).is_err() {
+            let _ = failure.set(CAPTURE_ERROR);
+        }
+    }
 }
 
 fn dispatch<T: Copy>(
@@ -317,5 +372,151 @@ mod tests {
         dispatch(&[0.3f32, 0.7], 2, &[0, 1], &senders, &mut first).unwrap();
         assert_eq!(lrx.try_recv().unwrap().first_index, 2);
         assert!(dispatch(&[0.4f32, 0.6], 2, &[0, 1], &senders, &mut first).is_err());
+    }
+
+    #[test]
+    fn capture_gap_excludes_buffer_duration_and_unknown_startup_time() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let failure = Arc::new(OnceLock::new());
+        let mut capture = capture_callback(
+            cpal::StreamConfig {
+                channels: 1,
+                sample_rate: 12_000,
+                buffer_size: cpal::BufferSize::Default,
+            },
+            vec![0],
+            vec![tx],
+            failure.clone(),
+        );
+        let mut deliver = |start, frames| {
+            capture(
+                &vec![0_i16; frames],
+                InputStreamTimestamp {
+                    capture: cpal::StreamInstant::from_millis(start),
+                    callback: cpal::StreamInstant::from_millis(start + frames as u64 / 12),
+                },
+            );
+        };
+        deliver(0, 12);
+        deliver(10_000, 14_400);
+        deliver(11_200, 12);
+        deliver(12_200, 14_400); // 999 ms late
+        assert!(failure.get().is_none());
+        assert_eq!(
+            rx.try_iter().map(|b| b.first_index).collect::<Vec<_>>(),
+            [0, 12, 14_412, 14_424]
+        );
+        deliver(14_400, 12); // 1,000 ms late
+        assert_eq!(failure.get(), Some(&AUDIO_INTERRUPTED));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn capture_gap_survives_callback_exit_while_the_reader_waits() {
+        let failure = Arc::new(OnceLock::new());
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut capture = capture_callback(
+            cpal::StreamConfig {
+                channels: 1,
+                sample_rate: 12_000,
+                buffer_size: cpal::BufferSize::Default,
+            },
+            vec![0],
+            vec![tx],
+            failure.clone(),
+        );
+        let stamp = |ms| InputStreamTimestamp {
+            capture: cpal::StreamInstant::from_millis(ms),
+            callback: cpal::StreamInstant::from_millis(ms + 1),
+        };
+        capture(&[0.5_f32; 12], stamp(100));
+        let cancel = Cancel::new();
+        let block = receive_audio(&cancel, &failure, |t| rx.recv_timeout(t))
+            .unwrap()
+            .unwrap();
+        assert_eq!(block.first_index, 0);
+        assert_eq!(block.samples, [0.5; 12]);
+
+        let mut callback = Some(capture);
+        let error = receive_audio(&cancel, &failure, |timeout| {
+            let mut capture = callback.take().unwrap();
+            capture(&[0.25_f32; 12], stamp(1101));
+            drop(capture);
+            rx.recv_timeout(timeout)
+        })
+        .err()
+        .unwrap();
+        assert_eq!(error.to_string(), AUDIO_INTERRUPTED);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn capture_stop_during_wait_wins_over_data_or_disconnect() {
+        for queued in [false, true] {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let mut sender = Some(tx);
+            let cancel = Cancel::new();
+            let result = receive_audio(&cancel, &OnceLock::new(), |timeout| {
+                let tx = sender.take().unwrap();
+                cancel.cancel();
+                if queued {
+                    tx.send(AudioBlock {
+                        first_index: 0,
+                        samples: vec![0.5],
+                    })
+                    .unwrap();
+                } else {
+                    drop(tx);
+                }
+                rx.recv_timeout(timeout)
+            });
+            assert!(matches!(result, Ok(None)));
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        drop(tx);
+        let error = receive_audio(&Cancel::new(), &OnceLock::new(), |t| rx.recv_timeout(t))
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), CAPTURE_ERROR);
+    }
+
+    #[test]
+    fn resumed_capture_cannot_join_audio_across_a_clock_gap() {
+        let (left, lrx) = mpsc::sync_channel(8);
+        let (right, rrx) = mpsc::sync_channel(8);
+        let failure = Arc::new(OnceLock::new());
+        let mut capture = capture_callback(
+            cpal::StreamConfig {
+                channels: 2,
+                sample_rate: 48_000,
+                buffer_size: cpal::BufferSize::Default,
+            },
+            vec![0, 1],
+            vec![left, right],
+            failure.clone(),
+        );
+        let stamp = |start, delivered| InputStreamTimestamp {
+            capture: cpal::StreamInstant::from_millis(start),
+            callback: cpal::StreamInstant::from_millis(delivered),
+        };
+        let period = [0.5_f32, -0.5].repeat(480);
+        capture(&period, stamp(100, 110));
+        // Delivery alone is delayed. The ADC samples remain contiguous.
+        capture(&period, stamp(110, 2120));
+        capture(&[], stamp(3900, 3910));
+        capture(&period, stamp(120, 2130));
+        for (rx, sample) in [(&lrx, 0.5), (&rrx, -0.5)] {
+            for first in [0, 480, 960] {
+                let block = rx.try_recv().unwrap();
+                assert_eq!(block.first_index, first);
+                assert_eq!(block.samples, vec![sample; 480]);
+            }
+        }
+        assert!(failure.get().is_none());
+        // Two seconds are now missing from both clocks.
+        capture(&period, stamp(2130, 4140));
+        capture(&period, stamp(2140, 4150));
+        assert!(lrx.try_recv().is_err() && rrx.try_recv().is_err());
+        assert_eq!(failure.get(), Some(&AUDIO_INTERRUPTED));
     }
 }
