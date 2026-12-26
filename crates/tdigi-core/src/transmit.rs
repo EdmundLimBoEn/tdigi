@@ -89,7 +89,7 @@ impl StandardMessage {
                 (format!("CQ {modifier}"), *sender, Some(*extra))
             }
             ["CQ", modifier, sender]
-                if cq_modifier(modifier) && standard_call(sender).is_some() =>
+                if cq_modifier(modifier) && call_suffix(sender, false).is_some() =>
             {
                 (format!("CQ {modifier}"), *sender, None)
             }
@@ -99,8 +99,14 @@ impl StandardMessage {
         };
 
         let is_cq = recipient == "CQ" || recipient.starts_with("CQ ");
-        let recipient_call = standard_call(&recipient);
-        let sender_call = standard_call(sender).ok_or("invalid sender callsign")?;
+        let plain_cq = recipient == "CQ" && extra.is_none();
+        let recipient_call = call_suffix(&recipient, false);
+        let sender_call = call_suffix(sender, plain_cq).ok_or("invalid sender callsign")?;
+        // A slash on the second call without an exchange falls back to free
+        // text or a hashed call. Only plain CQ can carry it literally as type 4.
+        if extra.is_none() && !plain_cq && sender_call != b' ' {
+            return Err("invalid standard message fields".into());
+        }
         if !is_cq && recipient != "DE" && recipient != "QRZ" && recipient_call.is_none() {
             return Err("invalid recipient callsign".into());
         }
@@ -127,7 +133,7 @@ fn cq_modifier(value: &str) -> bool {
         || ((1..=4).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_uppercase()))
 }
 
-fn standard_call(value: &str) -> Option<u8> {
+fn call_suffix(value: &str, plain_cq: bool) -> Option<u8> {
     let (base, suffix) = if let Some(base) = value.strip_suffix("/P") {
         (base, b'P')
     } else if let Some(base) = value.strip_suffix("/R") {
@@ -136,14 +142,17 @@ fn standard_call(value: &str) -> Option<u8> {
         (value, b' ')
     };
     let b = base.as_bytes();
+    // A fourth-position area digit also requires a literal type 4 CQ.
     let valid = if let Some(suffix) = base.strip_prefix("3DA0") {
-        (1..=3).contains(&suffix.len()) && suffix.bytes().all(|c| c.is_ascii_uppercase())
+        plain_cq
+            && (1..=3).contains(&suffix.len())
+            && suffix.bytes().all(|c| c.is_ascii_uppercase())
     } else if b.len() >= 5
         && base.starts_with("3X")
         && b[2].is_ascii_uppercase()
         && b[3].is_ascii_digit()
     {
-        (5..=7).contains(&b.len()) && b[4..].iter().all(u8::is_ascii_uppercase)
+        plain_cq && (5..=7).contains(&b.len()) && b[4..].iter().all(u8::is_ascii_uppercase)
     } else {
         let digit = if b.len() >= 3 && b[1].is_ascii_digit() {
             1
@@ -178,7 +187,8 @@ fn report(value: &str) -> bool {
     if b.len() != 3 || !matches!(b[0], b'+' | b'-') || !b[1..].iter().all(u8::is_ascii_digit) {
         return false;
     }
-    report.parse::<i32>().is_ok_and(|n| (-50..=49).contains(&n))
+    // The packed report is an integer. Negative zero comes back as +00.
+    report != "-00" && report.parse::<i32>().is_ok_and(|n| (-50..=49).contains(&n))
 }
 
 pub struct WaveEncoder {
@@ -364,9 +374,70 @@ mod tests {
             ("CQ DX K1ABC", "CQ DX K1ABC"),
             ("K1ABC K0EDL R-12", "K1ABC K0EDL R-12"),
             ("K1ABC/P K0EDL/P RR73", "K1ABC/P K0EDL/P RR73"),
-            ("CQ 3DA0ABC KG53", "CQ 3DA0ABC KG53"),
+            ("CQ 3DA0ABC", "CQ 3DA0ABC"),
         ] {
             assert_eq!(StandardMessage::parse(input).unwrap().as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn gridless_portable_calls_keep_their_role_in_a_structured_message() {
+        // The pinned codec packs an unqualified CQ with a slash call as type 4.
+        for text in [
+            "CQ K1ABC/P",
+            "CQ K1ABC/R",
+            "CQ DX K1ABC/P FN42",
+            "CQ 999 AA1ABC/R FN42",
+            "W1AW/P K1ABC",
+            "W1AW K1ABC/P R-12",
+            "W1AW/R K1ABC/R RR73",
+        ] {
+            assert_eq!(StandardMessage::parse(text).unwrap().as_str(), text);
+        }
+        for text in [
+            "CQ DX K1ABC/P",   // Fits in free text, but loses the structured fields.
+            "CQ POTA K1ABC/P", // Loses the slash suffix at the free-text limit.
+            "CQ 123 K1ABC/R",
+            "DE K1ABC/R",
+            "QRZ K1ABC/P",
+            "W1AW K1ABC/P", // The unpacked recipient becomes a hash placeholder.
+            "W1AW/R K1ABC/R",
+        ] {
+            assert!(StandardMessage::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn fourth_position_area_digits_require_an_unqualified_cq() {
+        for text in [
+            "CQ 3DA0ABC/P",
+            "CQ 3XA1A",
+            "CQ 3XY1ABC/R",
+            "CQ 3D0ABC KG53",
+            "CQ 3X1ABC IJ38",
+        ] {
+            assert_eq!(StandardMessage::parse(text).unwrap().as_str(), text);
+        }
+        for text in [
+            "CQ 3DA0ABC KG53",
+            "CQ 3XA1A IJ38",
+            "CQ DX 3DA0ABC",
+            "CQ 123 3XY1ABC/P FN42",
+            "3DA0ABC K1ABC",
+            "K1ABC 3XY1A -05",
+        ] {
+            assert!(StandardMessage::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn signed_zero_reports_must_survive_encoding() {
+        for prefix in ["", "R"] {
+            for value in ["-50", "-31", "-30", "-01", "+00", "+49"] {
+                let text = format!("W1AW K1ABC {prefix}{value}");
+                assert_eq!(StandardMessage::parse(&text).unwrap().as_str(), text);
+            }
+            assert!(StandardMessage::parse(&format!("W1AW K1ABC {prefix}-00")).is_err());
         }
     }
 
