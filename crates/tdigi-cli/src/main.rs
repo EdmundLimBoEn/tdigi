@@ -1,8 +1,14 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
-    config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
+    config::{
+        Config, Format, Profile, Slice, Source, load_config, load_config_with_mode_overrides,
+        open_source, validate,
+    },
     decoder::Mode,
     dx_info,
     dxcc::CountryFile,
@@ -33,6 +39,14 @@ enum M1 {
 
 #[derive(Args)]
 struct Common {
+    /// Include a hidden decoder family from the profile for this session. Repeat as needed
+    #[arg(
+        long = "enable-mode",
+        value_enum,
+        value_name = "MODE",
+        requires = "config"
+    )]
+    enable_modes: Vec<ModeArg>,
     #[arg(long = "disable-mode", value_enum)]
     disable_modes: Vec<ModeArg>,
     #[arg(long)]
@@ -115,7 +129,7 @@ enum LiveSource {
     RtlTcp,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
 enum ModeArg {
     Ft8,
     Ft4,
@@ -222,6 +236,28 @@ fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
 }
 
 impl Common {
+    fn load_profile(&self, path: &Path) -> Result<Config> {
+        if self.enable_modes.is_empty() {
+            return load_config(path);
+        }
+        if self
+            .enable_modes
+            .iter()
+            .any(|mode| self.disable_modes.contains(mode))
+        {
+            return Err("--enable-mode and --disable-mode cannot name the same family".into());
+        }
+        load_config_with_mode_overrides(path, |mode| {
+            if self.enable_modes.iter().any(|family| family.matches(mode)) {
+                Some(true)
+            } else if self.disable_modes.iter().any(|family| family.matches(mode)) {
+                Some(false)
+            } else {
+                None
+            }
+        })
+    }
+
     fn flags_present(&self) -> bool {
         self.rate.is_some() || self.center.is_some() || self.offset.is_some()
     }
@@ -323,7 +359,7 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config(path)?
+                common.load_profile(path)?
             } else {
                 let source = Source::File {
                     path: required(args.iq, "iq")?,
@@ -353,7 +389,7 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config(path)?
+                common.load_profile(path)?
             } else {
                 required(args.source, "source")?;
                 let source = Source::RtlTcp {

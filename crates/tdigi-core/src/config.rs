@@ -600,8 +600,27 @@ pub(crate) fn read_file(path: &Path) -> Result<String> {
 }
 
 pub fn load_config(path: &Path) -> Result<Config> {
-    let input = read_file(path)?;
-    let mut config = parse_config(&input)?;
+    load_with(path, parse_config)
+}
+
+/// Select decoder visibility for one session. None retains the saved choice.
+/// Legacy receive YAML has no visibility settings. Restoring a hidden JS8
+/// slice requires both local helpers before opening the source.
+pub fn load_config_with_mode_overrides(
+    path: &Path,
+    visibility: impl Fn(Mode) -> Option<bool>,
+) -> Result<Config> {
+    load_with(path, |input| {
+        if crate::settings::version(input)?.is_some() {
+            crate::settings::Settings::runtime_with_mode_overrides(input, visibility)
+        } else {
+            parse_legacy_config(input)
+        }
+    })
+}
+
+fn load_with(path: &Path, parse: impl FnOnce(&str) -> Result<Config>) -> Result<Config> {
+    let mut config = parse(&read_file(path)?)?;
     if let Source::File { path: iq, .. } = &mut config.source {
         *iq = path.parent().unwrap_or(Path::new(".")).join(&*iq);
     }

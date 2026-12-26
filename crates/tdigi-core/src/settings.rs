@@ -464,15 +464,43 @@ pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
     })
 }
 
+const JS8_REQUIRED: &str =
+    "JS8Call needs the js8 and tdigi-js8-text helpers. Install both and restart TDIGI.";
+
 impl Settings {
+    fn from_yaml(input: &str) -> Result<Self> {
+        match version(input)? {
+            Some(VERSION) => Ok(serde_saphyr::from_str_with_options(input, yaml_options())?),
+            Some(_) => Err("unsupported settings version".into()),
+            None => Ok(Self::from_config(config::parse_legacy_config(input)?)),
+        }
+    }
+
     pub fn parse(input: &str) -> Result<Self> {
-        let mut document = match version(input)? {
-            Some(VERSION) => serde_saphyr::from_str_with_options(input, yaml_options())?,
-            Some(_) => return Err("unsupported settings version".into()),
-            None => Self::from_config(config::parse_legacy_config(input)?),
-        };
+        let mut document = Self::from_yaml(input)?;
         document.normalize_validate()?;
         Ok(document)
+    }
+
+    pub(crate) fn runtime_with_mode_overrides(
+        input: &str,
+        visibility: impl Fn(Mode) -> Option<bool>,
+    ) -> Result<Config> {
+        let mut document = Self::from_yaml(input)?;
+        // Check saved consent before admitting any additional receivers.
+        document.validate_profile()?;
+        let config = document.runtime_selected(Some(&visibility))?;
+        let restored_js8 = |slice: &Slice| {
+            slice.mode.js8_speed().is_some() && !document.decode.visible(slice.mode)
+        };
+        if (config.slices.iter().any(restored_js8)
+            || matches!(&config.source, Source::WebSdr { extra_slices, .. }
+                if extra_slices.iter().any(|extra| extra.slices.iter().any(restored_js8))))
+            && !crate::js8::available()
+        {
+            return Err(JS8_REQUIRED.into());
+        }
+        Ok(config)
     }
 
     pub fn load(path: &Path, owned: bool) -> Result<Self> {
@@ -691,10 +719,7 @@ impl Settings {
         let unavailable =
             "No enabled frequency for this mode. Check Working Frequencies or choose another band.";
         if focus == Mode::Js8 && !js8 {
-            return Err(
-                "JS8Call needs the js8 and tdigi-js8-text helpers. Install both and restart TDIGI."
-                    .into(),
-            );
+            return Err(JS8_REQUIRED.into());
         }
         if !digital.iter().any(|entry| entry.0 == focus) {
             let (name, fallback) = match focus {
@@ -754,6 +779,15 @@ impl Settings {
     }
 
     pub fn runtime(&self) -> Result<Config> {
+        self.runtime_selected(None)
+    }
+
+    fn runtime_selected(&self, overrides: Option<&dyn Fn(Mode) -> Option<bool>>) -> Result<Config> {
+        let visible = |mode| {
+            overrides
+                .and_then(|select| select(mode))
+                .unwrap_or_else(|| self.decode.visible(mode))
+        };
         let mut source = self.source.clone().ok_or("expected a receive source")?;
         let (_, center) = source.rate_and_center();
         self.validate_rows()?;
@@ -782,8 +816,19 @@ impl Settings {
                         .first()
                         .ok_or("Choose a mode for each receiver slice.")?
                         .mode;
-                    let (center, slices) =
-                        self.kiwi_slices(*meters, Some(focus), 12_000, crate::js8::available())?;
+                    let plan = |mode| {
+                        self.kiwi_slices(*meters, Some(mode), 12_000, crate::js8::available())
+                    };
+                    let (mut center, mut slices) = plan(focus)?;
+                    // Normal loading uses the first saved visible companion as the
+                    // next focus. Keep it unless restoring this receiver's focus.
+                    if overrides.is_some()
+                        && !self.decode.visible(focus)
+                        && !visible(focus)
+                        && let Some(saved) = slices.iter().find(|s| self.decode.visible(s.mode))
+                    {
+                        (center, slices) = plan(saved.mode)?;
+                    }
                     extra.center_hz = center;
                     extra.slices = slices;
                 }
@@ -812,11 +857,11 @@ impl Settings {
         };
         let slices: Vec<Slice> = slices
             .into_iter()
-            .filter(|slice| self.decode.visible(slice.mode))
+            .filter(|slice| visible(slice.mode))
             .collect();
         if let Source::WebSdr { extra_slices, .. } = &mut source {
             for extra in extra_slices.iter_mut() {
-                extra.slices.retain(|slice| self.decode.visible(slice.mode));
+                extra.slices.retain(|slice| visible(slice.mode));
             }
             extra_slices.retain(|extra| !extra.slices.is_empty());
         }
@@ -834,6 +879,14 @@ impl Settings {
     }
 
     pub fn normalize_validate(&mut self) -> Result<()> {
+        let runtime = self.validate_profile()?;
+        if matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
+            self.source = runtime.map(|config| config.source);
+        }
+        Ok(())
+    }
+
+    fn validate_profile(&mut self) -> Result<Option<Config>> {
         if self.version != VERSION || !self.swl {
             return Err("unsupported settings version or non-SWL configuration".into());
         }
@@ -933,16 +986,11 @@ impl Settings {
         match (&self.source, &self.receive_plan) {
             (None, None) => {
                 self.validate_rows()?;
+                Ok(None)
             }
-            (Some(_), Some(_)) => {
-                let config = self.runtime()?;
-                if matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
-                    self.source = Some(config.source);
-                }
-            }
-            _ => return Err("receive source and plan must both be present or absent".into()),
+            (Some(_), Some(_)) => self.runtime().map(Some),
+            _ => Err("receive source and plan must both be present or absent".into()),
         }
-        Ok(())
     }
 
     fn validate_rows(&self) -> Result<()> {
