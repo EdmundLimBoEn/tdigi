@@ -54,6 +54,9 @@ impl IqSource for AudioDecodeSource {
     fn is_audio(&self) -> bool {
         true
     }
+    fn capture_loss(&self) -> Option<crate::CaptureLoss> {
+        self.audio.capture_loss()
+    }
     fn centre_provenance(&self) -> CentreProvenance {
         self.provenance
     }

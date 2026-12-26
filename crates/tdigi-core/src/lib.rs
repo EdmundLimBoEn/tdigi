@@ -44,8 +44,24 @@ impl std::fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
+/// A one-way capture failure shared by the device callback and its receivers.
+/// A new device connection gets a fresh signal.
+#[derive(Clone, Default)]
+pub struct CaptureLoss(Arc<AtomicBool>);
+
+impl CaptureLoss {
+    pub fn report(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub fn is_reported(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 #[derive(Default)]
 struct CancelState {
+    capture_loss: Option<CaptureLoss>,
     cancelled: AtomicBool,
     parent: Option<Arc<CancelState>>,
 }
@@ -64,7 +80,12 @@ impl Cancel {
 
     /// Parent cancellation propagates to the child, not the other way around.
     pub fn child(&self) -> Self {
+        self.child_with_capture_loss(None)
+    }
+
+    fn child_with_capture_loss(&self, capture_loss: Option<CaptureLoss>) -> Self {
         Self(Arc::new(CancelState {
+            capture_loss,
             cancelled: AtomicBool::new(false),
             parent: Some(self.0.clone()),
         }))
@@ -73,7 +94,12 @@ impl Cancel {
     pub fn is_cancelled(&self) -> bool {
         let mut state = Some(&*self.0);
         while let Some(current) = state {
-            if current.cancelled.load(Ordering::Relaxed) {
+            if current.cancelled.load(Ordering::Relaxed)
+                || current
+                    .capture_loss
+                    .as_ref()
+                    .is_some_and(CaptureLoss::is_reported)
+            {
                 return true;
             }
             state = current.parent.as_deref();

@@ -194,6 +194,9 @@ impl crate::source::IqSource for RadioAudioSource {
     fn is_audio(&self) -> bool {
         true
     }
+    fn capture_loss(&self) -> Option<crate::CaptureLoss> {
+        self.audio.capture_loss()
+    }
     fn ptt_provider(&self) -> Option<Arc<dyn PttProvider>> {
         Some(Arc::new(Ic7760PttProvider {
             radio: self.radio.clone(),

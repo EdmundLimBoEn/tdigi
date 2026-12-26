@@ -826,8 +826,15 @@ impl CaptureWatch {
             .map(Cancel::child)
     }
 
-    fn begin(&self, parent: &Cancel, decoding: bool) -> CaptureSegment {
-        let cancel = parent.child();
+    fn begin(
+        &self,
+        parent: &Cancel,
+        decoding: bool,
+        loss: Option<crate::CaptureLoss>,
+    ) -> CaptureSegment {
+        // A driver can fail while this thread is blocked in a read or a dial
+        // check. Revoke transmit permission without cancelling error delivery.
+        let cancel = parent.child_with_capture_loss(loss);
         *self.0.lock().unwrap() = decoding.then(|| cancel.clone());
         CaptureSegment(cancel)
     }
@@ -1368,7 +1375,8 @@ impl Session {
                             }
                             if segment.is_none() && !block.samples.is_empty() {
                                 let decoding = slices.iter().any(|slice| slice.paused.is_none());
-                                segment = Some(capture.begin(cancel, decoding));
+                                segment =
+                                    Some(capture.begin(cancel, decoding, source.capture_loss()));
                                 for slice in &slices {
                                     capture_tx.send(slice.state(SlicePhase::Capturing))?;
                                 }

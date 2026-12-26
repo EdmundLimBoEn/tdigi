@@ -40,6 +40,10 @@ pub struct AudioBlock {
 
 pub trait AudioSource: Send {
     fn rate_hz(&self) -> u32;
+    /// Return the producer's permanent loss signal, if capture runs asynchronously.
+    fn capture_loss(&self) -> Option<crate::CaptureLoss> {
+        None
+    }
     fn read_audio(&mut self, cancel: &Cancel) -> Result<Option<AudioBlock>>;
 }
 
