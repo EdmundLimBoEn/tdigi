@@ -410,7 +410,7 @@ checks. No PRs have been merged.
 #### File conflicts in the published branches
 
 Checked 13,203 pairs across the 163 code PRs through #215 on 26 December.
-Git reported 285 conflicting pairs. Only documentation conflicted in 18.
+Git reported 287 conflicting pairs. Only documentation conflicted in 18.
 The table lists each pair against every affected file. Changes in disjoint
 paths were skipped. A clean text result still needs a build and a behavior
 check. This used temporary Git objects and left all branches unchanged.
@@ -420,7 +420,7 @@ check. This used temporary Git objects and left all branches unchanged.
 
 | File | Conflicting PRs |
 | --- | --- |
-| `crates/tdigi-app/src/audio.rs` | #68 + #73, #68 + #125, #73 + #98, #73 + #125, #73 + #202 |
+| `crates/tdigi-app/src/audio.rs` | #68 + #73, #68 + #98, #68 + #125, #73 + #98, #73 + #125, #73 + #202 |
 | `crates/tdigi-app/src/awards.rs` | #84 + #169, #84 + #200, #187 + #200 |
 | `crates/tdigi-app/src/controller.rs` | #66 + #186, #78 + #165, #93 + #200, #93 + #206, #97 + #186, #108 + #112, #108 + #186, #133 + #177, #133 + #180, #174 + #189, #177 + #180, #180 + #189, #189 + #208 |
 | `crates/tdigi-app/src/controller/picker_tests.rs` | #71 + #127, #165 + #189 |
@@ -449,7 +449,7 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-core/src/listen/audio.rs` | #73 + #98 |
 | `crates/tdigi-core/src/radio/audio_input.rs` | #57 + #86, #57 + #143, #57 + #147, #64 + #147, #86 + #143, #86 + #147, #143 + #147 |
 | `crates/tdigi-core/src/radio/ic7760.rs` | #52 + #83, #52 + #137, #52 + #141, #52 + #142, #52 + #147, #52 + #180, #52 + #209, #80 + #83, #83 + #137, #83 + #147, #137 + #141, #141 + #142 |
-| `crates/tdigi-core/src/session.rs` | #54 + #180, #70 + #129, #70 + #157, #72 + #112, #72 + #129, #80 + #98, #80 + #129, #80 + #180, #80 + #181, #80 + #191, #108 + #112, #129 + #157, #129 + #173, #129 + #181, #129 + #203, #173 + #180, #173 + #191, #180 + #191 |
+| `crates/tdigi-core/src/session.rs` | #54 + #180, #70 + #129, #70 + #157, #72 + #112, #72 + #129, #80 + #98, #80 + #129, #80 + #180, #80 + #181, #80 + #191, #98 + #191, #108 + #112, #129 + #157, #129 + #173, #129 + #181, #129 + #203, #173 + #180, #173 + #191, #180 + #191 |
 | `crates/tdigi-core/src/session/monitor.rs` | #73 + #125, #98 + #125, #125 + #214 |
 | `crates/tdigi-core/src/session/monitor_tests.rs` | #63 + #211, #112 + #125 |
 | `crates/tdigi-core/src/settings.rs` | #70 + #78, #70 + #167, #70 + #179, #70 + #191, #70 + #204, #78 + #165, #78 + #167, #78 + #179, #78 + #204, #100 + #190, #165 + #167, #167 + #179, #167 + #190, #167 + #191, #167 + #204, #179 + #190, #179 + #191, #179 + #204, #190 + #191, #190 + #204, #191 + #204 |
@@ -587,7 +587,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#95 JS8 line breaks](https://github.com/EdmundLimBoEn/tdigi/pull/95) | `7a47238` | 372 | 308 / 63 / 380 | Three slots through the real JS8 helpers yielded two complete messages. Five extra IQ tests passed. |
 | [#96 Quiet PSK31](https://github.com/EdmundLimBoEn/tdigi/pull/96) | `7a47238` | 372 | 308 / 63 / 380 | Recovered the exact message at −40 and −80 dB in s16le and cf32le. Silence produced no text. |
 | [#97 Reload migrated receivers](https://github.com/EdmundLimBoEn/tdigi/pull/97) | `7a47238` | 373 | 306 / 66 / 381 | Reload, Apply and reopen preserved both slices and the trusted decoder. Missing files left the active receiver alone. |
-| [#98 Listen Off and mute](https://github.com/EdmundLimBoEn/tdigi/pull/98) | `7a47238` | 381 | 316 / 64 / 389 | An accepted Off discarded all 8,192 delayed frames. A mute during speaker drain discarded the remaining 192. All 75 loaded checks passed. |
+| [#98 Listen Off and mute](https://github.com/EdmundLimBoEn/tdigi/pull/98) | `7a47238` | 381 | 316 / 64 / 389 | Off or mute silenced 16,384 frames after a gap and 6,504 after a write error before a blocked decoder resumed. All 150 checks on a shared CPU passed. |
 | [#99 CLI receive plan preview](https://github.com/EdmundLimBoEn/tdigi/pull/99) | `7a47238` | 379 | 315 / 63 / 387 | Nine previews tested. All 30 tuner and bias tee predictions matched the live CLI on loopback. No preview opened a receiver. Included mixed 24/12 kHz receivers and a timed-out child. |
 | [#100 YAML switches](https://github.com/EdmundLimBoEn/tdigi/pull/100) | `7a47238` | 372 | 308 / 63 / 380 | 242 CLI imports. Rejected 176 malformed values and preserved all 66 valid switches. |
 | [#101 Regular file reads](https://github.com/EdmundLimBoEn/tdigi/pull/101) | `7a47238` | 375 | 309 / 65 / 383 | A writerless IQ, country, award or QRZ file cannot stall startup. 240 IQ path swaps and 48 timestamp swaps returned without blocking. |
@@ -2814,6 +2814,8 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, [#119](https://github.com/EdmundLimBoEn/tdigi/pull/119) at `d8352bff`.** Interrupting an export just before publication had returned success with #160. The export now reports interrupted I/O. Repeated the real CLI tests on its own and with #160. Twelve interrupts left no files and returned failure, 12 successful exports matched byte for byte and 12 live receiver cancellations still succeeded. All local configurations passed.
 - **26 Dec, transmit dial checks in progress.** The Hamlib 4.5.5 dummy continued to report split off and 14,074,000 Hz with an active 1,500 Hz transmit offset. The [Hamlib protocol](https://manpages.debian.org/trixie/libhamlib-utils/rigctld.1.en.html) exposes activation and offset separately. On the IC-7760, the [basic manual, p. 3-2](https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_Basic_1.pdf#page=27) says Main transmits outside split even when Sub is selected. The [advanced manual, p. 2-8](https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_Advanced_0.pdf#page=18) describes a transmit shift that leaves the displayed frequency unchanged. Testing the two backends separately with local simulations. No physical tests.
 - **26 Dec, decoder and CAT diagnostics in progress.** A wrapper that deleted its JS8 input file hid the process exit code, a malformed frame and a completion-count error in three separate CLI runs. A separate helper could pass the version check but silently lose the message. Hamlib’s dummy accepted 17 unknown mode names without switching modes. These findings have independent reproducers.
+- **26 Dec, [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98) at `7d5b1fba`.** Listen Off and mute now silence queued playback during the decoder wait, including after a gap or failed audio write. The test checks silence before releasing the held decoder. The source error and the original audio diagnostic both survived. All local configurations passed. The test gate needs a two-line adjustment with #54 as documented in the PR. No physical speaker was used.
+- **26 Dec, test host.** Two local runs ended on SIGTERM during release verification. Restarted both full matrices at the same revisions with one Cargo build job per checkout. The initiating process was not identified. The affected process group showed no out-of-memory kills.
 
 ## Next
 
