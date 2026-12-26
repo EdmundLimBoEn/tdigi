@@ -1,12 +1,12 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{path::PathBuf, process::ExitCode};
+use std::{collections::HashSet, path::PathBuf, process::ExitCode};
 use tdigi_core::{
-    Cancel, Cancelled, Result, Session, SessionStats,
+    Cancel, Cancelled, Decode, Result, Session, SessionStats,
     config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
     decoder::Mode,
     dx_info,
     dxcc::CountryFile,
-    reporter::parse_message,
+    reporter::{parse_message, valid_call},
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
@@ -35,6 +35,9 @@ enum M1 {
 struct Common {
     #[arg(long = "disable-mode", value_enum)]
     disable_modes: Vec<ModeArg>,
+    /// Show only digital decodes from a new grid or DXCC entity this session
+    #[arg(long, value_enum)]
+    first_heard: Option<FirstHeard>,
     #[arg(long)]
     dx_info: bool,
     #[arg(long, default_value = "")]
@@ -143,25 +146,90 @@ impl ModeArg {
     }
 }
 
-fn dx_suffix(
-    message: &str,
-    sender: Option<&str>,
-    own_grid: &str,
-    countries: &CountryFile,
-) -> String {
-    let parsed = parse_message(message);
-    let info = parsed
-        .as_ref()
-        .map(|m| m.sender.as_str())
-        .or(sender)
-        .and_then(|call| {
-            dx_info::for_call(
-                countries,
-                call,
-                parsed.as_ref().and_then(|m| m.grid.as_deref()),
-                own_grid,
-            )
-        });
+#[derive(Clone, Copy, ValueEnum)]
+enum FirstHeard {
+    Grid,
+    Dxcc,
+    Either,
+}
+
+struct DigitalOutput {
+    first_heard: Option<FirstHeard>,
+    countries: Option<CountryFile>,
+    dx_info: bool,
+    grids: HashSet<String>,
+    entities: HashSet<String>,
+}
+
+impl DigitalOutput {
+    fn new(first_heard: Option<FirstHeard>, dx_info: bool) -> Self {
+        Self {
+            first_heard,
+            countries: (dx_info
+                || matches!(first_heard, Some(FirstHeard::Dxcc | FirstHeard::Either)))
+            .then(CountryFile::bundled),
+            dx_info,
+            grids: HashSet::new(),
+            entities: HashSet::new(),
+        }
+    }
+
+    // None suppresses the row. An empty suffix leaves its original format intact.
+    fn suffix(&mut self, decode: &Decode, own_grid: &str) -> Option<String> {
+        if self.first_heard.is_none() && !self.dx_info {
+            return Some(String::new());
+        }
+        // With no filter, retain the existing DX columns. For first-heard, only
+        // FT8/FT4 identify a station in the message text.
+        let parsed = if self.first_heard.is_none() || decode.mode.is_jt9() {
+            parse_message(&decode.message)
+        } else {
+            None
+        };
+        let grid = parsed.as_ref().and_then(|m| m.grid.as_deref());
+        let sender = match (&parsed, self.first_heard) {
+            (Some(message), _) => Some(message.sender.as_str()),
+            (None, None) => decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
+            (None, Some(_)) if decode.mode.js8_speed().is_some() => {
+                let meta = decode.js8.as_ref()?;
+                let sender = meta.sender.as_deref()?;
+                if !meta.complete || decode.low_confidence || !valid_call(sender) {
+                    return None;
+                }
+                Some(sender.trim())
+            }
+            _ => return None,
+        };
+        let info = self
+            .countries
+            .as_ref()
+            .and_then(|countries| dx_info::for_call(countries, sender?, grid, own_grid));
+        if let Some(filter) = self.first_heard {
+            // Record both locations before testing either, even when the first one is new.
+            let new_grid = grid
+                .and_then(|g| g.get(..4))
+                .is_some_and(|square| self.grids.insert(square.to_owned()));
+            let new_dxcc = info
+                .as_ref()
+                .is_some_and(|dx| self.entities.insert(dx.prefix.clone()));
+            let show = match filter {
+                FirstHeard::Grid => new_grid,
+                FirstHeard::Dxcc => new_dxcc,
+                FirstHeard::Either => new_grid || new_dxcc,
+            };
+            if !show {
+                return None;
+            }
+        }
+        Some(if self.dx_info {
+            dx_suffix(info)
+        } else {
+            String::new()
+        })
+    }
+}
+
+fn dx_suffix(info: Option<dx_info::DxInfo>) -> String {
     match info {
         Some(info) => format!(
             " call={} dxcc={} prefix={} distance_km={} bearing_deg={} approx={}",
@@ -295,19 +363,14 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(replay) => &replay.common,
+        M1::Live(live) => &live.common,
     };
-    let disabled = disabled.clone();
+    let disabled = common.disable_modes.clone();
+    let own_grid = common.own_grid.clone();
+    let first_heard = common.first_heard;
+    let dx_enabled = common.dx_info;
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
@@ -388,7 +451,7 @@ fn run(cli: Cli) -> Result<()> {
         return Err("No enabled decoder slices remain".into());
     }
     validate(&config, live)?;
-    let countries = dx_enabled.then(CountryFile::bundled);
+    let mut digital = DigitalOutput::new(first_heard, dx_enabled);
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
@@ -412,18 +475,10 @@ fn run(cli: Cli) -> Result<()> {
             ),
             MultiKiwiEvent::Session(event) => {
                 if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
-                    if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
-                        (&countries, &record)
-                    {
-                        println!(
-                            "{record:?}{}",
-                            dx_suffix(
-                                &decode.message,
-                                decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                &own_grid,
-                                countries
-                            )
-                        );
+                    if let tdigi_core::session::ReceiveRecord::Digital(decode) = &record {
+                        if let Some(suffix) = digital.suffix(decode, &own_grid) {
+                            println!("{record:?}{suffix}");
+                        }
                     } else {
                         println!("{record:?}");
                     }
@@ -445,18 +500,8 @@ fn run(cli: Cli) -> Result<()> {
                 &cancel,
                 |record| match record {
                     tdigi_core::session::ReceiveRecord::Digital(decode) => {
-                        if let Some(countries) = &countries {
-                            println!(
-                                "{decode}{}",
-                                dx_suffix(
-                                    &decode.message,
-                                    decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                    &own_grid,
-                                    countries
-                                )
-                            );
-                        } else {
-                            println!("{decode}");
+                        if let Some(suffix) = digital.suffix(&decode, &own_grid) {
+                            println!("{decode}{suffix}");
                         }
                     }
                     tdigi_core::session::ReceiveRecord::Text(record) => println!(
@@ -550,6 +595,83 @@ mod tests {
             "rtl_tcp: gain=19.7 dB receiver_profile=converter rate=2048000 Hz rf_center=14050000 Hz tune=139050000 Hz offset=+24000 Hz ppm=13 bias_tee=true converter_offset=125000000 Hz invert=true"
         );
     }
+
+    fn sample(message: &str) -> Decode {
+        tdigi_core::decoder::parse_jt9(
+            &format!("120000  23  0.0 1200 ~  {message}\n<DecodeFinished> 0 1 0"),
+            time::macros::datetime!(2026-12-04 12:00 UTC),
+            "kiwi1-ft8",
+            14_074_000,
+        )
+        .unwrap()
+        .pop()
+        .unwrap()
+    }
+
+    #[test]
+    fn first_heard_either_updates_both_keys_across_slices_and_resets() {
+        let cli = Cli::try_parse_from(["tdigi", "m1", "live", "--first-heard", "either"]).unwrap();
+        let Command::M1 {
+            command: M1::Live(live),
+        } = cli.command
+        else {
+            panic!("expected live")
+        };
+        let session = || DigitalOutput::new(live.common.first_heard, live.common.dx_info);
+        let mut output = session();
+        let mut first = sample("CQ W1AW fn31ab");
+        first.low_confidence = true;
+        let mut other = sample("G2XYZ K2ABC FN31");
+        other.mode = Mode::Ft4;
+        other.slice = "kiwi2-ft4".into();
+        assert_eq!(output.suffix(&first, "").as_deref(), Some(""));
+        assert_eq!(output.suffix(&other, ""), None);
+        assert!(output.suffix(&sample("K2ABC G2XYZ FN31"), "").is_some());
+        assert!(output.suffix(&sample("CQ G2XYZ IO91"), "").is_some());
+        assert_eq!(output.suffix(&sample("CQ G2XYZ IO91xx"), ""), None);
+        assert!(session().suffix(&other, "").is_some());
+    }
+
+    #[test]
+    fn first_heard_dxcc_resolves_portable_and_exact_calls_without_dx_info() {
+        let mut output = DigitalOutput::new(Some(FirstHeard::Dxcc), false);
+        for (message, show) in [
+            ("CQ <...> FN42", false),
+            ("CQ W1AW FN42zy", false),
+            ("CQ K0EDL/MM FN42", false),
+            ("CQ IT9ABC JM68", false),
+            ("W1AW OR4TN/P -12", true),
+            ("CQ OR4TN", false),
+            ("CQ ON1ABC", true),
+            ("CQ W1AW", true),
+            ("CQ KG4ABC", false),
+            ("CQ KG4ZZ", true),
+            ("CQ EA8/W1AW/P", true),
+            ("CQ EA8ABC", false),
+        ] {
+            assert_eq!(
+                output.suffix(&sample(message), "").as_deref(),
+                show.then_some(""),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_heard_grid_requires_a_valid_locator_and_parsed_sender() {
+        let mut output = DigitalOutput::new(Some(FirstHeard::Grid), false);
+        for message in [
+            "CQ <...> FN42",
+            "CQ K1ABC FN42zy",
+            "K1ABC W1AW RR73",
+            "CQ K1ABC",
+        ] {
+            assert_eq!(output.suffix(&sample(message), ""), None, "{message}");
+        }
+        assert!(output.suffix(&sample("CQ K0EDL/MM FN42"), "").is_some());
+        assert_eq!(output.suffix(&sample("CQ G2XYZ FN42ab"), ""), None);
+    }
+
     #[test]
     fn dx_flags_keep_default_output_opt_in_and_resolve_portable_call() {
         let parsed = Cli::try_parse_from([
@@ -573,8 +695,11 @@ mod tests {
         };
         assert!(replay.common.disable_modes[0].matches(Mode::Js8Fast));
         assert!(replay.common.dx_info);
-        let countries = CountryFile::bundled();
-        let suffix = dx_suffix("CQ 9V1/K0EDL OJ11", None, "OJ11", &countries);
+        assert!(replay.common.first_heard.is_none());
+        let mut output = DigitalOutput::new(replay.common.first_heard, replay.common.dx_info);
+        let suffix = output
+            .suffix(&sample("CQ 9V1/K0EDL OJ11"), &replay.common.own_grid)
+            .unwrap();
         assert!(suffix.contains("dxcc=Singapore"), "{suffix}");
         assert!(suffix.contains("approx=false"), "{suffix}");
         assert!(suffix.contains("distance_km=0"), "{suffix}");
