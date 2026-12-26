@@ -36,6 +36,7 @@ enum ProtocolError {
     Timeout,
     Transport,
     Invalid,
+    ModeMismatch,
     Rejected(i32),
 }
 
@@ -47,6 +48,9 @@ impl std::fmt::Display for ProtocolError {
                 f.write_str("Connection failed. Check the rigctld address and port.")
             }
             Self::Invalid => f.write_str("Invalid rigctld response. Check the daemon version."),
+            Self::ModeMismatch => {
+                f.write_str("rigctld reported a different mode. Check the radio settings.")
+            }
             Self::Rejected(code) => {
                 write!(f, "Radio rejected the command. Check Hamlib error {code}")
             }
@@ -134,7 +138,15 @@ impl Rigctld {
         command: &str,
         values: usize,
     ) -> std::result::Result<Vec<String>, ProtocolError> {
-        let deadline = Instant::now() + self.timeout;
+        self.request_until(command, values, Instant::now() + self.timeout)
+    }
+
+    fn request_until(
+        &mut self,
+        command: &str,
+        values: usize,
+        deadline: Instant,
+    ) -> std::result::Result<Vec<String>, ProtocolError> {
         let mut socket = match self.socket.take() {
             Some(socket) => socket,
             None => {
@@ -176,13 +188,7 @@ impl Rigctld {
             if !valid_token(&lines[0]) {
                 return Err(ProtocolError::Invalid);
             }
-            let width = lines[1]
-                .parse::<i32>()
-                .map_err(|_| ProtocolError::Invalid)?;
-            if !(-1..=1_000_000).contains(&width) {
-                return Err(ProtocolError::Invalid);
-            }
-            Ok((lines[0].clone(), width))
+            Ok((lines[0].clone(), parse_width(&lines[1])?))
         })();
         self.parsed(result)
     }
@@ -260,6 +266,27 @@ fn valid_token(token: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
+fn parse_width(value: &str) -> std::result::Result<i32, ProtocolError> {
+    value
+        .parse::<i32>()
+        .ok()
+        .filter(|width| (-1..=1_000_000).contains(width))
+        .ok_or(ProtocolError::Invalid)
+}
+
+fn canonical_mode(mode: &str) -> &str {
+    // Hamlib 4.5.5 pairs these spellings in the mode table in src/misc.c.
+    match mode {
+        "CW-R" => "CWR",
+        "RTTY-R" => "RTTYR",
+        "USB-D" => "PKTUSB",
+        "LSB-D" => "PKTLSB",
+        "FM-D" => "PKTFM",
+        "AM-D" => "PKTAM",
+        _ => mode,
+    }
+}
+
 fn current(receiver: &ReceiverId) -> Result<()> {
     if receiver.0 == "current" {
         Ok(())
@@ -317,8 +344,18 @@ impl RigControl for Rigctld {
         if !valid_token(mode) {
             return Err("Unsupported mode or filter. Check the radio settings.".into());
         }
-        self.request(&format!("M {mode} 0\n"), 0)?;
-        Ok(())
+        let deadline = Instant::now() + self.timeout;
+        self.request_until(&format!("M {mode} 0\n"), 0, deadline)?;
+        let readback = self.request_until("m\n", 2, deadline).and_then(|lines| {
+            remaining(deadline)?;
+            parse_width(&lines[1])?;
+            if canonical_mode(&lines[0]) != canonical_mode(mode) {
+                return Err(ProtocolError::ModeMismatch);
+            }
+            Ok(())
+        });
+        // Even a rejection can follow a partial mode reply and leave its width queued.
+        self.parsed(readback)
     }
 
     fn set_split(&mut self, enabled: bool) -> Result<()> {
@@ -376,6 +413,47 @@ mod tests {
         thread,
     };
 
+    const PEER_TIMEOUT: Duration = Duration::from_secs(3);
+
+    fn accept_peer(listener: &TcpListener) -> TcpStream {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + PEER_TIMEOUT;
+        loop {
+            match listener.accept() {
+                Ok((socket, _)) => {
+                    socket.set_nonblocking(false).unwrap();
+                    socket.set_read_timeout(Some(PEER_TIMEOUT)).unwrap();
+                    socket.set_write_timeout(Some(PEER_TIMEOUT)).unwrap();
+                    return socket;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "missing rigctld connection");
+                    thread::yield_now();
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+
+    fn scripted_rig(connections: &[&[(&str, &str)]], check: impl FnOnce(&mut Rigctld)) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut rig = Rigctld::new(listener.local_addr().unwrap(), PEER_TIMEOUT).unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                for &commands in connections {
+                    let mut socket = accept_peer(&listener);
+                    for &(expected, reply) in commands {
+                        let mut command = vec![0; expected.len()];
+                        socket.read_exact(&mut command).unwrap();
+                        assert_eq!(command, expected.as_bytes());
+                        socket.write_all(reply.as_bytes()).unwrap();
+                    }
+                }
+            });
+            check(&mut rig);
+        });
+    }
+
     #[test]
     fn cat_operations_round_trip_against_a_stateful_server() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -385,14 +463,9 @@ mod tests {
             let mut mode = String::from("USB");
             let mut split = false;
             let mut power = 0.25_f64;
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut reader = BufReader::new(socket.try_clone().unwrap());
-            for _ in 0..17 {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
+            let mut socket = accept_peer(&listener);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while let Ok(line) = read_line(&mut socket, deadline) {
                 let parts: Vec<_> = line.split_whitespace().collect();
                 let reply = match parts.as_slice() {
                     ["f"] => format!("{frequency}\n"),
@@ -460,7 +533,94 @@ mod tests {
         let rx = rig.receiver_state(&ReceiverId("current".into())).unwrap();
         assert_eq!((rx.frequency_hz, rx.mode.as_str()), (7_074_000, "CW"));
         assert!(rig.receiver_state(&ReceiverId("sub".into())).is_err());
+        drop(rig);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn acknowledged_mode_changes_must_match_the_readback() {
+        for (mode, reply) in [
+            ("CW", "USB\n2400\n"),
+            ("UNKNOWN", "CW\n500\n"),
+            ("USB", "usb\n2400\n"),
+            ("usb", "USB\n2400\n"),
+            ("USB", "USB-D\n2400\n"),
+        ] {
+            let command = format!("M {mode} 0\n");
+            scripted_rig(&[&[(&command, "RPRT 0\n"), ("m\n", reply)]], |rig| {
+                let error = rig.set_mode(mode).unwrap_err();
+                assert!(
+                    matches!(
+                        error.downcast_ref::<ProtocolError>(),
+                        Some(ProtocolError::ModeMismatch)
+                    ),
+                    "{mode} with {reply:?}: {error}"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn mode_readback_accepts_hamlib_aliases_and_consumes_the_width() {
+        for (mode, reply) in [
+            ("USB", "USB\r\n2400\r\n"),
+            ("CWR", "CW-R\n-1\n"),
+            ("RTTYR", "RTTY-R\n0\n"),
+            ("PKTUSB", "USB-D\n1000000\n"),
+            ("PKTLSB", "LSB-D\n2400\n"),
+            ("PKTFM", "FM-D\n12000\n"),
+            ("PKTAM", "AM-D\n6000\n"),
+        ] {
+            let command = format!("M {mode} 0\n");
+            scripted_rig(
+                &[&[(&command, "RPRT 0\n"), ("m\n", reply), ("f\n", "7074000\n")]],
+                |rig| {
+                    rig.set_mode(mode).unwrap();
+                    assert_eq!(rig.frequency().unwrap(), 7_074_000);
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_or_rejected_mode_requests_skip_verification() {
+        scripted_rig(
+            &[&[("M CW 0\n", "RPRT -9\n"), ("f\n", "7074000\n")]],
+            |rig| {
+                assert!(rig.set_mode("CW--R").is_err());
+                let error = rig.set_mode("CW").unwrap_err();
+                assert!(matches!(
+                    error.downcast_ref::<ProtocolError>(),
+                    Some(ProtocolError::Rejected(-9))
+                ));
+                assert_eq!(rig.frequency().unwrap(), 7_074_000);
+            },
+        );
+    }
+
+    #[test]
+    fn bad_mode_readbacks_cannot_supply_the_next_frequency() {
+        for reply in [
+            "C-W\n2400\n99999999\n",
+            "CW\ninvalid\n99999999\n",
+            "CW\n-2\n99999999\n",
+            "CW\n1000001\n99999999\n",
+            "CW\nRPRT -9\n2400\n",
+            "CW\n240",
+            "CW\n",
+        ] {
+            scripted_rig(
+                &[
+                    &[("M CW 0\n", "RPRT 0\n"), ("m\n", reply)],
+                    &[("f\n", "7074000\n")],
+                ],
+                |rig| {
+                    assert!(rig.set_mode("CW").is_err(), "{reply:?}");
+                    assert!(rig.socket.is_none(), "{reply:?}");
+                    assert_eq!(rig.frequency().unwrap(), 7_074_000);
+                },
+            );
+        }
     }
 
     #[test]

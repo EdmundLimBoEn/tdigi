@@ -106,6 +106,7 @@ These keys need Edmund's wording before the adapter is exposed in the UI.
 | `rigctld.receiver` | The requested receiver is not the daemon's current VFO. |
 | `rigctld.frequency` | The requested frequency is invalid. |
 | `rigctld.mode` | The mode, data mode, or filter request is unsupported. |
+| `rigctld.mode_mismatch` | The daemon acknowledged the mode change but reported a different mode. |
 | `rigctld.power` | The requested power setting cannot be represented as a normalized value. |
 
 ## DXCC logbook
@@ -674,6 +675,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `rigctld.invalid_config` | Invalid rigctld settings. Check the endpoint and timeout. |
 | `rigctld.invalid_reply` | Invalid rigctld response. Check the daemon version. |
 | `rigctld.mode` | Unsupported mode or filter. Check the radio settings. |
+| `rigctld.mode_mismatch` | rigctld reported a different mode. Check the radio settings. |
 | `rigctld.option` | Hamlib rigctld |
 | `rigctld.power` | Invalid power level. Check the radio settings. |
 | `rigctld.receiver` | Wrong receiver. Select the active VFO. |

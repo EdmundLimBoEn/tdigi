@@ -4,7 +4,11 @@
 
 The adapter uses the current VFO and expects the default rigctld protocol without `--vfo`. Frequency, mode, split, power, and PTT reads are separate operations, not an atomic snapshot. A radio or another client can change the state between reads. Unsupported PTT and power reads return `None`; a transport failure returns an error instead of implying that PTT is off.
 
-Each operation has a bounded timeout. A timed-out write may already have reached the radio. Read back the state before deciding whether to retry. `set_mode` uses Hamlib's default passband value `0`. The adapter does not infer Icom DATA1, DATA2, DATA3, or filter settings from a mode token.
+Each operation has a bounded timeout. A timed-out write may already have reached the radio. Read back the state before deciding whether to retry.
+
+`set_mode` requests Hamlib's default passband (`M <mode> 0`). After `RPRT 0`, it reads the mode and width once with `m` on the same connection, within the original timeout. The daemon may return a cached value, so success confirms only what rigctld reports.
+
+Mode names must match exactly, including case. On readback the adapter also accepts `CW-R` for `CWR`, `RTTY-R` for `RTTYR`, `USB-D` for `PKTUSB`, `LSB-D` for `PKTLSB`, `FM-D` for `PKTFM` and `AM-D` for `PKTAM`. It checks that the reported width is in range (`-1` through `1000000`) without requiring a particular passband. The adapter does not infer Icom DATA1, DATA2, DATA3, or filter settings from a mode token.
 
 The adapter is not connected to the desktop source picker or an audio-input path. It has been exercised against a stateful mock server and Hamlib 4.5.5's dummy rig. No real radio has been tested.
 
