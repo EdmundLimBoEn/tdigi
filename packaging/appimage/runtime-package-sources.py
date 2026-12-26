@@ -69,8 +69,12 @@ def collect(out):
         env = dict(os.environ, SRCDEST=str(distfiles),
                    DISTFILES_MIRROR="https://distfiles.alpinelinux.org/distfiles/v3.21")
         env.pop("GITHUB_TOKEN", None)
-        subprocess.run(["abuild", "-F", "fetch"], cwd=dest, env=env, check=True, timeout=1200)
-        subprocess.run(["abuild", "-F", "verify"], cwd=dest, env=env, check=True, timeout=1200)
+        # abuild links inputs by absolute path in srcdir. Keep the temporary
+        # links out of the archive, where they'd break on rename and vary per build.
+        with tempfile.TemporaryDirectory(dir=out.parent) as work:
+            env["srcdir"] = work
+            for step in ("fetch", "verify"):
+                subprocess.run(["abuild", "-F", step], cwd=dest, env=env, check=True, timeout=1200)
         index[package] = {"origin": origin, "version": record["V"], "aports_commit": commit}
     (out / "package-index.json").write_text(json.dumps(index, indent=2) + "\n")
 

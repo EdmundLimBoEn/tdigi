@@ -101,6 +101,38 @@ class RuntimeSourcesTest(unittest.TestCase):
         self.assertEqual(self.sleep.call_count, 3)
         self.abuild.assert_not_called()
 
+    def test_rebuilt_archives_exclude_abuild_working_links(self):
+        archive_tree = runpy.run_path(str(SCRIPT.parents[1] / "reproducible_tar.py"))["archive_tree"]
+
+        def link_sources(command, *, cwd, env, **kwargs):
+            # abuild fetch links both local patches and downloaded sources by absolute path.
+            work = Path(env.get("srcdir", cwd / "src"))
+            source = Path(env["SRCDEST"]) / "source.tar.gz"
+            if command[-1] == "fetch":
+                source.write_bytes(b"upstream")
+                work.mkdir(exist_ok=True)
+                (work / source.name).symlink_to(source)
+                (work / "APKBUILD").symlink_to(cwd / "APKBUILD")
+            else:
+                self.assertEqual((work / source.name).read_bytes(), b"upstream")
+                self.assertEqual((work / "APKBUILD").read_bytes(), BODY)
+
+        self.abuild.side_effect = link_sources
+        archives = []
+        for build in ("first", "second"):
+            self.out = self.out.parent / build
+            self.fetch(*(r for _ in PACKAGES for r in (metadata(), response(BODY))))
+            for origin in PACKAGES.values():
+                recipe = self.out / origin
+                self.assertEqual((recipe / "APKBUILD").read_bytes(), BODY)
+                self.assertEqual((recipe / "distfiles/source.tar.gz").read_bytes(), b"upstream")
+            archive = self.out.with_suffix(".tar.gz")
+            with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1700000000"}):
+                archive_tree(archive, self.out, "source")
+            archives.append(archive.read_bytes())
+        self.assertEqual(archives[0], archives[1])
+        self.assertFalse(any(path.is_symlink() for path in self.out.rglob("*")))
+
     def test_verification_failure_is_fatal(self):
         self.abuild.side_effect = [None, subprocess.CalledProcessError(1, "abuild")]
         self.fetch_failure(subprocess.CalledProcessError, metadata(), response(BODY))
