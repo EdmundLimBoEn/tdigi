@@ -46,7 +46,7 @@ fn key_entry() -> Result<keyring::Entry, Error> {
 }
 
 pub fn validate_key(key: &str) -> Result<(), Error> {
-    if key.is_empty() || key.len() > 256 || key.trim() != key || !key.is_ascii() {
+    if key.is_empty() || key.len() > 256 || !key.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(Error::InvalidKey);
     }
     Ok(())
@@ -145,6 +145,7 @@ impl Client {
     }
 
     pub fn fetch(&mut self, key: &str) -> Result<Vec<Record>, Error> {
+        validate_key(key)?;
         self.request(key, "STATUS", None)?;
         let mut records = Vec::new();
         let mut bytes = 0_usize;
@@ -401,6 +402,38 @@ mod tests {
     }
 
     #[test]
+    fn reject_controls_before_replacing_a_logbook_key() {
+        for byte in (0u8..=32).chain([127]) {
+            let key = format!("first{}second", char::from(byte));
+            assert_eq!(validate_key(&key), Err(Error::InvalidKey), "byte {byte}");
+        }
+        for key in ["", " leading", "trailing ", "non-ASCII-ä", &"A".repeat(257)] {
+            assert_eq!(validate_key(key), Err(Error::InvalidKey));
+        }
+        assert_eq!(validate_key("ABCD-0123-4567-89AB"), Ok(()));
+        assert_eq!(validate_key(&"Z".repeat(256)), Ok(()));
+    }
+
+    #[test]
+    fn malformed_stored_key_never_reaches_the_logbook() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut client = mock_client(format!("http://{}/", listener.local_addr().unwrap()));
+        client.http = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+        for key in ["first\0second", "first second", "first\nsecond"] {
+            assert_eq!(client.fetch(key).err(), Some(Error::InvalidKey));
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
     fn fetches_all_pages_and_marks_confirmed() {
         let first = (1..=250).map(adif).collect::<String>();
         let second = adif(251);
@@ -530,6 +563,7 @@ mod tests {
         assert!(service.starts_with("systems.edmundlim.tdigi.qrz.test."));
         let secret = std::env::var("TDIGI_QRZ_TEST_SECRET").unwrap();
         assert!(save_key(&secret).is_ok());
+        assert_eq!(save_key("bad\tkey"), Err(Error::InvalidKey));
         assert!(
             load_key()
                 .unwrap()

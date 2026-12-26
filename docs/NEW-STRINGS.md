@@ -151,7 +151,7 @@ These keys need Edmund's wording before the adapter is exposed in the UI.
 | `qrz.service_error` | QRZ returned a failure. STATUS and FETCH require a subscription. |
 | `qrz.invalid_response` | The server response or ADIF cannot safely be imported. |
 | `qrz.keychain_unavailable` | The operating system credential store could not be accessed. |
-| `qrz.invalid_key` | The entered key is empty, too long or invalid. |
+| `qrz.invalid_key` | The key must contain 1 to 256 printable ASCII characters without spaces. Also shown when a paste would remove line breaks or truncate a key. |
 | `qrz.cache_error` | The local award store or sync timestamp could not be saved. |
 | `qrz.busy` | Another QRZ operation is in progress. |
 | `qrz.rate_limited` | Wait before starting another sync. |
