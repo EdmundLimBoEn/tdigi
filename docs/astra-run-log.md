@@ -27,12 +27,12 @@ survive a clean Git diff. See [next](#next) for work in progress.
 
 ### Hosted checks
 
-At 03:37 UTC on 26 December, 153 of the 164 Astra code PRs through
-#216 passed, including #52, #54, #57, #119, #194 and #211–#215.
-Nine had a failed job. #207 and #216 were still running. The log-only
-branch had a separate failure. #210 belongs to a separate series.
+At 04:02 UTC on 26 December, 152 of the 165 Astra code PRs through
+#217 passed, including #52, #54, #57, #119, #194 and #211–#215.
+Eight had a failed job. #80, #98, #207, #216 and #217 were still running.
+The log-only branch was also running. #210 belongs to a separate series.
 [Local results](#review-queue) cover each branch independently.
-These are the failed jobs from that snapshot.
+The eight failures and two earlier packaging failures are detailed below.
 
 - The Apple Silicon mock received an empty message while waiting for
   the next KiwiSDR setup command on [#87 at bb56068](https://github.com/EdmundLimBoEn/tdigi/actions/runs/49896582196/job/153791534707),
@@ -57,9 +57,9 @@ These are the failed jobs from that snapshot.
   Repeating that trial with #56 passed 12 times. The original branch
   remains independent. The exact macOS scheduling delays are unknown.
 - The [Arch build on #98](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51888749836/job/160424961287)
-  stopped at HTTP 403 while fetching Qt WebSockets from KDE. GitHub
-  requires the remaining jobs in that workflow to finish before retry.
-  The same source succeeded on the unchanged #167 retry.
+  stopped at HTTP 403 while fetching Qt WebSockets from KDE. After
+  the other jobs finished, I retried Arch on the same commit. The same
+  source succeeded on the unchanged #167 retry.
 - The [AppImage job on the log at c75c1a1f](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51889658333/job/160427957998)
   stopped on HTTP 503 fetching a raw Alpine source recipe. A local
   regression reproduced this failure before any runtime source pack
@@ -208,7 +208,7 @@ checks. No PRs have been merged.
 - #81 with #207 exposed missing CLI mode names and a removed matching
   method. #160 and #163 also changed the private entry point used in
   #207’s tests. The published #207 revision `1280352d` passed with each.
-- #70 and #91 changed private fixtures used by #80. The candidate
+- #70 and #91 changed private fixtures used by #80. Published revision
   `e0cb3848` uses a real session with an independent capture clock.
   All eight RTTY and delivery tests passed together, including minimodem.
 - #54 changes the test gate used by #98. Use `CaptureGate::new` and
@@ -344,11 +344,13 @@ checks. No PRs have been merged.
   returning the error so a complete slot survives the USB filter delay.
   Keep #129's headroom check on mono input only. Check the same recording
   again one sample short to exclude a false final decode.
-- **Live PSK Reporter (#44, #80, #158, #173, #191).** Notify reporting of a
+- **Live PSK Reporter (#44, #80, #158, #173, #191, #217).** Notify reporting of a
   gap or disconnect on the capture thread before draining the USB
   filter. Keep the old RF epoch on the last slot. Queue that local
   result before the normal gap event and JS8 fragment flush. Preserve
-  #44’s handling of live text and queue errors. Recheck the age of
+  #44’s handling of live text and queue errors. With #217, retain the
+  latest slice and VFO state before each queued digital batch. Nine
+  tests passed in a combined copy of #44 and #217. Recheck the age of
   reports at export and confirm that blocked output, failed writes
   and Ctrl-C cannot keep an old session eligible. When combining CLI
   filters, keep local WSJT-X delivery ahead of the display filter. Admit
@@ -578,7 +580,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#77 Time connected KiwiSDR capture](https://github.com/EdmundLimBoEn/tdigi/pull/77) | `7a47238` | 371 | 307 / 63 / 379 | Two loopback streams gave 2, 4, 2 second reconnect waits. Held a decoder past 30 s after 19 s of capture. All 50 loaded runs passed. |
 | [#78 Retain hidden KiwiSDR receivers](https://github.com/EdmundLimBoEn/tdigi/pull/78) | `7a47238` | 378 | 313 / 64 / 386 | A hidden receiver survived a band change and restart. In 14 two-server trials, a hidden JS8 focus kept its tuning without launching a decoder. Primary visibility and consent checks still apply. |
 | [#79 Finite IQ limits](https://github.com/EdmundLimBoEn/tdigi/pull/79) | `7a47238` | 373 | 309 / 63 / 381 | 4,096 component cases, three CLI hangs fixed, valid CW through 2⁴⁰ and a virtual SDR gap. |
-| [#80 Captured slots and text before gaps](https://github.com/EdmundLimBoEn/tdigi/pull/80) | `7a47238` | 376 | 312 / 63 / 384 | Recovered full FT4 slots and final RTTY characters at five alignments. Skipped compromised RF and preserved KiwiSDR backoff. |
+| [#80 Captured slots and text before gaps](https://github.com/EdmundLimBoEn/tdigi/pull/80) | `7a47238` | 376 | 312 / 63 / 384 | Recovered FT4 slots and final RTTY characters at five alignments. All eight combined #70 and #91 tests passed, including minimodem. |
 | [#81 Live CLI band presets](https://github.com/EdmundLimBoEn/tdigi/pull/81) | `7a47238` | 379 | 315 / 63 / 387 | Five rtl_tcp wire captures confirmed centers and rates. Three incomplete manual settings failed before connect. Two local Kiwi receivers verified that hidden companions do not reserve a slot. |
 | [#82 QRZ downloads](https://github.com/EdmundLimBoEn/tdigi/pull/82) | `7a47238` | 372 | 306 / 65 / 380 | 16 HTTP fixtures. All four lost tails rejected. Accepted 10,000 complete streams and rejected 9,505 inconsistent streams. |
 | [#83 IC-7760 receive mode](https://github.com/EdmundLimBoEn/tdigi/pull/83) | `7a47238` | 371 | 307 / 63 / 379 | Main and Sub refused LSB. Switching from USB stopped simulated capture in 1.05 and 1.06 seconds. Valid capture stopped normally on Ctrl-C. |
@@ -2832,7 +2834,9 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, independent radio and decoder checks.** Four new IC-7760 tests failed on main, then all 23 CI-V tests and 120 additional simulated CAT, RTS and DTR cases passed. With the shared IC-705 bus, 79 tests passed. In a separate Hamlib trial a locked USB rig acknowledged CW while staying on USB. Readback caught the mismatch. The standalone and combined drivers rejected 511 bad replies apiece and recovered on the next frequency read. Both JS8 changes passed generated-IQ replay. Empty text helpers no longer qualify on a matching banner. A deleted WAV no longer hides the original exit or parser error. Full standalone matrices are queued. No physical radio or public reporting service was used.
 - **26 Dec, [#217](https://github.com/EdmundLimBoEn/tdigi/pull/217) at `81cbc5ed`.** A single KiwiSDR connection can span multiple RF epochs. Stamp each slotted decode at capture and keep an updated slice state ahead of the next digital batch. Delaying jt9 across a gap and a reconnect previously produced three spots. The same three local calls now produce two reports. Queue tests passed 24 single-CPU repetitions. The earlier local run ended on SIGTERM. All checks passed at the same commit with one build job. No public spots were sent.
 - **26 Dec, overlap through #217.** Checked 13,530 pairs of code PRs. Of the 295 conflicts, 18 involve only documentation. The new conflict with #44 is in the live session queue. Keep its explicit delivery results and error propagation together with the new ordering for each RF epoch. The Arch job on #98 failed to fetch Qt WebSockets from KDE with HTTP 403. Requested one unchanged rerun after the sibling jobs finished. No workflow checks were removed.
+- **26 Dec, [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80) at `e0cb3848`.** Replaced two private test dependencies with public session construction and a check of actual RTTY timing and dial. This removed two compile failures in the combination with #70 and #91. Both application orders produced identical files. Eight combined tests and strict Clippy passed. An interrupted release run was followed by a complete pass at the same commit with one build job.
+- **26 Dec, radio and queue checks.** An IC-7760 response at address B2 produced an IC-705 label in the example. With an explicit ID query, 58 focused tests and 285 simulated serial cases passed, including custom addresses and 251 nonmatching IDs. Separately combined #44 with #217 and ran nine live queue and gap tests with strict Clippy. The temporary copy kept exhaustive delivery outcomes, error propagation and each batch’s RF context.
 
 ## Next
 
-Check the IC-705 model response before printing dial information. Continue the rigctld, transmit, replay and packaging verification runs. Refresh the band selection and audio continuity results as their full builds finish.
+Verify the IC-705 identification update in the full matrix. On loopback a 6 kHz measured clock advertised as 12 kHz produced the same Morse call 6 kHz apart. Recheck whether the measured rate can supply the usable RF band. Also test invalid decoder frequencies, replay offset overrides and the remaining rigctld and transmit guards.
