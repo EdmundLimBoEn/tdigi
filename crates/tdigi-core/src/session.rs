@@ -520,10 +520,11 @@ enum CaptureDecoder {
 }
 
 impl CaptureDecoder {
-    fn new(mode: Mode, start: time::OffsetDateTime) -> Result<Self> {
+    fn new(mode: Mode, start: time::OffsetDateTime, slice: &mut UsbSlice) -> Result<Self> {
         Ok(if mode.period_nanos() == 0 {
             Self::Continuous
         } else {
+            slice.align_to_slot_clock(start);
             Self::Slotted(SlotFramer::with_mode(start, mode)?)
         })
     }
@@ -703,7 +704,7 @@ impl SliceCapture {
             return Ok(());
         }
         self.slice = UsbSlice::new(info.rate_hz, self.offset_hz)?;
-        self.capture_decoder = CaptureDecoder::new(self.mode, info.start_utc)?;
+        self.capture_decoder = CaptureDecoder::new(self.mode, info.start_utc, &mut self.slice)?;
         Ok(())
     }
 
@@ -881,14 +882,19 @@ impl Session {
                     .rf_center_hz
                     .checked_add(config.offset_hz)
                     .ok_or("dial frequency overflow")?;
+                let mut slice = UsbSlice::new(info.rate_hz, config.offset_hz)?;
                 Ok((
                     SliceCapture {
                         name: config.name.clone(),
                         dial_hz: dial,
                         offset_hz: config.offset_hz,
                         mode: config.mode,
-                        slice: UsbSlice::new(info.rate_hz, config.offset_hz)?,
-                        capture_decoder: CaptureDecoder::new(config.mode, info.start_utc)?,
+                        capture_decoder: CaptureDecoder::new(
+                            config.mode,
+                            info.start_utc,
+                            &mut slice,
+                        )?,
+                        slice,
                         anchor: info.start_utc,
                         last_slot: None,
                         paused: None,
@@ -1080,8 +1086,11 @@ impl Session {
                     progress.register_slices(&request.slices);
                     slices = prepared.slices;
                     for (slice, _) in &mut slices {
-                        slice.capture_decoder =
-                            CaptureDecoder::new(slice.mode, outcome.info.start_utc)?;
+                        slice.capture_decoder = CaptureDecoder::new(
+                            slice.mode,
+                            outcome.info.start_utc,
+                            &mut slice.slice,
+                        )?;
                         if outcome.provenance != crate::radio::CentreProvenance::Verified {
                             slice.paused = Some(SlicePhase::CentreUnverified);
                         }
@@ -1437,6 +1446,78 @@ impl Session {
 mod delivery_tests {
     use super::*;
     use time::OffsetDateTime;
+
+    #[test]
+    fn fractional_frame_start_keeps_exactly_the_captured_ft4_slots() {
+        use crate::source::IqBlock;
+        use num_complex::Complex32;
+
+        let boundary = OffsetDateTime::UNIX_EPOCH;
+        let decode = |rate_hz, lead_ns, samples, reanchor| {
+            let mut info = SourceInfo {
+                rate_hz,
+                rf_center_hz: 14_080_000,
+                start_utc: boundary - time::Duration::nanoseconds(lead_ns),
+            };
+            let config = Slice {
+                name: "ft4".into(),
+                mode: Mode::Ft4,
+                decoder: "jt9".into(),
+                offset_hz: 0,
+            };
+            let mut slices = Session::build_slices(
+                info,
+                &[config],
+                &std::env::current_exe().unwrap(),
+                Depth::Normal,
+            )
+            .unwrap();
+            let capture = &mut slices[0].0;
+            if let Some(new_lead) = reanchor {
+                info.start_utc = boundary - time::Duration::nanoseconds(new_lead);
+                capture.reanchor(info).unwrap();
+            }
+            let CaptureDecoder::Slotted(framer) = &mut capture.capture_decoder else {
+                panic!("expected FT4 slot framing");
+            };
+            let block = IqBlock {
+                first_index: 0,
+                samples,
+            };
+            let mut slots = Vec::new();
+            if let Some(audio) = capture.slice.push(&block).unwrap() {
+                slots.extend(framer.push(audio).unwrap());
+            }
+            if let Some(audio) = capture.slice.finish().unwrap() {
+                slots.extend(framer.push(audio).unwrap());
+            }
+            slots
+        };
+
+        // Three 24 kHz pairs lead the boundary by 125 µs, or 1.5 audio frames.
+        let mut iq = (0..180_003)
+            .map(|i| Complex32::from_polar(0.5, std::f32::consts::TAU * (i % 16) as f32 / 16.0))
+            .collect::<Vec<_>>();
+        assert!(decode(24_000, 125_000, iq[1..].to_vec(), None).is_empty());
+        assert!(decode(24_000, 125_000, iq.clone(), Some(125_001)).is_empty());
+        let exact = decode(24_000, 0, iq.clone(), Some(125_000));
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].utc, boundary);
+
+        // At 12,050 Hz the required 7.500125 seconds span 90,376.50625 IQ pairs.
+        assert!(decode(12_050, 125_000, iq[..90_376].to_vec(), None).is_empty());
+        let fractional = decode(12_050, 125_000, iq[..90_377].to_vec(), None);
+        assert_eq!(fractional.len(), 1);
+        assert_eq!(fractional[0].utc, boundary);
+
+        // A longer recording containing actual silence after the tone gives
+        // an independent reference for the final filtered sample.
+        iq.resize(192_000, Complex32::default());
+        let longer = decode(24_000, 125_000, iq, None);
+        assert_eq!(longer.len(), 1);
+        assert_ne!(longer[0].pcm.last(), Some(&0));
+        assert_eq!(exact[0].pcm, longer[0].pcm);
+    }
 
     #[test]
     fn slot_batches_and_latest_states_have_independent_allowances() {
