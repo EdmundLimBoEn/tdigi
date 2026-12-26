@@ -114,6 +114,10 @@ Waterfall is a second socket. After `W/F` plus one skipped byte, three u32 LE (`
 
 `validate_rate` accepts 12000, 20250, and 24000 (multiples of 50). It does not accept 12001.188. Resample to the integer `audio_rate`, and keep `sample_rate` as the clock. Wideband is a different product (one 72k+ IQ channel on RX0). v1 should not request `/wb/`.
 
+TDIGI uses the measured clock to choose each output sample time. Direct, aligned samples pass through unchanged. Fractional clocks and downsampling use a windowed sinc filter so a strong signal is less likely to appear at a second dial. This needs up to 96 later input samples (8 ms at 12 kHz). At a stream boundary it uses the nearest captured pair where a full window is unavailable. Packet splits alone do not create a new boundary. An IQ gap starts a separate filter history, and a retune discards the old tail.
+
+The clock correction cannot recover signals outside the received bandwidth. Near the edge of that bandwidth the filter can attenuate signals. The clock and dial trials used a local simulated server.
+
 One `SND` socket is one RX channel and one passband (`rx/rx_server.cpp:537-548`). Camping (`?camp`, then `SET MON_CAMP=<n>` after `MSG monitor`, `kiwi/client.py:515-520`) copies someone else's audio. `N_CAMP` is 4 (`config.h:52`). Do not camp.
 
 Inactivity is whatever the owner set (`inactivity_timeout_mins`, default 0 = off, `rx/rx_init.cpp:177`). The UI warns, then sends `MSG inactivity_timeout` (`web/kiwi/kiwi.js:2345-2347`, `:3292-3293`). There is also a per-IP daily cap. Both are kicks. Stop.
