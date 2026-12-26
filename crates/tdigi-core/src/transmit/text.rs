@@ -15,6 +15,7 @@ pub const RECEIVER_UNAVAILABLE: &str = "Receiver unavailable. Start receiving an
 pub const PTT_UNAVAILABLE: &str = "PTT unavailable. Check the PTT settings.";
 pub const UNSUPPORTED_MODE: &str = "This mode cannot transmit.";
 pub const INVALID_MESSAGE: &str = "This message cannot be sent in this mode.";
+pub const SENDER_MISMATCH: &str = "The sending callsign must match My Call in Station Details.";
 pub const PREPARING: &str = "Preparing transmission";
 pub const FAILED: &str = "Transmission failed.";
 pub const SCHEDULED: &str = "Waiting for the next slot";
@@ -39,6 +40,7 @@ const ALL: &[&str] = &[
     PTT_UNAVAILABLE,
     UNSUPPORTED_MODE,
     INVALID_MESSAGE,
+    SENDER_MISMATCH,
     PREPARING,
     FAILED,
     SCHEDULED,

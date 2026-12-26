@@ -72,7 +72,10 @@ pub fn schedule_slot(
 
 /// A standard FT8/FT4 message whose fields can be sent without truncation.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct StandardMessage(String);
+pub struct StandardMessage {
+    text: String,
+    sender: String,
+}
 
 impl StandardMessage {
     pub fn parse(input: &str) -> Result<Self> {
@@ -114,11 +117,19 @@ impl StandardMessage {
         {
             return Err("invalid standard message exchange".into());
         }
-        Ok(Self(fields.join(" ")))
+        Ok(Self {
+            text: fields.join(" "),
+            sender: sender.to_owned(),
+        })
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text
+    }
+
+    /// The normalized sending callsign, including any /P or /R suffix.
+    pub fn sender(&self) -> &str {
+        &self.sender
     }
 }
 
@@ -385,6 +396,22 @@ mod tests {
             "CQ K0EDL ØJ11",
         ] {
             assert!(StandardMessage::parse(input).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn sender_is_the_sending_station_even_after_a_cq_modifier() {
+        for (input, sender) in [
+            (" cq  k0edl oj11 ", "K0EDL"),
+            ("CQ DX K1ABC FN42", "K1ABC"),
+            ("CQ 123 K1ABC", "K1ABC"),
+            ("cq 123 k1abc/r fn42", "K1ABC/R"),
+            ("K1ABC K0EDL R-12", "K0EDL"),
+            ("K1ABC/P K0EDL/P RR73", "K0EDL/P"),
+            ("DE 3X1ABC", "3X1ABC"),
+            ("QRZ K1ABC", "K1ABC"),
+        ] {
+            assert_eq!(StandardMessage::parse(input).unwrap().sender(), sender);
         }
     }
 

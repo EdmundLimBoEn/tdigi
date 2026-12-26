@@ -3,6 +3,13 @@
 This plan is for a future transmit-capable build. The slot scheduler alone does
 not provide transmission, PTT control, or the safety controls in this plan.
 
+## Desktop message checks
+
+For FT8 and FT4, the desktop `tx_send` command checks the sender against **My Call**
+in Station Details before queuing a job. With `K0EDL` configured, `K0EDL K1ABC -12`
+must fail because `K1ABC` is sending. Both `K1ABC K0EDL -12` and `CQ DX K0EDL OJ11`
+pass this check. Letter case is ignored. A `/P` or `/R` suffix must match exactly.
+
 ## Before keying
 
 1. Verify the operator's licence and permitted frequency, mode, and power.
