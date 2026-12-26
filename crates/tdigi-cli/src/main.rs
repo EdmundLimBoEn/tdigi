@@ -27,6 +27,9 @@ enum Command {
 
 #[derive(Subcommand)]
 enum M1 {
+    #[command(
+        after_help = "For IQ file replay with --config, --offset sets the first enabled slice's dial offset in Hz for this run only."
+    )]
     Replay(Replay),
     Live(Live),
 }
@@ -222,9 +225,10 @@ fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
 }
 
 impl Common {
-    fn flags_present(&self) -> bool {
-        self.rate.is_some() || self.center.is_some() || self.offset.is_some()
+    fn source_flags_present(&self) -> bool {
+        self.rate.is_some() || self.center.is_some()
     }
+
     fn config(self, source: Source) -> Result<Config> {
         Ok(Config::new(
             source,
@@ -311,18 +315,20 @@ fn run(cli: Cli) -> Result<()> {
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
+    let mut replay_offset = None;
     let (mut config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
             let jt9 = common.jt9.clone();
             let config = if let Some(path) = &common.config {
-                if common.flags_present()
+                if common.source_flags_present()
                     || args.iq.is_some()
                     || args.format.is_some()
                     || args.start_utc.is_some()
                 {
-                    return Err("--config cannot be combined with source or slice flags".into());
+                    return Err("--config cannot be combined with --iq, --format, --rate, --center or --start-utc".into());
                 }
+                replay_offset = common.offset;
                 load_config(path)?
             } else {
                 let source = Source::File {
@@ -340,7 +346,8 @@ fn run(cli: Cli) -> Result<()> {
             let common = args.common;
             let jt9 = common.jt9.clone();
             let config = if let Some(path) = &common.config {
-                if common.flags_present()
+                if common.source_flags_present()
+                    || common.offset.is_some()
                     || args.source.is_some()
                     || args.endpoint.is_some()
                     || args.profile.is_some()
@@ -388,6 +395,12 @@ fn run(cli: Cli) -> Result<()> {
         return Err("No enabled decoder slices remain".into());
     }
     validate(&config, live)?;
+    if let Some(offset) = replay_offset {
+        let Source::File { rate, freq_hz, .. } = config.source else {
+            return Err("--offset with --config requires an IQ file source".into());
+        };
+        config.apply_receiver(rate, freq_hz, offset, None)?;
+    }
     let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
