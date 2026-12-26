@@ -168,6 +168,8 @@ export class ReceiverSettings {
     if (saved?.type !== "ic7760" && this.getState()?.requested?.source !== "ic7760") return;
     if (saved?.type === "ic7760" && snapshot.revision === this.revision) {
       this.initialAudio = saved.audio_device;
+      setValue("ic7760-receiver", saved.receiver);
+      setValue("ic7760-virtual-port", saved.virtual_port);
       setValue("ic7760-channel", saved.audio_channel);
     }
     const selected = this.initialAudio === "default" ? "default" : "";

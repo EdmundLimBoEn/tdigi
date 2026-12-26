@@ -35,11 +35,13 @@ function picker(t, kind) {
   channel.value = "0";
   el("kind").value = kind;
   el("drawer").open = true;
-  el("ic7760-port").value = "/dev/ttyUSB1";
-  el("ic7760-virtual-port").value = "b";
+  el("supported-rates").replaceChildren = () => {};
+  el("gain-mode").options = [];
+  el("gain-input").removeAttribute = () => {};
+  el("ic7760-virtual-port").value = "a";
   el("ic7760-address").value = "B2";
   el("ic7760-baud").value = "19200";
-  el("ic7760-receiver").value = "sub";
+  el("ic7760-receiver").value = "main";
   const state = { configRevision: 7, enabledSourceTypes: [kind] };
   const sent = [];
   let catalog;
@@ -123,9 +125,6 @@ test("first Soapy scan keeps the saved RX channel only for a unique matching rec
 test("an active receiver with no current settings snapshot cannot silently switch devices", async t => {
   for (const kind of ["soapy", "ic7760"]) {
     const p = picker(t, kind);
-    p.el("supported-rates").replaceChildren = () => {};
-    p.el("gain-mode").options = [];
-    p.el("gain-input").removeAttribute = () => {};
     const state = p.settings.getState();
     state.requested = { source: kind, centerHz: 14_074_000, offsetHz: 0, rateHz: 48_000 };
     p.settings.loadReceiver(state);
@@ -138,18 +137,20 @@ test("an active receiver with no current settings snapshot cannot silently switc
 });
 
 test("first IC-7760 input refresh preserves the saved mapping or requires a new choice", async t => {
-  for (const id of ["default", "usb-b", "missing"]) {
+  for (const [id, receiver] of [["line-in", "sub"], ["default", "main"], ["missing", "sub"]]) {
     const p = picker(t, "ic7760");
-    const source = { type: "ic7760", audio_device: id, audio_channel: 1 };
+    const source = { type: "ic7760", port: "/dev/ttyUSB1", virtual_port: "b", receiver,
+      audio_device: id, audio_channel: 1 };
     p.settings.preferences.snapshot = { revision: 7, settings: { source } };
     p.settings.loadReceiver(p.settings.getState());
     p.settings.updateControls(false, false);
+    p.el("ic7760-port").value = source.port;
     if (id !== "default") {
       assert.equal(p.device.value, "");
       await p.settings.selectSource();
       assert.deepEqual(p.sent, []);
     }
-    await p.scan([["usb-a", "Codec"], ["usb-b", "Codec"]]);
+    await p.scan([["usb-a", "Codec"], ["line-in", "Codec"]]);
     await p.settings.selectSource();
     if (id === "missing") {
       assert.deepEqual(p.sent, []);
@@ -159,10 +160,45 @@ test("first IC-7760 input refresh preserves the saved mapping or requires a new 
       p.choose("missing");
       assert.equal(p.channel.valueAsNumber, 0);
     } else {
-      assert.equal(p.sent[0].selection.audioDevice, id);
-      assert.equal(p.sent[0].selection.audioChannel, 1);
+      assert.deepEqual(p.sent[0].selection, {
+        type: "ic7760", port: source.port, virtualPort: "b", baud: 19200, address: 0xb2,
+        pttMethod: "cat", audioDevice: id, audioChannel: 1, receiver,
+      });
     }
   }
+});
+
+test("IC-7760 restores the receiver independently of channel and keeps edits across reopening", async t => {
+  const { el, settings, channel, scan, sent } = picker(t, "ic7760");
+  const source = { type: "ic7760", virtual_port: "a", receiver: "sub", audio_device: "line-in", audio_channel: 0 };
+  settings.getState().requested = { source: "ic7760", centerHz: 14_074_000, offsetHz: 0, rateHz: 48_000 };
+  const drawer = el("drawer");
+  drawer.open = false;
+  drawer.showModal = () => { drawer.open = true; };
+  drawer.close = () => { drawer.open = false; drawer.dispatchEvent(new Event("close")); };
+  t.after(() => clearInterval(settings.pollTimer));
+  el("kind").replaceChildren = () => {};
+  settings.setSourceManifests([{ id: "ic7760", label: "IC-7760", enabled: true }]);
+  settings.qrz.open = async () => {};
+  settings.preferences.open = async () => { settings.preferences.snapshot = { revision: 7, settings: { source } }; };
+  await settings.open();
+  assert.equal(el("ic7760-receiver").value, "sub");
+  assert.equal(el("ic7760-virtual-port").value, "a");
+  assert.equal(channel.valueAsNumber, 0);
+  el("ic7760-port").value = "/dev/ttyUSB1";
+  el("ic7760-receiver").value = "main";
+  el("ic7760-virtual-port").value = "b";
+  channel.value = "1";
+  for (let i = 0; i < 2; i++) {
+    drawer.close();
+    await settings.open();
+    await scan([["line-in", "Codec"]]);
+  }
+  await settings.selectSource();
+  assert.deepEqual(sent[0].selection, {
+    type: "ic7760", port: "/dev/ttyUSB1", virtualPort: "b", baud: 19200, address: 0xb2,
+    pttMethod: "cat", audioDevice: "line-in", audioChannel: 1, receiver: "main",
+  });
 });
 
 test("losing a Soapy device never falls back to another device, even after another scan", async t => {
@@ -243,7 +279,10 @@ test("a Soapy rescan uses the latest choice, and closing Settings discards pendi
 });
 
 test("IC-7760 keeps the input ID and channel when labels are duplicated or change", async t => {
-  const { settings, scan, choose, device, channel, submit, sent } = picker(t, "ic7760");
+  const { el, settings, scan, choose, device, channel, submit, sent } = picker(t, "ic7760");
+  el("ic7760-port").value = "/dev/ttyUSB1";
+  el("ic7760-virtual-port").value = "b";
+  el("ic7760-receiver").value = "sub";
   assert.equal(submit.disabled, false);
   await scan([["usb-a", "Codec"], ["usb-b", "Codec"]]);
   assert.equal(device.value, "default");
@@ -259,7 +298,8 @@ test("IC-7760 keeps the input ID and channel when labels are duplicated or chang
 });
 
 test("a missing IC-7760 input requires a choice, including for System default", async t => {
-  const { settings, scan, choose, device, channel, submit, sent } = picker(t, "ic7760");
+  const { el, settings, scan, choose, device, channel, submit, sent } = picker(t, "ic7760");
+  el("ic7760-port").value = "/dev/ttyUSB1";
   await scan([["usb-a", "Codec"]]);
   choose("usb-a");
   channel.value = "1";
