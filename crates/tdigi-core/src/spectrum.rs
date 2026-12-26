@@ -49,6 +49,11 @@ impl Spectrum {
         self.initialized = false;
     }
 
+    /// Number of IQ pairs between the starts of successive FFT windows.
+    pub fn stride_samples(&self) -> usize {
+        self.stride
+    }
+
     pub fn push(&mut self, mut samples: &[Complex32], mut emit: impl FnMut([u8; BINS])) {
         while !samples.is_empty() {
             if self.skip != 0 {
