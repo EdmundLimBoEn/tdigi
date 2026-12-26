@@ -272,6 +272,9 @@ impl<T: Transport> Bus<T> {
         const BUSY: &str = "CI-V input is still busy. Reconnect and try again.";
         loop {
             let n = self.transport.buffered_bytes()?;
+            if Instant::now() >= deadline {
+                return Err(BUSY.into());
+            }
             if n == 0 {
                 return Ok(());
             }
@@ -452,6 +455,45 @@ mod tests {
             assert_eq!(bus.parser.push(byte), None);
         }
         bus
+    }
+
+    #[test]
+    fn last_idle_byte_at_the_drain_deadline_blocks_the_command() {
+        struct LateIdle {
+            input: VecDeque<u8>,
+            split: bool,
+        }
+        impl Transport for LateIdle {
+            fn buffered_bytes(&self) -> Result<usize> {
+                Ok(self.input.len())
+            }
+
+            fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+                let byte = self.input.pop_front();
+                if !self.split && byte == Some(0xfd) {
+                    // The final queued byte arrives as the idle budget expires.
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                }
+                Ok(byte)
+            }
+
+            fn write_frame(&mut self, bytes: &[u8], _: Instant) -> Result<()> {
+                assert_eq!(bytes, [0xfe, 0xfe, 0xa4, 0xe0, 0x0f, 1, 0xfd]);
+                self.split = true;
+                self.input.extend([0xfe, 0xfe, 0xe0, 0xa4, 0xfb, 0xfd]);
+                Ok(())
+            }
+        }
+
+        let peer = LateIdle {
+            input: VecDeque::from([0xfe, 0xfe, 0xe0, 0xa4, 0xfb, 0xfd]),
+            split: false,
+        };
+        let mut bus = Bus::new(peer, 0xa4);
+        let error = bus.set(&[0x0f, 1]).unwrap_err();
+        assert!(error.to_string().contains("still busy"), "{error}");
+        assert!(bus.set(&[0x0f, 1]).is_err());
+        assert!(!bus.transport.split);
     }
 
     #[test]
