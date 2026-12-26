@@ -31,6 +31,7 @@ enum Behavior {
     Healthy,
     Busy(i64),
     DropOnce(i64),
+    GapsThenDrop,
 }
 
 impl Mock {
@@ -180,6 +181,20 @@ fn serve_peer(
                 return Some(());
             }
             seq += 1;
+            if matches!(behavior, Behavior::GapsThenDrop) {
+                if attempt == 0 && matches!(seq, 4 | 8) {
+                    seq += 1;
+                }
+                // Keep every segment shorter than a slot, even with a slow consumer.
+                if seq == 14 {
+                    if attempt != 0 {
+                        while !stop.is_cancelled() {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                    }
+                    return Some(());
+                }
+            }
             if matches!(behavior, Behavior::DropOnce(hz) if hz == center && attempt == 0)
                 && seq == 100
             {
@@ -501,6 +516,59 @@ fn dropped_slice_reconnects_without_stopping_sibling_and_has_new_epoch() {
     assert!(
         attempts[1].1.duration_since(mock.drops.lock().unwrap()[0]) >= Duration::from_millis(145)
     );
+}
+
+#[test]
+fn gaps_advance_slot_epochs_without_changing_the_connection_attempt() {
+    use crate::session::SlicePhase;
+    let mock = Mock::new(Behavior::GapsThenDrop, None, 0);
+    let mut plan = plan(mock.url(), 14_074_000, 0);
+    plan.slices.push(Slice {
+        name: "ft8".into(),
+        mode: Mode::Ft8,
+        offset_hz: 0,
+        decoder: "jt9".into(),
+    });
+    let mut source = MultiKiwiSource::new(vec![plan], false).unwrap();
+    source.retry.initial = Duration::from_millis(50);
+    let cancel = Cancel::new();
+    let stop = cancel.clone();
+    let (done, waiting) = mpsc::channel::<()>();
+    let guard = thread::spawn(move || {
+        if waiting.recv_timeout(HANG_GUARD) == Err(mpsc::RecvTimeoutError::Timeout) {
+            stop.cancel();
+        }
+    });
+    let mut states = Vec::new();
+    let stats = source
+        .run_with_attempt(
+            &cancel,
+            42,
+            &std::env::current_exe().unwrap(),
+            Depth::Normal,
+            |attempt, event| {
+                if let MultiKiwiEvent::Session(event) = event
+                    && let SessionEvent::SliceState(s) = *event
+                {
+                    states.push((attempt, s.mode, s.phase, s.rf_epoch));
+                    if attempt == 2 && s.mode == Mode::Ft8 && s.phase == SlicePhase::Capturing {
+                        cancel.cancel();
+                    }
+                }
+            },
+        )
+        .unwrap();
+    drop(done);
+    guard.join().unwrap();
+    assert_eq!(stats.dropped_samples, 2400);
+    assert_eq!(stats.slots_decoded, 0);
+    for expected in [
+        (1, Mode::Cw, SlicePhase::CaptureEnded, 1),
+        (1, Mode::Ft8, SlicePhase::CaptureEnded, 3),
+        (2, Mode::Ft8, SlicePhase::Capturing, 4),
+    ] {
+        assert!(states.contains(&expected), "{states:?}");
+    }
 }
 
 #[test]

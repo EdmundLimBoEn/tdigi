@@ -134,12 +134,14 @@ configured slice name and decoding records in the existing bounded feed.
 Capture end is not a guarantee that queued slotted decoding has completed.
 Live CW may occupy at most 32 queued events; digital results have separate
 allowances of two complete slot batches per slice. Surplus records increment
-the per-slice `cwEventsDropped` or `digitalEventsDropped` counter. Pending slice
-state is coalesced to the latest phase per slice, while the exact gap and
-overflow counters are maintained independently. Neither capture nor decoding
-waits on live event capacity; replay is lossless. The CLI reports drop totals
-even if capture ends with an error. Availability is taken from the session
-slice states, not the external decoder path.
+the per-slice `cwEventsDropped` or `digitalEventsDropped` counter. Pending
+state coalesces to the latest phase per slice. Each accepted digital batch
+with RF context can also retain one earlier slice or VFO state in its
+original position. This keeps a gap from moving behind a late decode when
+the subscriber is busy. Gap and overflow counters remain independent.
+Neither capture nor decoding waits on live event capacity. Replay is
+lossless. The CLI reports drop totals even if capture ends with an error.
+The session slice states determine decoder availability.
 Slice names are unique within a session; the controller's session ID scopes
 that identity. There is no global source or radio singleton.
 

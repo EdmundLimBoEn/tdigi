@@ -238,9 +238,17 @@ Mock server, localhost only:
 The single-socket `KiwiIqSource` still stops on a refusal or disconnect. The
 additive `source::multi_kiwi::MultiKiwiSource` owns one to three `SlicePlan`s and
 runs a separate `Session` for each socket. It fans their decode events into one
-band session ID, with independent receiver IDs and reconnect epochs. Sample
-clocks and IQ blocks are never mixed. Each decoder's dial is its socket centre
-plus the configured offset; record audio offsets retain the absolute RF mapping.
+band session ID with independent receiver IDs. Sample clocks and IQ blocks
+are never mixed. Each decoder's dial is its socket centre plus the configured
+offset. Record audio offsets retain the absolute RF mapping.
+
+A single connection can span several periods of uninterrupted IQ. FT8, FT4
+and JS8Call slots keep the RF epoch in which they were captured. A gap
+advances that epoch even when the socket stays open. A late decode can
+still be displayed, but once the reporter has seen the new epoch it cannot
+add that older observation as a new spot. Continuous modes keep their own
+segment numbers. Use `run_with_attempt` for the connection attempt that
+produced an event, including a delayed event from an earlier connection.
 
 In Settings, choose **Add slice**, enter a second (optionally third) address and
 choose a mode. Public receivers should use one slot per receiver. Repeating a
