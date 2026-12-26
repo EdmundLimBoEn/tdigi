@@ -90,10 +90,9 @@ fn fake_reporter_with_sender(
         let t = seconds.load(Ordering::Relaxed);
         (Duration::from_secs(t), Some(BASE + t as u32))
     });
-    (
-        Reporter::with_sender(clock_fn, resolve, sender, MIN_INTERVAL, limit, false),
-        clock,
-    )
+    let reporter = Reporter::with_sender(clock_fn, resolve, sender, MIN_INTERVAL, limit, false);
+    reporter.set_session_live(true);
+    (reporter, clock)
 }
 
 fn advance(reporter: &Reporter, clock: &AtomicU64, sec: u64) {
@@ -241,6 +240,84 @@ fn worker_loopback_capture() {
     assert_eq!(reporter.status().queued, 0);
     reporter.configure(None).unwrap();
     assert!(!reporter.status().enabled);
+}
+
+#[test]
+fn configuring_a_receiver_does_not_start_a_live_session() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let reporter = Reporter::new(
+        Box::new(|| (Duration::ZERO, Some(BASE))),
+        Box::new(move || Ok(vec![address])),
+        MIN_INTERVAL,
+        2,
+        false,
+    );
+    reporter.configure(Some(receiver())).unwrap();
+    let capture = slice(0, Mode::Ft8, 14_074_000);
+    let record = event(0, decode("CQ W1AW FN31", BASE));
+    reporter.on_event(&capture);
+    reporter.on_event(&record);
+    assert_eq!(reporter.status().queued, 0);
+    reporter.set_session_live(true);
+    assert!(!reporter.status().eligible);
+    reporter.on_event(&record);
+    assert_eq!(reporter.status().queued, 0);
+    reporter.on_event(&capture);
+    reporter.on_event(&record);
+    assert_eq!(reporter.status().queued, 1);
+}
+
+#[test]
+fn session_boundaries_reject_late_events_but_preserve_pending_spots() {
+    let listener = socket();
+    let address = listener.local_addr().unwrap();
+    let (reporter, clock) = fake_reporter(Box::new(move || Ok(vec![address])), QUEUE_LIMIT);
+
+    // Opt in after the live slice has already started.
+    reporter.on_event(&slice(1, Mode::Ft8, 14_074_000));
+    reporter.configure(Some(receiver())).unwrap();
+    reporter.on_event(&event(1, decode("CQ W1AW FN31", BASE)));
+    reporter.set_session_live(false);
+    reporter.on_event(&event(1, decode("CQ W2ABC FN31", BASE)));
+    reporter.set_session_live(true);
+    reporter.on_event(&event(1, decode("CQ W3ABC FN31", BASE)));
+
+    reporter.clear_session();
+    reporter.on_event_parsed(&slice(2, Mode::Ft8, 14_074_000), None);
+    let late = decode("CQ W4ABC FN31", BASE);
+    let parsed = parse_message(&late.message);
+    reporter.on_event_parsed(&event(2, late), parsed.as_ref());
+    reporter.set_session_live(true);
+    reporter.on_event(&event(2, decode("CQ K1ABC FN42", BASE)));
+
+    // Reusing the same identifiers with a fresh epoch must work.
+    let SessionEvent::SliceState(mut state) = slice(0, Mode::Ft8, 14_074_000) else {
+        unreachable!()
+    };
+    reporter.on_event(&SessionEvent::SliceState(state.clone()));
+    assert!(reporter.status().eligible);
+    // A decoder can finish its last captured slot while the controller drains workers.
+    state.phase = SlicePhase::CaptureEnded;
+    reporter.on_event(&SessionEvent::SliceState(state));
+    assert!(!reporter.status().eligible);
+    reporter.on_event(&event(0, decode("CQ W5ABC FN31", BASE)));
+    reporter.clear_session();
+    reporter.on_event(&event(0, decode("CQ W6ABC FN31", BASE)));
+    advance(&reporter, &clock, 300);
+    let (packet, _) = receive(&listener);
+    let (expected, _) = wire::encode(
+        &receiver(),
+        [&spot("W1AW"), &spot("W5ABC")],
+        BASE + 300,
+        0,
+        domain(&packet),
+        true,
+    )
+    .unwrap();
+    assert_eq!(packet, expected);
+    assert_eq!(reporter.status().sent, 2);
+    assert_eq!(reporter.status().queued, 0);
 }
 
 #[test]
@@ -611,6 +688,8 @@ fn eligibility_tracks_current_live_digital_slices() {
     assert!(!reporter.status().eligible);
     reporter.clear_session();
     reporter.on_event(&slice(0, Mode::Ft8, 14_074_000));
+    assert!(!reporter.status().eligible);
+    reporter.set_session_live(true);
     assert!(!reporter.status().eligible);
 }
 

@@ -2295,6 +2295,7 @@ impl Controller {
                 cancel.cancel();
             }
             if inner.state.phase != Phase::Stopping {
+                inner.reporter.clear_session();
                 inner.state.phase = Phase::Stopping;
                 inner.state.sequence += 1;
             }
@@ -2671,6 +2672,65 @@ mod tests {
                     .contains("not a regular config file")
             );
         }
+    }
+
+    #[test]
+    fn stop_ends_reporter_eligibility_before_worker_exit() {
+        use tdigi_core::{decoder::Mode, session::SlicePhase};
+
+        let controller = Controller::default()
+            .with_settings_smoke(true)
+            .with_offline_reporter(true);
+        let mut settings = controller.settings_view().settings;
+        settings.station.call = "N1DQ".into();
+        settings.station.grid = "FN42".into();
+        controller.apply_settings(0, settings).unwrap();
+        let mut settings = controller.settings_view().settings;
+        settings.reporting.psk_reporter.enabled = true;
+        controller.apply_settings(1, settings).unwrap();
+
+        // Hold the session in Stopping without racing the supervisor's cleanup.
+        let cancel = Cancel::new();
+        let reporter = {
+            let mut inner = controller.0.lock().unwrap();
+            inner.cancel = Some(cancel.clone());
+            inner.state.session_id = 7;
+            inner.state.phase = Phase::Running;
+            inner.reporter.clone()
+        };
+        let slice = SessionEvent::SliceState(SliceState {
+            receiver_id: "default".into(),
+            session_id: 7,
+            rf_epoch: 0,
+            slice: "ft8".into(),
+            mode: Mode::Ft8,
+            phase: SlicePhase::Capturing,
+            dial_hz: 14_074_000,
+            offset_hz: Some(24_000),
+        });
+        reporter.set_session_live(true);
+        reporter.on_event(&slice);
+        let before = controller.settings_view();
+        assert!(before.reporter.eligible);
+
+        assert_eq!(controller.stop(6).phase, Phase::Running);
+        assert!(!cancel.is_cancelled());
+        assert!(controller.settings_view().reporter.eligible);
+
+        let stopped = controller.stop(7);
+        assert_eq!(stopped.phase, Phase::Stopping);
+        assert!(cancel.is_cancelled());
+        let after = controller.settings_view();
+        assert!(!after.reporter.eligible);
+        assert!(after.reporter.enabled);
+        assert_eq!(
+            after.settings.reporting.psk_reporter,
+            before.settings.reporting.psk_reporter
+        );
+
+        reporter.on_event(&slice);
+        assert!(!reporter.status().eligible);
+        assert_eq!(controller.stop(7).sequence, stopped.sequence);
     }
 
     #[test]
