@@ -101,6 +101,7 @@ Working wording for review. The control adapter is available to core callers.
 | `ic705.example.usage` | Usage: ic705-read PORT BAUD [RADIO_HEX]. Check USB SEND and keying in docs/RADIOS.md first. |
 | `ic705.example.reading` | IC-705 selected VFO: {frequency} Hz {mode} DATA {on/off} FIL{filter} |
 | `ic705.example.incomplete` | Incomplete IC-705 VFO settings. |
+| `ic705.identity` | The radio did not identify itself as an IC-705. Check the CI-V address. |
 | `ic705.address` | Choose a valid IC-705 CI-V address. |
 | `ic705.frequency` | Choose a frequency within the IC-705 receive bands. |
 | `ic705.vfo` | Choose the selected or unselected IC-705 VFO. |

@@ -98,7 +98,7 @@ even when the application requests it off at open.
 After checking those settings, use the read-only example to compare the
 selected VFO with the front panel. Set `CIV_PORT` to the serial port path
 and `CIV_BAUD` to the matching decimal baud rate. Leave the VFO unchanged
-during the two queries.
+until all three queries finish.
 
 ```sh
 cargo run --locked -p tdigi-core --example ic705-read -- "$CIV_PORT" "$CIV_BAUD"
@@ -107,17 +107,21 @@ cargo run --locked -p tdigi-core --example ic705-read -- "$CIV_PORT" "$CIV_BAUD"
 For a nondefault radio address, append its two hex digits without a
 `0x` prefix. A successful read prints a line such as
 `IC-705 selected VFO: 14074000 Hz USB DATA on FIL1`. The example sends
-only the mode and frequency queries. It does not change the dial or
-request PTT. It exits without printing a reading if either query fails.
+[the transceiver ID query](https://www.icomeurope.com/wp-content/uploads/2020/08/IC-705_ENG_CI-V_1_20200721.pdf#page=6)
+(`19 00`) first. It expects `A4` in the reply data even when the radio
+uses a custom address. This follows [Hamlib's model lookup](https://github.com/Hamlib/Hamlib/blob/ba5c3640c8b7873217517c6d4da6d0c1e0828883/rigs/icom/icom.c#L9731-L9749).
+It then reads mode and frequency. A failed check exits without printing
+a reading. No command changes the dial or requests PTT.
 
-For a single dial query from Rust, use `frequency()`.
+In Rust, `new_verified` checks the reported model. Use `new` only if the
+radio is already known and you need to skip the ID query.
 
 ```rust
 use tdigi_core::radio::{ic705::{ADDRESS, Ic705}, icom::SerialTransport};
 
 fn read_dial(port: &str, baud: u32) -> tdigi_core::Result<u64> {
     let serial = SerialTransport::open(port, baud)?;
-    Ic705::new(serial, ADDRESS)?.frequency()
+    Ic705::new_verified(serial, ADDRESS)?.frequency()
 }
 ```
 

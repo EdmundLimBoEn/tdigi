@@ -39,7 +39,7 @@ fn main() -> Result<()> {
     };
     validate_address(address)?;
     let serial = SerialTransport::open(port, baud.get())?;
-    let mut radio = Ic705::new(serial, address)?;
+    let mut radio = Ic705::new_verified(serial, address)?;
     let state = radio.receiver_state(&ReceiverId(SELECTED.into()))?;
     let (data, filter) = match (state.data_mode, state.filter) {
         (Some(DataMode::Off), Some(filter)) => ("off", filter),

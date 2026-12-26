@@ -100,7 +100,7 @@ fn frequency_command(prefix: &[u8], hz: u64) -> Result<Vec<u8>> {
     Ok(command)
 }
 
-/// Check the radio ID before opening a serial port or network connection.
+/// Check the configured CI-V address before opening a serial port or network connection.
 pub fn validate_address(address: u8) -> Result<()> {
     if address == civ::BROADCAST || address == civ::DEFAULT_CONTROLLER || address >= 0xfc {
         return Err("Choose a valid IC-705 CI-V address.".into());
@@ -119,11 +119,27 @@ pub struct Ic705<T: Transport> {
 }
 
 impl<T: Transport> Ic705<T> {
+    /// Validate the address without sending a command. Use [`Self::new_verified`]
+    /// to check the model reported by the radio as well.
     pub fn new(transport: T, address: u8) -> Result<Self> {
         validate_address(address)?;
         Ok(Self {
             bus: Bus::new(transport, address),
         })
+    }
+
+    /// Query the transceiver ID before returning a usable connection.
+    pub fn new_verified(transport: T, address: u8) -> Result<Self> {
+        let mut radio = Self::new(transport, address)?;
+        // 19 00 reports the model's original ID even on a custom bus address.
+        radio.bus.read_checked(&[0x19, 0x00], |bytes| match bytes {
+            [ADDRESS] => Ok(()),
+            [_] => Err(
+                "The radio did not identify itself as an IC-705. Check the CI-V address.".into(),
+            ),
+            _ => Err(BAD_REPLY.into()),
+        })?;
+        Ok(radio)
     }
 
     pub fn next_broadcast(&mut self) -> Option<Frame> {

@@ -55,6 +55,49 @@ fn echo_broadcast_other_devices_and_wrong_prefix_do_not_complete_a_read() {
 }
 
 #[test]
+fn model_query_uses_configured_address_and_checks_the_transceiver_id() {
+    let mut wire = Wire::default();
+    // Echo, another radio identifying itself as a 705, then the addressed radio.
+    wire.input.extend([0xfe, 0xfe, 0x94, 0xe0, 0x19, 0, 0xfd]);
+    wire.reply(&[0x19, 0, 0xa4]);
+    wire.input
+        .extend([0xfe, 0xfe, 0xe0, 0x94, 0x19, 0, 0xa4, 0xfd]);
+    wire.input
+        .extend([0xfe, 0xfe, 0xe0, 0x94, 3, 0, 0x40, 7, 0x14, 0, 0xfd]);
+
+    let mut radio = Ic705::new_verified(wire, 0x94).unwrap();
+    assert_eq!(radio.frequency().unwrap(), 14_074_000);
+    assert_eq!(
+        radio.bus.transport.requests,
+        [
+            vec![0xfe, 0xfe, 0x94, 0xe0, 0x19, 0, 0xfd],
+            vec![0xfe, 0xfe, 0x94, 0xe0, 0x03, 0xfd],
+        ]
+    );
+}
+
+#[test]
+fn model_query_requires_one_matching_id_from_the_requested_radio() {
+    for body in [
+        &[0x19, 0, 0xb2][..],
+        &[0x19, 0],
+        &[0x19, 0, 0xa4, 0],
+        &[0xfa],
+    ] {
+        let mut wire = Wire::default();
+        wire.reply(body);
+        wire.reply(&[0x19, 0, 0xa4]);
+        assert!(Ic705::new_verified(wire, 0xa4).is_err(), "{body:x?}");
+    }
+    let mut foreign = Wire::default();
+    foreign.reply(&[0x19, 0, 0xa4]);
+    foreign
+        .input
+        .extend([0xfe, 0xfe, 0xe0, 0xb2, 0x19, 0, 0xb2, 0xfd]);
+    assert!(Ic705::new_verified(foreign, 0xb2).is_err());
+}
+
+#[test]
 fn reads_selected_vfo_split_power_transmit_status_and_raw_meters() {
     let mut wire = Wire::default();
     wire.reply(&[0x26, 1, 3, 0, 3]);
