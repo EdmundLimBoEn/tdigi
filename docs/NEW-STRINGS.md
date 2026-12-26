@@ -220,7 +220,7 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `ic7760.invalid_settings` | Invalid radio connection settings. |
 | `ic7760.invalid_channels` | Two receiver mappings are invalid, duplicate, or outside the capture device. |
 | `ic7760.dual_watch_failed` | The rig did not confirm dual watch. |
-| `ic7760.multichannel_required` | A two-receiver configuration requires a multi-channel session owner. |
+| `ic7760.multichannel_required` | The single-receiver opener cannot capture both channels, including on stereo devices. |
 | `ic7760.control_failed` | The serial connection or CI-V command failed. |
 | `ic7760.use_radio_tuning` | Frequency and sample rate are controlled by the radio and input device. |
 | `ic7760.frequency_changed` | The rig's observed dial changed during setup or reception. |
@@ -611,7 +611,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `ic7760.invalid_channels` | Invalid input channels. Choose separate channels for each receiver. |
 | `ic7760.invalid_settings` | Invalid radio settings. Check the port, address and baud rate. |
 | `ic7760.main` | Main |
-| `ic7760.multichannel_required` | Dual Watch needs a multichannel input. Select another device. |
+| `ic7760.multichannel_required` | IC-7760 Dual Watch is unavailable here. Select Main or Sub. |
 | `ic7760.no_iq_controls` | IQ controls unavailable. Tune on the radio. |
 | `ic7760.option` | Icom IC-7760 |
 | `ic7760.port` | Serial port |

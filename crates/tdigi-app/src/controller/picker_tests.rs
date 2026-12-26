@@ -81,6 +81,98 @@ fn selected_source_and_band_are_persisted_atomically() {
     }));
 }
 
+const IC7760_MAIN: &str = "swl: true
+slices: [{name: cw, mode: CW, offset_hz: 0, decoder: cw}]
+source:
+  type: ic7760
+  port: fixture
+  virtual_port: a
+  baud: 19200
+  address: 178
+  ptt_method: cat
+  audio_device: stereo
+  audio_channel: 0
+  receiver: main
+  rate: 48000
+  freq_hz: 14030000
+";
+
+fn ic7760_dual_watch() -> String {
+    format!("{IC7760_MAIN}  secondary: {{receiver: sub, audio_channel: 1, freq_hz: 7030000}}\n")
+}
+
+#[test]
+fn dual_watch_import_preserves_the_saved_receiver_and_allows_single_receiver_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let yaml = temp.path().join("radio.yaml");
+    let controller = Controller::default().with_offline_reporter(true);
+    controller.configure_startup(path.clone());
+    let before = controller
+        .select_source(0, rtl("127.0.0.1:1234".into()))
+        .unwrap();
+    let saved = fs::read(&path).unwrap();
+    let import = || {
+        controller.select_source(
+            before.config_revision,
+            Selection::File {
+                config_path: yaml.clone(),
+            },
+        )
+    };
+
+    fs::write(&yaml, ic7760_dual_watch()).unwrap();
+    let result = import();
+    assert!(fs::read(&path).unwrap() == saved, "saved receiver changed");
+    let error = result.err().expect("desktop accepted Dual Watch");
+    assert_eq!(error.code, "Config");
+    for hint in ["Dual Watch", "Main", "Sub"] {
+        assert!(error.message.contains(hint), "{}", error.message);
+    }
+    let after = controller.snapshot();
+    assert_eq!(after.config_revision, before.config_revision);
+    assert_eq!(after.plan_revision, before.plan_revision);
+    assert_eq!(
+        serde_json::to_value(&after.requested).unwrap(),
+        serde_json::to_value(&before.requested).unwrap()
+    );
+
+    fs::write(&yaml, IC7760_MAIN).unwrap();
+    let selected = import().unwrap();
+    assert_eq!(selected.config_revision, before.config_revision + 1);
+    let requested = selected.requested.unwrap();
+    assert_eq!(requested.source, "ic7760");
+    assert_eq!(requested.dial_hz, 14_030_000);
+    let saved = SettingsFile::load(&path).unwrap().settings;
+    assert_eq!(saved.imported_config, Some(yaml));
+    assert!(matches!(
+        saved.source,
+        Some(tdigi_core::config::Source::Ic7760 {
+            receiver, audio_channel: 0, freq_hz: 14_030_000, secondary: None, ..
+        }) if receiver == "main"
+    ));
+}
+
+#[test]
+fn dual_watch_reload_preserves_the_external_file_and_active_plan() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let controller = Controller::default().with_offline_reporter(true);
+    controller.configure_startup(path.clone());
+    let before = controller
+        .select_source(0, rtl("127.0.0.1:1234".into()))
+        .unwrap();
+    let external = ic7760_dual_watch();
+    fs::write(&path, &external).unwrap();
+    let error = controller.reload_settings().unwrap_err();
+    assert!(error.message.contains("Dual Watch"), "{}", error.message);
+    assert_eq!(fs::read_to_string(&path).unwrap(), external);
+    let after = controller.snapshot();
+    assert_eq!(after.config_revision, before.config_revision);
+    assert_eq!(after.plan_revision, before.plan_revision);
+    assert_eq!(after.requested.as_ref().unwrap().source, "rtlTcp");
+}
+
 #[test]
 fn band_presets_decode_three_modes_on_the_same_receiver() {
     let controller = Controller::default();

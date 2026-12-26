@@ -233,17 +233,24 @@ pub fn validate_driver(source: &Source) -> Result<()> {
         .ok_or("Driver unavailable. Select another source.")?)(source)
 }
 
-#[cfg(feature = "audio-input")]
-fn open_ic7760(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+// The single-source entry point cannot deliver the second receiver,
+// even when the audio device has enough channels for Dual Watch.
+pub(crate) fn validate_single_ic7760(source: &Source) -> Result<()> {
     if matches!(
-        &source,
+        source,
         Source::Ic7760 {
             secondary: Some(_),
             ..
         }
     ) {
-        return Err("Dual Watch needs a multichannel input. Select another device.".into());
+        return Err("IC-7760 Dual Watch is unavailable here. Select Main or Sub.".into());
     }
+    Ok(())
+}
+
+#[cfg(feature = "audio-input")]
+fn open_ic7760(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+    validate_single_ic7760(&source)?;
     let mut channels = open_ic7760_channels(source, cancel)?;
     Ok(channels.remove(0).1)
 }

@@ -673,7 +673,8 @@ pub fn validate_desktop(config: &Config) -> Result<()> {
     if matches!(config.source, Source::Soapy { .. }) {
         return Err(NO_SOAPY.into());
     }
-    validate(config, config.source.is_live())
+    validate(config, config.source.is_live())?;
+    crate::radio::registry::validate_single_ic7760(&config.source)
 }
 
 pub fn open_source(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
@@ -693,12 +694,17 @@ mod tests {
         let mut dual = base.clone();
         dual["secondary"] =
             serde_json::json!({"receiver":"sub", "audio_channel":1, "freq_hz":7074000});
-        assert!(
-            serde_json::from_value::<Source>(dual.clone())
-                .unwrap()
-                .validate_settings()
-                .is_ok()
-        );
+        let slices = vec![Slice {
+            name: "main".into(),
+            mode: Mode::Ft8,
+            decoder: "jt9".into(),
+            offset_hz: 0,
+        }];
+        let mut config = Config::new(serde_json::from_value(dual.clone()).unwrap(), slices);
+        validate(&config, true).unwrap();
+        assert!(validate_desktop(&config).is_err());
+        config.source = old;
+        validate_desktop(&config).unwrap();
         for invalid in [
             serde_json::json!({"receiver":"main", "audio_channel":1, "freq_hz":7074000}),
             serde_json::json!({"receiver":"sub", "audio_channel":0, "freq_hz":7074000}),
