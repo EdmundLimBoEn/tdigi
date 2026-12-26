@@ -95,12 +95,21 @@ enum Record<'a> {
     },
 }
 
+#[derive(Serialize)]
+struct Row<'a> {
+    #[serde(flatten)]
+    record: Record<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rf_epoch: Option<u64>,
+}
+
 pub(super) fn write(
     writer: &mut impl Write,
     record: &ReceiveRecord,
     dx: Option<&DxInfo>,
+    rf_epoch: Option<u64>,
 ) -> io::Result<()> {
-    let row = match record {
+    let record = match record {
         ReceiveRecord::Digital(d) => Record::Digital {
             fields: Fields::new(
                 d.slot_utc,
@@ -154,7 +163,7 @@ pub(super) fn write(
             fragment_index: t.event.fragment_index,
         },
     };
-    let mut line = serde_json::to_vec(&row)?;
+    let mut line = serde_json::to_vec(&Row { record, rf_epoch })?;
     line.push(b'\n');
     writer.write_all(&line)?;
     writer.flush()
@@ -202,8 +211,8 @@ mod tests {
                 text: "\"\\\r\n\t\0CQ".into(),
             },
         });
-        write(&mut output, &cw, None).unwrap();
-        write(&mut output, &text, None).unwrap();
+        write(&mut output, &cw, None, Some(3)).unwrap();
+        write(&mut output, &text, None, None).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.ends_with('\n'));
         let rows: Vec<Value> = output
@@ -218,7 +227,7 @@ mod tests {
                     "mark_start_utc": "2026-12-04T11:59:59.75Z", "mode": "CW", "slice": "key",
                     "dial_hz": 14039300, "df_hz": 701, "rf_hz": 14040001,
                     "provenance": "live", "message": " ", "tone_hz": 700.75,
-                    "wpm": 20.25, "confidence": 0.875, "segment": 9
+                    "wpm": 20.25, "confidence": 0.875, "segment": 9, "rf_epoch": 3
                 }),
                 json!({
                     "kind": "text", "utc": "2026-12-04T12:00:00.123456789Z",

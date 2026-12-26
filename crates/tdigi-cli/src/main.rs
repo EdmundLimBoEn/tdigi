@@ -234,22 +234,26 @@ impl<'a, W: Write> DecodeOutput<'a, W> {
     }
 
     fn kiwi_session(&mut self, event: SessionEvent) {
-        if let SessionEvent::DecodeInEpoch { record, .. } | SessionEvent::Decode(record) = event {
-            self.receive(record);
+        match event {
+            SessionEvent::DecodeInEpoch { record, context } => {
+                self.receive(record, Some(context.rf_epoch))
+            }
+            SessionEvent::Decode(record) => self.receive(record, None),
+            _ => {}
         }
     }
 
-    fn receive(&mut self, record: ReceiveRecord) {
+    fn receive(&mut self, record: ReceiveRecord, rf_epoch: Option<u64>) {
         // Cancellation can leave queued records behind a partially written line.
         if self.error.is_none()
-            && let Err(error) = self.write_record(&record)
+            && let Err(error) = self.write_record(&record, rf_epoch)
         {
             self.error = Some(error);
             self.cancel.cancel();
         }
     }
 
-    fn write_record(&mut self, record: &ReceiveRecord) -> io::Result<()> {
+    fn write_record(&mut self, record: &ReceiveRecord, rf_epoch: Option<u64>) -> io::Result<()> {
         let dx = match (self.dx, record) {
             (Some((countries, grid)), ReceiveRecord::Digital(decode)) => lookup_dx(
                 &decode.message,
@@ -260,7 +264,7 @@ impl<'a, W: Write> DecodeOutput<'a, W> {
             _ => None,
         };
         if matches!(self.format, OutputFormat::Jsonl) {
-            return jsonl::write(&mut self.writer, record, dx.as_ref());
+            return jsonl::write(&mut self.writer, record, dx.as_ref(), rf_epoch);
         }
         let suffix = if self.dx.is_some() && matches!(record, ReceiveRecord::Digital(_)) {
             dx_suffix(dx.as_ref())
@@ -567,7 +571,7 @@ fn run(cli: Cli) -> Result<()> {
             let progress = session.progress();
             let result = session.run_received(
                 &cancel,
-                |record| output.receive(record),
+                |record| output.receive(record, None),
                 |diagnostic| diagnostic!("warning: {diagnostic}"),
                 None,
             );
@@ -663,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn jsonl_multi_kiwi_keeps_the_slice_and_omits_receiver_context() {
+    fn jsonl_multi_kiwi_keeps_the_slice_and_epoch_without_receiver_details() {
         let render = |jsonl| {
             let cancel = Cancel::new();
             let mut bytes = Vec::new();
@@ -686,7 +690,7 @@ mod tests {
             serde_json::from_str::<Value>(&render(true)).unwrap(),
             json!({
                 "kind": "digital", "utc": "2026-12-04T12:00:07.5Z", "mode": "FT4",
-                "slice": "kiwi2-RX \"B\"", "dial_hz": 14080000, "df_hz": 1500,
+                "slice": "kiwi2-RX \"B\"", "rf_epoch": 2, "dial_hz": 14080000, "df_hz": 1500,
                 "rf_hz": 14081500, "provenance": "live", "message": "CQ K2ABC FN31",
                 "snr_db": -12, "dt_s": -0.2, "low_confidence": true
             })
@@ -700,13 +704,19 @@ mod tests {
         };
         let mut bytes = Vec::new();
         decode.dial_hz = i64::MAX;
-        jsonl::write(&mut bytes, &ReceiveRecord::Digital(decode.clone()), None).unwrap();
+        jsonl::write(
+            &mut bytes,
+            &ReceiveRecord::Digital(decode.clone()),
+            None,
+            None,
+        )
+        .unwrap();
         let row: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(row.get("rf_hz"), Some(&Value::Null));
 
         decode.slot_utc = time::Date::MIN.midnight().assume_utc();
         let len = bytes.len();
-        assert!(jsonl::write(&mut bytes, &ReceiveRecord::Digital(decode), None).is_err());
+        assert!(jsonl::write(&mut bytes, &ReceiveRecord::Digital(decode), None, None).is_err());
         assert_eq!(bytes.len(), len);
     }
 
@@ -728,9 +738,9 @@ mod tests {
         }
         let cancel = Cancel::new();
         let mut output = DecodeOutput::new(ShortWrite(0), &cancel, true, false, None);
-        output.receive(kiwi_decode());
+        output.receive(kiwi_decode(), None);
         assert!(cancel.is_cancelled());
-        output.receive(kiwi_decode());
+        output.receive(kiwi_decode(), None);
         assert_eq!(output.writer.0, 2);
         let error = output.finish(Ok(SessionStats::default())).unwrap_err();
         assert_eq!(
