@@ -206,6 +206,7 @@ fn listen_off_or_mute_while_the_last_decoder_is_running_discards_audio() {
         let (release_sink, held) = mpsc::channel();
         let (drained, output) = mpsc::channel();
         let (release_decoder, gate) = mpsc::channel();
+        let mut drained_before_join = None;
         let mut next = Some(IqBlock {
             first_index: 0,
             samples: tone(),
@@ -251,6 +252,7 @@ fn listen_off_or_mute_while_the_last_decoder_is_running_discards_audio() {
                 {
                     control.listen_at(2, enabled, VfoPlan { volume, ..plan }, 0, None);
                     release_sink.send(()).unwrap();
+                    drained_before_join = output.recv_timeout(TIMEOUT).ok();
                     release_decoder.send(()).unwrap();
                 }
             },
@@ -274,8 +276,8 @@ fn listen_off_or_mute_while_the_last_decoder_is_running_discards_audio() {
             assert!(errors.is_empty(), "{errors:?}");
         }
         assert_eq!(
-            output.try_recv().unwrap(),
-            (0, 0.0),
+            drained_before_join,
+            Some((0, 0.0)),
             "{end:?}, enabled={enabled}"
         );
         assert!(output.try_recv().is_err());
