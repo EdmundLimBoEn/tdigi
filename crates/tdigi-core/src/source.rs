@@ -73,6 +73,10 @@ pub trait IqSource: Send {
     fn is_audio(&self) -> bool {
         false
     }
+    /// A terminal producer failure can precede the next read error.
+    fn capture_loss(&self) -> Option<crate::CaptureLoss> {
+        None
+    }
     fn ptt_provider(&self) -> Option<Arc<dyn crate::radio::interfaces::PttProvider>> {
         None
     }

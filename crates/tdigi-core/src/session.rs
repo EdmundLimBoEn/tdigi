@@ -811,9 +811,47 @@ struct PreparedBand {
     slices: DecoderSlices,
 }
 
+/// Tracks continuous capture with at least one active slice, independently of event delivery.
+#[derive(Clone, Default)]
+pub struct CaptureWatch(Arc<Mutex<Option<Cancel>>>);
+
+impl CaptureWatch {
+    /// A fresh child of the current segment. Recovery never revives an old child.
+    pub fn current(&self) -> Option<Cancel> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|cancel| !cancel.is_cancelled())
+            .map(Cancel::child)
+    }
+
+    fn begin(
+        &self,
+        parent: &Cancel,
+        decoding: bool,
+        loss: Option<crate::CaptureLoss>,
+    ) -> CaptureSegment {
+        // A driver can fail while this thread is blocked in a read or a dial
+        // check. Revoke transmit permission without cancelling error delivery.
+        let cancel = parent.child_with_capture_loss(loss);
+        *self.0.lock().unwrap() = decoding.then(|| cancel.clone());
+        CaptureSegment(cancel)
+    }
+}
+
+struct CaptureSegment(Cancel);
+
+impl Drop for CaptureSegment {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// A single-use decoding session. Running it consumes the source and DSP state.
 pub struct Session {
     progress: Arc<SessionProgress>,
+    pub(crate) capture: CaptureWatch,
     source: Box<dyn IqSource>,
     jt9: std::path::PathBuf,
     depth: Depth,
@@ -858,6 +896,7 @@ impl Session {
         let slices = Self::build_slices(source.info(), slices, jt9, depth)?;
         Ok(Self {
             progress,
+            capture: CaptureWatch::default(),
             source,
             jt9: jt9.into(),
             depth,
@@ -922,6 +961,10 @@ impl Session {
     /// May be polled while capture or decoding is in flight, and after failure.
     pub fn progress(&self) -> Arc<SessionProgress> {
         Arc::clone(&self.progress)
+    }
+
+    pub fn capture_watch(&self) -> CaptureWatch {
+        self.capture.clone()
     }
 
     pub fn run(self, cancel: &Cancel, consume: impl FnMut(Decode)) -> Result<SessionStats> {
@@ -1019,6 +1062,7 @@ impl Session {
         });
         let Self {
             progress,
+            capture: capture_watch,
             mut source,
             jt9,
             depth,
@@ -1053,6 +1097,7 @@ impl Session {
                         slices,
                         (&jt9, depth),
                         cancel,
+                        &capture_watch,
                         &capture_tx,
                         &mut observer,
                         &mut monitor,
@@ -1120,6 +1165,7 @@ impl Session {
         slices: Vec<(SliceCapture, Option<SlotBackend>)>,
         (jt9, depth): (&Path, Depth),
         cancel: &Cancel,
+        capture: &CaptureWatch,
         capture_tx: &EventSender<'_>,
         observer: &mut Option<&mut SpectrumObserver<'_>>,
         monitor: &mut Option<monitor::Runtime>,
@@ -1228,7 +1274,7 @@ impl Session {
                         .map(|_| Spectrum::new(source.info().rate_hz))
                 };
                 let mut reanchor = false;
-                let mut capturing = false;
+                let mut segment = None;
                 let mut segment_first = 0;
                 while !cancel.is_cancelled() {
                     if let Some(runtime) = monitor.as_mut()
@@ -1264,6 +1310,7 @@ impl Session {
                                 runtime.reject_band(error.to_string(), capture_tx)?;
                             }
                             Ok(prepared) => {
+                                drop(segment);
                                 runtime.begin_band(request.center_hz, capture_tx)?;
                                 for (slice, queue) in slices.iter_mut().zip(&queues) {
                                     slice.rf_epoch = runtime.state.rf_epoch;
@@ -1285,9 +1332,11 @@ impl Session {
                     }
                     if let Some(monitor) = monitor.as_mut()
                         && let Some(provenance) =
-                            monitor.commands(source, &footprints, cancel, capture_tx, |epoch| {
+                            monitor.commands(source, &footprints, cancel, capture_tx, |vfo| {
+                                segment = None;
+                                vfo.gap(capture_tx)?;
                                 for slice in &mut slices {
-                                    slice.rf_epoch = epoch;
+                                    slice.rf_epoch = vfo.state.rf_epoch;
                                     capture_tx.send(slice.state(SlicePhase::Gap))?;
                                 }
                                 Ok(())
@@ -1310,7 +1359,6 @@ impl Session {
                             slice.rf_epoch = monitor.state.rf_epoch;
                         }
                         reanchor = true;
-                        capturing = false;
                     }
                     match source.read_next(cancel)? {
                         ReadOutcome::Block(mut block) => {
@@ -1325,11 +1373,13 @@ impl Session {
                                 segment_first = block.first_index;
                                 reanchor = false;
                             }
-                            if !capturing {
+                            if segment.is_none() && !block.samples.is_empty() {
+                                let decoding = slices.iter().any(|slice| slice.paused.is_none());
+                                segment =
+                                    Some(capture.begin(cancel, decoding, source.capture_loss()));
                                 for slice in &slices {
                                     capture_tx.send(slice.state(SlicePhase::Capturing))?;
                                 }
-                                capturing = true;
                             }
                             block.first_index = block
                                 .first_index
@@ -1366,7 +1416,7 @@ impl Session {
                             missing_samples,
                         } => {
                             reanchor = true;
-                            capturing = false;
+                            segment = None;
                             if let Some(monitor) = monitor.as_mut() {
                                 monitor.gap(capture_tx)?;
                                 for slice in &mut slices {
@@ -1398,6 +1448,7 @@ impl Session {
                         ReadOutcome::End => break,
                     }
                 }
+                drop(segment);
                 if !cancel.is_cancelled() && !reanchor {
                     for (slice, queue) in slices.iter_mut().zip(&queues) {
                         if slice.paused.is_some() {

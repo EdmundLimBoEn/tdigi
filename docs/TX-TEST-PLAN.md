@@ -15,6 +15,19 @@ not provide transmission, PTT control, or the safety controls in this plan.
    frequency, and transmit audio offset. Synchronize the computer clock to UTC.
 6. Keep transmit disabled. Listen first and verify that receive decoding works.
 
+## Capture loss before transmit
+
+Use the simulator to check CAT, RTS and DTR. Pause receive audio callbacks
+with older samples still queued. Start pre-key about 4.82 seconds into
+the pause. Return a valid CI-V timer reply at 5.06 seconds, within the
+500 ms transport budget. Check that only PTT OFF is sent. Repeat with
+continuous zero-valued samples and the same reply timing. Expect PTT ON
+followed by OFF in this control.
+
+After a five-second interruption the native audio stream loses transmit
+permission until capture restarts. This guard checks callback progress.
+It cannot detect a fault that continues to deliver plausible samples.
+
 ## Dummy-load checks
 
 Record the radio, OS, TDIGI revision, selected audio and PTT devices, power,

@@ -40,6 +40,10 @@ pub struct AudioBlock {
 
 pub trait AudioSource: Send {
     fn rate_hz(&self) -> u32;
+    /// Return the producer's permanent loss signal, if capture runs asynchronously.
+    fn capture_loss(&self) -> Option<crate::CaptureLoss> {
+        None
+    }
     fn read_audio(&mut self, cancel: &Cancel) -> Result<Option<AudioBlock>>;
 }
 
@@ -146,6 +150,16 @@ pub trait PttControl: Send + Sync {
     fn kind(&self) -> PttKind;
     fn prepare_key(&self) -> Result<PttPermit>;
     fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()>;
+
+    /// Drivers with blocking preparation must recheck cancellation and the
+    /// permit after that work, immediately before asserting PTT.
+    fn key_with_cancel(&self, permit: PttPermit, deadline: Instant, cancel: &Cancel) -> Result<()> {
+        if cancel.is_cancelled() {
+            return Err("transmit cancelled".into());
+        }
+        self.key(permit, deadline)
+    }
+
     fn release(&self, deadline: Instant) -> Result<()>;
 }
 
