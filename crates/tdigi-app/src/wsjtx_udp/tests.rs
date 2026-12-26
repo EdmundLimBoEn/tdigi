@@ -591,6 +591,37 @@ fn overdue_heartbeat_reaches_quiet_receiver_without_starving_the_queue() {
 }
 
 #[test]
+fn reverting_a_queued_edit_leaves_room_for_the_last_contact() {
+    let mut station = config(target());
+    let mut pending = Outbox {
+        config: Some(station.clone()),
+        ..Outbox::default()
+    };
+    for _ in 0..QUEUE - 3 {
+        pending
+            .push(Command::slice("ft8".into(), 14_074_000, Mode::Ft8))
+            .unwrap();
+    }
+    station.de_call = "K1OLD".into();
+    let mut draft = station.clone();
+    draft.de_call = "K1NEW".into();
+    for change in [
+        Command::Configure(Some(station.clone())),
+        Command::Begin(true),
+        Command::Configure(Some(draft)),
+        Command::Configure(Some(station)),
+    ] {
+        pending.push(change).unwrap();
+    }
+    pending.push(Command::Logged(Box::new(qso()))).unwrap();
+    assert_eq!(pending.status.dropped, 0);
+    assert_eq!(
+        pending.push(Command::Logged(Box::new(qso()))),
+        Err(QUEUE_FULL)
+    );
+}
+
+#[test]
 fn delayed_station_edits_do_not_relabel_receivers_across_sessions() {
     for boundary in [Command::End, Command::Begin(false), Command::Begin(true)] {
         let listener = UdpSocket::bind("127.0.0.1:0").unwrap();

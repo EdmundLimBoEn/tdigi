@@ -419,17 +419,25 @@ impl Outbox {
     // receivers use their own settings. With no intervening data, only
     // the latest boundary matters, even behind a full queue.
     fn queue_control(&mut self, command: Command) {
-        let configuring = matches!(command, Command::Configure(_));
-        for queued in self.commands.iter_mut().rev() {
-            let replace = match queued {
-                Command::Configure(_) => configuring,
-                Command::Begin(_) | Command::End if !configuring => true,
-                _ => break,
-            };
-            if replace {
-                *queued = command;
+        if let Command::Configure(next) = &command {
+            if matches!(self.commands.back(), Some(Command::Configure(_))) {
+                self.commands.pop_back();
+            }
+            // Reverting a draft need not consume a second slot after the boundary.
+            let mut tail = self.commands.iter().rev();
+            if matches!(tail.next(), Some(Command::Begin(_) | Command::End))
+                && matches!(tail.next(), Some(Command::Configure(previous)) if previous == next)
+            {
                 return;
             }
+        } else if let Some(boundary @ (Command::Begin(_) | Command::End)) = self
+            .commands
+            .iter_mut()
+            .rev()
+            .find(|item| !matches!(item, Command::Configure(_)))
+        {
+            *boundary = command;
+            return;
         }
         self.commands.push_back(command);
     }
