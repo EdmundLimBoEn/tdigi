@@ -182,6 +182,9 @@ impl TxSession {
         }
         let message = StandardMessage::parse(text)
             .map_err(|_| tdigi_core::transmit::text::INVALID_MESSAGE)?;
+        if message.sender() != settings.station.call {
+            return Err(tdigi_core::transmit::text::SENDER_MISMATCH.into());
+        }
         let (id, cancel) =
             {
                 let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
@@ -700,6 +703,54 @@ mod tests {
         session.stop().unwrap();
         assert_eq!(session.status().state, tdigi_core::transmit::text::STOPPED);
         assert!(!session.status().active);
+    }
+
+    #[test]
+    fn queue_checks_the_sender_against_my_call_before_requiring_an_arm() {
+        use tdigi_core::transmit::text;
+
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let mut settings = Settings::default();
+        settings.transmit.enabled = true;
+        settings.transmit.output_device = "default".into();
+        settings.transmit.ptt = Some(TransmitPtt::Rigctld {
+            address: "127.0.0.1:4532".into(),
+        });
+
+        // Leave the session unarmed so even a matching message cannot launch a worker.
+        for (my_call, message, expected) in [
+            ("K0EDL", "K0EDL K1ABC -12", text::SENDER_MISMATCH),
+            ("K0EDL", "cq dx k1abc fn42", text::SENDER_MISMATCH),
+            ("K0EDL", "CQ 123 K1ABC", text::SENDER_MISMATCH),
+            ("K0EDL", "CQ K0EDL/P", text::SENDER_MISMATCH),
+            ("K0EDL/P", "CQ K0EDL OJ11", text::SENDER_MISMATCH),
+            ("K0EDL/P", "CQ K0EDL/R", text::SENDER_MISMATCH),
+            ("K1ABC", "K0EDL K1ABC -12", text::ARM_REQUIRED),
+            (" k0edl ", "K1ABC K0EDL -12", text::ARM_REQUIRED),
+            ("K0EDL", "K1ABC/P K0EDL OJ11", text::ARM_REQUIRED),
+            ("K0EDL", " cq  dx k0edl oj11 ", text::ARM_REQUIRED),
+            ("K0EDL/P", "CQ 123 k0edl/p oj11", text::ARM_REQUIRED),
+            (" k0edl/r ", "K1ABC K0EDL/R RR73", text::ARM_REQUIRED),
+            ("K0EDL", "CQ K1ABC -12", text::INVALID_MESSAGE),
+            ("K0EDL", "CQ K0EDL\n", text::INVALID_MESSAGE),
+        ] {
+            settings.station.call = my_call.into();
+            for mode in [Mode::Ft8, Mode::Ft4] {
+                let error = session
+                    .queue(
+                        context(settings.clone()),
+                        mode,
+                        message,
+                        session.stop_epoch(),
+                    )
+                    .unwrap_err()
+                    .to_string();
+                assert_eq!(error, expected, "{mode:?} {my_call:?} {message:?}");
+                assert!(text::is_transmit_message(&error));
+                assert!(!session.status().active);
+            }
+        }
     }
 
     #[test]

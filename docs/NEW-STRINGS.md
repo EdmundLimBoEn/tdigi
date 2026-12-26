@@ -27,6 +27,7 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core
 | `tx.ptt_unavailable` | PTT unavailable. Check the PTT settings. | The selected PTT backend is not available. |
 | `tx.unsupported_mode` | This mode cannot transmit. | The requested mode has no transmit encoder. |
 | `tx.invalid_message` | This message cannot be sent in this mode. | The message cannot be encoded as a supported standard message. |
+| `tx.sender_mismatch` | The sending callsign must match My Call in Station Details. | The desktop Send command rejected a different sender or a mismatched /P or /R suffix. |
 | `tx.preparing` | Preparing transmission | The application is preparing a transmission. |
 | `tx.failed` | Transmission failed. | The transmission failed before completion. |
 | `tx.scheduled` | Waiting for the next slot | A transmission is waiting for its UTC slot. |
