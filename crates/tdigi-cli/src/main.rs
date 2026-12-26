@@ -26,6 +26,7 @@ mod listen_wav;
 mod lookup_awards;
 mod plan;
 mod spectrum;
+mod waterfall;
 
 #[derive(Parser)]
 #[command(
@@ -101,6 +102,8 @@ enum M1 {
     },
     /// Check the JS8 WAV decoder and text helper without reading IQ or opening a receiver
     CheckJs8,
+    /// Save a full-band IQ waterfall as a grayscale PGM, oldest row first
+    Waterfall(waterfall::Waterfall),
     /// Export peak levels for each spectrum bin in an IQ recording as CSV
     Spectrum(spectrum::Options),
     /// Demodulate an IQ file to a 48 kHz mono float WAV
@@ -753,7 +756,7 @@ fn openhpsdr_tx(
 }
 
 fn check_js8() -> Result<()> {
-    let (decoder, text) = check_decoder(tdigi_core::js8::check_helpers)?;
+    let (decoder, text) = run_interruptible(tdigi_core::js8::check_helpers)?;
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "js8 (Normal reference frame): {decoder:?}")?;
     writeln!(
@@ -763,11 +766,11 @@ fn check_js8() -> Result<()> {
     Ok(())
 }
 
-fn check_decoder<T>(probe: impl FnOnce(&Cancel) -> Result<T>) -> Result<T> {
+fn run_interruptible<T>(operation: impl FnOnce(&Cancel) -> Result<T>) -> Result<T> {
     use std::sync::{Arc, Mutex};
 
-    // Helpers run in their own process group. Give the probe time to reap
-    // them first, then keep Ctrl-C effective even if output is blocked.
+    // Let the operation reap helpers or discard temporary output before exiting.
+    // Ctrl-C must also work if subsequent writes to a pipe are blocked.
     let cancel = Cancel::new();
     let active = Arc::new(Mutex::new(Some(cancel.clone())));
     let interrupt = active.clone();
@@ -775,7 +778,7 @@ fn check_decoder<T>(probe: impl FnOnce(&Cancel) -> Result<T>) -> Result<T> {
         Some(token) => token.cancel(),
         None => std::process::exit(130),
     })?;
-    let result = probe(&cancel);
+    let result = operation(&cancel);
     *active.lock().unwrap() = None;
     if cancel.is_cancelled() {
         std::process::exit(130);
@@ -929,8 +932,9 @@ fn run(cli: Cli) -> Result<()> {
 fn receive(command: M1, cancel: Cancel) -> Result<()> {
     let common = match &command {
         M1::CheckJt9 { jt9 } => {
-            let path =
-                check_decoder(|cancel| tdigi_core::decoder::Jt9Backend::check_launch(jt9, cancel))?;
+            let path = run_interruptible(|cancel| {
+                tdigi_core::decoder::Jt9Backend::check_launch(jt9, cancel)
+            })?;
             writeln!(
                 std::io::stdout().lock(),
                 "jt9 --help succeeded for {path:?}"
@@ -938,6 +942,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
             return Ok(());
         }
         M1::CheckJs8 => return check_js8(),
+        M1::Waterfall(args) => return run_interruptible(|cancel| args.export(cancel)),
         M1::Spectrum(args) => return args.run(),
         M1::ListenWav(args) => return args.run(),
         M1::WorkingFrequencies { config } => return working_frequencies(config),
@@ -1197,6 +1202,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
         }
         M1::CheckJt9 { .. }
         | M1::CheckJs8
+        | M1::Waterfall(_)
         | M1::Spectrum(_)
         | M1::ListenWav(_)
         | M1::LookupAwards(_)
