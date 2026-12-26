@@ -14,6 +14,8 @@ tdigi-core = { path = "../tdigi-core" }
 clap = { version = "4.6", features = ["derive"] }
 time.workspace = true
 ctrlc = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [features]
 soapy = ["tdigi-core/soapy"]

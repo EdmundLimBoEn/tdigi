@@ -773,3 +773,18 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |
+
+## CLI JSON Lines
+
+| Key | Exact text or public field names | Context |
+| --- | --- | --- |
+| `cli.jsonl` | `--jsonl` | Optional output format for `m1 replay` and `m1 live`. |
+| `cli.jsonl_help` | Write one JSON object per digital decode, CW character or text fragment to stdout | Help for both commands. |
+| `cli.jsonl_record` | `kind`, `utc`, `slice`, `mode`, `dial_hz`, `df_hz`, `rf_hz`, `provenance`, `message` | Kinds are `digital`, `cw`, `text`. Provenance is `live` or `replay`. |
+| `cli.jsonl_epoch` | `rf_epoch` | Connection attempt on multi-Kiwi records. |
+| `cli.jsonl_digital` | `snr_db`, `dt_s`, `low_confidence`, `profile`, `partial` | JS8Call profiles are `Normal`, `Fast`, `Turbo`, `Slow`. Partial status depends on assembly metadata. |
+| `cli.jsonl_cw` | `segment`, `mark_start_utc`, `tone_hz`, `wpm`, `confidence` | CW characters and word spaces. |
+| `cli.jsonl_text` | `profile`, `segment`, `fragment_index` | Text profiles are `45.45 baud`, `31.25 baud`, `8/500`, `16/500`. |
+| `cli.jsonl_dx` | `dx`, `call`, `dxcc`, `prefix`, `distance_km`, `bearing_deg`, `approx` | Nested digital fields for a successful `--dx-info` lookup. |
+| `cli.decode_output_error` | `Could not write decoded output:` | Followed by the output error on stderr. A closed pipe stops reception quietly. |
+| `cli.jsonl_utc_error` | Decode timestamp is outside the RFC 3339 range | A record timestamp could not be written as UTC. |
