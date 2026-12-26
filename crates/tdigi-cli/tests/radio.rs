@@ -8,7 +8,7 @@ struct Radio {
 impl Radio {
     fn new() -> Self {
         Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: tempfile::Builder::new().suffix("so").tempdir().unwrap(),
         }
     }
 

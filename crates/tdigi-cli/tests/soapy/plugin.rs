@@ -2,7 +2,9 @@ use std::{env, ffi::OsStr, path::Path, process::Command};
 
 pub fn command(dir: &Path, program: impl AsRef<OsStr>) -> Command {
     let mut child = Command::new(program);
-    let plugins = env::join_paths([dir]).expect("fixture directory must be a single plugin path");
+    // SoapySDR 0.8 treats paths ending in "so" as files, even without a dot.
+    let plugins =
+        env::join_paths([dir.join(".")]).expect("fixture directory must be a single plugin path");
     child
         .env("TDIGI_TEST_SOAPY_DIR", dir)
         .env("SOAPY_SDR_ROOT", dir)
