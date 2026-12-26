@@ -51,6 +51,16 @@ pub struct AwardIndex {
     band_modes: HashMap<(u16, String, String), bool>,
 }
 
+mod lookup;
+
+fn valid_source_name(source: &str) -> bool {
+    !source.is_empty()
+        && source.len() <= 32
+        && source
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
 impl AwardStore {
     /// False until an ADIF import or source replacement has been saved.
     pub fn is_initialized(&self) -> bool {
@@ -135,13 +145,7 @@ impl AwardStore {
         source: &str,
         incoming: impl IntoIterator<Item = Qso>,
     ) -> crate::Result<usize> {
-        if source.is_empty()
-            || source == "adif"
-            || source.len() > 32
-            || !source
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-        {
+        if source == "adif" || !valid_source_name(source) {
             return Err("invalid award source".into());
         }
         let mut staged = self.clone();
@@ -235,16 +239,6 @@ impl AwardIndex {
 }
 
 impl Qso {
-    fn key(&self) -> (String, String, String, String, String) {
-        (
-            self.call.clone(),
-            self.date.clone(),
-            self.time.clone(),
-            self.band.clone(),
-            self.mode.clone(),
-        )
-    }
-
     fn normalize(&mut self) -> crate::Result<()> {
         self.call = self.call.trim().to_ascii_uppercase();
         self.band = self.band.trim().to_ascii_uppercase();
@@ -294,6 +288,14 @@ impl Qso {
             return Err("invalid QSO".into());
         }
         Ok(())
+    }
+
+    fn key_parts(&self) -> [&str; 5] {
+        [&self.call, &self.date, &self.time, &self.band, &self.mode]
+    }
+
+    fn key(&self) -> [String; 5] {
+        self.key_parts().map(str::to_owned)
     }
 }
 
