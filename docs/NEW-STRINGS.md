@@ -66,6 +66,7 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-app/
 | `wsjtx.invalid_client_id` | WSJT-X UDP client ID: expected 1 to 32 characters | Backend client ID check. |
 | `wsjtx.invalid_ttl` | WSJT-X UDP multicast TTL: expected 1 to 255 | Backend TTL check. |
 | `wsjtx.output_off` | WSJT-X UDP output is off | `wsjtx_log_qso` called while output is disabled. |
+| `wsjtx.queue_full` | WSJT-X UDP queue is full. Try logging the contact again. | A logged contact could not be queued. |
 | `wsjtx.start_failed` | WSJT-X UDP output could not start | Worker thread could not be created. |
 | `wsjtx.qso_invalid_text` | Logged QSO: invalid text field | Logged contact has an over-long or control-character field. |
 | `wsjtx.qso_invalid_call` | Logged QSO: invalid DX call | Logged contact DX call is not a callsign. |

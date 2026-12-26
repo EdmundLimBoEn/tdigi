@@ -11,6 +11,7 @@
 
 use serde::Serialize;
 use std::{
+    collections::VecDeque,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     sync::{
         Arc, Mutex,
@@ -44,6 +45,11 @@ pub struct Config {
 }
 
 impl Config {
+    fn same_listener(old: &Option<Self>, new: &Option<Self>) -> bool {
+        matches!((old, new), (Some(a), Some(b))
+            if a.target == b.target && a.client_id == b.client_id)
+    }
+
     /// The enabled output described by saved settings, if any.
     pub fn from_settings(settings: &Settings) -> Option<Self> {
         let udp = &settings.reporting.wsjtx_udp;
@@ -128,33 +134,40 @@ impl Planner {
     }
 
     pub fn configure(&mut self, config: Option<Config>) -> Vec<Outgoing> {
-        let mut out = Vec::new();
         if config == self.config {
-            return out;
+            return Vec::new();
         }
-        let same_endpoint = matches!((&self.config, &config), (Some(old), Some(new))
-            if old.target == new.target && old.client_id == new.client_id);
-        if same_endpoint {
-            // Station or TX offset changed: keep identities, re-announce status.
+        self.refresh(config, Vec::new())
+    }
+
+    fn refresh(&mut self, config: Option<Config>, pending: Vec<PendingSlice>) -> Vec<Outgoing> {
+        let mut out = Vec::new();
+        if Config::same_listener(&self.config, &config) {
             self.config = config;
-            for identity in &mut self.identities {
-                identity.announced = None;
+        } else {
+            let slices: Vec<_> = self
+                .identities
+                .iter()
+                .map(|i| (i.slice.clone(), i.dial_hz, i.mode))
+                .collect();
+            self.close_all(&mut out);
+            self.config = config;
+            if self.config.is_none() {
+                return out;
             }
-            return self.heartbeat();
-        }
-        let slices: Vec<_> = self
-            .identities
-            .iter()
-            .map(|i| (i.slice.clone(), i.dial_hz, i.mode))
-            .collect();
-        self.close_all(&mut out);
-        self.config = config;
-        if self.config.is_some() {
             for (slice, dial_hz, mode) in slices {
                 self.identity(&slice, dial_hz, mode);
             }
-            out.extend(self.heartbeat());
         }
+        for slice in pending {
+            if slice.from_decode && self.identities.iter().any(|i| i.slice == slice.name) {
+                continue;
+            }
+            if let Ok(dial) = u64::try_from(slice.dial_hz) {
+                self.identity(&slice.name, dial, slice.mode);
+            }
+        }
+        out.extend(self.heartbeat());
         out
     }
 
@@ -361,19 +374,185 @@ pub fn open_socket(target: SocketAddr, multicast_ttl: u8) -> std::io::Result<Udp
     Ok(socket)
 }
 
+struct PendingSlice {
+    name: String,
+    dial_hz: i64,
+    mode: Mode,
+    from_decode: bool,
+}
+
 enum Command {
     Configure(Option<Config>),
     Begin(bool),
     End,
-    Slice(String, i64, Mode),
+    Slice(PendingSlice),
     Decode(Box<Decode>),
     Logged(Box<LoggedQso>),
 }
 
+impl Command {
+    fn slice(name: String, dial_hz: i64, mode: Mode) -> Self {
+        Self::Slice(PendingSlice {
+            name,
+            dial_hz,
+            mode,
+            from_decode: false,
+        })
+    }
+}
+
+const OUTPUT_OFF: &str = "WSJT-X UDP output is off";
+const QUEUE_FULL: &str = "WSJT-X UDP queue is full. Try logging the contact again.";
+const START_FAILED: &str = "WSJT-X UDP output could not start";
+
+#[derive(Default)]
+struct Outbox {
+    config: Option<Config>,
+    listener_generation: u64,
+    close_first: bool,
+    commands: VecDeque<Command>,
+    status: WsjtxStatus,
+}
+
+impl Outbox {
+    // Keep the last edit on each side of a session boundary so closing
+    // receivers use their own settings. With no intervening data, only
+    // the latest boundary matters, even behind a full queue.
+    fn queue_control(&mut self, command: Command) {
+        if let Command::Configure(next) = &command {
+            if matches!(self.commands.back(), Some(Command::Configure(_))) {
+                self.commands.pop_back();
+            }
+            // Reverting a draft need not consume a second slot after the boundary.
+            let mut tail = self.commands.iter().rev();
+            if matches!(tail.next(), Some(Command::Begin(_) | Command::End))
+                && matches!(tail.next(), Some(Command::Configure(previous)) if previous == next)
+            {
+                return;
+            }
+        } else if let Some(boundary @ (Command::Begin(_) | Command::End)) = self
+            .commands
+            .iter_mut()
+            .rev()
+            .find(|item| !matches!(item, Command::Configure(_)))
+        {
+            *boundary = command;
+            return;
+        }
+        self.commands.push_back(command);
+    }
+
+    // The planner carries active receivers across a listener change. Include
+    // slices it hasn't processed yet, preserving their first-seen order.
+    fn change_listener(&mut self, enabled: bool) -> (Option<Command>, Vec<PendingSlice>) {
+        self.listener_generation = self.listener_generation.wrapping_add(1);
+        self.status.clients.clear();
+        let mut boundary = None;
+        let mut slices: Vec<PendingSlice> = Vec::new();
+        for queued in self.commands.drain(..) {
+            let update = match queued {
+                Command::Configure(_) => continue,
+                Command::Begin(_) | Command::End => {
+                    self.status.dropped += slices.iter().filter(|s| !s.from_decode).count() as u64;
+                    slices.clear();
+                    boundary = Some(queued);
+                    continue;
+                }
+                Command::Slice(slice) if enabled => slice,
+                Command::Slice(slice) if slice.from_decode => continue, // Already counted the decode.
+                Command::Decode(row) if enabled && row.dial_hz >= 0 => {
+                    self.status.dropped += 1;
+                    // A dropped decode can establish an ID before the first
+                    // SliceState. A late decode must never undo a newer dial.
+                    PendingSlice {
+                        name: row.slice,
+                        dial_hz: row.dial_hz,
+                        mode: row.mode,
+                        from_decode: true,
+                    }
+                }
+                _ => {
+                    self.status.dropped += 1;
+                    continue;
+                }
+            };
+            if let Some(known) = slices.iter_mut().find(|s| s.name == update.name) {
+                if !update.from_decode {
+                    *known = update;
+                }
+            } else {
+                slices.push(update);
+            }
+        }
+        self.close_first |= !enabled || boundary.is_some();
+        (boundary, slices)
+    }
+
+    fn push(&mut self, command: Command) -> Result<(), &'static str> {
+        match command {
+            Command::Configure(config) => {
+                if self.config == config {
+                    return Ok(());
+                }
+                let (mut boundary, slices) = if Config::same_listener(&self.config, &config) {
+                    (None, Vec::new())
+                } else {
+                    self.change_listener(config.is_some())
+                };
+                self.status.enabled = config.is_some();
+                self.status.target = config.as_ref().map(|c| c.target.to_string());
+                self.config = config.clone();
+                if !slices.is_empty() {
+                    // Keep the saved receivers adjacent to Configure so its first
+                    // announcement can include their current dials.
+                    self.commands.extend(boundary.take());
+                }
+                self.queue_control(Command::Configure(config));
+                self.commands.extend(boundary);
+                self.commands.extend(slices.into_iter().map(Command::Slice));
+            }
+            Command::Begin(_) | Command::End => self.queue_control(command),
+            _ if self.config.is_none() => return Err(OUTPUT_OFF),
+            _ if self.commands.len() >= QUEUE => {
+                self.status.dropped += 1;
+                return Err(QUEUE_FULL);
+            }
+            _ => self.commands.push_back(command),
+        }
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Option<Command> {
+        if std::mem::take(&mut self.close_first) && self.config.is_some() {
+            return Some(Command::Configure(None));
+        }
+        self.commands.pop_front()
+    }
+
+    // Use the latest queued dials and station on the very first Status. Never
+    // move changes across a decode, a logged contact or a session boundary.
+    fn take_update(&mut self) -> (Option<Command>, Vec<PendingSlice>) {
+        let mut next = self.pop();
+        let mut slices = Vec::new();
+        if matches!(next, Some(Command::Configure(Some(_)))) {
+            while matches!(
+                self.commands.front(),
+                Some(Command::Slice(..) | Command::Configure(Some(_)))
+            ) {
+                match self.commands.pop_front() {
+                    Some(Command::Slice(slice)) => slices.push(slice),
+                    config => next = config,
+                }
+            }
+        }
+        (next, slices)
+    }
+}
+
 #[derive(Clone)]
 pub struct Broadcaster {
-    sender: Arc<Mutex<Option<SyncSender<Command>>>>,
-    status: Arc<Mutex<WsjtxStatus>>,
+    sender: Arc<Mutex<Option<SyncSender<()>>>>,
+    outbox: Arc<Mutex<Outbox>>,
     interval: Duration,
 }
 
@@ -387,73 +566,69 @@ impl Broadcaster {
     pub fn with_interval(interval: Duration) -> Self {
         Self {
             sender: Arc::default(),
-            status: Arc::default(),
+            outbox: Arc::default(),
             interval,
         }
     }
 
     pub fn status(&self) -> WsjtxStatus {
-        self.status.lock().unwrap().clone()
+        self.outbox.lock().unwrap().status.clone()
     }
 
-    fn submit(&self, command: Command) {
+    fn submit(&self, command: Command) -> Result<(), &'static str> {
         let mut sender = self.sender.lock().unwrap();
-        if sender.is_none() {
-            if !matches!(command, Command::Configure(Some(_))) {
-                return;
-            }
-            let (tx, rx) = mpsc::sync_channel(QUEUE);
-            let status = self.status.clone();
+        if sender.is_none() && matches!(command, Command::Configure(Some(_))) {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let outbox = self.outbox.clone();
             let interval = self.interval;
             if thread::Builder::new()
                 .name("wsjtx-udp".into())
-                .spawn(move || run(rx, status, interval))
+                .spawn(move || run(Planner::default(), rx, outbox, interval))
                 .is_err()
             {
-                let mut status = self.status.lock().unwrap();
+                let status = &mut self.outbox.lock().unwrap().status;
                 status.errors += 1;
-                status.last_error = Some("WSJT-X UDP output could not start".into());
-                return;
+                status.last_error = Some(START_FAILED.into());
+                return Err(START_FAILED);
             }
             *sender = Some(tx);
         }
-        let tx = sender.as_ref().expect("worker started");
-        match tx.try_send(command) {
-            Ok(()) => {}
-            Err(TrySendError::Full(_)) => self.status.lock().unwrap().dropped += 1,
-            Err(TrySendError::Disconnected(_)) => *sender = None,
+        let mut outbox = self.outbox.lock().unwrap();
+        outbox.push(command)?;
+        // The channel only wakes the worker. Full means a wakeup is pending.
+        if let Some(tx) = sender.as_ref()
+            && let Err(TrySendError::Disconnected(_)) = tx.try_send(())
+        {
+            *sender = None;
+            outbox.push(Command::Configure(None))?;
+            outbox.status.errors += 1;
+            outbox.status.last_error = Some(START_FAILED.into());
+            return Err(START_FAILED);
         }
+        Ok(())
     }
 
     pub fn configure(&self, config: Option<Config>) {
-        {
-            let mut status = self.status.lock().unwrap();
-            status.enabled = config.is_some();
-            status.target = config.as_ref().map(|c| c.target.to_string());
-            if config.is_none() {
-                status.clients.clear();
-            }
-        }
-        self.submit(Command::Configure(config));
+        let _ = self.submit(Command::Configure(config));
     }
 
     pub fn begin_session(&self, live: bool) {
-        self.submit(Command::Begin(live));
+        let _ = self.submit(Command::Begin(live));
     }
 
     pub fn end_session(&self) {
-        self.submit(Command::End);
+        let _ = self.submit(Command::End);
     }
 
     /// Feed one session event; only slice state and digital decodes matter.
     pub fn on_event(&self, event: &tdigi_core::session::SessionEvent) {
         use tdigi_core::session::{ReceiveRecord, SessionEvent};
-        if !self.status.lock().unwrap().enabled {
+        if !self.outbox.lock().unwrap().status.enabled {
             return;
         }
         match event {
             SessionEvent::SliceState(slice) if encode::status_mode(slice.mode).is_some() => {
-                self.submit(Command::Slice(
+                let _ = self.submit(Command::slice(
                     slice.slice.clone(),
                     slice.dial_hz,
                     slice.mode,
@@ -464,35 +639,57 @@ impl Broadcaster {
                 record: ReceiveRecord::Digital(decode),
                 ..
             } if encode::decode_symbol(decode.mode).is_some() => {
-                self.submit(Command::Decode(Box::new(decode.clone())));
+                let _ = self.submit(Command::Decode(Box::new(decode.clone())));
             }
             _ => {}
         }
     }
 
     pub fn log_qso(&self, qso: LoggedQso) -> Result<(), &'static str> {
-        if !self.status.lock().unwrap().enabled {
-            return Err("WSJT-X UDP output is off");
-        }
-        self.submit(Command::Logged(Box::new(qso)));
-        Ok(())
+        self.submit(Command::Logged(Box::new(qso)))
     }
 }
 
-fn run(commands: Receiver<Command>, status: Arc<Mutex<WsjtxStatus>>, interval: Duration) {
-    let mut planner = Planner::default();
+fn run(mut planner: Planner, wake: Receiver<()>, outbox: Arc<Mutex<Outbox>>, interval: Duration) {
     let mut socket = None;
     let mut next_beat = Instant::now() + interval;
     loop {
         let wait = next_beat.saturating_duration_since(Instant::now());
-        let (outgoing, stop) = match commands.recv_timeout(wait) {
+        let ((pending, slices), generation) = {
+            let mut outbox = outbox.lock().unwrap();
+            (outbox.take_update(), outbox.listener_generation)
+        };
+        let command = match pending {
+            Some(command) => Ok(command),
+            None => match wake.recv_timeout(wait) {
+                Ok(()) => continue,
+                Err(reason) => Err(reason),
+            },
+        };
+        // A busy data queue can outlast the heartbeat interval. Refresh
+        // quiet receivers and still process this command in the same turn.
+        if Instant::now() >= next_beat
+            && matches!(
+                command,
+                Ok(Command::Slice(..) | Command::Decode(_) | Command::Logged(_))
+            )
+        {
+            let beat = planner.heartbeat();
+            send_all(&mut socket, beat, planner.config(), generation, &outbox);
+            next_beat = Instant::now() + interval;
+        }
+        let (outgoing, stop) = match command {
             Ok(Command::Configure(config)) => {
                 next_beat = Instant::now() + interval;
-                (planner.configure(config), false)
+                // The queue filters no-ops. A switch away and back can
+                // suppress an in-flight Status even with identical settings.
+                (planner.refresh(config, slices), false)
             }
             Ok(Command::Begin(live)) => (planner.begin_session(live), false),
             Ok(Command::End) => (planner.end_session(), false),
-            Ok(Command::Slice(slice, dial, mode)) => (planner.slice(&slice, dial, mode), false),
+            Ok(Command::Slice(slice)) => {
+                (planner.slice(&slice.name, slice.dial_hz, slice.mode), false)
+            }
             Ok(Command::Decode(decode)) => (planner.decode(&decode), false),
             Ok(Command::Logged(qso)) => (planner.logged(&qso), false),
             Err(RecvTimeoutError::Timeout) => {
@@ -501,9 +698,14 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<WsjtxStatus>>, interval: D
             }
             Err(RecvTimeoutError::Disconnected) => (planner.configure(None), true),
         };
-        let desired = planner.config().map(|c| (c.target, c.multicast_ttl));
-        send_all(&mut socket, outgoing, desired, &status);
-        status.lock().unwrap().clients = planner.clients();
+        let desired = planner.config();
+        send_all(&mut socket, outgoing, desired, generation, &outbox);
+        {
+            let mut pending = outbox.lock().unwrap();
+            if pending.listener_generation == generation && pending.config.as_ref() == desired {
+                pending.status.clients = planner.clients();
+            }
+        }
         if desired.is_none() {
             socket = None;
         }
@@ -518,13 +720,14 @@ type OpenSocket = (SocketAddr, u8, UdpSocket);
 fn send_all(
     socket: &mut Option<OpenSocket>,
     outgoing: Vec<Outgoing>,
-    desired: Option<(SocketAddr, u8)>,
-    status: &Mutex<WsjtxStatus>,
+    desired: Option<&Config>,
+    generation: u64,
+    outbox: &Mutex<Outbox>,
 ) {
     for datagram in outgoing {
         // Close datagrams for a previous target keep that socket's TTL.
         let ttl = match desired {
-            Some((target, ttl)) if target == datagram.target => ttl,
+            Some(config) if config.target == datagram.target => config.multicast_ttl,
             _ => socket.as_ref().map_or(1, |s| s.1),
         };
         let result = encode::encode(&datagram.id, &datagram.message)
@@ -539,12 +742,21 @@ fn send_all(
                     *socket = Some((datagram.target, ttl, opened));
                 }
                 let (_, _, udp) = socket.as_ref().expect("socket open");
+                // A listener change can arrive between Status and Decode,
+                // or while opening the socket. Check just before sending.
+                if !matches!(datagram.message, Message::Close)
+                    && outbox.lock().unwrap().listener_generation != generation
+                {
+                    return Ok(None);
+                }
                 udp.send_to(&bytes, datagram.target)
+                    .map(Some)
                     .map_err(|e| e.to_string())
             });
-        let mut status = status.lock().unwrap();
+        let status = &mut outbox.lock().unwrap().status;
         match result {
-            Ok(_) => {
+            Ok(None) => status.dropped += 1,
+            Ok(Some(_)) => {
                 status.sent += 1;
                 status.last_send_utc = Some(OffsetDateTime::now_utc().unix_timestamp());
             }

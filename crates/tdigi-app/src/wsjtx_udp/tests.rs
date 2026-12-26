@@ -246,6 +246,538 @@ fn header(bytes: &[u8]) -> (u32, u32, String) {
 }
 
 #[test]
+fn enabling_during_live_capture_keeps_decodes_on_air() {
+    let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let broadcaster = Broadcaster::default();
+    broadcaster.begin_session(true);
+    broadcaster.configure(Some(config(listener.local_addr().unwrap())));
+    broadcaster.on_event(&SessionEvent::Decode(ReceiveRecord::Digital(decode(
+        "ft8",
+        14_074_000,
+        Mode::Ft8,
+        "CQ JA1ABC PM95",
+    ))));
+    assert_eq!(header(&receive(&listener)).1, 0);
+    assert_eq!(header(&receive(&listener)).1, 1);
+    let decoded = parse_decode(&receive(&listener)).unwrap().unwrap();
+    assert_eq!(decoded.off_air, Some(false));
+    assert_eq!(decoded.message, "CQ JA1ABC PM95");
+}
+
+#[test]
+fn full_queue_respects_the_new_listener_and_rejects_a_logged_contact() {
+    let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let old = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let broadcaster = Broadcaster::default();
+    // Hold the worker until both the data queue and its wakeup are full.
+    let (tx, rx) = mpsc::sync_channel(1);
+    *broadcaster.sender.lock().unwrap() = Some(tx);
+    broadcaster.configure(Some(config(old.local_addr().unwrap())));
+    broadcaster.begin_session(true);
+    let event = |message| {
+        SessionEvent::Decode(ReceiveRecord::Digital(decode(
+            "ft8",
+            14_074_000,
+            Mode::Ft8,
+            message,
+        )))
+    };
+    let stale = event("CQ OLD");
+    for _ in 0..QUEUE {
+        broadcaster.on_event(&stale);
+    }
+    assert!(broadcaster.log_qso(qso()).is_err());
+    broadcaster.configure(Some(config(listener.local_addr().unwrap())));
+    broadcaster.on_event(&event("CQ NEW"));
+    assert_eq!(broadcaster.status().dropped, QUEUE as u64 + 1);
+
+    let outbox = broadcaster.outbox.clone();
+    drop(broadcaster);
+    run(Planner::default(), rx, outbox, HEARTBEAT_INTERVAL);
+    assert_eq!(header(&receive(&listener)).1, 0);
+    assert_eq!(header(&receive(&listener)).1, 1);
+    let row = parse_decode(&receive(&listener)).unwrap().unwrap();
+    assert_eq!(row.message, "CQ NEW");
+    assert_eq!(row.off_air, Some(false));
+    assert_eq!(header(&receive(&listener)).1, 6);
+    old.set_nonblocking(true).unwrap();
+    assert_eq!(
+        old.recv(&mut [0; 64]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn changing_listeners_twice_counts_an_unsent_decode_only_once() {
+    let mut other = config(target());
+    other.client_id = "other".into();
+    for clear in [Command::End, Command::Configure(None)] {
+        let mut pending = Outbox::default();
+        for command in [
+            Command::Configure(Some(config(target()))),
+            Command::Begin(true),
+            Command::Decode(Box::new(decode("ft8", 14_074_000, Mode::Ft8, "CQ OLD"))),
+            Command::Configure(Some(other.clone())),
+            clear,
+            Command::Configure(Some(config(target()))),
+        ] {
+            pending.push(command).unwrap();
+        }
+        assert_eq!(pending.status.dropped, 1);
+    }
+}
+
+#[test]
+fn listener_changes_keep_only_current_slice_state_before_the_worker_starts() {
+    for change in ["address", "id", "decode", "restart", "disable"] {
+        let old = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let next = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let original = config(old.local_addr().unwrap());
+        let mut moved = config(next.local_addr().unwrap());
+        let listener = if change == "id" {
+            moved.target = original.target;
+            moved.client_id = "new".into();
+            &old
+        } else {
+            &next
+        };
+        let mut pending = Outbox::default();
+        for command in [
+            Command::Configure(Some(original)),
+            Command::Begin(true),
+            if change == "decode" {
+                Command::Decode(Box::new(decode("ft8", 14_074_000, Mode::Ft8, "CQ OLD")))
+            } else {
+                Command::slice("ft8".into(), 7_074_000, Mode::Ft8)
+            },
+            Command::slice("ft4".into(), 14_080_000, Mode::Ft4),
+            Command::Logged(Box::new(qso())),
+        ] {
+            pending.push(command).unwrap();
+        }
+        if change != "decode" {
+            pending
+                .push(Command::Decode(Box::new(decode(
+                    "ft8",
+                    7_074_000,
+                    Mode::Ft8,
+                    "CQ OLD",
+                ))))
+                .unwrap();
+            pending
+                .push(Command::slice("ft8".into(), 14_074_000, Mode::Ft8))
+                .unwrap();
+        }
+        if change == "restart" {
+            pending.push(Command::End).unwrap();
+            pending.push(Command::Begin(false)).unwrap();
+        } else if change == "disable" {
+            pending.push(Command::Configure(None)).unwrap();
+        }
+        let base = moved.client_id.clone();
+        pending.push(Command::Configure(Some(moved))).unwrap();
+        pending
+            .push(Command::Decode(Box::new(decode(
+                "ft4",
+                14_080_000,
+                Mode::Ft4,
+                "CQ W1AW FN31",
+            ))))
+            .unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        drop(tx);
+        run(
+            Planner::default(),
+            rx,
+            Arc::new(Mutex::new(pending)),
+            HEARTBEAT_INTERVAL,
+        );
+
+        listener.set_nonblocking(true).unwrap();
+        let mut statuses = Vec::new();
+        let mut decodes = Vec::new();
+        let mut packet = [0; 2048];
+        while let Ok(size) = listener.recv(&mut packet) {
+            let bytes = &packet[..size];
+            let (_, kind, id) = header(bytes);
+            match kind {
+                encode::HEARTBEAT | encode::CLOSE => {}
+                encode::STATUS => {
+                    let start = 16 + id.len();
+                    let dial = u64::from_be_bytes(bytes[start..start + 8].try_into().unwrap());
+                    statuses.push((id, dial));
+                }
+                encode::DECODE => {
+                    let row = parse_decode(bytes).unwrap().unwrap();
+                    assert_eq!(row.message, "CQ W1AW FN31");
+                    assert_eq!(row.off_air, Some(change == "restart"));
+                    decodes.push((id, statuses.clone()));
+                }
+                other => panic!("unexpected message {other} on {change}"),
+            }
+        }
+        let expected = if matches!(change, "address" | "id" | "decode") {
+            vec![
+                (base.clone(), 14_074_000),
+                (format!("{base}-2"), 14_080_000),
+            ]
+        } else {
+            vec![(base, 14_080_000)]
+        };
+        assert_eq!(
+            decodes,
+            [(expected.last().unwrap().0.clone(), expected)],
+            "{change}"
+        );
+        if change != "id" {
+            old.set_nonblocking(true).unwrap();
+            assert_eq!(
+                old.recv(&mut packet).unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
+    }
+}
+
+fn queued_changes_before_decode(
+    edit: impl FnOnce(&Config, &Config, &mut Outbox),
+    interval: Duration,
+) -> UdpSocket {
+    let listen = || UdpSocket::bind("127.0.0.1:0").unwrap();
+    let first = listen();
+    let other = listen();
+    let original = config(first.local_addr().unwrap());
+    let moved = config(other.local_addr().unwrap());
+    let mut pending = Outbox::default();
+    pending
+        .push(Command::Configure(Some(original.clone())))
+        .unwrap();
+    pending.pop();
+    let mut planner = Planner::default();
+    planner.configure(Some(original.clone()));
+    planner.begin_session(true);
+    planner.slice("ft8", 14_074_000, Mode::Ft8);
+    planner.slice("ft4", 14_080_000, Mode::Ft4);
+
+    edit(&original, &moved, &mut pending);
+    let listener = if pending.config.as_ref().unwrap().target == original.target {
+        first
+    } else {
+        other
+    };
+    pending
+        .push(Command::Decode(Box::new(decode(
+            "ft4",
+            14_080_000,
+            Mode::Ft4,
+            "CQ JA1ABC PM95",
+        ))))
+        .unwrap();
+    let (tx, rx) = mpsc::sync_channel(1);
+    drop(tx);
+    run(planner, rx, Arc::new(Mutex::new(pending)), interval);
+    listener.set_nonblocking(true).unwrap();
+    listener
+}
+
+fn check_two_receivers_before_decode(listener: &UdpSocket, expected: &[u8], ft8_dial: u64) {
+    for id in ["TDIGI", "TDIGI-2"] {
+        assert_eq!(header(&receive(listener)), (2, 0, id.into()));
+    }
+    for (id, hz) in [("TDIGI", ft8_dial), ("TDIGI-2", 14_080_000)] {
+        let status = receive(listener);
+        assert_eq!(header(&status), (2, 1, id.into()));
+        let start = 16 + id.len();
+        assert_eq!(&status[start..start + 8], &hz.to_be_bytes());
+        assert!(
+            status
+                .windows(expected.len())
+                .any(|bytes| bytes == expected)
+        );
+    }
+    let row = parse_decode(&receive(listener)).unwrap().unwrap();
+    assert_eq!(row.id, "TDIGI-2");
+    assert_eq!(row.message, "CQ JA1ABC PM95");
+    assert_eq!(row.off_air, Some(false));
+    for id in ["TDIGI", "TDIGI-2"] {
+        assert_eq!(header(&receive(listener)), (2, 6, id.into()));
+    }
+}
+
+#[test]
+fn station_changes_follow_decodes_accepted_with_the_previous_call() {
+    let listener = queued_changes_before_decode(
+        |old, _, pending| {
+            pending
+                .push(Command::Decode(Box::new(decode(
+                    "ft4",
+                    14_080_000,
+                    Mode::Ft4,
+                    "CQ W1AW FN31",
+                ))))
+                .unwrap();
+            for call in ["N0CALL", "K1ABC"] {
+                let mut updated = old.clone();
+                updated.de_call = call.into();
+                pending.push(Command::Configure(Some(updated))).unwrap();
+            }
+        },
+        HEARTBEAT_INTERVAL,
+    );
+    let first = receive(&listener);
+    assert_eq!(header(&first), (2, 2, "TDIGI-2".into()));
+    let first = parse_decode(&first).unwrap().unwrap();
+    assert_eq!(
+        (first.id.as_str(), first.message.as_str()),
+        ("TDIGI-2", "CQ W1AW FN31")
+    );
+    check_two_receivers_before_decode(&listener, b"K1ABC", 14_074_000);
+}
+
+#[test]
+fn grid_then_destination_edit_moves_both_receivers() {
+    let listener = queued_changes_before_decode(
+        |old, new, pending| {
+            for config in [old, new] {
+                let mut updated = config.clone();
+                updated.de_grid = "PM95".into();
+                pending.push(Command::Configure(Some(updated))).unwrap();
+            }
+        },
+        HEARTBEAT_INTERVAL,
+    );
+    check_two_receivers_before_decode(&listener, b"PM95", 14_074_000);
+}
+
+#[test]
+fn first_status_at_a_new_listener_includes_pending_dial_and_station_edits() {
+    let listener = queued_changes_before_decode(
+        |_, new, pending| {
+            pending
+                .push(Command::slice("ft8".into(), 7_074_000, Mode::Ft8))
+                .unwrap();
+            pending.push(Command::Configure(Some(new.clone()))).unwrap();
+            let mut edited = new.clone();
+            edited.de_call = "W1AW".into();
+            pending.push(Command::Configure(Some(edited))).unwrap();
+        },
+        HEARTBEAT_INTERVAL,
+    );
+    check_two_receivers_before_decode(&listener, b"W1AW", 7_074_000);
+}
+
+#[test]
+fn switching_back_repeats_status_before_the_next_decode() {
+    let listener = queued_changes_before_decode(
+        |old, new, pending| {
+            pending.push(Command::Configure(Some(new.clone()))).unwrap();
+            pending.push(Command::Configure(Some(old.clone()))).unwrap();
+        },
+        HEARTBEAT_INTERVAL,
+    );
+    check_two_receivers_before_decode(&listener, b"OJ11", 14_074_000);
+}
+
+#[test]
+fn overdue_heartbeat_reaches_quiet_receiver_without_starving_the_queue() {
+    let listener = queued_changes_before_decode(|_, _, _| {}, Duration::ZERO);
+    check_two_receivers_before_decode(&listener, b"OJ11", 14_074_000);
+}
+
+#[test]
+fn reverting_a_queued_edit_leaves_room_for_the_last_contact() {
+    let mut station = config(target());
+    let mut pending = Outbox {
+        config: Some(station.clone()),
+        ..Outbox::default()
+    };
+    for _ in 0..QUEUE - 3 {
+        pending
+            .push(Command::slice("ft8".into(), 14_074_000, Mode::Ft8))
+            .unwrap();
+    }
+    station.de_call = "K1OLD".into();
+    let mut draft = station.clone();
+    draft.de_call = "K1NEW".into();
+    for change in [
+        Command::Configure(Some(station.clone())),
+        Command::Begin(true),
+        Command::Configure(Some(draft)),
+        Command::Configure(Some(station)),
+    ] {
+        pending.push(change).unwrap();
+    }
+    pending.push(Command::Logged(Box::new(qso()))).unwrap();
+    assert_eq!(pending.status.dropped, 0);
+    assert_eq!(
+        pending.push(Command::Logged(Box::new(qso()))),
+        Err(QUEUE_FULL)
+    );
+}
+
+#[test]
+fn delayed_station_edits_do_not_relabel_receivers_across_sessions() {
+    for boundary in [Command::End, Command::Begin(false), Command::Begin(true)] {
+        let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+        listener
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut station = config(listener.local_addr().unwrap());
+        let mut planner = Planner::default();
+        planner.configure(Some(station.clone()));
+        planner.begin_session(true);
+        planner.slice("ft8", 14_074_000, Mode::Ft8);
+        planner.slice("ft4", 14_080_000, Mode::Ft4);
+        let mut pending = Outbox {
+            config: Some(station.clone()),
+            ..Outbox::default()
+        };
+
+        station.de_call = "K1OLD".into();
+        pending
+            .push(Command::Configure(Some(station.clone())))
+            .unwrap();
+        let ended = matches!(boundary, Command::End);
+        pending.push(boundary).unwrap();
+        station.de_call = "K1NEW".into();
+        station.multicast_ttl = 7;
+        for _ in 0..2 * QUEUE {
+            station.tx_df += 1;
+            pending
+                .push(Command::Configure(Some(station.clone())))
+                .unwrap();
+        }
+        if !ended {
+            pending
+                .push(Command::slice("new".into(), 7_074_000, Mode::Ft8))
+                .unwrap();
+        }
+
+        // A delayed worker sees the whole burst before sending its first packet.
+        let (tx, rx) = mpsc::sync_channel(1);
+        drop(tx);
+        run(
+            planner,
+            rx,
+            Arc::new(Mutex::new(pending)),
+            HEARTBEAT_INTERVAL,
+        );
+
+        let mut expected = vec![
+            ("TDIGI", 1, "K1OLD"),
+            ("TDIGI-2", 1, "K1OLD"),
+            ("TDIGI", 6, ""),
+            ("TDIGI-2", 6, ""),
+        ];
+        if !ended {
+            expected.push(("TDIGI", 1, "K1NEW"));
+        }
+        expected.push(("TDIGI", 6, ""));
+        for (id, kind, call) in expected {
+            let packet = loop {
+                let packet = receive(&listener);
+                if header(&packet).1 != 0 {
+                    break packet;
+                }
+            };
+            assert_eq!(header(&packet), (2, kind, id.into()));
+            if kind == 1 {
+                assert!(
+                    packet.windows(call.len()).any(|w| w == call.as_bytes()),
+                    "{id} expected {call}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn station_edit_before_end_keeps_the_queued_contacts_slice_id() {
+    let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut station = config(listener.local_addr().unwrap());
+    let mut pending = Outbox::default();
+    pending
+        .push(Command::Configure(Some(station.clone())))
+        .unwrap();
+    pending.pop();
+    let mut planner = Planner::default();
+    planner.configure(Some(station.clone()));
+    planner.begin_session(true);
+    planner.slice("ft8", 14_074_000, Mode::Ft8);
+    planner.slice("ft4", 14_080_000, Mode::Ft4);
+
+    let mut ft4 = qso();
+    ft4.mode = Mode::Ft4;
+    pending.push(Command::Logged(Box::new(ft4))).unwrap();
+    station.de_grid = "PM95".into();
+    pending.push(Command::Configure(Some(station))).unwrap();
+    pending.push(Command::End).unwrap();
+
+    let (tx, rx) = mpsc::sync_channel(1);
+    drop(tx);
+    run(
+        planner,
+        rx,
+        Arc::new(Mutex::new(pending)),
+        HEARTBEAT_INTERVAL,
+    );
+    loop {
+        let (_, kind, id) = header(&receive(&listener));
+        if kind == 5 {
+            assert_eq!(id, "TDIGI-2");
+            assert_eq!(header(&receive(&listener)), (2, 12, id));
+            break;
+        }
+        assert!(matches!(kind, 0 | 1), "unexpected datagram {kind}");
+    }
+}
+
+#[test]
+fn disabling_discards_an_unsent_decode_but_still_closes_the_previous_client() {
+    let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let enabled = config(listener.local_addr().unwrap());
+    let mut pending = Outbox::default();
+    pending
+        .push(Command::Configure(Some(enabled.clone())))
+        .unwrap();
+    pending.pop();
+    let generation = pending.listener_generation;
+    let mut planner = Planner::default();
+    planner.configure(Some(enabled.clone()));
+    planner.begin_session(true);
+    let batch = planner.decode(&decode("ft8", 14_074_000, Mode::Ft8, "CQ OLD"));
+    let mut socket = None;
+    // These datagrams were already planned when the operator disabled output.
+    pending.push(Command::Configure(None)).unwrap();
+    pending.push(Command::Configure(Some(enabled))).unwrap();
+    let outbox = Mutex::new(pending);
+    send_all(&mut socket, batch, planner.config(), generation, &outbox);
+    while let Some(Command::Configure(config)) = {
+        let mut state = outbox.lock().unwrap();
+        state.pop()
+    } {
+        let generation = outbox.lock().unwrap().listener_generation;
+        let batch = planner.configure(config);
+        send_all(&mut socket, batch, planner.config(), generation, &outbox);
+    }
+    assert_eq!(header(&receive(&listener)).1, 6);
+    assert_eq!(header(&receive(&listener)).1, 0);
+    assert_eq!(outbox.lock().unwrap().status.dropped, 2);
+}
+
+#[test]
 fn loopback_datagrams_arrive_intact_and_in_order() {
     let listener = UdpSocket::bind("127.0.0.1:0").unwrap();
     listener
