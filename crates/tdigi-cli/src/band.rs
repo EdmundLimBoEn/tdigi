@@ -4,7 +4,7 @@ use tdigi_core::{
     bands::{self, BandPreset},
     config::{Config, Source},
     decoder::Mode,
-    settings::{Settings, WorkingFrequency},
+    settings::{ReceivePlan, Settings, WorkingFrequency},
 };
 
 pub(super) fn preset(value: &str) -> std::result::Result<BandPreset, &'static str> {
@@ -77,11 +77,16 @@ pub(super) fn select(
         | Source::Soapy { freq_hz, .. }
         | Source::Driver { freq_hz, .. } => *freq_hz = band.center_hz,
         Source::WebSdr { extra_slices, .. } => {
+            let generated = matches!(settings.receive_plan, Some(ReceivePlan::Kiwi { .. }));
             extra_slices.retain_mut(|extra| {
-                if !extra.slices.iter().any(|slice| enabled(slice.mode)) {
+                // A preset's old band can be too narrow for a companion that
+                // fits on the new band. Explicit lists still opt out as a unit.
+                if !generated && !extra.slices.iter().any(|slice| enabled(slice.mode)) {
                     return false;
                 }
-                let focus = extra.slices[0].mode;
+                let Some(focus) = extra.slices.first().map(|slice| slice.mode) else {
+                    return false;
+                };
                 if !enabled(focus) {
                     // Only a companion that fits the original focus on the new
                     // band can take over. A missing or disabled dial stays idle.
@@ -173,6 +178,52 @@ receive_plan: {kind: explicit, slices: [{name: ft8, mode: FT8, offset_hz: 0, dec
             };
             assert!(extra_slices.is_empty());
         }
+    }
+
+    #[test]
+    fn generated_companions_depend_on_the_requested_band() {
+        let profile = r#"version: 1
+swl: true
+decode: {hidden_modes: [JS8Call]}
+source:
+  type: web_sdr
+  url: "ws://localhost:8073"
+  rate: 12000
+  freq_hz: 7075500
+  opted_in: true
+  extra_slices:
+    - url: "ws://127.0.0.1:8074"
+      center_hz: 7049000
+      slices: [{name: ft4, mode: FT4, decoder: jt9, offset_hz: -1500}]
+receive_plan: {kind: kiwi, meters: 40, focus: FT8}
+"#;
+        let overlap = format!(
+            "{profile}working_frequencies: [{{region: 3, meters: 40, mode: FT4, dial_hz: 7076000, enabled: true}}]\n"
+        );
+        for yaml in [profile, &overlap] {
+            let settings = Settings::parse(yaml).unwrap();
+            let target = select(settings, preset("20").unwrap(), &[ModeArg::Ft4]).unwrap();
+            let Source::WebSdr { extra_slices, .. } = target.source else {
+                panic!("expected KiwiSDR");
+            };
+            assert_eq!(extra_slices.len(), 1);
+            let extra = &extra_slices[0];
+            assert_eq!(extra.url, "ws://127.0.0.1:8074");
+            assert_eq!(extra.slices.len(), 1);
+            assert_eq!(extra.slices[0].mode, Mode::Ft8);
+            assert_eq!(extra.center_hz + extra.slices[0].offset_hz, 14_074_000);
+        }
+
+        // An explicit FT4-only receiver has no automatic companions.
+        let explicit = profile.replace(
+            "kind: kiwi, meters: 40, focus: FT8",
+            "kind: explicit, slices: [{name: ft8, mode: FT8, decoder: jt9, offset_hz: -1500}]",
+        );
+        let settings = Settings::parse(&explicit).unwrap();
+        let plan = select(settings, preset("20").unwrap(), &[ModeArg::Ft4]).unwrap();
+        assert!(
+            matches!(plan.source, Source::WebSdr { extra_slices, .. } if extra_slices.is_empty())
+        );
     }
 
     #[test]
