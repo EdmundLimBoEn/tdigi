@@ -99,8 +99,11 @@ impl AwardStore {
             .unwrap_or(Path::new("."));
         fs::create_dir_all(parent)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer(&mut file, self)?;
-        file.flush()?;
+        {
+            let mut writer = std::io::BufWriter::new(&mut file);
+            serde_json::to_writer(&mut writer, self)?;
+            writer.flush()?;
+        }
         file.as_file().sync_all()?;
         file.persist(path)?;
         Ok(())
@@ -121,7 +124,7 @@ impl AwardStore {
         incoming: impl IntoIterator<Item = Qso>,
     ) -> crate::Result<usize> {
         let mut staged = self.clone();
-        let count = staged.merge(incoming)?;
+        let count = staged.merge_source("adif", incoming)?;
         staged.save(path)?;
         *self = staged;
         Ok(count)
@@ -350,6 +353,41 @@ mod tests {
         let loaded = AwardStore::load(&path).unwrap();
         assert!(loaded.status(381, "20m", "FT8").band_mode_worked);
         assert!(!loaded.status(381, "40m", "FT4").band_worked);
+    }
+
+    #[test]
+    fn merge_and_save_rolls_back_conflicts_and_save_failures_before_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let mut store = AwardStore::default();
+        store.merge([qso("9V1AA", "20m", "FT8", false)]).unwrap();
+        let qrz = qso("9V1BB", "40M", "FT4", true);
+        store
+            .replace_source_and_save(&path, "qrz", [qrz.clone()])
+            .unwrap();
+        let original = AwardStore::load(&path).unwrap();
+        let saved = fs::read(&path).unwrap();
+
+        let upgrade = qso("9V1AA", "20M", "FT8", true);
+        let added = qso("9V1CC", "40M", "FT8", false);
+        let batch = [upgrade.clone(), added.clone(), added.clone()];
+        let mut conflicting = batch.clone();
+        conflicting[2].dxcc = Some(291);
+        let error = store.merge_and_save(&path, conflicting).unwrap_err();
+        assert_eq!(error.to_string(), "conflicting DXCC for duplicate QSO");
+        assert_eq!(store.sources, original.sources);
+        assert_eq!(fs::read(&path).unwrap(), saved);
+
+        let directory = tempfile::tempdir_in(dir.path()).unwrap();
+        let failed_save = store.merge_and_save(directory.path(), batch.clone());
+        assert!(failed_save.is_err());
+        assert_eq!(store.sources, original.sources);
+        assert_eq!(fs::read(&path).unwrap(), saved);
+
+        assert_eq!(store.merge_and_save(&path, batch).unwrap(), 3);
+        assert_eq!(store.sources["adif"], [upgrade, added]);
+        assert_eq!(store.sources["qrz"], [qrz]);
+        assert_eq!(AwardStore::load(&path).unwrap().sources, store.sources);
     }
 
     #[test]
