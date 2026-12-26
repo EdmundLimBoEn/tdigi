@@ -91,6 +91,51 @@ class RangeDownloadTest(unittest.TestCase):
                     server.shutdown()
                     worker.join()
 
+    def test_resume_the_largest_partial_after_trying_every_mirror(self):
+        data = bytes(range(256)) * 4
+        requests = []
+
+        class Mirror(BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                self.send_response(503)
+                self.end_headers()
+
+            def do_GET(self):
+                start = int(self.headers.get("Range", "bytes=0-")[6:-1])
+                requests.append((self.path, start))
+                self.send_response(206 if start else 200)
+                if start:
+                    self.send_header("Content-Range", f"bytes {start}-{len(data)-1}/{len(data)}")
+                self.send_header("Content-Length", str(len(data) - start))
+                self.end_headers()
+                # Real curl returns 18 on the first two interrupted responses.
+                if start == 622:
+                    self.wfile.write(tail)
+                else:
+                    count = 311 if self.path.endswith("/download") else 193
+                    self.wfile.write(data[start:start + count])
+
+            def log_message(self, *_args):
+                pass
+
+        first = "/fixture/download"
+        others = [("/fixture", 0), ("/fixture", 193)] * 3
+        for case, tail in [("complete", data[622:]), ("bad digest", b"x" * (len(data) - 622)),
+                           ("still partial", data[622:-1])]:
+            requests.clear()
+            with self.subTest(case=case), self.mirrors(Mirror, data) as cache:
+                if case == "complete":
+                    dest = fetch.fetch(cache, "fixture")
+                    self.assertEqual(dest.read_bytes(), data)
+                    receipt = json.loads(dest.with_suffix(".receipt.json").read_text())
+                    self.assertTrue(receipt["origin"].endswith("/fixture/download"))
+                    self.assertEqual(fetch.fetch(cache, "fixture"), dest)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Unable to download verified"):
+                        fetch.fetch(cache, "fixture")
+                    self.assertFalse(any(p.is_file() for p in cache.rglob("*")))
+                self.assertEqual(requests, [(first, 0), (first, 311)] + others + [(first, 622)])
+
     def test_single_stream_mirror_recovery(self):
         data = b"verified input"
         now = 0.0
@@ -109,6 +154,15 @@ class RangeDownloadTest(unittest.TestCase):
                 nonlocal now
                 index = len(attempts)
                 attempts.append(now)
+                if case == "slow and busy" and self.path.endswith("/download"):
+                    start = int(self.headers.get("Range", "bytes=0-")[6:-1])
+                    self.send_response(206 if start else 200)
+                    if start:
+                        self.send_header("Content-Range", f"bytes {start}-{len(data)-1}/{len(data)}")
+                    self.send_header("Content-Length", str(len(data) - start))
+                    self.end_headers()
+                    self.wfile.write(data[start:start + 3])
+                    return
                 if case == "deadline" and index >= 4:
                     now += 45
                 status, delay = replies[index] if index < len(replies) else (200, None)
@@ -125,6 +179,7 @@ class RangeDownloadTest(unittest.TestCase):
         for case, replies, body, expected_requests in [
             ("outage", [(503, None)] * 4, data, 5),
             ("mixed", [(404, None), (503, "3600"), (429, "55"), (403, None)], data, 5),
+            ("slow and busy", [(200, None), (206, None), (429, "55"), (404, None), (404, None)], data, 6),
             ("permanent", [(404, None)] * 4, data, 4),
             ("busy", [(503, "3600"), (503, "9" * 400), (503, "9" * 5000),
                       (503, "Sun, 06 Nov 2095 08:49:37 GMT")], data, 4),
@@ -141,13 +196,16 @@ class RangeDownloadTest(unittest.TestCase):
                 patch.object(fetch, "sleep", wait, create=True),
                 patch.object(fetch, "monotonic", lambda: now, create=True),
             ):
-                if case in ("outage", "mixed"):
+                if case in ("outage", "mixed", "slow and busy"):
                     dest = fetch.fetch(cache, "fixture")
                     self.assertEqual(dest.read_bytes(), data)
                     receipt = json.loads(dest.with_suffix(".receipt.json").read_text())
                     if case == "mixed":
                         self.assertIn("netix.dl.sourceforge.net/", receipt["origin"])
                         self.assertGreaterEqual(now, 55)
+                    elif case == "slow and busy":
+                        self.assertIn("downloads.sourceforge.net/", receipt["origin"])
+                        self.assertEqual(now, 55)
                     else:
                         self.assertGreater(now, 0)
                     self.assertEqual(fetch.fetch(cache, "fixture"), dest)

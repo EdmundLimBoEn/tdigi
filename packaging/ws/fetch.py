@@ -180,9 +180,12 @@ def fetch(cache, key, local=None):
             ).returncode
 
         retries = []
+        saved = part.with_name("best.part")
+        best = None
         for url in mirrors:
             part.unlink(missing_ok=True)
             for _attempt in range(2):
+                start = part.stat().st_size if part.exists() else 0
                 code = stream(url, 90)
                 if verify(part, item):
                     return accept(url, "from")
@@ -192,6 +195,12 @@ def fetch(cache, key, local=None):
                         retries.append((monotonic() + retry_delay(headers), url))
                 if code not in (18, 28, 56):
                     break
+                # Only keep a mirror that actually resumed and made progress.
+                if start and part.exists():
+                    size = part.stat().st_size
+                    if start < size < item["bytes"] and (best is None or size > best[0]):
+                        part.replace(saved)
+                        best = size, url
 
         # Multiple mirrors can redirect to the same host. Give it one
         # recovery window only after every immediate alternative has failed.
@@ -205,6 +214,14 @@ def fetch(cache, key, local=None):
                 break
             part.unlink(missing_ok=True)
             stream(url, timeout)
+            if verify(part, item):
+                return accept(url, "from")
+        # A slow resume must not starve a mirror that has asked us to retry.
+        remaining = int(deadline - monotonic())
+        if best is not None and remaining > 0:
+            _, url = best
+            saved.replace(part)
+            stream(url, remaining)
             if verify(part, item):
                 return accept(url, "from")
         raise RuntimeError(f"Unable to download verified WS input {key}")
