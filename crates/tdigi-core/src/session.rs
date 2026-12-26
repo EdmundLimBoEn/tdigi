@@ -503,13 +503,11 @@ impl SlotBackend {
         &mut self,
         slot: Slot,
         cancel: &Cancel,
-    ) -> Result<(Vec<Decode>, Vec<crate::js8::Js8ChecksumRejection>)> {
+        rejections: &mut Vec<crate::js8::Js8ChecksumRejection>,
+    ) -> Result<Vec<Decode>> {
         match self {
-            Self::Jt9(decoder) => Ok((decoder.decode_slot(slot, cancel)?, Vec::new())),
-            Self::Js8(decoder) => {
-                let decoded = decoder.decode_slot(slot, cancel)?;
-                Ok((decoded.decodes, decoded.rejections))
-            }
+            Self::Jt9(decoder) => decoder.decode_slot(slot, cancel),
+            Self::Js8(decoder) => decoder.decode_with_rejections(slot, cancel, rejections),
         }
     }
 }
@@ -1179,20 +1177,8 @@ impl Session {
                                 last_segment = Some(segment);
                                 context = slot_context;
                                 let utc = slot.utc;
-                                let (records, rejections) = match decoder.decode_slot(slot, cancel) {
-                                    Ok(outcome) => outcome,
-                                    Err(_) if cancel.is_cancelled() => break,
-                                    Err(error) => {
-                                        SessionProgress::count(&progress.slots_failed_by_slice, &slice, 1);
-                                        if !live {
-                                            return Err(format!("slice {slice} ({mode}): decoder failed for replay slot {utc}: {error}").into());
-                                        }
-                                        capture_tx.send(SessionEvent::Diagnostic(Diagnostic::DecoderFailed {
-                                            slice: slice.clone(), mode, utc, error: error.to_string(),
-                                        }))?;
-                                        continue;
-                                    }
-                                };
+                                let mut rejections = Vec::new();
+                                let decoded = decoder.decode_slot(slot, cancel, &mut rejections);
                                 if cancel.is_cancelled() {
                                     break;
                                 }
@@ -1203,6 +1189,20 @@ impl Session {
                                         df_hz: rejection.df_hz,
                                     }))?;
                                 }
+                                let records = match decoded {
+                                    Ok(records) => records,
+                                    Err(error) => {
+                                        SessionProgress::count(&progress.slots_failed_by_slice, &slice, 1);
+                                        if !live {
+                                            return Err(format!("slice {slice} ({mode}): decoder failed for replay slot {utc}: {error}").into());
+                                        }
+                                        tx.digital(slice.clone(), context.clone(), decoder.finish_segment())?;
+                                        capture_tx.send(SessionEvent::Diagnostic(Diagnostic::DecoderFailed {
+                                            slice: slice.clone(), mode, utc, error: error.to_string(),
+                                        }))?;
+                                        continue;
+                                    }
+                                };
                                 capture_tx.digital(slice.clone(), context.clone(), records)?;
                                 progress.slots_decoded.fetch_add(1, Relaxed);
                             }

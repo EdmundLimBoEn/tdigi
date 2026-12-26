@@ -445,6 +445,16 @@ fn run(cli: Cli) -> Result<()> {
                 &cancel,
                 |record| match record {
                     tdigi_core::session::ReceiveRecord::Digital(decode) => {
+                        if decode.js8.as_ref().is_some_and(|message| !message.complete) {
+                            use std::io::Write;
+                            let _ = writeln!(
+                                std::io::stderr().lock(),
+                                "Incomplete JS8 message on {} at {} ({} Hz).",
+                                decode.slice.escape_debug(),
+                                decode.slot_utc,
+                                decode.df_hz
+                            );
+                        }
                         if let Some(countries) = &countries {
                             println!(
                                 "{decode}{}",

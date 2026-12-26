@@ -714,6 +714,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | websdr.tune | Listen / Listen on {mode} (not "Tune": the SWL rule bans TX/Tune/PTT controls and the smoke test treats them as transmit controls) |
 | websdr.mode | No enabled frequency for this mode. Check Working Frequencies or choose another band. |
 | websdr.js8 | JS8Call needs the js8 and tdigi-js8-text helpers. Install both and restart TDIGI. |
+| cli.js8_partial | Incomplete JS8 message on {slice} at {utc} ({audio_hz} Hz). |
 | websdr.controls | Use a band or mode button to tune this receiver. |
 | websdr.source | Choose a KiwiSDR source for this plan. |
 | websdr.mode_source | Mode tuning requires a KiwiSDR source. |

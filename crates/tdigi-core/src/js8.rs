@@ -247,12 +247,14 @@ fn parse(
     Ok(frames)
 }
 
+#[derive(Clone)]
 enum Parts {
     Data,
     Compound,
     Directed { header_len: usize, checksum: u32 },
 }
 
+#[derive(Clone)]
 struct Pending {
     last: OffsetDateTime,
     // Frequency of the latest accepted frame. Later slots drift from this,
@@ -280,7 +282,7 @@ impl Pending {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Assembly {
     pending: Vec<Pending>,
 }
@@ -539,14 +541,23 @@ impl Js8Backend {
     }
 
     pub fn decode_slot(&mut self, slot: Slot, cancel: &Cancel) -> Result<Js8Slot> {
-        let result = self.receive(slot, cancel);
-        if result.is_err() {
-            self.assembly = Assembly::default();
-        }
-        result
+        let mut rejections = Vec::new();
+        // Only the session worker can flush a partial before accepting another slot.
+        let decodes = self
+            .decode_with_rejections(slot, cancel, &mut rejections)
+            .inspect_err(|_| self.assembly.pending.clear())?;
+        Ok(Js8Slot {
+            decodes,
+            rejections,
+        })
     }
 
-    fn receive(&mut self, slot: Slot, cancel: &Cancel) -> Result<Js8Slot> {
+    pub(crate) fn decode_with_rejections(
+        &mut self,
+        slot: Slot,
+        cancel: &Cancel,
+        rejections: &mut Vec<Js8ChecksumRejection>,
+    ) -> Result<Vec<Decode>> {
         if cancel.is_cancelled() {
             return Err("decoder cancelled".into());
         }
@@ -668,12 +679,12 @@ impl Js8Backend {
             });
             interpreted.push((decode, flags, text));
         }
+        // A later --verify failure must leave only earlier slots available to flush.
+        let mut assembly = self.assembly.clone();
         let mut out = Vec::new();
-        self.assembly
-            .flush_expired(utc, mode.period_nanos(), &mut out);
-        self.assembly.push_slot(interpreted, &mut out);
+        assembly.flush_expired(utc, mode.period_nanos(), &mut out);
+        assembly.push_slot(interpreted, &mut out);
         let mut decodes = Vec::new();
-        let mut rejections = Vec::new();
         for mut record in out {
             let meta = record.js8.as_mut().unwrap();
             let rejected = if let Some((header_len, bits)) = meta.checksum.take() {
@@ -695,6 +706,12 @@ impl Js8Backend {
                 false
             };
             if rejected {
+                // A later helper failure must not restore a known-bad payload as a partial.
+                self.assembly.pending.retain(|pending| {
+                    !meta
+                        .frames
+                        .starts_with(&pending.record.js8.as_ref().unwrap().frames)
+                });
                 rejections.push(Js8ChecksumRejection {
                     slice: record.slice,
                     slot_utc: record.slot_utc,
@@ -704,10 +721,8 @@ impl Js8Backend {
                 decodes.push(record);
             }
         }
-        Ok(Js8Slot {
-            decodes,
-            rejections,
-        })
+        self.assembly = assembly;
+        Ok(decodes)
     }
 }
 
@@ -1206,8 +1221,7 @@ esac"#,
     }
 
     #[cfg(unix)]
-    #[test]
-    fn checksum_rejection_is_not_a_public_decode() {
+    fn fake_backend(decoder: &str, text: &str) -> Js8Backend {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
@@ -1216,8 +1230,198 @@ esac"#,
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
             path
         };
-        let decoder = script(
-            "js8",
+        Js8Backend {
+            decoder: script("js8", decoder),
+            text: script("text", text),
+            dir,
+            mode: Mode::Js8,
+            slice: "js8".into(),
+            dial_hz: 14_078_000,
+            assembly: Assembly::default(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn slot(second: i64) -> Slot {
+        Slot {
+            utc: datetime!(2026-12-04 12:00 UTC) + time::Duration::seconds(second),
+            pcm: vec![0; Mode::Js8.frames_per_slot()],
+            clipped: 0,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn direct_retry_does_not_join_frames_across_a_helper_failure() {
+        let mut backend = fake_backend(
+            r#"for wav do :; done
+case "$wav" in
+  *120000.wav) echo '120000  -5  0.0 1500 A  DATA00000001         1   ' ;;
+  *120015.wav)
+    if ! test -f retried; then
+      : > retried
+      echo 'decoder interrupted' >&2
+      exit 1
+    fi
+    echo '120015  -5  0.0 1502 A  DATA00000002         2   ' ;;
+  *) exit 1 ;;
+esac
+echo '<DecodeFinished>   1'"#,
+            r#"case "$3" in
+  DATA00000001) text=BEFORE ;;
+  DATA00000002) text=AFTER ;;
+  *) exit 1 ;;
+esac
+printf '{"kind":4,"message":"%s","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}\n' "$text""#,
+        );
+        let cancel = Cancel::new();
+        let start = backend.decode_slot(slot(0), &cancel).unwrap();
+        assert!(start.decodes.is_empty());
+        let error = backend.decode_slot(slot(15), &cancel).unwrap_err();
+        assert!(error.to_string().contains("decoder interrupted"), "{error}");
+
+        let retry = backend.decode_slot(slot(15), &cancel).unwrap();
+        assert_eq!(retry.decodes.len(), 1);
+        let record = &retry.decodes[0];
+        assert_eq!(record.message, "AFTER");
+        assert_eq!(record.df_hz, 1502);
+        let meta = record.js8.as_ref().unwrap();
+        assert!(record.low_confidence && !meta.complete);
+        assert_eq!(meta.frames.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_slots_preserve_only_previously_accepted_frames() {
+        let mut backend = fake_backend(
+            r#"for wav do :; done
+stamp=${wav#*_}
+case "$wav" in
+  *120000.wav|*120030.wav)
+    printf '%s  -5  0.0 1500 A  DIRECTED0001         1   \n' "${stamp%.wav}" ;;
+  *120015.wav) echo 'WAV decoder failed' >&2; exit 1 ;;
+  *120045.wav)
+    echo '120045  -5  0.0 1504 A  DIRECTED0002         2   '
+    echo '120045  -5  0.0 1600 A  DATA00000001         1   '
+    echo '<DecodeFinished>   2'
+    exit ;;
+  *120100.wav) echo '120100  -5  0.0 1600 A  DATA00000002         2   ' ;;
+  *) exit 1 ;;
+esac
+echo '<DecodeFinished>   1'"#,
+            r#"if test "$1" = --verify; then echo 'verification failed' >&2; exit 1; fi
+case "$3" in
+  DIRECTED0001) echo '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}' ;;
+  DIRECTED0002|DATA00000001) echo '{"kind":4,"message":"FAILED","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+  DATA00000002) echo '{"kind":4,"message":"AFTER","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+  *) exit 1 ;;
+esac"#,
+        );
+        let cancel = Cancel::new();
+        for (second, failure) in [(0, "WAV decoder failed"), (30, "verification failed")] {
+            let first = slot(second);
+            let utc = first.utc;
+            let first = backend.decode_slot(first, &cancel).unwrap();
+            assert!(first.decodes.is_empty() && first.rejections.is_empty());
+            let mut rejected = Vec::new();
+            let error = backend
+                .decode_with_rejections(slot(second + 15), &cancel, &mut rejected)
+                .unwrap_err();
+            assert!(rejected.is_empty());
+            assert!(error.to_string().contains(failure), "{error}");
+            let partials = backend.finish_segment();
+            assert_eq!(partials.len(), 1, "{partials:?}");
+            let partial = &partials[0];
+            assert_eq!(partial.slot_utc, utc);
+            assert_eq!(partial.message, "K1ABC: K2ABC MSG ");
+            let meta = partial.js8.as_ref().unwrap();
+            assert!(partial.low_confidence && !meta.complete);
+            assert_eq!(meta.sender.as_deref(), Some("K1ABC"));
+            assert_eq!(meta.frames.len(), 1);
+            assert_eq!(meta.frames[0].token, "DIRECTED0001");
+            assert!(backend.finish_segment().is_empty());
+        }
+        let next = backend.decode_slot(slot(60), &cancel).unwrap();
+        assert!(next.rejections.is_empty());
+        assert_eq!(next.decodes.len(), 1);
+        let orphan = &next.decodes[0];
+        assert_eq!(orphan.message, "AFTER");
+        assert!(orphan.low_confidence && !orphan.js8.as_ref().unwrap().complete);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_verifier_does_not_restore_an_already_rejected_message() {
+        let mut backend = fake_backend(
+            r#"for wav do :; done
+case "$wav" in
+  *120000.wav)
+    echo '120000  -5  0.0 1500 A  DIRECTED0001         1   '
+    echo '120000  -5  0.0 1600 A  DIRECTED0001         1   ' ;;
+  *120015.wav)
+    echo '120015  -5  0.0 1502 A  DATA00000001         0   '
+    echo '120015  -5  0.0 1602 A  DATA00000002         0   ' ;;
+  *120030.wav)
+    echo '120030  -5  0.0 1504 A  DATA00000003         2   '
+    echo '120030  -5  0.0 1604 A  DATA00000003         2   ' ;;
+  *) exit 1 ;;
+esac
+echo '<DecodeFinished>   2'"#,
+            r#"if test "$1" = --verify; then
+  case "$3" in
+    BADPAYLOADEND) : > rejected; exit 0 ;;
+    KEEPEND) test -f rejected && echo 'second verification failed' >&2; exit 1 ;;
+    *) exit 1 ;;
+  esac
+fi
+case "$3" in
+  DIRECTED0001) echo '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}'; exit 0 ;;
+  DATA00000001) text=BADPAYLOAD ;;
+  DATA00000002) text=KEEP ;;
+  DATA00000003) text=END ;;
+  *) exit 1 ;;
+esac
+printf '{"kind":4,"message":"%s","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}\n' "$text""#,
+        );
+        let cancel = Cancel::new();
+        for second in [0, 15] {
+            let result = backend.decode_slot(slot(second), &cancel).unwrap();
+            assert!(result.decodes.is_empty() && result.rejections.is_empty());
+        }
+        let mut rejected = Vec::new();
+        let error = backend
+            .decode_with_rejections(slot(30), &cancel, &mut rejected)
+            .unwrap_err();
+        assert_eq!(
+            rejected,
+            [Js8ChecksumRejection {
+                slice: "js8".into(),
+                slot_utc: slot(0).utc,
+                df_hz: 1500,
+            }]
+        );
+        assert!(
+            error.to_string().contains("second verification failed"),
+            "{error}"
+        );
+        let partials = backend.finish_segment();
+        assert_eq!(partials.len(), 1, "{partials:?}");
+        let partial = &partials[0];
+        assert_eq!(partial.df_hz, 1600);
+        assert_eq!(partial.message, "K1ABC: K2ABC MSG KEEP");
+        let meta = partial.js8.as_ref().unwrap();
+        assert!(partial.low_confidence && !meta.complete);
+        assert_eq!(meta.sender.as_deref(), Some("K1ABC"));
+        assert_eq!(meta.frames.len(), 2);
+        assert_eq!(meta.frames[1].token, "DATA00000002");
+        assert_eq!(meta.frames[1].df_hz, 1602);
+        assert!(backend.finish_segment().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checksum_rejection_is_not_a_public_decode() {
+        let mut backend = fake_backend(
             r#"wav=
 for arg in "$@"; do wav=$arg; done
 case "$wav" in
@@ -1227,9 +1431,6 @@ case "$wav" in
     printf '%s\n' '120030  -5  0.0 1504 A  DIRECTED0002         2   ' '<DecodeFinished>   1' ;;
   *) echo "unexpected $wav" >&2; exit 1 ;;
 esac"#,
-        );
-        let text = script(
-            "text",
             r#"if [ "$1" = "--verify" ]; then exit 0; fi
 case "$3" in
   DIRECTED0001) printf '%s\n' '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}' ;;
@@ -1237,20 +1438,6 @@ case "$3" in
   *) echo "unexpected token $3" >&2; exit 1 ;;
 esac"#,
         );
-        let mut backend = Js8Backend {
-            decoder,
-            text,
-            dir: tempfile::tempdir().unwrap(),
-            mode: Mode::Js8,
-            slice: "js8".into(),
-            dial_hz: 14_078_000,
-            assembly: Assembly::default(),
-        };
-        let slot = |second| Slot {
-            utc: datetime!(2026-12-04 12:00 UTC) + time::Duration::seconds(second),
-            pcm: vec![0; Mode::Js8.frames_per_slot()],
-            clipped: 0,
-        };
         let cancel = Cancel::new();
         let first = backend.decode_slot(slot(15), &cancel).unwrap();
         assert!(first.decodes.is_empty(), "{first:?}");
