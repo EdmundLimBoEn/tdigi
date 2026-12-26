@@ -46,6 +46,7 @@ pub struct UsbSlice {
     ring_index: usize,
     next_input: u64,
     next_audio: u64,
+    start_fraction: u64,
     skip: usize,
     finished: bool,
 }
@@ -81,9 +82,21 @@ impl UsbSlice {
             ring_index: 0,
             next_input: 0,
             next_audio: 0,
+            start_fraction: 0,
             skip,
             finished: false,
         })
+    }
+
+    pub(crate) fn align_to_slot_clock(&mut self, start: time::OffsetDateTime) {
+        debug_assert_eq!(self.next_input, 0);
+        // The framer rounds the initial discard up to a whole audio frame.
+        // Count audio boundaries crossed on that same UTC grid, including
+        // the fraction of the first frame already elapsed at capture start.
+        const SECOND: u64 = 1_000_000_000;
+        let fraction = (u64::from(start.nanosecond()) * u64::from(AUDIO_RATE_HZ)) % SECOND;
+        // Only integer multiples of 1/rate can change the final quotient.
+        self.start_fraction = fraction * u64::from(self.rate_hz) / SECOND;
     }
 
     /// Feed the next contiguous IQ block. A discontinuity requires a new slice.
@@ -165,8 +178,9 @@ impl UsbSlice {
     }
 
     fn audio_limit(&self) -> Result<u64> {
-        let frames =
-            u128::from(self.next_input) * u128::from(AUDIO_RATE_HZ) / u128::from(self.rate_hz);
+        let frames = (u128::from(self.next_input) * u128::from(AUDIO_RATE_HZ)
+            + u128::from(self.start_fraction))
+            / u128::from(self.rate_hz);
         Ok(u64::try_from(frames)?)
     }
 
