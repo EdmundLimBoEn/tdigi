@@ -181,10 +181,21 @@ mod tests {
     #[test]
     fn schemas_and_flags() {
         for schema in [2, 3] {
-            for mode in ["~", "FT8"] {
+            assert_eq!(
+                parse_decode(&golden(schema, "#", &[])),
+                Err(ParseError::InvalidField("mode"))
+            );
+            for (mode, expected) in [
+                ("~", Mode::Ft8),
+                ("FT8", Mode::Ft8),
+                ("+", Mode::Ft4),
+                ("FT4", Mode::Ft4),
+            ] {
                 for (flags, low, off) in [
                     (&[][..], None, None),
+                    (&[0][..], Some(false), None),
                     (&[1][..], Some(true), None),
+                    (&[0, 0][..], Some(false), Some(false)),
                     (&[0, 1][..], Some(false), Some(true)),
                     (&[1, 0, 255][..], Some(true), Some(false)),
                 ] {
@@ -196,12 +207,49 @@ mod tests {
                     assert_eq!(record.snr_db, -23);
                     assert_eq!(record.dt_s, -0.25);
                     assert_eq!(record.df_hz, 1839);
-                    assert_eq!(record.mode, Mode::Ft8);
+                    assert_eq!(record.mode, expected);
                     assert_eq!(record.message, "K1ABC W9XYZ 73");
                     assert_eq!(record.low_confidence, low);
                     assert_eq!(record.off_air, off);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn qt_decode_preserves_all_snr_and_frequency_bits() {
+        // QDataStream::Qt_5_2 with QTime(12, 34, 45) and a float DT of 0.1.
+        // Qt writes that float at double precision.
+        let packet = b"\xad\xbc\xcb\xda\0\0\0\x02\0\0\0\x02\0\0\0\x06WSJT-X\0\
+                       \x02\xb2\xfe\x88\xff\xff\xff\xf8\x3f\xb9\x99\x99\xa0\0\0\0\
+                       \0\0\x05\x14\0\0\0\x01+\0\0\0\x0cCQ W1AW FN31\0\0";
+        let expected = WsjtDecode {
+            schema: 2,
+            id: "WSJT-X".into(),
+            new: false,
+            time_ms: 45_285_000,
+            snr_db: -8,
+            dt_s: f64::from(0.1_f32),
+            df_hz: 1300,
+            mode: Mode::Ft4,
+            message: "CQ W1AW FN31".into(),
+            low_confidence: Some(false),
+            off_air: Some(false),
+        };
+        assert_eq!(parse_decode(packet), Ok(Some(expected.clone())));
+
+        for bit in 0..32 {
+            let mut snr = *packet;
+            snr[30 - bit / 8] ^= 1 << (bit % 8);
+            let mut changed = expected.clone();
+            changed.snr_db ^= 1 << bit;
+            assert_eq!(parse_decode(&snr), Ok(Some(changed)));
+
+            let mut df = *packet;
+            df[42 - bit / 8] ^= 1 << (bit % 8);
+            let mut changed = expected.clone();
+            changed.df_hz ^= 1 << bit;
+            assert_eq!(parse_decode(&df), Ok(Some(changed)));
         }
     }
 
