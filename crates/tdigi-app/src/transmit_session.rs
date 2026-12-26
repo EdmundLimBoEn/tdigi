@@ -714,42 +714,52 @@ mod tests {
         assert_eq!(receiver.status().phase, Phase::Running);
 
         let session = TxSession::default();
-        let ptt = Arc::new(UnconfirmedPtt {
-            fail: AtomicBool::new(true),
-            permit: PttPermit {
-                controller_id: allocate_ptt_controller_id().unwrap(),
-                generation: 0,
-            },
-        });
+        let radio = SharedRadio::new(Ic7760::new(Simulator::default(), ADDRESS));
+        let ptt = Ic7760PttProvider::new(radio.clone(), PttKind::Cat)
+            .acquire()
+            .unwrap();
+        ptt.key(
+            ptt.prepare_key().unwrap(),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
         let mut active = job(1);
         active.running = false;
         active.ptt = Some(ptt.clone());
         session.inner.lock().unwrap().job = Some(active);
 
-        let error = crate::stop_receiver(&session, &receiver, id).err().unwrap();
-        assert_eq!(error.code, "Transmit");
-        assert_eq!(error.message, text::RELEASE_UNCONFIRMED);
-        assert!(matches!(
-            receiver.status().phase,
-            Phase::Stopping | Phase::Idle
-        ));
-        let closed = stream.read(&mut [0; 1]);
-        assert!(
-            matches!(closed, Ok(0))
-                || closed.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset)
-        );
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while receiver.working() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(receiver.status().phase, Phase::Idle);
-        assert!(session.status().active);
-        assert_eq!(session.status().state, text::RELEASE_UNCONFIRMED);
-        assert!(crate::stop_transmit(&session).is_err());
-        let blocked = crate::receiver_start_guard(&session).unwrap_err();
-        assert_eq!(blocked.message, text::RELEASE_UNCONFIRMED);
-        ptt.fail.store(false, Ordering::SeqCst);
+        // Hold the serial port through both release attempts, then let Stop retry.
+        radio
+            .with_radio(|rig| {
+                assert!(rig.tx_active()?);
+                let error = crate::stop_receiver(&session, &receiver, id).err().unwrap();
+                assert_eq!(error.code, "Transmit");
+                assert_eq!(error.message, text::RELEASE_UNCONFIRMED);
+                assert!(matches!(
+                    receiver.status().phase,
+                    Phase::Stopping | Phase::Idle
+                ));
+                let closed = stream.read(&mut [0; 1]);
+                assert!(
+                    matches!(closed, Ok(0))
+                        || closed.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset)
+                );
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while receiver.working() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(receiver.status().phase, Phase::Idle);
+                assert!(session.status().active);
+                assert_eq!(session.status().state, text::RELEASE_UNCONFIRMED);
+                assert!(crate::stop_transmit(&session).is_err());
+                let blocked = crate::receiver_start_guard(&session).unwrap_err();
+                assert_eq!(blocked.message, text::RELEASE_UNCONFIRMED);
+                assert!(rig.tx_active()?);
+                Ok(())
+            })
+            .unwrap();
         session.stop().unwrap();
+        assert!(!radio.with_radio(|rig| rig.tx_active()).unwrap());
         assert!(!session.status().active);
         assert!(crate::receiver_start_guard(&session).is_ok());
     }
