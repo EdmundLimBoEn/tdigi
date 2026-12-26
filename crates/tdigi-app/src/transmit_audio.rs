@@ -2,7 +2,7 @@
 use cpal::{
     BufferSize, Device, FromSample, I24, SampleFormat, SizedSample, Stream, SupportedBufferSize,
     SupportedStreamConfig, U24,
-    traits::{DeviceTrait, HostTrait, StreamTrait},
+    traits::{DeviceTrait, StreamTrait},
 };
 use std::{
     sync::{
@@ -15,6 +15,7 @@ use std::{
 };
 use tdigi_core::{
     Cancel, Result,
+    listen::output,
     radio::interfaces::{TxAudioSink, TxAudioStop},
     transmit::{playback::Playback, resample},
 };
@@ -165,16 +166,11 @@ fn open_stream(
     samples: &[f32],
     stop: mpsc::Sender<()>,
 ) -> Result<(Arc<Shared>, Stream)> {
-    let host = cpal::default_host();
-    let device = if device_id == "default" {
-        host.default_output_device()
-    } else {
-        host.device_by_id(&device_id.parse()?)
-    }
-    .ok_or("audio output unavailable")?;
-    let default = device.default_output_config()?;
-    let ranges = device.supported_output_configs().ok().into_iter().flatten();
-    let config = crate::audio::select_config(default, ranges)?;
+    let output::PlaybackDevice {
+        device,
+        preferred: config,
+        ..
+    } = output::resolve(device_id)?;
     let converted = resample::for_device(samples, config.sample_rate())?;
     let shared = Arc::new(Shared {
         playback: Playback::new(converted)?,
@@ -274,6 +270,72 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listed_ids_open_the_same_output_for_listen_and_transmit() {
+        use crate::audio::{CpalSink, output_devices};
+        use std::{env, path::Path, process::Command};
+        use tdigi_core::listen::AudioSink;
+
+        let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/alsa-null.conf");
+        if env::var_os("ALSA_CONFIG_PATH").as_deref() != Some(config.as_os_str()) {
+            let test =
+                "transmit_audio::tests::listed_ids_open_the_same_output_for_listen_and_transmit";
+            let result = Command::new(env::current_exe().unwrap())
+                .args([test, "--exact"])
+                .env("ALSA_CONFIG_PATH", config)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+            return;
+        }
+
+        let listed = output_devices();
+        let samples = vec![0.0; 1200];
+        for (id, listed_id) in [
+            ("alsa:tdigi_solo:CARD=USB", "alsa:tdigi_solo:CARD=USB"),
+            (
+                "alsa:tdigi_dual:CARD=USB,DEV=0",
+                "alsa:tdigi_dual:CARD=USB,DEV=0",
+            ),
+            (
+                "alsa:tdigi_dual:CARD=DUAL,DEV=0",
+                "alsa:tdigi_dual:CARD=DUAL,DEV=0",
+            ),
+            ("alsa:plughw:DUAL,0", "alsa:plughw:CARD=DUAL,DEV=0"),
+            ("alsa:swapped:CARD=0,DEV=1", "alsa:swapped:CARD=0,DEV=1"),
+            ("alsa:swapped:CARD=1,DEV=0", "alsa:swapped:CARD=1,DEV=0"),
+        ] {
+            assert!(
+                listed.iter().any(|(found, _)| found == listed_id),
+                "{listed:?}"
+            );
+            let format = output::resolve(listed_id).unwrap().preferred;
+            let speaker = CpalSink::open(false, id.into()).unwrap();
+            assert_eq!(speaker.stats().rate_hz, format.sample_rate());
+            drop(speaker);
+            let tx = CpalTxSink::open(id.into(), samples.clone()).unwrap();
+            tx.stop_handle()
+                .stop(Instant::now() + Duration::from_secs(3))
+                .unwrap();
+        }
+        // Unlisted custom names cannot assume CARD,DEV order, even when
+        // both named interpretations are present and usable.
+        for id in [
+            "alsa:tdigi_dual:CARD=USB",
+            "alsa:tdigi_dual:CARD=OTHER",
+            "alsa:tdigi_dual:DUAL,0",
+            "alsa:swapped:1,0",
+            "alsa:plughw:DUAL,00",
+        ] {
+            assert!(CpalSink::open(false, id.into()).is_err(), "{id}");
+            assert!(
+                CpalTxSink::open(id.into(), samples.clone()).is_err(),
+                "{id}"
+            );
+        }
+    }
 
     #[test]
     fn alsa_null_output_contracts() {

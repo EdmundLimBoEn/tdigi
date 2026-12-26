@@ -14,8 +14,10 @@ tdigi-core = { path = "../tdigi-core" }
 clap = { version = "4.6", features = ["derive"] }
 time.workspace = true
 ctrlc = "3"
+serde_json = { version = "1", optional = true }
 
 [features]
+audio-output = ["tdigi-core/audio-output", "dep:serde_json"]
 soapy = ["tdigi-core/soapy"]
 
 [dev-dependencies]

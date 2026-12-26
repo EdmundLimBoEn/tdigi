@@ -1,8 +1,8 @@
 //! Speaker output exclusively for already-demodulated receiver PCM.
 use cpal::{
     BufferSize, Device, ErrorKind, FromSample, I24, SampleFormat, SizedSample, Stream,
-    SupportedBufferSize, SupportedStreamConfig, SupportedStreamConfigRange, U24,
-    traits::{DeviceTrait, HostTrait, StreamTrait},
+    SupportedBufferSize, SupportedStreamConfig, U24,
+    traits::{DeviceTrait, StreamTrait},
 };
 use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
@@ -18,6 +18,7 @@ use std::{
 };
 use tdigi_core::{
     Result,
+    listen::output::{self, pcm_supported},
     listen::{AudioSink, AudioSinkStats, WriteReport},
 };
 
@@ -455,60 +456,16 @@ impl Drop for CpalSink {
     }
 }
 
-fn pcm_supported(config: &SupportedStreamConfig) -> bool {
-    matches!(config.channels(), 1 | 2)
-        && (16_000..=192_000).contains(&config.sample_rate())
-        && !matches!(
-            config.sample_format(),
-            SampleFormat::DsdU8 | SampleFormat::DsdU16 | SampleFormat::DsdU32
-        )
-}
-
-pub(crate) fn select_config(
-    default: SupportedStreamConfig,
-    ranges: impl IntoIterator<Item = SupportedStreamConfigRange>,
-) -> Result<SupportedStreamConfig> {
-    let ranges: Vec<_> = ranges.into_iter().collect();
-    let choose = |rate| {
-        ranges
-            .iter()
-            .filter(|range| range.min_sample_rate() <= rate && range.max_sample_rate() >= rate)
-            .map(|range| range.with_sample_rate(rate))
-            .filter(pcm_supported)
-            .max_by_key(|c| (c.sample_format() == SampleFormat::F32, c.channels() == 2))
-    };
-    choose(48_000)
-        .or_else(|| pcm_supported(&default).then_some(default))
-        .or_else(|| choose(default.sample_rate()))
-        .ok_or_else(|| "No supported mono or stereo PCM audio output configuration".into())
-}
-
 pub fn output_devices() -> Vec<(String, String)> {
-    cpal::default_host()
-        .output_devices()
-        .ok()
-        .into_iter()
-        .flatten()
-        .filter_map(|device| {
-            Some((
-                device.id().ok()?.to_string(),
-                device.description().ok()?.name().to_owned(),
-            ))
-        })
-        .collect()
+    output::devices().unwrap_or_default()
 }
 
 fn open_stream(output: &str) -> Result<(Arc<PcmQueue>, u32, Stream)> {
-    let host = cpal::default_host();
-    let device = if output == "default" {
-        host.default_output_device()
-    } else {
-        host.device_by_id(&output.parse()?)
-    }
-    .ok_or("No audio output device")?;
-    let default = device.default_output_config()?;
-    let ranges = device.supported_output_configs().ok().into_iter().flatten();
-    let preferred = select_config(default, ranges)?;
+    let output::PlaybackDevice {
+        device,
+        default,
+        preferred,
+    } = output::resolve(output)?;
     open_config(&device, preferred).or_else(|error| {
         if preferred != default && pcm_supported(&default) {
             open_config(&device, default)
@@ -622,6 +579,8 @@ fn queue_for_device_period(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cpal::SupportedStreamConfigRange;
+    use tdigi_core::listen::output::select_config;
 
     fn queue(rate: u32, period: usize) -> Arc<PcmQueue> {
         Arc::new(PcmQueue::new(rate, period, Arc::default()).unwrap())
