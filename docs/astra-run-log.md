@@ -25,11 +25,17 @@ lists local results by PR number. See [next](#next) for work in progress.
 
 ### Hosted checks
 
-At 23:46 UTC on 25 December, 149 of the 158 code PRs through #209
-showed passing checks, including #52, #54, #68, #99, #207 and #209.
-Nine had a failure. The separate run log also passed.
+At 01:09 UTC on 26 December, 150 of the 161 Astra code PRs through
+#213 passed, including #52, #54, #191 and #211–#213. Ten had at
+least one failure. Checks on #133 and the separate run log were
+pending. #210 belongs to a separate series.
 [Local results](#review-queue) cover each branch independently.
 These are the failed jobs from that snapshot.
+
+- On [#167 at 700ebbe](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51874927370/job/160380546240)
+  the Arch packaging job stopped before building TDIGI because KDE
+  returned HTTP 403 for the Qt WebSockets source. GitHub declined a
+  rerun while the workflow was active.
 
 - The Apple Silicon mock received an empty message while waiting for
   the next KiwiSDR setup command on [#87 at bb56068](https://github.com/EdmundLimBoEn/tdigi/actions/runs/49896582196/job/153791534707),
@@ -57,12 +63,14 @@ These are the failed jobs from that snapshot.
 
 I applied the 95 revisions below to two disposable copies of `7a47238`
 in opposite orders. All 378 paths had identical contents and permissions.
-No hand edits or branch merges were needed. The set includes the current
-IC-705 implementation and the three fixes for recurring test failures
-in #54, #56 and #61.
+No hand edits or branch merges were needed. The set includes #52 at
+`e838d4b2d` and the three fixes for recurring test failures in #54, #56
+and #61.
 
 The Linux workspace build, 581 debug tests, 95 JavaScript tests,
-formatting and five strict Clippy checks passed. All 24 IC-705
+formatting and five strict Clippy checks passed. Release checks passed
+467 tests outside the desktop, 111 desktop tests with the custom protocol
+and 591 workspace tests with SoapySDR and the custom protocol. All 24 IC-705
 pseudo-terminal trials passed. The stalled decoder, watchdog and busy
 KiwiSDR tests each passed three more times sharing one CPU with a
 busy process. The per-PR table below records separate verification.
@@ -316,6 +324,10 @@ branches. No PRs have been merged.
   successful Stop. Do not hold a cleanup lock while waiting for a job.
   Preserve the receiver session captured by Stop through a failed
   output shutdown. Stop that receiver even if a release warning remains.
+  With #145 and #153, keep both serialized `releaseUnconfirmed` assertions
+  in the failed-release test. In a source-only trial the three-file diff
+  placed one check in the panic test, even though Git’s branch comparison
+  reported no conflict.
 - **Decoder probes (#72, #105, #108, #112).** Use #108’s current
   executable for an active jt9 receiver. Keep #112’s cancellable
   probe in capture before tuning, alongside #72’s USB passband
@@ -331,7 +343,7 @@ branches. No PRs have been merged.
 #### File conflicts in the published branches
 
 Checked 12,880 pairs across the 161 code PRs through #213 on 26 December.
-Git reported 280 conflicting pairs. Only documentation conflicted in 19.
+Git reported 284 conflicting pairs. Only documentation conflicted in 19.
 The table lists each pair against every affected file. Changes in disjoint
 paths were skipped. A clean text result still needs a build and a behavior
 check. This used temporary Git objects and left all branches unchanged.
@@ -343,9 +355,9 @@ check. This used temporary Git objects and left all branches unchanged.
 | --- | --- |
 | `crates/tdigi-app/src/audio.rs` | #68 + #73, #68 + #125, #73 + #98, #73 + #125, #73 + #202 |
 | `crates/tdigi-app/src/awards.rs` | #84 + #169, #84 + #200, #187 + #200 |
-| `crates/tdigi-app/src/controller.rs` | #66 + #186, #78 + #165, #93 + #200, #93 + #206, #97 + #186, #108 + #112, #108 + #186, #174 + #189, #177 + #180, #180 + #189, #189 + #208 |
+| `crates/tdigi-app/src/controller.rs` | #66 + #186, #78 + #165, #93 + #200, #93 + #206, #97 + #186, #108 + #112, #108 + #186, #133 + #177, #133 + #180, #174 + #189, #177 + #180, #180 + #189, #189 + #208 |
 | `crates/tdigi-app/src/controller/picker_tests.rs` | #71 + #127, #165 + #189 |
-| `crates/tdigi-app/src/main.rs` | #154 + #194 |
+| `crates/tdigi-app/src/main.rs` | #133 + #177, #154 + #194 |
 | `crates/tdigi-app/src/qrz.rs` | #188 + #193 |
 | `crates/tdigi-app/src/qrz_state.rs` | #84 + #169, #84 + #170, #88 + #170, #169 + #170 |
 | `crates/tdigi-app/src/transmit_audio.rs` | #140 + #146 |
@@ -360,7 +372,7 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-app/ui/settings.js` | #150 + #189 |
 | `crates/tdigi-app/ui/transmit.js` | #133 + #153, #133 + #154, #153 + #154 |
 | `crates/tdigi-cli/Cargo.toml` | #64 + #119, #64 + #202, #119 + #202 |
-| `crates/tdigi-cli/src/main.rs` | #55 + #93, #55 + #99, #55 + #119, #55 + #160, #55 + #163, #55 + #167, #55 + #168, #55 + #171, #55 + #179, #55 + #187, #55 + #191, #55 + #204, #55 + #207, #55 + #212, #64 + #160, #64 + #163, #64 + #191, #64 + #202, #70 + #81, #70 + #99, #70 + #119, #70 + #160, #70 + #167, #70 + #171, #70 + #179, #70 + #187, #70 + #191, #70 + #204, #70 + #212, #81 + #93, #81 + #99, #81 + #119, #81 + #163, #81 + #167, #81 + #171, #81 + #179, #81 + #191, #81 + #204, #85 + #207, #93 + #160, #93 + #163, #93 + #168, #93 + #179, #93 + #187, #93 + #191, #93 + #204, #93 + #212, #99 + #119, #99 + #163, #99 + #167, #99 + #168, #99 + #171, #99 + #187, #99 + #191, #99 + #204, #99 + #212, #119 + #163, #119 + #167, #119 + #168, #119 + #171, #119 + #179, #119 + #187, #119 + #191, #119 + #204, #119 + #207, #119 + #212, #160 + #163, #160 + #167, #160 + #168, #160 + #171, #160 + #179, #160 + #187, #160 + #191, #160 + #196, #160 + #202, #160 + #204, #160 + #212, #163 + #167, #163 + #168, #163 + #171, #163 + #179, #163 + #187, #163 + #191, #163 + #196, #163 + #202, #163 + #204, #163 + #212, #167 + #171, #167 + #187, #167 + #191, #167 + #204, #167 + #207, #167 + #212, #168 + #171, #168 + #179, #168 + #187, #168 + #191, #168 + #204, #168 + #212, #171 + #179, #171 + #187, #171 + #191, #171 + #204, #171 + #212, #179 + #191, #179 + #204, #179 + #207, #187 + #191, #187 + #204, #187 + #212, #191 + #202, #191 + #204, #191 + #212, #204 + #207, #204 + #212 |
+| `crates/tdigi-cli/src/main.rs` | #55 + #93, #55 + #99, #55 + #119, #55 + #160, #55 + #163, #55 + #167, #55 + #168, #55 + #171, #55 + #179, #55 + #187, #55 + #191, #55 + #204, #55 + #207, #55 + #212, #64 + #160, #64 + #163, #64 + #191, #64 + #202, #70 + #81, #70 + #99, #70 + #119, #70 + #160, #70 + #167, #70 + #171, #70 + #179, #70 + #187, #70 + #191, #70 + #204, #70 + #212, #81 + #93, #81 + #99, #81 + #119, #81 + #163, #81 + #167, #81 + #171, #81 + #179, #81 + #191, #81 + #204, #85 + #167, #85 + #207, #93 + #160, #93 + #163, #93 + #168, #93 + #179, #93 + #187, #93 + #191, #93 + #204, #93 + #212, #99 + #119, #99 + #163, #99 + #167, #99 + #168, #99 + #171, #99 + #187, #99 + #191, #99 + #204, #99 + #212, #119 + #163, #119 + #167, #119 + #168, #119 + #171, #119 + #179, #119 + #187, #119 + #191, #119 + #204, #119 + #207, #119 + #212, #160 + #163, #160 + #167, #160 + #168, #160 + #171, #160 + #179, #160 + #187, #160 + #191, #160 + #196, #160 + #202, #160 + #204, #160 + #212, #163 + #167, #163 + #168, #163 + #171, #163 + #179, #163 + #187, #163 + #191, #163 + #196, #163 + #202, #163 + #204, #163 + #212, #167 + #168, #167 + #171, #167 + #179, #167 + #187, #167 + #191, #167 + #204, #167 + #207, #167 + #212, #168 + #171, #168 + #179, #168 + #187, #168 + #191, #168 + #204, #168 + #212, #171 + #179, #171 + #187, #171 + #191, #171 + #204, #171 + #212, #179 + #191, #179 + #204, #179 + #207, #187 + #191, #187 + #204, #187 + #212, #191 + #202, #191 + #204, #191 + #212, #204 + #207, #204 + #212 |
 | `crates/tdigi-cli/tests/replay.rs` | #163 + #212, #181 + #212 |
 | `crates/tdigi-core/src/awards.rs` | #58 + #101, #58 + #164, #58 + #169, #101 + #164, #136 + #164, #136 + #169 |
 | `crates/tdigi-core/src/civ.rs` | #52 + #137, #52 + #142, #52 + #147, #137 + #147, #142 + #147 |
@@ -373,7 +385,7 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-core/src/session.rs` | #54 + #180, #70 + #129, #70 + #157, #72 + #112, #72 + #129, #80 + #98, #80 + #129, #80 + #180, #80 + #181, #80 + #191, #108 + #112, #129 + #157, #129 + #173, #129 + #181, #129 + #203, #173 + #180, #173 + #191, #180 + #191 |
 | `crates/tdigi-core/src/session/monitor.rs` | #73 + #125, #98 + #125 |
 | `crates/tdigi-core/src/session/monitor_tests.rs` | #63 + #211, #112 + #125 |
-| `crates/tdigi-core/src/settings.rs` | #70 + #78, #70 + #167, #70 + #179, #70 + #191, #70 + #204, #78 + #165, #78 + #167, #78 + #179, #78 + #204, #100 + #190, #167 + #179, #167 + #190, #167 + #191, #167 + #204, #179 + #190, #179 + #191, #179 + #204, #190 + #191, #190 + #204, #191 + #204 |
+| `crates/tdigi-core/src/settings.rs` | #70 + #78, #70 + #167, #70 + #179, #70 + #191, #70 + #204, #78 + #165, #78 + #167, #78 + #179, #78 + #204, #100 + #190, #165 + #167, #167 + #179, #167 + #190, #167 + #191, #167 + #204, #179 + #190, #179 + #191, #179 + #204, #190 + #191, #190 + #204, #191 + #204 |
 | `crates/tdigi-core/src/slot.rs` | #65 + #129 |
 | `crates/tdigi-core/src/source.rs` | #59 + #65, #59 + #130, #65 + #128 |
 | `crates/tdigi-core/src/source/kiwi.rs` | #59 + #80, #74 + #196, #178 + #183 |
@@ -399,9 +411,9 @@ that already exist against main at `7a47238`.
 | #45 | `crates/tdigi-app/src/discovery.rs` | New | #112 |
 | #210 | `crates/tdigi-core/src/settings.rs` | New | #190 |
 | #210 | `docs/SETTINGS.md` | New | #139, #149 |
-| #26 | `crates/tdigi-app/src/controller.rs` | Already present | #177, #180 |
+| #26 | `crates/tdigi-app/src/controller.rs` | Already present | #133, #177, #180 |
 | #26 | `docs/NEW-STRINGS.md` | Already present | #57, #74, #83, #85, #88, #137, #144, #160, #163, #164, #165, #168, #169, #171, #183, #187, #196, #207, #208, #212 |
-| #29 | `crates/tdigi-app/src/controller.rs` | Already present | #177, #180 |
+| #29 | `crates/tdigi-app/src/controller.rs` | Already present | #133, #177, #180 |
 | #29 | `crates/tdigi-core/src/radio/audio_input.rs` | Already present | #57, #86, #143, #147 |
 | #29 | `crates/tdigi-core/src/source/kiwi.rs` | Already present | #59 |
 | #29 | `docs/NEW-STRINGS.md` | Already present | #52, #55, #62, #64, #69, #89, #126, #138, #154, #191 |
@@ -541,7 +553,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#130 Incomplete rtl_tcp reads](https://github.com/EdmundLimBoEn/tdigi/pull/130) | `7a47238` | 372 | 308 / 63 / 380 | Recovered 12,320 complete pairs and all four jt9 messages from a stream with an odd final byte. Timeout and reset errors stayed visible. |
 | [#131 Stop during transmit preparation](https://github.com/EdmundLimBoEn/tdigi/pull/131) | `7a47238` | 371 | 307 / 63 / 379 | All 2,048 paused requests were rejected after Stop. All 256 fresh loopback requests delivered exactly 30,720 samples. |
 | [#132 Desktop smoke executable](https://github.com/EdmundLimBoEn/tdigi/pull/132) | `7a47238` | 370 | 306 / 63 / 378 | Twelve artifact selection cases and the full desktop smoke run passed with an external Cargo target and no local executable. |
-| [#133 Stop during pending Arm or Send](https://github.com/EdmundLimBoEn/tdigi/pull/133) | `7a47238` | 374 | 306 / 67 / 382 | A lost Tauri reply let all 64 repeated Arm requests override Stop. The fix rejected every retry and 320 invalid or stale Send requests without consuming a later Arm. |
+| [#133 Stop and receiver lifetime across IPC retries](https://github.com/EdmundLimBoEn/tdigi/pull/133) | `7a47238` | 374 | 306 / 67 / 382 | Actual Tauri handlers rejected 128 stale Arm and 128 stale Send requests across restarts, accepted 128 fresh requests. Simulated only. |
 | [#134 Speaker frames after retuning](https://github.com/EdmundLimBoEn/tdigi/pull/134) | `7a47238` | 372 | 306 / 65 / 380 | 554,400 stereo pairs across 240 retunes in both debug and optimized builds. Preserved all 240 fresh frames after a second retune. |
 | [#135 KiwiSDR profile migration](https://github.com/EdmundLimBoEn/tdigi/pull/135) | `7a47238` | 371 | 307 / 63 / 379 | Antenna edits preserved explicit receiver plans in all 12 previously failing profiles. |
 | [#136 Award index allocations](https://github.com/EdmundLimBoEn/tdigi/pull/136) | `7a47238` | 371 | 307 / 63 / 379 | 7,260 comparisons passed. On 100,000 contacts with 12,000 distinct combinations, median build CPU fell from 86.83 to 30.85 ms. |
@@ -575,7 +587,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#164 ADIF submode names and Olivia profiles](https://github.com/EdmundLimBoEn/tdigi/pull/164) | `7a47238` | 374 | 310 / 63 / 382 | All 22 standard names passed. Logged ADIF round trips distinguish both Olivia profiles. Rejected 3,940 malformed cases. |
 | [#165 KiwiSDR preset filter limits](https://github.com/EdmundLimBoEn/tdigi/pull/165) | `7a47238` | 376 | 311 / 64 / 384 | The corrected 0–4 kHz passband restored the FT8 call at its original dial. All 22 WebSocket cases and six regressions passed. |
 | [#166 Settings test lock](https://github.com/EdmundLimBoEn/tdigi/pull/166) | `7a47238` | 370 | 306 / 63 / 378 | An inherited descriptor reproduced all 30 failures. Explicit unlock passed 240 loaded checks and stale saves now have to report a changed file. |
-| [#167 CLI JS8 opt-out](https://github.com/EdmundLimBoEn/tdigi/pull/167) | `7a47238` | 373 | 309 / 63 / 381 | With JS8 disabled, two Kiwi receivers kept the requested focus without starting either helper. Permission checks, profile bytes and the enabled control passed. |
+| [#167 KiwiSDR mode exclusions](https://github.com/EdmundLimBoEn/tdigi/pull/167) | `7a47238` | 375 | 311 / 63 / 383 | Fit active FT8 and JS8 on an 80 m preset. All 42 CLI cases passed with the saved tuning focus intact. |
 | [#168 CLI replay text lines](https://github.com/EdmundLimBoEn/tdigi/pull/168) | `7a47238` | 378 | 314 / 63 / 386 | Twelve default and twelve grouped trials covered CW, RTTY, PSK31, both Olivia variants, and mixed digital replay. |
 | [#169 Conflicting contact locations](https://github.com/EdmundLimBoEn/tdigi/pull/169) | `7a47238` | 374 | 310 / 63 / 382 | Verified 48 ADIF and 24 QRZ conflicts with rollback, plus 1,188 valid and 5,637 malformed locator variants. The revised branch applies alongside #43. |
 | [#170 QRZ timestamp destination](https://github.com/EdmundLimBoEn/tdigi/pull/170) | `7a47238` | 373 | 306 / 66 / 381 | All 31 offline paths passed. The original lost confirmations or replaced non-file state in 19 cases. |
@@ -2704,7 +2716,12 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, [#191](https://github.com/EdmundLimBoEn/tdigi/pull/191) at `0146583`.** An observation failure could hang a scoped worker. A receiver failure could keep reporting enabled behind a slow output callback. The correction cancels the workers and revokes reporting before waiting for output. Verified both panics separately and together, plus 24 runs on a busy CPU. A loopback-only collector received three spots with fresh consent and none by default or on a broken pipe. No public connections.
 - **26 Dec, [#213](https://github.com/EdmundLimBoEn/tdigi/pull/213).** Listen could retune a USB channel to the usable passband edge even when 4,500 Hz of clearance was available. Adding the missing candidates recovered margin in 900 simulated plans and broke 29 ties according to the existing preference. The first release suite failed in the unchanged multi-Kiwi mock. Its ten checks and 40 contended repetitions passed with #61 in a separate export. The full suite subsequently passed on the independent planner branch.
 - **26 Dec, audio and serial checks.** Combined the updated #57 and #86 sources in a temporary export. All 13 focused audio tests passed. Linux ALSA detected a 1.85-second interruption, accepted a 250 ms pause and returned on Ctrl-C during a stall. The stereo test caught a deliberately split shutdown owner and passed 100 times on one CPU with the shared owner. For #52 a final queued acknowledgement could consume the idle budget and still permit a command. The proposed fix passed 56 radio tests. Loopback TCP and pseudo-terminals saw 20 timely requests and no command bytes after 40 late reads or polls and 40 retries. Hardware remains unverified. The three changes still need their separate full suites.
+- **26 Dec, 95-change release trial.** The same pinned sources passed all three optimized Linux suites. The review guide lists the exact commits and test totals. This independent comparison excludes branches with textual conflicts and keeps each PR on main.
+- **26 Dec, [#167](https://github.com/EdmundLimBoEn/tdigi/pull/167) at `700ebbe`.** Six of twelve planning cases lost a visible JS8 companion when a disabled FT4 slice took its place. The 12 kS/s plan now keeps FT8 at 3.573 MHz and JS8 at 3.578 MHz. Checked saved and session exclusions, both receiver positions and 42 CLI cases. A disabled invalid legacy offset is now rejected consistently with an explicit slice.
+- **26 Dec, [#133](https://github.com/EdmundLimBoEn/tdigi/pull/133) at `afc6771`.** Stop and Arm requests now check both the receiver session and the ordering of transmit commands. An unchanged settings revision could allow an old Arm request to reach a replacement receiver. Confirmed the defect and the correction through Tauri handlers in a private desktop session. All 31 JavaScript checks also passed.
+- **26 Dec, CLI integration.** A second source-only trial with 33 changes exposed an exit-status conflict. With #119 and #160 alone, interrupting a WAV conversion deleted the temporary file and exited successfully. An incomplete export should be an error. Ordinary Ctrl-C during reception should still exit successfully. The first trial reproduced this with 13 other export tests passing. No branches were merged.
+- **26 Dec, first corrections.** The same CLI pair passed all 14 WAV and two output tests after giving abandoned exports an interrupted I/O error. In a separate loopback trial, coalescing a gap behind a late FT8 result could admit the late spot and lose the new one. Retaining the relevant state before its queued batch admitted only the new spot. All 27 reporter, live delivery and KiwiSDR tests passed.
 
 ## Next
 
-Finish the Stop and Arm checks across receiver restarts, KiwiSDR companion selection and speaker error persistence. Check the CI-V idle deadline and JS8 verifier failures, then exercise input failures and working frequency profiles.
+Verify interruption and finalization in both CLI configurations. Complete the live audio checks, test delayed KiwiSDR results under subscriber backpressure, and verify the IC-705 deadline and additional text-mode profiles.
