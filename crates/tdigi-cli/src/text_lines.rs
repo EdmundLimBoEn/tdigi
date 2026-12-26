@@ -1,18 +1,16 @@
 use std::{collections::BTreeMap, fmt};
-use tdigi_core::session::{CwRecord, TextRecord};
+use tdigi_core::session::{CwRecord, ReceiveRecord, TextRecord};
 use time::OffsetDateTime;
 
 const MAX_BYTES: usize = 1024;
 
-enum Line {
-    Cw(CwRecord),
-    Text(TextRecord),
-}
+pub(super) struct Line<'a>(pub(super) &'a ReceiveRecord);
 
-impl fmt::Display for Line {
+impl fmt::Display for Line<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Text(r) => write!(
+        match self.0 {
+            ReceiveRecord::Digital(decode) => decode.fmt(f),
+            ReceiveRecord::Text(r) => write!(
                 f,
                 "{} {} {} {} {} Hz {}",
                 r.event.utc,
@@ -22,7 +20,7 @@ impl fmt::Display for Line {
                 i64::from(r.event.audio_hz) * if r.lower_sideband { -1 } else { 1 },
                 r.event.text
             ),
-            Self::Cw(r) => write!(
+            ReceiveRecord::Cw(r) => write!(
                 f,
                 "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
                 r.event.utc,
@@ -42,14 +40,14 @@ impl fmt::Display for Line {
 }
 
 struct Pending {
-    first: Line,
+    first: ReceiveRecord,
     last_utc: OffsetDateTime,
     word_space: bool,
 }
 
 impl Pending {
     fn continues_text(&self, next: &TextRecord) -> bool {
-        let Line::Text(first) = &self.first else {
+        let ReceiveRecord::Text(first) = &self.first else {
             return false;
         };
         next.mode == first.mode
@@ -68,7 +66,7 @@ pub(super) struct Output<F> {
     emit: F,
 }
 
-impl<F: FnMut(fmt::Arguments<'_>)> Output<F> {
+impl<F: FnMut(&ReceiveRecord, Option<u64>)> Output<F> {
     pub(super) fn new(group: bool, emit: F) -> Self {
         Self {
             group,
@@ -77,14 +75,19 @@ impl<F: FnMut(fmt::Arguments<'_>)> Output<F> {
         }
     }
 
-    pub(super) fn digital(&mut self, line: fmt::Arguments<'_>) {
-        (self.emit)(line);
+    pub(super) fn receive(&mut self, record: &ReceiveRecord, rf_epoch: Option<u64>) {
+        if !self.group {
+            return (self.emit)(record, rf_epoch);
+        }
+        // Grouping is available only for untagged IQ replay.
+        match record {
+            ReceiveRecord::Digital(_) => (self.emit)(record, rf_epoch),
+            ReceiveRecord::Cw(cw) => self.cw(cw.clone()),
+            ReceiveRecord::Text(text) => self.text(text.clone()),
+        }
     }
 
-    pub(super) fn cw(&mut self, record: CwRecord) {
-        if !self.group {
-            return (self.emit)(format_args!("{}", Line::Cw(record)));
-        }
+    fn cw(&mut self, record: CwRecord) {
         let event = &record.event;
         let pending = self.pending.get_mut(&record.slice);
         // A CW space is timestamped on the following mark. It must not mask a long silence.
@@ -100,7 +103,7 @@ impl<F: FnMut(fmt::Arguments<'_>)> Output<F> {
             3.0
         };
         if let Some(line) = pending
-            && let Line::Cw(first) = &mut line.first
+            && let ReceiveRecord::Cw(first) = &mut line.first
             && record.segment == first.segment
             && record.dial_hz == first.dial_hz
             && record.lower_sideband == first.lower_sideband
@@ -122,16 +125,13 @@ impl<F: FnMut(fmt::Arguments<'_>)> Output<F> {
             record.slice.clone(),
             Pending {
                 last_utc: event.utc,
-                first: Line::Cw(record),
+                first: ReceiveRecord::Cw(record),
                 word_space: false,
             },
         );
     }
 
-    pub(super) fn text(&mut self, mut record: TextRecord) {
-        if !self.group {
-            return (self.emit)(format_args!("{}", Line::Text(record)));
-        }
+    fn text(&mut self, mut record: TextRecord) {
         let text = std::mem::take(&mut record.event.text);
         let event = &record.event;
         if let Some(line) = self.pending.get(&record.slice)
@@ -145,7 +145,7 @@ impl<F: FnMut(fmt::Arguments<'_>)> Output<F> {
                 continue;
             }
             if let Some(line) = self.pending.get_mut(&record.slice)
-                && let Line::Text(first) = &mut line.first
+                && let ReceiveRecord::Text(first) = &mut line.first
                 && first.event.text.len() + ch.len_utf8() <= MAX_BYTES
             {
                 first.event.text.push(ch);
@@ -160,7 +160,7 @@ impl<F: FnMut(fmt::Arguments<'_>)> Output<F> {
                 record.slice.clone(),
                 Pending {
                     last_utc: event.utc,
-                    first: Line::Text(first),
+                    first: ReceiveRecord::Text(first),
                     word_space: false,
                 },
             );
@@ -169,13 +169,13 @@ impl<F: FnMut(fmt::Arguments<'_>)> Output<F> {
 
     fn flush(&mut self, slice: &str) {
         if let Some(line) = self.pending.remove(slice) {
-            (self.emit)(format_args!("{}", line.first));
+            (self.emit)(&line.first, None);
         }
     }
 
     pub(super) fn finish(mut self) {
         for line in self.pending.into_values() {
-            (self.emit)(format_args!("{}", line.first));
+            (self.emit)(&line.first, None);
         }
     }
 }
@@ -230,11 +230,15 @@ mod tests {
     #[test]
     fn default_keeps_separate_records_in_delivery_order() {
         let mut lines = Vec::new();
-        let mut output = Output::new(false, |line| lines.push(line.to_string()));
-        output.text(text(0, "C"));
-        output.cw(cw("E"));
-        output.cw(cw(" "));
-        output.text(text(1, "Q"));
+        let mut output = Output::new(false, |record, _| lines.push(Line(record).to_string()));
+        for record in [
+            ReceiveRecord::Text(text(0, "C")),
+            ReceiveRecord::Cw(cw("E")),
+            ReceiveRecord::Cw(cw(" ")),
+            ReceiveRecord::Text(text(1, "Q")),
+        ] {
+            output.receive(&record, None);
+        }
         output.finish();
         assert_eq!(
             lines,
@@ -250,7 +254,7 @@ mod tests {
     #[test]
     fn lines_preserve_the_sideband_and_signed_audio_frequency() {
         let mut lines = Vec::new();
-        let mut output = Output::new(true, |line| lines.push(line.to_string()));
+        let mut output = Output::new(true, |record, _| lines.push(Line(record).to_string()));
         output.text(text(0, "A"));
         let mut lower = text(1, "B");
         lower.lower_sideband = true;
@@ -274,7 +278,7 @@ mod tests {
     #[test]
     fn cw_uses_mark_start_first_header_and_weakest_confidence() {
         let mut lines = Vec::new();
-        let mut output = Output::new(true, |line| lines.push(line.to_string()));
+        let mut output = Output::new(true, |record, _| lines.push(Line(record).to_string()));
         output.cw(cw(" "));
         output.cw(cw("Ä"));
         let mut weak = cw("!");
@@ -316,7 +320,7 @@ mod tests {
     #[test]
     fn independent_slices_keep_spaces_and_finish_in_name_order() {
         let mut lines = Vec::new();
-        let mut output = Output::new(true, |line| lines.push(line.to_string()));
+        let mut output = Output::new(true, |record, _| lines.push(Line(record).to_string()));
         output.text(text(0, "CQ "));
         let mut other = text(0, "DE");
         other.slice = "a".into();
@@ -348,7 +352,7 @@ mod tests {
         ];
         for change in changes {
             let mut lines = Vec::new();
-            let mut output = Output::new(true, |line| lines.push(line.to_string()));
+            let mut output = Output::new(true, |record, _| lines.push(Line(record).to_string()));
             let mut first = text(0, "A");
             first.mode = Mode::Olivia;
             output.text(first);
@@ -369,7 +373,7 @@ mod tests {
     #[test]
     fn bounded_lines_keep_whole_utf8_characters_and_following_fragments() {
         let mut lines = Vec::new();
-        let mut output = Output::new(true, |line| lines.push(line.to_string()));
+        let mut output = Output::new(true, |record, _| lines.push(Line(record).to_string()));
         let prefix = "x".repeat(MAX_BYTES - 1);
         let mut long = text(0, &format!("{prefix}É"));
         long.mode = Mode::Psk31;
@@ -388,7 +392,9 @@ mod tests {
     #[test]
     fn continuous_cw_flushes_before_eof_without_splitting_a_prosign() {
         let lines = std::cell::RefCell::new(Vec::new());
-        let mut output = Output::new(true, |line| lines.borrow_mut().push(line.to_string()));
+        let mut output = Output::new(true, |record, _| {
+            lines.borrow_mut().push(Line(record).to_string())
+        });
         for _ in 0..MAX_BYTES - 1 {
             output.cw(cw("E"));
         }

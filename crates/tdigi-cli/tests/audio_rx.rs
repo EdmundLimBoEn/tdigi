@@ -581,13 +581,26 @@ fn replay_wav_udp_marks_the_decode_as_off_air_and_closes() {
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .unwrap();
     let output = wav_cli(&path, support::START, "ft4")
-        .args(["--depth", "normal", "--wsjtx-udp"])
+        .args([
+            "--jsonl",
+            "--slice-info",
+            "--depth",
+            "normal",
+            "--wsjtx-udp",
+        ])
         .arg(listener.local_addr().unwrap().to_string())
         .arg("--jt9")
         .arg(support::executable("TDIGI_JT9", "jt9"))
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+    let row: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(row["message"], "CQ K2ABC FN31");
+    assert_eq!(row["provenance"], "replay");
+    assert_eq!(row["dial_hz"], 14_080_000);
+    let df = row["df_hz"].as_i64().unwrap();
+    assert!(df.abs_diff(1500) <= 4);
+    assert_eq!(row["rf_hz"], 14_080_000 + df);
     let mut decoded = Vec::new();
     let mut buf = [0; 2048];
     loop {

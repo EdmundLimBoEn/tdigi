@@ -4699,6 +4699,7 @@ dependencies = [
  "rand_chacha",
  "rand_distr",
  "rustfft",
+ "serde",
  "serde_json",
  "tdigi-core",
  "tempfile",
