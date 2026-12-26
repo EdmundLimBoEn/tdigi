@@ -1643,10 +1643,18 @@ mod tests {
                 for message in messages {
                     send_msg(socket, message)?;
                 }
-                if read_text(socket).is_ok() {
-                    return Err("receiver was tuned with an inconsistent clock".into());
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    match socket.read() {
+                        Ok(Message::Close(_)) => return Ok(()),
+                        Err(error) if peer_closed(&error) => return Ok(()),
+                        Err(error) if mock_waiting(&error) && Instant::now() < deadline => {
+                            thread::sleep(POLL_WAIT);
+                        }
+                        Err(error) => return Err(error.to_string()),
+                        Ok(frame) => return Err(format!("unexpected command: {frame:?}")),
+                    }
                 }
-                Ok(())
             });
             let Err(error) = KiwiIqSource::connect(config(mock.port), &Cancel::new()) else {
                 panic!("accepted {messages:?}");
