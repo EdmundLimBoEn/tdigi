@@ -300,6 +300,10 @@ messages or invented station details are displayed.
 | --- | --- | --- |
 | `crates/tdigi-app/src/controller.rs:418` | Unknown band preset | Invalid preset request. |
 | `crates/tdigi-app/src/picker.rs:425` | Band presets require a live source | Refuse retuning a recorded file. |
+| `crates/tdigi-cli/src/main.rs` | List the default receive bands and dial frequencies without opening a receiver. | Help for `m1 live --list-bands`. |
+| `crates/tdigi-cli/src/main.rs` | Tune this session to a band in meters. For direct rtl_tcp, --band sets the center and dials and defaults --rate to 2,048,000 samples/s. | Help for `m1 live --band METERS`. |
+| `crates/tdigi-cli/src/band.rs` | `meters`, `center_hz`, `mode`, `dial_hz` | Column headings for the tab-separated band list. |
+| `crates/tdigi-cli/src/band.rs` | Band presets need a tunable IQ source. Tune audio receivers on the radio. | Reject an audio input that cannot retune from the CLI. |
 
 ## Reused mockup strings in a new context, needs Edmund's sign-off
 

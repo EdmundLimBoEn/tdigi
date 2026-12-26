@@ -7,8 +7,11 @@ use tdigi_core::{
     dx_info,
     dxcc::CountryFile,
     reporter::parse_message,
+    settings::Settings,
     source::{Gain, ReceiverProfile, RtlConfig},
 };
+
+mod band;
 
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
@@ -93,6 +96,12 @@ struct Live {
         help = "Auto or manual gain in tenths of a dB"
     )]
     gain: Option<String>,
+    /// List the default receive bands and dial frequencies without opening a receiver.
+    #[arg(long, exclusive = true)]
+    list_bands: bool,
+    /// Tune this session to a band in meters. For direct rtl_tcp, --band sets the center and dials and defaults --rate to 2,048,000 samples/s.
+    #[arg(long, value_name = "METERS", value_parser = band::preset, conflicts_with_all = ["center", "offset"])]
+    band: Option<tdigi_core::bands::BandPreset>,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -339,6 +348,9 @@ fn run(cli: Cli) -> Result<()> {
         M1::Live(args) => {
             let common = args.common;
             let jt9 = common.jt9.clone();
+            if args.list_bands {
+                return band::list();
+            }
             let config = if let Some(path) = &common.config {
                 if common.flags_present()
                     || args.source.is_some()
@@ -353,13 +365,27 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config(path)?
+                if let Some(preset) = args.band {
+                    band::select(Settings::load(path, false)?, preset, &disabled)?
+                } else {
+                    load_config(path)?
+                }
             } else {
                 required(args.source, "source")?;
+                let (rate, freq_hz) = match args.band {
+                    Some(preset) => (
+                        common.rate.unwrap_or(tdigi_core::bands::PRESET_RATE),
+                        preset.center_hz,
+                    ),
+                    None => (
+                        required(common.rate, "rate")?,
+                        required(common.center, "center")?,
+                    ),
+                };
                 let source = Source::RtlTcp {
                     endpoint: required(args.endpoint, "endpoint")?,
-                    rate: required(common.rate, "rate")?,
-                    freq_hz: required(common.center, "center")?,
+                    rate,
+                    freq_hz,
                     receiver_profile: required(args.profile, "profile")?.into(),
                     converter_offset_hz: args.converter_offset_hz,
                     converter_offset_mhz: args.converter_offset_mhz,
@@ -368,7 +394,18 @@ fn run(cli: Cli) -> Result<()> {
                     ppm: args.ppm.unwrap_or(0),
                     gain: args.gain.unwrap_or_else(|| "auto".into()),
                 };
-                common.config(source)?
+                if let Some(preset) = args.band {
+                    band::select(
+                        Settings {
+                            source: Some(source),
+                            ..Settings::default()
+                        },
+                        preset,
+                        &disabled,
+                    )?
+                } else {
+                    common.config(source)?
+                }
             };
             (config, jt9, true)
         }
