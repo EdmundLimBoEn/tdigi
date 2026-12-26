@@ -465,14 +465,34 @@ pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
 }
 
 impl Settings {
+    fn parse_versioned(input: &str) -> Result<Option<Self>> {
+        match version(input)? {
+            Some(VERSION) => Ok(Some(serde_saphyr::from_str_with_options(
+                input,
+                yaml_options(),
+            )?)),
+            Some(_) => Err("unsupported settings version".into()),
+            None => Ok(None),
+        }
+    }
+
     pub fn parse(input: &str) -> Result<Self> {
-        let mut document = match version(input)? {
-            Some(VERSION) => serde_saphyr::from_str_with_options(input, yaml_options())?,
-            Some(_) => return Err("unsupported settings version".into()),
+        let mut document = match Self::parse_versioned(input)? {
+            Some(document) => document,
             None => Self::from_config(config::parse_legacy_config(input)?),
         };
         document.normalize_validate()?;
         Ok(document)
+    }
+
+    pub(crate) fn parse_runtime(input: &str, enabled: &dyn Fn(Mode) -> bool) -> Result<Config> {
+        let Some(mut document) = Self::parse_versioned(input)? else {
+            return config::parse_legacy_config(input);
+        };
+        // Resolve once, while each extra's first slice still holds its saved focus.
+        document
+            .normalize_and_resolve(enabled)?
+            .ok_or_else(|| "expected a receive source".into())
     }
 
     pub fn load(path: &Path, owned: bool) -> Result<Self> {
@@ -671,6 +691,17 @@ impl Settings {
         rate: u32,
         js8: bool,
     ) -> Result<(i64, Vec<Slice>)> {
+        self.kiwi_slices_for_session(meters, focus, rate, js8, &|_| true)
+    }
+
+    fn kiwi_slices_for_session(
+        &self,
+        meters: u16,
+        focus: Option<Mode>,
+        rate: u32,
+        js8: bool,
+        enabled: &dyn Fn(Mode) -> bool,
+    ) -> Result<(i64, Vec<Slice>)> {
         let band = bands::preset(meters).ok_or("Unknown band preset")?;
         let rows = self.effective_rows(self.station.iaru_region, meters);
         let dial = |mode, fallback| match rows.iter().find(|row| row.mode == mode) {
@@ -683,7 +714,7 @@ impl Settings {
         let focus = focus
             .or_else(|| ft8.map(|_| Mode::Ft8))
             .unwrap_or(Mode::Ft4);
-        let digital = [
+        let mut digital = [
             (Mode::Ft8, ft8, "ft8", "jt9"),
             (Mode::Ft4, ft4, "ft4", "jt9"),
             (Mode::Js8, js, "js8", "js8call"),
@@ -726,34 +757,45 @@ impl Settings {
         let mut low = primary;
         let width = |mode| if mode == Mode::Js8 { 2000 } else { 3000 };
         let mut high = primary + width(focus);
-        let mut slices = Vec::new();
-        for (mode, freq, name, decoder) in digital {
-            let Some(freq) = freq else { continue };
+        // The saved focus fixes the required passband. Give visible decoders
+        // first choice of space, then keep inactive dials if they still fit.
+        let mut candidates = digital.each_mut();
+        candidates.sort_by_key(|(mode, ..)| {
+            !self.decode.visible(*mode) || !enabled(*mode) || (*mode == Mode::Js8 && !js8)
+        });
+        for (mode, dial, ..) in candidates {
+            let Some(freq) = *dial else { continue };
             let next_low = low.min(freq);
-            let next_high = high.max(freq + width(mode));
+            let next_high = high.max(freq + width(*mode));
             if next_high - next_low > 2 * half {
+                *dial = None;
                 continue;
             }
             low = next_low;
             high = next_high;
+        }
+        let center = (low + high) / 2;
+        let mut slices = Vec::new();
+        for (mode, freq, name, decoder) in digital {
+            let Some(freq) = freq else { continue };
             if mode != Mode::Js8 || js8 {
                 slices.push(Slice {
                     name: name.into(),
                     mode,
                     decoder: decoder.into(),
-                    offset_hz: freq,
+                    offset_hz: freq - center,
                 });
             }
-        }
-        let center = (low + high) / 2;
-        for slice in &mut slices {
-            slice.offset_hz -= center;
         }
         slices.sort_by_key(|slice| slice.mode != focus);
         Ok((center, slices))
     }
 
     pub fn runtime(&self) -> Result<Config> {
+        self.resolve_plan(&|_| true)
+    }
+
+    fn resolve_plan(&self, enabled: &dyn Fn(Mode) -> bool) -> Result<Config> {
         let mut source = self.source.clone().ok_or("expected a receive source")?;
         let (_, center) = source.rate_and_center();
         self.validate_rows()?;
@@ -773,8 +815,12 @@ impl Settings {
                 else {
                     return Err("Choose a KiwiSDR source for this plan.".into());
                 };
+                // A disabled decoder can still supply the saved tuning focus.
+                let js8 = !enabled(Mode::Js8)
+                    || !self.decode.visible(Mode::Js8)
+                    || crate::js8::available();
                 let (center, slices) =
-                    self.kiwi_slices(*meters, *focus, *rate, crate::js8::available())?;
+                    self.kiwi_slices_for_session(*meters, *focus, *rate, js8, enabled)?;
                 *freq_hz = center;
                 for extra in extra_slices.iter_mut() {
                     let focus = extra
@@ -783,7 +829,7 @@ impl Settings {
                         .ok_or("Choose a mode for each receiver slice.")?
                         .mode;
                     let (center, slices) =
-                        self.kiwi_slices(*meters, Some(focus), 12_000, crate::js8::available())?;
+                        self.kiwi_slices_for_session(*meters, Some(focus), 12_000, js8, enabled)?;
                     extra.center_hz = center;
                     extra.slices = slices;
                 }
@@ -834,6 +880,15 @@ impl Settings {
     }
 
     pub fn normalize_validate(&mut self) -> Result<()> {
+        if let Some(config) = self.normalize_and_resolve(&|_| true)?
+            && matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. }))
+        {
+            self.source = Some(config.source);
+        }
+        Ok(())
+    }
+
+    fn normalize_and_resolve(&mut self, enabled: &dyn Fn(Mode) -> bool) -> Result<Option<Config>> {
         if self.version != VERSION || !self.swl {
             return Err("unsupported settings version or non-SWL configuration".into());
         }
@@ -933,16 +988,11 @@ impl Settings {
         match (&self.source, &self.receive_plan) {
             (None, None) => {
                 self.validate_rows()?;
+                Ok(None)
             }
-            (Some(_), Some(_)) => {
-                let config = self.runtime()?;
-                if matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
-                    self.source = Some(config.source);
-                }
-            }
-            _ => return Err("receive source and plan must both be present or absent".into()),
+            (Some(_), Some(_)) => self.resolve_plan(enabled).map(Some),
+            _ => Err("receive source and plan must both be present or absent".into()),
         }
-        Ok(())
     }
 
     fn validate_rows(&self) -> Result<()> {
@@ -972,7 +1022,7 @@ fn yaml_options() -> serde_saphyr::Options {
 }
 
 // A missing version selects the legacy parser. A present null, string or float must not.
-pub(crate) fn version(input: &str) -> Result<Option<u32>> {
+fn version(input: &str) -> Result<Option<u32>> {
     #[derive(Deserialize)]
     struct Probe {
         #[serde(default, deserialize_with = "strict_version")]
@@ -1529,6 +1579,51 @@ receive_plan:
             .unwrap();
         assert_eq!(custom.source.rate_and_center(), (12000, 14_076_000));
         assert_eq!(custom.slices.len(), 1);
+    }
+
+    #[test]
+    fn kiwi_companions_prefer_active_dials_without_moving_the_focus() {
+        let mut settings = Settings::default();
+        let dials = |(center, slices): (i64, Vec<Slice>)| {
+            let dials = slices
+                .into_iter()
+                .map(|s| (s.mode, center + s.offset_hz))
+                .collect::<Vec<_>>();
+            (center, dials)
+        };
+        let ft8 = (Mode::Ft8, 3_573_000);
+        let ft4 = (Mode::Ft4, 3_568_000);
+        let js8 = (Mode::Js8, 3_578_000);
+        let focus = Some(Mode::Ft8);
+        assert_eq!(
+            dials(settings.kiwi_slices(80, focus, 12_000, true).unwrap()),
+            (3_572_000, vec![ft8, ft4])
+        );
+        let session_only = settings
+            .kiwi_slices_for_session(80, focus, 12_000, true, &|m| m != Mode::Ft4)
+            .unwrap();
+        assert_eq!(dials(session_only), (3_576_500, vec![ft8, js8]));
+        settings.decode.hidden_modes.push(Mode::Ft4);
+        assert_eq!(
+            dials(settings.kiwi_slices(80, focus, 12_000, true).unwrap()),
+            (3_576_500, vec![ft8, js8])
+        );
+        assert_eq!(
+            dials(settings.kiwi_slices(80, None, 12_000, false).unwrap()),
+            (3_572_000, vec![ft8, ft4])
+        );
+        assert_eq!(
+            dials(settings.kiwi_slices(80, focus, 20_250, true).unwrap()),
+            (3_574_000, vec![ft8, ft4, js8])
+        );
+        assert_eq!(
+            dials(
+                settings
+                    .kiwi_slices(80, Some(Mode::Ft4), 12_000, true)
+                    .unwrap()
+            ),
+            (3_572_000, vec![ft4, ft8])
+        );
     }
 
     #[test]
