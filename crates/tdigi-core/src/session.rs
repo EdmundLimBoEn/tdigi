@@ -669,8 +669,8 @@ struct SliceCapture {
 }
 
 impl SliceCapture {
-    fn state(&self, phase: SlicePhase) -> SessionEvent {
-        SessionEvent::SliceState(SliceState {
+    fn state(&self, phase: SlicePhase) -> SliceState {
+        SliceState {
             slice: self.name.clone(),
             mode: self.mode,
             phase: if phase == SlicePhase::Capturing {
@@ -683,7 +683,7 @@ impl SliceCapture {
             rf_epoch: self.rf_epoch,
             dial_hz: self.dial_hz,
             offset_hz: self.paused.is_none().then_some(self.offset_hz),
-        })
+        }
     }
 
     fn context(&self) -> Option<RfContext> {
@@ -992,7 +992,28 @@ impl Session {
         consume: impl FnMut(SessionEvent),
         observer: Option<&mut SpectrumObserver<'_>>,
     ) -> Result<SessionStats> {
-        self.run_internal(cancel, consume, observer, None)
+        self.run_internal(cancel, consume, observer, None, None)
+    }
+
+    /// Fixed-tuning session with capture-time RF context for slotted decodes.
+    /// Continuous modes retain their normal records and segment counters.
+    /// For live sources, `on_state` runs on the capture thread before state
+    /// updates are coalesced for `consume`. It must not wait for that consumer.
+    /// CaptureEnded precedes any final decoder work on buffered samples.
+    /// A live receiver panic still notifies the observer of capture end.
+    /// An observer panic cancels the session without calling the observer again.
+    pub fn run_with_slot_epochs(
+        mut self,
+        cancel: &Cancel,
+        on_state: impl Fn(&SliceState) + Sync,
+        consume: impl FnMut(SessionEvent),
+    ) -> Result<SessionStats> {
+        for (slice, decoder) in &mut self.slices {
+            if decoder.is_some() {
+                slice.receiver_id = Some("default".into());
+            }
+        }
+        self.run_internal(cancel, consume, None, None, Some(&on_state))
     }
 
     pub fn run_monitored(
@@ -1001,7 +1022,7 @@ impl Session {
         consume: impl FnMut(SessionEvent),
         monitor: Monitor<'_>,
     ) -> Result<SessionStats> {
-        self.run_internal(cancel, consume, None, Some(monitor))
+        self.run_internal(cancel, consume, None, Some(monitor), None)
     }
 
     fn run_internal(
@@ -1010,6 +1031,7 @@ impl Session {
         mut consume: impl FnMut(SessionEvent),
         mut observer: Option<&mut SpectrumObserver<'_>>,
         monitor: Option<Monitor<'_>>,
+        on_state: Option<&(dyn Fn(&SliceState) + Sync)>,
     ) -> Result<SessionStats> {
         let live_delivery = self.source.is_live().then(LiveDelivery::default);
         let (tx, rx) = mpsc::sync_channel(if live_delivery.is_some() {
@@ -1054,6 +1076,7 @@ impl Session {
                         (&jt9, depth),
                         cancel,
                         &capture_tx,
+                        on_state,
                         &mut observer,
                         &mut monitor,
                         #[cfg(test)]
@@ -1121,6 +1144,7 @@ impl Session {
         (jt9, depth): (&Path, Depth),
         cancel: &Cancel,
         capture_tx: &EventSender<'_>,
+        on_state: Option<&(dyn Fn(&SliceState) + Sync)>,
         observer: &mut Option<&mut SpectrumObserver<'_>>,
         monitor: &mut Option<monitor::Runtime>,
         #[cfg(test)] continuous_gate: &mut Option<mpsc::Receiver<()>>,
@@ -1129,6 +1153,27 @@ impl Session {
         // Earlier epochs' workers have been joined; whatever they left queued is gone.
         progress.audio_blocks_pending.store(0, Relaxed);
         let live = source.is_live();
+        let on_state = std::cell::Cell::new(on_state.filter(|_| live));
+        let send_state = |slice: &SliceCapture, phase| {
+            let state = slice.state(phase);
+            // The consumer may still be handling old decodes when the live queue
+            // replaces a gap with the next capture state.
+            // Leave a panicking observer disarmed so shutdown cannot re-enter it.
+            if let Some(observe) = on_state.take() {
+                observe(&state);
+                on_state.set(Some(observe));
+            }
+            capture_tx.send(SessionEvent::SliceState(state))
+        };
+        // Revoke live eligibility before the filter can finish another slot.
+        // The queued end event still follows the drain for ordinary consumers.
+        let end_capture = |slices: &[SliceCapture]| {
+            if let Some(observe) = on_state.take() {
+                for slice in slices {
+                    observe(&slice.state(SlicePhase::CaptureEnded));
+                }
+            }
+        };
         let (mut slices, decoders): (Vec<_>, Vec<_>) = slices.into_iter().unzip();
         let identities: Vec<_> = slices
             .iter()
@@ -1219,7 +1264,7 @@ impl Session {
                     })
                 }).collect();
 
-            let result = (|| -> Result<Option<PreparedBand>> {
+            let mut capture = || -> Result<Option<PreparedBand>> {
                 let mut spectrum = if source.is_audio() {
                     None
                 } else {
@@ -1267,7 +1312,7 @@ impl Session {
                                 runtime.begin_band(request.center_hz, capture_tx)?;
                                 for (slice, queue) in slices.iter_mut().zip(&queues) {
                                     slice.rf_epoch = runtime.state.rf_epoch;
-                                    capture_tx.send(slice.state(SlicePhase::Gap))?;
+                                    send_state(slice, SlicePhase::Gap)?;
                                     let mut pending = queue.0.lock().unwrap();
                                     SessionProgress::count(
                                         &progress.slots_dropped_by_slice,
@@ -1288,7 +1333,7 @@ impl Session {
                             monitor.commands(source, &footprints, cancel, capture_tx, |epoch| {
                                 for slice in &mut slices {
                                     slice.rf_epoch = epoch;
-                                    capture_tx.send(slice.state(SlicePhase::Gap))?;
+                                    send_state(slice, SlicePhase::Gap)?;
                                 }
                                 Ok(())
                             })?
@@ -1327,7 +1372,7 @@ impl Session {
                             }
                             if !capturing {
                                 for slice in &slices {
-                                    capture_tx.send(slice.state(SlicePhase::Capturing))?;
+                                    send_state(slice, SlicePhase::Capturing)?;
                                 }
                                 capturing = true;
                             }
@@ -1367,14 +1412,20 @@ impl Session {
                         } => {
                             reanchor = true;
                             capturing = false;
-                            if let Some(monitor) = monitor.as_mut() {
+                            let epoch = if let Some(monitor) = monitor.as_mut() {
                                 monitor.gap(capture_tx)?;
-                                for slice in &mut slices {
-                                    slice.rf_epoch = monitor.state.rf_epoch;
+                                Some(monitor.state.rf_epoch)
+                            } else {
+                                slices
+                                    .iter()
+                                    .find(|slice| slice.receiver_id.is_some())
+                                    .map(|slice| slice.rf_epoch + 1)
+                            };
+                            for slice in &mut slices {
+                                if let Some(epoch) = epoch {
+                                    slice.rf_epoch = epoch;
                                 }
-                            }
-                            for slice in &slices {
-                                capture_tx.send(slice.state(SlicePhase::Gap))?;
+                                send_state(slice, SlicePhase::Gap)?;
                             }
                             if let (Some(spectrum), Some(observer)) =
                                 (&mut spectrum, &mut *observer)
@@ -1395,7 +1446,10 @@ impl Session {
                                 progress.unknown_gaps.fetch_add(1, Relaxed);
                             }
                         }
-                        ReadOutcome::End => break,
+                        ReadOutcome::End => {
+                            end_capture(&slices);
+                            break;
+                        }
                     }
                 }
                 if !cancel.is_cancelled() && !reanchor {
@@ -1413,10 +1467,29 @@ impl Session {
                     return Err("live IQ source disconnected".into());
                 }
                 Ok(None)
-            })();
+            };
+            let result = if on_state.get().is_some() {
+                use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+
+                // A stalled consumer cannot revoke reporting for us. End capture
+                // even on a receiver panic, before waiting for scoped decoders.
+                let outcome = catch_unwind(AssertUnwindSafe(capture));
+                let ended = catch_unwind(AssertUnwindSafe(|| end_capture(&slices)));
+                match (outcome, ended) {
+                    (Ok(result), Ok(())) => result,
+                    (Err(payload), _) | (_, Err(payload)) => {
+                        cancel.cancel();
+                        resume_unwind(payload);
+                    }
+                }
+            } else {
+                capture()
+            };
             let end_states = slices.iter().try_for_each(|slice| {
                 capture_tx
-                    .send(slice.state(SlicePhase::CaptureEnded))
+                    .send(SessionEvent::SliceState(
+                        slice.state(SlicePhase::CaptureEnded),
+                    ))
                     .map_err(|_| "Session event subscriber closed")
             });
             for queue in &queues {
@@ -2002,7 +2075,12 @@ for wav do :; done
 if test "$mode" = "-5"; then wav_prefix=ft4-; fi
 dest="$(dirname "$0")/$wav_prefix$wav"
 test ! -e "$dest" && cp "$wav" "$dest" || exit 1
-echo '<DecodeFinished> 0 0 0'
+if test "$mode" = "-8"; then
+    utc=${wav#*_}
+    printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "${utc%.wav}"
+else
+    echo '<DecodeFinished> 0 0 0'
+fi
 "#,
         )
         .unwrap();
@@ -2048,7 +2126,36 @@ echo '<DecodeFinished> 0 0 0'
         } else {
             Session::new(Box::new(source), "rx".into(), 0, &decoder)
         };
-        let stats = session.unwrap().run(&Cancel::new(), |_| {}).unwrap();
+        let mut epochs = Vec::new();
+        let collect = |event| match event {
+            SessionEvent::DecodeInEpoch {
+                context,
+                record: ReceiveRecord::Digital(record),
+            } => {
+                assert_eq!(context.slice_id, record.slice);
+                epochs.push((record.slot_utc, Some(context.rf_epoch)));
+            }
+            SessionEvent::Decode(ReceiveRecord::Digital(record)) => {
+                epochs.push((record.slot_utc, None))
+            }
+            _ => {}
+        };
+        let stats = if multi {
+            session
+                .unwrap()
+                .run_with_slot_epochs(&Cancel::new(), |_| {}, collect)
+        } else {
+            session.unwrap().run_events(&Cancel::new(), collect, None)
+        }
+        .unwrap();
+        assert_eq!(
+            epochs,
+            [
+                (start, multi.then_some(0)),
+                (later, multi.then_some(2)),
+                (later + time::Duration::seconds(15), multi.then_some(3)),
+            ]
+        );
         assert_eq!(stats.captured_samples, (22 + 16 + 30) * u64::from(rate));
         assert_eq!(stats.dropped_samples, 26);
         assert_eq!(stats.overflows, 1);
