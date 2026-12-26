@@ -5,7 +5,8 @@
 | Key | Placeholder | Context |
 | --- | --- | --- |
 | `cli.list_audio_inputs` | List audio input IDs and names as JSON, then exit | Help for `--list-audio-inputs`. |
-| `cli.audio_input_info` | Show the default sample rate and channel count for one input as JSON, then exit | Help for `--audio-input-info ID`. |
+| `cli.audio_input_info` | Show the default sample rate and channel count for one input as JSON, then exit | Help for `--audio-input-info <ID>`. |
+| `cli.audio_input_fields` | `audio_device`, `name`, `rate`, `channels`, `default` | JSON fields and the system default input ID. |
 | `cli.audio_input_build` | Build tdigi-cli with --features audio-input to inspect audio inputs. | Discovery requested in a build without the feature. |
 | `cli.audio_input_scan` | Could not list audio inputs: {error} | Audio backend failed to enumerate devices. |
 | `cli.audio_input_inspect` | Could not inspect audio input: {error} | Audio backend could not open the selected input or report its format. |
