@@ -22,14 +22,14 @@ survive a clean Git diff. See [next](#next) for work in progress.
 | Test stability and packaging | [#54](https://github.com/EdmundLimBoEn/tdigi/pull/54), [#56](https://github.com/EdmundLimBoEn/tdigi/pull/56), [#61](https://github.com/EdmundLimBoEn/tdigi/pull/61), [#75](https://github.com/EdmundLimBoEn/tdigi/pull/75), [#110](https://github.com/EdmundLimBoEn/tdigi/pull/110), [#111](https://github.com/EdmundLimBoEn/tdigi/pull/111), [#118](https://github.com/EdmundLimBoEn/tdigi/pull/118), [#124](https://github.com/EdmundLimBoEn/tdigi/pull/124), [#132](https://github.com/EdmundLimBoEn/tdigi/pull/132), [#159](https://github.com/EdmundLimBoEn/tdigi/pull/159), [#166](https://github.com/EdmundLimBoEn/tdigi/pull/166), [#181](https://github.com/EdmundLimBoEn/tdigi/pull/181), [#185](https://github.com/EdmundLimBoEn/tdigi/pull/185), [#205](https://github.com/EdmundLimBoEn/tdigi/pull/205) |
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112), [#116](https://github.com/EdmundLimBoEn/tdigi/pull/116), [#121](https://github.com/EdmundLimBoEn/tdigi/pull/121), [#125](https://github.com/EdmundLimBoEn/tdigi/pull/125), [#128](https://github.com/EdmundLimBoEn/tdigi/pull/128), [#129](https://github.com/EdmundLimBoEn/tdigi/pull/129), [#130](https://github.com/EdmundLimBoEn/tdigi/pull/130), [#134](https://github.com/EdmundLimBoEn/tdigi/pull/134), [#148](https://github.com/EdmundLimBoEn/tdigi/pull/148), [#149](https://github.com/EdmundLimBoEn/tdigi/pull/149), [#151](https://github.com/EdmundLimBoEn/tdigi/pull/151), [#152](https://github.com/EdmundLimBoEn/tdigi/pull/152), [#155](https://github.com/EdmundLimBoEn/tdigi/pull/155), [#156](https://github.com/EdmundLimBoEn/tdigi/pull/156), [#157](https://github.com/EdmundLimBoEn/tdigi/pull/157), [#161](https://github.com/EdmundLimBoEn/tdigi/pull/161), [#165](https://github.com/EdmundLimBoEn/tdigi/pull/165), [#172](https://github.com/EdmundLimBoEn/tdigi/pull/172), [#173](https://github.com/EdmundLimBoEn/tdigi/pull/173), [#175](https://github.com/EdmundLimBoEn/tdigi/pull/175), [#176](https://github.com/EdmundLimBoEn/tdigi/pull/176), [#178](https://github.com/EdmundLimBoEn/tdigi/pull/178), [#179](https://github.com/EdmundLimBoEn/tdigi/pull/179), [#183](https://github.com/EdmundLimBoEn/tdigi/pull/183), [#197](https://github.com/EdmundLimBoEn/tdigi/pull/197), [#199](https://github.com/EdmundLimBoEn/tdigi/pull/199), [#203](https://github.com/EdmundLimBoEn/tdigi/pull/203), [#211](https://github.com/EdmundLimBoEn/tdigi/pull/211), [#213](https://github.com/EdmundLimBoEn/tdigi/pull/213), [#214](https://github.com/EdmundLimBoEn/tdigi/pull/214) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113), [#119](https://github.com/EdmundLimBoEn/tdigi/pull/119), [#160](https://github.com/EdmundLimBoEn/tdigi/pull/160), [#163](https://github.com/EdmundLimBoEn/tdigi/pull/163), [#167](https://github.com/EdmundLimBoEn/tdigi/pull/167), [#168](https://github.com/EdmundLimBoEn/tdigi/pull/168), [#171](https://github.com/EdmundLimBoEn/tdigi/pull/171), [#187](https://github.com/EdmundLimBoEn/tdigi/pull/187), [#191](https://github.com/EdmundLimBoEn/tdigi/pull/191), [#196](https://github.com/EdmundLimBoEn/tdigi/pull/196), [#202](https://github.com/EdmundLimBoEn/tdigi/pull/202), [#204](https://github.com/EdmundLimBoEn/tdigi/pull/204), [#207](https://github.com/EdmundLimBoEn/tdigi/pull/207), [#212](https://github.com/EdmundLimBoEn/tdigi/pull/212) |
-| Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100), [#135](https://github.com/EdmundLimBoEn/tdigi/pull/135), [#150](https://github.com/EdmundLimBoEn/tdigi/pull/150), [#182](https://github.com/EdmundLimBoEn/tdigi/pull/182), [#186](https://github.com/EdmundLimBoEn/tdigi/pull/186), [#189](https://github.com/EdmundLimBoEn/tdigi/pull/189), [#190](https://github.com/EdmundLimBoEn/tdigi/pull/190), [#201](https://github.com/EdmundLimBoEn/tdigi/pull/201), [#208](https://github.com/EdmundLimBoEn/tdigi/pull/208) |
+| Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100), [#135](https://github.com/EdmundLimBoEn/tdigi/pull/135), [#150](https://github.com/EdmundLimBoEn/tdigi/pull/150), [#182](https://github.com/EdmundLimBoEn/tdigi/pull/182), [#186](https://github.com/EdmundLimBoEn/tdigi/pull/186), [#189](https://github.com/EdmundLimBoEn/tdigi/pull/189), [#190](https://github.com/EdmundLimBoEn/tdigi/pull/190), [#201](https://github.com/EdmundLimBoEn/tdigi/pull/201), [#208](https://github.com/EdmundLimBoEn/tdigi/pull/208), [#216](https://github.com/EdmundLimBoEn/tdigi/pull/216) |
 | Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120), [#123](https://github.com/EdmundLimBoEn/tdigi/pull/123), [#126](https://github.com/EdmundLimBoEn/tdigi/pull/126), [#127](https://github.com/EdmundLimBoEn/tdigi/pull/127), [#136](https://github.com/EdmundLimBoEn/tdigi/pull/136), [#158](https://github.com/EdmundLimBoEn/tdigi/pull/158), [#162](https://github.com/EdmundLimBoEn/tdigi/pull/162), [#164](https://github.com/EdmundLimBoEn/tdigi/pull/164), [#169](https://github.com/EdmundLimBoEn/tdigi/pull/169), [#170](https://github.com/EdmundLimBoEn/tdigi/pull/170), [#174](https://github.com/EdmundLimBoEn/tdigi/pull/174), [#184](https://github.com/EdmundLimBoEn/tdigi/pull/184), [#188](https://github.com/EdmundLimBoEn/tdigi/pull/188), [#192](https://github.com/EdmundLimBoEn/tdigi/pull/192), [#193](https://github.com/EdmundLimBoEn/tdigi/pull/193), [#195](https://github.com/EdmundLimBoEn/tdigi/pull/195), [#198](https://github.com/EdmundLimBoEn/tdigi/pull/198), [#200](https://github.com/EdmundLimBoEn/tdigi/pull/200), [#206](https://github.com/EdmundLimBoEn/tdigi/pull/206), [#215](https://github.com/EdmundLimBoEn/tdigi/pull/215) |
 
 ### Hosted checks
 
-At 02:33 UTC on 26 December, 153 of the 162 Astra code PRs through
-#214 passed, including #52, #54, #133, #149, #167 and #211–#214.
-Eight had a failed job and #194 was still running. The log-only
+At 03:37 UTC on 26 December, 153 of the 164 Astra code PRs through
+#216 passed, including #52, #54, #57, #119, #194 and #211–#215.
+Nine had a failed job. #207 and #216 were still running. The log-only
 branch had a separate failure. #210 belongs to a separate series.
 [Local results](#review-queue) cover each branch independently.
 These are the failed jobs from that snapshot.
@@ -44,7 +44,7 @@ These are the failed jobs from that snapshot.
   Closing the fifth connection during setup reproduced that symptom on
   Linux. The hosted output did not identify the frame type. See
   [#61’s shutdown handling](https://github.com/EdmundLimBoEn/tdigi/pull/61).
-  The [log-only job at 96c3dee](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51881229862/job/160400787834)
+  An [earlier log-only job](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51881229862/job/160400787834)
   had the same assertion after 298 other tests passed.
 - On [#108 at b77b45a](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50516294591/job/155871446116)
   the IC-7760 simulator disconnected during startup. A controlled delay
@@ -56,6 +56,14 @@ These are the failed jobs from that snapshot.
   creation by 180 ms reproduced the assertion in all 12 Linux runs.
   Repeating that trial with #56 passed 12 times. The original branch
   remains independent. The exact macOS scheduling delays are unknown.
+- The [Arch build on #98](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51888749836/job/160424961287)
+  stopped at HTTP 403 while fetching Qt WebSockets from KDE. GitHub
+  requires the remaining jobs in that workflow to finish before retry.
+  The same source succeeded on the unchanged #167 retry.
+- The [AppImage job on the log at c75c1a1f](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51889658333/job/160427957998)
+  stopped on HTTP 503 fetching a raw Alpine source recipe. A local
+  regression reproduced this failure before any runtime source pack
+  was created.
 
 ### 95 changes checked together
 
@@ -196,10 +204,10 @@ checks. No PRs have been merged.
 
 - #119 at `75c93bb9` with #160 reported success on an interrupted
   export. The [33-change run](#33-more-changes-checked-together)
-  exercised a corrected candidate.
+  exercised the published fix at `d8352bff`.
 - #81 with #207 exposed missing CLI mode names and a removed matching
   method. #160 and #163 also changed the private entry point used in
-  #207’s tests. The local #207 revision `1280352d` passed with each.
+  #207’s tests. The published #207 revision `1280352d` passed with each.
 - #70 and #91 changed private fixtures used by #80. The candidate
   `e0cb3848` uses a real session with an independent capture clock.
   All eight RTTY and delivery tests passed together, including minimodem.
@@ -409,7 +417,7 @@ checks. No PRs have been merged.
 
 #### File conflicts in the published branches
 
-Checked 13,203 pairs across the 163 code PRs through #215 on 26 December.
+Checked 13,366 pairs across the 164 code PRs through #216 on 26 December.
 Git reported 287 conflicting pairs. Only documentation conflicted in 18.
 The table lists each pair against every affected file. Changes in disjoint
 paths were skipped. A clean text result still needs a build and a behavior
@@ -452,7 +460,7 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-core/src/session.rs` | #54 + #180, #70 + #129, #70 + #157, #72 + #112, #72 + #129, #80 + #98, #80 + #129, #80 + #180, #80 + #181, #80 + #191, #98 + #191, #108 + #112, #129 + #157, #129 + #173, #129 + #181, #129 + #203, #173 + #180, #173 + #191, #180 + #191 |
 | `crates/tdigi-core/src/session/monitor.rs` | #73 + #125, #98 + #125, #125 + #214 |
 | `crates/tdigi-core/src/session/monitor_tests.rs` | #63 + #211, #112 + #125 |
-| `crates/tdigi-core/src/settings.rs` | #70 + #78, #70 + #167, #70 + #179, #70 + #191, #70 + #204, #78 + #165, #78 + #167, #78 + #179, #78 + #204, #100 + #190, #165 + #167, #167 + #179, #167 + #190, #167 + #191, #167 + #204, #179 + #190, #179 + #191, #179 + #204, #190 + #191, #190 + #204, #191 + #204 |
+| `crates/tdigi-core/src/settings.rs` | #70 + #78, #70 + #167, #70 + #179, #70 + #191, #70 + #204, #78 + #165, #78 + #167, #78 + #179, #78 + #204, #100 + #190, #165 + #167, #167 + #179, #167 + #190, #167 + #191, #167 + #204, #179 + #190, #179 + #191, #179 + #204, #179 + #207, #190 + #191, #190 + #204, #191 + #204 |
 | `crates/tdigi-core/src/slot.rs` | #65 + #129 |
 | `crates/tdigi-core/src/source.rs` | #59 + #65, #59 + #130, #65 + #128 |
 | `crates/tdigi-core/src/source/kiwi.rs` | #59 + #80, #74 + #196, #178 + #183 |
@@ -696,7 +704,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#204 CLI working frequencies](https://github.com/EdmundLimBoEn/tdigi/pull/204) | `7a47238` | 375 | 311 / 63 / 383 | All 29 valid profiles matched the expected table. All 22 invalid inputs failed without a partial table. Six traced examples opened no receiver or decoder. |
 | [#205 Paused CW event consumer](https://github.com/EdmundLimBoEn/tdigi/pull/205) | `7a47238` | 370 | 306 / 63 / 378 | All 260 characters accounted for with no audio loss, 40 release repetitions including 20 on one loaded CPU. |
 | [#206 ADIF band round trips](https://github.com/EdmundLimBoEn/tdigi/pull/206) | `7a47238` | 374 | 309 / 64 / 382 | 165 logged contacts across all 33 bands, 99 out-of-band checks and 2,309 malformed batches. Verified separately with #46. |
-| [#207 CLI profile exclusions](https://github.com/EdmundLimBoEn/tdigi/pull/207) | `7a47238` | 372 | 308 / 63 / 380 | Checked 64 exclusion combinations and eight invalid profiles. Saved settings stayed intact. The revised patch reduces overlaps with 59 other changes to six PRs. |
+| [#207 CLI profile exclusions](https://github.com/EdmundLimBoEn/tdigi/pull/207) | `7a47238` | 372 | 308 / 63 / 380 | At `1280352d`, 64 combinations and eight invalid values preserved saved settings. Separate builds with #81, #160 and #163 passed the CLI and JS8 trials. |
 | [#208 KiwiSDR station identity](https://github.com/EdmundLimBoEn/tdigi/pull/208) | `7a47238` | 373 | 306 / 66 / 381 | Six successful local handshakes sent the expected callsign. Four invalid settings stopped before connecting and left the profile intact. |
 | [#209 Transmit start deadline](https://github.com/EdmundLimBoEn/tdigi/pull/209) | `7a47238` | 374 | 310 / 63 / 382 | No late key requests in 12 delayed watchdog starts or 24 delayed rigctld transactions. Timely audio and independent OFF attempts passed. Simulators only. |
 | [#211 FT slots across Listen retunes](https://github.com/EdmundLimBoEn/tdigi/pull/211) | `7a47238` | 375 | 311 / 63 / 383 | Two real jt9 messages retained with their original dial and epoch. A one-pair-short slot stays incomplete. |
@@ -704,6 +712,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#213 Listen tuning margin](https://github.com/EdmundLimBoEn/tdigi/pull/213) | `7a47238` | 373 | 309 / 63 / 381 | All 7,200 plans matched exhaustive scoring across 121,475,563 valid tunings. No hardware. |
 | [#214 Speaker error visibility](https://github.com/EdmundLimBoEn/tdigi/pull/214) | `7a47238` | 372 | 308 / 63 / 380 | Two RF gaps kept the original device error. A rejected tune kept both its reason and the speaker failure. Each regression passed 50 loaded runs. |
 | [#215 WSJT-X contact identifiers](https://github.com/EdmundLimBoEn/tdigi/pull/215) | `7a47238` | 372 | 308 / 63 / 380 | Qt read all 8,192 padded call and locator packets correctly. All 650 control-character cases were rejected. Free text stayed intact. |
+| [#216 Multi-Kiwi feed activity](https://github.com/EdmundLimBoEn/tdigi/pull/216) | `7a47238` | 370 | 306 / 63 / 378 | The renderer kept history and matched the current attempt across ten transitions, 810 receiver-state combinations and four same-dial cases. |
 
 ## Progress
 
@@ -2816,7 +2825,10 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, decoder and CAT diagnostics in progress.** A wrapper that deleted its JS8 input file hid the process exit code, a malformed frame and a completion-count error in three separate CLI runs. A separate helper could pass the version check but silently lose the message. Hamlib’s dummy accepted 17 unknown mode names without switching modes. These findings have independent reproducers.
 - **26 Dec, [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98) at `7d5b1fba`.** Listen Off and mute now silence queued playback during the decoder wait, including after a gap or failed audio write. The test checks silence before releasing the held decoder. The source error and the original audio diagnostic both survived. All local configurations passed. The test gate needs a two-line adjustment with #54 as documented in the PR. No physical speaker was used.
 - **26 Dec, test host.** Two local runs ended on SIGTERM during release verification. Restarted both full matrices at the same revisions with one Cargo build job per checkout. The initiating process was not identified. The affected process group showed no out-of-memory kills.
+- **26 Dec, [#207](https://github.com/EdmundLimBoEn/tdigi/pull/207) at `1280352d`.** Moved the exclusion decision to the core settings predicate and ran replay through the CLI executable. That eliminated three compile failures with other independent changes. The combinations with #81, #160 and #163 passed 13, six and eight targeted tests respectively. The later #81 candidate at `b6a5ed7c` passed all 15 tests and 32 private KiwiSDR trials with this revision.
+- **26 Dec, [#216](https://github.com/EdmundLimBoEn/tdigi/pull/216) at `73c4ca44`.** A stale capture badge survived a reconnect on the same dial. Reproduced with the desktop controller’s serialized snapshots. The feed now requires matching receiver, session, slice and connected attempt. Both event orders passed. The trial used a simulated DOM. #174 handles receiver shutdown and #189 reports the negotiated sample rate.
+- **26 Dec, independent radio and decoder checks.** Four new IC-7760 tests failed on main, then all 23 CI-V tests and 120 additional simulated CAT, RTS and DTR cases passed. With the shared IC-705 bus, 79 tests passed. In a separate Hamlib trial a locked USB rig acknowledged CW while staying on USB. Readback caught the mismatch. The standalone and combined drivers rejected 511 bad replies apiece and recovered on the next frequency read. Both JS8 changes passed generated-IQ replay. Empty text helpers no longer qualify on a matching banner. A deleted WAV no longer hides the original exit or parser error. Full standalone matrices are queued. No physical radio or public reporting service was used.
 
 ## Next
 
-Verify the selected transmit dial and effective offset, JS8 helper behavior and rigctld mode readback. Continue the workspace checks on the audio, CLI and KiwiSDR changes. Recheck the branch combinations as heads move.
+Verify the #81 band-selection update and publish the remaining audio, receiver and radio checks as they pass. Continue testing JS8 integration and AppImage recovery, and revisit the Arch source download once the workflow permits a rerun.
