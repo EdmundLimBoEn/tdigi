@@ -220,6 +220,13 @@ impl Session {
         }
     }
 
+    pub(crate) fn ensure_ready(&self) -> Result<(), &'static str> {
+        if self.pending.is_some() || self.timed_out {
+            return Err("CI-V session busy or requires resynchronization");
+        }
+        Ok(())
+    }
+
     /// Retries are opt-in. Only use them for commands safe to repeat.
     pub fn begin(
         &mut self,
@@ -229,9 +236,7 @@ impl Session {
         retries: u8,
         now: Instant,
     ) -> Result<Event, &'static str> {
-        if self.pending.is_some() || self.timed_out {
-            return Err("CI-V session busy or requires resynchronization");
-        }
+        self.ensure_ready()?;
         if timeout.is_zero()
             || matches!(&expected, ExpectedReply::Data(prefix) if prefix.is_empty())
         {
