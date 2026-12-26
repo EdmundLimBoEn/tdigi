@@ -653,6 +653,135 @@ mod tests {
     }
 
     #[test]
+    fn receiver_stop_still_closes_capture_after_a_failed_release() {
+        use crate::controller::{Controller as Receiver, Phase};
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        use tdigi_core::transmit::text;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("receive.yaml");
+        std::fs::write(
+            &config,
+            include_str!("../../../examples/m1-rtl-tcp.yaml")
+                .replace(
+                    "127.0.0.1:1234",
+                    &listener.local_addr().unwrap().to_string(),
+                )
+                .replace("rate: 2048000", "rate: 240000")
+                .replace("mode: FT8", "mode: CW")
+                .replace("decoder: jt9", "decoder: cw"),
+        )
+        .unwrap();
+        let receiver = Receiver::default();
+        let id = receiver
+            .start(config, None, dir.path().into(), false)
+            .unwrap()
+            .session_id;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (mut stream, _) = loop {
+            match listener.accept() {
+                Ok(pair) => break pair,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("receiver did not connect: {e}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        stream.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
+        stream.read_exact(&mut [0; 30]).unwrap();
+        // Supply the settling second and one complete IQ block, then leave the stream open.
+        stream
+            .write_all(&vec![128; 2 * (240_000 + 16_384)])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while receiver.status().phase == Phase::Starting && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(receiver.status().phase, Phase::Running);
+
+        let session = TxSession::default();
+        let radio = SharedRadio::new(Ic7760::new(Simulator::default(), ADDRESS));
+        let ptt = Ic7760PttProvider::new(radio.clone(), PttKind::Cat)
+            .acquire()
+            .unwrap();
+        ptt.key(
+            ptt.prepare_key().unwrap(),
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+        let mut active = job(1);
+        active.running = false;
+        active.ptt = Some(ptt.clone());
+        session.inner.lock().unwrap().job = Some(active);
+
+        // Hold the serial port through both release attempts, then let Stop retry.
+        radio
+            .with_radio(|rig| {
+                assert!(rig.tx_active()?);
+                let error = crate::stop_receiver(&session, &receiver, id).err().unwrap();
+                assert_eq!(error.code, "Transmit");
+                assert_eq!(error.message, text::RELEASE_UNCONFIRMED);
+                assert!(matches!(
+                    receiver.status().phase,
+                    Phase::Stopping | Phase::Idle
+                ));
+                let closed = stream.read(&mut [0; 1]);
+                assert!(
+                    matches!(closed, Ok(0))
+                        || closed.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset)
+                );
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while receiver.working() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(receiver.status().phase, Phase::Idle);
+                assert!(session.status().active);
+                assert_eq!(session.status().state, text::RELEASE_UNCONFIRMED);
+                assert!(crate::stop_transmit(&session).is_err());
+                let blocked = crate::receiver_start_guard(&session).unwrap_err();
+                assert_eq!(blocked.message, text::RELEASE_UNCONFIRMED);
+                assert!(rig.tx_active()?);
+                Ok(())
+            })
+            .unwrap();
+        session.stop().unwrap();
+        assert!(!radio.with_radio(|rig| rig.tx_active()).unwrap());
+        assert!(!session.status().active);
+        assert!(crate::receiver_start_guard(&session).is_ok());
+    }
+
+    #[test]
+    fn stale_receiver_stop_leaves_the_current_transmission_alone() {
+        let session = TxSession::default();
+        let active = job(1);
+        let cancel = active.cancel.clone();
+        session.inner.lock().unwrap().job = Some(active);
+        let receiver = crate::controller::Controller::default();
+        let before = receiver.status();
+        let epoch = session.stop_epoch();
+        assert!(crate::receiver_start_guard(&session).is_err());
+        let after = crate::stop_receiver(&session, &receiver, before.session_id + 1).unwrap();
+        assert_eq!(after.session_id, before.session_id);
+        assert_eq!(session.stop_epoch(), epoch);
+        assert!(!cancel.is_cancelled());
+        assert!(session.status().active);
+    }
+
+    #[test]
     fn stale_worker_guard_cannot_cancel_a_new_job() {
         let session = TxSession::default();
         let current = job(2);

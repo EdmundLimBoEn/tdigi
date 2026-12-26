@@ -243,6 +243,57 @@ fn tx_send(
     Err(tdigi_core::transmit::text::HOTKEY_UNAVAILABLE.into())
 }
 
+#[cfg(feature = "audio-output")]
+fn stop_transmit(tx: &transmit_session::TxSession) -> Result<(), CommandError> {
+    let status = tx.status();
+    if status.active || status.armed {
+        tx.stop().map_err(|_| {
+            CommandError::new(
+                "Transmit",
+                tdigi_core::transmit::text::RELEASE_UNCONFIRMED,
+                None,
+            )
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "audio-output")]
+fn stop_receiver(
+    tx: &transmit_session::TxSession,
+    controller: &Controller,
+    session_id: u64,
+) -> Result<Status, CommandError> {
+    let _configuration = tx.configuration_guard();
+    let current = controller.status();
+    if current.session_id != session_id {
+        return Ok(current);
+    }
+    // Attempt release first, but even an unconfirmed output must not keep
+    // receiving or admitting new reports after the operator pressed Stop.
+    let release = stop_transmit(tx);
+    let status = controller.stop(session_id);
+    release.map(|()| status)
+}
+
+#[cfg(feature = "audio-output")]
+fn receiver_start_guard(
+    tx: &transmit_session::TxSession,
+) -> Result<std::sync::MutexGuard<'_, ()>, CommandError> {
+    use tdigi_core::transmit::text;
+    let guard = tx.configuration_guard();
+    let status = tx.status();
+    if status.active {
+        let message = if status.state == text::RELEASE_UNCONFIRMED {
+            status.state
+        } else {
+            text::BUSY
+        };
+        return Err(CommandError::new("Transmit", message, None));
+    }
+    Ok(guard)
+}
+
 fn with_tx_quiesced<T>(
     app: &AppHandle,
     operation: impl FnOnce() -> Result<T, CommandError>,
@@ -250,15 +301,7 @@ fn with_tx_quiesced<T>(
     #[cfg(feature = "audio-output")]
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
         let _configuration = tx.configuration_guard();
-        if tx.status().active || tx.status().armed {
-            tx.stop().map_err(|_| {
-                CommandError::new(
-                    "Transmit",
-                    tdigi_core::transmit::text::RELEASE_UNCONFIRMED,
-                    None,
-                )
-            })?;
-        }
+        stop_transmit(&tx)?;
         return operation();
     }
     let _ = app;
@@ -322,6 +365,12 @@ async fn view_ready(
     app: AppHandle,
     controller: State<'_, Controller>,
 ) -> Result<Status, CommandError> {
+    #[cfg(feature = "audio-output")]
+    if let Some(tx) = app.try_state::<transmit_session::TxSession>()
+        && tx.status().active
+    {
+        return Ok(controller.status());
+    }
     if let Some(path) = controller.take_replay() {
         return controller.start(path, None, resource_dir(&app)?, true);
     }
@@ -339,6 +388,10 @@ fn start(
     expected_revision: u64,
     fallback: Option<PathBuf>,
 ) -> Result<Status, CommandError> {
+    #[cfg(feature = "audio-output")]
+    let tx = app.try_state::<transmit_session::TxSession>();
+    #[cfg(feature = "audio-output")]
+    let _configuration = tx.as_deref().map(receiver_start_guard).transpose()?;
     controller.start_selected(expected_revision, fallback, resource_dir(&app)?)
 }
 
@@ -538,7 +591,12 @@ fn stop(
     controller: State<'_, Controller>,
     session_id: u64,
 ) -> Result<Status, CommandError> {
-    with_tx_quiesced(&app, || Ok(controller.stop(session_id)))
+    #[cfg(feature = "audio-output")]
+    if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
+        return stop_receiver(&tx, &controller, session_id);
+    }
+    let _ = app;
+    Ok(controller.stop(session_id))
 }
 
 #[derive(Serialize)]
