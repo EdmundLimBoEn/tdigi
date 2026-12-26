@@ -448,6 +448,28 @@ Palette follows mockup 1 exactly (Edmund t612u). The permanent SWL banner wordin
 | `crates/tdigi-core/src/radio.rs`, `source.rs`, `source/soapy.rs` | fixed source: hardware retune unavailable; fixed source: frequency outside usable RF span; VFO passband outside usable RF span; no supported RX centre fits VFO passband; RTL RX centre transition failed; reopen receiver; Soapy RX stream unavailable after failed centre transition | RX centre transition and source capability errors. |
 | `crates/tdigi-core/src/session.rs:777` | fixed or unsupported receiver centre | Reject a band retune before invalidating the current RF epoch. |
 
+## Offline IQ spectrum CLI
+
+| Command, field or context | Text / format |
+| --- | --- |
+| `tdigi m1 spectrum` | Export peak levels for each spectrum bin in an IQ recording as CSV |
+| `--iq <FILE>` | Raw interleaved IQ recording |
+| `--format <FORMAT>` | `cf32le`, `s16le` |
+| `--rate <HZ>` | IQ sample rate |
+| `--center <HZ>` | Recorded RF center frequency |
+| `--view-center <HZ>` | Absolute RF center of the view |
+| `--span <HZ>` | View width from 1000 Hz through the IQ sample rate |
+| CSV header and bin | `frequency_hz,level` and `{hz},{level}` |
+| Complete scope rows | `spectrum: rows={rows}` |
+| No complete row | `spectrum: rows=0 (no complete IQ rows)` |
+| RF precision | recorded RF band exceeds the spectrum precision limit |
+| Lower RF edge | spectrum view must stay above 0 Hz |
+| View limits | spectrum view must fit the recording and span at least 1000 Hz |
+| Input length | IQ recording length changed during spectrum analysis |
+| Float component | IQ sample is out of range |
+
+The command reuses the CLI error prefix `tdigi: {error}`, file source diagnostics, and standard argument and I/O errors.
+
 ## Receive settings and highlighting (PR E)
 
 WS labels below are from the pinned WS 3.2.0 inner `ws.tgz` (SHA-256
