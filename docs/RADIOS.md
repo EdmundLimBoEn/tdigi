@@ -147,7 +147,9 @@ fn read_dial(port: &str, baud: u32) -> tdigi_core::Result<u64> {
   Power and meter levels range from 0 to 255.
   The split flag cannot represent repeater duplex, so a duplex
   reply returns an error. State reads are separate transactions.
-- Commands have a two-second deadline and no retries. A timed-out write
+- Each command has one two-second deadline. Interrupted reads and short
+  writes resume within that deadline without resending the command.
+  A timed-out write
   may have reached the radio. Reconnect and resynchronize before reading back
   state after a timeout, collision, transport error or malformed reply
   to the active query. This includes an addressed reply with the matching

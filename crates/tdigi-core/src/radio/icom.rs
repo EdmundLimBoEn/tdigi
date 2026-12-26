@@ -52,6 +52,32 @@ fn write_before(
     Ok(())
 }
 
+fn read_before(
+    deadline: Instant,
+    disconnected: &'static str,
+    mut read: impl FnMut(&mut [u8], Duration) -> std::io::Result<usize>,
+) -> Result<Option<u8>> {
+    use std::io::ErrorKind;
+
+    let mut byte = [0];
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        match read(&mut byte, remaining.min(Duration::from_millis(50))) {
+            Ok(0) => return Err(disconnected.into()),
+            Ok(_) => return Ok(Some(byte[0])),
+            // Returning None here would signal an incomplete idle drain.
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 pub struct SerialTransport {
     port: Box<dyn serialport::SerialPort>,
 }
@@ -93,26 +119,10 @@ impl Transport for TcpTransport {
     }
 
     fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(None);
-        }
-        self.0
-            .set_read_timeout(Some(remaining.min(Duration::from_millis(50))))?;
-        let mut byte = [0];
-        match self.0.read(&mut byte) {
-            Ok(0) => Err("TCP transport disconnected".into()),
-            Ok(_) => Ok(Some(byte[0])),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(error) => Err(error.into()),
-        }
+        read_before(deadline, "TCP transport disconnected", |buf, timeout| {
+            self.0.set_read_timeout(Some(timeout))?;
+            self.0.read(buf)
+        })
     }
 }
 
@@ -193,19 +203,10 @@ impl Transport for SerialTransport {
     }
 
     fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(None);
-        }
-        self.port
-            .set_timeout(remaining.min(Duration::from_millis(50)))?;
-        let mut byte = [0];
-        match self.port.read(&mut byte) {
-            Ok(0) => Err("serial transport disconnected".into()),
-            Ok(_) => Ok(Some(byte[0])),
-            Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        read_before(deadline, "serial transport disconnected", |buf, timeout| {
+            self.port.set_timeout(timeout)?;
+            self.port.read(buf)
+        })
     }
 }
 
@@ -434,6 +435,49 @@ pub(super) fn decode_level(bytes: &[u8]) -> Result<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_reads_preserve_the_reply_and_terminal_errors() {
+        use std::io::{Cursor, ErrorKind};
+
+        let mut stream = Cursor::new([0xfe, 0xfe, 0xe0, 0xa4, 0xfb, 0xfd]);
+        let mut received = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let error = loop {
+            let mut interrupted = false;
+            match read_before(deadline, "closed", |buf, _| {
+                if !std::mem::replace(&mut interrupted, true) {
+                    return Err(ErrorKind::Interrupted.into());
+                }
+                stream.read(buf)
+            }) {
+                Ok(Some(byte)) => received.push(byte),
+                Ok(None) => panic!("lost a reply byte"),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(received, stream.into_inner());
+        assert_eq!(error.to_string(), "closed");
+        let error =
+            read_before(deadline, "closed", |_, _| Err(ErrorKind::BrokenPipe.into())).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::io::Error>().unwrap().kind(),
+            ErrorKind::BrokenPipe
+        );
+    }
+
+    #[test]
+    fn interrupted_read_cannot_extend_the_deadline() {
+        let deadline = Instant::now() + Duration::from_millis(5);
+        let mut interrupted = false;
+        let result = read_before(deadline, "closed", |_, timeout| {
+            assert!(!interrupted, "attempted another read past the deadline");
+            interrupted = true;
+            std::thread::sleep(timeout);
+            Err(std::io::ErrorKind::Interrupted.into())
+        });
+        assert_eq!(result.unwrap(), None);
+    }
 
     struct Peer(std::vec::IntoIter<u8>);
 
