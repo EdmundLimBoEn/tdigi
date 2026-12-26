@@ -599,7 +599,9 @@ pub fn load_config(path: &Path) -> Result<Config> {
 }
 
 pub fn load_config_cancellable(path: &Path, cancel: &Cancel) -> Result<Config> {
-    read_config(path, cancel, &|_| true)
+    load_with(path, |input| {
+        crate::settings::Settings::parse_runtime(input, cancel, &|_| true)
+    })
 }
 
 /// Plan with the session's mode choices, then filter the validated receivers.
@@ -608,16 +610,37 @@ pub fn load_config_for_session(
     cancel: &Cancel,
     enabled: impl Fn(Mode) -> bool,
 ) -> Result<Config> {
-    let mut config = read_config(path, cancel, &enabled)?;
+    let mut config = load_with(path, |input| {
+        crate::settings::Settings::parse_runtime(input, cancel, &enabled)
+    })?;
     // Legacy profiles have only validated their source at this point.
     validate(&config, config.source.is_live())?;
     config.retain_modes(enabled)?;
     Ok(config)
 }
 
-fn read_config(path: &Path, cancel: &Cancel, enabled: &dyn Fn(Mode) -> bool) -> Result<Config> {
-    let input = read_file(path)?;
-    let mut config = crate::settings::Settings::parse_runtime(&input, cancel, enabled)?;
+/// Select decoder visibility for one session. None retains the saved choice.
+/// Legacy receive YAML has no visibility settings. Restoring a hidden JS8
+/// slice requires both local helpers before opening the source.
+pub fn load_config_with_mode_overrides(
+    path: &Path,
+    visibility: impl Fn(Mode) -> Option<bool>,
+) -> Result<Config> {
+    load_config_with_mode_overrides_cancellable(path, &Cancel::new(), visibility)
+}
+
+pub fn load_config_with_mode_overrides_cancellable(
+    path: &Path,
+    cancel: &Cancel,
+    visibility: impl Fn(Mode) -> Option<bool>,
+) -> Result<Config> {
+    load_with(path, |input| {
+        crate::settings::Settings::runtime_with_mode_overrides(input, cancel, visibility)
+    })
+}
+
+fn load_with(path: &Path, parse: impl FnOnce(&str) -> Result<Config>) -> Result<Config> {
+    let mut config = parse(&read_file(path)?)?;
     if let Source::File { path: iq, .. } = &mut config.source {
         *iq = path.parent().unwrap_or(Path::new(".")).join(&*iq);
     }
