@@ -68,6 +68,29 @@ always "not transmitting".
 Counters show datagrams accepted by the local socket, queue drops and the last
 socket error; they do not confirm delivery.
 
+## Decoder profiles in wideband plans
+
+For wideband IQ with `receive_plan: {kind: band, meters: 20}`, add one
+`working_frequencies` row per desired JS8 speed in the saved YAML profile.
+For example, two rows can share a dial while keeping separate slot timing.
+
+```yaml
+working_frequencies:
+  - {region: 3, meters: 20, mode: JS8Call, dial_hz: 14078000, enabled: true}
+  - {region: 3, meters: 20, mode: JS8Fast, dial_hz: 14078000, enabled: true}
+```
+
+Use the station’s region and a dial inside the receiver’s passband.
+`JS8Turbo` and `JS8Slow` work the same way. Hiding `JS8Call` hides all
+four speeds. Install the [JS8 helpers](../helpers/js8/README.md) before
+receiving. The default rows, desktop Add button and separate KiwiSDR
+band presets are unchanged.
+
+You can also add rows for `RTTY`, `PSK31`, `OLIVIA` (8/500) and
+`OLIVIA16` (16/500). These use the built-in decoders. The two Olivia
+profiles can share a dial. Hiding `OLIVIA` hides both profiles, while
+hiding `OLIVIA16` leaves 8/500 available.
+
 ## Scope gaps
 
 - No editable AP flag: the WAV CLI sets its FT8 AP behavior internally
