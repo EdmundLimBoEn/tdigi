@@ -4,7 +4,6 @@
 //! No reference-tree source is copied.
 
 use std::{
-    collections::VecDeque,
     io::{self, ErrorKind},
     net::{Shutdown, TcpStream, ToSocketAddrs},
     sync::{Arc, mpsc},
@@ -169,8 +168,8 @@ pub struct KiwiIqSource {
     provenance: CentreProvenance,
     next_index: u64,
     ready: Vec<Complex32>,
-    after_gap: Vec<Complex32>,
-    missing: Option<Option<u64>>,
+    after_gap: Option<GapFrame>,
+    end: Option<Result<()>>,
     clock: Clock,
     last_frame: Option<(u32, usize, f64)>,
     kick: Option<KiwiKick>,
@@ -186,12 +185,20 @@ pub struct KiwiIqSource {
     config: KiwiIqConfig,
 }
 
+struct GapFrame {
+    start_utc: OffsetDateTime,
+    missing: Option<u64>,
+    samples: Vec<Complex32>,
+}
+
+#[cfg(test)]
+mod clock_tests;
+mod resample;
+
 struct Clock {
     input_hz: f64,
     output_hz: f64,
-    pos: f64,
-    origin: f64,
-    held: VecDeque<Complex32>,
+    resampler: resample::Resampler,
 }
 
 impl Clock {
@@ -199,9 +206,7 @@ impl Clock {
         Self {
             input_hz,
             output_hz: f64::from(output_hz),
-            pos: 0.0,
-            origin: 0.0,
-            held: VecDeque::new(),
+            resampler: resample::Resampler::default(),
         }
     }
 
@@ -218,52 +223,17 @@ impl Clock {
     }
 
     fn reset(&mut self) {
-        self.pos = 0.0;
-        self.origin = 0.0;
-        self.held.clear();
+        self.resampler = resample::Resampler::default();
     }
 
-    fn buffered(&self) -> usize {
-        self.held.len()
+    fn buffered(&self) -> u64 {
+        // Retain the existing accounting for the one input sample that can
+        // straddle frames. Older filter history has already been delivered.
+        self.resampler.pending() as u64 + self.output_count(u64::from(self.resampler.has_overlap()))
     }
 
     fn push(&mut self, samples: &[Complex32]) -> Vec<Complex32> {
-        self.held.extend(samples.iter().copied());
-        let step = self.input_hz / self.output_hz;
-        let mut out = Vec::new();
-        // At a minimum step of 0.5, one held sample can straddle frame boundaries.
-        for _ in 0..2 * (samples.len() + 1) {
-            let x = self.pos - self.origin;
-            if x < 0.0 {
-                break;
-            }
-            let index = x.floor() as usize;
-            if index >= self.held.len() {
-                break;
-            }
-            let frac = x - index as f64;
-            if frac < 1e-12 {
-                out.push(self.held[index]);
-            } else if index + 1 < self.held.len() {
-                let left = self.held[index];
-                let right = self.held[index + 1];
-                let mix = frac as f32;
-                out.push(Complex32::new(
-                    left.re + (right.re - left.re) * mix,
-                    left.im + (right.im - left.im) * mix,
-                ));
-            } else {
-                break;
-            }
-            self.pos += step;
-        }
-        let drop = (self.pos - self.origin).floor().max(0.0) as usize;
-        let drop = drop.min(self.held.len().saturating_sub(1));
-        if drop > 0 {
-            self.held.drain(..drop);
-            self.origin += drop as f64;
-        }
-        out
+        self.resampler.push(samples, self.input_hz / self.output_hz)
     }
 }
 
@@ -316,8 +286,8 @@ impl KiwiIqSource {
             provenance: CentreProvenance::Requested,
             next_index: 0,
             ready: Vec::new(),
-            after_gap: Vec::new(),
-            missing: None,
+            after_gap: None,
+            end: None,
             clock: Clock::new(12_000.0, 12_000),
             last_frame: None,
             kick: None,
@@ -501,29 +471,30 @@ impl KiwiIqSource {
         if let Some((previous, previous_count, previous_rate)) = previous {
             let delta = frame.seq.wrapping_sub(previous);
             if delta != 1 {
-                self.clock.reset();
-                self.ready.clear();
-                self.next_index = 0;
                 let missing = (delta > 1
                     && delta < 10_000
                     && previous_count == count
                     && previous_rate == self.clock.input_hz)
                     .then(|| self.clock.output_count(u64::from(delta - 1) * count as u64));
-                self.after_gap = self.clock.push(&frame.samples);
-                self.anchor_frame(count);
-                self.missing = Some(missing);
+                self.ready.extend(self.clock.resampler.finish());
+                self.clock.reset();
+                self.after_gap = Some(GapFrame {
+                    start_utc: self.frame_start(count),
+                    missing,
+                    samples: self.clock.push(&frame.samples),
+                });
                 return Ok(());
             }
         } else {
-            self.anchor_frame(count);
+            self.info.start_utc = self.frame_start(count);
         }
         self.ready.extend(self.clock.push(&frame.samples));
         Ok(())
     }
 
-    fn anchor_frame(&mut self, samples: usize) {
+    fn frame_start(&self, samples: usize) -> OffsetDateTime {
         let nanos = (samples as f64 / self.clock.input_hz * 1e9).round() as i64;
-        self.info.start_utc = OffsetDateTime::now_utc() - time::Duration::nanoseconds(nanos);
+        OffsetDateTime::now_utc() - time::Duration::nanoseconds(nanos)
     }
 
     fn stop(&mut self, kick: KiwiKick) -> Result<()> {
@@ -542,6 +513,19 @@ impl KiwiIqSource {
             .min(block_samples(self.info.rate_hz, self.interactive));
         let samples: Vec<_> = self.ready.drain(..count).collect();
         make_block(&mut self.next_index, samples).map(Some)
+    }
+
+    fn stream_ended(&mut self) -> Result<bool> {
+        if let Some(result) = &mut self.end {
+            // A retune can consume the terminal result between two short
+            // reads of the tail. Never return IQ after reporting that result.
+            self.ready.clear();
+            std::mem::replace(result, Ok(()))?;
+        }
+        if let Some(kick) = self.kick.clone() {
+            return Err(kick.into());
+        }
+        Ok(self.end.is_some())
     }
 }
 
@@ -574,17 +558,15 @@ impl IqSource for KiwiIqSource {
         if cancel.is_cancelled() {
             return Err(Cancelled.into());
         }
-        if let Some(kick) = self.kick.clone() {
-            return Err(kick.into());
+        if self.stream_ended()? {
+            return Err(DISCONNECTED.into());
         }
         if !self.tuning_capability().can_tune(hz) {
             return Err(DIAL_ERROR.into());
         }
-        self.discarded = (self.ready.len() + self.after_gap.len()) as u64
-            + self.clock.output_count(self.clock.buffered() as u64);
+        let after_gap = self.after_gap.take().map_or(0, |frame| frame.samples.len());
+        self.discarded = (self.ready.len() + after_gap) as u64 + self.clock.buffered();
         self.ready.clear();
-        self.after_gap.clear();
-        self.missing = None;
         self.clock.reset();
         self.last_frame = None;
         self.next_index = 0;
@@ -623,37 +605,44 @@ impl IqSource for KiwiIqSource {
     }
 
     fn read_next(&mut self, cancel: &Cancel) -> Result<ReadOutcome> {
-        if let Some(kick) = self.kick.clone() {
-            return Err(kick.into());
-        }
         loop {
-            if let Some(missing) = self.missing.take() {
-                self.ready.append(&mut self.after_gap);
-                return Ok(ReadOutcome::Gap {
-                    kind: GapKind::Discontinuity,
-                    missing_samples: missing,
-                });
+            if self.end.is_some() && cancel.is_cancelled() {
+                return Ok(ReadOutcome::End);
             }
             if let Some(block) = self.take_block()? {
                 return Ok(ReadOutcome::Block(block));
             }
-            if cancel.is_cancelled() {
+            if let Some(frame) = self.after_gap.take() {
+                self.next_index = 0;
+                self.info.start_utc = frame.start_utc;
+                self.ready = frame.samples;
+                return Ok(ReadOutcome::Gap {
+                    kind: GapKind::Discontinuity,
+                    missing_samples: frame.missing,
+                });
+            }
+            if self.stream_ended()? || cancel.is_cancelled() {
                 return Ok(ReadOutcome::End);
             }
-            match self.poll(cancel, None) {
-                Ok(Incoming::Cancel | Incoming::Closed) => return Ok(ReadOutcome::End),
+            let end = match self.poll(cancel, None) {
+                Ok(Incoming::Cancel) => return Ok(ReadOutcome::End),
+                Ok(Incoming::Closed) => Ok(()),
                 Ok(Incoming::Message(message)) => {
-                    if let Err(error) = self.ingest(message, cancel, Instant::now() + WRITE_BUDGET)
-                    {
-                        if peer_down(&error) {
-                            return Ok(ReadOutcome::End);
-                        }
-                        return Err(error);
+                    match self.ingest(message, cancel, Instant::now() + WRITE_BUDGET) {
+                        Ok(()) => continue,
+                        Err(error) if peer_down(&error) => Ok(()),
+                        Err(error) if error.is::<Cancelled>() => return Ok(ReadOutcome::End),
+                        Err(error) => Err(error),
                     }
                 }
-                Err(error) if peer_down(&error) => return Ok(ReadOutcome::End),
-                Err(error) => return Err(error),
-            }
+                Err(error) if peer_down(&error) => Ok(()),
+                Err(error) if error.is::<Cancelled>() => return Ok(ReadOutcome::End),
+                Err(error) => Err(error),
+            };
+            // Only points scheduled from earlier valid frames are outstanding.
+            // A later clock or frequency error cannot change their timestamps.
+            self.end = Some(end);
+            self.ready = self.clock.resampler.finish();
         }
     }
 }
@@ -1622,6 +1611,220 @@ mod tests {
             "wss://[::1]:8073/1/SND"
         );
         assert!(prepare_url("ws://[::1]/1/SND").is_ok());
+    }
+
+    #[test]
+    fn websdr_clock_emits_each_tail_before_the_gap_or_disconnect() {
+        let mock = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "14074.000",
+            )?;
+            send_msg(socket, "sample_rate=12300")?;
+            push(
+                socket,
+                Message::binary(snd(0x8c, 1, &[(16000, -8000); 410])),
+            )?;
+            push(socket, Message::binary(snd(0x88, 3, &[(-4000, 2000); 410])))?;
+            push(socket, Message::Close(None))
+        });
+        let cancel = Cancel::default();
+        let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+        source.set_interactive(true);
+        source.info.start_utc = OffsetDateTime::UNIX_EPOCH;
+        for (epoch, (i, q)) in [(16000, -8000), (-4000, 2000)].into_iter().enumerate() {
+            let start = source.info().start_utc;
+            let mut count = 0;
+            while count < 400 {
+                let block = source.read_block(&cancel).unwrap().unwrap();
+                assert_eq!(block.first_index, count);
+                assert!((1..=96).contains(&block.samples.len()));
+                assert!(block.samples.iter().all(|&sample| near(sample, i, q)));
+                assert_eq!(source.info().start_utc, start);
+                count += block.samples.len() as u64;
+            }
+            assert_eq!(count, 400);
+            if epoch == 0 {
+                assert!(matches!(
+                    source.read_next(&cancel).unwrap(),
+                    ReadOutcome::Gap {
+                        missing_samples: Some(400),
+                        ..
+                    }
+                ));
+                assert_ne!(source.info().start_utc, start);
+            }
+        }
+        for _ in 0..2 {
+            assert!(matches!(
+                source.read_next(&cancel).unwrap(),
+                ReadOutcome::End
+            ));
+        }
+        drop(source);
+        assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
+    fn websdr_clock_keeps_valid_samples_before_terminal_errors() {
+        for notice in ["down=1", "sample_rate=NaN", "freq_offset=0.001", "SND"] {
+            let mock = serve(move |socket| {
+                expect_handshake(
+                    socket,
+                    "SET auth t=kiwi p=",
+                    "SET ident_user=N0CALL",
+                    "14074.000",
+                )?;
+                push(socket, Message::binary(snd(0x8c, 1, &[(100, -100); 512])))?;
+                if notice == "SND" {
+                    push(socket, Message::binary(b"SND".to_vec()))
+                } else {
+                    send_msg(socket, notice)
+                }
+            });
+            let cancel = Cancel::default();
+            let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+            let mut count = 0;
+            let error = loop {
+                match source.read_next(&cancel) {
+                    Ok(ReadOutcome::Block(block)) => {
+                        assert_eq!(block.first_index, count);
+                        assert!(block.samples.iter().all(|&sample| near(sample, 100, -100)));
+                        count += block.samples.len() as u64;
+                    }
+                    Err(error) => break error,
+                    other => panic!("expected IQ then an error, got {other:?}"),
+                }
+            };
+            assert_eq!(count, 511);
+            match notice {
+                "down=1" => {
+                    assert!(matches!(
+                        error.downcast_ref::<KiwiKick>(),
+                        Some(KiwiKick::Down(_))
+                    ));
+                    assert!(source.read_next(&cancel).unwrap_err().is::<KiwiKick>());
+                }
+                "SND" => assert_eq!(error.to_string(), FRAME_ERROR),
+                "sample_rate=NaN" => assert!(error.to_string().contains("rate")),
+                _ => assert!(error.to_string().contains("offset")),
+            }
+            drop(source);
+            assert_eq!(finish(mock), 1);
+        }
+    }
+
+    #[test]
+    fn websdr_clock_cancellation_does_not_drain_the_filter() {
+        let mock = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "14074.000",
+            )?;
+            push(socket, Message::binary(snd(0x8c, 1, &[(33, 77); 512])))
+        });
+        let cancel = Cancel::default();
+        let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+        let first = source.read_block(&cancel).unwrap().unwrap();
+        assert!(first.samples.len() < 511);
+        cancel.cancel();
+        assert!(matches!(
+            source.read_next(&cancel).unwrap(),
+            ReadOutcome::End
+        ));
+        assert!(
+            source
+                .set_rx_center(7_074_000, &cancel)
+                .unwrap_err()
+                .is::<Cancelled>()
+        );
+        drop(source);
+        assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
+    fn websdr_clock_retune_cannot_hide_a_pending_frame_error() {
+        for (clock, threshold) in [(12001.188, 511), (10800.0, 512)] {
+            let mock = serve(move |socket| {
+                expect_handshake(
+                    socket,
+                    "SET auth t=kiwi p=",
+                    "SET ident_user=N0CALL",
+                    "14074.000",
+                )?;
+                send_msg(socket, &format!("sample_rate={clock}"))?;
+                push(socket, Message::binary(snd(0x8c, 1, &[(33, 77); 512])))?;
+                push(socket, Message::binary(b"SND".to_vec()))
+            });
+            let cancel = Cancel::default();
+            let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+            source.set_interactive(true);
+            let mut count = 0;
+            while count < threshold {
+                let block = source.read_block(&cancel).unwrap().unwrap();
+                assert_eq!(block.first_index, count as u64);
+                count += block.samples.len();
+            }
+            // At 10,800 Hz, the tail of the 568 samples spans two interactive
+            // blocks. Retune between those two blocks.
+            if threshold == 512 {
+                assert!(count < 568);
+                let stopped = Cancel::new();
+                stopped.cancel();
+                assert!(matches!(
+                    source.read_next(&stopped).unwrap(),
+                    ReadOutcome::End
+                ));
+            }
+            let error = source.set_rx_center(14_080_000, &cancel).unwrap_err();
+            assert_eq!(error.to_string(), FRAME_ERROR);
+            assert!(matches!(
+                source.read_next(&cancel).unwrap(),
+                ReadOutcome::End
+            ));
+            drop(source);
+            assert_eq!(finish(mock), 1);
+        }
+    }
+
+    #[test]
+    fn websdr_clock_retune_discards_only_pending_iq_and_the_overlap() {
+        let mock = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "14074.000",
+            )?;
+            send_msg(socket, "sample_rate=12300")?;
+            push(
+                socket,
+                Message::binary(snd(0x8c, 1, &[(16000, -8000); 410])),
+            )?;
+            if !read_text(socket)?.ends_with("freq=7074.000") {
+                return Err("unexpected tuning request".into());
+            }
+            push(socket, Message::binary(snd(0x8c, 2, &[(-4000, 2000); 410])))?;
+            push(socket, Message::Close(None))
+        });
+        let cancel = Cancel::default();
+        let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+        let first = source.read_block(&cancel).unwrap().unwrap();
+        let outcome = source.set_rx_center(7_074_000, &cancel).unwrap();
+        assert_eq!(first.samples.len() as u64 + outcome.discarded_samples, 401);
+        let mut count = 0;
+        while let Some(block) = source.read_block(&cancel).unwrap() {
+            assert_eq!(block.first_index, count);
+            assert!(block.samples.iter().all(|&s| near(s, -4000, 2000)));
+            count += block.samples.len() as u64;
+        }
+        assert_eq!(count, 400);
+        drop(source);
+        assert_eq!(finish(mock), 1);
     }
 
     #[test]
