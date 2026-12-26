@@ -671,6 +671,18 @@ impl Settings {
         rate: u32,
         js8: bool,
     ) -> Result<(i64, Vec<Slice>)> {
+        self.validate_rows()?;
+        crate::source::validate_rate(rate)?;
+        self.kiwi_slices_from_valid_rows(meters, focus, rate, js8)
+    }
+
+    fn kiwi_slices_from_valid_rows(
+        &self,
+        meters: u16,
+        focus: Option<Mode>,
+        rate: u32,
+        js8: bool,
+    ) -> Result<(i64, Vec<Slice>)> {
         let band = bands::preset(meters).ok_or("Unknown band preset")?;
         let rows = self.effective_rows(self.station.iaru_region, meters);
         let dial = |mode, fallback| match rows.iter().find(|row| row.mode == mode) {
@@ -773,8 +785,9 @@ impl Settings {
                 else {
                     return Err("Choose a KiwiSDR source for this plan.".into());
                 };
+                let js8 = crate::js8::available();
                 let (center, slices) =
-                    self.kiwi_slices(*meters, *focus, *rate, crate::js8::available())?;
+                    self.kiwi_slices_from_valid_rows(*meters, *focus, *rate, js8)?;
                 *freq_hz = center;
                 for extra in extra_slices.iter_mut() {
                     let focus = extra
@@ -783,7 +796,7 @@ impl Settings {
                         .ok_or("Choose a mode for each receiver slice.")?
                         .mode;
                     let (center, slices) =
-                        self.kiwi_slices(*meters, Some(focus), 12_000, crate::js8::available())?;
+                        self.kiwi_slices_from_valid_rows(*meters, Some(focus), 12_000, js8)?;
                     extra.center_hz = center;
                     extra.slices = slices;
                 }
@@ -856,9 +869,6 @@ impl Settings {
         }
         self.station.call = self.station.call.trim().to_ascii_uppercase();
         self.station.grid = canonical_grid(&self.station.grid)?;
-        if !matches!(self.station.iaru_region, 1..=3) {
-            return Err("IARU Region: expected 1, 2 or 3".into());
-        }
         if !text_field(&self.station.antenna, 128) || !text_field(&self.station.tz, 128) {
             return Err("Station Details: invalid antenna or time zone text".into());
         }
@@ -946,6 +956,9 @@ impl Settings {
     }
 
     fn validate_rows(&self) -> Result<()> {
+        if !matches!(self.station.iaru_region, 1..=3) {
+            return Err("IARU Region: expected 1, 2 or 3".into());
+        }
         let mut seen = HashSet::new();
         for row in &self.working_frequencies {
             if !seen.insert((row.region, row.meters, row.mode)) {
@@ -1586,6 +1599,101 @@ receive_plan:
             settings
                 .kiwi_slices(20, Some(Mode::Ft4), 12000, true)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn kiwi_slices_reject_invalid_planner_inputs() {
+        let mut settings = Settings::default();
+        for rate in [0, 11_950, 12_001, 3_200_050, u32::MAX] {
+            for focus in [None, Some(Mode::Cw)] {
+                assert!(
+                    settings.kiwi_slices(20, focus, rate, false).is_err(),
+                    "{rate} {focus:?}"
+                );
+            }
+        }
+        settings.replace_runtime(config::parse_config(RTL_YAML).unwrap());
+        settings.runtime().unwrap();
+        settings.station.iaru_region = 0;
+        assert!(settings.runtime().is_err());
+        assert!(
+            settings
+                .kiwi_slices(20, Some(Mode::Cw), 12_000, false)
+                .is_err()
+        );
+    }
+
+    fn kiwi_row(mode: Mode, dial_hz: i64) -> WorkingFrequency {
+        WorkingFrequency {
+            region: 3,
+            meters: 20,
+            mode,
+            dial_hz,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn kiwi_slices_validate_all_overrides_before_selection() {
+        let mut settings = Settings::default();
+        for (focus, row) in [
+            (None, kiwi_row(Mode::Ft8, i64::MAX)),
+            (None, kiwi_row(Mode::Ft4, i64::MIN)),
+            (None, kiwi_row(Mode::Js8, i64::MAX)),
+            (Some(Mode::Cw), kiwi_row(Mode::Cw, 13_999_999)),
+            (Some(Mode::Rtty), kiwi_row(Mode::Rtty, 14_350_001)),
+            (
+                None,
+                WorkingFrequency {
+                    region: 1,
+                    meters: 80,
+                    enabled: false,
+                    ..kiwi_row(Mode::Ft8, 3_800_001)
+                },
+            ),
+        ] {
+            settings.working_frequencies = vec![row];
+            assert!(
+                settings.kiwi_slices(20, focus, 12_000, false).is_err(),
+                "{:?}",
+                settings.working_frequencies
+            );
+        }
+        settings.working_frequencies = vec![
+            kiwi_row(Mode::Ft8, 14_074_000),
+            WorkingFrequency {
+                enabled: false,
+                ..kiwi_row(Mode::Ft8, 14_075_000)
+            },
+        ];
+        assert!(settings.kiwi_slices(20, None, 12_000, false).is_err());
+    }
+
+    #[test]
+    fn kiwi_slices_preserve_overridden_dials_and_focus() {
+        let settings = Settings {
+            working_frequencies: vec![
+                kiwi_row(Mode::Ft8, 14_000_000),
+                kiwi_row(Mode::Ft4, 14_006_000),
+                kiwi_row(Mode::Js8, 14_004_000),
+            ],
+            ..Settings::default()
+        };
+        let (center, slices) = settings
+            .kiwi_slices(20, Some(Mode::Ft4), 12_000, true)
+            .unwrap();
+        assert_eq!(center, 14_004_500);
+        assert_eq!(
+            slices
+                .iter()
+                .map(|s| (s.mode, center + s.offset_hz))
+                .collect::<Vec<_>>(),
+            [
+                (Mode::Ft4, 14_006_000),
+                (Mode::Ft8, 14_000_000),
+                (Mode::Js8, 14_004_000)
+            ]
         );
     }
 
