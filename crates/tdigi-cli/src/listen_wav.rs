@@ -32,6 +32,22 @@ pub struct Options {
     offset: i64,
     #[arg(long, value_enum)]
     mode: Mode,
+    /// Lower filter edge relative to the dial, in Hz (requires --high-hz)
+    #[arg(
+        long,
+        value_name = "SIGNED_HZ",
+        allow_negative_numbers = true,
+        requires = "high_hz"
+    )]
+    low_hz: Option<i32>,
+    /// Upper filter edge relative to the dial, in Hz (requires --low-hz)
+    #[arg(
+        long,
+        value_name = "SIGNED_HZ",
+        allow_negative_numbers = true,
+        requires = "low_hz"
+    )]
+    high_hz: Option<i32>,
     /// New WAV file to create without overwriting an existing path
     #[arg(long, value_name = "FILE")]
     output: PathBuf,
@@ -81,7 +97,14 @@ impl Options {
             Mode::Lsb => ListenMode::Lsb,
             Mode::Cw => ListenMode::Cw,
         };
-        let plan = VfoPlan::default_for_rate(dial, mode, self.rate);
+        let mut plan = VfoPlan::default_for_rate(dial, mode, self.rate);
+        if let Some((low, high)) = self.low_hz.zip(self.high_hz) {
+            if mode == ListenMode::Nfm && self.rate < 15_000 {
+                return Err("NFM requires at least 15 kS/s".into());
+            }
+            plan.low_hz = low;
+            plan.high_hz = high;
+        }
         if plan.footprint()?.0 <= 0 {
             return Err("VFO passband outside usable RF span".into());
         }
@@ -125,6 +148,7 @@ impl Options {
         }
         sink.finish()?;
         temp.as_file().sync_all()?;
+        source.check_length()?;
         check_export(&cancel)?;
         temp.persist_noclobber(self.output)?;
         Ok(())

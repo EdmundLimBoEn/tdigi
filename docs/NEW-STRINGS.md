@@ -460,12 +460,16 @@ The CLI prefixes errors with `tdigi:`. Existing IQ reader, listening filter, ope
 | `--center` | Recorded RF center frequency | Frequency in Hz. |
 | `--offset` | Listening dial relative to the RF center | Signed frequency difference in Hz. |
 | `--mode` | `am`, `nfm`, `wfm`, `usb`, `lsb`, `cw` | Available listening modes. |
+| `--low-hz` | Lower filter edge relative to the dial, in Hz (requires --high-hz) | Optional signed edge. |
+| `--high-hz` | Upper filter edge relative to the dial, in Hz (requires --low-hz) | Optional signed edge. |
+| Filter | NFM requires at least 15 kS/s | Minimum rate for an explicit NFM filter. |
 | `--output` | New WAV file to create without overwriting an existing path | Destination. |
 | Output | Output already exists. Choose a new WAV file. | Protect existing files and links. |
 | Input | The IQ recording is empty. | No samples. |
 | Input | The IQ recording is too short for one audio frame. | Less than one frame at 48 kHz. |
 | Input | The IQ recording grew during export. | More IQ pairs than expected. |
 | Input | IQ file ended earlier than expected | Shortened recording. |
+| Input | IQ file length changed | Recording grew or shrank before the WAV was published. |
 | Input | IQ samples are out of sequence. | Missing or out-of-order samples. |
 | Input | IQ sample is out of range | Extreme float component. |
 | Audio | The audio exceeds the WAV (RIFF) size limit. | Recording too long for a single WAV. |

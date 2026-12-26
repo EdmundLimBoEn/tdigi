@@ -95,6 +95,94 @@ fn signed_offsets_select_the_right_sideband_and_drain_the_last_block() {
 }
 
 #[test]
+fn explicit_edges_change_the_audio_on_both_sidebands() {
+    let dir = tempfile::tempdir().unwrap();
+    for (mode, sign, low, high) in [("usb", 1., "300", "3300"), ("lsb", -1., "-3300", "-300")] {
+        let mut iq = Vec::new();
+        for n in 0..24_000 {
+            let tone = |hz| Complex64::from_polar(0.2, TAU * sign * hz * f64::from(n) / 96_000.);
+            let sample = tone(1_000.) + tone(3_100.);
+            iq.extend((sample.re as f32).to_le_bytes());
+            iq.extend((sample.im as f32).to_le_bytes());
+        }
+        fs::write(dir.path().join("input.iq"), iq).unwrap();
+        let export = |name: &str, args: &[&str]| {
+            let result = listen(dir.path(), "cf32le", 96_000, 0, mode)
+                .args(["--output", name])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            let mut wav = hound::WavReader::open(dir.path().join(name)).unwrap();
+            assert_eq!(wav.duration(), 12_000);
+            wav.samples::<f32>().map(Result::unwrap).collect::<Vec<_>>()
+        };
+        let normal = export(&format!("{mode}.wav"), &[]);
+        let wide = export(
+            &format!("{mode}-wide.wav"),
+            &["--low-hz", low, "--high-hz", high],
+        );
+        assert!(tone_level(&normal, 1_000.) > 0.02);
+        assert!(tone_level(&normal, 3_100.) < tone_level(&normal, 1_000.) * 0.01);
+        assert!(tone_level(&wide, 1_000.) > 0.02);
+        assert!(tone_level(&wide, 3_100.) > tone_level(&wide, 1_000.) * 0.8);
+    }
+}
+
+#[test]
+fn explicit_edges_are_paired_and_never_shift_or_narrow_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("input.iq"), [0; 800]).unwrap();
+    for (mode, rate, offset, edges, message) in [
+        ("usb", 96_000, 0, &["--low-hz", "300"][..], "--high-hz"),
+        ("lsb", 96_000, 0, &["--high-hz", "-300"], "--low-hz"),
+        (
+            "am",
+            12_000,
+            0,
+            &["--low-hz", "-2000", "--high-hz", "2001"],
+            "invalid listening passband",
+        ),
+        (
+            "am",
+            12_000,
+            1,
+            &["--low-hz", "-4600", "--high-hz", "4600"],
+            "outside usable IQ span",
+        ),
+        (
+            "nfm",
+            14_950,
+            0,
+            &["--low-hz", "-4000", "--high-hz", "4000"],
+            "NFM requires",
+        ),
+        (
+            "usb",
+            96_000,
+            0,
+            &["--low-hz", "300", "--high-hz", "599"],
+            "invalid listening passband",
+        ),
+        (
+            "usb",
+            96_000,
+            0,
+            &["--low-hz", "-2147483648", "--high-hz", "2147483647"],
+            "outside usable RF span",
+        ),
+    ] {
+        let output = listen(dir.path(), "cf32le", rate, offset, mode)
+            .args(["--output", "audio.wav"])
+            .args(edges)
+            .output()
+            .unwrap();
+        failure(&output, message);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
 fn lsb_transition_must_stay_above_zero_rf() {
     let dir = tempfile::tempdir().unwrap();
     let mut iq = Vec::new();
