@@ -53,6 +53,61 @@ These are the failed jobs from that snapshot.
   Repeating that trial with #56 passed 12 times. The original branch
   remains independent. The exact macOS scheduling delays are unknown.
 
+### 95 changes checked together
+
+I applied the 95 revisions below to two disposable copies of `7a47238`
+in opposite orders. All 378 paths had identical contents and permissions.
+No hand edits or branch merges were needed. The set includes the current
+IC-705 implementation and the three fixes for recurring test failures
+in #54, #56 and #61.
+
+The Linux workspace build, 581 debug tests, 95 JavaScript tests,
+formatting and five strict Clippy checks passed. All 24 IC-705
+pseudo-terminal trials passed. The stalled decoder, watchdog and busy
+KiwiSDR tests each passed three more times sharing one CPU with a
+busy process. The per-PR table below records separate verification.
+
+<details>
+<summary>Tested PR numbers and commit prefixes for this set</summary>
+
+```text
+#52  e838d4b2d   #53  baf19e1e8   #54  1b96299ff   #56  beb990b22
+#58  eb3c7b183   #59  30dde2d99   #60  b825cef34   #61  0fd964f89
+#62  05f0da3d3   #63  026fec0b2   #64  0176ff077   #66  5f821cbb5
+#67  8e4f405ac   #68  903c711ad   #71  711a877f5   #72  248e5821d
+#75  f6d044128   #76  4be22b40c   #77  976d7b70a   #79  c0e12f967
+#82  1fdb23f4a   #84  e1b60d9aa   #85  177b9f80c   #86  744c4bb43
+#87  bb5606800   #88  ffe0420ec   #90  e3909bfdd   #91  6612ecd2c
+#92  d7635dbbf   #93  4d25fe8a9   #94  efdb64d69   #95  7c0bbdeee
+#96  969a96b54   #97  dc086130a   #99  7f157768b   #102 40f709ad1
+#103 6cd989993   #104 a93816e4b   #106 299e4458c   #107 82f5aefe5
+#108 b77b45a58   #109 2a74cb314   #110 f47cf8f53   #111 81dc8bbeb
+#113 6981769e6   #114 7f0894f23   #115 00b30c009   #116 c49927685
+#117 55f5a7963   #118 6076bba66   #120 40be4f9ba   #121 2fe7e639a
+#122 074a2bbea   #123 10ad3be8b   #124 af0a106f1   #126 806a9388a
+#128 0f57e3b57   #133 24e2f0021   #134 2e7ba4bd2   #135 db0bafea4
+#136 c0bfdd7a5   #138 063c7b6d9   #139 5134bfa9a   #140 8ba516886
+#144 f55a7b2da   #148 122d0b19f   #150 eb53d51c3   #151 86ba63d2e
+#152 36012aee0   #156 4bfa006f0   #157 454a289f0   #158 f246c4d21
+#159 11f407880   #161 08f30476f   #165 63bca9710   #166 e226d5a79
+#172 083b252fb   #173 73538b42d   #176 5848df351   #178 7501ef319
+#181 4de9b630f   #182 9bf853dbc   #184 4c3c49045   #185 9d4c0e61a
+#188 b94e489fb   #190 ed59a1869   #192 eba8a40b0   #195 368a2ee2a
+#196 53d3abd08   #197 f0ff052aa   #199 7391c8dc0   #201 ecc5dc2f0
+#203 dcdd70539   #205 d0849c680   #208 ba0935e95
+```
+
+</details>
+
+The first 99-patch copy passed the text comparison but failed to
+compile its tests. The older #98 constructed fields changed by #68.
+The older #133 removed a method called by #145 and #194, and #194
+constructed a test fixture changed by #145. A second build also
+exposed an obsolete input fixture in #57 after applying #86. I left
+#57, #98, #145 and #194 out of this particular run. A separate copy
+with revised tests in #194 and the updated #133 passed 26 Rust tests,
+eight JavaScript tests and strict desktop Clippy with #145.
+
 ### 48 changes checked together
 
 I tested #52, #54 and #56 with 45 other changes that had no textual
@@ -349,6 +404,12 @@ that already exist against main at `7a47238`.
 | #29 | `crates/tdigi-core/src/radio/audio_input.rs` | Already present | #57, #86, #143, #147 |
 | #29 | `crates/tdigi-core/src/source/kiwi.rs` | Already present | #59 |
 | #29 | `docs/NEW-STRINGS.md` | Already present | #52, #55, #62, #64, #69, #89, #126, #138, #154, #191 |
+
+These comparisons use each PR's full branch. #210 is based on #100.
+Its own change adds only two test files. The three overlaps shown
+for #210 are inherited from #100. Keep the strict boolean visitor
+and annotations from #100 with the diagnostic handling from #190.
+The three notes in the settings guide can coexist before PSK Reporter.
 
 For #45 with #112, keep one resolution of each candidate and pass
 the cancellation flag to its launch check. Cancellation must stop
@@ -2630,7 +2691,10 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **20 Dec, speaker acknowledgement.** Updated #68 at `903c711`. The previous bounded wait could report success while the owner was still in `pipe_write`. The revised finish requires a shutdown acknowledgement, including on repeat calls. All 12 focused audio checks passed. The private ALSA test confirmed the distinction between a bounded wait and a stopped owner, including under single-CPU contention. A stuck driver may retain its thread. #125 carries the error to the desktop. The combined drain trial also checked #73, #125 and #134.
 - **20 Dec, CLI exclusions.** Updated [#207](https://github.com/EdmundLimBoEn/tdigi/pull/207) on `67adec4`. Six other patches still need reconciliation, down from 15. Conflicting sections fell from 35 to seven. Keep the shared visibility check when combining #167 and #207. The build, all four local test runs and strict Clippy passed. The previous Apple Silicon job passed its tests and failed to resolve the artifact host during upload.
 - **25 Dec, resumption.** A usage limit interrupted the run on 20 Dec. Main is still `7a47238`. Rechecked the open list and the changes to #207 and #210, including 157 pairs within the run and 175 against other PRs. #210 covers quoted settings booleans. Its test case remains separate. Restarted the four interrupted local suites from the beginning. The previous Arm follow-up rejected 128 delayed requests after a new receiver started and accepted all 128 current requests through Tauri. Pending changes stay local until verification finishes.
+- **26 Dec, combined check.** The [95-patch trial](#95-changes-checked-together) passed with 581 debug tests and 95 JavaScript tests. The smaller trial with the new #133 and #194 and published #145 confirmed that a receiver reaches Idle while simulated CAT release is unconfirmed. Restart remained blocked until a later Stop verified the IC-7760 was receiving again. Restoring the early error return left capture running.
+- **26 Dec, band plans.** On #149, every loader rejected all six saved RTTY, PSK31 and Olivia test plans. With explicit profile handling, all 18 combinations passed. One recording delivered `CQ TEST 73` at four different dials under both the explicit and saved plans. A JS8 test script received only five of 30 tuner command bytes in one read. Reading the entire sequence in fragments worked. The four real JS8 speeds and both negative IQ controls passed.
+- **26 Dec, input and tuning.** A blocked input could hide a clock interruption behind a disconnect error or return audio during Stop. The three Linux races failed on #86 and passed after the correction, including 50 repetitions. A private ALSA stream reported a 1.85 s interruption and tolerated a 250 ms pause. The first full tuning run hit the unchanged KiwiSDR mock failure. With #61 in a separate copy, ten focused tests and all 40 runs on a busy CPU passed.
 
 ## Next
 
-Verify the CLI reporter shutdown, decode details, Listen retune and tuning headroom. Check the KiwiSDR saved exclusions, stale receiver requests and final audio errors. Exercise the independent patches together in a disposable Linux source tree.
+Complete independent verification for CLI reporting, decoder details, Listen retunes and tuning. Follow with the updated receiver settings, Stop handling, audio and KiwiSDR plans. Check the valid offset-date replay near year 9999 with #65 in the disposable source tree.
