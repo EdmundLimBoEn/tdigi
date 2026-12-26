@@ -196,6 +196,11 @@ for (const [first, second, low] of [
   feed.render([...pair, later], mixed, true);
   assert.deepEqual(cwRows(), [["TEST", false], ["CQ", low]]);
 }
+// A lost X in CXQR must not turn the remaining characters into a single CQR line.
+feed.render([..."CQR"].map((message, i) => ({
+  ...cwRecords[i], provenance: "live", message, segment: i === 0 ? 1 : 2
+})), mixed);
+assert.deepEqual(cw.body.children.map(row => row.children[8].textContent), ["QR", "C"]);
 feed.render(cwRecords, { ...mixed, sliceStates: {} });
 assert.equal(cw.pane.dataset.active, "false");
 
