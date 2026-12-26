@@ -122,3 +122,48 @@ fn unsupported_modulation_cannot_apply_a_frequency_change() {
         std::io::ErrorKind::WouldBlock
     );
 }
+
+#[test]
+fn send_checks_the_sending_station_before_opening_the_encoder() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("config.yaml");
+    let profile =
+        include_str!("../../../examples/tci.yaml").replace("enabled: false", "enabled: true");
+    std::fs::write(
+        &settings,
+        format!("{profile}\nstation: {{call: ' k0edl '}}\n"),
+    )
+    .unwrap();
+
+    for mode in ["ft8", "ft4"] {
+        for (message, expected) in [
+            ("K0EDL K1ABC -12", "station.call"),
+            ("CQ DX K1ABC FN42", "station.call"),
+            ("CQ K0EDL/P", "station.call"),
+            ("K1ABC K0EDL -12", "missing-jt9"),
+            ("cq dx k0edl oj11", "missing-jt9"),
+        ] {
+            // A matching call can reach encoder lookup, but cannot produce audio.
+            let result = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+                .args(["tci-send", "--licensed", "--settings"])
+                .arg(&settings)
+                .args([
+                    "--frequency",
+                    "14074000",
+                    "--mode",
+                    mode,
+                    "--message",
+                    message,
+                    "--jt9",
+                ])
+                .arg(dir.path().join("missing-jt9"))
+                .output()
+                .unwrap();
+            let error = String::from_utf8(result.stderr).unwrap();
+            assert!(
+                !result.status.success() && error.contains(expected),
+                "{mode} {message}: {error}"
+            );
+        }
+    }
+}

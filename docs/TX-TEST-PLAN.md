@@ -3,6 +3,14 @@
 This plan is for a future transmit-capable build. The slot scheduler alone does
 not provide transmission, PTT control, or the safety controls in this plan.
 
+## Message checks
+
+For FT8 and FT4, verify that the desktop checks the sender against **My Call**
+and `tci-send` checks it against `station.call` before invoking the encoder.
+With `K0EDL` configured, `K0EDL K1ABC -12`
+must fail because `K1ABC` is sending. Both `K1ABC K0EDL -12` and `CQ DX K0EDL OJ11`
+pass this check. Letter case is ignored. A `/P` or `/R` suffix must match exactly.
+
 ## Before keying
 
 1. Verify the operator's licence and permitted frequency, mode, and power.

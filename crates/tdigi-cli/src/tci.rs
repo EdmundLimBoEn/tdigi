@@ -98,6 +98,12 @@ impl Send {
         {
             return Err("Check the TCI transmit profile, station call and band.".into());
         }
+        let message = StandardMessage::parse(&self.message)?;
+        if message.sender() != profile.station.call {
+            return Err(
+                "The sending callsign must match station.call in the settings file.".into(),
+            );
+        }
         let settings =
             Settings::from_source(profile.source.as_ref().ok_or("Select a TCI source.")?)?;
         let radio = Transmitter::new(settings, self.frequency)?;
@@ -122,7 +128,7 @@ impl Send {
         };
         let samples = WaveEncoder::new(&self.jt9)?.encode(
             mode,
-            &StandardMessage::parse(&self.message)?,
+            &message,
             tx.offset_hz.into(),
             tx.level,
             &cancel,

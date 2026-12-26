@@ -347,7 +347,16 @@ impl TxSession {
         // request from before Stop must never clear a later arm.
         let arm = inner.arm.take();
         let request = request?;
-        if !arm.is_some_and(|arm| arm.current(expected_epoch) && arm.target == request.target) {
+        let armed =
+            arm.is_some_and(|arm| arm.current(expected_epoch) && arm.target == request.target);
+        if request.message.sender() != request.settings.station.call {
+            // Send consumed the arm, so the next status poll must explain why.
+            if armed {
+                inner.state = text::SENDER_MISMATCH;
+            }
+            return Err(text::SENDER_MISMATCH.into());
+        }
+        if !armed {
             return Err(tdigi_core::transmit::text::ARM_REQUIRED.into());
         }
         inner.next_id = inner
@@ -1575,6 +1584,62 @@ mod tests {
         session.stop().unwrap();
         assert_eq!(session.status().state, tdigi_core::transmit::text::STOPPED);
         assert!(!session.status().active);
+    }
+
+    #[test]
+    fn queue_checks_the_sender_against_my_call_before_requiring_an_arm() {
+        use tdigi_core::transmit::text;
+
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        // Leave the session unarmed so even a matching message cannot launch a worker.
+        for (my_call, message, expected) in [
+            ("K0EDL", "K0EDL K1ABC -12", text::SENDER_MISMATCH),
+            ("K0EDL", "cq dx k1abc fn42", text::SENDER_MISMATCH),
+            ("K0EDL", "CQ 123 K1ABC", text::SENDER_MISMATCH),
+            ("K0EDL", "CQ K0EDL/P", text::SENDER_MISMATCH),
+            ("K0EDL/P", "CQ K0EDL OJ11", text::SENDER_MISMATCH),
+            ("K0EDL/P", "CQ K0EDL/R", text::SENDER_MISMATCH),
+            ("K1ABC", "K0EDL K1ABC -12", text::ARM_REQUIRED),
+            (" k0edl ", "K1ABC K0EDL -12", text::ARM_REQUIRED),
+            ("K0EDL", "K1ABC/P K0EDL OJ11", text::ARM_REQUIRED),
+            ("K0EDL", " cq  dx k0edl oj11 ", text::ARM_REQUIRED),
+            ("K0EDL/P", "CQ 123 k0edl/p oj11", text::ARM_REQUIRED),
+            (" k0edl/r ", "K1ABC K0EDL/R RR73", text::ARM_REQUIRED),
+            ("K0EDL", "CQ K1ABC -12", text::INVALID_MESSAGE),
+            ("K0EDL", "CQ K0EDL\n", text::INVALID_MESSAGE),
+        ] {
+            for mode in [Mode::Ft8, Mode::Ft4] {
+                let mut ctx = context();
+                ctx.settings.station.call = my_call.into();
+                ctx.target.mode = mode;
+                let error = session
+                    .queue(Ok(ctx), message, session.stop_epoch())
+                    .unwrap_err()
+                    .to_string();
+                assert_eq!(error, expected, "{mode:?} {my_call:?} {message:?}");
+                assert!(text::is_transmit_message(&error));
+                assert!(!session.status().active);
+            }
+        }
+    }
+
+    #[test]
+    fn sender_mismatch_consumes_the_arm_and_survives_a_status_refresh() {
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let ctx = context();
+        session.arm(&ctx, true, session.stop_epoch()).unwrap();
+        assert!(session.status().armed);
+        let error = session
+            .queue(Ok(ctx), "CQ K1ABC FN42", session.stop_epoch())
+            .unwrap_err();
+        assert_eq!(error.to_string(), text::SENDER_MISMATCH);
+        let status = session.status();
+        assert!(!status.armed && !status.active);
+        assert_eq!(status.state, text::SENDER_MISMATCH);
+        session.stop().unwrap();
+        assert_eq!(session.status().state, text::STOPPED);
     }
 
     #[test]
