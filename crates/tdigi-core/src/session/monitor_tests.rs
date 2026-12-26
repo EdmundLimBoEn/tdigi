@@ -247,6 +247,8 @@ fn js8_band_retune_with_and_without_jt9_slices() {
 echo "$1" >> "$0.calls"
 case "$1" in
     --version) echo 'tdigi-js8-text 2.2.0 protocol 2' ;;
+    1) test "$*" = '1 0 tYuMzodwMXfN' || exit 1
+       printf '%s' '{"kind":4,"message":"HELLO WORLD THIS IS A ","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
     -h) echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats' ;;
     -8) echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   '
         echo '<DecodeFinished>   1' ;;
