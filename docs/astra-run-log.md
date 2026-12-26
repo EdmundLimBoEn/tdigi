@@ -46,10 +46,10 @@ and pin the exact revisions tested.
 
 ### Hosted checks
 
-At 17:47 UTC on 26 December, 162 of the 211 code PRs through #263
-had passed all hosted checks. One was pending and 48 had at least one failed job,
+At 18:12 UTC on 26 December, 162 of the 212 code PRs through #264
+had passed all hosted checks. The other 50 had at least one failed job,
 including PRs still running other jobs. The first observed failures
-include seven simulator cases, 34 incomplete WS downloads, five Qt
+include seven simulator cases, 36 incomplete WS downloads, five Qt
 downloads and two Alpine recipe downloads. #52 at `1b20021c`, #231 at
 `10c587c3` and #118 at `ec2f91e2` each passed all ten jobs.
 
@@ -157,7 +157,11 @@ downloads and two Alpine recipe downloads. #52 at `1b20021c`, #231 at
 - On #260 both [macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51980841879/job/160716693375) and [AppImage](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51980841859/job/160716693616) timed out downloading the WS source.
   The same download timed out in the #261 [macOS build](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51982963571/job/160723453766) and the
   [log build](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51983182071/job/160724152568) at `c199c8fb`. On #262 the [Arch build](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51983609545/job/160725515765) got HTTP 403
-  fetching Qt WebSockets. #263 was pending.
+  fetching Qt WebSockets.
+- WS fetches also stopped after HTTP 503 on #263 ([macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51984784168/job/160729241117),
+  [AppImage](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51984784218/job/160729242148)), #264 ([macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51985781705/job/160732405112),
+  [AppImage](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51985781678/job/160732405093)) and the [log build](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51986543728/job/160734800318) at
+  `801d7750`.
 
 On the log branch at `1354ed77`, [Arch](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51923774108/job/160537048007)
 stopped at KDE’s HTTP 403 and [macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51923774088/job/160536956545)
@@ -196,25 +200,27 @@ The remaining entries document simulator failures and earlier packaging incident
   regression reproduced this failure before any runtime source pack
   was created.
 
-### Reproducing the 208 code PRs through #260
+### Reproducing the 212 code PRs through #264
 
 The first 14 sets cover #52 through #242 once, excluding the separate
 series in #210. Sets `15` to `18` add #243 through #250 and include
 newer revisions of #52, #69, #83, #147 and #202. Sets `19` to `24`
-add #251 through #260 and newer revisions of #64 and #119. Each set
+add #251 through #260 and newer revisions of #64 and #119. Set `25`
+adds #261 through #264. Each set
 pins the revisions tested on 26 December so later updates to those PRs
 do not change the trial. Set `02b` adds the simulator correction in #56.
+Set `05b` adds the CW fixture pacing correction in #205.
 
 I used [the checker from #218](https://github.com/EdmundLimBoEn/tdigi/pull/218)
 to apply each set in both orders to separate copies of `7a47238`.
-For this comparison I replaced Cargo with a file comparator. All 50 trees
-matched the expected contents and executable bits, covering 17,970 file
+For this comparison I replaced Cargo with a file comparator. All 54 trees
+matched the expected contents and executable bits, covering 19,396 file
 comparisons. The comparison excluded Git metadata and generated Tauri
 schemas in two previously built copies. Building and running the sets is
 a separate check.
 
-The published function also passed an all-target Cargo check for all 25
-groups through #260 (`01` to `24`, including `02b`), using Rust 1.100.1
+The published function also passed an all-target Cargo check for all 27
+groups through #264 (`01` to `25`, including `02b` and `05b`), using Rust 1.100.1
 with `custom-protocol,soapy`. The runtime checks below are separate.
 
 | Set | Local results |
@@ -223,6 +229,7 @@ with `custom-protocol,soapy`. The runtime checks below are separate.
 | 02b | Adding #56 kept the test connected. 499 debug, 507 release with SoapySDR and 33 JavaScript tests passed, along with the five Clippy checks. |
 | 03 | 441 debug, 358 non-desktop release, 79 desktop release, 451 release with SoapySDR and 30 JavaScript tests passed. All five Clippy checks passed. |
 | 04 | 390 debug, 325 non-desktop release, 64 desktop release, 398 release with SoapySDR and 33 JavaScript tests passed. All five Clippy checks passed. |
+| 05 | 315 non-desktop and 67 desktop release tests passed. With SoapySDR the CW backpressure test accounted for 250 of 260 expected characters. |
 
 <details>
 <summary>Compile a set in the listed order using its pinned commits</summary>
@@ -296,7 +303,7 @@ tdigi_check_set() {
       154=fc43a5ac42f5 204=66665aa48bf1 209=8eef4fa55ab0 219=29f0e844f7e2
       220=981b01eecbb1 222=61c3668bac6c 225=9964d1c1956b
     ) ;;
-    05) tips=(
+    05|05b) tips=(
       174=0a0d5f73bd5c 179=8ca4ec79c142 212=054634426425 216=73c4ca441ee2
     ) ;;
     06) tips=(
@@ -356,10 +363,15 @@ tdigi_check_set() {
     24) tips=(
       256=8c18849d58d7 257=e802e42fc8dc
     ) ;;
+    25) tips=(
+      261=df51fdb42214 262=9135fbbeef11 263=4a3b63ac1dec 264=683d52d05509
+    ) ;;
     *) return 2 ;;
   esac
   if [[ $1 == 02b ]]; then
     tips=(56=beb990b2243c "${tips[@]}")
+  elif [[ $1 == 05b ]]; then
+    tips=("${tips[@]:0:2}" 205=d0849c6804f5 "${tips[@]:2}")
   fi
   (set -o pipefail
     git show "$checker:scripts/check-branches.sh" |
@@ -3360,7 +3372,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, CW overlap.** Before #262, a 1,015 ms gap in the first receiver's CXQR let the desktop highlight CQ after the other KiwiSDR had delivered X. The same audio produced separate C, X and QR after the fix. #250 handles reconnections and #258 covers missing live capture blocks. All three changes preserve the original text.
 - **26 Dec, standard calls.** #263 accepts A61AA and E51PDX and rejects the reserved Q prefix. A wider offline encoder trial decoded 16 of 16 recordings on the installed jt9 and 15 of 16 on the bundled version. In 22 further cases the bundled FT8 decoder consistently suppressed /R messages in noncontest mode. Kept that receive policy separate from the parser. No radio was connected.
 - **26 Dec, settings preservation.** #264 uses the same strict representation for all four settings variants with no payload. A previously accepted serial port under VOX, for example, is now diagnosed before another save can discard it. Valid profiles retain their existing on-disk format. The full build passed with 26 settings tests in the focused run.
-- **26 Dec, mixed CW and FT8 under load.** Group 05 (#174, #179, #212 and #216) passed 315 release checks outside the desktop and 67 in the desktop. The combined Soapy run reproduced the known scheduling race in the unchanged `paused_live_cw_consumer_does_not_stall_ft8` test. The decoder received 250 of 260 fixture slots while the test was producing audio faster than the live queue could drain. Kept the failed result. Group 05b adds the independent fixture pacing fix from #205 for comparison on the same host.
+- **26 Dec, mixed CW and FT8 under load.** Group 05 (#174, #179, #212 and #216) passed 315 release checks outside the desktop and 67 in the desktop. The combined Soapy run reproduced the known scheduling race in the unchanged `paused_live_cw_consumer_does_not_stall_ft8` test. The sum of delivered and dropped CW characters was 250 out of 260 expected while the test was producing audio faster than the live queue could drain. Kept the failed result. Group 05b adds the independent fixture pacing fix from #205 for comparison on the same host.
 
 ## Next
 
