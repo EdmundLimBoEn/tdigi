@@ -164,6 +164,16 @@ impl CountryFile {
             .len()
     }
 
+    /// Recognize exact calls such as 2SZ and RAEM, with the same suffixes as lookup.
+    pub fn has_exact_call(&self, call: &str) -> bool {
+        let call = call.to_ascii_uppercase();
+        let listed = |value: &str| value != "VERSION" && self.exact.contains_key(value);
+        listed(&call)
+            || call.rsplit_once('/').is_some_and(|(base, suffix)| {
+                portable_suffix(suffix) && !base.contains('/') && listed(base)
+            })
+    }
+
     pub fn lookup(&self, value: &str) -> Option<Entity> {
         let call = value.trim().to_ascii_uppercase();
         if call.is_empty()

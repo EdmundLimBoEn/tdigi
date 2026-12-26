@@ -751,6 +751,26 @@ slice ID, attempt number, retry delay, sample rate, receiver address, RF context
 records and session counters. These are diagnostics, not receive controls.
 Historical key tables above now omit the obsolete untranslated-key prefix.
 
+## Saved award lookup in the CLI
+
+| Key | Text or format | Context |
+| --- | --- | --- |
+| `cli.lookup_awards` | `lookup-awards` | Check DXCC worked and confirmed status in a saved award store |
+| `cli.lookup_store` | `--store <FILE>` | Read a saved desktop award store (awards.json) without changing it |
+| `cli.lookup_call` | `--call <CALL>` | Resolve this callsign using the bundled country data |
+| `cli.lookup_dial` | `--dial-hz <HZ>` | Select the ADIF band from the dial frequency in hertz |
+| `cli.lookup_mode` | `--mode <MODE>` | Check this mode across all saved sources |
+| `cli.lookup_modes` | `ft8`, `ft4`, `js8call`, `olivia`, `rtty`, `cw`, `psk31` | Clap lists the existing decoder names and handles missing or invalid arguments. |
+| `cli.lookup_query` | `call={call} dxcc_code={code} band={band} mode={mode}` | Normalized query and bundled DXCC code. |
+| `cli.lookup_status` | `entity_worked`, `entity_confirmed`, `band_worked`, `band_confirmed`, `mode_worked`, `mode_confirmed`, `band_mode_worked`, `band_mode_confirmed` | Each field ends in `=true` or `=false`. |
+| `cli.lookup_invalid_call` | --call must be a valid callsign | Invalid callsign syntax. |
+| `cli.lookup_unknown_call` | --call has no DXCC code in the bundled country data | Unresolved entity. |
+| `cli.lookup_invalid_band` | --dial-hz must fall within a supported ADIF band | No band for this frequency. |
+| `cli.lookup_missing_store` | --store file was not found | Missing input file. |
+| `cli.lookup_unreadable_store` | --store must be a readable regular file | File type, permission or read failure. |
+| `cli.lookup_invalid_store` | --store does not contain a valid TDIGI award store | Malformed snapshot. Contact details stay private. |
+| `cli.lookup_uninitialized` | --store has no saved award sources | The store has never been populated or the last source was removed. |
+
 ## Decode visibility and DX information
 
 Working English placeholders for the new advanced settings, decode headings, tooltip, CLI flags, and validation.

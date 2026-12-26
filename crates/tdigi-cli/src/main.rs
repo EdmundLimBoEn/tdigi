@@ -10,6 +10,8 @@ use tdigi_core::{
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
+mod lookup_awards;
+
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
 struct Cli {
@@ -21,8 +23,16 @@ struct Cli {
 enum Command {
     M1 {
         #[command(subcommand)]
-        command: M1,
+        command: M1Command,
     },
+}
+
+#[derive(Subcommand)]
+enum M1Command {
+    #[command(flatten)]
+    Receive(M1),
+    /// Check DXCC worked and confirmed status in a saved award store
+    LookupAwards(lookup_awards::LookupAwards),
 }
 
 #[derive(Subcommand)]
@@ -295,6 +305,10 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
+    let command = match command {
+        M1Command::LookupAwards(args) => return args.run(),
+        M1Command::Receive(command) => command,
+    };
     let (disabled, dx_enabled, own_grid) = match &command {
         M1::Replay(args) => (
             &args.common.disable_modes,
@@ -566,7 +580,7 @@ mod tests {
         ])
         .unwrap();
         let Command::M1 {
-            command: M1::Replay(replay),
+            command: M1Command::Receive(M1::Replay(replay)),
         } = parsed.command
         else {
             panic!("expected replay")
