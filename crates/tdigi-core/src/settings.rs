@@ -1052,14 +1052,17 @@ impl SettingsFile {
             Some(input) => Settings::parse(input)?,
             None => Settings::default(),
         };
-        // Upgrade only the old picker default in the owned desktop profile.
+        // The old desktop picker default was a single 12 kHz receiver.
         if settings.imported_config.is_none()
             && let Some(Source::WebSdr {
+                rate: 12_000,
                 freq_hz: 14_074_000,
                 low_cut_hz: -5000,
                 high_cut_hz: 5000,
+                extra_slices,
                 ..
             }) = &settings.source
+            && extra_slices.is_empty()
             && let Some(ReceivePlan::Explicit { slices }) = &settings.receive_plan
             && matches!(slices.as_slice(), [slice] if slice.mode == Mode::Ft8 && slice.offset_hz == 0 && slice.name == "ft8")
             && settings
@@ -1499,6 +1502,60 @@ mod tests {
     }
 
     #[test]
+    fn explicit_multi_kiwi_plan_survives_save_and_reload() {
+        fn assert_plan(settings: &Settings) {
+            assert!(matches!(
+                settings.receive_plan,
+                Some(ReceivePlan::Explicit { .. })
+            ));
+            let runtime = settings.runtime().unwrap();
+            assert_eq!(runtime.source.rate_and_center(), (12_000, 14_074_000));
+            assert_eq!(runtime.slices.len(), 1);
+            assert_eq!(runtime.slices[0].mode, Mode::Ft8);
+            assert_eq!(runtime.slices[0].offset_hz, 0);
+            let Source::WebSdr { extra_slices, .. } = runtime.source else {
+                panic!("expected KiwiSDR")
+            };
+            let [extra] = extra_slices.as_slice() else {
+                panic!("expected one extra receiver")
+            };
+            assert_eq!(extra.url, "ws://second.example:8073");
+            assert_eq!(extra.center_hz, 14_030_000);
+            assert_eq!(extra.slices.len(), 1);
+            assert_eq!(extra.slices[0].name, "custom-cw");
+            assert_eq!(extra.slices[0].mode, Mode::Cw);
+            assert_eq!(extra.slices[0].offset_hz, 0);
+        }
+
+        let document = r#"version: 1
+swl: true
+source:
+  type: web_sdr
+  url: "ws://first.example:8073"
+  rate: 12000
+  freq_hz: 14074000
+  opted_in: true
+  extra_slices:
+    - url: "ws://second.example:8073"
+      center_hz: 14030000
+      slices:
+        - {name: custom-cw, mode: CW, offset_hz: 0, decoder: cw}
+receive_plan:
+  kind: explicit
+  slices:
+    - {name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let mut profile = SettingsFile::load(&path).unwrap();
+        profile.save(Settings::parse(document).unwrap()).unwrap();
+        let mut reloaded = SettingsFile::load(&path).unwrap();
+        assert_plan(&reloaded.settings);
+        reloaded.save(reloaded.settings.clone()).unwrap();
+        assert_plan(&SettingsFile::load(&path).unwrap().settings);
+    }
+
+    #[test]
     fn only_owned_legacy_kiwi_defaults_gain_automatic_slices() {
         let path = tempfile::tempdir().unwrap();
         let file = path.path().join("config.yaml");
@@ -1529,6 +1586,28 @@ receive_plan:
             .unwrap();
         assert_eq!(custom.source.rate_and_center(), (12000, 14_076_000));
         assert_eq!(custom.slices.len(), 1);
+
+        // The old picker always created a 12 kHz receiver. A different
+        // rate came from an explicit edit, even on the default FT8 dial.
+        for rate in [20_250, 24_000] {
+            std::fs::write(&file, document.replace("12000", &rate.to_string())).unwrap();
+            let mut profile = SettingsFile::load(&file).unwrap();
+            let mut edited = profile.settings.clone();
+            edited.station.antenna = "Dipole".into();
+            profile.save(edited).unwrap();
+
+            let saved = SettingsFile::load(&file).unwrap().settings;
+            assert_eq!(saved.station.antenna, "Dipole");
+            let runtime = saved.runtime().unwrap();
+            assert_eq!(runtime.source.rate_and_center(), (rate, 14_074_000));
+            assert!(matches!(
+                saved.receive_plan,
+                Some(ReceivePlan::Explicit { .. })
+            ));
+            assert_eq!(runtime.slices.len(), 1);
+            assert_eq!(runtime.slices[0].mode, Mode::Ft8);
+            assert_eq!(runtime.slices[0].offset_hz, 0);
+        }
     }
 
     #[test]
