@@ -14,6 +14,7 @@ tdigi-core = { path = "../tdigi-core" }
 clap = { version = "4.6", features = ["derive"] }
 time.workspace = true
 ctrlc = "3"
+tempfile.workspace = true
 
 [features]
 soapy = ["tdigi-core/soapy"]
@@ -21,7 +22,6 @@ soapy = ["tdigi-core/soapy"]
 [dev-dependencies]
 num-complex.workspace = true
 hound.workspace = true
-tempfile.workspace = true
 rustfft = "=6.4.1"
 rand = "=0.8.5"
 rand_chacha = "=0.3.1"

@@ -118,8 +118,13 @@ pub struct WavSink {
 
 impl WavSink {
     pub fn new(path: impl AsRef<Path>, rate: u32) -> Result<Self> {
-        let writer = hound::WavWriter::create(
-            path,
+        Self::from_file(File::create(path).map_err(hound::Error::from)?, rate)
+    }
+
+    /// Write to a newly created, empty file positioned at byte zero.
+    pub fn from_file(file: File, rate: u32) -> Result<Self> {
+        let writer = hound::WavWriter::new(
+            BufWriter::new(file),
             hound::WavSpec {
                 channels: 1,
                 sample_rate: rate,

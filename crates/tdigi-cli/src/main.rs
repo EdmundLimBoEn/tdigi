@@ -10,6 +10,8 @@ use tdigi_core::{
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
+mod listen_wav;
+
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
 struct Cli {
@@ -29,6 +31,8 @@ enum Command {
 enum M1 {
     Replay(Replay),
     Live(Live),
+    /// Demodulate an IQ file to a 48 kHz mono float WAV
+    ListenWav(listen_wav::Options),
 }
 
 #[derive(Args)]
@@ -222,10 +226,17 @@ fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
 }
 
 impl Common {
+    fn validate_grid(&self) -> Result<()> {
+        if !self.own_grid.is_empty() && dx_info::grid_position(&self.own_grid).is_none() {
+            return Err("--own-grid must be a four or six character Maidenhead locator".into());
+        }
+        Ok(())
+    }
+
     fn flags_present(&self) -> bool {
         self.rate.is_some() || self.center.is_some() || self.offset.is_some()
     }
-    fn config(self, source: Source) -> Result<Config> {
+    fn config(&self, source: Source) -> Result<Config> {
         Ok(Config::new(
             source,
             vec![Slice {
@@ -295,26 +306,11 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-    };
-    let disabled = disabled.clone();
-    if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
-        return Err("--own-grid must be a four or six character Maidenhead locator".into());
-    }
-    let (mut config, jt9, live) = match command {
+    let (mut config, common, live) = match command {
+        M1::ListenWav(args) => return args.run(),
         M1::Replay(args) => {
             let common = args.common;
-            let jt9 = common.jt9.clone();
+            common.validate_grid()?;
             let config = if let Some(path) = &common.config {
                 if common.flags_present()
                     || args.iq.is_some()
@@ -334,11 +330,11 @@ fn run(cli: Cli) -> Result<()> {
                 };
                 common.config(source)?
             };
-            (config, jt9, false)
+            (config, common, false)
         }
         M1::Live(args) => {
             let common = args.common;
-            let jt9 = common.jt9.clone();
+            common.validate_grid()?;
             let config = if let Some(path) = &common.config {
                 if common.flags_present()
                     || args.source.is_some()
@@ -370,9 +366,16 @@ fn run(cli: Cli) -> Result<()> {
                 };
                 common.config(source)?
             };
-            (config, jt9, true)
+            (config, common, true)
         }
     };
+    let Common {
+        disable_modes: disabled,
+        dx_info: dx_enabled,
+        own_grid,
+        jt9,
+        ..
+    } = common;
     config
         .slices
         .retain(|slice| !disabled.iter().any(|mode| mode.matches(slice.mode)));
