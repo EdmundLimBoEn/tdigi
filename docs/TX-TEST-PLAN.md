@@ -15,6 +15,19 @@ not provide transmission, PTT control, or the safety controls in this plan.
    frequency, and transmit audio offset. Synchronize the computer clock to UTC.
 6. Keep transmit disabled. Listen first and verify that receive decoding works.
 
+## Offline message checks
+
+Use the packaged encoder and decode its audio without a radio. Check both
+FT8 and FT4. Compare the complete message, including callsign suffixes,
+the grid and the sign of a report.
+
+- A plain `CQ K1ABC/P` can carry the literal portable call. A directed CQ
+  with the same sender needs a grid, as in `CQ DX K1ABC/P FN42`.
+  Reject `CQ DX K1ABC/P` even when its characters fit in free text.
+- Verify `CQ 3DA0ABC` as a literal call. Reject `CQ 3DA0ABC KG53` because
+  the encoded message drops the grid.
+- Reject `-00` and `R-00` reports. Verify that `+00` and `R+00` survive.
+
 ## Dummy-load checks
 
 Record the radio, OS, TDIGI revision, selected audio and PTT devices, power,
