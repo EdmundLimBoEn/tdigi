@@ -141,6 +141,102 @@ fn reads_selected_vfo_split_power_transmit_status_and_raw_meters() {
 }
 
 #[test]
+fn transceive_mode_changes_cannot_pair_an_old_mode_with_a_new_frequency() {
+    let selected = ReceiverId(SELECTED.into());
+    for (destination, mode) in [
+        (0, &[1, 5, 3][..]), // FM
+        (0xe0, &[1, 1, 3]),  // USB with a different filter
+        (0, &[1, 1]),        // omitted filter means FIL1
+        (0, &[1, 5, 3, 0]),
+    ] {
+        let mut wire = Wire::default();
+        wire.reply(&[0x26, 0, 1, 1, 2]);
+        wire.input.extend([0xfe, 0xfe, destination, 0xa4]);
+        wire.input.extend(mode);
+        wire.input.push_back(0xfd);
+        wire.input
+            .extend([0xfe, 0xfe, 0, 0xa4, 0, 0, 0, 0x50, 0x45, 1, 0xfd]);
+        wire.reply(&[0x25, 0, 0, 0, 0x50, 0x45, 1]);
+        wire.reply(&[0x26, 0, 5, 0, 3]);
+        wire.reply(&[0x25, 0, 0, 0, 0x50, 0x45, 1]);
+        let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+        assert!(radio.receiver_state(&selected).is_err(), "{mode:?}");
+        assert_eq!(radio.next_broadcast().unwrap().body, mode);
+        assert_eq!(
+            radio.next_broadcast().unwrap().body,
+            [0, 0, 0, 0x50, 0x45, 1]
+        );
+        assert!(radio.next_broadcast().is_none());
+        let updated = radio.receiver_state(&selected).unwrap();
+        assert_eq!(updated.frequency_hz, 145_500_000);
+        assert_eq!(updated.mode, "FM");
+        assert_eq!(updated.filter, Some(3));
+    }
+}
+
+#[test]
+fn transceive_traffic_only_affects_readings_it_can_contradict() {
+    let mut wire = Wire::default();
+    wire.input.extend([0xfe, 0xfe, 0, 0xa4, 1, 5, 3, 0xfd]); // before mode reply
+    wire.reply(&[0x26, 0, 1, 1, 1]);
+    wire.input.extend([0xfe, 0xfe, 0, 0x94, 1, 5, 3, 0xfd]); // other radio
+    wire.input.extend([0xfe, 0xfe, 0xe1, 0xa4, 1, 5, 3, 0xfd]);
+    wire.reply(&[1, 1]);
+    wire.reply(&[0, 0, 0x40, 7, 0x14, 0]);
+    wire.reply(&[0x25, 0, 0, 0x40, 7, 0x14, 0]);
+    wire.reply(&[0x26, 1, 3, 0, 1]);
+    wire.reply(&[1, 5, 3]);
+    wire.reply(&[0x25, 1, 0, 0x40, 7, 7, 0]);
+    let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+    let a = radio.receiver_state(&ReceiverId(SELECTED.into())).unwrap();
+    assert_eq!(a.mode, "USB");
+    assert_eq!(a.frequency_hz, 14_074_000);
+    let b = radio
+        .receiver_state(&ReceiverId(UNSELECTED.into()))
+        .unwrap();
+    assert_eq!(b.mode, "CW");
+    assert_eq!(b.frequency_hz, 7_074_000);
+    assert_eq!(std::iter::from_fn(|| radio.next_broadcast()).count(), 6);
+}
+
+#[test]
+fn transceive_during_rig_queries_invalidates_the_earlier_dial_or_mode() {
+    for (body, ok) in [
+        (&[0, 0, 0, 0x50, 0x45, 1][..], false),
+        (&[0, 0, 0x40, 7, 0x14, 0], true),
+        (&[1, 1, 2], true),
+        (&[1, 5, 3], false),
+    ] {
+        let mut wire = Wire::default();
+        wire.reply(&[0x26, 0, 1, 1, 2]);
+        wire.reply(&[0x25, 0, 0, 0x40, 7, 0x14, 0]);
+        wire.reply(&[0x0f, 0]);
+        wire.reply(&[0x14, 0x0a, 2, 0x55]);
+        wire.reply(body);
+        wire.reply(&[0x1c, 0, 0]);
+        let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+        assert_eq!(radio.state().is_ok(), ok, "{body:?}");
+        assert_eq!(radio.next_broadcast().unwrap().body, body);
+    }
+}
+
+#[test]
+fn transceive_after_queue_wrap_cannot_hide_a_change() {
+    for count in [255, 256] {
+        let mut wire = Wire::default();
+        wire.reply(&[0x26, 0, 1, 1, 2]);
+        wire.reply(&[1, 5, 3]);
+        for _ in 0..count {
+            wire.reply(&[1, 1, 2]);
+        }
+        wire.reply(&[0x25, 0, 0, 0x40, 7, 0x14, 0]);
+        let mut radio = Ic705::new(wire, ADDRESS).unwrap();
+        assert!(radio.receiver_state(&ReceiverId(SELECTED.into())).is_err());
+        assert_eq!(std::iter::from_fn(|| radio.next_broadcast()).count(), 256);
+    }
+}
+
+#[test]
 fn unselected_vfo_uses_single_data_flag_and_five_byte_frequency() {
     let mut wire = Wire::default();
     wire.reply(&[0x26, 1, 1, 1, 2]);

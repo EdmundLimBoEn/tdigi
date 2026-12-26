@@ -156,6 +156,35 @@ impl<T: Transport> Ic705<T> {
         self.bus.read_checked(&[0x03], decode_frequency)
     }
 
+    fn check_updates(
+        &self,
+        mark: usize,
+        mode: &str,
+        filter: Option<u8>,
+        dial: Option<u64>,
+    ) -> Result<()> {
+        const CHANGED: &str = "The IC-705 settings may have changed. Read the radio again.";
+        for frame in self.bus.broadcasts_since(mark).ok_or(CHANGED)? {
+            if frame.from != self.bus.address
+                || !matches!(frame.to, civ::BROADCAST | civ::DEFAULT_CONTROLLER)
+            {
+                continue;
+            }
+            let consistent = match frame.body.as_slice() {
+                // Command 01 without a filter selects FIL1 (CI-V guide, p. 16).
+                [1, code] => MODES.contains(&(*code, mode)) && filter == Some(1),
+                [1, code, fil] => MODES.contains(&(*code, mode)) && filter == Some(*fil),
+                [1, ..] => false,
+                [0, bytes @ ..] => dial.is_none_or(|hz| decode_frequency(bytes).ok() == Some(hz)),
+                _ => true,
+            };
+            if !consistent {
+                return Err(CHANGED.into());
+            }
+        }
+        Ok(())
+    }
+
     /// Read transmit status without keying the radio.
     pub fn tx_active(&mut self) -> Result<bool> {
         self.bus.read_checked(&[0x1c, 0x00], |bytes| match bytes {
@@ -182,7 +211,12 @@ impl<T: Transport> ReceiverControl for Ic705<T> {
             }
             Ok((mode, data, filter))
         })?;
+        let mark = self.bus.broadcast_mark();
         let frequency_hz = self.bus.read_checked(&[0x25, index], decode_frequency)?;
+        if index == 0 {
+            // The frequency reply supersedes earlier dial announcements. The mode is older.
+            self.check_updates(mark, mode, Some(filter), None)?;
+        }
         Ok(ReceiverState {
             frequency_hz,
             mode: mode.into(),
@@ -222,6 +256,7 @@ impl<T: Transport> ReceiverControl for Ic705<T> {
 impl<T: Transport> RigControl for Ic705<T> {
     fn state(&mut self) -> Result<RigState> {
         let state = self.receiver_state(&ReceiverId(SELECTED.into()))?;
+        let mark = self.bus.broadcast_mark();
         let split = self
             .bus
             .read_checked(&[0x0f], |bytes| match bytes {
@@ -232,6 +267,8 @@ impl<T: Transport> RigControl for Ic705<T> {
             })?
             .ok_or("The IC-705 is in duplex mode. Split status is unavailable.")?;
         let value = self.bus.read_checked(&[0x14, 0x0a], level_from_reply)?;
+        let ptt = self.tx_active()?;
+        self.check_updates(mark, &state.mode, state.filter, Some(state.frequency_hz))?;
         Ok(RigState {
             frequency_hz: state.frequency_hz,
             mode: state.mode,
@@ -240,7 +277,7 @@ impl<T: Transport> RigControl for Ic705<T> {
                 value: value.into(),
                 maximum: 255,
             }),
-            ptt: Some(self.tx_active()?),
+            ptt: Some(ptt),
         })
     }
 

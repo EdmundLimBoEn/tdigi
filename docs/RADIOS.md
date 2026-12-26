@@ -121,6 +121,13 @@ Hamlib's generic lookup table at that revision omits the IC-705.
 It then reads mode and frequency. A failed check exits without printing
 a reading. No command changes the dial or requests PTT.
 
+The mode and frequency are separate queries. If the radio announces a
+conflicting change to the selected VFO while a read is in progress, the
+driver returns an error. Read the settings again on the same connection.
+The announcements remain available through `next_broadcast` up to the
+queue limit. Unannounced changes, including changes to the DATA flag,
+can still go undetected.
+
 In Rust, `new_verified` checks the reported model. Use `new` only if the
 radio is already known and you need to skip the ID query.
 

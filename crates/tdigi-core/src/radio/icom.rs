@@ -182,7 +182,7 @@ impl SerialTransport {
 
 impl Transport for SerialTransport {
     fn buffered_bytes(&self) -> Result<usize> {
-        Ok(self.port.bytes_to_read()? as usize)
+        Ok(self.port.bytes_to_read().map_err(std::io::Error::from)? as usize)
     }
 
     fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
@@ -217,6 +217,7 @@ pub(super) struct Bus<T: Transport> {
     parser: Parser,
     session: Session,
     broadcasts: VecDeque<Frame>,
+    queued: usize,
 }
 
 impl<T: Transport> Bus<T> {
@@ -227,6 +228,7 @@ impl<T: Transport> Bus<T> {
             parser: Parser::default(),
             session: Session::new(civ::DEFAULT_CONTROLLER, address),
             broadcasts: VecDeque::new(),
+            queued: 0,
         }
     }
 
@@ -276,15 +278,35 @@ impl<T: Transport> Bus<T> {
         if self.broadcasts.len() == 256 {
             self.broadcasts.pop_front();
         }
+        self.queued = self.queued.wrapping_add(1);
         self.broadcasts.push_back(frame);
+    }
+
+    pub(super) fn broadcast_mark(&self) -> usize {
+        self.queued
+    }
+
+    // Look across successive queries without taking events away from the caller.
+    // If the queue wrapped past the mark, we cannot vouch for the missing frames.
+    pub(super) fn broadcasts_since(&self, mark: usize) -> Option<impl Iterator<Item = &Frame>> {
+        let count = self.queued.wrapping_sub(mark);
+        let start = self.broadcasts.len().checked_sub(count)?;
+        Some(self.broadcasts.iter().skip(start))
     }
 
     // A duplicate acknowledgement already waiting on the link could
     // otherwise confirm an unrelated command. Never wait for an idle tail.
     fn drain_idle(&mut self, deadline: Instant) -> Result<()> {
         const BUSY: &str = "CI-V input is still busy. Reconnect and try again.";
-        loop {
-            let n = self.transport.buffered_bytes()?;
+        while Instant::now() < deadline {
+            let buffered = self.transport.buffered_bytes();
+            if let Err(error) = &buffered
+                && let Some(io) = error.downcast_ref::<std::io::Error>()
+                && io.kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            let n = buffered?;
             if Instant::now() >= deadline {
                 return Err(BUSY.into());
             }
@@ -305,6 +327,7 @@ impl<T: Transport> Bus<T> {
                 }
             }
         }
+        Err(BUSY.into())
     }
 
     pub(super) fn exchange(
@@ -489,6 +512,90 @@ mod tests {
             Err(std::io::ErrorKind::Interrupted.into())
         });
         assert_eq!(result.unwrap(), None);
+    }
+
+    #[test]
+    fn interrupted_idle_probes_preserve_queued_frames_and_fresh_replies() {
+        struct Wire {
+            input: VecDeque<u8>,
+            probes: std::cell::Cell<usize>,
+            writes: usize,
+        }
+
+        impl Transport for Wire {
+            fn buffered_bytes(&self) -> Result<usize> {
+                let probe = self.probes.get() + 1;
+                self.probes.set(probe);
+                // Interrupt the first check twice and the empty check after draining.
+                if matches!(probe, 1 | 2 | 4) {
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+                }
+                Ok(self.input.len())
+            }
+
+            fn read_byte(&mut self, _: Instant) -> Result<Option<u8>> {
+                Ok(self.input.pop_front())
+            }
+
+            fn write_frame(&mut self, bytes: &[u8], _: Instant) -> Result<()> {
+                assert_eq!(bytes, [0xfe, 0xfe, 0xa4, 0xe0, 3, 0xfd]);
+                assert!(self.input.is_empty());
+                assert_eq!(self.probes.get(), 5 + self.writes);
+                self.writes += 1;
+                self.input
+                    .extend([0xfe, 0xfe, 0xe0, 0xa4, 3, 0, 0x40, 7, 0x14, 0, 0xfd]);
+                Ok(())
+            }
+        }
+
+        let wire = Wire {
+            input: VecDeque::from([0xfe, 0xfe, 0xe0, 0xa4, 3, 0, 0x40, 7, 7, 0, 0xfd]),
+            probes: std::cell::Cell::new(0),
+            writes: 0,
+        };
+        let mut bus = Bus::new(wire, 0xa4);
+        for _ in 0..2 {
+            assert_eq!(bus.read(&[3]).unwrap(), [0, 0x40, 7, 0x14, 0]);
+        }
+        assert_eq!(bus.transport.writes, 2);
+        assert_eq!(bus.next_broadcast().unwrap().body, [3, 0, 0x40, 7, 7, 0]);
+        assert_eq!(bus.next_broadcast(), None);
+    }
+
+    #[test]
+    fn failed_or_expired_idle_probes_block_the_command() {
+        use std::io::ErrorKind;
+
+        struct FailedProbe(ErrorKind, std::cell::Cell<bool>);
+
+        impl Transport for FailedProbe {
+            fn buffered_bytes(&self) -> Result<usize> {
+                assert!(!self.1.replace(true), "unexpected retry");
+                if self.0 == ErrorKind::Interrupted {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(std::io::Error::from(self.0).into())
+            }
+
+            fn read_byte(&mut self, _: Instant) -> Result<Option<u8>> {
+                panic!("nothing to read")
+            }
+
+            fn write_frame(&mut self, _: &[u8], _: Instant) -> Result<()> {
+                panic!("idle check failed")
+            }
+        }
+
+        for kind in [ErrorKind::BrokenPipe, ErrorKind::Interrupted] {
+            let mut bus = Bus::new(FailedProbe(kind, std::cell::Cell::new(false)), 0xa4);
+            let error = bus.read(&[3]).unwrap_err();
+            if kind == ErrorKind::Interrupted {
+                assert!(error.to_string().contains("still busy"), "{error}");
+            } else {
+                assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), kind);
+            }
+            assert!(bus.read(&[3]).is_err());
+        }
     }
 
     struct Peer(std::vec::IntoIter<u8>);
