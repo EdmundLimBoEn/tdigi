@@ -11,6 +11,33 @@ pub struct AdifRecord {
     pub qrz_log_id: Option<u64>,
 }
 
+/// Read an ADI file using the same byte limit as in-memory imports.
+pub fn parse_file(path: &std::path::Path, countries: &CountryFile) -> crate::Result<Vec<Qso>> {
+    use std::io::Read;
+
+    const INVALID_FILE: &str = "Expected a regular file up to 64 MiB.";
+    if !path.metadata()?.is_file() {
+        return Err(INVALID_FILE.into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A FIFO can replace a regular file between the path check and open.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_BYTES as u64 {
+        return Err(INVALID_FILE.into());
+    }
+    // Read one extra byte so parse can reject a log that grew after the check.
+    let mut input = String::new();
+    file.take(MAX_BYTES as u64 + 1).read_to_string(&mut input)?;
+    parse(&input, countries)
+}
+
 /// Parse a complete ADI file before making any changes to the award store.
 pub fn parse(input: &str, countries: &CountryFile) -> crate::Result<Vec<Qso>> {
     Ok(parse_records(input, countries)?

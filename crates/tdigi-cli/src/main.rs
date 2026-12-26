@@ -10,6 +10,8 @@ use tdigi_core::{
     source::{Gain, ReceiverProfile, RtlConfig},
 };
 
+mod awards;
+
 #[derive(Parser)]
 #[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
 struct Cli {
@@ -39,6 +41,9 @@ struct Common {
     dx_info: bool,
     #[arg(long, default_value = "")]
     own_grid: String,
+    /// Append DXCC and 6 m/2 m VUCC status from a local ADIF log to digital decodes
+    #[arg(long, value_name = "FILE")]
+    awards_adif: Option<PathBuf>,
     #[arg(long)]
     config: Option<PathBuf>,
     #[arg(long)]
@@ -144,12 +149,12 @@ impl ModeArg {
 }
 
 fn dx_suffix(
-    message: &str,
+    message: Option<&str>,
     sender: Option<&str>,
     own_grid: &str,
     countries: &CountryFile,
 ) -> String {
-    let parsed = parse_message(message);
+    let parsed = message.and_then(parse_message);
     let info = parsed
         .as_ref()
         .map(|m| m.sender.as_str())
@@ -295,22 +300,45 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
-    let (disabled, dx_enabled, own_grid) = match &command {
-        M1::Replay(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
-        M1::Live(args) => (
-            &args.common.disable_modes,
-            args.common.dx_info,
-            args.common.own_grid.clone(),
-        ),
+    let common = match &command {
+        M1::Replay(args) => &args.common,
+        M1::Live(args) => &args.common,
     };
-    let disabled = disabled.clone();
+    let disabled = common.disable_modes.clone();
+    let dx_enabled = common.dx_info;
+    let own_grid = common.own_grid.clone();
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
+    let countries = (dx_enabled || common.awards_adif.is_some()).then(CountryFile::bundled);
+    let awards = common
+        .awards_adif
+        .as_deref()
+        .zip(countries.as_ref())
+        .map(|(path, countries)| awards::load(path, countries))
+        .transpose()
+        .map_err(|error| format!("--awards-adif: {error}"))?;
+    let suffix = |decode: &tdigi_core::Decode| {
+        let Some(countries) = &countries else {
+            return String::new();
+        };
+        let mut text = String::new();
+        if dx_enabled {
+            let (message, sender) = if awards.is_some() && decode.mode.js8_speed().is_some() {
+                (None, awards::js8_sender(decode))
+            } else {
+                (
+                    Some(decode.message.as_str()),
+                    decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
+                )
+            };
+            text = dx_suffix(message, sender, &own_grid, countries);
+        }
+        if let Some(index) = &awards {
+            index.append(&mut text, countries, decode);
+        }
+        text
+    };
     let (mut config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
@@ -388,7 +416,6 @@ fn run(cli: Cli) -> Result<()> {
         return Err("No enabled decoder slices remain".into());
     }
     validate(&config, live)?;
-    let countries = dx_enabled.then(CountryFile::bundled);
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
@@ -412,18 +439,8 @@ fn run(cli: Cli) -> Result<()> {
             ),
             MultiKiwiEvent::Session(event) => {
                 if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
-                    if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
-                        (&countries, &record)
-                    {
-                        println!(
-                            "{record:?}{}",
-                            dx_suffix(
-                                &decode.message,
-                                decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                &own_grid,
-                                countries
-                            )
-                        );
+                    if let tdigi_core::session::ReceiveRecord::Digital(decode) = &record {
+                        println!("{record:?}{}", suffix(decode));
                     } else {
                         println!("{record:?}");
                     }
@@ -445,19 +462,7 @@ fn run(cli: Cli) -> Result<()> {
                 &cancel,
                 |record| match record {
                     tdigi_core::session::ReceiveRecord::Digital(decode) => {
-                        if let Some(countries) = &countries {
-                            println!(
-                                "{decode}{}",
-                                dx_suffix(
-                                    &decode.message,
-                                    decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                    &own_grid,
-                                    countries
-                                )
-                            );
-                        } else {
-                            println!("{decode}");
-                        }
+                        println!("{decode}{}", suffix(&decode));
                     }
                     tdigi_core::session::ReceiveRecord::Text(record) => println!(
                         "{} {} {} {} {} Hz {}",
@@ -574,7 +579,7 @@ mod tests {
         assert!(replay.common.disable_modes[0].matches(Mode::Js8Fast));
         assert!(replay.common.dx_info);
         let countries = CountryFile::bundled();
-        let suffix = dx_suffix("CQ 9V1/K0EDL OJ11", None, "OJ11", &countries);
+        let suffix = dx_suffix(Some("CQ 9V1/K0EDL OJ11"), None, "OJ11", &countries);
         assert!(suffix.contains("dxcc=Singapore"), "{suffix}");
         assert!(suffix.contains("approx=false"), "{suffix}");
         assert!(suffix.contains("distance_km=0"), "{suffix}");
