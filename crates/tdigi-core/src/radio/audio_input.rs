@@ -16,7 +16,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const CHANNEL_ERROR: &str = "Invalid audio channel. Choose a channel on this input.";
@@ -317,6 +317,7 @@ where
     if data.is_empty() {
         return Ok(());
     }
+    let arrived = Instant::now();
     for (&channel, sender) in channels.iter().zip(senders) {
         let samples = data
             .chunks_exact(count)
@@ -329,6 +330,9 @@ where
                 }
             })
             .collect();
+        // Only a nonempty callback can extend capture eligibility. The
+        // consumer may be blocked in CI-V or draining earlier samples.
+        sender.loss.check_at(arrived, Some(Duration::from_secs(5)));
         match sender.blocks.try_send(AudioBlock {
             first_index: *first,
             samples,
@@ -362,6 +366,23 @@ mod tests {
         dispatch(&[0.3f32, 0.7], 2, &[0, 1], &senders, &mut first).unwrap();
         assert_eq!(lrx.try_recv().unwrap().first_index, 2);
         assert!(dispatch(&[0.4f32, 0.6], 2, &[0, 1], &senders, &mut first).is_err());
+    }
+
+    #[test]
+    fn capture_deadline_starts_with_samples_even_if_they_are_silent() {
+        let (sender, blocks) = channel(1);
+        let job = Cancel::new().child_with_capture_loss(Some(sender.loss.clone()));
+        let mut first = 0;
+        let senders = std::slice::from_ref(&sender);
+        dispatch::<f32>(&[], 1, &[0], senders, &mut first).unwrap();
+        let interval = Duration::from_secs(5);
+        assert!(!sender.loss.check_at(Instant::now() + interval, None));
+        assert!(!job.is_cancelled());
+
+        dispatch(&[0.0_f32], 1, &[0], senders, &mut first).unwrap();
+        assert_eq!(blocks.try_recv().unwrap().samples, [0.0]);
+        assert!(sender.loss.check_at(Instant::now() + interval, None));
+        assert!(job.is_cancelled());
     }
 
     #[test]
