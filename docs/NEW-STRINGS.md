@@ -770,6 +770,9 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.no_slices` | No enabled decoder slices remain | CLI error after `--disable-mode` removes all slices. |
 | `cli.own_grid_invalid` | --own-grid must be a four or six character Maidenhead locator | CLI grid validation. |
 | `cli.disable_mode` | --disable-mode | CLI option to skip configured decoder slices. |
+| `cli.enable_mode` | `--enable-mode <MODE>` | Repeatable replay and live option. Requires `--config` and reuses the seven `--disable-mode` choices. |
+| `cli.enable_mode_help` | Include a hidden decoder family from the profile for this session. Repeat as needed | CLI help for the visibility override. |
+| `cli.mode_conflict` | --enable-mode and --disable-mode cannot name the same family | Conflicting CLI mode choices. |
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |

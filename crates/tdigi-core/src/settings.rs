@@ -465,14 +465,40 @@ pub fn transmit_band_allowed(region: u8, dial_hz: i64, offset_hz: u16) -> bool {
 }
 
 impl Settings {
+    fn from_yaml(input: &str) -> Result<Self> {
+        match version(input)? {
+            Some(VERSION) => Ok(serde_saphyr::from_str_with_options(input, yaml_options())?),
+            Some(_) => Err("unsupported settings version".into()),
+            None => Ok(Self::from_config(config::parse_legacy_config(input)?)),
+        }
+    }
+
     pub fn parse(input: &str) -> Result<Self> {
-        let mut document = match version(input)? {
-            Some(VERSION) => serde_saphyr::from_str_with_options(input, yaml_options())?,
-            Some(_) => return Err("unsupported settings version".into()),
-            None => Self::from_config(config::parse_legacy_config(input)?),
-        };
+        let mut document = Self::from_yaml(input)?;
         document.normalize_validate()?;
         Ok(document)
+    }
+
+    pub(crate) fn runtime_with_mode_overrides(
+        input: &str,
+        visibility: impl Fn(Mode) -> Option<bool>,
+    ) -> Result<Config> {
+        let mut document = Self::from_yaml(input)?;
+        if document
+            .decode
+            .hidden_modes
+            .iter()
+            .any(|&mode| visibility(mode) == Some(true))
+        {
+            // Validate the saved plan without replacing each Kiwi's original focus
+            // or dropping receivers that currently have no visible slices.
+            document.validate_profile()?;
+        } else {
+            document.normalize_validate()?;
+        }
+        document.runtime_visible(|mode| {
+            visibility(mode).unwrap_or_else(|| document.decode.visible(mode))
+        })
     }
 
     pub fn load(path: &Path, owned: bool) -> Result<Self> {
@@ -754,6 +780,10 @@ impl Settings {
     }
 
     pub fn runtime(&self) -> Result<Config> {
+        self.runtime_visible(|mode| self.decode.visible(mode))
+    }
+
+    fn runtime_visible(&self, visible: impl Fn(Mode) -> bool) -> Result<Config> {
         let mut source = self.source.clone().ok_or("expected a receive source")?;
         let (_, center) = source.rate_and_center();
         self.validate_rows()?;
@@ -812,11 +842,11 @@ impl Settings {
         };
         let slices: Vec<Slice> = slices
             .into_iter()
-            .filter(|slice| self.decode.visible(slice.mode))
+            .filter(|slice| visible(slice.mode))
             .collect();
         if let Source::WebSdr { extra_slices, .. } = &mut source {
             for extra in extra_slices.iter_mut() {
-                extra.slices.retain(|slice| self.decode.visible(slice.mode));
+                extra.slices.retain(|slice| visible(slice.mode));
             }
             extra_slices.retain(|extra| !extra.slices.is_empty());
         }
@@ -834,6 +864,14 @@ impl Settings {
     }
 
     pub fn normalize_validate(&mut self) -> Result<()> {
+        let runtime = self.validate_profile()?;
+        if matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
+            self.source = runtime.map(|config| config.source);
+        }
+        Ok(())
+    }
+
+    fn validate_profile(&mut self) -> Result<Option<Config>> {
         if self.version != VERSION || !self.swl {
             return Err("unsupported settings version or non-SWL configuration".into());
         }
@@ -933,16 +971,11 @@ impl Settings {
         match (&self.source, &self.receive_plan) {
             (None, None) => {
                 self.validate_rows()?;
+                Ok(None)
             }
-            (Some(_), Some(_)) => {
-                let config = self.runtime()?;
-                if matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
-                    self.source = Some(config.source);
-                }
-            }
-            _ => return Err("receive source and plan must both be present or absent".into()),
+            (Some(_), Some(_)) => self.runtime().map(Some),
+            _ => Err("receive source and plan must both be present or absent".into()),
         }
-        Ok(())
     }
 
     fn validate_rows(&self) -> Result<()> {
