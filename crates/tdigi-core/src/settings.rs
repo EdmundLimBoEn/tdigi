@@ -797,18 +797,22 @@ impl Settings {
                     .into_iter()
                     .filter(|r| r.enabled)
                     .map(|row| {
-                        // The display name is JS8Call for every speed, even when
-                        // several profiles share a dial and need separate state.
+                        // Profiles that share a display name or dial still need separate state.
                         let (name, decoder) = match row.mode {
-                            Mode::Js8 => ("js8".into(), "js8call"),
-                            Mode::Js8Fast => ("js8-fast".into(), "js8call"),
-                            Mode::Js8Turbo => ("js8-turbo".into(), "js8call"),
-                            Mode::Js8Slow => ("js8-slow".into(), "js8call"),
-                            Mode::Cw => ("cw".into(), "cw"),
-                            mode => (mode.to_string().to_ascii_lowercase(), "jt9"),
+                            Mode::Ft8 => ("ft8", "jt9"),
+                            Mode::Ft4 => ("ft4", "jt9"),
+                            Mode::Cw => ("cw", "cw"),
+                            Mode::Rtty => ("rtty", "rtty"),
+                            Mode::Psk31 => ("psk31", "psk31"),
+                            Mode::Olivia => ("olivia", "olivia"),
+                            Mode::Olivia16 => ("olivia16", "olivia"),
+                            Mode::Js8 => ("js8", "js8call"),
+                            Mode::Js8Fast => ("js8-fast", "js8call"),
+                            Mode::Js8Turbo => ("js8-turbo", "js8call"),
+                            Mode::Js8Slow => ("js8-slow", "js8call"),
                         };
                         Ok(Slice {
-                            name,
+                            name: name.into(),
                             mode: row.mode,
                             offset_hz: row
                                 .dial_hz
@@ -1629,6 +1633,50 @@ working_frequencies:
         let modes: Vec<_> = visible.slices.iter().map(|s| s.mode).collect();
         assert_eq!(modes, [Mode::Ft8, Mode::Ft4, Mode::Cw]);
         assert!(Settings::parse(&document.replace("JS8Fast", "JS8Call")).is_err());
+    }
+
+    #[test]
+    fn band_plan_resolves_text_profiles_at_their_saved_dials() {
+        let mut settings = Settings::parse(
+            r#"
+version: 1
+swl: true
+source: {type: rtl_tcp, endpoint: "127.0.0.1:1", receiver_profile: tuner, rate: 240000, freq_hz: 14050000}
+receive_plan: {kind: band, meters: 20}
+decode: {hidden_modes: [FT8, FT4, CW]}
+working_frequencies:
+  - {region: 3, meters: 20, mode: RTTY,     dial_hz: 14083000, enabled: true}
+  - {region: 3, meters: 20, mode: PSK31,    dial_hz: 14070000, enabled: true}
+  - {region: 3, meters: 20, mode: OLIVIA,   dial_hz: 14107000, enabled: true}
+  - {region: 3, meters: 20, mode: OLIVIA16, dial_hz: 14107000, enabled: true}
+"#,
+        )
+        .unwrap();
+        let plan = settings.runtime().unwrap();
+        let (_, center) = plan.source.rate_and_center();
+        let dials = plan
+            .slices
+            .iter()
+            .map(|s| (s.mode, center + s.offset_hz))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            dials,
+            [
+                (Mode::Rtty, 14_083_000),
+                (Mode::Psk31, 14_070_000),
+                (Mode::Olivia, 14_107_000),
+                (Mode::Olivia16, 14_107_000),
+            ]
+        );
+        config::validate_desktop(&plan).unwrap();
+        assert_ne!(plan.slices[2].name, plan.slices[3].name);
+        settings.decode.hidden_modes.push(Mode::Olivia16);
+        let filtered = settings.runtime().unwrap();
+        assert_eq!(filtered.slices.len(), 3);
+        assert_eq!(filtered.slices[2].mode, Mode::Olivia);
+        assert_eq!(filtered.slices[2].name, plan.slices[2].name);
+        settings.decode.hidden_modes.push(Mode::Olivia);
+        assert_eq!(settings.runtime().unwrap().slices.len(), 2);
     }
 
     #[test]
