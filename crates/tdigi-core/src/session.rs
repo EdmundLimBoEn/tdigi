@@ -278,14 +278,15 @@ fn decode_event(context: Option<RfContext>, record: ReceiveRecord) -> SessionEve
 const EVENT_CAPACITY: usize = 32;
 
 // A live queue has independent allowances for CW, diagnostics and each digital
-// slice. State is latest-wins; a slot's records occupy one entry regardless of
-// record count (jt9 output itself is bounded). No callback runs under the lock.
+// slice. A slot's records occupy one entry regardless of record count (jt9
+// output itself is bounded). No callback runs under the lock.
 const DIGITAL_BATCH_CAPACITY: usize = 2;
 
 // Keep bounded live events inline so capture does not allocate a box per update.
 #[allow(clippy::large_enum_variant)]
 enum DeliveryItem {
     Event(SessionEvent),
+    StateBeforeBatch(SessionEvent),
     Digital {
         slice: String,
         context: Option<RfContext>,
@@ -313,7 +314,10 @@ impl LiveDelivery {
                 let same_vfo = |old: &VfoState| {
                     old.receiver_id == state.receiver_id && old.vfo_id == state.vfo_id
                 };
-                if pending.iter().any(|item| matches!(item, DeliveryItem::Event(SessionEvent::VfoState(old)) if same_vfo(old) && (old.rf_epoch, old.revision) > (state.rf_epoch, state.revision))) {
+                if pending.iter().any(|item| matches!(item,
+                    DeliveryItem::Event(SessionEvent::VfoState(old))
+                    | DeliveryItem::StateBeforeBatch(SessionEvent::VfoState(old))
+                    if same_vfo(old) && (old.rf_epoch, old.revision) > (state.rf_epoch, state.revision))) {
                     return;
                 }
                 pending.retain(|item| !matches!(item, DeliveryItem::Event(SessionEvent::VfoState(old)) if same_vfo(old)));
@@ -380,7 +384,11 @@ impl LiveDelivery {
                     return;
                 }
             }
-            DeliveryItem::Digital { slice, records, .. } => {
+            DeliveryItem::Digital {
+                slice,
+                context,
+                records,
+            } => {
                 if records.is_empty() {
                     return;
                 }
@@ -399,6 +407,33 @@ impl LiveDelivery {
                         records.len() as u64,
                     );
                     return;
+                }
+                // A busy consumer must see the capture state before the batch it
+                // governs. A sibling slice or the VFO can signal a gap first.
+                // Protect at most one state per accepted batch from coalescing.
+                if let Some(context) = context {
+                    for entry in pending.iter_mut().rev() {
+                        let DeliveryItem::Event(event) = entry else {
+                            continue;
+                        };
+                        let relevant = match event {
+                            SessionEvent::SliceState(s) => {
+                                s.session_id == context.session_id
+                                    && s.receiver_id == context.receiver_id
+                                    && (s.slice == *slice || s.rf_epoch > context.rf_epoch)
+                            }
+                            SessionEvent::VfoState(v) => {
+                                v.session_id == context.session_id
+                                    && v.receiver_id == context.receiver_id
+                                    && v.rf_epoch > context.rf_epoch
+                            }
+                            _ => false,
+                        };
+                        if relevant {
+                            *entry = DeliveryItem::StateBeforeBatch(event.clone());
+                            break;
+                        }
+                    }
                 }
             }
             DeliveryItem::Event(SessionEvent::Diagnostic(_)) => {
@@ -486,7 +521,7 @@ impl EventSender<'_> {
 
 fn dispatch(item: DeliveryItem, consume: &mut impl FnMut(SessionEvent)) {
     match item {
-        DeliveryItem::Event(event) => consume(event),
+        DeliveryItem::Event(event) | DeliveryItem::StateBeforeBatch(event) => consume(event),
         DeliveryItem::Digital {
             records, context, ..
         } => {
@@ -742,11 +777,13 @@ impl SliceCapture {
     }
 
     fn notify_gap(&self, queue: &Queue, tx: &EventSender<'_>) -> Result<()> {
+        // Publish the gap before waking the JS8 worker to flush the old segment.
+        tx.send(self.state(SlicePhase::Gap))?;
         if self.mode.js8_speed().is_some() {
             queue.0.lock().unwrap().ended_through = Some(self.segment);
             queue.1.notify_one();
         }
-        tx.send(self.state(SlicePhase::Gap))
+        Ok(())
     }
 
     fn reanchor(&mut self, info: SourceInfo, lower: bool, is_audio: bool) -> Result<()> {
@@ -1200,6 +1237,17 @@ impl Session {
             },
             observer,
         )
+    }
+
+    // Stamp queued slots at capture time because decoding can finish after IQ resumes.
+    pub(crate) fn set_slot_origin(&mut self, receiver: &str, session_id: u64, epoch: u64) {
+        for (slice, decoder) in &mut self.slices {
+            if decoder.is_some() {
+                slice.receiver_id = Some(receiver.to_owned());
+                slice.session_id = session_id;
+                slice.rf_epoch = epoch;
+            }
+        }
     }
 
     pub fn run_events(
@@ -1721,12 +1769,22 @@ impl Session {
                             reanchor = true;
                             if let Some(monitor) = monitor.as_mut() {
                                 monitor.gap(capture_tx)?;
-                                for slice in &mut slices {
-                                    slice.rf_epoch = monitor.state.rf_epoch;
-                                }
                             }
-                            for (slice, queue) in slices.iter().zip(&queues) {
-                                slice.notify_gap(queue, capture_tx)?;
+                            // Multi-Kiwi continuous slices carry only the connection
+                            // attempt. Publish a slotted slice's new epoch first.
+                            for tagged in [true, false] {
+                                for (slice, queue) in slices
+                                    .iter_mut()
+                                    .zip(&queues)
+                                    .filter(|(s, _)| s.receiver_id.is_some() == tagged)
+                                {
+                                    if let Some(monitor) = monitor.as_ref() {
+                                        slice.rf_epoch = monitor.state.rf_epoch;
+                                    } else if tagged {
+                                        slice.rf_epoch += 1;
+                                    }
+                                    slice.notify_gap(queue, capture_tx)?;
+                                }
                             }
                             if let (Some(spectrum), Some(observer)) =
                                 (&mut spectrum, &mut *observer)
@@ -1831,6 +1889,140 @@ impl Session {
 mod delivery_tests {
     use super::*;
     use time::OffsetDateTime;
+
+    fn digital_record(name: &str) -> Decode {
+        Decode {
+            lower_sideband: false,
+            slot_utc: OffsetDateTime::UNIX_EPOCH,
+            snr_db: -12,
+            dt_s: 0.2,
+            df_hz: 1200,
+            mode: Mode::Ft8,
+            message: "CQ K1ABC FN42".into(),
+            slice: name.into(),
+            dial_hz: 14_074_000,
+            low_confidence: false,
+            off_air: None,
+            provenance: Provenance::Replay,
+            js8: None,
+        }
+    }
+
+    #[test]
+    fn delayed_slot_cannot_pass_a_coalesced_gap() {
+        use crate::reporter::Reporter;
+
+        struct Input;
+        impl IqSource for Input {
+            fn info(&self) -> SourceInfo {
+                SourceInfo {
+                    rate_hz: 12_000,
+                    rf_center_hz: 14_074_000,
+                    start_utc: OffsetDateTime::UNIX_EPOCH,
+                }
+            }
+            fn read_block(&mut self, _: &Cancel) -> Result<Option<crate::source::IqBlock>> {
+                Ok(None)
+            }
+        }
+
+        for (gap_slice, vfo_first) in [("ft8", false), ("sibling", false), ("ft8", true)] {
+            let (reporter, utc) = Reporter::for_admission_test();
+            let mut session = Session::new(
+                Box::new(Input),
+                "ft8".into(),
+                0,
+                &std::env::current_exe().unwrap(),
+            )
+            .unwrap();
+            session.set_slot_origin("kiwi1", 42, 1);
+            let progress = session.progress();
+            let slice = &mut session.slices[0].0;
+            reporter.on_event(&slice.state(SlicePhase::Capturing));
+            let delivery = LiveDelivery::default();
+            let (tx, _rx) = mpsc::sync_channel(1);
+            let tx = EventSender {
+                lower: false,
+                tx,
+                live: Some(&delivery),
+                progress: &progress,
+            };
+            let queue = (Mutex::new(Pending::default()), Condvar::new());
+            slice.enqueue(
+                vec![Slot {
+                    utc,
+                    pcm: Vec::new(),
+                    clipped: 0,
+                }],
+                &queue,
+                true,
+                &Cancel::new(),
+                &progress,
+                &tx,
+            );
+            slice.rf_epoch = 2;
+            let (_, old_context, _) = queue.0.lock().unwrap().slots.pop_front().unwrap();
+            let batch = |context, call| {
+                let mut record = digital_record("ft8");
+                record.slot_utc = utc;
+                record.message = format!("CQ {call} FN42");
+                tx.digital("ft8".into(), context, vec![record]).unwrap();
+            };
+
+            let gap_state = |phase| {
+                let SessionEvent::SliceState(mut state) = slice.state(phase) else {
+                    unreachable!()
+                };
+                state.slice = gap_slice.into();
+                SessionEvent::SliceState(state)
+            };
+            // The decoder can finish between notifications for the same gap.
+            if vfo_first {
+                let mut vfo = VfoState::initial(&Input, 42, 14_074_000);
+                vfo.receiver_id = "kiwi1".into();
+                vfo.rf_epoch = 2;
+                tx.send(SessionEvent::VfoState(vfo.clone())).unwrap();
+                batch(old_context, "K1ABC");
+                vfo.phase = "settling";
+                tx.send(SessionEvent::VfoState(vfo)).unwrap();
+                tx.send(slice.state(SlicePhase::Gap)).unwrap();
+            } else {
+                tx.send(gap_state(SlicePhase::Gap)).unwrap();
+                batch(old_context, "K1ABC");
+            }
+            tx.send(gap_state(SlicePhase::Capturing)).unwrap();
+            tx.send(slice.state(SlicePhase::Capturing)).unwrap();
+            batch(slice.context(), "K2ABC");
+
+            // Rejected batches must not pin additional states in a full queue.
+            for epoch in 3..=130 {
+                slice.rf_epoch = epoch;
+                tx.send(slice.state(SlicePhase::Gap)).unwrap();
+                tx.send(slice.state(SlicePhase::Capturing)).unwrap();
+                batch(slice.context(), "K3ABC");
+            }
+            tx.send(slice.state(SlicePhase::CaptureEnded)).unwrap();
+            assert_eq!(progress.snapshot().digital_events_dropped["ft8"], 128);
+
+            let mut observations = Vec::new();
+            let mut delivered = 0;
+            while let Some(item) = delivery.pop() {
+                dispatch(item, &mut |event| {
+                    delivered += 1;
+                    reporter.on_event(&event);
+                    if let SessionEvent::DecodeInEpoch { context, .. } = event {
+                        observations.push((context.rf_epoch, reporter.status().queued));
+                    }
+                });
+            }
+            assert_eq!(
+                observations,
+                [(1, 0), (2, 1)],
+                "{gap_slice} vfo={vfo_first}"
+            );
+            assert!(delivered <= 6, "unexpected backlog of {delivered} events");
+        }
+    }
 
     #[test]
     fn fractional_frame_start_keeps_exactly_the_captured_ft4_slots() {
@@ -2021,26 +2213,7 @@ mod delivery_tests {
             live: Some(&delivery),
             progress: &progress,
         };
-        let records = |name: &str| {
-            vec![
-                Decode {
-                    lower_sideband: false,
-                    slot_utc: OffsetDateTime::UNIX_EPOCH,
-                    snr_db: -12,
-                    dt_s: 0.2,
-                    df_hz: 1200,
-                    mode: Mode::Ft8,
-                    message: "CQ K1ABC FN42".into(),
-                    slice: name.into(),
-                    dial_hz: 14_074_000,
-                    low_confidence: false,
-                    off_air: None,
-                    provenance: Provenance::Replay,
-                    js8: None,
-                };
-                65
-            ]
-        };
+        let records = |name: &str| vec![digital_record(name); 65];
         for _ in 0..(DIGITAL_BATCH_CAPACITY + 1) {
             tx.digital("ft8-a".into(), None, records("ft8-a")).unwrap();
         }
