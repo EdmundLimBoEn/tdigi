@@ -45,5 +45,13 @@ trap 'rm -rf -- "$tmp"' EXIT
     done
     git write-tree >/dev/null
     git checkout-index --all
-    cargo check --locked --workspace --all-targets --features custom-protocol,soapy --keep-going
+    # Mixing artifacts can make a later check of the caller’s older files
+    # pass without compiling them. Keep intermediates separate as well.
+    target="$PWD/target"
+    if [[ ${CARGO_TARGET_DIR:-} == /* ]]; then
+        target="$CARGO_TARGET_DIR/tdigi-branch-check"
+    fi
+    export CARGO_BUILD_BUILD_DIR="$target"
+    cargo check --target-dir "$target" --locked --workspace --all-targets \
+        --features custom-protocol,soapy --keep-going
 )
