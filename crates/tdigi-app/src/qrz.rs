@@ -46,11 +46,7 @@ fn key_entry() -> Result<keyring::Entry, Error> {
 }
 
 pub fn validate_key(key: &str) -> Result<(), Error> {
-    if key.is_empty()
-        || key.len() > 256
-        || key.trim() != key
-        || key.bytes().any(|b| !b.is_ascii() || b.is_ascii_control())
-    {
+    if key.is_empty() || key.len() > 256 || !key.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(Error::InvalidKey);
     }
     Ok(())
@@ -407,7 +403,7 @@ mod tests {
 
     #[test]
     fn reject_controls_before_replacing_a_logbook_key() {
-        for byte in (0u8..=31).chain([127]) {
+        for byte in (0u8..=32).chain([127]) {
             let key = format!("first{}second", char::from(byte));
             assert_eq!(validate_key(&key), Err(Error::InvalidKey), "byte {byte}");
         }
@@ -428,7 +424,9 @@ mod tests {
             .timeout(Duration::from_secs(1))
             .build()
             .unwrap();
-        assert_eq!(client.fetch("first\0second").err(), Some(Error::InvalidKey));
+        for key in ["first\0second", "first second", "first\nsecond"] {
+            assert_eq!(client.fetch(key).err(), Some(Error::InvalidKey));
+        }
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock

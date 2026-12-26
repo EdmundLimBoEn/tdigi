@@ -260,7 +260,8 @@
       <h3>QRZ Logbook</h3>
       <p>A QRZ subscription with Logbook API access is required.</p>
       <label for="qrz-key">Logbook API key</label>
-      <input id="qrz-key" type="password" autocomplete="off" spellcheck="false" maxlength="256">
+      <!-- Keep an extra character so Save can detect an overlong key. -->
+      <input id="qrz-key" type="password" autocomplete="off" spellcheck="false" maxlength="257">
       <button type="button" id="qrz-save">Save key</button>
       <button type="button" id="qrz-delete">Delete key</button>
       <button type="button" id="qrz-sync">Sync logbook</button>
