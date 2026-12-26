@@ -46,12 +46,22 @@ and pin the exact revisions tested.
 
 ### Hosted checks
 
-At 20:23 UTC on 26 December, 162 of 217 code PRs through #269
-had passed all hosted checks. The remaining 55 had at least one failed
-job. Counting each head once, the failures were seven simulator cases,
-40 incomplete WS downloads, six Qt downloads and two Alpine recipe
-downloads. Earlier builds of #52 at `1b20021c`, #231 at `10c587c3` and #118 at
-`ec2f91e2` each passed all ten jobs.
+At 21:22 UTC on 26 December, 162 of 220 code PRs through #272
+had passed all hosted checks, 55 had at least one failure and #241,
+#271 and #272 were still running. The [build for the log](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52008981752/job/160806744791)
+at `f6de8053` received HTTP 503 fetching WS. The comparisons below
+use the indicated commits and include earlier attempts.
+
+- At `d4e8e3af`, #180 encountered HTTP 403 on
+  [Arch's Qt download](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52006778436/job/160799491010) and HTTP 503 on
+  [AppImage's Alpine recipe download](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52006778436/job/160799491226).
+  See #226 and #230 for the independent recovery changes.
+- Both [#270 on macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52006518629/job/160798662064) and
+  [#270 on Linux](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52006518743/job/160798662515) reached the WS download limit twice.
+  The second macOS transfer delivered 42,702,758 of 51,476,408 bytes.
+  See #118 for the separate verified download changes.
+- Earlier builds of #52 at `1b20021c`, #231 at `10c587c3` and #118 at
+  `ec2f91e2` each passed all ten jobs.
 
 - #118 at `865d7176` passed all ten checks, including [macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51993222825/job/160756062715)
   and [AppImage](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51993222889/job/160756063214). The other branches still use the original
@@ -216,7 +226,7 @@ The remaining entries document simulator failures and earlier packaging incident
   regression reproduced this failure before any runtime source pack
   was created.
 
-### Reproducing the 218 code PRs through #270
+### Reproducing the 220 code PRs through #272
 
 The first 14 sets cover #52 through #242 once, excluding the separate
 series in #210. Sets `15` to `18` add #243 through #250 and include
@@ -225,20 +235,21 @@ add #251 through #260 and newer revisions of #64 and #119. Set `25`
 adds #261 through #264. Set `26` adds #265 through #267 and updates
 #118 and #150. Set `27` adds #268 and #269 with the latest tested #52.
 Set `28` checks #270 with the revised #180 and #241.
+Set `29` checks #271 with #272.
 These sets pin the exact revisions used in each trial. Set `02b` adds #56
 for the simulator. Set `05b` adds #205 to pace the CW fixture, and `05c`
 also includes #54 to measure progress during stalled-consumer tests.
 
 I used [the checker from #218](https://github.com/EdmundLimBoEn/tdigi/pull/218)
 to apply each set in both orders to separate copies of `7a47238`.
-For this comparison I replaced Cargo with a file comparator. All 62 trees
-matched the expected contents and executable bits, covering 22,254 file
+For this comparison I replaced Cargo with a file comparator. All 64 trees
+matched the expected contents and executable bits, covering 22,972 file
 comparisons. The comparison excluded Git metadata and generated Tauri
 schemas in two previously built copies. Building and running the sets is
 a separate check.
 
-The published function also passed an all-target Cargo check for all 31
-groups through #270 (`01` to `28`, including `02b`, `05b` and `05c`),
+The published function also passed an all-target Cargo check for all 32
+groups through #272 (`01` to `29`, including `02b`, `05b` and `05c`),
 using Rust 1.100.1 with `custom-protocol,soapy`. The runtime checks below
 are separate.
 
@@ -395,6 +406,9 @@ tdigi_check_set() {
     ) ;;
     28) tips=(
       180=d4e8e3af60f7 241=8ed73a0b649a 270=0e31eca5ee1d
+    ) ;;
+    29) tips=(
+      271=6eb16a5fa8e8 272=742c2f26d27a
     ) ;;
     *) return 2 ;;
   esac
@@ -3439,7 +3453,8 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, receiver discovery trials.** A Linux simulation of a missing macOS SoapySDR library caught seven attempts to enter native code. All nine cases passed after deferring argument creation, including selecting another receiver. The native macOS job remains necessary. Independently, a two-second enumeration followed by a stalled module query still blocked on main at 6.5 seconds. A local worker returned at 5.003 seconds total, cancelled in 51 ms in a separate run, and accepted a fresh scan after release. A permanently blocked module would occupy that worker until restart.
 - **26 Dec, silent transmit audio.** [#271](https://github.com/EdmundLimBoEn/tdigi/pull/271) checks the samples before keying. A positive level as high as 0.00001525 rounded entirely to zero with the packaged encoder. Tested all 65,536 signed PCM codes, over 4.35 million conversions and the adjacent 0.00001526 setting with both modes. No physical hardware or RF. Nonzero PCM does not establish on-air audibility.
 - **26 Dec, saved award lookup.** [#272](https://github.com/EdmundLimBoEn/tdigi/pull/272) reads an explicitly chosen desktop logbook and checks bundled DXCC assignments without opening a radio or contacting QRZ. Kept unusual calls including 2SZ and RAEM/P after real lookup trials. All 133 truncated prefixes failed, and 34,048 single-byte mutations completed without a panic. A 100,000-contact file used about 63 MiB of memory in the debug CLI.
+- **26 Dec, desktop and CLI response times.** With the logbook busy, a second WebKit command waited over a second behind each of three award operations on main. The local asynchronous trial responded in 3–104 ms and preserved saved contacts and country data. Check that Close also lets accepted imports finish. On #191 the local exit fix cleared 16 filled-pipe cases and two closed readers. The real decoder passed both loopback consent controls with three slots each, three reports when enabled and none otherwise. An earlier low-priority debug run missed the 45-second fixture deadline after one decode. A separate low-priority run reached all three near that deadline. Measure optimized decoding under the same contention.
 
 ## Next
 
-Verify the ADIF QSL and custom-field changes, missing-library setup and stalled audio discovery. Finish the fresh dial checks and CLI shutdown trials, and continue testing compatible groups pinned to the actual PR commits.
+Complete the ADIF, SoapySDR, IC-7760, local file and CLI mode checks. Recheck event dispatch during logbook saves, direction reporting for coincident and opposite grid centres, and the next combined build against the pinned branch heads.
