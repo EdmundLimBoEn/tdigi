@@ -29,6 +29,11 @@ enum Command {
 enum M1 {
     Replay(Replay),
     Live(Live),
+    /// Run jt9 --help without opening a receiver or reading IQ
+    CheckJt9 {
+        #[arg(long, value_name = "PATH", default_value = "jt9")]
+        jt9: PathBuf,
+    },
 }
 
 #[derive(Args)]
@@ -293,9 +298,39 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
     Ok(())
 }
 
+fn check_decoder<T>(probe: impl FnOnce(&Cancel) -> Result<T>) -> Result<T> {
+    use std::sync::{Arc, Mutex};
+
+    // Helpers run in their own process group. Give the probe time to reap
+    // them first, then keep Ctrl-C effective even if output is blocked.
+    let cancel = Cancel::new();
+    let active = Arc::new(Mutex::new(Some(cancel.clone())));
+    let interrupt = active.clone();
+    ctrlc::set_handler(move || match &*interrupt.lock().unwrap() {
+        Some(token) => token.cancel(),
+        None => std::process::exit(130),
+    })?;
+    let result = probe(&cancel);
+    *active.lock().unwrap() = None;
+    if cancel.is_cancelled() {
+        std::process::exit(130);
+    }
+    result.map_err(|error| error.to_string().escape_debug().to_string().into())
+}
+
 fn run(cli: Cli) -> Result<()> {
     let Command::M1 { command } = cli.command;
     let (disabled, dx_enabled, own_grid) = match &command {
+        M1::CheckJt9 { jt9 } => {
+            use std::io::Write;
+            let path =
+                check_decoder(|cancel| tdigi_core::decoder::Jt9Backend::check_launch(jt9, cancel))?;
+            writeln!(
+                std::io::stdout().lock(),
+                "jt9 --help succeeded for {path:?}"
+            )?;
+            return Ok(());
+        }
         M1::Replay(args) => (
             &args.common.disable_modes,
             args.common.dx_info,
@@ -372,6 +407,7 @@ fn run(cli: Cli) -> Result<()> {
             };
             (config, jt9, true)
         }
+        M1::CheckJt9 { .. } => unreachable!("check-jt9 returns before receiver setup"),
     };
     config
         .slices
@@ -519,7 +555,8 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("tdigi: {error}");
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr().lock(), "tdigi: {error}");
             ExitCode::FAILURE
         }
     }

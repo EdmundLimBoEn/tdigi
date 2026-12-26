@@ -552,6 +552,20 @@ Placeholder tokens only. Do not treat them as final copy.
 | `crates/tdigi-core` | websdr.inactivity {value} | Inactivity kick. Stop. |
 | `crates/tdigi-core` | web SDR discontinuity: {kind:?} | `read_block` saw a sequence gap. `read_next` reports the gap instead. |
 
+## CLI jt9 launch check
+
+| Context | Text or format |
+| --- | --- |
+| `tdigi m1 check-jt9` help | Run jt9 --help without opening a receiver or reading IQ |
+| Executable option | `--jt9 <PATH>` with `[default: jt9]` |
+| Successful launch | `jt9 --help succeeded for "{resolved path}"` |
+| CLI diagnostic | `tdigi: {escaped error}` |
+| Reused core errors | `jt9 executable '{path}' was not found` or `jt9 at '{path}' is not executable: {error}` |
+| Failed launch | `jt9 at '{path}' failed its launch check: {error}` |
+| Reused launch errors | `jt9 launch probe exited with {status}`, `jt9 launch probe timed out`, `jt9 launch probe was reaped outside TDIGI` or the system error |
+
+The CLI escapes control characters in the resolved path and error messages.
+
 ## Bundled decoder diagnostics (bundle/jt9, PR #8)
 
 Bundle/jt9 adds no application UI, installer-page, or marketing strings. The
