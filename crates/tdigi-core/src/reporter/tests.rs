@@ -206,6 +206,8 @@ fn short_free_text_never_becomes_a_live_spot() {
         (Mode::Ft4, "W1AW QRP5W 73"),
         (Mode::Ft4, "CQ DX FN42AA"),
         (Mode::Ft8, "QSY2M W1AW 73"),
+        (Mode::Ft8, "CQ Q1A"),
+        (Mode::Ft4, "CQ DX 3DA0A"),
         (Mode::Ft8, "CQ GB22GD"),
         (Mode::Ft4, "CQ DX A61AA"),
     ] {
@@ -228,7 +230,7 @@ fn short_free_text_never_becomes_a_live_spot() {
             "{call}"
         );
     }
-    for fragment in ["QSY2M", "QRP5W", "FN42AA", "W1AW"] {
+    for fragment in ["QSY2M", "QRP5W", "FN42AA", "W1AW", "Q1A", "3DA0A"] {
         assert!(
             !packet
                 .windows(fragment.len())

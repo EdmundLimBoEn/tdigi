@@ -79,7 +79,7 @@ fn report(token: &str) -> bool {
 }
 
 // Standard messages have at most two prefix characters and three suffix
-// letters around the area digit. Some legacy prefixes have a short wire form.
+// letters around the area digit.
 fn fits_standard_call(call: &str) -> bool {
     let base = call
         .strip_suffix("/P")
@@ -94,10 +94,8 @@ fn fits_standard_call(call: &str) -> bool {
     };
     let prefix = &base[..area];
     let suffix = &base[area + 1..];
-    let compressed = area == 3
-        && (base.starts_with("3DA0")
-            || (prefix.starts_with("3X") && prefix.as_bytes()[2].is_ascii_uppercase()));
-    (compressed || (matches!(area, 1 | 2) && prefix.bytes().all(|b| b.is_ascii_alphanumeric())))
+    matches!(area, 1 | 2)
+        && prefix.bytes().all(|b| b.is_ascii_alphanumeric())
         && (1..=3).contains(&suffix.len())
         && suffix.bytes().all(|b| b.is_ascii_uppercase())
 }
@@ -154,11 +152,11 @@ pub fn parse_message(message: &str) -> Option<ParsedMessage> {
     }?;
 
     // jt9 doesn't label free text. Within its 13-character limit a word like
-    // QSY2M can look like a station. A bare CQ can carry a nonstandard call
-    // (type 4), and angle brackets identify resolved hashes.
+    // QSY2M can look like a station. Bare type 4 CQs need at least five
+    // callsign characters. Angle brackets identify resolved hashes.
     if upper.trim().len() <= 13
         && !upper.contains(['<', '>'])
-        && !matches!(tokens.as_slice(), ["CQ", _])
+        && !matches!(tokens.as_slice(), ["CQ", sender] if sender.len() >= 5)
     {
         // A modified CQ cannot encode /P or /R without a grid.
         if parsed.cq && parsed.grid.is_none() && parsed.sender.contains('/') {
@@ -229,6 +227,13 @@ mod tests {
             "W1AW QSY2M 73",
             "W1AW QRP5W 73",
             "QSY2M W1AW 73",
+            "CQ Q1A",
+            "CQ Q5W",
+            "CQ QR5W",
+            "CQ DX 3DA0A",
+            "CQ DX 3XA1ABC",
+            "3DA0A W1AW 73",
+            "K1A 3XA1A 73",
             "CQ DX FN42AA",
             "CQ DX GB22GD",
             "cq dx GB22GD ",
@@ -241,6 +246,11 @@ mod tests {
             assert_eq!(parse_message(message), None, "{message}");
         }
         for (message, sender) in [
+            ("CQ 3DA0A", "3DA0A"),
+            ("CQ 3XA1ABC", "3XA1ABC"),
+            ("CQ K1A", "K1A"),
+            ("CQ W1AW", "W1AW"),
+            ("CQ 3X1ABC KG53", "3X1ABC"),
             ("CQ GB22GD", "GB22GD"),
             ("CQ FN42AA", "FN42AA"),
             ("CQ DX A61AA", "A61AA"),
