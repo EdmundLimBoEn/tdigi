@@ -240,6 +240,9 @@ FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existin
 | crates/tdigi-core/src/decoder.rs:147 | jt9 requires exactly one complete {mode} audio slot | Reject wrong-length PCM. |
 | crates/tdigi-core/src/decoder.rs:410 | unexpected jt9 {mode} candidate: {line} | Reject wrong-mode or malformed decoder output. |
 | crates/tdigi-cli/src/main.rs:11 | TDIGI — receive-only FT8/FT4 monitoring | CLI description. |
+| crates/tdigi-cli/src/main.rs | For IQ file replay with --config, --offset sets the first enabled slice's dial offset in Hz for this run only. | Help for `tdigi m1 replay`. |
+| crates/tdigi-cli/src/main.rs | --config cannot be combined with --iq, --format, --rate, --center or --start-utc | Replay source and recording metadata come from the configuration. |
+| crates/tdigi-cli/src/main.rs | --offset with --config requires an IQ file source | A replay driver was selected instead of an IQ file. |
 | crates/tdigi-cli/src/main.rs:196 | warning: FT8/FT4 need the PC clock synchronized to UTC within ~1 s (enable NTP) | Live receive timing reminder. |
 | crates/tdigi-cli/src/main.rs:275 | slice: {name} {mode} offset={signed offset} Hz | Report each slice when more than one is configured. |
 | crates/tdigi-app/src/main.rs:20 | TDIGI — receive-only FT8/FT4 desktop | Desktop CLI description. |

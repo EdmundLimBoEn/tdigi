@@ -201,6 +201,144 @@ fn replay_tcp(iq: &Path, jt9: &Path) -> Vec<Record> {
 }
 
 #[test]
+fn replay_offset_changes_only_the_first_enabled_slice_for_one_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let profiles = dir.path().join("profiles");
+    fs::create_dir(&profiles).unwrap();
+    fs::write(profiles.join("capture.cf32"), []).unwrap();
+    let config = profiles.join("receiver.yaml");
+    let source = r#"swl: true
+source:
+  type: file
+  path: capture.cf32
+  format: cf32le
+  rate: 24000
+  freq_hz: 14050000
+  start_utc: '2026-12-04T12:00:00Z'"#;
+    let slices = r#"
+    - {name: first, mode: FT8, offset_hz: 1000, decoder: jt9}
+    - {name: second, mode: CW, offset_hz: 2000, decoder: cw}
+    - {name: third, mode: RTTY, offset_hz: 3000, decoder: rtty}"#;
+    let legacy = format!("{source}\nslices:{slices}");
+    let versioned = format!(
+        "version: 1\n{source}\ndecode: {{hidden_modes: [FT8]}}\nreceive_plan:\n  kind: explicit\n  slices:{slices}"
+    );
+    for (yaml, flags) in [
+        (legacy, &["--disable-mode", "ft8"][..]),
+        (versioned, &[][..]),
+    ] {
+        fs::write(&config, &yaml).unwrap();
+        for (args, expected) in [
+            (&["--offset", "-2500"][..], "-2500"),
+            (&["--offset=-12000"][..], "-12000"),
+            (&["--offset", "8500"][..], "+8500"),
+            (&[][..], "+2000"),
+        ] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+                .current_dir(dir.path())
+                .args(["m1", "replay", "--config"])
+                .arg(&config)
+                .args(flags)
+                .args(args)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{stderr}");
+            assert!(output.stdout.is_empty());
+            assert!(
+                stderr.contains("rate=24000 Hz rf_center=14050000 Hz"),
+                "{stderr}"
+            );
+            assert!(!stderr.contains("slice: first"), "{stderr}");
+            assert!(
+                stderr.contains(&format!("slice: second CW offset={expected} Hz")),
+                "{stderr}"
+            );
+            assert!(
+                stderr.contains("slice: third RTTY offset=+3000 Hz"),
+                "{stderr}"
+            );
+            assert_eq!(fs::read_to_string(&config).unwrap(), yaml);
+        }
+    }
+}
+
+#[test]
+fn replay_offset_rejects_invalid_inputs_before_opening_iq_or_decoder() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("receiver.yaml");
+    let reject = |command: &str, flags: &[&str], expected: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+            .args(["m1", command, "--config"])
+            .arg(&config)
+            .args(["--jt9", "missing-decoder"])
+            .args(flags)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{flags:?}");
+        assert!(output.stdout.is_empty());
+        assert!(stderr.contains(expected), "{flags:?}: {stderr}");
+        assert!(!stderr.contains("receiver_profile="), "{stderr}");
+    };
+    let yaml = include_str!("../../../examples/m1-file.yaml");
+    fs::write(&config, yaml).unwrap();
+    for offset in ["-120001", "116501"] {
+        reject("replay", &["--offset", offset], "Nyquist");
+    }
+    reject("replay", &["--offset", "0.5"], "invalid value");
+    reject(
+        "replay",
+        &["--offset", "0", "--disable-mode", "ft8"],
+        "No enabled decoder slices",
+    );
+    for (flag, value) in [
+        ("--iq", "other.cf32"),
+        ("--format", "s16le"),
+        ("--rate", "240000"),
+        ("--center", "14050000"),
+        ("--start-utc", START),
+    ] {
+        reject(
+            "replay",
+            &["--offset", "0", flag, value],
+            "--config cannot be combined",
+        );
+    }
+    reject("live", &["--offset", "0"], "--config cannot be combined");
+    fs::write(&config, yaml.replace("14050000", "1000")).unwrap();
+    reject(
+        "replay",
+        &["--offset", "-1000"],
+        "invalid RF center or dial frequency",
+    );
+    fs::write(
+        &config,
+        yaml.replace("offset_hz: 24000", "offset_hz: 116501"),
+    )
+    .unwrap();
+    reject("replay", &["--offset", "0"], "Nyquist");
+    fs::write(&config, format!("version: 2\n{yaml}")).unwrap();
+    reject("replay", &["--offset", "0"], "unsupported settings version");
+    fs::write(&config, include_str!("../../../examples/m1-rtl-tcp.yaml")).unwrap();
+    reject("replay", &["--offset", "0"], "source type does not match");
+    fs::write(
+        &config,
+        r#"swl: true
+source:
+  type: driver
+  driver: loopback
+  rate: 48000
+  freq_hz: 14074000
+  settings: {samples: 3, i: 0.25, q: -0.5, start_utc: "2026-12-04T12:00:00Z"}
+slices: [{name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}]
+"#,
+    )
+    .unwrap();
+    reject("replay", &["--offset", "0"], "requires an IQ file source");
+}
+
+#[test]
 fn replay_expected_messages() {
     let temp = tempfile::Builder::new()
         .prefix("tdigi fixture ")
@@ -436,6 +574,27 @@ fn combined_replay_exact_messages() {
         include_str!("../../../examples/m3-ft8-ft4-file.yaml"),
     )
     .unwrap();
+
+    let off_dial = config_dir.join("off-dial.yaml");
+    let profile = fs::read_to_string(&config_path).unwrap();
+    let mistuned = profile.replace("offset_hz: 24000", "offset_hz: 40000");
+    assert_ne!(profile, mistuned);
+    fs::write(&off_dial, &mistuned).unwrap();
+    let corrected = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "replay", "--offset", "24000", "--config"])
+        .arg(&off_dial)
+        .arg("--jt9")
+        .arg(&jt9)
+        .output()
+        .unwrap();
+    assert!(
+        corrected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&corrected.stderr)
+    );
+    assert_combined(&parse_terminal(&corrected.stdout));
+    assert_eq!(fs::read_to_string(&off_dial).unwrap(), mistuned);
+
     let cancel = Cancel::new();
     let config = load_config(&config_path).unwrap();
     validate(&config, false).unwrap();
