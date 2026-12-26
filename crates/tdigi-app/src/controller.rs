@@ -649,6 +649,8 @@ fn no_selection() -> CommandError {
 pub struct SettingsView {
     revision: u64,
     settings: Settings,
+    #[cfg(feature = "soapy")]
+    soapy_model: Option<tdigi_core::source::soapy::ReceiverModel>,
     working_frequencies: Vec<WorkingFrequency>,
     default_working_frequencies: Vec<WorkingFrequency>,
     clock_sync: &'static str,
@@ -925,6 +927,8 @@ impl Controller {
         SettingsView {
             revision: inner.state.config_revision,
             settings: inner.settings.clone(),
+            #[cfg(feature = "soapy")]
+            soapy_model: inner.applied.as_ref().and_then(Applied::soapy_model),
             working_frequencies: all_rows(&inner.settings),
             default_working_frequencies: all_rows(&Settings::default()),
             clock_sync,

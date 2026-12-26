@@ -141,6 +141,8 @@
         <input id="ic7760-address" type="text" value="B2" pattern="[0-9A-Fa-f]{1,2}" required>
         <label for="ic7760-baud">Baud rate</label>
         <input id="ic7760-baud" type="number" value="19200" min="1" required>
+        <label for="ic7760-keying">Push-to-talk method</label>
+        <select id="ic7760-keying" required><option value="cat">CAT</option><option value="rts">RTS</option><option value="dtr">DTR</option></select>
         <label for="ic7760-audio">Audio input</label>
         <select id="ic7760-audio"><option value="default">System default</option></select>
         <button id="ic7760-audio-scan" type="button">Refresh inputs</button>

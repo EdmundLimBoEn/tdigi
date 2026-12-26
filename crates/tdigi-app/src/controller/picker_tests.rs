@@ -375,10 +375,14 @@ mod native {
             .unwrap();
         let label = "RTL-SDR Blog V4 Lite — tuner mode, bias tee off";
         assert_eq!(lite["label"], label);
+        assert_eq!(lite["model"], "blogV4Lite");
         let selected = controller
             .select_source(0, soapy(lite["id"].as_str().unwrap()))
             .unwrap();
         assert!(selected.requested.unwrap().label.contains(label));
+        let saved = serde_json::to_value(controller.settings_view()).unwrap();
+        assert_eq!(saved["soapyModel"], lite["model"]);
+        assert_eq!(saved["settings"]["source"]["serial"], lite["serial"]);
         let expired = stream_id(&scan);
         let device = stream_id(&controller.list_sources().unwrap());
         assert_eq!(
