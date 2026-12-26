@@ -74,16 +74,20 @@ impl DeviceDescriptor {
         )
     }
 
+    pub fn model_label(&self) -> &str {
+        match self.profile().model {
+            ReceiverModel::BlogV4 => "RTL-SDR Blog V4",
+            ReceiverModel::BlogV4Lite => "RTL-SDR Blog V4 Lite",
+            ReceiverModel::Other => &self.label,
+        }
+    }
+
     pub fn receiver_label(&self) -> String {
         if self.driver != "rtlsdr" {
             return self.label.clone();
         }
         let profile = self.profile();
-        let model = match profile.model {
-            ReceiverModel::BlogV4 => "RTL-SDR Blog V4",
-            ReceiverModel::BlogV4Lite => "RTL-SDR Blog V4 Lite",
-            ReceiverModel::Other => &self.label,
-        };
+        let model = self.model_label();
         let mode = if profile.direct_sampling {
             "direct sampling"
         } else {

@@ -1,36 +1,46 @@
-use std::process::Command;
+#[path = "soapy/plugin.rs"]
+mod plugin;
 
-#[cfg(all(feature = "soapy", any(target_os = "linux", target_os = "macos")))]
-#[path = "soapy/harness.rs"]
-mod harness;
-
-fn radio(args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_tdigi"))
-        .arg("radio")
-        .args(args)
-        .output()
-        .unwrap()
+struct Radio {
+    dir: tempfile::TempDir,
 }
 
-fn report(args: &[&str]) -> String {
-    let output = radio(args);
-    assert!(output.status.success(), "{args:?}: {output:?}");
-    String::from_utf8(output.stdout).unwrap()
-}
+impl Radio {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
 
-fn rejected(args: &[&str], reason: &str) {
-    let output = radio(args);
-    assert!(!output.status.success(), "{args:?}: {output:?}");
-    assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains(reason),
-        "{args:?}: {output:?}"
-    );
+    fn run(&self, args: &[&str]) -> std::process::Output {
+        plugin::command(self.dir.path(), env!("CARGO_BIN_EXE_tdigi"))
+            .arg("radio")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn report(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn rejected(&self, args: &[&str], reason: &str) {
+        let output = self.run(args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(reason),
+            "{args:?}: {output:?}"
+        );
+    }
 }
 
 #[test]
 fn list_distinguishes_built_in_sources_from_attached_devices() {
-    let list = report(&["list"]);
+    let radio = Radio::new();
+    let list = radio.report(&["list"]);
     let rows: std::collections::BTreeMap<_, _> = list
         .lines()
         .map(|row| row.split_once('\t').unwrap())
@@ -60,21 +70,26 @@ fn list_distinguishes_built_in_sources_from_attached_devices() {
 
 #[test]
 fn radio_help_describes_explicit_selection() {
-    let help = report(&["--help"]);
+    let radio = Radio::new();
+    let help = radio.report(&["--help"]);
     assert!(help.contains("scan") && help.contains("probe"), "{help}");
-    assert!(report(&["scan", "--help"]).contains("without probing"));
-    let help = report(&["probe", "--help"]);
+    assert!(
+        radio
+            .report(&["scan", "--help"])
+            .contains("without probing")
+    );
+    let help = radio.report(&["probe", "--help"]);
     for option in ["--driver", "--serial", "--channel"] {
         assert!(help.contains(option), "{help}");
     }
-    rejected(&["probe"], "--driver");
+    radio.rejected(&["probe"], "--driver");
     // An unset shell variable must never turn an explicit receiver ID
     // into a request to open whichever device happens to be available.
     for args in [
         ["probe", "--driver=tdigi_fixture", "--serial="],
         ["probe", "--driver=", "--serial=cf32"],
     ] {
-        let output = radio(&args);
+        let output = radio.run(&args);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty());
     }
@@ -83,55 +98,57 @@ fn radio_help_describes_explicit_selection() {
 #[cfg(not(feature = "soapy"))]
 #[test]
 fn radio_explains_how_to_enable_soapy() {
-    rejected(&["scan"], "--features soapy");
-    rejected(&["probe", "--driver", "tdigi_fixture"], "--features soapy");
+    let radio = Radio::new();
+    radio.rejected(&["scan"], "--features soapy");
+    radio.rejected(&["probe", "--driver", "tdigi_fixture"], "--features soapy");
+}
+
+#[cfg(all(feature = "soapy", any(target_os = "linux", target_os = "macos")))]
+#[test]
+fn empty_plugin_directory_keeps_list_available_and_scan_local() {
+    let radio = Radio::new();
+    assert!(radio.report(&["list"]).contains("soapy\tenabled\t"));
+    radio.rejected(&["scan"], "SoapySDR has no receiver modules installed.");
 }
 
 #[cfg(all(feature = "soapy", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn scan_and_probe_virtual_receivers_without_streaming() {
-    use std::{env, fs, path::PathBuf};
+    use std::fs;
 
-    let Some(dir) = env::var_os("TDIGI_TEST_SOAPY_DIR").map(PathBuf::from) else {
-        let dir = tempfile::tempdir().unwrap();
-        // The fixture requires an input file even when no samples are read.
-        fs::write(dir.path().join("sample.cf32"), []).unwrap();
-        harness::run_isolated(
-            dir.path(),
-            "scan_and_probe_virtual_receivers_without_streaming",
-        );
-        return;
-    };
+    let radio = Radio::new();
+    let dir = radio.dir.path();
+    // The fixture requires an input file even when no samples are read.
+    fs::write(dir.join("sample.cf32"), []).unwrap();
+    plugin::build(dir);
     let opened_count = || {
-        fs::read_dir(&dir)
+        fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
             .count()
     };
-    let scan = report(&["scan"]);
+    let scan = radio.report(&["scan"]);
     assert!(
         scan.contains(r#"driver="tdigi_fixture" serial="cf32" label="Test cf32""#),
         "{scan}"
     );
-    assert!(
-        scan.contains(r#"driver="rtlsdr" serial="v4l" label="RTL-SDR Blog V4 Lite"#),
-        "{scan}"
-    );
+    let rtl_identity = r#"driver="rtlsdr" serial="v4l" label="RTL-SDR Blog V4 Lite""#;
+    assert!(scan.lines().any(|line| line == rtl_identity), "{scan}");
     assert_eq!(scan.matches(r#"serial="shared""#).count(), 2);
     assert!(!scan.contains("fixture_key"), "{scan}");
     for driver in ["remote", "sdrplay"] {
-        rejected(&["probe", "--driver", driver], "unsupported Soapy driver");
+        radio.rejected(&["probe", "--driver", driver], "unsupported Soapy driver");
     }
-    rejected(
+    radio.rejected(
         &["probe", "--driver=tdigi_fixture"],
         "ambiguous Soapy selector",
     );
-    rejected(
+    radio.rejected(
         &["probe", "--driver=tdigi_fixture", "--serial=missing"],
         "no Soapy RX device",
     );
-    rejected(
+    radio.rejected(
         &["probe", "--driver=rtlsdr", "--serial=shared"],
         "distinct serials",
     );
@@ -141,7 +158,7 @@ fn scan_and_probe_virtual_receivers_without_streaming() {
         "scan or rejected selector opened a receiver"
     );
 
-    let probe = report(&["probe", "--driver", "tdigi_fixture", "--serial", "cf32"]);
+    let probe = radio.report(&["probe", "--driver", "tdigi_fixture", "--serial", "cf32"]);
     for field in [
         r#"driver="tdigi_fixture" serial="cf32" label="Test cf32""#,
         "RX channel: 0 (1 available)",
@@ -153,9 +170,10 @@ fn scan_and_probe_virtual_receivers_without_streaming() {
     ] {
         assert!(probe.lines().any(|line| line == field), "{probe}");
     }
-    let rtl = report(&["probe", "--driver=rtlsdr", "--serial=v4l", "--channel=0"]);
+    let rtl = radio.report(&["probe", "--driver=rtlsdr", "--serial=v4l", "--channel=0"]);
+    assert_eq!(rtl.lines().next(), Some(rtl_identity));
     assert!(rtl.contains("300000 to 24000000"), "{rtl}");
-    rejected(
+    radio.rejected(
         &[
             "probe",
             "--driver=tdigi_fixture",
@@ -164,7 +182,7 @@ fn scan_and_probe_virtual_receivers_without_streaming() {
         ],
         "RX channel 1 unavailable",
     );
-    rejected(
+    radio.rejected(
         &["probe", "--driver=tdigi_fixture", "--serial=bad-scale"],
         "no documented CS16 full scale",
     );
@@ -176,9 +194,9 @@ fn scan_and_probe_virtual_receivers_without_streaming() {
 
     fs::write(dir.join("enumerate-none"), []).unwrap();
     assert_eq!(
-        report(&["scan"]).trim(),
+        radio.report(&["scan"]).trim(),
         "No local SoapySDR receivers found."
     );
     fs::write(dir.join("brokenSupport.so"), b"not a shared library").unwrap();
-    rejected(&["scan"], "brokenSupport.so");
+    radio.rejected(&["scan"], "brokenSupport.so");
 }

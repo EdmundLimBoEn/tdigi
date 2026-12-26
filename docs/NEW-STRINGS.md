@@ -92,7 +92,7 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-app/
 | `--driver <DRIVER>` | Driver name from tdigi radio scan | Required selector. |
 | `--serial <SERIAL>` | Required when several receivers use this driver | Serial number from the scan. |
 | `--channel <CHANNEL>` | Zero-based RX channel [default: 0] | Channel selection. |
-| Scan and probe | `driver="{driver}" serial="{serial}" label="{label}"` | Receiver identity and desktop receiver label. |
+| Scan and probe | `driver="{driver}" serial="{serial}" label="{label}"` | Receiver identity and the model name (`RTL-SDR Blog V4`, `RTL-SDR Blog V4 Lite`) or driver-supplied label. Scan and probe do not read tuner mode or bias tee power. |
 | Probe | `RX channel: {channel} ({count} available)` | Selected channel and total RX channels. |
 | Probe | `Sample formats: {formats}`, `Sample rates (S/s): {rates}`, `Frequencies (Hz): {frequencies}` | Advertised formats, rates and tuning ranges. |
 | Probe | `Automatic gain: yes`, `Automatic gain: no`, `Manual gain (dB): {range}`, `Manual gain (dB): unavailable` | Gain controls. |

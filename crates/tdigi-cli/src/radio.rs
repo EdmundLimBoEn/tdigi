@@ -34,7 +34,7 @@ pub(super) fn run(command: Command) -> Result<()> {
             "driver={:?} serial={:?} label={:?}",
             device.driver,
             device.serial,
-            device.receiver_label()
+            device.model_label()
         )
     };
     match command {
