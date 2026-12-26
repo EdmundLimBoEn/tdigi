@@ -1312,7 +1312,13 @@ impl Session {
                         reanchor = true;
                         capturing = false;
                     }
-                    match source.read_next(cancel)? {
+                    let read = source.read_next(cancel);
+                    if let Some(runtime) = monitor.as_ref()
+                        && matches!(read, Ok(ReadOutcome::End) | Err(_))
+                    {
+                        runtime.end_input();
+                    }
+                    match read? {
                         ReadOutcome::Block(mut block) => {
                             if reanchor {
                                 let info = source.info();
@@ -1414,6 +1420,12 @@ impl Session {
                 }
                 Ok(None)
             })();
+            // Processing a block can also end capture before the next read.
+            if result.is_err()
+                && let Some(runtime) = monitor.as_ref()
+            {
+                runtime.end_input();
+            }
             let end_states = slices.iter().try_for_each(|slice| {
                 capture_tx
                     .send(slice.state(SlicePhase::CaptureEnded))

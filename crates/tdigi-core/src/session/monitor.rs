@@ -12,7 +12,7 @@ use crate::{
 use serde::Serialize;
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering::Relaxed},
         mpsc,
     },
@@ -55,11 +55,64 @@ struct Requests {
     view: Option<(ScopeView, Option<u64>)>,
 }
 
+#[derive(Clone, Copy)]
+enum Silence {
+    Off,
+    Mute,
+}
+
 struct ListenCommand {
     revision: u64,
     enabled: bool,
     plan: VfoPlan,
     coordinates: Option<(u64, Option<u64>)>,
+    last_off: u64,
+    last_mute: u64,
+}
+
+impl Requests {
+    fn queue_listen(
+        &mut self,
+        revision: u64,
+        enabled: bool,
+        plan: VfoPlan,
+        coordinates: Option<(u64, Option<u64>)>,
+    ) {
+        let pending = self.listen.as_ref();
+        if pending.is_some_and(|cmd| revision <= cmd.revision) {
+            return;
+        }
+        // Coalesce tunes but preserve silence if the latest tune is rejected.
+        self.listen = Some(ListenCommand {
+            revision,
+            enabled,
+            plan,
+            coordinates,
+            last_off: if enabled {
+                pending.map_or(0, |cmd| cmd.last_off)
+            } else {
+                revision
+            },
+            last_mute: if plan.volume == 0.0 {
+                revision
+            } else {
+                pending.map_or(0, |cmd| cmd.last_mute)
+            },
+        });
+    }
+
+    fn take_listen(&mut self, seen: &mut u64) -> Option<(ListenCommand, Option<Silence>)> {
+        let cmd = self.listen.take().filter(|cmd| cmd.revision > *seen)?;
+        let silence = if cmd.last_off > *seen {
+            Some(Silence::Off)
+        } else if cmd.last_mute > *seen {
+            Some(Silence::Mute)
+        } else {
+            None
+        };
+        *seen = cmd.revision;
+        Some((cmd, silence))
+    }
 }
 
 impl MonitorControl {
@@ -74,12 +127,10 @@ impl MonitorControl {
         self.0.lock().unwrap().band = Some((request, path));
     }
     pub fn listen(&self, revision: u64, enabled: bool, plan: VfoPlan) {
-        self.0.lock().unwrap().listen = Some(ListenCommand {
-            revision,
-            enabled,
-            plan,
-            coordinates: None,
-        });
+        self.0
+            .lock()
+            .unwrap()
+            .queue_listen(revision, enabled, plan, None);
     }
     pub fn view(&self, view: ScopeView) {
         self.0.lock().unwrap().view = Some((view, None));
@@ -92,12 +143,10 @@ impl MonitorControl {
         epoch: u64,
         view_revision: Option<u64>,
     ) {
-        self.0.lock().unwrap().listen = Some(ListenCommand {
-            revision,
-            enabled,
-            plan,
-            coordinates: Some((epoch, view_revision)),
-        });
+        self.0
+            .lock()
+            .unwrap()
+            .queue_listen(revision, enabled, plan, Some((epoch, view_revision)));
     }
     pub fn view_at(&self, view: ScopeView, epoch: u64) {
         self.0.lock().unwrap().view = Some((view, Some(epoch)));
@@ -119,6 +168,23 @@ pub struct Monitor<'a> {
 }
 
 impl VfoState {
+    // Obsolete coordinates can silence the current plan, never tune or enable it.
+    fn apply_silence(&mut self, request: Silence) {
+        match request {
+            Silence::Off => {
+                self.enabled = false;
+                self.phase = "disabled";
+            }
+            Silence::Mute => {
+                self.plan.volume = 0.0;
+                self.phase = if self.enabled { "tuning" } else { "disabled" };
+            }
+        }
+        self.error = None;
+        self.audio_stats = None;
+        self.output_rate_hz = None;
+    }
+
     pub fn initial(source: &dyn IqSource, session_id: u64, dial_hz: i64) -> Self {
         let info = source.info();
         Self {
@@ -194,6 +260,9 @@ fn tap() -> (Tap, mpsc::Receiver<(u64, Stamped)>, Arc<AtomicU64>) {
 
 pub(super) struct Runtime {
     control: MonitorControl,
+    // Band changes advance the published VFO revision independently of operator input.
+    listen_revision: u64,
+    end_revision: Arc<OnceLock<u64>>,
     pub state: VfoState,
     view: ScopeView,
     audio: Tap,
@@ -220,6 +289,9 @@ impl Runtime {
         let zoom_current = Arc::clone(&current);
         let audio_discards = Arc::new(AtomicU64::new(0));
         let discarded = Arc::clone(&audio_discards);
+        let end_revision = Arc::new(OnceLock::new());
+        let audio_end = Arc::clone(&end_revision);
+        let control = config.control.clone();
         let mut factory = config.sink;
         scope.spawn(move || {
             let mut sink: Option<Box<dyn AudioSink>> = None;
@@ -229,8 +301,24 @@ impl Runtime {
             let mut failed_revision = None;
             let mut sink_drops = 0;
             let mut report_at = Instant::now();
+            // Once reading ends only this worker consumes listen requests.
+            // A later enable cannot make the old audio current again.
+            let mut seen = None;
+            let mut silenced = false;
+            let mut stop_audio = || {
+                if let Some(&revision) = audio_end.get() {
+                    let seen = seen.get_or_insert(revision);
+                    let pending = control.0.lock().unwrap().take_listen(seen);
+                    silenced |= matches!(pending, Some((_, Some(_))));
+                }
+                silenced || cancel.is_cancelled()
+            };
             while !cancel.is_cancelled() {
-                let received = match audio_rx.recv_timeout(Duration::from_millis(10)) {
+                let received = audio_rx.recv_timeout(Duration::from_millis(10));
+                if stop_audio() {
+                    break;
+                }
+                let received = match received {
                     Ok(msg) => Some(msg),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -294,6 +382,7 @@ impl Runtime {
                         && latest.enabled
                         && latest.revision == state.revision
                         && latest.rf_epoch == state.rf_epoch
+                        && !stop_audio()
                     {
                         let report = sink.write_mono(pcm_epoch, &frames)?;
                         sink_drops += report.dropped as u64;
@@ -322,7 +411,11 @@ impl Runtime {
                     failed.error = Some(error.to_string());
                     let _ = tx.send(SessionEvent::VfoState(failed));
                     if let Some(mut sink) = sink.take() {
-                        let _ = sink.finish();
+                        // A failed write may already have queued part of the block.
+                        if stop_audio() {
+                            sink.invalidate(pcm_epoch + 1);
+                        }
+                        let _ = sink.finish_interruptible(&mut stop_audio);
                     }
                     dsp = None;
                 }
@@ -335,17 +428,17 @@ impl Runtime {
                     state.enabled && previous == Some(key)
                 };
                 if current_generation
-                    && !cancel.is_cancelled()
+                    && !stop_audio()
                     && let Some(mut dsp) = dsp
                     && let Ok(frames) = dsp.finish()
-                    && !cancel.is_cancelled()
+                    && !stop_audio()
                 {
                     let _ = sink.write_mono(pcm_epoch, &frames);
                 }
-                if !current_generation || cancel.is_cancelled() {
+                if !current_generation || stop_audio() {
                     sink.invalidate(pcm_epoch + 1);
                 }
-                let _ = sink.finish();
+                let _ = sink.finish_interruptible(&mut stop_audio);
             }
         });
         let mut observer = config.observer;
@@ -392,6 +485,8 @@ impl Runtime {
         });
         Self {
             control: config.control,
+            listen_revision: config.state.revision,
+            end_revision,
             state: config.state,
             view: config.view,
             audio,
@@ -437,13 +532,16 @@ impl Runtime {
 
     pub(super) fn begin_band(&mut self, center: i64, tx: &EventSender<'_>) -> Result<()> {
         let mut requests = self.control.0.lock().unwrap();
-        if let Some(listen) = requests.listen.take() {
+        if let Some((listen, silence)) = requests.take_listen(&mut self.listen_revision) {
             self.state.revision = self.state.revision.max(listen.revision);
+            if let Some(request) = silence {
+                self.state.apply_silence(request);
+            }
         }
         if let Some((view, _)) = requests.view.take() {
             self.view.revision = self.view.revision.max(view.revision);
         }
-        self.state.revision += 1;
+        self.state.revision = self.state.revision.saturating_add(1);
         drop(requests);
         self.state.error = None;
         self.state.requested_center_hz = Some(center);
@@ -511,7 +609,10 @@ impl Runtime {
             if queue.band.is_some() {
                 return Ok(None);
             }
-            (queue.view.take(), queue.listen.take())
+            (
+                queue.view.take(),
+                queue.take_listen(&mut self.listen_revision),
+            )
         };
         if let Some((view, expected_epoch)) = view_request {
             if expected_epoch.is_none_or(|epoch| epoch == self.state.rf_epoch) {
@@ -522,23 +623,32 @@ impl Runtime {
             self.state.scope_view = self.view;
             *self.current.lock().unwrap() = (self.state.clone(), self.view);
         }
-        let Some(ListenCommand {
+        let Some((command, silence)) = listen_request else {
+            return Ok(None);
+        };
+        let ListenCommand {
             revision,
             enabled,
             plan,
             coordinates,
-        }) = listen_request
-        else {
-            return Ok(None);
-        };
-        if revision <= self.state.revision {
+            ..
+        } = command;
+        let stale = revision <= self.state.revision
+            || coordinates.is_some_and(|(epoch, view)| {
+                epoch != self.state.rf_epoch || view.is_some_and(|view| view != self.view.revision)
+            });
+        if revision <= self.state.revision && silence.is_none() {
             return Ok(None);
         }
-        self.state.revision = revision;
-        if coordinates.is_some_and(|(epoch, view)| {
-            epoch != self.state.rf_epoch || view.is_some_and(|view| view != self.view.revision)
-        }) {
-            self.state.error = Some("Scope viewport changed".into());
+        self.state.revision = revision.max(self.state.revision.saturating_add(1));
+        if let Some(request) = silence {
+            self.state.apply_silence(request);
+            self.pace = None;
+        }
+        if stale {
+            if enabled && plan.volume != 0.0 {
+                self.state.error = Some("Scope viewport changed".into());
+            }
             self.publish(tx)?;
             return Ok(None);
         }
@@ -596,6 +706,11 @@ impl Runtime {
         self.view.revision += 1;
         self.publish(tx)?;
         Ok(Some(outcome.provenance))
+    }
+
+    pub(super) fn end_input(&self) {
+        // A decoder may still be running long after the final source read.
+        let _ = self.end_revision.set(self.listen_revision);
     }
 
     pub(super) fn block(
