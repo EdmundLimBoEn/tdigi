@@ -299,7 +299,13 @@ mod tests {
                 "alsa:tdigi_dual:CARD=USB,DEV=0",
                 "alsa:tdigi_dual:CARD=USB,DEV=0",
             ),
-            ("alsa:tdigi_dual:DUAL,0", "alsa:tdigi_dual:CARD=DUAL,DEV=0"),
+            (
+                "alsa:tdigi_dual:CARD=DUAL,DEV=0",
+                "alsa:tdigi_dual:CARD=DUAL,DEV=0",
+            ),
+            ("alsa:plughw:DUAL,0", "alsa:plughw:CARD=DUAL,DEV=0"),
+            ("alsa:swapped:CARD=0,DEV=1", "alsa:swapped:CARD=0,DEV=1"),
+            ("alsa:swapped:CARD=1,DEV=0", "alsa:swapped:CARD=1,DEV=0"),
         ] {
             assert!(
                 listed.iter().any(|(found, _)| found == listed_id),
@@ -314,7 +320,15 @@ mod tests {
                 .stop(Instant::now() + Duration::from_secs(3))
                 .unwrap();
         }
-        for id in ["alsa:tdigi_dual:CARD=USB", "alsa:tdigi_dual:CARD=OTHER"] {
+        // Unlisted custom names cannot assume CARD,DEV order, even when
+        // both named interpretations are present and usable.
+        for id in [
+            "alsa:tdigi_dual:CARD=USB",
+            "alsa:tdigi_dual:CARD=OTHER",
+            "alsa:tdigi_dual:DUAL,0",
+            "alsa:swapped:1,0",
+            "alsa:plughw:DUAL,00",
+        ] {
             assert!(CpalSink::open(false, id.into()).is_err(), "{id}");
             assert!(
                 CpalTxSink::open(id.into(), samples.clone()).is_err(),
