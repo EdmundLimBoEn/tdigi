@@ -1713,6 +1713,7 @@ mod delivery_tests {
             tx,
             live: Some(&delivery),
             progress: &progress,
+            lower: false,
         };
         let send = |fragment_index: u64| {
             tx.send(SessionEvent::DecodeInEpoch {
@@ -1726,6 +1727,7 @@ mod delivery_tests {
                     mode: Mode::Rtty,
                     slice: "rtty".into(),
                     dial_hz: 14_083_000,
+                    lower_sideband: false,
                     provenance: Provenance::Live,
                     segment: 0,
                     event: TextEvent {

@@ -423,6 +423,7 @@ fn audio_failure_survives_source_gaps_until_a_new_listen_revision() {
         tx,
         live: None,
         progress: &session.progress,
+        lower: false,
     };
     let vfo = |item| match item {
         DeliveryItem::Event(SessionEvent::VfoState(state)) => state,
