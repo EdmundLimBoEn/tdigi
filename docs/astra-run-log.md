@@ -241,31 +241,32 @@ The remaining entries document simulator failures and earlier packaging incident
   regression reproduced this failure before any runtime source pack
   was created.
 
-### Reproducing the 222 code PRs through #274
+### Reproducing the 224 code PRs through #276
 
 The first 14 sets cover #52 through #242 once, excluding the separate
 series in #210. Sets `15` to `18` add #243 through #250 and include
 newer revisions of #52, #69, #83, #147 and #202. Sets `19` to `24`
 add #251 through #260 and newer revisions of #64 and #119. Set `25`
 adds #261 through #264. Set `26` adds #265 through #267 and updates
-#118 and #150. Set `27` adds #268 and #269 with the latest tested #52.
+#118 and #150. Set `27` adds #268 and #269 with #52 at `089c39a5`.
 Set `28` checks #270 with the revised #180 and #241.
 Set `29` checks #271 with #272.
 Set `30` checks #273 and #274 with the revised #83, #101, #144 and #253.
+Set `31` checks #275 and #276 with the revised #191.
 These sets pin the exact revisions used in each trial. Set `02b` adds #56
 for the simulator. Set `05b` adds #205 to pace the CW fixture, and `05c`
 also includes #54 to measure progress during stalled-consumer tests.
 
 I used [the checker from #218](https://github.com/EdmundLimBoEn/tdigi/pull/218)
 to apply each set in both orders to separate copies of `7a47238`.
-For this comparison I replaced Cargo with a file comparator. All 66 trees
-matched the expected contents and executable bits, covering 23,688 file
+For this comparison I replaced Cargo with a file comparator. All 68 trees
+matched the expected contents and executable bits, covering 24,408 file
 comparisons. The comparison excluded Git metadata and generated Tauri
 schemas in two previously built copies. Building and running the sets is
 a separate check.
 
-The published function also passed an all-target Cargo check for all 33
-groups through #274 (`01` to `30`, including `02b`, `05b` and `05c`),
+The published function also passed an all-target Cargo check for all 34
+groups through #276 (`01` to `31`, including `02b`, `05b` and `05c`),
 using Rust 1.100.1 with `custom-protocol,soapy`. The runtime checks below
 are separate.
 
@@ -429,6 +430,9 @@ tdigi_check_set() {
     30) tips=(
       83=2c9a5f53ce8a 101=e1df9b97e4e6 144=a8d3da815423 253=221c22a3fd24
       273=d174974154d1 274=a274b913bc59
+    ) ;;
+    31) tips=(
+      191=05ab8b3d000d 275=0ff2073e5f2d 276=7524b5f6cd1c
     ) ;;
     *) return 2 ;;
   esac
@@ -1000,7 +1004,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | Change | Base | Debug workspace | Release tests | Direct check |
 | --- | --- | ---: | --- | --- |
 | [#51 Run log](https://github.com/EdmundLimBoEn/tdigi/pull/51) | `7a47238` | 370 | 306 / 63 / 378 | Markdown link and log-only diff |
-| [#52 Native Icom IC-705 CI-V control](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 418 | 354 / 63 / 426 | 369 pseudo-terminal cases, 108 interrupted operations and 800 repeats of the integrated idle-clock case passed. No physical radio. |
+| [#52 Native IC-705 CI-V](https://github.com/EdmundLimBoEn/tdigi/pull/52) | `7a47238` | 420 | 356 / 63 / 428 | Both VFOs and ten modes. Includes 340 nested update trials and 369 identity and state checks on pseudo-terminals. No physical IC-705. |
 | [#53 rigctld deadlines](https://github.com/EdmundLimBoEn/tdigi/pull/53) | `7a47238` | 371 | 307 / 63 / 379 | Three slow operations timed out, the next read reconnected, and a real Hamlib dummy round trip passed. |
 | [#54 Stalled-worker test](https://github.com/EdmundLimBoEn/tdigi/pull/54) | `7a47238` | 370 | 306 / 63 / 378 | 10 debug and 80 release runs passed, including 56 on one loaded CPU. Six more loaded runs passed for the held spectrum observer. |
 | [#55 CLI WSJT-X UDP](https://github.com/EdmundLimBoEn/tdigi/pull/55) | `7a47238` | 372 | 315 / 56 / 380 | Four FT8/FT4 decodes, status and Close on loopback. Checked mapped IPv4, TTL 7, Ctrl-C and injected send failures. Seven desktop tests moved to core. |
@@ -3491,7 +3495,9 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **27 Dec, combined checks.** Checked the six revisions in group `30` from #83, #101, #144, #253, #273 and #274. Both patch orders produced the same 358 files with the same 25 executable bits. The all-target Cargo check passed. Separately, the new SoapySDR test log initially changed #244's expected device activity. After limiting the extra trace to the stalled-driver fixture, all four CLI scan and probe checks passed. A second test showed that waiting for one receiver's first samples could consume a second receiver's scan budget. I am keeping this change unpublished until both receivers can run independently.
 - **27 Dec, [#276](https://github.com/EdmundLimBoEn/tdigi/pull/276).** The GTK thread could wait on logbook work for more than a second. Manual imports and lookups now run off the event loop in admission order. Both Close and Exit wait for accepted saves. A first version lost a queued save when its requester disappeared. In 24 gated runs of the revised Linux app, both saved files survived. An indefinitely stalled filesystem can still delay shutdown.
 - **27 Dec, CLI shutdown and desktop awards.** #191 at `05ab8b3d` revokes permission before writing final errors and counts. With stderr full, the old process stayed stuck through Ctrl-C. The new process exited in 316 ms on cancellation and 309 ms on a receiver error. A closed reader also terminated cleanly. All reporting was local. Set 05c with #205 and #54 passed 383 workspace tests and 315 / 67 / 391 release tests, including the loaded CW and Listen cases that failed in the two earlier combinations. All five strict Clippy runs passed.
+- **27 Dec, hidden CI-V reports.** Updated #52 to `d468c7c9`. A radio update inside an incomplete echo could leave an old dial or USB mode in a new snapshot. Both regressions first failed, then all 340 nested reports and 369 identity and ordinary state cases passed on Linux pseudo-terminals. The 50 ms preflight stayed in place. Nine late probes sent nothing. Coverage remains simulated. Set `31` now checks #191, #275 and #276 in both orders. The code and file modes matched across 360 files with 25 executables. All 33 JavaScript tests and the all-target checker passed.
+- **27 Dec, combined receiver checks.** A disposable build including the earlier #52 and the dual-input, local-award and output fixes passed 1,138 debug and 955 / 152 / 1,149 release tests, all five strict Clippy checks and 131 JavaScript tests. This is an integration trial with manual conflict resolution. The independent PR results are in the table. A later DX branch run hit the unchanged #54 gate and a #211 test run hit its scope timeout under load. Both need clean individual runs.
 
 ## Next
 
-Complete the CLI clock, radio and WAV checks. Validate SoapySDR setup and independent receivers under load. Recheck the complete and one-sample-short Listen retunes for JS8 and failed tuning on #211.
+Finish the revised SoapySDR checks and test exact Listen boundaries with real JS8 helpers. Check current receiver attribution for logged contacts and make Listen honor KiwiSDR IQ cuts.
