@@ -65,8 +65,12 @@ parse them. TDIGI never reads datagrams sent back (Reply, Halt Tx, Free Text,
 Location…), so click-to-call from GridTracker does nothing. Status TX fields are
 always "not transmitting".
 
-Counters show datagrams accepted by the local socket, queue drops and the last
-socket error; they do not confirm delivery.
+Each client starts with a Heartbeat. If the first one fails locally,
+TDIGI skips that client's dependent packets and tries the Heartbeat again
+on the next event for that client or the next periodic refresh. The skipped
+packets count as drops and are never replayed. Other clients keep working.
+Counters show local socket acceptance, drops and the last error. UDP cannot
+confirm delivery to a listener.
 
 ## Scope gaps
 
