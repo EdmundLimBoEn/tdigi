@@ -6,8 +6,8 @@
 use std::{
     collections::VecDeque,
     io::{self, ErrorKind},
-    net::{Shutdown, TcpStream, ToSocketAddrs},
-    sync::{Arc, mpsc},
+    net::{Shutdown, TcpStream},
+    sync::Arc,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -17,7 +17,6 @@ const RATE_ERROR: &str = "Unsupported receiver sample rate. Try another receiver
 const DIAL_ERROR: &str =
     "Frequency outside the receiver range. Check the band and receiver offset.";
 const FRAME_ERROR: &str = "Invalid IQ frame. Reconnect to the receiver.";
-const TIMEOUT_ERROR: &str = "Receiver timed out. Check the address and try again.";
 
 use num_complex::Complex32;
 use time::OffsetDateTime;
@@ -34,7 +33,9 @@ use crate::{
 };
 
 use super::{
-    GapKind, IqBlock, IqSource, ReadOutcome, SourceInfo, block_samples, make_block, validate_rate,
+    GapKind, IqBlock, IqSource, ReadOutcome, SourceInfo, block_samples, make_block,
+    tcp::{self, POLL_WAIT, TIMEOUT_ERROR, check_budget},
+    validate_rate,
 };
 
 const AGC: &str = "SET agc=1 hang=0 thresh=-100 slope=6 decay=1000 manGain=50";
@@ -42,7 +43,6 @@ const SQUELCH: &str = "SET squelch=0 param=0";
 const COMPRESSION: &str = "SET compression=0";
 const LITTLE_ENDIAN: &str = "SET little-endian";
 const KEEPALIVE: &str = "SET keepalive";
-const POLL_WAIT: Duration = Duration::from_millis(5);
 const WRITE_BUDGET: Duration = Duration::from_secs(5);
 const SETUP_BUDGET: Duration = Duration::from_secs(10);
 const CLOSE_BUDGET: Duration = Duration::from_millis(200);
@@ -658,50 +658,6 @@ impl IqSource for KiwiIqSource {
     }
 }
 
-fn check_budget(cancel: &Cancel, deadline: Instant) -> Result<()> {
-    if cancel.is_cancelled() {
-        return Err(Cancelled.into());
-    }
-    if Instant::now() >= deadline {
-        return Err(TIMEOUT_ERROR.into());
-    }
-    Ok(())
-}
-
-fn connect_tcp(host: String, port: u16, cancel: &Cancel, deadline: Instant) -> Result<TcpStream> {
-    // The system resolver can block beyond our deadline. The worker owns only
-    // the address; dropping the channel abandons any pending result or socket.
-    let (tx, rx) = mpsc::sync_channel(1);
-    let worker_cancel = cancel.clone();
-    thread::Builder::new().spawn(move || {
-        let connect = || -> Result<TcpStream> {
-            let addresses: Vec<_> = (host.as_str(), port).to_socket_addrs()?.collect();
-            let mut last_error = io::Error::from(ErrorKind::AddrNotAvailable);
-            for (i, addr) in addresses.iter().enumerate() {
-                check_budget(&worker_cancel, deadline)?;
-                let budget = deadline.saturating_duration_since(Instant::now())
-                    / u32::try_from(addresses.len() - i).unwrap_or(u32::MAX);
-                if budget.is_zero() {
-                    return Err(TIMEOUT_ERROR.into());
-                }
-                match TcpStream::connect_timeout(addr, budget) {
-                    Ok(tcp) => return Ok(tcp),
-                    Err(error) => last_error = error,
-                }
-            }
-            Err(last_error.into())
-        };
-        let _ = tx.send(connect());
-    })?;
-    loop {
-        check_budget(cancel, deadline)?;
-        match rx.recv_timeout(POLL_WAIT) {
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            result => return result?,
-        }
-    }
-}
-
 fn dial(
     url: &str,
     cancel: &Cancel,
@@ -713,7 +669,7 @@ fn dial(
     let host = uri.host().ok_or(ADDRESS_ERROR)?.trim_matches(['[', ']']);
     let secure = uri.scheme_str() == Some("wss");
     let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
-    let tcp = connect_tcp(host.to_owned(), port, cancel, deadline)?;
+    let tcp = tcp::connect((host.to_owned(), port), cancel, deadline)?;
     check_budget(cancel, deadline)?;
     tcp.set_nodelay(true)?;
     // SO_RCVTIMEO / SO_SNDTIMEO can leave a Windows socket indeterminate.
