@@ -6,7 +6,7 @@ The adapter uses the current VFO and expects the default rigctld protocol withou
 
 Each operation has a bounded timeout. A timed-out write may already have reached the radio. Read back the state before deciding whether to retry. `set_mode` uses Hamlib's default passband value `0`. The adapter does not infer Icom DATA1, DATA2, DATA3, or filter settings from a mode token.
 
-The adapter is not connected to the desktop source picker or an audio-input path. It has been exercised against a stateful mock server and Hamlib 4.5.5's dummy rig. No real radio has been tested.
+The USB audio source uses the adapter for read-only dial and mode tracking. Desktop transmit uses a separate rigctld PTT connection. It has been exercised against a stateful mock server and Hamlib 4.5.5's dummy rig. No real radio has been tested.
 
 Run the dummy-rig test with Hamlib installed:
 
@@ -15,3 +15,21 @@ cargo test -p tdigi-core radio::rigctld::tests::hamlib_dummy_supports_frequency_
 ```
 
 Hamlib's [rigctld protocol documentation](https://hamlib.sourceforge.net/html/rigctld.1.html) describes the wire commands and supported daemon options. The adapter speaks that protocol and does not link or bundle Hamlib. Hamlib is LGPL-2.1-or-later; distribution of the daemon or its libraries has separate licence requirements. The daemon has no built-in authentication. Keep it on a trusted interface or use a secured tunnel.
+
+## USB audio and stereo IQ
+
+In desktop Settings, select **USB audio / stereo IQ**, refresh the input list and choose the radio. Use **Mono** for one channel or choose **Left**, **Right** or **Mix left and right** for stereo audio. These inputs use a zero decoder offset. Real audio has a mirrored spectrum. The two halves do not represent independent RF signals.
+
+For a radio such as the QMX+2, configure the radio to send stereo IQ and select **Stereo IQ** at 48000 Hz. I is left and Q is right. If a known signal above the dial appears below it, enable **Swap I and Q**. The waterfall covers ±24 kHz at 48 ksps. Decoder offsets are relative to the dial. Without CAT, enter the radio dial in Hz and use USB. With CAT, enter the daemon's numeric address and port. TDIGI reads the current VFO every half second, follows USB or LSB (including PKTUSB and PKTLSB), and starts a fresh decoder interval on dial or sideband changes. It does not change the radio mode. A CAT failure stops reception. LSB offsets are negative in the feed and CLI. WSJT-X UDP decode export skips LSB because its frequency offset is unsigned.
+
+List CPAL device IDs with `tdigi audio-inputs`. Substitute the desired ID for `default` in these CLI examples.
+
+```sh
+tdigi m1 live --source usb_audio --device default --channel mix --center 14074000
+tdigi m1 live --source usb_audio --device default --channel iq --rate 48000 --rigctld 127.0.0.1:4532
+tdigi m1 live --config examples/usb-audio-iq.yaml
+```
+
+Use `--iq-swap` to reverse I and Q. The default channel is `mono`. The default rate is 48000 Hz. If the input cannot deliver that rate, select a supported rate such as 44100 Hz. TDIGI requests that exact rate and converts the selected passband to 12 kHz for decoding. CPAL must expose a supported PCM format, including 24-bit integer or float. Keep the host clock synchronized for timed modes.
+
+For desktop transmission, select the radio's playback device separately in transmit settings and configure rigctld PTT on the same daemon. Keep the decoder at zero offset for TX. The input stays open during playback, so use a duplex device. A half-duplex radio may supply silence while keyed. Do not route the Listen monitor to the transmitter input. The CLI is receive-only. A real QMX+2 has not been hardware-tested.

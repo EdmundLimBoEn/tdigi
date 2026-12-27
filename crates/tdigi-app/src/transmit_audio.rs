@@ -276,6 +276,103 @@ mod tests {
     use super::*;
 
     #[test]
+    fn usb_audio_duplex() {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let mut child = Command::new("timeout")
+            .arg("15s")
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "transmit_audio::tests::duplex_child",
+                "--ignored",
+                "--exact",
+            ])
+            .env(
+                "ALSA_CONFIG_PATH",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/alsa-duplex.conf"),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut pipe = child.stdin.take().unwrap();
+        let feed = thread::spawn(move || {
+            while pipe.write_all(&[0; 3840]).is_ok() {
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let result = child.wait_with_output().unwrap();
+        feed.join().unwrap();
+        let output = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && output.contains("1 passed"),
+            "{output}"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires isolated ALSA and a paced input pipe"]
+    fn duplex_child() {
+        use tdigi_core::{
+            config::open_source,
+            radio::{
+                loopback::LoopbackTx,
+                registry::usb_audio::{Channel, Settings},
+            },
+            transmit::controller::Controller,
+        };
+        let cancel = Cancel::new();
+        let mut input = open_source(
+            Settings {
+                device: "default".into(),
+                channel: Channel::Iq,
+                swap: false,
+                rigctld: None,
+            }
+            .source(48000, 14074000),
+            &cancel,
+        )
+        .unwrap();
+        let initial = input.read_block(&cancel).unwrap().unwrap();
+        let radio = LoopbackTx::default();
+        let controller = Controller::new(Arc::new(radio.ptt()), Duration::from_secs(3)).unwrap();
+        let mut settings = tdigi_core::settings::Settings::default();
+        settings.transmit.enabled = true;
+        settings.station.call = "K0EDL".into();
+        controller.enable(&settings).unwrap();
+        let samples = vec![0.25; 1200];
+        let mut sink = CpalTxSink::open("default".into(), samples.clone()).unwrap();
+        thread::scope(|scope| {
+            let tx = scope.spawn(|| {
+                controller.transmit(
+                    &mut sink,
+                    &samples,
+                    Instant::now() + Duration::from_millis(100),
+                )
+            });
+            let mut next = initial.samples.len() as u64;
+            let mut blocks = 0;
+            while !tx.is_finished() {
+                let block = input.read_block(&cancel).unwrap().unwrap();
+                assert_eq!(block.first_index, next);
+                next += block.samples.len() as u64;
+                blocks += 1;
+            }
+            tx.join().unwrap().unwrap();
+            assert!(blocks > 0);
+            assert!(!radio.is_keyed());
+            assert_eq!(
+                input.read_block(&cancel).unwrap().unwrap().first_index,
+                next
+            );
+        });
+        cancel.cancel();
+        assert!(input.read_block(&cancel).unwrap().is_none());
+    }
+
+    #[test]
     fn alsa_null_output_contracts() {
         use std::{path::Path, process::Command};
         let config = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/alsa-null.conf");

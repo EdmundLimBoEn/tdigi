@@ -24,6 +24,7 @@ fn target() -> SocketAddr {
 
 fn decode(slice: &str, dial_hz: i64, mode: Mode, message: &str) -> Decode {
     Decode {
+        lower_sideband: false,
         slot_utc: datetime!(2026-12-13 04:00:15 UTC),
         snr_db: -11,
         dt_s: 0.2,

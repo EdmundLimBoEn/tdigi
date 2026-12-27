@@ -225,6 +225,7 @@ fn parse(
                 token: token.into(),
                 flags,
                 decode: Decode {
+                    lower_sideband: false,
                     slot_utc: utc,
                     snr_db: line[6..10].trim().parse()?,
                     dt_s,
@@ -794,6 +795,7 @@ fi"#,
     }
     fn record(utc: OffsetDateTime, df_hz: u32) -> Decode {
         Decode {
+            lower_sideband: false,
             slot_utc: utc,
             snr_db: -5,
             dt_s: 0.0,

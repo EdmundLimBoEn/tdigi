@@ -1002,6 +1002,7 @@ fn dedicated_revoke_wins_during_apply() {
             slice_id: "ft8".into(),
         },
         record: ReceiveRecord::Digital(Decode {
+            lower_sideband: false,
             slot_utc: time::OffsetDateTime::now_utc(),
             snr_db: -10,
             dt_s: 0.0,
@@ -1430,4 +1431,35 @@ fn multi_kiwi_picker_preserves_one_band_and_requires_shared_slot_opt_in() {
         )
         .unwrap();
     assert_eq!(status.requested.unwrap().source, "webSdr");
+}
+
+#[cfg(feature = "audio-output")]
+#[test]
+fn usb_audio_picker_preserves_dial_mapping_and_independent_tx_output() {
+    let dir = tempfile::tempdir().unwrap();
+    for channel in ["right", "iq"] {
+        let controller = Controller::default();
+        let path = dir.path().join(format!("{channel}.json"));
+        controller.configure_startup(path.clone());
+        controller.0.lock().unwrap().settings.transmit.output_device = "usb-out".into();
+        let selection=serde_json::from_value(serde_json::json!({"type":"usbAudio","rateHz":48000,"centerHz":14075000,
+        "settings":{"device":"usb-in","channel":channel,"swap":channel=="iq","rigctld":"127.0.0.1:4532"}})).unwrap();
+        controller.select_source(0, selection).unwrap();
+        assert_eq!(
+            Settings::load(&path, true).unwrap().transmit.output_device,
+            "usb-out"
+        );
+        let restored = Applied::restore(&path, &Cancel::new()).unwrap().unwrap();
+        let requested = restored.requested();
+        assert_eq!(
+            (requested.center_hz, requested.offset_hz, requested.rate_hz),
+            (14075000, 0, 48000)
+        );
+        let tdigi_core::config::Source::Driver { settings, .. } = restored.config.source else {
+            panic!()
+        };
+        assert_eq!(settings.0["device"], "usb-in");
+        assert_eq!(settings.0["swap"], channel == "iq");
+        assert_eq!(settings.0["rigctld"], "127.0.0.1:4532");
+    }
 }

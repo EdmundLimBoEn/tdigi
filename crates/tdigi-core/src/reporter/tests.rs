@@ -27,6 +27,7 @@ fn spot(call: &str) -> Spot {
 
 fn decode(msg: &str, time: u32) -> Decode {
     Decode {
+        lower_sideband: false,
         slot_utc: time::OffsetDateTime::from_unix_timestamp(i64::from(time)).unwrap(),
         snr_db: -13,
         dt_s: -0.25,

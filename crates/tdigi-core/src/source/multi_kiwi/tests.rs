@@ -639,6 +639,7 @@ fn every_slice_uses_smart_parser_and_duplicate_receivers_require_opt_in() {
 fn digital_dedup_matches_absolute_frequency_and_slot_not_slice_offset() {
     let make = |dial_hz, df_hz, seconds, message: &str| {
         ReceiveRecord::Digital(crate::Decode {
+            lower_sideband: false,
             slot_utc: time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(seconds),
             snr_db: -10,
             dt_s: 0.0,

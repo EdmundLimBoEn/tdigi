@@ -129,6 +129,7 @@ pub enum Provenance {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decode {
+    pub lower_sideband: bool,
     pub slot_utc: OffsetDateTime,
     pub snr_db: i32,
     pub dt_s: f64,
@@ -143,6 +144,16 @@ pub struct Decode {
     pub js8: Option<crate::js8::Js8Metadata>,
 }
 
+impl Decode {
+    pub fn rf_offset_hz(&self) -> i64 {
+        if self.lower_sideband {
+            -i64::from(self.df_hz)
+        } else {
+            i64::from(self.df_hz)
+        }
+    }
+}
+
 impl fmt::Display for Decode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let utc = self
@@ -153,7 +164,11 @@ impl fmt::Display for Decode {
         write!(
             f,
             "{utc} {:+} {:+.1} {} {} {}",
-            self.snr_db, self.dt_s, self.df_hz, self.mode, self.message
+            self.snr_db,
+            self.dt_s,
+            self.rf_offset_hz(),
+            self.mode,
+            self.message
         )
     }
 }
@@ -855,6 +870,7 @@ pub fn parse_jt9_mode(
             return Err(format!("unexpected jt9 annotation: {line:?}").into());
         }
         records.push(Decode {
+            lower_sideband: false,
             slot_utc: utc,
             snr_db,
             dt_s,

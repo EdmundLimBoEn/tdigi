@@ -616,7 +616,8 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
         return Err("source type does not match replay/live command".into());
     }
     config.source.validate_settings()?;
-    if matches!(config.source, Source::Ic7760 { .. })
+    if (matches!(config.source, Source::Ic7760 { .. })
+        || crate::radio::registry::usb_audio::is_af(&config.source))
         && config.slices.iter().any(|slice| slice.offset_hz != 0)
     {
         return Err("Audio input requires zero offset. Tune on the radio.".into());

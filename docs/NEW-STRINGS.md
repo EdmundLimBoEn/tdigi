@@ -773,3 +773,21 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |
+
+## USB receive input
+
+| Context | English text |
+| --- | --- |
+| Picker | USB audio / stereo IQ · Audio input · System default · Refresh inputs |
+| Channels | Input channels · Mono · Left · Right · Mix left and right · Stereo IQ (I left, Q right) · Swap I and Q |
+| Tuning | Sample rate (Hz) · Radio dial (Hz) · Follow rigctld dial and mode (optional) · 127.0.0.1:4532 |
+| Status | USB audio · Stereo IQ · Following rigctld dial and mode |
+| Validation | Check the audio input, channel and rigctld address (IP:port). |
+| Validation | Choose an input, a positive dial frequency and a valid CAT port. |
+| Validation | Swap requires stereo IQ. |
+| Device | Input needs {needed} channel(s) at {rate} Hz. Choose another rate or device. |
+| Capture | Stereo channels lost synchronization. |
+| CAT | Unsupported CAT mode {mode}. Select USB or LSB. |
+| CAT | Invalid radio frequency. |
+| CLI | List CPAL capture device IDs and names. · CPAL input ID from tdigi audio-inputs (default: system input) · Follow the rigctld dial and sideband |
+| CLI | rtl_tcp options cannot be combined with USB audio · Audio input options require --source usb_audio |

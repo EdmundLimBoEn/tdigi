@@ -86,6 +86,17 @@ impl UsbSlice {
         })
     }
 
+    pub(crate) fn select_sideband(&mut self, lower: bool, offset_hz: i64) -> Result<()> {
+        if lower {
+            validate_channel(self.rate_hz, -offset_hz)?;
+            // Conjugate the passband filter only. The scope keeps physical RF orientation.
+            for tap in &mut self.taps {
+                *tap = tap.conj();
+            }
+        }
+        Ok(())
+    }
+
     /// Feed the next contiguous IQ block. A discontinuity requires a new slice.
     pub fn push(&mut self, block: &IqBlock) -> Result<Option<AudioBlock>> {
         if self.finished {

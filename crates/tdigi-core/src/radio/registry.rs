@@ -10,6 +10,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 const INVALID_DRIVER: &str = "Invalid driver settings. Check the receiver configuration.";
 
 mod loopback;
+pub mod usb_audio;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,6 +132,7 @@ const DRIVERS: &[Driver] = &[
         validate: None,
     },
     loopback::DRIVER,
+    usb_audio::DRIVER,
     Driver {
         manifest: Manifest {
             id: "ic7760",
@@ -192,7 +194,10 @@ pub fn open(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
     let opened = (driver.open)(source, cancel)?;
     if let Some((rate, center, live)) = expected {
         let info = opened.info();
-        if info.rate_hz != rate || info.rf_center_hz != center || opened.is_live() != live {
+        if info.rate_hz != rate
+            || (!opened.tracks_dial() && info.rf_center_hz != center)
+            || opened.is_live() != live
+        {
             return Err("Receiver settings differ from the request. Check rate and center.".into());
         }
     }
@@ -441,11 +446,12 @@ mod tests {
         let soapy = entries.iter().find(|m| m.id == "soapy").unwrap();
         assert_eq!(soapy.enabled, cfg!(feature = "soapy"));
         assert_eq!(enabled_source_types().contains(&"soapy"), soapy.enabled);
-        assert!(entries.iter().filter(|m| m.id != "ic7760").all(|m| m.rx_iq
-            && !m.tx_iq
-            && !m.tx_audio
-            && !m.cat
-            && m.ptt_kinds.is_empty()));
+        assert!(
+            entries
+                .iter()
+                .filter(|m| !matches!(m.id, "ic7760" | "usbAudio"))
+                .all(|m| m.rx_iq && !m.tx_iq && !m.tx_audio && !m.cat && m.ptt_kinds.is_empty())
+        );
     }
 
     #[test]

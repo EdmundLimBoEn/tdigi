@@ -19,6 +19,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// List CPAL capture device IDs and names.
+    AudioInputs,
     M1 {
         #[command(subcommand)]
         command: M1,
@@ -27,8 +29,8 @@ enum Command {
 
 #[derive(Subcommand)]
 enum M1 {
-    Replay(Replay),
-    Live(Live),
+    Replay(Box<Replay>),
+    Live(Box<Live>),
 }
 
 #[derive(Args)]
@@ -69,6 +71,21 @@ struct Live {
     common: Common,
     #[arg(long, value_enum)]
     source: Option<LiveSource>,
+    #[arg(
+        long,
+        help = "CPAL input ID from tdigi audio-inputs (default: system input)"
+    )]
+    device: Option<String>,
+    #[arg(long,value_parser=["mono","left","right","mix","iq"])]
+    channel: Option<String>,
+    #[arg(long)]
+    iq_swap: bool,
+    #[arg(
+        long,
+        value_name = "IP:PORT",
+        help = "Follow the rigctld dial and sideband"
+    )]
+    rigctld: Option<std::net::SocketAddr>,
     #[arg(long)]
     endpoint: Option<String>,
     #[arg(long, value_enum)]
@@ -113,6 +130,7 @@ enum ProfileArg {
 #[value(rename_all = "snake_case")]
 enum LiveSource {
     RtlTcp,
+    UsbAudio,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -271,9 +289,13 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
             driver,
             rate,
             freq_hz,
-            ..
+            settings,
         } => {
-            eprintln!("Receiver driver {driver} {rate} {freq_hz} {offset}");
+            if driver == "usbAudio" && !settings.0["rigctld"].is_null() {
+                eprintln!("USB audio {rate} Hz, rigctld, offset={offset:+} Hz");
+            } else {
+                eprintln!("Receiver driver {driver} {rate} {freq_hz} {offset}");
+            }
         }
         Source::Ic7760 {
             port,
@@ -294,7 +316,12 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let Command::M1 { command } = cli.command;
+    let Command::M1 { command } = cli.command else {
+        for (id, name) in tdigi_core::radio::audio_input::devices() {
+            println!("{id}\t{name}");
+        }
+        return Ok(());
+    };
     let (disabled, dx_enabled, own_grid) = match &command {
         M1::Replay(args) => (
             &args.common.disable_modes,
@@ -337,25 +364,55 @@ fn run(cli: Cli) -> Result<()> {
             (config, jt9, false)
         }
         M1::Live(args) => {
-            let common = args.common;
+            use tdigi_core::radio::registry::usb_audio::{Channel, Settings};
+            let mut common = args.common;
             let jt9 = common.jt9.clone();
+            let usb_flags = args.device.is_some()
+                || args.channel.is_some()
+                || args.iq_swap
+                || args.rigctld.is_some();
+            let rtl_flags = args.endpoint.is_some()
+                || args.profile.is_some()
+                || args.converter_offset_hz.is_some()
+                || args.converter_offset_mhz.is_some()
+                || args.invert.is_some()
+                || args.bias_tee.is_some()
+                || args.ppm.is_some()
+                || args.gain.is_some();
             let config = if let Some(path) = &common.config {
-                if common.flags_present()
-                    || args.source.is_some()
-                    || args.endpoint.is_some()
-                    || args.profile.is_some()
-                    || args.converter_offset_hz.is_some()
-                    || args.converter_offset_mhz.is_some()
-                    || args.invert.is_some()
-                    || args.bias_tee.is_some()
-                    || args.ppm.is_some()
-                    || args.gain.is_some()
-                {
+                if common.flags_present() || usb_flags || rtl_flags || args.source.is_some() {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
                 load_config(path)?
+            } else if matches!(required(args.source, "source")?, LiveSource::UsbAudio) {
+                if rtl_flags {
+                    return Err("rtl_tcp options cannot be combined with USB audio".into());
+                }
+                let channel = match args.channel.as_deref().unwrap_or("mono") {
+                    "left" => Channel::Left,
+                    "right" => Channel::Right,
+                    "mix" => Channel::Mix,
+                    "iq" => Channel::Iq,
+                    _ => Channel::Mono,
+                };
+                let settings = Settings {
+                    device: args.device.unwrap_or_else(|| "default".into()),
+                    channel,
+                    swap: args.iq_swap,
+                    rigctld: args.rigctld,
+                };
+                let center = if args.rigctld.is_some() {
+                    common.center.unwrap_or(14_074_000)
+                } else {
+                    required(common.center, "center")?
+                };
+                let source = settings.source(common.rate.unwrap_or(48_000), center);
+                common.offset.get_or_insert(0);
+                common.config(source)?
             } else {
-                required(args.source, "source")?;
+                if usb_flags {
+                    return Err("Audio input options require --source usb_audio".into());
+                }
                 let source = Source::RtlTcp {
                     endpoint: required(args.endpoint, "endpoint")?,
                     rate: required(common.rate, "rate")?,
@@ -438,48 +495,73 @@ fn run(cli: Cli) -> Result<()> {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
         Ok(source) => {
+            if source.tracks_dial() {
+                eprintln!(
+                    "rigctld: {} Hz {}",
+                    source.info().rf_center_hz,
+                    if source.lower_sideband() {
+                        "LSB"
+                    } else {
+                        "USB"
+                    }
+                );
+            }
             let session =
                 Session::new_multi_with_depth(source, &config.slices, &jt9, config.depth)?;
             let progress = session.progress();
-            let result = session.run_received(
+            use tdigi_core::session::SessionEvent;
+            let result = session.run_events(
                 &cancel,
-                |record| match record {
-                    tdigi_core::session::ReceiveRecord::Digital(decode) => {
-                        if let Some(countries) = &countries {
-                            println!(
-                                "{decode}{}",
-                                dx_suffix(
-                                    &decode.message,
-                                    decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
-                                    &own_grid,
-                                    countries
-                                )
-                            );
-                        } else {
-                            println!("{decode}");
+                |event| match event {
+                    SessionEvent::BandRetuned(outcome) => {
+                        eprintln!("rigctld: {} Hz", outcome.info.rf_center_hz)
+                    }
+                    SessionEvent::Diagnostic(diagnostic) => eprintln!("warning: {diagnostic}"),
+                    SessionEvent::Decode(record) | SessionEvent::DecodeInEpoch { record, .. } => {
+                        match record {
+                            tdigi_core::session::ReceiveRecord::Digital(decode) => {
+                                if let Some(countries) = &countries {
+                                    println!(
+                                        "{decode}{}",
+                                        dx_suffix(
+                                            &decode.message,
+                                            decode.js8.as_ref().and_then(|m| m.sender.as_deref()),
+                                            &own_grid,
+                                            countries
+                                        )
+                                    );
+                                } else {
+                                    println!("{decode}");
+                                }
+                            }
+                            tdigi_core::session::ReceiveRecord::Text(record) => println!(
+                                "{} {} {} {} {} Hz {}",
+                                record.event.utc,
+                                record.mode,
+                                record.slice,
+                                record.dial_hz,
+                                i64::from(record.event.audio_hz)
+                                    * if record.lower_sideband { -1 } else { 1 },
+                                record.event.text
+                            ),
+                            tdigi_core::session::ReceiveRecord::Cw(record) => println!(
+                                "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
+                                record.event.utc,
+                                record.slice,
+                                record.dial_hz,
+                                if record.lower_sideband {
+                                    -record.event.tone_hz
+                                } else {
+                                    record.event.tone_hz
+                                },
+                                record.event.wpm,
+                                record.event.confidence,
+                                record.event.text
+                            ),
                         }
                     }
-                    tdigi_core::session::ReceiveRecord::Text(record) => println!(
-                        "{} {} {} {} {} Hz {}",
-                        record.event.utc,
-                        record.mode,
-                        record.slice,
-                        record.dial_hz,
-                        record.event.audio_hz,
-                        record.event.text
-                    ),
-                    tdigi_core::session::ReceiveRecord::Cw(record) => println!(
-                        "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
-                        record.event.utc,
-                        record.slice,
-                        record.dial_hz,
-                        record.event.tone_hz,
-                        record.event.wpm,
-                        record.event.confidence,
-                        record.event.text
-                    ),
+                    _ => {}
                 },
-                |diagnostic| eprintln!("warning: {diagnostic}"),
                 None,
             );
             let delivery_stats = progress.snapshot();
@@ -529,6 +611,54 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use tdigi_core::config::parse_config;
+
+    #[test]
+    fn usb_audio_cli_rejects_mixed_sources_and_invalid_mapping() {
+        let parse = |options: &[&str]| {
+            Cli::try_parse_from(
+                [
+                    "tdigi",
+                    "m1",
+                    "live",
+                    "--source",
+                    "usb_audio",
+                    "--device",
+                    "test",
+                    "--rate",
+                    "48000",
+                    "--center",
+                    "7074000",
+                ]
+                .into_iter()
+                .chain(options.iter().copied()),
+            )
+            .unwrap()
+        };
+        let Command::M1 {
+            command: M1::Live(live),
+        } = parse(&[
+            "--channel",
+            "iq",
+            "--iq-swap",
+            "--rigctld",
+            "127.0.0.1:4532",
+        ])
+        .command
+        else {
+            panic!()
+        };
+        assert_eq!(live.rigctld.unwrap().port(), 4532);
+        assert!(live.iq_swap);
+        for (flags, message) in [
+            (&["--channel", "mix", "--iq-swap"][..], "Swap requires"),
+            (&["--channel", "left", "--offset", "1500"], "zero offset"),
+            (&["--endpoint", "example:1234"], "rtl_tcp options"),
+            (&["--config", "test.yaml"], "cannot be combined"),
+        ] {
+            let error = run(parse(flags)).unwrap_err().to_string();
+            assert!(error.contains(message), "{error}");
+        }
+    }
 
     #[test]
     fn live_config_receiver_log() {
