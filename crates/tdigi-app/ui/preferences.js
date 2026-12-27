@@ -424,6 +424,16 @@ export class StationPreferences {
       try {
         this.accept(await this.invoke("apply_settings",{expectedRevision:this.revision,settings}),true);
       } catch (error) {
+        // Revocation takes effect before validation. Keep the draft editable
+        // without rebasing an old opt-in or obscuring the original field error.
+        if (this.draft.reporting.psk_reporter.enabled && !settings.reporting.psk_reporter.enabled) {
+          const latest = await this.refresh().catch(() => null);
+          if (latest && latest === this.snapshot && latest.revision === this.revision + 1 &&
+              !latest.settings.reporting.psk_reporter.enabled) {
+            this.rebase(latest);
+            el("reporting-enabled").checked = false;
+          }
+        }
         const field = String(error.field ?? "");
         if (field === "wsjtx_udp") this.invalid(wsjtxErrorControl(error.message), error.message);
         const input = field.includes("grid") ? "my-grid" : field.includes("call") ? "my-call" :
