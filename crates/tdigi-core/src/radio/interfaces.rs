@@ -112,6 +112,7 @@ pub enum PttKind {
     SerialRts,
     SerialDtr,
     Vox,
+    Network,
     Loopback,
 }
 
@@ -156,6 +157,9 @@ pub struct RadioTx {
 
 /// Creates a guarded PTT handle for an already-open radio connection.
 pub trait PttProvider: Send + Sync {
+    fn acquire_iq(&self, _dial_hz: u64) -> Result<(Arc<dyn PttControl>, Box<dyn TxIqSink>)> {
+        Err(crate::transmit::text::PTT_UNAVAILABLE.into())
+    }
     fn acquire(&self) -> Result<Arc<dyn PttControl>>;
     fn acquire_audio(&self, _dial: u64, _samples: &[f32]) -> Result<RadioTx> {
         Err("Radio audio output unavailable.".into())

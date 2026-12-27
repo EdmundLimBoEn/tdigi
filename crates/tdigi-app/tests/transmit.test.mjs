@@ -172,6 +172,20 @@ test("transmit controls ship readable text instead of untranslated keys", () => 
   assert.equal(new Set(Object.values(TX_TEXT)).size, Object.keys(TX_TEXT).length);
 });
 
+test("OpenHPSDR Send consumes the observed arm and ignores repeat clicks", async () => {
+  const sent = [];
+  const controls = new TransmitControls(async (command, args) => {
+    sent.push([command, args]);
+    return { active: true, armed: false, requestEpoch: "9" };
+  }, {}, {}, []);
+  const send = () => controls.send(8, 12, "FT8", "CQ K0EDL");
+  await send();
+  controls.render({ active: false, armed: true, hotkeyReady: true, requestEpoch: "8" });
+  await Promise.all([send(), send()]);
+  await send();
+  assert.deepEqual(sent, [["tx_send", { expectedRevision: 8, expectedSessionId: 12, expectedEpoch: "8", mode: "FT8", message: "CQ K0EDL" }]]);
+});
+
 test("TCI send requires an arm and uses the current session and one-shot epoch", async () => {
   const calls = [];
   const controls = new TransmitControls(async (command, request) => {

@@ -2060,6 +2060,27 @@ fn usb_audio_picker_preserves_dial_mapping_and_independent_tx_output() {
 }
 
 #[test]
+fn openhpsdr_selection_is_live_and_checks_protocol_before_connecting() {
+    let selection = |protocol| Selection::Driver {
+        driver: "openhpsdr".into(),
+        rate_hz: 96000,
+        center_hz: 14074000,
+        settings: serde_json::json!({"endpoint":"127.0.0.1:1024","protocol":protocol,"attenuation_db":12}),
+    };
+    let controller = Controller::default();
+    assert!(controller.select_source(0, selection(3)).is_err());
+    let requested = controller
+        .select_source(0, selection(2))
+        .unwrap()
+        .requested
+        .unwrap();
+    assert_eq!(requested.source, "openhpsdr");
+    assert_eq!(requested.rate_hz, 96000);
+    assert_eq!(requested.dial_hz, 14074000);
+    assert!(requested.live);
+}
+
+#[test]
 fn tci_audio_picker_keeps_a_single_zero_offset_slice() {
     let controller = Controller::default();
     let select = |settings| Selection::Driver {

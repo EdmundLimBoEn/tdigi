@@ -937,3 +937,16 @@ Working English for the desktop picker, CLI and radio errors.
 | CLI help | Zero-based TCI receiver (default 0). · Your local TDIGI settings with TCI PTT enabled. · Expected VFO A in Hz. The radio must already be tuned. · Confirm your licence covers this transmission and arm one message. |
 | Desktop CAT | TCI radio control · VFO A (Hz) · Radio mode · Keep current mode · Apply to radio · Read radio |
 | CLI summary | TDIGI — FT8/FT4/CW monitoring and manual TCI transmit |
+
+## OpenHPSDR
+
+| Area | English copy |
+| --- | --- |
+| Picker | OpenHPSDR / Hermes-Lite 2 / ANAN · OpenHPSDR |
+| Settings | Enter the radio address and protocol. Use 1 for Hermes-Lite 2 or 2 for ANAN-G2. Example `{"endpoint":"192.168.1.20:1024","protocol":1,"attenuation_db":0}` |
+| Manual TX | OpenHPSDR message · Send once · Send FT8 once · Send FT4 once |
+| Discovery | OpenHPSDR timed out. Check the address and protocol. · Invalid OpenHPSDR discovery reply. · OpenHPSDR is already in use. |
+| Stream | Invalid OpenHPSDR IQ packet. · OpenHPSDR lost IQ samples. · Hermes-Lite transmit FIFO error. · OpenHPSDR transmit underrun. |
+| CLI | TDIGI — FT8/FT4/CW monitoring and manual OpenHPSDR transmission · OpenHPSDR protocol (1 for Hermes-Lite 2, 2 for ANAN-G2) · OpenHPSDR input attenuation in dB (0 to 31) |
+| CLI | Radio protocol and attenuation require --source openhpsdr. · Select only OpenHPSDR options. |
+| CLI | Send one scheduled FT8 or FT4 message using a trusted OpenHPSDR station profile · Confirm operating privileges and arm this transmission once · Confirm operating privileges with --arm. |

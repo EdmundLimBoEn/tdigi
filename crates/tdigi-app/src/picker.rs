@@ -804,6 +804,12 @@ impl Applied {
                 rate,
                 freq_hz,
                 ..
+            } if driver == "openhpsdr" => ("openhpsdr", "OpenHPSDR".into(), *rate, *freq_hz, None),
+            Source::Driver {
+                driver,
+                rate,
+                freq_hz,
+                ..
             } => (
                 "driver",
                 if driver == "smartsdr" {

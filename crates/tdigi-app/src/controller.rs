@@ -839,6 +839,23 @@ impl Controller {
             })?;
         let effective = inner.state.effective.as_ref().unwrap();
         let dial = effective.dial_hz;
+        if effective.source == "openhpsdr"
+            && (!matches!(
+                inner.settings.transmit.ptt,
+                Some(tdigi_core::settings::TransmitPtt::Openhpsdr)
+            ) || effective.center_hz != dial
+                || !inner.state.session_requested.as_ref().is_some_and(|r| {
+                    r.slices.iter().any(|s| {
+                        s.mode == mode.to_string() && s.offset_hz == 0 && s.decoder_available
+                    })
+                }))
+        {
+            return Err(CommandError::new(
+                "Transmit",
+                tdigi_core::transmit::text::PTT_UNAVAILABLE,
+                None,
+            ));
+        }
         if matches!(effective.source, "ic7760" | "usbAudio" | "usbIq")
             && effective.center_hz != dial
         {

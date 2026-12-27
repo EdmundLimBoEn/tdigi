@@ -86,6 +86,7 @@ enum PttTarget {
     Rigctld(std::net::SocketAddr, u64),
     Flrig(std::net::SocketAddr, u64),
     Ic7760(Arc<dyn PttProvider>),
+    Openhpsdr(Arc<dyn PttProvider>, u64),
     Smartsdr(Arc<dyn PttProvider>, u64),
 }
 
@@ -246,7 +247,7 @@ impl TxSession {
         if settings.transmit.output_device.is_empty()
             && !matches!(
                 settings.transmit.ptt,
-                Some(TransmitPtt::Tci | TransmitPtt::Smartsdr)
+                Some(TransmitPtt::Tci | TransmitPtt::Smartsdr | TransmitPtt::Openhpsdr)
             )
         {
             return Err(tdigi_core::transmit::text::NO_OUTPUT.into());
@@ -262,6 +263,10 @@ impl TxSession {
             Some(TransmitPtt::Rigctld { address }) => PttTarget::Rigctld(address.parse()?, dial_hz),
             Some(TransmitPtt::Flrig { address }) => PttTarget::Flrig(address.parse()?, dial_hz),
             Some(TransmitPtt::Smartsdr) => PttTarget::Smartsdr(
+                provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
+                dial_hz,
+            ),
+            Some(TransmitPtt::Openhpsdr) => PttTarget::Openhpsdr(
                 provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
                 dial_hz,
             ),
@@ -363,6 +368,7 @@ impl TxSession {
         }
         enum Output {
             SoundCard(CpalTxSink),
+            Iq(tdigi_core::radio::registry::openhpsdr::Waveform),
             Tci(Arc<tdigi_core::radio::tci::Transmitter>),
             Dax(Box<dyn tdigi_core::radio::interfaces::TxAudioSink>),
         }
@@ -376,7 +382,7 @@ impl TxSession {
             }
             Ok(Output::SoundCard(sink))
         };
-        let (output, ptt): (Output, Arc<dyn PttControl>) = match ptt {
+        let (mut output, ptt): (Output, Arc<dyn PttControl>) = match ptt {
             PttTarget::Tci(options, dial) => {
                 let radio = tdigi_core::radio::tci::Transmitter::new(options, dial)?;
                 (Output::Tci(radio.clone()), radio)
@@ -394,6 +400,15 @@ impl TxSession {
                 Arc::new(tdigi_core::radio::flrig::FlrigPtt::for_dial(address, dial)?),
             ),
             PttTarget::Ic7760(provider) => (sound_card()?, provider.acquire()?),
+            PttTarget::Openhpsdr(provider, dial) => {
+                let (ptt, iq) = provider.acquire_iq(dial)?;
+                (
+                    Output::Iq(tdigi_core::radio::registry::openhpsdr::Waveform::prepare(
+                        iq, &samples,
+                    )?),
+                    ptt,
+                )
+            }
         };
         if cancel.is_cancelled() {
             return Err(tdigi_core::transmit::text::STOPPED.into());
@@ -451,6 +466,9 @@ impl TxSession {
             }
             Output::SoundCard(mut sink) => {
                 sink.transmit(&controller, &samples, schedule.audio_start)?
+            }
+            Output::Iq(ref mut sink) => {
+                controller.transmit(sink, &samples, schedule.audio_start)?
             }
         }
         self.set_state(id, tdigi_core::transmit::text::COMPLETE);

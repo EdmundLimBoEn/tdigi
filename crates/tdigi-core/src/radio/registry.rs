@@ -10,6 +10,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 const INVALID_DRIVER: &str = "Invalid driver settings. Check the receiver configuration.";
 
 mod loopback;
+pub mod openhpsdr;
 mod tci;
 pub mod usb_audio;
 
@@ -133,6 +134,7 @@ const DRIVERS: &[Driver] = &[
         validate: None,
     },
     loopback::DRIVER,
+    openhpsdr::DRIVER,
     usb_audio::DRIVER,
     tci::DRIVER,
     Driver {
@@ -461,7 +463,10 @@ mod tests {
         assert!(
             entries
                 .iter()
-                .filter(|m| !matches!(m.id, "ic7760" | "usbAudio" | "tci" | "smartsdr"))
+                .filter(|m| !matches!(
+                    m.id,
+                    "ic7760" | "usbAudio" | "tci" | "smartsdr" | "openhpsdr"
+                ))
                 .all(|m| m.rx_iq && !m.tx_iq && !m.tx_audio && !m.cat && m.ptt_kinds.is_empty())
         );
     }

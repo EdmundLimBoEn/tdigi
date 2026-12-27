@@ -14,7 +14,7 @@ use tdigi_core::{
 #[derive(Parser)]
 #[command(
     version,
-    about = "TDIGI — FT8/FT4/CW monitoring and manual TCI transmit"
+    about = "TDIGI — FT8/FT4/CW monitoring and manual TCI and OpenHPSDR transmission"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -29,6 +29,20 @@ enum Command {
     SoapyDiagnostics,
     /// List CPAL capture device IDs and names.
     AudioInputs,
+    /// Send one scheduled FT8 or FT4 message using a trusted OpenHPSDR station profile
+    OpenhpsdrTx {
+        #[arg(long)]
+        settings: PathBuf,
+        #[arg(long)]
+        message: String,
+        #[arg(long)]
+        jt9: PathBuf,
+        #[arg(long)]
+        ft4: bool,
+        /// Confirm operating privileges and arm this transmission once
+        #[arg(long)]
+        arm: bool,
+    },
     /// Read TCI state or change VFO A and modulation.
     TciCat(tci::Cat),
     /// Send one scheduled FT8 or FT4 message with an enabled TCI profile.
@@ -126,6 +140,12 @@ struct Live {
     flrig: Option<std::net::SocketAddr>,
     #[arg(long)]
     endpoint: Option<String>,
+    /// OpenHPSDR protocol (1 for Hermes-Lite 2, 2 for ANAN-G2)
+    #[arg(long,value_parser=clap::value_parser!(u8).range(1..=2))]
+    protocol: Option<u8>,
+    /// OpenHPSDR input attenuation in dB (0 to 31)
+    #[arg(long,value_parser=clap::value_parser!(u8).range(0..=31))]
+    attenuation_db: Option<u8>,
     /// SmartSDR slice index (default 0)
     #[arg(long)]
     flex_slice: Option<u8>,
@@ -187,6 +207,7 @@ enum ProfileArg {
 enum LiveSource {
     RtlTcp,
     UsbAudio,
+    Openhpsdr,
     Tci,
     Smartsdr,
 }
@@ -440,7 +461,114 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
     Ok(())
 }
 
+fn openhpsdr_tx(
+    path: &std::path::Path,
+    message: &str,
+    jt9: &std::path::Path,
+    mode: Mode,
+) -> Result<()> {
+    use std::time::{Duration, Instant};
+    use tdigi_core::{
+        radio::registry::openhpsdr::Waveform,
+        settings::{Settings, TransmitParity, TransmitPtt, transmit_band_allowed},
+        transmit::{
+            Parity, StandardMessage, WaveEncoder, controller::Controller, schedule_slot, text,
+        },
+    };
+    let settings = Settings::load(path, true)?;
+    let config = settings.runtime()?;
+    if !config
+        .slices
+        .iter()
+        .any(|slice| slice.mode == mode && slice.offset_hz == 0)
+    {
+        return Err(text::BAND_UNAVAILABLE.into());
+    }
+    let tx = &settings.transmit;
+    let source @ Source::Driver {
+        driver, freq_hz, ..
+    } = &config.source
+    else {
+        return Err(text::PTT_UNAVAILABLE.into());
+    };
+    if driver != "openhpsdr"
+        || !tx.enabled
+        || !matches!(tx.ptt, Some(TransmitPtt::Openhpsdr))
+        || settings.station.call.is_empty()
+    {
+        return Err(text::PTT_UNAVAILABLE.into());
+    }
+    if !transmit_band_allowed(settings.station.iaru_region, *freq_hz, tx.offset_hz) {
+        return Err(text::BAND_UNAVAILABLE.into());
+    }
+    let cancel = Cancel::new();
+    let interrupt = cancel.clone();
+    ctrlc::set_handler(move || interrupt.cancel())?;
+    let samples = WaveEncoder::new(jt9)?.encode(
+        mode,
+        &StandardMessage::parse(message)?,
+        tx.offset_hz.into(),
+        tx.level,
+        &cancel,
+    )?;
+    let mut rx = open_source(source.clone(), &cancel)?;
+    let (ptt, iq) = rx
+        .ptt_provider()
+        .ok_or(text::PTT_UNAVAILABLE)?
+        .acquire_iq(*freq_hz as u64)?;
+    let controller = Controller::new(ptt, Duration::from_secs(tx.watchdog_seconds.into()))?;
+    controller.enable(&settings)?;
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            while !cancel.is_cancelled() {
+                if rx.read_next(&cancel).is_err() {
+                    break;
+                }
+            }
+            controller.stop()
+        });
+        let result = (|| {
+            let mut sink = Waveform::prepare(iq, &samples)?;
+            let parity = match tx.parity {
+                TransmitParity::Even => Parity::Even,
+                TransmitParity::Odd => Parity::Odd,
+            };
+            let schedule = schedule_slot(
+                mode,
+                parity,
+                time::OffsetDateTime::now_utc(),
+                Instant::now(),
+            )?;
+            if cancel.is_cancelled() {
+                return Err(Cancelled.into());
+            }
+            controller.transmit(&mut sink, &samples, schedule.audio_start)
+        })();
+        cancel.cancel();
+        worker.join().map_err(|_| text::FAILED)??;
+        result
+    })
+}
+
 fn run(cli: Cli) -> Result<()> {
+    if let Command::OpenhpsdrTx {
+        settings,
+        message,
+        jt9,
+        ft4,
+        arm,
+    } = cli.command
+    {
+        if !arm {
+            return Err("Confirm operating privileges with --arm.".into());
+        }
+        return openhpsdr_tx(
+            &settings,
+            &message,
+            &jt9,
+            if ft4 { Mode::Ft4 } else { Mode::Ft8 },
+        );
+    }
     if matches!(cli.command, Command::SmartsdrDiscover) {
         for (model, address) in
             tdigi_core::radio::smartsdr::discover(std::time::Duration::from_secs(5))?
@@ -529,6 +657,10 @@ fn run(cli: Cli) -> Result<()> {
                 || args.iq_swap
                 || args.rigctld.is_some()
                 || args.flrig.is_some();
+            let hpsdr = matches!(args.source, Some(LiveSource::Openhpsdr));
+            if !hpsdr && (args.protocol.is_some() || args.attenuation_db.is_some()) {
+                return Err("Radio protocol and attenuation require --source openhpsdr.".into());
+            }
             let tci_flags = args.tci_receiver.is_some() || args.tci_stream.is_some();
             if tci_flags && !matches!(args.source, Some(LiveSource::Tci)) {
                 return Err("TCI options require --source tci".into());
@@ -541,7 +673,8 @@ fn run(cli: Cli) -> Result<()> {
             if flex_flags && !matches!(args.source, Some(LiveSource::Smartsdr)) {
                 return Err("FlexRadio options require --source smartsdr".into());
             }
-            let rtl_flags = args.profile.is_some()
+            let rtl_flags = (!hpsdr && args.endpoint.is_some())
+                || args.profile.is_some()
                 || args.converter_offset_hz.is_some()
                 || args.converter_offset_mhz.is_some()
                 || args.invert.is_some()
@@ -558,6 +691,22 @@ fn run(cli: Cli) -> Result<()> {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
                 load_config(path)?
+            } else if hpsdr {
+                if rtl_flags || usb_flags {
+                    return Err("Select only OpenHPSDR options.".into());
+                }
+                let settings = tdigi_core::radio::registry::openhpsdr::Settings {
+                    endpoint: required(args.endpoint, "endpoint")?.parse()?,
+                    protocol: required(args.protocol, "protocol")?,
+                    attenuation_db: args.attenuation_db.unwrap_or(0),
+                    drive: 0,
+                };
+                let source = settings.source(
+                    common.rate.unwrap_or(48000),
+                    required(common.center, "center")?,
+                );
+                common.offset.get_or_insert(0);
+                common.config(source)?
             } else if matches!(args.source, Some(LiveSource::Tci)) {
                 if usb_flags || rtl_flags {
                     return Err("TCI cannot use USB or rtl_tcp options".into());

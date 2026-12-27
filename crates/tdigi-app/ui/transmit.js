@@ -53,6 +53,8 @@ export class TransmitControls {
         const banner = document.getElementById(id);
         if (banner) banner.hidden = Boolean(status.armed || status.active);
       }
+      const openhpsdrSend = document.getElementById("openhpsdr-submit");
+      if (openhpsdrSend) openhpsdrSend.disabled = !status.armed || !status.hotkeyReady || status.active || this.stopError || this.stopping;
       const send = document.getElementById("tci-send");
       if (send) send.disabled = !status.armed || !status.hotkeyReady || status.active;
       const arm = document.getElementById("tx-arm");

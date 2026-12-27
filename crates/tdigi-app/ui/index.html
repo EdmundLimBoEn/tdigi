@@ -29,6 +29,11 @@
   <span class="stat"><b id="records">0</b> decodes</span>
   <label for="filter" class="dim">Show</label><select id="filter"><option value="all">All</option><option value="cq">CQ</option></select>
 </div>
+<form id="openhpsdr-send" class="toolbar" hidden>
+  <label for="openhpsdr-message">OpenHPSDR message</label>
+  <input id="openhpsdr-message" type="text" maxlength="35" autocomplete="off" required>
+  <button id="openhpsdr-submit" type="submit" disabled>Send once</button>
+</form>
 <p id="error" class="error" role="alert" hidden></p>
 <section class="scope" aria-label="Shared spectrum">
   <div class="bandmap" id="bandmap"></div>
@@ -189,6 +194,7 @@
         <label for="driver-center">Center frequency (Hz)</label>
         <input id="driver-center" type="number" min="1" step="1" value="14074000" required>
         <label for="driver-settings">Driver settings (JSON)</label>
+        <p id="openhpsdr-hint" hidden>Enter the radio address and protocol. Use 1 for Hermes-Lite 2 or 2 for ANAN-G2. Example <code>{"endpoint":"192.168.1.20:1024","protocol":1,"attenuation_db":0}</code></p>
         <textarea id="driver-settings" spellcheck="false" required></textarea>
       </fieldset>
       <button id="select-source" type="submit">Select source</button>

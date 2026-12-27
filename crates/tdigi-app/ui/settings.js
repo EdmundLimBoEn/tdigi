@@ -261,6 +261,7 @@ export class ReceiverSettings {
     el("settings").disabled = !state || this.busy;
     el("soapy-unavailable").hidden = native || kind !== "soapy";
     el("kind").disabled = this.busy;
+    el("openhpsdr-hint").hidden = kind !== "openhpsdr";
     el("driver-settings").placeholder = kind === "smartsdr"
       ? '{"address":"192.168.1.20:4992","channel":1}' : "";
     const generic = this.sourceManifests.some(manifest => manifest.id === kind && manifest.genericSettings);
@@ -275,7 +276,7 @@ export class ReceiverSettings {
     el("select-source").disabled = blocked || !kind || (kind === "soapy" && !el("device").value)
       || (kind === "webSdr" && !this.webSdrConfirmed());
     const webSdr = state?.requested?.source === "webSdr";
-    const driver = ["driver", "usbAudio", "usbIq"].includes(state?.requested?.source);
+    const driver = ["driver", "openhpsdr", "usbAudio", "usbIq"].includes(state?.requested?.source);
     const radioAudio = ["ic7760", "usbAudio"].includes(state?.requested?.source);
     el("gain-fields").hidden = state?.requested?.source === "file" || webSdr || driver || radioAudio;
     el("offset-input").disabled = this.busy || webSdr || radioAudio;
@@ -385,7 +386,7 @@ export class ReceiverSettings {
   async applyReceiver() {
     const applied = await this.perform(async () => {
       const mode = el("gain-mode").value;
-      const gain = ["file", "webSdr", "driver", "ic7760", "usbAudio", "usbIq"].includes(this.getState().requested.source) ? null
+      const gain = ["file", "webSdr", "driver", "openhpsdr", "ic7760", "usbAudio", "usbIq"].includes(this.getState().requested.source) ? null
         : mode === "manual" ? { manualDb: number("gain-input") } : mode;
       const receiver = { rateHz: number("rate-input"), centerHz: number("center-input"),
         offsetHz: number("offset-input"), gain };
