@@ -46,12 +46,16 @@ and pin the exact revisions tested.
 
 ### Hosted checks
 
-At 21:22 UTC on 26 December, 162 of 220 code PRs through #272
-had passed all hosted checks, 55 had at least one failure and #241,
-#271 and #272 were still running. The [build for the log](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52008981752/job/160806744791)
-at `f6de8053` received HTTP 503 fetching WS. The comparisons below
-use the indicated commits and include earlier attempts.
+At 00:47 UTC on 27 December, 163 of 220 code PRs through #272
+had passed all hosted checks, 56 had at least one failure and #83 was
+running. The comparisons below use the indicated commits and include
+earlier attempts.
 
+- All ten checks passed on #101 at `e1df9b97` and #241 at `8ed73a0b`.
+  The [#271 Linux job](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52008718427/job/160805788327), [#272 Linux job](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52008826240/job/160806132362)
+  and [macOS log build](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52012690953/job/160818523778) at `a7482b6a` timed out
+  fetching the verified WS source. Local packaging tests do not cover
+  upstream availability.
 - At `d4e8e3af`, #180 encountered HTTP 403 on
   [Arch's Qt download](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52006778436/job/160799491010) and HTTP 503 on
   [AppImage's Alpine recipe download](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52006778436/job/160799491226).
@@ -833,8 +837,8 @@ checks. No PRs have been merged.
 
 #### File conflicts in the published branches
 
-Checked 24,090 pairs across the 220 code PRs through #272 on 26 December.
-Git reported 697 conflicting pairs. Only documentation conflicted in 38.
+Checked 24,090 pairs across the 220 code PRs through #272 on 27 December.
+Git reported 699 conflicting pairs. Only documentation conflicted in 38.
 The table lists each pair against every affected file. Changes in disjoint
 paths were skipped. A clean text result still needs a build and a behavior
 check. This used temporary Git objects and left all branches unchanged.
@@ -876,7 +880,7 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-core/src/js8.rs` | #67 + #70, #67 + #105, #70 + #105, #70 + #181, #70 + #236, #95 + #231, #105 + #155, #105 + #181, #155 + #181, #181 + #231, #181 + #236, #181 + #239 |
 | `crates/tdigi-core/src/listen/audio.rs` | #73 + #98 |
 | `crates/tdigi-core/src/radio/audio_input.rs` | #57 + #86, #57 + #143, #57 + #147, #57 + #180, #64 + #147, #86 + #143, #86 + #147, #86 + #180, #143 + #147, #143 + #180, #147 + #180 |
-| `crates/tdigi-core/src/radio/ic7760.rs` | #52 + #83, #52 + #137, #52 + #141, #52 + #142, #52 + #147, #52 + #180, #52 + #209, #52 + #222, #80 + #83, #83 + #137, #83 + #147, #83 + #222, #137 + #141, #137 + #222, #141 + #142, #141 + #222, #142 + #222 |
+| `crates/tdigi-core/src/radio/ic7760.rs` | #52 + #83, #52 + #137, #52 + #141, #52 + #142, #52 + #147, #52 + #180, #52 + #209, #52 + #222, #80 + #83, #83 + #137, #83 + #141, #83 + #147, #83 + #222, #137 + #141, #137 + #222, #141 + #142, #141 + #222, #142 + #222 |
 | `crates/tdigi-core/src/radio/registry.rs` | #147 + #270 |
 | `crates/tdigi-core/src/radio/rigctld.rs` | #53 + #225, #90 + #225 |
 | `crates/tdigi-core/src/session.rs` | #54 + #180, #70 + #129, #70 + #157, #72 + #112, #72 + #129, #72 + #255, #80 + #98, #80 + #129, #80 + #180, #80 + #181, #80 + #191, #98 + #191, #108 + #112, #108 + #240, #112 + #240, #129 + #157, #129 + #173, #129 + #181, #129 + #203, #129 + #255, #173 + #180, #173 + #191, #173 + #217, #180 + #191, #191 + #217, #203 + #255 |
@@ -888,7 +892,7 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-core/src/source/kiwi.rs` | #59 + #80, #74 + #196, #80 + #224, #178 + #183, #183 + #224, #224 + #232 |
 | `crates/tdigi-core/src/source/multi_kiwi.rs` | #63 + #174, #70 + #180, #70 + #217, #74 + #80, #77 + #179, #77 + #180, #77 + #217, #121 + #262, #148 + #179, #148 + #262, #152 + #179, #174 + #217, #174 + #262, #175 + #217, #179 + #180, #180 + #217, #217 + #262 |
 | `crates/tdigi-core/src/source/multi_kiwi/tests.rs` | #63 + #175, #74 + #80, #74 + #217, #77 + #80, #77 + #174, #77 + #180, #148 + #262, #174 + #180 |
-| `crates/tdigi-core/src/transmit.rs` | #263 + #268, #263 + #271 |
+| `crates/tdigi-core/src/transmit.rs` | #101 + #271, #263 + #268, #263 + #271 |
 | `crates/tdigi-core/src/transmit/controller.rs` | #56 + #131, #56 + #209, #131 + #138, #131 + #180, #131 + #209, #138 + #209, #180 + #209 |
 | `crates/tdigi-core/src/transmit/rigctld.rs` | #92 + #180, #92 + #219, #92 + #220, #180 + #220 |
 | `crates/tdigi-core/src/wsjt_udp/broadcast.rs` | #55 + #69, #55 + #115, #55 + #174 |
@@ -919,7 +923,7 @@ that already exist against main at `7a47238`.
 | #29 | `crates/tdigi-app/src/controller.rs` | Already present | #133, #177, #180 |
 | #29 | `crates/tdigi-core/src/radio/audio_input.rs` | Already present | #57, #86, #143, #147, #180 |
 | #29 | `crates/tdigi-core/src/source/kiwi.rs` | Already present | #59 |
-| #29 | `docs/NEW-STRINGS.md` | Already present | #52, #55, #62, #64, #69, #89, #126, #138, #154, #191, #244, #265, #271 |
+| #29 | `docs/NEW-STRINGS.md` | Already present | #52, #55, #62, #64, #69, #89, #101, #126, #138, #154, #191, #244, #265, #271 |
 
 These comparisons use each PR's full branch. #210 is based on #100.
 Its own change adds only two test files. The overlaps shown
@@ -1008,7 +1012,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#80 Captured slots and text before gaps](https://github.com/EdmundLimBoEn/tdigi/pull/80) | `7a47238` | 376 | 312 / 63 / 384 | Recovered FT4 slots and final RTTY characters at five alignments. All eight combined #70 and #91 tests passed, including minimodem. |
 | [#81 Live CLI band presets](https://github.com/EdmundLimBoEn/tdigi/pull/81) | `7a47238` | 381 | 317 / 63 / 389 | 32 loopback KiwiSDR trials covered switching bands, excluded modes, secondary placement and unchanged profiles. Checked all ten rtl_tcp presets and repeated with #207. |
 | [#82 QRZ downloads](https://github.com/EdmundLimBoEn/tdigi/pull/82) | `7a47238` | 372 | 306 / 65 / 380 | 16 HTTP fixtures. All four lost tails rejected. Accepted 10,000 complete streams and rejected 9,505 inconsistent streams. |
-| [#83 IC-7760 receive mode](https://github.com/EdmundLimBoEn/tdigi/pull/83) | `7a47238` | 372 | 308 / 63 / 380 | Eight interrupted checks on Main and Sub stopped cleanly. Both uninterrupted changes to LSB still failed. Also checked malformed, delayed and rejected replies, a changed dial and normal USB reception on virtual hardware. |
+| [#83 IC-7760 receive mode](https://github.com/EdmundLimBoEn/tdigi/pull/83) | `7a47238` | 375 | 311 / 63 / 383 | Main and Sub rejected four stale mode or dial readings after delayed CI-V replies. Both healthy paths kept all three audio blocks. Also exercised malformed replies, cancellation and device errors without a physical rig. |
 | [#84 Concurrent award imports](https://github.com/EdmundLimBoEn/tdigi/pull/84) | `7a47238` | 374 | 306 / 67 / 382 | Four processes, 16 rounds. All 32 successful imports persisted and 48 competing writes returned errors. An unreadable cache stayed intact. |
 | [#85 Direct CLI mode selection](https://github.com/EdmundLimBoEn/tdigi/pull/85) | `7a47238` | 374 | 310 / 63 / 382 | Real jt9 returned two FT8 or two FT4 messages. All four JS8 speeds returned the expected text. Loopback rtl_tcp decoded CW. |
 | [#86 Clock gaps in audio input](https://github.com/EdmundLimBoEn/tdigi/pull/86) | `7a47238` | 374 | 306 / 63 / 382 | The simulated input detected a 1.85 s interruption, tolerated a 250 ms pause and kept the first error after disconnect. All three blocked-reader cases passed 50 repetitions. |
@@ -1026,7 +1030,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#98 Listen Off and mute](https://github.com/EdmundLimBoEn/tdigi/pull/98) | `7a47238` | 381 | 316 / 64 / 389 | Off or mute silenced 16,384 frames after a gap and 6,504 after a write error before a blocked decoder resumed. All 150 checks on a shared CPU passed. |
 | [#99 CLI receive plan preview](https://github.com/EdmundLimBoEn/tdigi/pull/99) | `7a47238` | 379 | 315 / 63 / 387 | Nine previews tested. All 30 tuner and bias tee predictions matched the live CLI on loopback. No preview opened a receiver. Included mixed 24/12 kHz receivers and a timed-out child. |
 | [#100 YAML switches](https://github.com/EdmundLimBoEn/tdigi/pull/100) | `7a47238` | 372 | 308 / 63 / 380 | 242 CLI imports. Rejected 176 malformed values and preserved all 66 valid switches. |
-| [#101 Regular file reads](https://github.com/EdmundLimBoEn/tdigi/pull/101) | `7a47238` | 375 | 309 / 65 / 383 | A writerless IQ, country, award or QRZ file cannot stall startup. 240 IQ path swaps and 48 timestamp swaps returned without blocking. |
+| [#101 Regular-file reads](https://github.com/EdmundLimBoEn/tdigi/pull/101) | `7a47238` | 377 | 311 / 65 / 385 | Replay, award and transmit audio paths reject pipes. A real encoder with simulated PTT preserved every sample for files and symlinks. FT8 and FT4 pipes failed in 423 ms and 109 ms. |
 | [#102 Desktop decoder failures](https://github.com/EdmundLimBoEn/tdigi/pull/102) | `7a47238` | 370 | 306 / 63 / 378 | A loopback FT4 failure stayed visible through recovery and idle. Starting a new session cleared it. The drop counter stayed zero. |
 | [#103 Zoom filter CPU cost](https://github.com/EdmundLimBoEn/tdigi/pull/103) | `7a47238` | 372 | 308 / 63 / 380 | Matched 1,490 rows including their delivery positions. Isolated zoom CPU fell 28.5% to 78.2% across five spans. |
 | [#104 Desktop award state lookups](https://github.com/EdmundLimBoEn/tdigi/pull/104) | `7a47238` | 370 | 306 / 63 / 378 | Matched 352 logbooks and an empty store. A 500-call batch on 100,000 distinct contacts fell from 160.56 to 75.21 ms median. |
@@ -3454,7 +3458,9 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **26 Dec, silent transmit audio.** [#271](https://github.com/EdmundLimBoEn/tdigi/pull/271) checks the samples before keying. A positive level as high as 0.00001525 rounded entirely to zero with the packaged encoder. Tested all 65,536 signed PCM codes, over 4.35 million conversions and the adjacent 0.00001526 setting with both modes. No physical hardware or RF. Nonzero PCM does not establish on-air audibility.
 - **26 Dec, saved award lookup.** [#272](https://github.com/EdmundLimBoEn/tdigi/pull/272) reads an explicitly chosen desktop logbook and checks bundled DXCC assignments without opening a radio or contacting QRZ. Kept unusual calls including 2SZ and RAEM/P after real lookup trials. All 133 truncated prefixes failed, and 34,048 single-byte mutations completed without a panic. A 100,000-contact file used about 63 MiB of memory in the debug CLI.
 - **26 Dec, desktop and CLI response times.** With the logbook busy, a second WebKit command waited over a second behind each of three award operations on main. The local asynchronous trial responded in 3–104 ms and preserved saved contacts and country data. Check that Close also lets accepted imports finish. On #191 the local exit fix cleared 16 filled-pipe cases and two closed readers. The real decoder passed both loopback consent controls with three slots each, three reports when enabled and none otherwise. An earlier low-priority debug run missed the 45-second fixture deadline after one decode. A separate low-priority run reached all three near that deadline. Measure optimized decoding under the same contention.
+- **26 Dec, [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101) at `e1df9b97`.** A helper could finish successfully and still leave the transmit path waiting indefinitely on its output. The shared file checks now cover both waveform formats. Each passed ten cases with a simulated sink, including exact PCM, symlinks and bad lengths. No transmitter was keyed.
+- **27 Dec, [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83) at `2c9a5f53`.** Count the recheck interval from the first request. A slow dial reply used to let a stale USB reading through for another second. Verified six delayed serial trials and 46 additional simulated serial cases. After a server restart I matched the finished release and debug checks to their clean commit, repeated packaging checks and all 29 JavaScript tests, and resumed the incomplete checks on the other branches.
 
 ## Next
 
-Complete the ADIF, SoapySDR, IC-7760, local file and CLI mode checks. Recheck event dispatch during logbook saves, direction reporting for coincident and opposite grid centres, and the next combined build against the pinned branch heads.
+Finish the Linux workspace checks for ADIF, SoapySDR, the receiver picker, CLI mode selection and playback discovery. Recheck PSK Reporter exit handling and IC-705 framing, then run the desktop event loop during an award save and Close.
