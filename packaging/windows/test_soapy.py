@@ -1,7 +1,9 @@
 """Windows packaging invariants, also runnable without a Windows SDK."""
 import json
 from pathlib import Path
+import runpy
 import tempfile
+from unittest.mock import patch
 import unittest
 
 import soapy
@@ -27,6 +29,14 @@ def validate(workflow, resources):
 
 
 class Packaging(unittest.TestCase):
+    def test_smoke_removes_build_sdk_and_inherited_plugins(self):
+        check = runpy.run_path(str(soapy.HERE / "check-soapy.py"))
+        original = {"SYSTEMROOT": "Windows", "PATH": "build-sdk",
+                    "SOAPY_SDR_ROOT": "sdk", "SOAPY_SDR_PLUGIN_PATH": "plugins"}
+        with patch.dict("os.environ", original, clear=True):
+            env = check["isolated_env"]()
+        self.assertEqual(env, {"SYSTEMROOT": "Windows", "PATH": str(Path("Windows/System32"))})
+
     def test_unverified_archive_never_extracted(self):
         with tempfile.TemporaryDirectory() as tmp:
             archive = Path(tmp) / "source.tar.gz"

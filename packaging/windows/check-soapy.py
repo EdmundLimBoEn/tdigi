@@ -14,12 +14,17 @@ def check(exe, env, status, *expected):
         raise RuntimeError(f"{exe} exited {result.returncode}, expected {status} and {expected}")
 
 
-def main(install):
-    sdk = Path(os.environ["RUNNER_TEMP"]) / "soapy-sdk"
+def isolated_env():
     env = os.environ.copy()
-    env["PATH"] = str(Path(env["SystemRoot"]) / "System32")
+    env["PATH"] = str(Path(env["SYSTEMROOT"]) / "System32")
     env.pop("SOAPY_SDR_ROOT", None)
     env.pop("SOAPY_SDR_PLUGIN_PATH", None)
+    return env
+
+
+def main(install):
+    sdk = Path(os.environ["RUNNER_TEMP"]) / "soapy-sdk"
+    env = isolated_env()
     dll = install / "soapy/bin/SoapySDR.dll"
     if dll.read_bytes() != (sdk / "bin/SoapySDR.dll").read_bytes():
         raise ValueError("installed SoapySDR.dll differs from verified build")
