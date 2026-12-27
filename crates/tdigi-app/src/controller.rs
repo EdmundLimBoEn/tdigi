@@ -87,7 +87,7 @@ pub struct Record {
     slice: String,
     mode: String,
     dial_hz: i64,
-    df_hz: u32,
+    df_hz: i64,
     snr_db: Option<i32>,
     dt_s: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -127,10 +127,10 @@ impl Record {
             rf_context: None,
             slot_utc: decode.slot_utc.format(&Rfc3339).unwrap_or_default(),
             mark_start_utc: None,
+            df_hz: decode.rf_offset_hz(),
             slice: decode.slice,
             mode: decode.mode.to_string(),
             dial_hz: decode.dial_hz,
-            df_hz: decode.df_hz,
             snr_db: Some(decode.snr_db),
             dt_s: Some(decode.dt_s),
             wpm: None,
@@ -161,7 +161,7 @@ impl Record {
             slice: record.slice,
             mode: record.mode.to_string(),
             dial_hz: record.dial_hz,
-            df_hz: record.event.audio_hz,
+            df_hz: i64::from(record.event.audio_hz) * if record.lower_sideband { -1 } else { 1 },
             snr_db: None,
             dt_s: None,
             wpm: None,
@@ -193,12 +193,16 @@ impl Record {
             slice: record.slice,
             mode: "CW".into(),
             dial_hz: record.dial_hz,
-            df_hz: record.event.tone_hz.round() as u32,
+            df_hz: record.event.tone_hz.round() as i64 * if record.lower_sideband { -1 } else { 1 },
             snr_db: None,
             dt_s: None,
             wpm: Some(record.event.wpm),
             confidence: Some(record.event.confidence),
-            tone_hz: Some(record.event.tone_hz),
+            tone_hz: Some(if record.lower_sideband {
+                -record.event.tone_hz
+            } else {
+                record.event.tone_hz
+            }),
             parsed_message: None,
             dx_info: None,
             segment: Some(record.segment),
@@ -709,6 +713,7 @@ fn select_runtime(settings: &Settings, plan: Applied) -> Result<(Applied, Settin
     candidate.imported_config = None;
     let dial = plan.requested().dial_hz;
     if plan.config.source.is_live()
+        && !matches!(&plan.config.source, tdigi_core::config::Source::Driver { driver, .. } if driver == "usbAudio")
         && let Some(meters) = selected_band(&candidate, dial)
     {
         candidate
@@ -818,7 +823,9 @@ impl Controller {
             })?;
         let effective = inner.state.effective.as_ref().unwrap();
         let dial = effective.dial_hz;
-        if effective.source == "ic7760" && effective.center_hz != dial {
+        if matches!(effective.source, "ic7760" | "usbAudio" | "usbIq")
+            && effective.center_hz != dial
+        {
             return Err(CommandError::new(
                 "Transmit",
                 tdigi_core::transmit::text::BAND_UNAVAILABLE,
@@ -1733,8 +1740,11 @@ impl Controller {
             }
         }
         let ptt_provider = source.ptt_provider();
-        let requested = plan.requested();
+        let mut requested = plan.requested();
         let info = source.info();
+        if source.tracks_dial() {
+            requested.follow_dial(info.rf_center_hz);
+        }
         let slice = &plan.config.slices[0];
         let effective = Effective {
             source: requested.source,
@@ -1745,6 +1755,7 @@ impl Controller {
                 "fileUtc"
             },
             readback: match requested.source {
+                _ if source.tracks_dial() => "rigctld",
                 "soapy" => "driver",
                 "file" => "fileMetadata",
                 _ => "requested",
@@ -1875,6 +1886,27 @@ impl Controller {
                     }
                     if let SessionEvent::BandRetuned(outcome) = &event {
                         if inner.state.phase != Phase::Running {
+                            return;
+                        }
+                        if inner
+                            .state
+                            .effective
+                            .as_ref()
+                            .is_some_and(|e| e.readback == "rigctld")
+                        {
+                            let state = &mut inner.state;
+                            let center = outcome.info.rf_center_hz;
+                            if let Some(plan) = &mut state.session_requested {
+                                plan.follow_dial(center);
+                            }
+                            if let Some(active) = &mut state.effective {
+                                active.center_hz = center;
+                                active.dial_hz = center + active.offset_hz;
+                            }
+                            state.slice_states.clear();
+                            state.spectrum = None;
+                            state.spectrum_history.clear();
+                            state.sequence += 1;
                             return;
                         }
                         let Some((plan, candidate, decoder)) = inner.pending_band.take() else {
@@ -2426,6 +2458,7 @@ mod tests {
         let mut state = Snapshot::default();
         for i in 0..501 {
             state.record_decode(Decode {
+                lower_sideband: false,
                 slot_utc: time::OffsetDateTime::UNIX_EPOCH,
                 slice: "ft8".into(),
                 mode: tdigi_core::decoder::Mode::Ft8,
@@ -2449,6 +2482,7 @@ mod tests {
     fn decode_event_preserves_ft4_mode_and_slice() {
         let mut state = Snapshot::default();
         state.record_decode(Decode {
+            lower_sideband: false,
             slot_utc: time::OffsetDateTime::UNIX_EPOCH,
             slice: "ft4-custom".into(),
             mode: tdigi_core::decoder::Mode::Ft4,
@@ -2531,6 +2565,7 @@ mod tests {
     fn cw_record_exposes_measured_metadata_without_slot_metrics() {
         let mut state = Snapshot::default();
         state.record_received(ReceiveRecord::Cw(CwRecord {
+            lower_sideband: false,
             segment: 0,
             slice: "cw".into(),
             dial_hz: 14_039_300,
@@ -2566,6 +2601,7 @@ mod tests {
             let mut inner = controller.0.lock().unwrap();
             for i in 0..500 {
                 inner.state.record_decode(Decode {
+                    lower_sideband: false,
                     slot_utc: time::OffsetDateTime::UNIX_EPOCH,
                     slice: "ft8".into(),
                     mode: tdigi_core::decoder::Mode::Ft8,

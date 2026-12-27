@@ -100,7 +100,7 @@ impl Spot {
             grid: parsed.grid.clone().unwrap_or_default(),
             frequency_hz: decode
                 .dial_hz
-                .checked_add(i64::from(decode.df_hz))?
+                .checked_add(decode.rf_offset_hz())?
                 .try_into()
                 .ok()?,
             snr_db: decode.snr_db.try_into().ok()?,

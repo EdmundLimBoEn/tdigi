@@ -192,6 +192,7 @@ impl fmt::Display for Diagnostic {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CwRecord {
+    pub lower_sideband: bool,
     pub segment: u64,
     pub slice: String,
     pub dial_hz: i64,
@@ -201,6 +202,7 @@ pub struct CwRecord {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextRecord {
+    pub lower_sideband: bool,
     pub mode: Mode,
     pub slice: String,
     pub dial_hz: i64,
@@ -397,6 +399,7 @@ impl LiveDelivery {
 
 #[derive(Clone)]
 struct EventSender<'a> {
+    lower: bool,
     tx: mpsc::SyncSender<DeliveryItem>,
     live: Option<&'a LiveDelivery>,
     progress: &'a SessionProgress,
@@ -434,6 +437,7 @@ impl EventSender<'_> {
         if self.live.is_some() {
             for record in &mut records {
                 record.provenance = Provenance::Live;
+                record.lower_sideband = self.lower;
             }
             self.publish(DeliveryItem::Digital {
                 slice,
@@ -613,6 +617,7 @@ fn continuous_worker(
                         tx.send(decode_event(
                             context.clone(),
                             ReceiveRecord::Cw(CwRecord {
+                                lower_sideband: tx.lower,
                                 segment,
                                 slice: slice.clone(),
                                 dial_hz,
@@ -627,6 +632,7 @@ fn continuous_worker(
                         tx.send(decode_event(
                             context.clone(),
                             ReceiveRecord::Text(TextRecord {
+                                lower_sideband: tx.lower,
                                 mode,
                                 slice: slice.clone(),
                                 dial_hz,
@@ -807,6 +813,7 @@ pub struct CentreRetune {
 type DecoderSlices = Vec<(SliceCapture, Option<SlotBackend>)>;
 
 struct PreparedBand {
+    external: Option<crate::radio::RetuneOutcome>,
     request: CentreRetune,
     slices: DecoderSlices,
 }
@@ -818,6 +825,7 @@ pub struct Session {
     jt9: std::path::PathBuf,
     depth: Depth,
     slices: DecoderSlices,
+    configs: Vec<Slice>,
     #[cfg(test)]
     continuous_gate: Option<mpsc::Receiver<()>>,
 }
@@ -855,9 +863,11 @@ impl Session {
             return Err("Audio input requires zero offset. Tune on the radio.".into());
         }
         let progress = Arc::new(SessionProgress::new(slices));
+        let configs = slices.to_vec();
         let slices = Self::build_slices(source.info(), slices, jt9, depth)?;
         Ok(Self {
             progress,
+            configs,
             source,
             jt9: jt9.into(),
             depth,
@@ -1020,6 +1030,7 @@ impl Session {
         let Self {
             progress,
             mut source,
+            mut configs,
             jt9,
             depth,
             mut slices,
@@ -1028,6 +1039,7 @@ impl Session {
         } = self;
         thread::scope(|scope| {
             let tx = EventSender {
+                lower: false,
                 tx,
                 live: live_delivery.as_ref(),
                 progress: &progress,
@@ -1051,7 +1063,7 @@ impl Session {
                     let Some(prepared) = Self::run_capture_epoch(
                         &mut *source,
                         slices,
-                        (&jt9, depth),
+                        (&jt9, depth, &configs),
                         cancel,
                         &capture_tx,
                         &mut observer,
@@ -1067,17 +1079,22 @@ impl Session {
                     }
                     let request = prepared.request;
                     let old = source.info();
-                    let outcome = crate::radio::RadioControl::set_rx_center(
-                        &mut *source,
-                        request.center_hz,
-                        cancel,
-                    )?;
+                    let outcome = if let Some(outcome) = prepared.external {
+                        outcome
+                    } else {
+                        crate::radio::RadioControl::set_rx_center(
+                            &mut *source,
+                            request.center_hz,
+                            cancel,
+                        )?
+                    };
                     if outcome.info.rf_center_hz != request.center_hz
                         || outcome.info.rate_hz != old.rate_hz
                     {
                         return Err("receiver settings differ from retune request".into());
                     }
                     progress.register_slices(&request.slices);
+                    configs = request.slices;
                     slices = prepared.slices;
                     for (slice, _) in &mut slices {
                         slice.capture_decoder =
@@ -1091,6 +1108,9 @@ impl Session {
                         .map_or(outcome.info.rf_center_hz, |(slice, _)| slice.dial_hz);
                     capture_tx.send(SessionEvent::BandRetuned(outcome))?;
                     if let Some(runtime) = &mut monitor {
+                        if prepared.external.is_some() {
+                            runtime.follow_dial(preferred, source.lower_sideband());
+                        }
                         runtime.finish_band(outcome, preferred, &capture_tx)?;
                     }
                     if let Some(observer) = &mut observer {
@@ -1118,7 +1138,7 @@ impl Session {
     fn run_capture_epoch(
         source: &mut dyn IqSource,
         slices: Vec<(SliceCapture, Option<SlotBackend>)>,
-        (jt9, depth): (&Path, Depth),
+        (jt9, depth, configs): (&Path, Depth, &[Slice]),
         cancel: &Cancel,
         capture_tx: &EventSender<'_>,
         observer: &mut Option<&mut SpectrumObserver<'_>>,
@@ -1130,6 +1150,15 @@ impl Session {
         progress.audio_blocks_pending.store(0, Relaxed);
         let live = source.is_live();
         let (mut slices, decoders): (Vec<_>, Vec<_>) = slices.into_iter().unzip();
+        let lower = source.lower_sideband();
+        let sender = EventSender {
+            lower,
+            ..capture_tx.clone()
+        };
+        let capture_tx = &sender;
+        for slice in &mut slices {
+            slice.slice.select_sideband(lower, slice.offset_hz)?;
+        }
         let identities: Vec<_> = slices
             .iter()
             .map(|slice| (slice.name.clone(), slice.mode, slice.dial_hz))
@@ -1137,8 +1166,8 @@ impl Session {
         let footprints: Vec<_> = slices
             .iter()
             .map(|slice| crate::radio::RfFootprint {
-                low_hz: slice.dial_hz,
-                high_hz: slice.dial_hz + 3500,
+                low_hz: slice.dial_hz - if lower { 3500 } else { 0 },
+                high_hz: slice.dial_hz + if lower { 0 } else { 3500 },
             })
             .collect();
         let queues: Vec<_> = (0..slices.len())
@@ -1220,7 +1249,7 @@ impl Session {
                 }).collect();
 
             let result = (|| -> Result<Option<PreparedBand>> {
-                let mut spectrum = if source.is_audio() {
+                let mut spectrum = if !source.has_spectrum() {
                     None
                 } else {
                     observer
@@ -1231,6 +1260,21 @@ impl Session {
                 let mut capturing = false;
                 let mut segment_first = 0;
                 while !cancel.is_cancelled() {
+                    if let Some(outcome) = source.poll_dial()? {
+                        let center_hz = outcome.info.rf_center_hz;
+                        let prepared = Self::build_slices(outcome.info, configs, jt9, depth)?;
+                        if let Some(runtime) = monitor.as_mut() {
+                            runtime.begin_band(center_hz, capture_tx)?;
+                        }
+                        return Ok(Some(PreparedBand {
+                            external: Some(outcome),
+                            request: CentreRetune {
+                                center_hz,
+                                slices: configs.to_vec(),
+                            },
+                            slices: prepared,
+                        }));
+                    }
                     if let Some(runtime) = monitor.as_mut()
                         && let Some((request, decoder_path)) = runtime.take_band()
                     {
@@ -1278,6 +1322,7 @@ impl Session {
                                 }
                                 return Ok(Some(PreparedBand {
                                     request,
+                                    external: None,
                                     slices: prepared,
                                 }));
                             }
@@ -1318,6 +1363,9 @@ impl Session {
                                 let info = source.info();
                                 for slice in &mut slices {
                                     slice.reanchor(info)?;
+                                    if slice.paused.is_none() {
+                                        slice.slice.select_sideband(lower, slice.offset_hz)?;
+                                    }
                                 }
                                 if let Some(spectrum) = &mut spectrum {
                                     spectrum.reset(info.rate_hz);
@@ -1345,7 +1393,7 @@ impl Session {
                                 spectrum.push(&block.samples, |row| observer(info, Some(row)));
                             }
                             let block = Arc::new(block);
-                            if !source.is_audio()
+                            if source.has_spectrum()
                                 && let Some(monitor) = monitor.as_mut()
                             {
                                 monitor.block(Arc::clone(&block), source.info(), live, cancel);
@@ -1450,6 +1498,7 @@ mod delivery_tests {
         let delivery = LiveDelivery::default();
         let (tx, _rx) = mpsc::sync_channel(1);
         let tx = EventSender {
+            lower: false,
             tx,
             live: Some(&delivery),
             progress: &progress,
@@ -1457,6 +1506,7 @@ mod delivery_tests {
         let records = |name: &str| {
             vec![
                 Decode {
+                    lower_sideband: false,
                     slot_utc: OffsetDateTime::UNIX_EPOCH,
                     snr_db: -12,
                     dt_s: 0.2,
@@ -1534,12 +1584,14 @@ mod delivery_tests {
         let delivery = LiveDelivery::default();
         let (tx, _rx) = mpsc::sync_channel(1);
         let tx = EventSender {
+            lower: false,
             tx,
             live: Some(&delivery),
             progress: &progress,
         };
         let send = |slice: &Slice, fragment_index| {
             tx.send(SessionEvent::Decode(ReceiveRecord::Text(TextRecord {
+                lower_sideband: false,
                 mode: slice.mode,
                 slice: slice.name.clone(),
                 dial_hz: 14_083_000,
@@ -1577,11 +1629,13 @@ mod delivery_tests {
         let delivery = LiveDelivery::default();
         let (tx, _rx) = mpsc::sync_channel(1);
         let tx = EventSender {
+            lower: false,
             tx,
             live: Some(&delivery),
             progress: &progress,
         };
         let record = |name: &str| CwRecord {
+            lower_sideband: false,
             segment: 0,
             slice: name.into(),
             dial_hz: 14_059_300,
@@ -2309,6 +2363,7 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
                 .collect();
             let delivery = LiveDelivery::default();
             let tx = EventSender {
+                lower: false,
                 tx,
                 live: Some(&delivery),
                 progress: &session.progress,

@@ -95,7 +95,13 @@ export class ReceiverSettings {
       const ports = await this.invoke("list_serial_ports");
       el("serial-ports").replaceChildren(...ports.map(port => new Option(port, port)));
     };
-    el("ic7760-audio-scan").onclick = () => this.scanAudio();
+    el("ic7760-audio-scan").onclick = () => this.scanAudio("ic7760-audio");
+    el("usb-scan").onclick = () => this.scanAudio("usb-device");
+    el("usb-channel").onchange = () => {
+      el("usb-swap").disabled = el("usb-channel").value !== "iq";
+      if (el("usb-swap").disabled) el("usb-swap").checked = false;
+    };
+    el("usb-cat").oninput = () => { el("usb-center").readOnly = !!el("usb-cat").value.trim(); };
     el("source-form").onsubmit = event => {
       event.preventDefault();
       this.selectSource();
@@ -240,8 +246,8 @@ export class ReceiverSettings {
     el("select-source").disabled = blocked || !kind || (kind === "soapy" && !el("device").value)
       || (kind === "webSdr" && !this.webSdrConfirmed());
     const webSdr = state?.requested?.source === "webSdr";
-    const driver = state?.requested?.source === "driver";
-    const radioAudio = state?.requested?.source === "ic7760";
+    const driver = ["driver", "usbAudio", "usbIq"].includes(state?.requested?.source);
+    const radioAudio = ["ic7760", "usbAudio"].includes(state?.requested?.source);
     el("gain-fields").hidden = state?.requested?.source === "file" || webSdr || driver || radioAudio;
     el("offset-input").disabled = this.busy || webSdr || radioAudio;
     if (radioAudio) setValue("offset-input", 0);
@@ -290,13 +296,13 @@ export class ReceiverSettings {
     });
   }
 
-  scanAudio() {
+  scanAudio(input) {
     this.perform(async () => {
-      const selected = el("ic7760-audio").value;
+      const selected = el(input).value;
       const devices = await this.invoke("list_audio_inputs");
-      el("ic7760-audio").replaceChildren(new Option("System default", "default"),
+      el(input).replaceChildren(new Option("System default", "default"),
         ...devices.map(([id, label]) => new Option(label, id)));
-      el("ic7760-audio").value = devices.some(([id]) => id === selected) ? selected : "default";
+      el(input).value = devices.some(([id]) => id === selected) ? selected : "default";
     });
   }
 
@@ -325,6 +331,10 @@ export class ReceiverSettings {
         try { settings = JSON.parse(el("driver-settings").value); }
         catch { throw new Error("Invalid driver settings. Enter valid JSON."); }
         selection = { type: "driver", driver: type, settings, rateHz: number("driver-rate"), centerHz: number("driver-center") };
+      } else if (type === "usbAudio") {
+        selection = { type, rateHz: number("usb-rate"), centerHz: number("usb-center"),
+          settings: { device: el("usb-device").value, channel: el("usb-channel").value,
+            swap: el("usb-swap").checked, rigctld: el("usb-cat").value.trim() || null } };
       } else if (type === "ic7760") {
         selection = { type, port: el("ic7760-port").value.trim(), virtualPort: el("ic7760-virtual-port").value,
           baud: number("ic7760-baud"), address: parseInt(el("ic7760-address").value, 16), pttMethod: "cat",
@@ -344,7 +354,7 @@ export class ReceiverSettings {
   async applyReceiver() {
     const applied = await this.perform(async () => {
       const mode = el("gain-mode").value;
-      const gain = ["file", "webSdr", "driver", "ic7760"].includes(this.getState().requested.source) ? null
+      const gain = ["file", "webSdr", "driver", "ic7760", "usbAudio", "usbIq"].includes(this.getState().requested.source) ? null
         : mode === "manual" ? { manualDb: number("gain-input") } : mode;
       const receiver = { rateHz: number("rate-input"), centerHz: number("center-input"),
         offsetHz: number("offset-input"), gain };

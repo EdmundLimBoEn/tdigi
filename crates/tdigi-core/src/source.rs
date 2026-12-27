@@ -73,6 +73,19 @@ pub trait IqSource: Send {
     fn is_audio(&self) -> bool {
         false
     }
+    fn has_spectrum(&self) -> bool {
+        !self.is_audio()
+    }
+    fn lower_sideband(&self) -> bool {
+        false
+    }
+    fn tracks_dial(&self) -> bool {
+        false
+    }
+    /// External dial changes start a new sample epoch without writing to the radio.
+    fn poll_dial(&mut self) -> Result<Option<RetuneOutcome>> {
+        Ok(None)
+    }
     fn ptt_provider(&self) -> Option<Arc<dyn crate::radio::interfaces::PttProvider>> {
         None
     }

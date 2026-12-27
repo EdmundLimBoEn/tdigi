@@ -348,6 +348,7 @@ fn disconnect_after_gap_and_disable_discards_held_audio() {
     let progress = SessionProgress::new(&[]);
     let (tx, _events) = mpsc::sync_channel(32);
     let tx = EventSender {
+        lower: false,
         tx,
         live: None,
         progress: &progress,

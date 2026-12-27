@@ -261,6 +261,10 @@ impl Planner {
     }
 
     pub fn decode(&mut self, decode: &Decode) -> Vec<Outgoing> {
+        // WSJT-X Decode carries an unsigned offset above the dial.
+        if decode.lower_sideband {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let (Ok(dial), Some(symbol)) = (
             u64::try_from(decode.dial_hz),

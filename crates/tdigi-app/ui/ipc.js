@@ -213,7 +213,7 @@ function render(snapshot) {
   text("rate", plan ? formatRate(plan.rateHz) : "—");
   const gain = formatGain(selectedPlan?.gain);
   text("gain", effective?.gainDb == null ? gain : (selectedPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
-  const sourceNames = { file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760" };
+  const sourceNames = { usbIq: "Stereo IQ", usbAudio: "USB audio", file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760" };
   const sourceName = plan => plan?.source === "driver" ? plan.label : sourceNames[plan?.source];
   const label = selectedPlan ? sourceName(selectedPlan) + (selectedPlan.source === "driver" ? "" : " · " + selectedPlan.label) : "Choose a source in Settings.";
   const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== (state.planRevision ?? state.configRevision)
@@ -225,7 +225,9 @@ function render(snapshot) {
   text("receiver-status", [receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s", plan ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent, ...(state.decodingPaused && state.phase === "running" ? ["Requested settings"] : [])].join(" · "));
   el("receiver-status").title = el("receiver-status").textContent;
   const isLive = plan && plan.source !== "file" && plan.live !== false;
-  if (effective?.readback === "driver" && selectedPlan) {
+  if (effective?.readback === "rigctld") {
+    text("config-label", "Following rigctld dial and mode");
+  } else if (effective?.readback === "driver" && selectedPlan) {
     text("config-label", "Device readback shown above. Requested " + mhz(selectedPlan.centerHz) +
       " center · " + formatRate(selectedPlan.rateHz) + " · " + gain + " gain.");
   } else if (plan?.source === "file") {

@@ -128,7 +128,14 @@ impl VfoState {
             revision: 0,
             rf_epoch: 0,
             enabled: false,
-            plan: VfoPlan::new(dial_hz, ListenMode::Usb),
+            plan: VfoPlan::new(
+                dial_hz,
+                if source.lower_sideband() {
+                    ListenMode::Lsb
+                } else {
+                    ListenMode::Usb
+                },
+            ),
             phase: "disabled",
             error: None,
             tuning_capability: match source.tuning_capability() {
@@ -450,6 +457,21 @@ impl Runtime {
         self.gap(tx)?;
         self.state.phase = "settling";
         self.publish(tx)
+    }
+
+    pub(super) fn follow_dial(&mut self, dial: i64, lower: bool) {
+        let plan = VfoPlan::new(
+            dial,
+            if lower {
+                ListenMode::Lsb
+            } else {
+                ListenMode::Usb
+            },
+        );
+        self.state.plan.dial_hz = dial;
+        self.state.plan.mode = plan.mode;
+        self.state.plan.low_hz = plan.low_hz;
+        self.state.plan.high_hz = plan.high_hz;
     }
 
     pub(super) fn finish_band(

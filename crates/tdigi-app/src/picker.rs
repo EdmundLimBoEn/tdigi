@@ -82,6 +82,11 @@ pub enum Selection {
         rate_hz: u32,
         center_hz: i64,
     },
+    UsbAudio {
+        settings: tdigi_core::radio::registry::usb_audio::Settings,
+        rate_hz: u32,
+        center_hz: i64,
+    },
     Ic7760 {
         port: String,
         virtual_port: String,
@@ -134,6 +139,16 @@ pub struct Requested {
     pub planned_slices: Vec<RequestedSlice>,
     pub station_call: Option<String>,
     pub decoder_fallback: Option<PathBuf>,
+}
+impl Requested {
+    pub fn follow_dial(&mut self, center: i64) {
+        self.center_hz = center;
+        self.dial_hz = center + self.offset_hz;
+        self.planned_slices.clear();
+        for slice in &mut self.slices {
+            slice.dial_hz = center + slice.offset_hz;
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -523,6 +538,11 @@ impl Applied {
                 };
                 Self::new(receive_plan(source, 0), None)
             }
+            Selection::UsbAudio {
+                settings,
+                rate_hz,
+                center_hz,
+            } => Self::new(receive_plan(settings.source(rate_hz, center_hz), 0), None),
             Selection::Driver {
                 driver,
                 settings,
@@ -749,6 +769,26 @@ impl Applied {
                 driver,
                 rate,
                 freq_hz,
+                settings,
+            } if driver == "usbAudio" => (
+                if tdigi_core::radio::registry::usb_audio::is_af(&self.config.source) {
+                    "usbAudio"
+                } else {
+                    "usbIq"
+                },
+                format!(
+                    "{} · {}",
+                    settings.0["device"].as_str().unwrap_or("default"),
+                    settings.0["channel"].as_str().unwrap_or("mono")
+                ),
+                *rate,
+                *freq_hz,
+                None,
+            ),
+            Source::Driver {
+                driver,
+                rate,
+                freq_hz,
                 ..
             } => ("driver", driver.clone(), *rate, *freq_hz, None),
             Source::Ic7760 {
@@ -822,7 +862,8 @@ impl Applied {
                 }));
             }
         }
-        let planned_slices = if self.config.source.is_live()
+        let planned_slices = if source != "usbAudio"
+            && self.config.source.is_live()
             && !matches!(
                 self.config.source,
                 Source::WebSdr { .. } | Source::Ic7760 { .. }
