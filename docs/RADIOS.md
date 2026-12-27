@@ -2,7 +2,7 @@
 
 Research snapshot: 2026-12-09. This is a candidate list, not a claim of TDIGI support or an exhaustive list of radios. A radio with an internal SDR or a spectrum display does not necessarily export I/Q. A CAT connection controls a radio but does not provide samples. A stereo audio codec is not necessarily an I/Q stream. Rates below are complex samples per second unless stated otherwise.
 
-TDIGI currently receives IQ from files, `rtl_tcp`, KiwiSDR, Web-888, and SoapySDR when the optional feature is enabled. Linux desktop packages and the Apple Silicon macOS app enable Soapy (macOS needs Homebrew `soapysdr` plus your receiver's module, such as `soapyrtlsdr`; see [macOS SoapySDR](MACOS-SOAPY.md)); the [Windows installer build](../.github/workflows/desktop.yml) does not. See [WebSDR inputs](WEBSDR.md), [the WebSDR source](../crates/tdigi-core/src/source/kiwi.rs), and [the Soapy source](../crates/tdigi-core/src/source/soapy.rs). KiwiSDR has been tested on public receivers. Web-888 hardware verification is pending.
+TDIGI currently receives IQ from files, `rtl_tcp`, KiwiSDR, Web-888, [SmartSDR (experimental)](#flexradio-smartsdr), and SoapySDR when the optional feature is enabled. Linux desktop packages and the Apple Silicon macOS app enable Soapy (macOS needs Homebrew `soapysdr` plus your receiver's module, such as `soapyrtlsdr`; see [macOS SoapySDR](MACOS-SOAPY.md)); the [Windows installer build](../.github/workflows/desktop.yml) does not. See [WebSDR inputs](WEBSDR.md), [the WebSDR source](../crates/tdigi-core/src/source/kiwi.rs), and [the Soapy source](../crates/tdigi-core/src/source/soapy.rs). KiwiSDR has been tested on public receivers. Web-888 hardware verification is pending.
 
 ## Reading the matrix
 
@@ -28,8 +28,7 @@ TDIGI currently receives IQ from files, `rtl_tcp`, KiwiSDR, Web-888, and SoapySD
 | Yaesu FT-710 | USB/serial CAT and audio candidate; host I/Q output/rate **UNVERIFIED**. [Hamlib model list](https://github.com/Hamlib/Hamlib/wiki/Supported-Radios); manufacturer interface manual **UNVERIFIED**. | Audio plus CAT PTT candidate; TX routing **UNVERIFIED**. | H; L/W/M candidate, vendor driver requirements **UNVERIFIED**. P1: supported CAT model. | Independent simultaneous band streams **UNVERIFIED**. |
 | Elecraft K4 | Ethernet and USB/RS232 CAT. [Programmer's reference C10](https://ftp.elecraft.com/K4/Manuals%20Downloads/K4%20Programmer%27s%20Reference%20rev%20C10/K4ProgrammersReferencerev.C10.html) describes network I/Q and RX/TX audio, with stream protocol details available on request. Actual current firmware I/Q availability, rate and remote access **UNVERIFIED**. | LAN or USB audio plus CAT/PTT candidate; I/Q TX **UNVERIFIED**. | H; L/W/M candidate, vendor remote software/driver requirements **UNVERIFIED**. P2: request stream specification and confirm firmware. | **Candidate:** reference describes main/sub receive audio streams; different-band stream availability depends on installed receiver and firmware, **UNVERIFIED**. |
 | Elecraft KX3 | I/Q output jack to an external stereo sound interface is a candidate. RX I/Q jack mode and capture rate **UNVERIFIED** pending [Elecraft manual](https://elecraft.com/pages/kx3-high-perofrmance-portable-transceiver-manuals); rate depends on sound interface. Serial CAT: [Hamlib model list](https://github.com/Hamlib/Hamlib/wiki/Supported-Radios). | Analog audio plus CAT/PTT candidate; exact cables and TX I/Q **UNVERIFIED**. | H; L/W/M candidate with separate sound interface; vendor driver requirements **UNVERIFIED**. P2: portable I/Q candidate needs jack documentation. | One captured I/Q span could contain multiple slices; span and different-band capability **UNVERIFIED**. |
-| FlexRadio FLEX-6000 | Ethernet; [SmartSDR](https://github.com/flexradio/smartsdr-api-docs/wiki/SmartSDR-Ethernet-API) TCP control and UDP VITA-49 I/Q. RX I/Q yes, [24, 48, 96, 192 ksample/s](https://github.com/flexradio/smartsdr-api-docs/wiki/TCPIP-stream). | DAX TX audio stream plus radio control/PTT; direct TX I/Q **UNVERIFIED**. | H for CAT, native Rust TCP/UDP implementation candidate; L/W/M protocol client, per-OS hardware testing **UNVERIFIED**. SmartSDR/DAX software may be required for the virtual-audio route. P2: documented network protocol but more stream/session work. | **Yes, model-dependent:** independent slices and DAX RX/IQ channels; channel counts and receiver limits depend on model. [Stream API](https://github.com/flexradio/smartsdr-api-docs/wiki/TCPIP-stream). |
-| FlexRadio FLEX-8000 | Ethernet SmartSDR family candidate; model-specific API parity, RX I/Q and rates **UNVERIFIED** against [Flex API](https://github.com/flexradio/smartsdr-api-docs/wiki). | DAX audio/PTT candidate; model/firmware compatibility and TX I/Q **UNVERIFIED**. | H is a control candidate, native network client possible; L/W/M model support **UNVERIFIED**. P2: verify 8000 API and tester access. | Multiple slices/DAX channels are a candidate; model-specific API and counts **UNVERIFIED**. |
+| [FlexRadio FLEX-6000 / FLEX-8000](#flexradio-smartsdr) | SmartSDR LAN TCP control and UDP VITA-49. DAX IQ at 24, 48, 96 or 192 ksample/s, or stereo DAX audio at 48 kHz. | Desktop guarded DAX audio and CAT PTT, no TX IQ. | Experimental native Rust client. Linux loopback tests only. Model and firmware compatibility **UNVERIFIED**. | One DAX stream per receive session. Multiple local decode slices within one IQ span. |
 | Apache Labs ANAN / OpenHPSDR | Ethernet; [protocol 1](https://github.com/TAPR/OpenHPSDR-Firmware/tree/master/Protocol%201/Documentation) and [protocol 2](https://github.com/TAPR/OpenHPSDR-Firmware/tree/master/Protocol%202) vary by firmware. RX I/Q yes; rates **UNVERIFIED per model/firmware**. | Network TX I/Q and control candidate; confirm model-specific framing, enable and watchdog. T can provide CAT through its own server. | T; L/W/M native protocol client candidate, T is Windows; exact per-model support **UNVERIFIED**. P2: shared protocol after HL2, not interchangeable firmware. | Multiple DDC receivers are a protocol candidate; model, firmware and supported frequency limits **UNVERIFIED**. |
 | Apache Labs [ANAN-G2 / Saturn](https://apache-labs.com/product-detail/anan-g2-hf-6m-100w-ultra-high-performance-sdr-without-lcd-display) | Ethernet and onboard host; G2 network mode and host I/Q rates **UNVERIFIED** against the [G2 manual](https://apache-labs.com/). | I/Q TX, CAT/PTT, and network protocol version **UNVERIFIED** for the installed software. | T is an existing application candidate, H for CAT where supported; host OS/client support **UNVERIFIED**. P3: establish Saturn transport and firmware before coding. | Multiple independent DDC streams and host protocol **UNVERIFIED** for Saturn. |
 | [Hermes-Lite 2](https://github.com/softerhardware/Hermes-Lite2/wiki/Protocol) | Ethernet UDP, modified OpenHPSDR protocol 1. RX I/Q yes; protocol rate field 48, 96, 192, 384 ksample/s, subject to firmware and receiver count. Wideband ADC blocks are discontinuous, not a continuous I/Q stream. | Host TX I/Q and MOX, frequency and drive via protocol. The hardware watchdog requires recurring commands; keep it enabled. | T is an existing client example; native Rust protocol client candidate; L/W/M **UNVERIFIED** as a TDIGI implementation. P1: documented, accessible network RX then TX. | **Yes:** multiple independent DDC frequencies and receiver count in protocol; capacity depends on gateware and rate. |
@@ -78,6 +77,73 @@ The licence conclusions below concern the identified files and versions, not eve
 GPL-2.0-only code cannot be incorporated into a GPL-3.0-or-later combined work; GPL-2.0-or-later permits choosing GPL-3. The presence of a GPL-2 licence text alone does not establish either grant. Independent programs communicating over a protocol require a separate combination analysis; a subprocess or dynamic load is not an automatic legal exemption.
 
 For SDRplay, a user-installed SDK behind a separately installed Soapy module is a possible operational arrangement. It does **not** by itself establish that distributing a GPL executable designed to load that module and proprietary SDK is compliant, or that TDIGI's free-dependencies policy permits it. Do not bundle the SDK or advertise distribution clearance without checking its actual terms and the complete linkage/distribution arrangement. A truly independent service over a documented protocol is another design to evaluate, not an automatic exemption.
+
+## FlexRadio SmartSDR
+
+The experimental `smartsdr` driver targets FLEX-6000 and FLEX-8000 radios with
+the modern SmartSDR LAN API. No Flex SDK, virtual sound card or additional
+crate is required. No physical radio, firmware, timing or RF output has been
+verified. Use a trusted IPv4 LAN. SmartLink, remote audio, reduced-bandwidth
+DAX, automatic reconnect, power control, meters and direct IQ transmit are
+outside this driver.
+
+Run `tdigi smartsdr-discover` to listen for five seconds on UDP 4992. It
+prints model and TCP address. If another client occupies that port, enter
+the radio's numeric IPv4 address and TCP port directly. Allow inbound UDP
+to the ephemeral port that TDIGI registers with the radio.
+
+In desktop Settings select **FlexRadio SmartSDR (experimental)**. Enter the
+sample rate, center frequency in Hz and driver settings as JSON. The same
+settings work in a receive YAML source with `type: driver`, `driver: smartsdr`,
+`rate`, `freq_hz` and a `settings` mapping.
+
+- **IQ** — assign DAX IQ channel 1 to an existing panadapter in SmartSDR.
+  Enter its actual center, choose 24000, 48000, 96000 or 192000 and use
+  `{"address":"192.168.1.20:4992","channel":1}`. TDIGI requests the
+  rate on that stream. The panadapter center determines IQ frequency.
+  Moving a slice alone does not move that center.
+- **Audio** — use 48000, offset zero and
+  `{"address":"192.168.1.20:4992","audio":true,"slice":0,"channel":1,"mode":"DIGU"}`.
+  Opening this source **changes the existing slice dial, mode and DAX assignment**.
+  A reassignment can take a channel from another slice. Omit mode to retain
+  USB or DIGU. These radio settings persist after disconnect. Stereo is
+  mixed to mono. The optional `client_id` binds to an existing GUI client.
+  Slice numbers start at zero and channels at one. Model limits vary.
+- Both paths check status against the requested center. Stop and reopen
+  after changing tuning or routing. Timing uses host arrival UTC. The
+  four-bit VITA counter detects discontinuities modulo 16 and starts a new
+  sample epoch. There is no packet reordering or retransmission.
+
+Equivalent receive-only CLI examples use the default 48000 rate and zero
+offset unless overridden. Use `--flex-client-id` for GUI binding.
+
+```sh
+tdigi m1 live --source smartsdr --endpoint 192.168.1.20:4992 --center 14074000 --rate 96000 --dax-channel 1 --offset 0
+tdigi m1 live --source smartsdr --endpoint 192.168.1.20:4992 --center 14074000 --dax-audio --flex-slice 0 --flex-mode DIGU
+```
+
+**Desktop transmit** requires the audio source and a transmit-enabled desktop
+build. In the existing settings file choose `transmit.ptt: {kind: smartsdr}`
+(the `ptt` mapping under `transmit`). This path bypasses the local output device.
+Keep transmit disabled during RX setup. Before any dummy-load test, configure
+the radio timeout, select the same TX slice, disable XIT, enable DAX as the
+transmit source and verify filters, power and frequency on the radio. The
+existing callsign, band, manual arm, stop shortcut and watchdog checks
+apply to FT8/FT4 via the desktop `tx_send` command. The current UI has arm
+and stop buttons only. TDIGI opens a dedicated DAX TX stream, checks slice,
+transmit frequency, DAX and interlock status before keying and paces stereo
+float packets to UDP 4991. A successful UDP send cannot confirm playback.
+If control is lost, verify release at the radio. No CLI transmit command.
+
+Protocol references include FlexRadio's [TCP API](https://github.com/flexradio/smartsdr-api-docs/wiki/SmartSDR-TCPIP-API),
+[discovery](https://github.com/flexradio/smartsdr-api-docs/wiki/Discovery-protocol),
+[slice](https://github.com/flexradio/smartsdr-api-docs/wiki/TCPIP-slice),
+[stream](https://github.com/flexradio/smartsdr-api-docs/wiki/TCPIP-stream) and
+[interlock](https://github.com/flexradio/smartsdr-api-docs/wiki/TCPIP-xmit)
+documentation. Wire details were cross-checked against
+[xLib6000](https://github.com/K3TZR/xLib6000) and
+[nDAX](https://github.com/kc2g-flex-tools/nDAX). No external source code
+or libraries are bundled. Loopback tests cover protocol behavior only.
 
 ## IC-705 native control
 
@@ -198,7 +264,7 @@ fn read_dial(port: &str, baud: u32) -> tdigi_core::Result<u64> {
 1. **P0: IC-7760.** Deliver and test Edmund's radio first, using a modular CAT/PTT adapter and separate audio input/output. Prove receive, then guarded transmit. Resolve the dedicated I/Q driver separately; [radio-specific research](radios/IC-7760.md) covers its alternatives and open questions.
 2. **P0/P1:** Finish testing existing Soapy RX across RTL-SDR and Airspy. Add TX I/Q as a separate capability only after the audio/PTT design and radio-independent TX controls are proven.
 3. **P1:** Test IC-7300 and IC-705 USB audio plus CI-V, then Yaesu and Kenwood through the same rigctld interface. Offer flrig later for stations already using it.
-4. **P1/P2:** Implement HL2 protocol 1 receive first, then guarded TX I/Q. Add ANAN protocol 1/2 only after checking firmware-specific behavior. Consider TCI and Flex network streams with testers.
+4. **P1/P2:** Implement HL2 protocol 1 receive first, then guarded TX I/Q. Add ANAN protocol 1/2 only after checking firmware-specific behavior. Consider TCI and verify SmartSDR network streams with testers.
 5. **P2/P3:** Investigate IC-7610 USB I/Q separately from audio CAT. Resolve driver and licence questions before implementation. Fill K4, Xiegu and SDRplay gaps from primary documentation before scheduling them. Test the existing KiwiSDR and Web-888 inputs with real receivers.
 
 ## Multi-band decode: which radios can do it

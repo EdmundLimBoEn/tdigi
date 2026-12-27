@@ -871,3 +871,29 @@ Working English placeholders for the new advanced settings, decode headings, too
 | CAT | Invalid radio frequency. |
 | CLI | List CPAL capture device IDs and names. · CPAL input ID from tdigi audio-inputs (default: system input) · Follow the rigctld dial and sideband |
 | CLI | rtl_tcp options cannot be combined with USB audio · Audio input options require --source usb_audio |
+
+## FlexRadio SmartSDR
+
+Working English for the desktop picker, CLI and radio errors.
+
+- FlexRadio SmartSDR (experimental)
+- Driver settings example `{"address":"192.168.1.20:4992","channel":1}`
+- Listen for SmartSDR LAN broadcasts for five seconds
+- SmartSDR slice index (default 0)
+- SmartSDR DAX channel (default 1)
+- Receive DAX audio instead of panadapter IQ
+- Set the SmartSDR slice mode when opening DAX audio
+- Bind to a SmartSDR GUI client ID
+- FlexRadio options require `--source smartsdr`
+- Choose only SmartSDR options for this source.
+- Check the SmartSDR address, slice, DAX channel, mode and rate.
+- SmartSDR tuning or DAX routing changed. Check the radio and restart capture.
+- SmartSDR packet loss. Restart capture.
+- Invalid SmartSDR packet. Check the DAX stream and sample rate.
+- Invalid SmartSDR reply. Reconnect to the radio.
+- SmartSDR disconnected. Check the radio and network.
+- SmartSDR timed out. Check the radio and network.
+- SmartSDR rejected the command ({code}). Check radio settings.
+- SmartSDR transmit unavailable. Check the TX slice, dial, DAX and interlock.
+- SmartSDR audio stopped or late. Check the radio.
+- Radio audio output unavailable.

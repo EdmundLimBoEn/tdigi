@@ -21,6 +21,8 @@ struct Cli {
 enum Command {
     /// List CPAL capture device IDs and names.
     AudioInputs,
+    /// Listen for SmartSDR LAN broadcasts for five seconds
+    SmartsdrDiscover,
     M1 {
         #[command(subcommand)]
         command: M1,
@@ -98,6 +100,21 @@ struct Live {
     rigctld: Option<std::net::SocketAddr>,
     #[arg(long)]
     endpoint: Option<String>,
+    /// SmartSDR slice index (default 0)
+    #[arg(long)]
+    flex_slice: Option<u8>,
+    /// SmartSDR DAX channel (default 1)
+    #[arg(long)]
+    dax_channel: Option<u8>,
+    /// Receive DAX audio instead of panadapter IQ
+    #[arg(long)]
+    dax_audio: bool,
+    /// Set the SmartSDR slice mode when opening DAX audio
+    #[arg(long, value_parser=["DIGU","USB"], requires="dax_audio")]
+    flex_mode: Option<String>,
+    /// Bind to a SmartSDR GUI client ID
+    #[arg(long)]
+    flex_client_id: Option<String>,
     /// List local serial port names without opening them, then exit
     #[arg(long, exclusive = true)]
     list_serial_ports: bool,
@@ -144,6 +161,7 @@ enum ProfileArg {
 enum LiveSource {
     RtlTcp,
     UsbAudio,
+    Smartsdr,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -396,6 +414,14 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    if matches!(cli.command, Command::SmartsdrDiscover) {
+        for (model, address) in
+            tdigi_core::radio::smartsdr::discover(std::time::Duration::from_secs(5))?
+        {
+            println!("{model}\t{address}");
+        }
+        return Ok(());
+    }
     let Command::M1 { command } = cli.command else {
         for (id, name) in tdigi_core::radio::audio_input::devices() {
             println!("{id}\t{name}");
@@ -460,8 +486,15 @@ fn run(cli: Cli) -> Result<()> {
                 || args.channel.is_some()
                 || args.iq_swap
                 || args.rigctld.is_some();
-            let rtl_flags = args.endpoint.is_some()
-                || args.profile.is_some()
+            let flex_flags = args.flex_slice.is_some()
+                || args.dax_channel.is_some()
+                || args.dax_audio
+                || args.flex_mode.is_some()
+                || args.flex_client_id.is_some();
+            if flex_flags && !matches!(args.source, Some(LiveSource::Smartsdr)) {
+                return Err("FlexRadio options require --source smartsdr".into());
+            }
+            let rtl_flags = args.profile.is_some()
                 || args.converter_offset_hz.is_some()
                 || args.converter_offset_mhz.is_some()
                 || args.invert.is_some()
@@ -469,12 +502,35 @@ fn run(cli: Cli) -> Result<()> {
                 || args.ppm.is_some()
                 || args.gain.is_some();
             let config = if let Some(path) = &common.config {
-                if common.flags_present() || usb_flags || rtl_flags || args.source.is_some() {
+                if common.flags_present()
+                    || usb_flags
+                    || rtl_flags
+                    || args.endpoint.is_some()
+                    || args.source.is_some()
+                {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
                 load_config(path)?
-            } else if matches!(required(args.source, "source")?, LiveSource::UsbAudio) {
-                if rtl_flags {
+            } else if matches!(required(args.source, "source")?, LiveSource::Smartsdr) {
+                if usb_flags || rtl_flags {
+                    return Err("Choose only SmartSDR options for this source.".into());
+                }
+                let settings = tdigi_core::radio::smartsdr::Settings {
+                    address: required(args.endpoint, "endpoint")?.parse()?,
+                    slice: args.flex_slice.unwrap_or(0),
+                    channel: args.dax_channel.unwrap_or(1),
+                    audio: args.dax_audio,
+                    mode: args.flex_mode,
+                    client_id: args.flex_client_id,
+                };
+                common.offset.get_or_insert(0);
+                let source = settings.source(
+                    common.rate.unwrap_or(48000),
+                    required(common.center, "center")?,
+                );
+                common.config(source)?
+            } else if matches!(args.source, Some(LiveSource::UsbAudio)) {
+                if rtl_flags || args.endpoint.is_some() {
                     return Err("rtl_tcp options cannot be combined with USB audio".into());
                 }
                 let channel = match args.channel.as_deref().unwrap_or("mono") {

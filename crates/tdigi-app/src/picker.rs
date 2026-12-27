@@ -804,7 +804,17 @@ impl Applied {
                 rate,
                 freq_hz,
                 ..
-            } => ("driver", driver.clone(), *rate, *freq_hz, None),
+            } => (
+                "driver",
+                if driver == "smartsdr" {
+                    tdigi_core::radio::smartsdr::MANIFEST.label.into()
+                } else {
+                    driver.clone()
+                },
+                *rate,
+                *freq_hz,
+                None,
+            ),
             Source::Ic7760 {
                 port,
                 rate,
@@ -877,6 +887,7 @@ impl Applied {
             }
         }
         let planned_slices = if source != "usbAudio"
+            && !tdigi_core::radio::smartsdr::is_audio(&self.config.source)
             && self.config.source.is_live()
             && !matches!(
                 self.config.source,

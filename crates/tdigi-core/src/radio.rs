@@ -14,6 +14,7 @@ pub mod multichannel;
 pub mod registry;
 pub mod rigctld;
 pub mod serial;
+pub mod smartsdr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
