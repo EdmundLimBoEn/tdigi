@@ -1851,7 +1851,10 @@ impl Controller {
             },
             readback: match requested.source {
                 _ if tci.is_some() => "tci",
-                _ if source.tracks_dial() => "rigctld",
+                _ if source.tracks_dial() => {
+                    tdigi_core::radio::registry::usb_audio::cat_name(&plan.config.source)
+                        .unwrap_or("driver")
+                }
                 "soapy" => "driver",
                 "file" => "fileMetadata",
                 _ => "requested",
@@ -1989,7 +1992,7 @@ impl Controller {
                             .state
                             .effective
                             .as_ref()
-                            .is_some_and(|e| matches!(e.readback, "rigctld" | "tci"))
+                            .is_some_and(|e| matches!(e.readback, "rigctld" | "flrig" | "tci"))
                         {
                             let state = &mut inner.state;
                             let center = outcome.info.rf_center_hz;

@@ -115,6 +115,15 @@ struct Live {
         help = "Follow the rigctld dial and sideband"
     )]
     rigctld: Option<std::net::SocketAddr>,
+    #[arg(
+        long,
+        value_name = "IP:PORT",
+        num_args = 0..=1,
+        default_missing_value = tdigi_core::radio::flrig::DEFAULT_ADDRESS,
+        conflicts_with = "rigctld",
+        help = "Follow the flrig dial and sideband (default 127.0.0.1:12345)"
+    )]
+    flrig: Option<std::net::SocketAddr>,
     #[arg(long)]
     endpoint: Option<String>,
     /// SmartSDR slice index (default 0)
@@ -405,10 +414,10 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
             driver,
             rate,
             freq_hz,
-            settings,
+            ..
         } => {
-            if driver == "usbAudio" && !settings.0["rigctld"].is_null() {
-                eprintln!("USB audio {rate} Hz, rigctld, offset={offset:+} Hz");
+            if let Some(cat) = tdigi_core::radio::registry::usb_audio::cat_name(source) {
+                eprintln!("USB audio {rate} Hz, {cat}, offset={offset:+} Hz");
             } else {
                 eprintln!("Receiver driver {driver} {rate} {freq_hz} {offset}");
             }
@@ -518,7 +527,8 @@ fn run(cli: Cli) -> Result<()> {
             let usb_flags = args.device.is_some()
                 || args.channel.is_some()
                 || args.iq_swap
-                || args.rigctld.is_some();
+                || args.rigctld.is_some()
+                || args.flrig.is_some();
             let tci_flags = args.tci_receiver.is_some() || args.tci_stream.is_some();
             if tci_flags && !matches!(args.source, Some(LiveSource::Tci)) {
                 return Err("TCI options require --source tci".into());
@@ -602,8 +612,9 @@ fn run(cli: Cli) -> Result<()> {
                     channel,
                     swap: args.iq_swap,
                     rigctld: args.rigctld,
+                    flrig: args.flrig,
                 };
-                let center = if args.rigctld.is_some() {
+                let center = if args.rigctld.is_some() || args.flrig.is_some() {
                     common.center.unwrap_or(14_074_000)
                 } else {
                     required(common.center, "center")?
@@ -683,7 +694,7 @@ fn run(cli: Cli) -> Result<()> {
     let cat = if matches!(&config.source, Source::Driver{driver,..} if driver=="tci") {
         "TCI"
     } else {
-        "rigctld"
+        tdigi_core::radio::registry::usb_audio::cat_name(&config.source).unwrap_or("CAT")
     };
     let stats = match open_source(config.source, &cancel) {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
@@ -905,6 +916,30 @@ receive_plan:
 mod tests {
     use super::*;
     use tdigi_core::config::parse_config;
+
+    #[test]
+    fn flrig_defaults_to_loopback_and_conflicts_with_rigctld() {
+        let parse = |extra: &[&str]| {
+            Cli::try_parse_from(
+                ["tdigi", "m1", "live", "--source", "usb_audio", "--flrig"]
+                    .into_iter()
+                    .chain(extra.iter().copied()),
+            )
+        };
+        for (args, expected) in [
+            (&[][..], "127.0.0.1:12345"),
+            (&["[::1]:4567"][..], "[::1]:4567"),
+        ] {
+            let Command::M1 {
+                command: M1::Live(live),
+            } = parse(args).unwrap().command
+            else {
+                panic!()
+            };
+            assert_eq!(live.flrig.unwrap().to_string(), expected);
+        }
+        assert!(parse(&["--rigctld", "127.0.0.1:4532"]).is_err());
+    }
 
     #[test]
     fn usb_audio_cli_rejects_mixed_sources_and_invalid_mapping() {

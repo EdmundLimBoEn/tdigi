@@ -117,7 +117,12 @@ export class ReceiverSettings {
       el("usb-swap").disabled = el("usb-channel").value !== "iq";
       if (el("usb-swap").disabled) el("usb-swap").checked = false;
     };
-    el("usb-cat").oninput = () => { el("usb-center").readOnly = !!el("usb-cat").value.trim(); };
+    el("usb-cat-kind").onchange = () => {
+      const kind = el("usb-cat-kind").value;
+      el("usb-cat").disabled = !kind;
+      el("usb-cat").value = kind === "flrig" ? "127.0.0.1:12345" : kind ? "127.0.0.1:4532" : "";
+      el("usb-center").readOnly = !!kind;
+    };
     el("source-form").onsubmit = event => {
       event.preventDefault();
       this.selectSource();
@@ -356,9 +361,11 @@ export class ReceiverSettings {
         catch { throw new Error("Invalid driver settings. Enter valid JSON."); }
         selection = { type: "driver", driver: type, settings, rateHz: number("driver-rate"), centerHz: number("driver-center") };
       } else if (type === "usbAudio") {
-        selection = { type, rateHz: number("usb-rate"), centerHz: number("usb-center"),
-          settings: { device: el("usb-device").value, channel: el("usb-channel").value,
-            swap: el("usb-swap").checked, rigctld: el("usb-cat").value.trim() || null } };
+        const settings = { device: el("usb-device").value, channel: el("usb-channel").value,
+          swap: el("usb-swap").checked };
+        const cat = el("usb-cat-kind").value;
+        if (cat) settings[cat] = el("usb-cat").value.trim();
+        selection = { type, rateHz: number("usb-rate"), centerHz: number("usb-center"), settings };
       } else if (type === "ic7760") {
         selection = { type, port: el("ic7760-port").value.trim(), virtualPort: el("ic7760-virtual-port").value,
           baud: number("ic7760-baud"), address: parseInt(el("ic7760-address").value, 16), pttMethod: "cat",

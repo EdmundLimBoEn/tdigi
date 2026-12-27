@@ -26,7 +26,7 @@ export const TX_TEXT = Object.freeze({
   complete: "Transmission complete",
   bandUnavailable: "Transmit is not allowed on this frequency.",
   invalidSettings: "Invalid transmit settings. Check level, offset, watchdog and device.",
-  invalidPttAddress: "Invalid rigctld address. Use a numeric IP and port.",
+  invalidPttAddress: "Invalid CAT address. Use a numeric IP and port.",
   invalidPttPort: "Invalid PTT serial port.",
 });
 

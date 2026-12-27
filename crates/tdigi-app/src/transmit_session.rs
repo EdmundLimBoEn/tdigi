@@ -84,6 +84,7 @@ struct Request {
 enum PttTarget {
     Tci(tdigi_core::radio::tci::Settings, u64),
     Rigctld(std::net::SocketAddr, u64),
+    Flrig(std::net::SocketAddr, u64),
     Ic7760(Arc<dyn PttProvider>),
     Smartsdr(Arc<dyn PttProvider>, u64),
 }
@@ -259,6 +260,7 @@ impl TxSession {
                 dial_hz,
             ),
             Some(TransmitPtt::Rigctld { address }) => PttTarget::Rigctld(address.parse()?, dial_hz),
+            Some(TransmitPtt::Flrig { address }) => PttTarget::Flrig(address.parse()?, dial_hz),
             Some(TransmitPtt::Smartsdr) => PttTarget::Smartsdr(
                 provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
                 dial_hz,
@@ -386,6 +388,10 @@ impl TxSession {
             PttTarget::Rigctld(address, dial) => (
                 sound_card()?,
                 Arc::new(RigctldPtt::for_dial(address, dial)?),
+            ),
+            PttTarget::Flrig(address, dial) => (
+                sound_card()?,
+                Arc::new(tdigi_core::radio::flrig::FlrigPtt::for_dial(address, dial)?),
             ),
             PttTarget::Ic7760(provider) => (sound_card()?, provider.acquire()?),
         };

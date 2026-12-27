@@ -2025,13 +2025,20 @@ fn multi_kiwi_picker_preserves_one_band_and_requires_shared_slot_opt_in() {
 #[test]
 fn usb_audio_picker_preserves_dial_mapping_and_independent_tx_output() {
     let dir = tempfile::tempdir().unwrap();
-    for channel in ["right", "iq"] {
+    for (channel, cat, address) in [
+        ("right", "rigctld", "127.0.0.1:4532"),
+        ("iq", "rigctld", "127.0.0.1:4532"),
+        ("left", "flrig", "127.0.0.1:12345"),
+    ] {
         let controller = Controller::default();
         let path = dir.path().join(format!("{channel}.json"));
         controller.configure_startup(path.clone());
         controller.0.lock().unwrap().settings.transmit.output_device = "usb-out".into();
-        let selection=serde_json::from_value(serde_json::json!({"type":"usbAudio","rateHz":48000,"centerHz":14075000,
-        "settings":{"device":"usb-in","channel":channel,"swap":channel=="iq","rigctld":"127.0.0.1:4532"}})).unwrap();
+        let selection = serde_json::from_value(
+            serde_json::json!({"type":"usbAudio","rateHz":48000,"centerHz":14075000,
+        "settings":{"device":"usb-in","channel":channel,"swap":channel=="iq",(cat):address}}),
+        )
+        .unwrap();
         controller.select_source(0, selection).unwrap();
         assert_eq!(
             Settings::load(&path, true).unwrap().transmit.output_device,
@@ -2048,7 +2055,7 @@ fn usb_audio_picker_preserves_dial_mapping_and_independent_tx_output() {
         };
         assert_eq!(settings.0["device"], "usb-in");
         assert_eq!(settings.0["swap"], channel == "iq");
-        assert_eq!(settings.0["rigctld"], "127.0.0.1:4532");
+        assert_eq!(settings.0[cat], address);
     }
 }
 

@@ -239,6 +239,8 @@ function render(snapshot) {
   el("tci-tx").hidden = !effective?.tciTransmit || state.phase !== "running";
   if (effective?.readback === "tci") {
     text("config-label", "Following TCI receiver");
+  } else if (effective?.readback === "flrig") {
+    text("config-label", "Following flrig dial and mode");
   } else if (effective?.readback === "rigctld") {
     text("config-label", "Following rigctld dial and mode");
   } else if (effective?.readback === "driver" && selectedPlan) {
