@@ -26,7 +26,7 @@ export const TX_TEXT = Object.freeze({
   complete: "Transmission complete",
   bandUnavailable: "Transmit is not allowed on this frequency.",
   invalidSettings: "Invalid transmit settings. Check level, offset, watchdog and device.",
-  invalidPttAddress: "Invalid rigctld address. Use a numeric IP and port.",
+  invalidPttAddress: "Invalid CAT address. Use a numeric IP and port.",
   invalidPttPort: "Invalid PTT serial port.",
 });
 
@@ -43,7 +43,7 @@ export class TransmitControls {
 
   render(status) {
     this.requestEpoch = status.requestEpoch;
-    this.armed = status.armed && !status.active && status.hotkeyReady;
+    this.armed = status.armed;
     this.pollFast = Boolean(status.armed || status.active || status.watchdogArmed);
     const key = JSON.stringify([status, this.stopError]);
     if (key === this.renderKey) return;
@@ -53,8 +53,10 @@ export class TransmitControls {
         const banner = document.getElementById(id);
         if (banner) banner.hidden = Boolean(status.armed || status.active);
       }
-      const send = document.getElementById("openhpsdr-submit");
-      if (send) send.disabled = !this.armed || this.stopError || this.stopping;
+      const openhpsdrSend = document.getElementById("openhpsdr-submit");
+      if (openhpsdrSend) openhpsdrSend.disabled = !status.armed || !status.hotkeyReady || status.active || this.stopError || this.stopping;
+      const send = document.getElementById("tci-send");
+      if (send) send.disabled = !status.armed || !status.hotkeyReady || status.active;
       const arm = document.getElementById("tx-arm");
       if (arm) arm.disabled = typeof status.requestEpoch !== "string" || !status.hotkeyReady
         || status.active || status.armed;
@@ -81,15 +83,18 @@ export class TransmitControls {
   }
 
   async send(expectedRevision, expectedSessionId, mode, message) {
-    const expectedEpoch = this.requestEpoch;
-    if (!this.armed || this.sending || this.stopping || this.stopError || typeof expectedEpoch !== "string") return;
+    if (!this.armed || !message || this.stopping || this.stopError || this.sending) return;
     this.sending = true;
+    const sequence = ++this.sequence;
     try {
-      const status = await this.invoke("tx_send", { expectedRevision, expectedSessionId, expectedEpoch, mode, message });
-      if (this.requestEpoch === expectedEpoch && !this.stopping) this.render(status);
+      const status = await this.invoke("tx_send", { expectedRevision, expectedSessionId,
+        expectedEpoch: this.requestEpoch, mode, message });
+      if (sequence === this.sequence) this.render(status);
     } catch (_) {
-      await this.refresh();
-      if (this.requestEpoch === expectedEpoch && !this.stopError) this.state.textContent = TX_TEXT.failed;
+      if (sequence === this.sequence) {
+        await this.refresh();
+        if (sequence + 1 === this.sequence && this.armed) this.state.textContent = TX_TEXT.failed;
+      }
     } finally {
       this.sending = false;
     }

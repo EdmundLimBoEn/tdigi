@@ -150,12 +150,20 @@ pub trait PttControl: Send + Sync {
     fn release(&self, deadline: Instant) -> Result<()>;
 }
 
+pub struct RadioTx {
+    pub ptt: Arc<dyn PttControl>,
+    pub audio: Box<dyn TxAudioSink>,
+}
+
 /// Creates a guarded PTT handle for an already-open radio connection.
 pub trait PttProvider: Send + Sync {
     fn acquire_iq(&self, _dial_hz: u64) -> Result<(Arc<dyn PttControl>, Box<dyn TxIqSink>)> {
         Err(crate::transmit::text::PTT_UNAVAILABLE.into())
     }
     fn acquire(&self) -> Result<Arc<dyn PttControl>>;
+    fn acquire_audio(&self, _dial: u64, _samples: &[f32]) -> Result<RadioTx> {
+        Err("Radio audio output unavailable.".into())
+    }
 }
 
 /// A write queues the entire block or returns an error; an error can occur

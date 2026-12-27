@@ -398,7 +398,7 @@ impl Applied {
         Self::from_settings(&settings, cancel).map(Some)
     }
 
-    #[cfg(all(test, feature = "soapy"))]
+    #[cfg(all(test, feature = "soapy", any(target_os = "linux", target_os = "macos")))]
     pub fn persist(&self, path: &std::path::Path) -> Result<(), CommandError> {
         let mut file = tdigi_core::settings::SettingsFile::load(path).map_err(config_error)?;
         let mut settings = file.settings.clone();
@@ -810,7 +810,17 @@ impl Applied {
                 rate,
                 freq_hz,
                 ..
-            } => ("driver", driver.clone(), *rate, *freq_hz, None),
+            } => (
+                "driver",
+                if driver == "smartsdr" {
+                    tdigi_core::radio::smartsdr::MANIFEST.label.into()
+                } else {
+                    driver.clone()
+                },
+                *rate,
+                *freq_hz,
+                None,
+            ),
             Source::Ic7760 {
                 port,
                 rate,
@@ -883,6 +893,7 @@ impl Applied {
             }
         }
         let planned_slices = if source != "usbAudio"
+            && !tdigi_core::radio::smartsdr::is_audio(&self.config.source)
             && self.config.source.is_live()
             && !matches!(
                 self.config.source,

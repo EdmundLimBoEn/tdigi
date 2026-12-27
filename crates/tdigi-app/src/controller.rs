@@ -278,6 +278,7 @@ pub struct Effective {
     source: &'static str,
     config_path: Option<PathBuf>,
     readback: &'static str,
+    tci_transmit: bool,
     timing_source: &'static str,
     gain_db: Option<f64>,
     rate_hz: u32,
@@ -488,6 +489,7 @@ struct Inner {
     monitor: Option<MonitorControl>,
     next_progress: Option<Instant>,
     cancel: Option<Cancel>,
+    tci: Option<tdigi_core::radio::tci::Settings>,
     ptt_provider: Option<Arc<dyn tdigi_core::radio::interfaces::PttProvider>>,
     closing: bool,
     null_audio: bool,
@@ -724,7 +726,7 @@ fn select_runtime(settings: &Settings, plan: Applied) -> Result<(Applied, Settin
     candidate.imported_config = None;
     let dial = plan.requested().dial_hz;
     if plan.config.source.is_live()
-        && !matches!(&plan.config.source, tdigi_core::config::Source::Driver { driver, .. } if driver == "usbAudio")
+        && !matches!(&plan.config.source, tdigi_core::config::Source::Driver { driver, .. } if matches!(driver.as_str(), "usbAudio" | "smartsdr" | "tci"))
         && let Some(meters) = selected_band(&candidate, dial)
     {
         candidate
@@ -770,6 +772,7 @@ fn clock_sync() -> &'static str {
 pub struct TransmitContext {
     pub settings: Settings,
     pub dial_hz: u64,
+    pub tci: Option<tdigi_core::radio::tci::Settings>,
     pub provider: Option<Arc<dyn tdigi_core::radio::interfaces::PttProvider>>,
     pub receiver_cancel: Cancel,
     pub encoder: PathBuf,
@@ -876,10 +879,58 @@ impl Controller {
         Ok(TransmitContext {
             settings: inner.settings.clone(),
             dial_hz: dial as u64,
+            tci: inner.tci,
             provider: inner.ptt_provider.clone(),
             receiver_cancel: cancel,
             encoder,
         })
+    }
+
+    pub fn tci_cat(
+        &self,
+        session_id: u64,
+        frequency: Option<u64>,
+        modulation: Option<String>,
+    ) -> Result<(u64, String), CommandError> {
+        use tdigi_core::radio::{interfaces::RigControl, tci::Client};
+        let unavailable = || {
+            CommandError::new(
+                "TCI",
+                tdigi_core::transmit::text::RECEIVER_UNAVAILABLE,
+                None,
+            )
+        };
+        let (settings, cancel) = {
+            let inner = self.0.lock().unwrap();
+            if inner.closing
+                || inner.state.phase != Phase::Running
+                || inner.state.session_id != session_id
+            {
+                return Err(unavailable());
+            }
+            (
+                inner.tci.ok_or_else(unavailable)?,
+                inner.cancel.clone().ok_or_else(unavailable)?,
+            )
+        };
+        let error = |e: tdigi_core::Error| CommandError::new("TCI", e, None);
+        let mut cat = Client::connect(settings, &cancel).map_err(error)?;
+        if frequency.is_some() || modulation.is_some() {
+            if cat.state().map_err(error)?.ptt != Some(false) || cancel.is_cancelled() {
+                return Err(unavailable());
+            }
+            if let Some(hz) = frequency {
+                cat.set_frequency(hz).map_err(error)?;
+            }
+            if let Some(mode) = modulation {
+                if cancel.is_cancelled() {
+                    return Err(unavailable());
+                }
+                cat.set_mode(&mode).map_err(error)?;
+            }
+        }
+        let state = cat.state().map_err(error)?;
+        Ok((state.frequency_hz, state.mode))
     }
 
     pub fn new(pending_replay: Option<PathBuf>) -> Self {
@@ -1635,6 +1686,7 @@ impl Controller {
             };
             let cancel = Cancel::new();
             inner.cancel = Some(cancel.clone());
+            inner.tci = None;
             inner.ptt_provider = None;
             inner.reporter.clear_session();
             inner.wsjtx.end_session();
@@ -1734,6 +1786,7 @@ impl Controller {
             if let Some(cancel) = inner.cancel.take() {
                 cancel.cancel();
             }
+            inner.tci = None;
             inner.ptt_provider = None;
             inner.pending_band = None;
             inner.state.retuning = false;
@@ -1792,6 +1845,7 @@ impl Controller {
                 }
             }
         }
+        let tci = tdigi_core::radio::tci::Settings::from_source(&plan.config.source).ok();
         let ptt_provider = source.ptt_provider();
         let mut requested = plan.requested();
         let info = source.info();
@@ -1807,8 +1861,17 @@ impl Controller {
             } else {
                 "fileUtc"
             },
+            tci_transmit: tci.is_some() && {
+                let inner = self.0.lock().unwrap();
+                inner.settings.transmit.enabled
+                    && inner.settings.transmit.ptt == Some(tdigi_core::settings::TransmitPtt::Tci)
+            },
             readback: match requested.source {
-                _ if source.tracks_dial() => "rigctld",
+                _ if tci.is_some() => "tci",
+                _ if source.tracks_dial() => {
+                    tdigi_core::radio::registry::usb_audio::cat_name(&plan.config.source)
+                        .unwrap_or("driver")
+                }
                 "soapy" => "driver",
                 "file" => "fileMetadata",
                 _ => "requested",
@@ -1864,6 +1927,7 @@ impl Controller {
             inner.wsjtx.begin_session(requested.source != "file");
             inner.progress = Some(session.progress());
             inner.monitor = Some(control.clone());
+            inner.tci = tci;
             inner.ptt_provider = ptt_provider;
             inner.decoder_resource = resource.to_owned();
             inner.decoder_fallback = fallback.map(Path::to_owned);
@@ -1945,7 +2009,7 @@ impl Controller {
                             .state
                             .effective
                             .as_ref()
-                            .is_some_and(|e| e.readback == "rigctld")
+                            .is_some_and(|e| matches!(e.readback, "rigctld" | "flrig" | "tci"))
                         {
                             let state = &mut inner.state;
                             let center = outcome.info.rf_center_hz;
@@ -2144,6 +2208,7 @@ impl Controller {
                 source: "webSdr",
                 config_path: plan.path.clone(),
                 timing_source: "hostArrivalUtc",
+                tci_transmit: false,
                 readback: "requested",
                 gain_db: None,
                 rate_hz: requested.rate_hz,
@@ -2637,6 +2702,7 @@ mod tests {
             inner.state.effective = Some(Effective {
                 source: "ic7760",
                 config_path: None,
+                tci_transmit: false,
                 readback: "driver",
                 timing_source: "hostArrivalUtc",
                 gain_db: None,

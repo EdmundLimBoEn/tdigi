@@ -5,6 +5,7 @@ use serde::Serialize;
 pub mod audio;
 #[cfg(feature = "audio-input")]
 pub mod audio_input;
+pub mod flrig;
 pub mod ic705;
 pub mod ic7760;
 pub mod icom;
@@ -14,6 +15,8 @@ pub mod multichannel;
 pub mod registry;
 pub mod rigctld;
 pub mod serial;
+pub mod smartsdr;
+pub mod tci;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -185,3 +185,18 @@ test("OpenHPSDR Send consumes the observed arm and ignores repeat clicks", async
   await send();
   assert.deepEqual(sent, [["tx_send", { expectedRevision: 8, expectedSessionId: 12, expectedEpoch: "8", mode: "FT8", message: "CQ K0EDL" }]]);
 });
+
+test("TCI send requires an arm and uses the current session and one-shot epoch", async () => {
+  const calls = [];
+  const controls = new TransmitControls(async (command, request) => {
+    calls.push([command, request]);
+    return { active: true, armed: false, requestEpoch: "13" };
+  }, {}, {}, []);
+  const send = () => controls.send(2, 8, "FT8", "CQ K0EDL EM12");
+  await send();
+  controls.render({ armed: true, requestEpoch: "12" });
+  await send();
+  await send();
+  assert.deepEqual(calls, [["tx_send", { expectedRevision: 2, expectedSessionId: 8,
+    expectedEpoch: "12", mode: "FT8", message: "CQ K0EDL EM12" }]]);
+});

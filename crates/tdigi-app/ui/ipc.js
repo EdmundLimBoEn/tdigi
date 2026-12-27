@@ -49,6 +49,12 @@ el("openhpsdr-send").onsubmit = async event => {
   const mode = plan?.slices.find(slice => ["FT8", "FT4"].includes(slice.mode) && slice.offsetHz === 0)?.mode;
   if (plan?.source !== "openhpsdr" || !mode) return;
   await tx.send(state.configRevision, state.sessionId, mode, el("openhpsdr-message").value.trim());
+  };
+
+el("tci-send").onclick = async () => {
+  if (!state?.effective?.tciTransmit || state.phase !== "running") return;
+  const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
+  if (mode) await tx.send(state.configRevision, state.sessionId, mode, el("tci-message").value.trim());
 };
 
 async function pollTx() {
@@ -243,7 +249,12 @@ function render(snapshot) {
   text("receiver-status", status.join(" · "));
   el("receiver-status").title = el("receiver-status").textContent;
   const isLive = plan && plan.source !== "file" && plan.live !== false;
-  if (effective?.readback === "rigctld") {
+  el("tci-tx").hidden = !effective?.tciTransmit || state.phase !== "running";
+  if (effective?.readback === "tci") {
+    text("config-label", "Following TCI receiver");
+  } else if (effective?.readback === "flrig") {
+    text("config-label", "Following flrig dial and mode");
+  } else if (effective?.readback === "rigctld") {
     text("config-label", "Following rigctld dial and mode");
   } else if (effective?.readback === "driver" && selectedPlan) {
     text("config-label", "Device readback shown above. Requested " + mhz(selectedPlan.centerHz) +

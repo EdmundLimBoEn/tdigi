@@ -463,6 +463,36 @@ async fn select_source(
 }
 
 #[tauri::command]
+async fn tci_cat(
+    app: AppHandle,
+    controller: State<'_, Controller>,
+    session_id: u64,
+    frequency: Option<u64>,
+    modulation: Option<String>,
+) -> Result<(u64, String), CommandError> {
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "audio-output")]
+        let tx = app.try_state::<transmit_session::TxSession>();
+        #[cfg(feature = "audio-output")]
+        let _guard = tx.as_deref().map(receiver_start_guard).transpose()?;
+        #[cfg(feature = "audio-output")]
+        if tx.as_ref().is_some_and(|session| session.status().armed) {
+            return Err(CommandError::new(
+                "Transmit",
+                tdigi_core::transmit::text::BUSY,
+                None,
+            ));
+        }
+        #[cfg(not(feature = "audio-output"))]
+        let _ = app;
+        controller.tci_cat(session_id, frequency, modulation)
+    })
+    .await
+    .map_err(|e| CommandError::new("Worker", e, None))?
+}
+
+#[tauri::command]
 fn set_receiver(
     app: AppHandle,
     controller: State<'_, Controller>,
@@ -1131,6 +1161,7 @@ fn main() {
             list_serial_ports,
             list_audio_inputs,
             select_source,
+            tci_cat,
             set_receiver,
             set_listen,
             set_scope_view,

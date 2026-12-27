@@ -1,5 +1,9 @@
 # New or changed user-facing strings
 
+## Windows receiver scan
+
+When the native runtime is missing or incompatible, show “TDIGI could not load SoapySDR 0.8. Repair the Windows installation or set SOAPY_SDR_ROOT to a compatible 64-bit installation and restart TDIGI.”
+
 ## Transmit controls
 
 Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core/src/transmit/text.rs` and `TX_TEXT` in `crates/tdigi-app/ui/transmit.js`.
@@ -33,7 +37,7 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core
 | `tx.complete` | Transmission complete | The transmission completed and PTT was released. |
 | `tx.band_unavailable` | Transmit is not allowed on this frequency. | Dial or offset is outside the allowed transmit band, or the IC-7760 dial moved. |
 | `tx.invalid_settings` | Invalid transmit settings. Check level, offset, watchdog and device. | Transmit audio level, offset, watchdog, or device identifier is invalid. |
-| `tx.invalid_ptt_address` | Invalid rigctld address. Use a numeric IP and port. | The rigctld PTT address is not a numeric socket address. |
+| `tx.invalid_ptt_address` | Invalid CAT address. Use a numeric IP and port. | The CAT PTT address is not a numeric socket address. |
 | `tx.invalid_ptt_port` | Invalid PTT serial port. | The serial PTT port is empty or contains invalid text. |
 
 ## WSJT-X UDP output
@@ -117,6 +121,20 @@ Working wording for review. The control adapter is available to core callers.
 | `civ.write` | CI-V could not send the complete command. Reconnect and try again. |
 | `civ.busy` | CI-V input is still busy. Reconnect and try again. |
 | `civ.ambiguous` | Ambiguous CI-V response. Reconnect before sending another command. |
+
+## flrig CAT and PTT
+
+| Context | Working English |
+| --- | --- |
+| Desktop tracking | Following flrig dial and mode |
+| CLI option | Follow the flrig dial and sideband (default 127.0.0.1:12345) |
+| CLI tracking | USB audio {rate} Hz, flrig, offset={offset:+} Hz · flrig: {dial} Hz {sideband} · flrig: {dial} Hz |
+| Settings | Choose either rigctld or flrig for dial tracking. · Invalid flrig settings. Check the address, port and timeout. |
+| Probe | No radio connected. Check flrig and enable XML-RPC. |
+| Transport | Connection failed. Check the flrig address and port. · flrig timed out. Check the connection. |
+| Protocol | Invalid flrig response. Check the XML-RPC server. · flrig HTTP request failed. Check the XML-RPC port. · flrig rejected the XML-RPC command. |
+| Readback | flrig did not confirm the requested frequency. · flrig did not confirm split mode. · flrig did not confirm PTT. |
+| Capability | Power control is unavailable through flrig. |
 
 ## rigctld CAT adapter
 
@@ -860,9 +878,9 @@ Working English placeholders for the new advanced settings, decode headings, too
 | --- | --- |
 | Picker | USB audio / stereo IQ · Audio input · System default · Refresh inputs |
 | Channels | Input channels · Mono · Left · Right · Mix left and right · Stereo IQ (I left, Q right) · Swap I and Q |
-| Tuning | Sample rate (Hz) · Radio dial (Hz) · Follow rigctld dial and mode (optional) · 127.0.0.1:4532 |
+| Tuning | Sample rate (Hz) · Radio dial (Hz) · Follow dial and mode · Manual · Hamlib rigctld · flrig XML-RPC · CAT address (IP:port) · 127.0.0.1:4532 · 127.0.0.1:12345 |
 | Status | USB audio · Stereo IQ · Following rigctld dial and mode |
-| Validation | Check the audio input, channel and rigctld address (IP:port). |
+| Validation | Check the audio input, channel and CAT address (IP:port). |
 | Validation | Choose an input, a positive dial frequency and a valid CAT port. |
 | Validation | Swap requires stereo IQ. |
 | Device | Input needs {needed} channel(s) at {rate} Hz. Choose another rate or device. |
@@ -871,6 +889,54 @@ Working English placeholders for the new advanced settings, decode headings, too
 | CAT | Invalid radio frequency. |
 | CLI | List CPAL capture device IDs and names. · CPAL input ID from tdigi audio-inputs (default: system input) · Follow the rigctld dial and sideband |
 | CLI | rtl_tcp options cannot be combined with USB audio · Audio input options require --source usb_audio |
+
+## FlexRadio SmartSDR
+
+Working English for the desktop picker, CLI and radio errors.
+
+- FlexRadio SmartSDR (experimental)
+- Driver settings example `{"address":"192.168.1.20:4992","channel":1}`
+- Listen for SmartSDR LAN broadcasts for five seconds
+- SmartSDR slice index (default 0)
+- SmartSDR DAX channel (default 1)
+- Receive DAX audio instead of panadapter IQ
+- Set the SmartSDR slice mode when opening DAX audio
+- Bind to a SmartSDR GUI client ID
+- FlexRadio options require `--source smartsdr`
+- Choose only SmartSDR options for this source.
+- Check the SmartSDR address, slice, DAX channel, mode and rate.
+- SmartSDR tuning or DAX routing changed. Check the radio and restart capture.
+- SmartSDR packet loss. Restart capture.
+- Invalid SmartSDR packet. Check the DAX stream and sample rate.
+- Invalid SmartSDR reply. Reconnect to the radio.
+- SmartSDR disconnected. Check the radio and network.
+- SmartSDR timed out. Check the radio and network.
+- SmartSDR rejected the command ({code}). Check radio settings.
+- SmartSDR transmit unavailable. Check the TX slice, dial, DAX and interlock.
+- SmartSDR audio stopped or late. Check the radio.
+- Radio audio output unavailable.
+
+## TCI radio
+
+| Context | English text |
+| --- | --- |
+| Picker and readback | TCI (ExpertSDR / Thetis) · Following TCI receiver |
+| Desktop manual transmission | TCI message · Send once |
+| Driver settings | Check the TCI IP address, port, stream and sample rate. |
+| Initialization | Invalid TCI response. Check the server and receiver number. |
+| Stream | Invalid TCI stream. Check the sample rate and format. |
+| Disconnect | TCI disconnected. Check the radio and reconnect. |
+| Packet counter | TCI packet lost. Restart the stream. |
+| Audio | Select USB, LSB, DIGU, DIGL or CW for TCI audio. |
+| CAT | Unsupported TCI mode. · TCI power control is unavailable. |
+| TX | TCI transmit unavailable. Check the dial, USB or DIGU mode, split, XIT and TX permission. |
+| Stop | TCI transmission stopped. · TCI release not confirmed. Check PTT on the radio. |
+| CLI options | TCI options require `--source tci` · TCI cannot use USB or rtl_tcp options |
+| CLI transmission | Confirm authorization with `--licensed`. · Check the TCI transmit profile, station call and band. · Select a TCI source. · Check PTT on the radio. · TCI transmission scheduled. Press Ctrl+C to stop. |
+| CLI commands | Read TCI state or change VFO A and modulation. · Send one scheduled FT8 or FT4 message with an enabled TCI profile. |
+| CLI help | Zero-based TCI receiver (default 0). · Your local TDIGI settings with TCI PTT enabled. · Expected VFO A in Hz. The radio must already be tuned. · Confirm your licence covers this transmission and arm one message. |
+| Desktop CAT | TCI radio control · VFO A (Hz) · Radio mode · Keep current mode · Apply to radio · Read radio |
+| CLI summary | TDIGI — FT8/FT4/CW monitoring and manual TCI transmit |
 
 ## OpenHPSDR
 

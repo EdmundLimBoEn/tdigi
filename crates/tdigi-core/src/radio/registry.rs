@@ -11,6 +11,7 @@ const INVALID_DRIVER: &str = "Invalid driver settings. Check the receiver config
 
 mod loopback;
 pub mod openhpsdr;
+mod tci;
 pub mod usb_audio;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -135,6 +136,12 @@ const DRIVERS: &[Driver] = &[
     loopback::DRIVER,
     openhpsdr::DRIVER,
     usb_audio::DRIVER,
+    tci::DRIVER,
+    Driver {
+        manifest: super::smartsdr::MANIFEST,
+        open: super::smartsdr::open,
+        validate: Some(super::smartsdr::validate),
+    },
     Driver {
         manifest: Manifest {
             id: "ic7760",
@@ -163,7 +170,12 @@ pub fn manifests() -> impl Iterator<Item = &'static Manifest> {
 
 /// Control adapters do not supply IQ and are listed separately from sources.
 pub fn control_manifests() -> impl Iterator<Item = &'static Manifest> {
-    [&super::rigctld::MANIFEST, &super::ic705::MANIFEST].into_iter()
+    [
+        &super::rigctld::MANIFEST,
+        &super::flrig::MANIFEST,
+        &super::ic705::MANIFEST,
+    ]
+    .into_iter()
 }
 
 pub fn enabled_source_types() -> Vec<&'static str> {
@@ -451,7 +463,10 @@ mod tests {
         assert!(
             entries
                 .iter()
-                .filter(|m| !matches!(m.id, "ic7760" | "usbAudio" | "openhpsdr"))
+                .filter(|m| !matches!(
+                    m.id,
+                    "ic7760" | "usbAudio" | "tci" | "smartsdr" | "openhpsdr"
+                ))
                 .all(|m| m.rx_iq && !m.tx_iq && !m.tx_audio && !m.cat && m.ptt_kinds.is_empty())
         );
     }

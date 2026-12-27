@@ -66,7 +66,23 @@ export class ReceiverSettings {
       this.pollTimer = null;
       el("settings").focus();
     });
-    el("kind").onchange = () => this.refresh();
+    const tci = write => this.perform(async () => {
+      const sessionId = this.getState().sessionId;
+      const [hz, mode] = await this.invoke("tci_cat", {
+        sessionId, frequency: write && el("tci-frequency").value ? number("tci-frequency") : null,
+        modulation: write && el("tci-modulation").value || null,
+      });
+      if (this.getState()?.sessionId === sessionId) el("tci-state").textContent = hz + " Hz · " + mode;
+    });
+    el("tci-read").onclick = () => tci(false);
+    el("tci-cat").onsubmit = event => { event.preventDefault(); void tci(true); };
+    el("kind").onchange = () => {
+      const settings = el("driver-settings");
+      if (el("kind").value === "tci" && !settings.value.trim()) {
+        settings.value = JSON.stringify({ endpoint: "127.0.0.1:50001", receiver: 0, stream: "iq" });
+      }
+      this.refresh();
+    };
     this.webSdrEndpoint = el("websdr-url").value.trim();
     this.webSdrConsent = null;
     this.webSdrLayout = "";
@@ -101,7 +117,12 @@ export class ReceiverSettings {
       el("usb-swap").disabled = el("usb-channel").value !== "iq";
       if (el("usb-swap").disabled) el("usb-swap").checked = false;
     };
-    el("usb-cat").oninput = () => { el("usb-center").readOnly = !!el("usb-cat").value.trim(); };
+    el("usb-cat-kind").onchange = () => {
+      const kind = el("usb-cat-kind").value;
+      el("usb-cat").disabled = !kind;
+      el("usb-cat").value = kind === "flrig" ? "127.0.0.1:12345" : kind ? "127.0.0.1:4532" : "";
+      el("usb-center").readOnly = !!kind;
+    };
     el("source-form").onsubmit = event => {
       event.preventDefault();
       this.selectSource();
@@ -231,10 +252,18 @@ export class ReceiverSettings {
     const blocked = !state || receiving || commandPending || this.busy;
     const kind = el("kind").value;
     const native = state?.enabledSourceTypes.includes("soapy");
+    el("tci-cat").hidden = state?.effective?.readback !== "tci" || state?.phase !== "running";
+    el("tci-read").disabled = el("tci-apply").disabled = this.busy || commandPending;
+    if (this.tciSession !== state?.sessionId) {
+      this.tciSession = state?.sessionId;
+      el("tci-state").textContent = el("tci-frequency").value = el("tci-modulation").value = "";
+    }
     el("settings").disabled = !state || this.busy;
     el("soapy-unavailable").hidden = native || kind !== "soapy";
     el("kind").disabled = this.busy;
     el("openhpsdr-hint").hidden = kind !== "openhpsdr";
+    el("driver-settings").placeholder = kind === "smartsdr"
+      ? '{"address":"192.168.1.20:4992","channel":1}' : "";
     const generic = this.sourceManifests.some(manifest => manifest.id === kind && manifest.genericSettings);
     for (const fields of el("source-form").querySelectorAll("[data-source-kind]")) {
       fields.hidden = fields.dataset.sourceKind !== (generic ? "driver" : kind);
@@ -333,9 +362,11 @@ export class ReceiverSettings {
         catch { throw new Error("Invalid driver settings. Enter valid JSON."); }
         selection = { type: "driver", driver: type, settings, rateHz: number("driver-rate"), centerHz: number("driver-center") };
       } else if (type === "usbAudio") {
-        selection = { type, rateHz: number("usb-rate"), centerHz: number("usb-center"),
-          settings: { device: el("usb-device").value, channel: el("usb-channel").value,
-            swap: el("usb-swap").checked, rigctld: el("usb-cat").value.trim() || null } };
+        const settings = { device: el("usb-device").value, channel: el("usb-channel").value,
+          swap: el("usb-swap").checked };
+        const cat = el("usb-cat-kind").value;
+        if (cat) settings[cat] = el("usb-cat").value.trim();
+        selection = { type, rateHz: number("usb-rate"), centerHz: number("usb-center"), settings };
       } else if (type === "ic7760") {
         selection = { type, port: el("ic7760-port").value.trim(), virtualPort: el("ic7760-virtual-port").value,
           baud: number("ic7760-baud"), address: parseInt(el("ic7760-address").value, 16), pttMethod: "cat",
