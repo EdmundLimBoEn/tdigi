@@ -35,15 +35,11 @@ const feed = new Feed(mode => {
 const kiwiSlices = new KiwiSlices(el("kiwi-slices"));
 const listener = new ListenControls(scope, invoke, () => state, render);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
+el("tx-arm").disabled = true;
 el("tx-arm").onclick = async () => {
-  if (!state || !window.confirm(TX_TEXT.licenceConfirmation)) return;
+  if (!state) return;
   const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
-  if (!mode) return;
-  try {
-    tx.render(await invoke("tx_arm", {expectedRevision: state.configRevision, mode, licensed: true}));
-  } catch (_) {
-    el("tx-state").textContent = TX_TEXT.armRequired;
-  }
+  if (mode) await tx.arm(state.configRevision, state.sessionId, mode, () => window.confirm(TX_TEXT.licenceConfirmation));
 };
 
 async function pollTx() {
@@ -58,11 +54,14 @@ async function refreshAwards() {
   const request = ++awardRequest;
   const eligible = records.filter(record => record.parsedMessage?.sender || record.call);
   const queries = eligible.map(record => awardQuery(record, bands));
+  if (!queries.length) return;
+  const newest = eligible.at(-1).sequence;
+  const current = () => request === awardRequest && records[0]?.sequence <= newest;
   try {
     const matches = await invoke("lookup_awards", {queries});
-    if (request === awardRequest) feed.setAwards(new Map(eligible.map((record, i) => [record.sequence, matches[i]])));
+    if (current()) feed.setAwards(new Map(eligible.map((record, i) => [record.sequence, matches[i]])));
   } catch (_) {
-    if (request === awardRequest) feed.setAwards(new Map());
+    if (current()) feed.setAwards(new Map());
   }
 }
 
@@ -97,6 +96,7 @@ function showError(error) {
 
 const mhz = hz => groupedFreq(hz);
 const formatRate = rate => rate.toLocaleString() + " S/s";
+const formatSliceCounts = entries => entries.map(([slice, count]) => `${slice} ${count.toLocaleString()}`).join("; ");
 function formatGain(gain) {
   if (gain === "auto") return "Auto";
   if (gain === "driverDefault") return "Driver default";
@@ -179,7 +179,7 @@ function render(snapshot) {
   if (state?.sessionId !== snapshot.sessionId) {
     records = [];
     recordWatermark = 0;
-
+    awardRequest++;
   }
   const previousRevision = state?.configRevision;
   state = snapshot;
@@ -213,7 +213,7 @@ function render(snapshot) {
   text("rate", plan ? formatRate(plan.rateHz) : "—");
   const gain = formatGain(selectedPlan?.gain);
   text("gain", effective?.gainDb == null ? gain : (selectedPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
-  const sourceNames = { file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760" };
+  const sourceNames = { usbIq: "Stereo IQ", usbAudio: "USB audio", file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760" };
   const sourceName = plan => plan?.source === "driver" ? plan.label : sourceNames[plan?.source];
   const label = selectedPlan ? sourceName(selectedPlan) + (selectedPlan.source === "driver" ? "" : " · " + selectedPlan.label) : "Choose a source in Settings.";
   const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== (state.planRevision ?? state.configRevision)
@@ -222,10 +222,17 @@ function render(snapshot) {
   text("source", selectedPlan ? (selectedPlan.source === "soapy" ? shortDevice : sourceName(selectedPlan)) : label);
   el("source").title = label + next;
   const receiver = selectedPlan?.source === "soapy" ? shortDevice : plan && sourceName(plan);
-  text("receiver-status", [receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s", plan ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent, ...(state.decodingPaused && state.phase === "running" ? ["Requested settings"] : [])].join(" · "));
+  const status = [receiver ?? "No source", plan ? formatRate(plan.rateHz) : "— S/s",
+    plan ? "Center " + mhz(plan.centerHz) : "Center —", el("gain").textContent];
+  if (state.decodingPaused && state.phase === "running") status.push("Requested settings");
+  const failed = Object.entries(state.counters?.slotsFailedBySlice ?? {}).filter(([, count]) => count > 0);
+  if (failed.length) status.unshift("Failed slots: " + formatSliceCounts(failed));
+  text("receiver-status", status.join(" · "));
   el("receiver-status").title = el("receiver-status").textContent;
   const isLive = plan && plan.source !== "file" && plan.live !== false;
-  if (effective?.readback === "driver" && selectedPlan) {
+  if (effective?.readback === "rigctld") {
+    text("config-label", "Following rigctld dial and mode");
+  } else if (effective?.readback === "driver" && selectedPlan) {
     text("config-label", "Device readback shown above. Requested " + mhz(selectedPlan.centerHz) +
       " center · " + formatRate(selectedPlan.rateHz) + " · " + gain + " gain.");
   } else if (plan?.source === "file") {
@@ -245,8 +252,7 @@ function render(snapshot) {
   const digitalDrops = Object.entries(state.counters?.digitalEventsDropped ?? {}).filter(([, count]) => count > 0);
   const drops = [...cwDrops, ...digitalDrops, ...Object.entries(state.counters?.audioBlocksDroppedBySlice ?? {}).filter(([, count]) => count > 0).map(([slice, count]) => [slice + " audio blocks", count]), ...Object.entries(state.counters?.textEventsDropped ?? {}).filter(([, count]) => count > 0)];
   el("cw-drops").hidden = !drops.length;
-  text("cw-drops", drops.length ? "Dropped live data: " + drops.map(([slice, count]) =>
-    `${slice} ${count.toLocaleString()}`).join("; ") : "");
+  text("cw-drops", drops.length ? "Dropped live data: " + formatSliceCounts(drops) : "");
   updateControls();
   showError(state.lastError);
   if (!state.retuning && state.phase !== "starting") void flushBand();
@@ -284,7 +290,8 @@ function decodeDelta(delta) {
   recordWatermark = fresh.at(-1).sequence;
   records = records.concat(fresh).slice(-500);
   feed.render(records, state);
-  void refreshAwards();
+  // A stream of text must not supersede an in-flight lookup for a digital row.
+  if (fresh.some(record => awardQuery(record, bands)?.call)) void refreshAwards();
   observe();
 }
 

@@ -1,8 +1,8 @@
 # TDIGI
 
-TDIGI is a multi-decoder amateur radio desktop app intended to grow into a contesting station. It is receive-only (SWL) in v1. Its local IQ core takes wideband IQ from an SDR, `rtl_tcp`, or a recorded file, splits it into narrow USB audio slices, and collects FT8, FT4, CW, JS8Call, RTTY, PSK31 and Olivia decodes.
+TDIGI is a multi-decoder amateur radio desktop app intended to grow into a contesting station. Reception is enabled by default. Its local IQ core takes wideband IQ from an SDR, `rtl_tcp`, or a recorded file, splits it into narrow USB audio slices, and collects FT8, FT4, CW, JS8Call, RTTY, PSK31 and Olivia decodes.
 
-**v1 has no transmit code paths.** No PTT, no CAT-TX, no TX audio, no decoder TX APIs.
+See [USB audio and stereo IQ](docs/RIGCTLD.md#usb-audio-and-stereo-iq) for sound-card RX, CAT tracking and separate desktop transmit audio settings.
 
 - Extensibility and later milestones: [`docs/ROADMAP.md`](docs/ROADMAP.md)
 - Current product spec: [`docs/SPEC.md`](docs/SPEC.md)
