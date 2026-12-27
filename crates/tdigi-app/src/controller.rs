@@ -1791,7 +1791,10 @@ impl Controller {
                 "fileUtc"
             },
             readback: match requested.source {
-                _ if source.tracks_dial() => "rigctld",
+                _ if source.tracks_dial() => {
+                    tdigi_core::radio::registry::usb_audio::cat_name(&plan.config.source)
+                        .unwrap_or("driver")
+                }
                 "soapy" => "driver",
                 "file" => "fileMetadata",
                 _ => "requested",
@@ -1928,7 +1931,7 @@ impl Controller {
                             .state
                             .effective
                             .as_ref()
-                            .is_some_and(|e| e.readback == "rigctld")
+                            .is_some_and(|e| matches!(e.readback, "rigctld" | "flrig"))
                         {
                             let state = &mut inner.state;
                             let center = outcome.info.rf_center_hz;

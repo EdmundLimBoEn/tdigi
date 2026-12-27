@@ -146,8 +146,10 @@
         <input id="usb-rate" type="number" min="12000" max="3200000" step="50" value="48000" required>
         <label for="usb-center">Radio dial (Hz)</label>
         <input id="usb-center" type="number" min="1" value="14074000" required>
-        <label for="usb-cat">Follow rigctld dial and mode (optional)</label>
-        <input id="usb-cat" type="text" spellcheck="false" placeholder="127.0.0.1:4532">
+        <label for="usb-cat-kind">Follow dial and mode</label>
+        <select id="usb-cat-kind"><option value="">Manual</option><option value="rigctld">Hamlib rigctld</option><option value="flrig">flrig XML-RPC</option></select>
+        <label for="usb-cat">CAT address (IP:port)</label>
+        <input id="usb-cat" disabled required type="text" spellcheck="false">
       </fieldset>
       <fieldset id="ic7760-fields" data-source-kind="ic7760" hidden disabled>
         <p>Set USB SEND to OFF on the radio before connecting.</p>

@@ -161,7 +161,12 @@ pub fn manifests() -> impl Iterator<Item = &'static Manifest> {
 
 /// Control adapters do not supply IQ and are listed separately from sources.
 pub fn control_manifests() -> impl Iterator<Item = &'static Manifest> {
-    [&super::rigctld::MANIFEST, &super::ic705::MANIFEST].into_iter()
+    [
+        &super::rigctld::MANIFEST,
+        &super::flrig::MANIFEST,
+        &super::ic705::MANIFEST,
+    ]
+    .into_iter()
 }
 
 pub fn enabled_source_types() -> Vec<&'static str> {

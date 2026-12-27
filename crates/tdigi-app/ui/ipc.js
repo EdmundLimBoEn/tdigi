@@ -230,7 +230,9 @@ function render(snapshot) {
   text("receiver-status", status.join(" · "));
   el("receiver-status").title = el("receiver-status").textContent;
   const isLive = plan && plan.source !== "file" && plan.live !== false;
-  if (effective?.readback === "rigctld") {
+  if (effective?.readback === "flrig") {
+    text("config-label", "Following flrig dial and mode");
+  } else if (effective?.readback === "rigctld") {
     text("config-label", "Following rigctld dial and mode");
   } else if (effective?.readback === "driver" && selectedPlan) {
     text("config-label", "Device readback shown above. Requested " + mhz(selectedPlan.centerHz) +

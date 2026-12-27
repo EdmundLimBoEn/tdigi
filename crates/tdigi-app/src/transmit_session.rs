@@ -83,6 +83,7 @@ struct Request {
 
 enum PttTarget {
     Rigctld(std::net::SocketAddr, u64),
+    Flrig(std::net::SocketAddr, u64),
     Ic7760(Arc<dyn PttProvider>),
 }
 
@@ -247,6 +248,7 @@ impl TxSession {
         }
         let ptt = match &settings.transmit.ptt {
             Some(TransmitPtt::Rigctld { address }) => PttTarget::Rigctld(address.parse()?, dial_hz),
+            Some(TransmitPtt::Flrig { address }) => PttTarget::Flrig(address.parse()?, dial_hz),
             Some(TransmitPtt::Ic7760) => {
                 PttTarget::Ic7760(provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?)
             }
@@ -352,6 +354,9 @@ impl TxSession {
         }
         let ptt: Arc<dyn PttControl> = match ptt {
             PttTarget::Rigctld(address, dial) => Arc::new(RigctldPtt::for_dial(address, dial)?),
+            PttTarget::Flrig(address, dial) => {
+                Arc::new(tdigi_core::radio::flrig::FlrigPtt::for_dial(address, dial)?)
+            }
             PttTarget::Ic7760(provider) => provider.acquire()?,
         };
         {

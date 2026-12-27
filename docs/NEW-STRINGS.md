@@ -33,7 +33,7 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core
 | `tx.complete` | Transmission complete | The transmission completed and PTT was released. |
 | `tx.band_unavailable` | Transmit is not allowed on this frequency. | Dial or offset is outside the allowed transmit band, or the IC-7760 dial moved. |
 | `tx.invalid_settings` | Invalid transmit settings. Check level, offset, watchdog and device. | Transmit audio level, offset, watchdog, or device identifier is invalid. |
-| `tx.invalid_ptt_address` | Invalid rigctld address. Use a numeric IP and port. | The rigctld PTT address is not a numeric socket address. |
+| `tx.invalid_ptt_address` | Invalid CAT address. Use a numeric IP and port. | The CAT PTT address is not a numeric socket address. |
 | `tx.invalid_ptt_port` | Invalid PTT serial port. | The serial PTT port is empty or contains invalid text. |
 
 ## WSJT-X UDP output
@@ -117,6 +117,20 @@ Working wording for review. The control adapter is available to core callers.
 | `civ.write` | CI-V could not send the complete command. Reconnect and try again. |
 | `civ.busy` | CI-V input is still busy. Reconnect and try again. |
 | `civ.ambiguous` | Ambiguous CI-V response. Reconnect before sending another command. |
+
+## flrig CAT and PTT
+
+| Context | Working English |
+| --- | --- |
+| Desktop tracking | Following flrig dial and mode |
+| CLI option | Follow the flrig dial and sideband (default 127.0.0.1:12345) |
+| CLI tracking | USB audio {rate} Hz, flrig, offset={offset:+} Hz · flrig: {dial} Hz {sideband} · flrig: {dial} Hz |
+| Settings | Choose either rigctld or flrig for dial tracking. · Invalid flrig settings. Check the address, port and timeout. |
+| Probe | No radio connected. Check flrig and enable XML-RPC. |
+| Transport | Connection failed. Check the flrig address and port. · flrig timed out. Check the connection. |
+| Protocol | Invalid flrig response. Check the XML-RPC server. · flrig HTTP request failed. Check the XML-RPC port. · flrig rejected the XML-RPC command. |
+| Readback | flrig did not confirm the requested frequency. · flrig did not confirm split mode. · flrig did not confirm PTT. |
+| Capability | Power control is unavailable through flrig. |
 
 ## rigctld CAT adapter
 
@@ -860,9 +874,9 @@ Working English placeholders for the new advanced settings, decode headings, too
 | --- | --- |
 | Picker | USB audio / stereo IQ · Audio input · System default · Refresh inputs |
 | Channels | Input channels · Mono · Left · Right · Mix left and right · Stereo IQ (I left, Q right) · Swap I and Q |
-| Tuning | Sample rate (Hz) · Radio dial (Hz) · Follow rigctld dial and mode (optional) · 127.0.0.1:4532 |
+| Tuning | Sample rate (Hz) · Radio dial (Hz) · Follow dial and mode · Manual · Hamlib rigctld · flrig XML-RPC · CAT address (IP:port) · 127.0.0.1:4532 · 127.0.0.1:12345 |
 | Status | USB audio · Stereo IQ · Following rigctld dial and mode |
-| Validation | Check the audio input, channel and rigctld address (IP:port). |
+| Validation | Check the audio input, channel and CAT address (IP:port). |
 | Validation | Choose an input, a positive dial frequency and a valid CAT port. |
 | Validation | Swap requires stereo IQ. |
 | Device | Input needs {needed} channel(s) at {rate} Hz. Choose another rate or device. |

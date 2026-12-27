@@ -9,5 +9,6 @@ source:
     channel: iq
     swap: false
     # rigctld: "127.0.0.1:4532"
+    # flrig: "127.0.0.1:12345"
 slices:
   - {name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}

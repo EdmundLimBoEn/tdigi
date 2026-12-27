@@ -52,8 +52,8 @@ TDIGI currently receives IQ from files, `rtl_tcp`, KiwiSDR, Web-888, and SoapySD
 | [KiwiSDR](https://github.com/jks-prv/Beagle_SDR_GPS) | WebSocket `SND` RX I/Q. Standard rates include 12, 20.25 and 24 ksample/s, depending on firmware. See [protocol research](WEBSDR.md#kiwisdr). | RX only; WebSocket tuning, no CAT/PTT. | TDIGI's [KiwiIqSource](../crates/tdigi-core/src/source/kiwi.rs) is GPL-3.0-or-later; server licence is KIWI. One I/Q channel, no wideband or camping. L/W builds include the source; live FT8 and FT4 verified on KiwiSDR v1.902. | Server has multiple independent user channels; TDIGI deliberately uses one socket with multiple local slices per session. Do not infer permission to consume multiple slots. |
 | [Web-888](https://github.com/RaspSDR/server) | Kiwi-compatible WebSocket `SND` RX I/Q. Server configurations advertise 12, 24, 36 or 48 ksample/s; actual rate can vary with firmware. See [protocol research](WEBSDR.md#web-888). | RX only in TDIGI; WebSocket tuning. Hardware CAT **UNVERIFIED**. | Same TDIGI `KiwiIqSource`, GPL-3.0-or-later; server licence **UNVERIFIED**, see [licence notes](WEBSDR.md#licences). L/W builds include the source; public receiver testing pending. P1: validate the existing input with Web-888 firmware. | Server has multiple receiver slots; TDIGI uses one socket with multiple local slices per session. Slot count is firmware-dependent. |
 | [SoapySDR](https://github.com/pothosware/SoapySDR/wiki) | Plugin API for USB or remote SDRs. RX I/Q and rate depend on device and module. | Some modules expose TX I/Q; API is not CAT or PTT for conventional audio rigs. | S; L/W/M library, each device plugin and its dependencies installed separately. P0: TDIGI enables RX in Linux packages; Windows packaged support and other builds require verification. | Depends on hardware, RX channels, shared LOs and span; Soapy alone does not guarantee independent bands. |
-| [Hamlib / rigctld](https://github.com/Hamlib/Hamlib) | Serial, USB serial or TCP control; released rigctld interface provides control, not a general sample path. [Rigctld protocol](https://github.com/Hamlib/Hamlib/wiki/Documentation). | CAT/PTT where supported, requires separate audio or I/Q path. | CAT adapter built and tested against mocks and Hamlib 4.5.5's dummy rig. Not connected to the desktop or tested with radio hardware. [Details](RIGCTLD.md). | CAT alone cannot decode. Unreleased Hamlib 5 network streaming is model-dependent; [network guide](https://github.com/Hamlib/Hamlib/blob/master/rigs/icom/ICOM.md) documents stereo dual-receiver audio. |
-| [flrig](https://github.com/w1hkj/flrig) | XML-RPC over TCP to a separately running rig controller; no I/Q or sample rate. [Server source](https://github.com/w1hkj/flrig/blob/master/src/server/xml_server.cxx). | CAT/PTT where model supports it, separate audio path required. | F; L/W/M application candidate, actual platform builds **UNVERIFIED**. P2: useful existing station integration after rigctld. | Control only; multi-band decode needs separate sample paths. |
+| [Hamlib / rigctld](https://github.com/Hamlib/Hamlib) | Serial, USB serial or TCP control; released rigctld interface provides control, not a general sample path. [Rigctld protocol](https://github.com/Hamlib/Hamlib/wiki/Documentation). | CAT/PTT where supported, requires separate audio or I/Q path. | CAT adapter built and tested against mocks and Hamlib 4.5.5's dummy rig. Desktop and CLI USB audio tracking, plus desktop PTT. Hardware tests pending. [Details](RIGCTLD.md). | CAT alone cannot decode. Unreleased Hamlib 5 network streaming is model-dependent; [network guide](https://github.com/Hamlib/Hamlib/blob/master/rigs/icom/ICOM.md) documents stereo dual-receiver audio. |
+| [flrig](https://github.com/w1hkj/flrig) | XML-RPC over TCP to a separately running rig controller; no I/Q or sample rate. [Server source](https://github.com/w1hkj/flrig/blob/master/src/server/xml_server.cxx). | CAT/PTT where model supports it, separate audio path required. | F; [flrig CAT and PTT](#flrig-cat-and-ptt) implemented with mock tests. Live daemon and hardware tests pending. | Control only; multi-band decode needs separate sample paths. |
 | [TCI](https://github.com/ExpertSDR3/TCI) | WebSocket over TCP; optional RX I/Q and audio. Exact rates and features depend on server/version. | TX audio and CAT-like control; TX I/Q support **UNVERIFIED**. ExpertSDR3 is a server; [Thetis](https://github.com/ramdor/Thetis) also describes TCI I/Q/audio. | TCI spec, T application; L/W/M client implementation candidate; server OS varies. P2: reusable network interface; negotiate capability rather than assume parity. | Receiver count, independent frequencies and per-stream support **UNVERIFIED** for each TCI server. |
 
 ## Libraries and licence audit
@@ -78,6 +78,32 @@ The licence conclusions below concern the identified files and versions, not eve
 GPL-2.0-only code cannot be incorporated into a GPL-3.0-or-later combined work; GPL-2.0-or-later permits choosing GPL-3. The presence of a GPL-2 licence text alone does not establish either grant. Independent programs communicating over a protocol require a separate combination analysis; a subprocess or dynamic load is not an automatic legal exemption.
 
 For SDRplay, a user-installed SDK behind a separately installed Soapy module is a possible operational arrangement. It does **not** by itself establish that distributing a GPL executable designed to load that module and proprietary SDK is compliant, or that TDIGI's free-dependencies policy permits it. Do not bundle the SDK or advertise distribution clearance without checking its actual terms and the complete linkage/distribution arrangement. A truly independent service over a documented protocol is another design to evaluate, not an automatic exemption.
+
+## flrig CAT and PTT
+
+Start flrig separately, connect the radio and enable XML-RPC. Keep the unencrypted endpoint on loopback or a trusted network. In the desktop **USB audio / stereo IQ** picker choose **flrig XML-RPC** under **Follow dial and mode**. The default is `127.0.0.1:12345`. Enter a numeric IP and port to change it. Select the [sound card and channel](RIGCTLD.md#usb-audio-and-stereo-iq) separately.
+
+The receive-only CLI accepts either form below. For YAML, enable just one of the two CAT settings in [the example](../examples/usb-audio-iq.yaml).
+
+```sh
+tdigi m1 live --source usb_audio --channel mono --flrig
+tdigi m1 live --source usb_audio --channel iq --rate 48000 --flrig 127.0.0.1:12345
+```
+
+Tracking reads the active VFO and mode every half second. It follows USB and LSB, including USB-D and LSB-D, without retuning the radio. Unsupported modes or lost CAT stop reception. The core adapter can also set frequency, mode and split with readback. flrig may report a fallback frequency offline, so TDIGI checks for a connected transceiver with `rig.get_xcvr`. See [flrig's XML-RPC methods](https://github.com/w1hkj/flrig/blob/master/src/server/xml_server.cxx).
+
+Desktop transmit has independent audio output and PTT settings. For flrig, set the following in the existing transmit section, using the same endpoint as RX. Omitting the address uses the default. Selecting CAT for RX alone never enables transmission.
+
+```yaml
+transmit:
+  ptt:
+    kind: flrig
+    address: "127.0.0.1:12345"
+```
+
+Use a duplex audio device and zero decoder offset. Before keying, TDIGI checks that split is off and the dial matches the planned transmission. A missing or invalid split reply blocks keying. Key and release require PTT readback. Release sends PTT off before checking the connection. These calls share an operation deadline but cannot lock the radio against other changes. A timed-out command may have reached the radio. Check the radio directly if release is unconfirmed and use a hardware transmit timeout.
+
+The client uses `httparse` and `roxmltree` (both MIT OR Apache-2.0). TDIGI neither links nor distributes flrig. Tests use a loopback HTTP server. Live flrig, audio routing and radio hardware remain unverified.
 
 ## IC-705 native control
 
@@ -197,7 +223,7 @@ fn read_dial(port: &str, baud: u32) -> tdigi_core::Result<u64> {
 
 1. **P0: IC-7760.** Deliver and test Edmund's radio first, using a modular CAT/PTT adapter and separate audio input/output. Prove receive, then guarded transmit. Resolve the dedicated I/Q driver separately; [radio-specific research](radios/IC-7760.md) covers its alternatives and open questions.
 2. **P0/P1:** Finish testing existing Soapy RX across RTL-SDR and Airspy. Add TX I/Q as a separate capability only after the audio/PTT design and radio-independent TX controls are proven.
-3. **P1:** Test IC-7300 and IC-705 USB audio plus CI-V, then Yaesu and Kenwood through the same rigctld interface. Offer flrig later for stations already using it.
+3. **P1:** Test IC-7300 and IC-705 USB audio plus CI-V, then Yaesu and Kenwood through the same rigctld interface. Verify flrig dial tracking and PTT with a live station.
 4. **P1/P2:** Implement HL2 protocol 1 receive first, then guarded TX I/Q. Add ANAN protocol 1/2 only after checking firmware-specific behavior. Consider TCI and Flex network streams with testers.
 5. **P2/P3:** Investigate IC-7610 USB I/Q separately from audio CAT. Resolve driver and licence questions before implementation. Fill K4, Xiegu and SDRplay gaps from primary documentation before scheduling them. Test the existing KiwiSDR and Web-888 inputs with real receivers.
 
