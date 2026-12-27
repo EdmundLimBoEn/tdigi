@@ -130,6 +130,25 @@
         <label for="websdr-opt-in"><input id="websdr-opt-in" type="checkbox"> Connect to these receivers and share my station callsign if set</label>
         <p>One connection can decode several modes. Choose Listen on an inactive mode to move the receiver.</p>
       </fieldset>
+      <fieldset data-source-kind="usbAudio" hidden disabled>
+        <legend>USB audio / stereo IQ</legend>
+        <label for="usb-device">Audio input</label>
+        <select id="usb-device"><option value="default">System default</option></select>
+        <button id="usb-scan" type="button">Refresh inputs</button>
+        <label for="usb-channel">Input channels</label>
+        <select id="usb-channel">
+          <option value="mono">Mono</option><option value="left">Left</option>
+          <option value="right">Right</option><option value="mix">Mix left and right</option>
+          <option value="iq">Stereo IQ (I left, Q right)</option>
+        </select>
+        <label><input type="checkbox" id="usb-swap" disabled> Swap I and Q</label>
+        <label for="usb-rate">Sample rate (Hz)</label>
+        <input id="usb-rate" type="number" min="12000" max="3200000" step="50" value="48000" required>
+        <label for="usb-center">Radio dial (Hz)</label>
+        <input id="usb-center" type="number" min="1" value="14074000" required>
+        <label for="usb-cat">Follow rigctld dial and mode (optional)</label>
+        <input id="usb-cat" type="text" spellcheck="false" placeholder="127.0.0.1:4532">
+      </fieldset>
       <fieldset id="ic7760-fields" data-source-kind="ic7760" hidden disabled>
         <p>Set USB SEND to OFF on the radio before connecting.</p>
         <label for="ic7760-port">Serial port</label>
@@ -246,7 +265,7 @@
       <div class="fields">
         <div><label for="wsjtx-host">Server address</label><input id="wsjtx-host" type="text" maxlength="45" spellcheck="false" autocomplete="off"></div>
         <div><label for="wsjtx-port">Port</label><input id="wsjtx-port" type="number" min="1" max="65535" step="1"></div>
-        <div><label for="wsjtx-client-id">Client ID</label><input id="wsjtx-client-id" type="text" maxlength="32" spellcheck="false" autocomplete="off"></div>
+        <div><label for="wsjtx-client-id">Client ID</label><input id="wsjtx-client-id" type="text" spellcheck="false" autocomplete="off"></div>
         <div><label for="wsjtx-ttl">Multicast TTL</label><input id="wsjtx-ttl" type="number" min="1" max="255" step="1"></div>
       </div>
       <dl class="settings-status">
@@ -260,7 +279,8 @@
       <h3>QRZ Logbook</h3>
       <p>A QRZ subscription with Logbook API access is required.</p>
       <label for="qrz-key">Logbook API key</label>
-      <input id="qrz-key" type="password" autocomplete="off" spellcheck="false" maxlength="256">
+      <!-- Keep an extra character so Save can detect an overlong key. -->
+      <input id="qrz-key" type="password" autocomplete="off" spellcheck="false" maxlength="257">
       <button type="button" id="qrz-save">Save key</button>
       <button type="button" id="qrz-delete">Delete key</button>
       <button type="button" id="qrz-sync">Sync logbook</button>

@@ -10,7 +10,7 @@ name = "tdigi"
 path = "src/main.rs"
 
 [dependencies]
-tdigi-core = { path = "../tdigi-core" }
+tdigi-core = { path = "../tdigi-core", features = ["audio-input"] }
 clap = { version = "4.6", features = ["derive"] }
 time.workspace = true
 ctrlc = "3"

@@ -1,6 +1,6 @@
 use super::{
     GapKind, IqBlock, IqSource, ReadOutcome, SourceInfo, block_samples, make_block, take_first,
-    validate_rate,
+    validate_iq_sample, validate_rate,
 };
 use crate::{
     Cancel, Cancelled, Result,
@@ -251,6 +251,9 @@ fn no_receivers_message(modules: &[ModuleStatus]) -> Option<String> {
 
 /// Why a scan that found no devices came up empty, if the cause is the setup.
 pub fn explain_empty_scan() -> Option<String> {
+    if !runtime_available() {
+        return Some(MISSING_RUNTIME.into());
+    }
     no_receivers_message(&module_statuses())
 }
 
@@ -340,9 +343,17 @@ impl Diagnostics {
     }
 }
 
-fn scan(mut args: Args, cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
+fn scan(filter: Option<(&str, &str)>, cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
     check_cancel(cancel)?;
     ensure_runtime()?;
+    // Even dropping an empty Args calls into the weak-linked library on macOS.
+    let mut args = Args::new();
+    if let Some((driver, serial)) = filter {
+        args.set("driver", driver);
+        if driver != "rtlsdr" && !serial.is_empty() {
+            args.set("serial", serial);
+        }
+    }
     args.set("soapy_remote_no_deeper", "");
     let devices = soapysdr::enumerate(args)?;
     check_cancel(cancel)?;
@@ -364,19 +375,14 @@ fn scan(mut args: Args, cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
 }
 
 pub fn enumerate(cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
-    scan(Args::new(), cancel)
+    scan(None, cancel)
 }
 
 fn scan_driver(driver: &str, serial: &str, cancel: &Cancel) -> Result<Vec<DeviceDescriptor>> {
     if !local_soapy_driver(driver) || serial.contains('\0') {
         return Err("unsupported Soapy driver or invalid serial".into());
     }
-    let mut args = Args::new();
-    args.set("driver", driver);
-    if driver != "rtlsdr" && !serial.is_empty() {
-        args.set("serial", serial);
-    }
-    Ok(scan(args, cancel)?
+    Ok(scan(Some((driver, serial)), cancel)?
         .into_iter()
         .filter(|device| device.driver == driver && (serial.is_empty() || device.serial == serial))
         .collect())
@@ -798,6 +804,13 @@ impl SoapySource {
         check_cancel(cancel)?;
         Ok(source)
     }
+
+    fn check_idle(&self) -> Result<()> {
+        if self.last_progress.elapsed() >= IDLE_TIMEOUT {
+            return Err("Soapy RX idle for 5 seconds without valid IQ".into());
+        }
+        Ok(())
+    }
 }
 
 fn tune_rf(
@@ -974,9 +987,7 @@ impl IqSource for SoapySource {
             if cancel.is_cancelled() {
                 return Ok(ReadOutcome::End);
             }
-            if self.last_progress.elapsed() >= IDLE_TIMEOUT {
-                return Err("Soapy RX idle for 5 seconds without valid IQ".into());
-            }
+            self.check_idle()?;
             let read = self
                 .stream
                 .as_mut()
@@ -987,15 +998,10 @@ impl IqSource for SoapySource {
             }
             let (kind, missing_samples) = match read {
                 Ok(samples) if samples.is_empty() => continue,
-                Ok(samples)
-                    if samples
-                        .iter()
-                        .any(|s| !s.re.is_finite() || !s.im.is_finite()) =>
-                {
+                Ok(samples) if samples.iter().try_for_each(validate_iq_sample).is_err() => {
                     (GapKind::Corruption, Some(samples.len() as u64))
                 }
                 Ok(mut samples) => {
-                    self.last_progress = Instant::now();
                     if self.settling_remaining >= samples.len() {
                         self.settling_remaining -= samples.len();
                         continue;
@@ -1005,11 +1011,14 @@ impl IqSource for SoapySource {
                         self.settling_remaining = 0;
                     }
                     if self.next_index == 0 {
+                        // Even after an exact discard, the first retained read can return late.
+                        self.check_idle()?;
                         let ns =
                             samples.len() as i64 * 1_000_000_000 / i64::from(self.info.rate_hz);
                         self.info.start_utc =
                             OffsetDateTime::now_utc() - time::Duration::nanoseconds(ns);
                     }
+                    self.last_progress = Instant::now();
                     return Ok(ReadOutcome::Block(make_block(
                         &mut self.next_index,
                         samples,
@@ -1022,6 +1031,7 @@ impl IqSource for SoapySource {
                     _ => return Err(err.into()),
                 },
             };
+            self.check_idle()?;
             self.next_index = 0;
             return Ok(ReadOutcome::Gap {
                 kind,
