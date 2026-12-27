@@ -53,10 +53,11 @@ export const WSJTX_DEFAULTS = Object.freeze({ enabled:false, host:"127.0.0.1", p
 export function wsjtxCandidate({ enabled, host, port, clientId, ttl }) {
   const portNumber = Number(port), ttlNumber = Number(ttl);
   host = host.trim();
-  clientId = clientId.trim();
+  // Qt consumes an initial byte-order mark. Keep interior and trailing U+FEFF.
+  clientId = clientId.replace(/^[\p{White_Space}\uFEFF]+|(\P{White_Space})\p{White_Space}+$/gu, "$1");
   if (!host) return [null, ["wsjtx-host", "Enter a numeric IP address"]];
   if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) return [null, ["wsjtx-port", "Port must be 1 to 65535"]];
-  if (!clientId || clientId.length > 32) return [null, ["wsjtx-client-id", "Client ID must be 1 to 32 characters"]];
+  if (!/^[^\p{Cc}\p{Cs}]{1,32}$/u.test(clientId)) return [null, ["wsjtx-client-id", "Client ID must be 1 to 32 characters"]];
   if (!Number.isInteger(ttlNumber) || ttlNumber < 1 || ttlNumber > 255) return [null, ["wsjtx-ttl", "Multicast TTL must be 1 to 255"]];
   return [{ enabled: Boolean(enabled), host, port: portNumber, client_id: clientId, multicast_ttl: ttlNumber }, null];
 }
@@ -388,8 +389,14 @@ export class StationPreferences {
     if (grid && !validGrid(grid)) this.invalid("my-grid","Invalid locator");
     Object.assign(next.station,{call,grid,iaru_region:Number(value("iaru-region")),antenna:value("station-antenna")});
     next.decode.depth = value("decode-depth");
-    next.decode.hidden_modes = modeChoices.filter((_, index) => !el("mode-visible-" + index).checked);
-    if (next.decode.hidden_modes.length === modeChoices.length) this.invalid("mode-visible-0", "Keep at least one decoder mode visible");
+    const hidden = modeChoices.filter((_, index) => !el("mode-visible-" + index).checked);
+    if (hidden.length === modeChoices.length) this.invalid("mode-visible-0", "Keep at least one decoder mode visible");
+    // The controller compares the ordered list, including imported variants without checkboxes.
+    const saved = next.decode.hidden_modes ?? [];
+    next.decode.hidden_modes = [
+      ...saved.filter(mode => !modeChoices.includes(mode) || hidden.includes(mode)),
+      ...hidden.filter(mode => !saved.includes(mode)),
+    ];
     next.decode.columns = Object.fromEntries(Object.keys(columnChoices).map(name => [name, el("column-" + name).checked]));
     next.audio.listen_output = value("audio-output");
     next.working_frequencies = [...this.frequencyDrafts.values()].map(row => {
@@ -424,6 +431,16 @@ export class StationPreferences {
       try {
         this.accept(await this.invoke("apply_settings",{expectedRevision:this.revision,settings}),true);
       } catch (error) {
+        // Revocation takes effect before validation. Keep the draft editable
+        // without rebasing an old opt-in or obscuring the original field error.
+        if (this.draft.reporting.psk_reporter.enabled && !settings.reporting.psk_reporter.enabled) {
+          const latest = await this.refresh().catch(() => null);
+          if (latest && latest === this.snapshot && latest.revision === this.revision + 1 &&
+              !latest.settings.reporting.psk_reporter.enabled) {
+            this.rebase(latest);
+            el("reporting-enabled").checked = false;
+          }
+        }
         const field = String(error.field ?? "");
         if (field === "wsjtx_udp") this.invalid(wsjtxErrorControl(error.message), error.message);
         const input = field.includes("grid") ? "my-grid" : field.includes("call") ? "my-call" :

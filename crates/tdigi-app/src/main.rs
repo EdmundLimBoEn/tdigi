@@ -196,21 +196,30 @@ fn tx_arm(
     app: AppHandle,
     controller: State<'_, Controller>,
     expected_revision: u64,
+    expected_session_id: u64,
+    expected_epoch: String,
     mode: tdigi_core::decoder::Mode,
     licensed: bool,
 ) -> Result<serde_json::Value, String> {
     #[cfg(feature = "audio-output")]
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
-        let _configuration = tx.configuration_guard();
-        let epoch = tx.stop_epoch();
+        let (_configuration, epoch) = tx.request_guard(&expected_epoch)?;
         let context = controller
-            .transmit_context(expected_revision, mode)
+            .transmit_context(expected_revision, expected_session_id, mode)
             .map_err(|error| error.message)?;
         tx.arm(&context.settings, licensed, epoch)
             .map_err(|error| error.to_string())?;
         return Ok(serde_json::to_value(tx.status()).expect("transmit status is serializable"));
     }
-    let _ = (app, controller, expected_revision, mode, licensed);
+    let _ = (
+        app,
+        controller,
+        expected_revision,
+        expected_session_id,
+        expected_epoch,
+        mode,
+        licensed,
+    );
     Err(tdigi_core::transmit::text::HOTKEY_UNAVAILABLE.into())
 }
 
@@ -219,15 +228,16 @@ fn tx_send(
     app: AppHandle,
     controller: State<'_, Controller>,
     expected_revision: u64,
+    expected_session_id: u64,
+    expected_epoch: String,
     mode: tdigi_core::decoder::Mode,
     message: String,
 ) -> Result<serde_json::Value, String> {
     #[cfg(feature = "audio-output")]
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
-        let _configuration = tx.configuration_guard();
-        let epoch = tx.stop_epoch();
+        let (_configuration, epoch) = tx.request_guard(&expected_epoch)?;
         let context = controller
-            .transmit_context(expected_revision, mode)
+            .transmit_context(expected_revision, expected_session_id, mode)
             .map_err(|error| error.message)?;
         tx.queue(context, mode, &message, epoch).map_err(|error| {
             let text = error.to_string();
@@ -239,8 +249,67 @@ fn tx_send(
         })?;
         return Ok(serde_json::to_value(tx.status()).expect("transmit status is serializable"));
     }
-    let _ = (app, controller, expected_revision, mode, message);
+    let _ = (
+        app,
+        controller,
+        expected_revision,
+        expected_session_id,
+        expected_epoch,
+        mode,
+        message,
+    );
     Err(tdigi_core::transmit::text::HOTKEY_UNAVAILABLE.into())
+}
+
+#[cfg(feature = "audio-output")]
+fn stop_transmit(tx: &transmit_session::TxSession) -> Result<(), CommandError> {
+    let status = tx.status();
+    if status.active || status.armed {
+        tx.stop().map_err(|_| {
+            CommandError::new(
+                "Transmit",
+                tdigi_core::transmit::text::RELEASE_UNCONFIRMED,
+                None,
+            )
+        })?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "audio-output")]
+fn stop_receiver(
+    tx: &transmit_session::TxSession,
+    controller: &Controller,
+    session_id: u64,
+) -> Result<Status, CommandError> {
+    let _configuration = tx.configuration_guard();
+    let current = controller.status();
+    if current.session_id != session_id {
+        return Ok(current);
+    }
+    // Attempt release first, but even an unconfirmed output must not keep
+    // receiving or admitting new reports after the operator pressed Stop.
+    let release = stop_transmit(tx);
+    let status = controller.stop(session_id);
+    release.map(|()| status)
+}
+
+#[cfg(feature = "audio-output")]
+fn receiver_start_guard(
+    tx: &transmit_session::TxSession,
+) -> Result<std::sync::MutexGuard<'_, ()>, CommandError> {
+    use tdigi_core::transmit::text;
+    let guard = tx.configuration_guard();
+    let status = tx.status();
+    if status.active {
+        let message = if status.state == text::RELEASE_UNCONFIRMED {
+            status.state
+        } else {
+            text::BUSY
+        };
+        return Err(CommandError::new("Transmit", message, None));
+    }
+    Ok(guard)
 }
 
 fn with_tx_quiesced<T>(
@@ -250,15 +319,7 @@ fn with_tx_quiesced<T>(
     #[cfg(feature = "audio-output")]
     if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
         let _configuration = tx.configuration_guard();
-        if tx.status().active || tx.status().armed {
-            tx.stop().map_err(|_| {
-                CommandError::new(
-                    "Transmit",
-                    tdigi_core::transmit::text::RELEASE_UNCONFIRMED,
-                    None,
-                )
-            })?;
-        }
+        stop_transmit(&tx)?;
         return operation();
     }
     let _ = app;
@@ -322,6 +383,12 @@ async fn view_ready(
     app: AppHandle,
     controller: State<'_, Controller>,
 ) -> Result<Status, CommandError> {
+    #[cfg(feature = "audio-output")]
+    if let Some(tx) = app.try_state::<transmit_session::TxSession>()
+        && tx.status().active
+    {
+        return Ok(controller.status());
+    }
     if let Some(path) = controller.take_replay() {
         return controller.start(path, None, resource_dir(&app)?, true);
     }
@@ -339,6 +406,10 @@ fn start(
     expected_revision: u64,
     fallback: Option<PathBuf>,
 ) -> Result<Status, CommandError> {
+    #[cfg(feature = "audio-output")]
+    let tx = app.try_state::<transmit_session::TxSession>();
+    #[cfg(feature = "audio-output")]
+    let _configuration = tx.as_deref().map(receiver_start_guard).transpose()?;
     controller.start_selected(expected_revision, fallback, resource_dir(&app)?)
 }
 
@@ -359,36 +430,19 @@ async fn list_sources(controller: State<'_, Controller>) -> Result<picker::Scan,
 
 #[tauri::command]
 fn list_serial_ports() -> Vec<String> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut ports: Vec<_> = std::fs::read_dir("/dev")
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| entry.path().into_os_string().into_string().ok())
-            .filter(|path| path.starts_with("/dev/cu."))
-            .collect();
-        ports.sort();
-        ports
-    }
-    #[cfg(not(target_os = "macos"))]
-    Vec::new()
+    tdigi_core::radio::serial::ports().unwrap_or_default()
 }
 
 #[tauri::command]
 async fn list_audio_inputs() -> Result<Vec<(String, String)>, CommandError> {
-    tauri::async_runtime::spawn_blocking(|| {
-        #[cfg(feature = "audio-output")]
-        {
-            tdigi_core::radio::audio_input::devices()
-        }
-        #[cfg(not(feature = "audio-output"))]
-        {
-            Vec::new()
-        }
-    })
-    .await
-    .map_err(|e| CommandError::new("Worker", e, None))
+    #[cfg(feature = "audio-output")]
+    {
+        tauri::async_runtime::spawn_blocking(picker::list_audio_inputs)
+            .await
+            .map_err(|e| CommandError::new("Worker", e, None))?
+    }
+    #[cfg(not(feature = "audio-output"))]
+    Ok(Vec::new())
 }
 
 #[tauri::command]
@@ -538,7 +592,12 @@ fn stop(
     controller: State<'_, Controller>,
     session_id: u64,
 ) -> Result<Status, CommandError> {
-    with_tx_quiesced(&app, || Ok(controller.stop(session_id)))
+    #[cfg(feature = "audio-output")]
+    if let Some(tx) = app.try_state::<transmit_session::TxSession>() {
+        return stop_receiver(&tx, &controller, session_id);
+    }
+    let _ = app;
+    Ok(controller.stop(session_id))
 }
 
 #[derive(Serialize)]

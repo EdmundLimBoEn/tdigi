@@ -36,6 +36,7 @@ jobs:
           echo "TDIGI_JT9=$(command -v jt9)" >> "$GITHUB_ENV"
           echo "TDIGI_FT8SIM=$(command -v ft8sim)" >> "$GITHUB_ENV"
       - run: node --experimental-default-type=module --test crates/tdigi-app/tests/*.test.mjs
+      - run: python3 scripts/check-cancellation.py
       - run: python3 packaging/notices.py --check
       - run: python3 -B packaging/ws/test_fetch.py
       - run: cargo fmt --all --check

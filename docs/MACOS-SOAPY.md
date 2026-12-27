@@ -27,6 +27,6 @@ It prints the SoapySDR library version, the plugin folders it searches, whether 
 
 ## CI checks
 
-`.github/workflows/macos.yml` builds the app with the `soapy` feature on an Apple Silicon runner, then checks the packaged, signed app: libSoapySDR is weakly linked; the signed entitlements include library validation off; `--soapy-diagnostics` loads a test plugin and Homebrew's RTL-SDR plugin under Hardened Runtime; and with libSoapySDR moved away the app still starts and prints the install hint.
+`.github/workflows/macos.yml` builds the app with the `soapy` feature on an Apple Silicon runner, then checks the packaged, signed app: libSoapySDR is weakly linked; the signed entitlements include library validation off; `--soapy-diagnostics` loads a test plugin and Homebrew's RTL-SDR plugin under Hardened Runtime; and with libSoapySDR moved away the app still starts and prints the install hint. With the same library missing, the desktop test binary also checks startup detection, saved receiver lookup, manual scanning, cancellation and the explanation for an empty scan.
 
 Not covered by CI: a real receiver, USB access from the signed app, and Intel Macs (TDIGI's macOS build is Apple Silicon only).

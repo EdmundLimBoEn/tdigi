@@ -6,7 +6,7 @@ use crate::{
     },
 };
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     net::{SocketAddr, TcpStream},
     sync::{
         Mutex, MutexGuard, TryLockError,
@@ -22,6 +22,13 @@ pub struct RigctldPtt {
     generation: AtomicU64,
     operation: Mutex<()>,
     expected_dial: Option<u64>,
+}
+
+fn remaining(deadline: Instant) -> io::Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "PTT control timed out"))
 }
 
 impl RigctldPtt {
@@ -54,31 +61,29 @@ impl RigctldPtt {
         }
     }
 
-    fn reply(&self, request: &[u8], deadline: Instant) -> Result<Vec<u8>> {
-        let remaining = || {
-            deadline
-                .checked_duration_since(Instant::now())
-                .filter(|d| !d.is_zero())
-                .ok_or("PTT control timed out")
-        };
-        let mut socket = TcpStream::connect_timeout(&self.address, remaining()?)?;
+    fn request(socket: &mut TcpStream, request: &[u8], deadline: Instant) -> Result<()> {
         let mut written = 0;
         while written < request.len() {
-            socket.set_write_timeout(Some(remaining()?))?;
+            socket.set_write_timeout(Some(remaining(deadline)?))?;
             let n = socket.write(&request[written..])?;
             if n == 0 {
                 return Err("PTT control closed during write".into());
             }
             written += n;
         }
+        Ok(())
+    }
+
+    fn read_line(socket: &mut TcpStream, deadline: Instant) -> Result<Vec<u8>> {
         let mut reply = Vec::with_capacity(64);
         while reply.len() < 64 {
-            socket.set_read_timeout(Some(remaining()?))?;
+            socket.set_read_timeout(Some(remaining(deadline)?))?;
             let mut byte = [0];
             if socket.read(&mut byte)? == 0 {
                 return Err("PTT control closed during reply".into());
             }
             if byte[0] == b'\n' {
+                remaining(deadline)?;
                 if reply.last() == Some(&b'\r') {
                     reply.pop();
                 }
@@ -89,21 +94,80 @@ impl RigctldPtt {
         Err("PTT control reply too long".into())
     }
 
-    fn transmit_offset_clear(&self, deadline: Instant) -> Result<bool> {
-        // XIT activation and its stored Hz value are independent. Some backends
-        // expose only the value, which is sufficient when it is exactly zero.
-        match self.reply(b"u XIT\n", deadline)?.as_slice() {
-            b"0" => Ok(true),
-            b"1" | b"RPRT -1" | b"RPRT -4" | b"RPRT -11" => {
-                Ok(self.reply(b"z\n", deadline)? == b"0")
-            }
-            _ => Ok(false),
+    // End every extended reply at RPRT and check the command label. A
+    // delayed line from a split query cannot stand in for a dial reading.
+    fn at_dial(socket: &mut TcpStream, dial: u64, deadline: Instant) -> Result<bool> {
+        Self::request(socket, b"+s\n", deadline)?;
+        if Self::read_line(socket, deadline)? != b"get_split_vfo:"
+            || Self::read_line(socket, deadline)? != b"Split: 0"
+        {
+            return Ok(false);
         }
+        let line = Self::read_line(socket, deadline)?;
+        let Some(vfo) = line.strip_prefix(b"TX VFO: ") else {
+            return Ok(false);
+        };
+        if !Self::known_vfo(vfo) || Self::read_line(socket, deadline)? != b"RPRT 0" {
+            return Ok(false);
+        }
+
+        Self::request(socket, b"+f\n", deadline)?;
+        Ok(Self::read_line(socket, deadline)? == b"get_freq:"
+            && Self::read_line(socket, deadline)? == format!("Frequency: {dial}").as_bytes()
+            && Self::read_line(socket, deadline)? == b"RPRT 0")
     }
 
-    fn command(&self, key: bool, deadline: Instant) -> Result<()> {
-        let request = if key { b"T 1\n" } else { b"T 0\n" };
-        if self.reply(request, deadline)? == b"RPRT 0" {
+    fn transmit_offset_clear(socket: &mut TcpStream, deadline: Instant) -> Result<bool> {
+        // XIT activation and its stored Hz value are independent. Some backends
+        // expose only the value, which is sufficient when it is exactly zero.
+        Self::request(socket, b"+u XIT\n", deadline)?;
+        if Self::read_line(socket, deadline)? != b"get_func: XIT" {
+            return Ok(false);
+        }
+        match Self::read_line(socket, deadline)?.as_slice() {
+            b"0" => return Ok(Self::read_line(socket, deadline)? == b"RPRT 0"),
+            b"1" if Self::read_line(socket, deadline)? == b"RPRT 0" => {}
+            b"RPRT -1" | b"RPRT -4" | b"RPRT -11" => {}
+            _ => return Ok(false),
+        }
+        Self::request(socket, b"+z\n", deadline)?;
+        Ok(Self::read_line(socket, deadline)? == b"get_xit:"
+            && Self::read_line(socket, deadline)? == b"XIT: 0"
+            && Self::read_line(socket, deadline)? == b"RPRT 0")
+    }
+
+    fn known_vfo(vfo: &[u8]) -> bool {
+        // Hamlib's rig_strvfo vocabulary excludes truncated names and bare numbers.
+        matches!(
+            vfo,
+            b"VFOA"
+                | b"VFOB"
+                | b"VFOC"
+                | b"currVFO"
+                | b"MEM"
+                | b"VFO"
+                | b"TX"
+                | b"RX"
+                | b"Main"
+                | b"MainA"
+                | b"MainB"
+                | b"MainC"
+                | b"Sub"
+                | b"SubA"
+                | b"SubB"
+                | b"SubC"
+                | b"None"
+                | b"otherVFO"
+                | b"AllVFOs"
+        )
+    }
+
+    fn command(socket: &mut TcpStream, request: &[u8], deadline: Instant) -> Result<()> {
+        Self::request(socket, request, deadline)?;
+        if request == b"+T 1\n" && Self::read_line(socket, deadline)? != b"set_ptt: 1" {
+            return Err("PTT control rejected command".into());
+        }
+        if Self::read_line(socket, deadline)? == b"RPRT 0" {
             Ok(())
         } else {
             Err("PTT control rejected command".into())
@@ -128,20 +192,21 @@ impl PttControl for RigctldPtt {
         {
             return Err("PTT key superseded".into());
         }
-        if let Some(expected) = self.expected_dial {
-            let split = self.reply(b"s\n", deadline)?;
-            let frequency = self.reply(b"f\n", deadline)?;
-            if split != b"0"
-                || std::str::from_utf8(&frequency)?.parse::<u64>()? != expected
-                || !self.transmit_offset_clear(deadline)?
+        let mut socket = TcpStream::connect_timeout(&self.address, remaining(deadline)?)?;
+        let request: &[u8] = if let Some(expected) = self.expected_dial {
+            if !Self::at_dial(&mut socket, expected, deadline)?
+                || !Self::transmit_offset_clear(&mut socket, deadline)?
             {
                 return Err(crate::transmit::text::BAND_UNAVAILABLE.into());
             }
-        }
+            b"+T 1\n"
+        } else {
+            b"T 1\n"
+        };
         if permit.generation != self.generation.load(Ordering::Acquire) {
             return Err("PTT key superseded".into());
         }
-        self.command(true, deadline)?;
+        Self::command(&mut socket, request, deadline)?;
         if permit.generation != self.generation.load(Ordering::Acquire) {
             return Err("PTT key superseded".into());
         }
@@ -150,7 +215,8 @@ impl PttControl for RigctldPtt {
     fn release(&self, deadline: Instant) -> Result<()> {
         self.generation.fetch_add(1, Ordering::AcqRel);
         let _guard = self.lock(deadline)?;
-        self.command(false, deadline)
+        let mut socket = TcpStream::connect_timeout(&self.address, remaining(deadline)?)?;
+        Self::command(&mut socket, b"T 0\n", deadline)
     }
 }
 
@@ -163,124 +229,305 @@ mod tests {
         sync::{Arc, mpsc},
     };
 
-    #[test]
-    fn mismatched_rig_dial_cannot_key() {
+    const SPLIT_OFF: &[u8] = b"get_split_vfo:\nSplit: 0\nTX VFO: VFOB\nRPRT 0\n";
+    const ON_DIAL: &[u8] = b"get_freq:\nFrequency: 14074000\nRPRT 0\n";
+    const XIT_OFF: &[u8] = b"get_func: XIT\n0\nRPRT 0\n";
+    const KEYED: &[u8] = b"set_ptt: 1\nRPRT 0\n";
+
+    fn check_dial(
+        split: impl Fn(&mut TcpStream) + Send + 'static,
+        frequency: &'static [u8],
+        key_reply: &'static [u8],
+        timeout: Duration,
+    ) -> (Result<()>, Vec<String>) {
+        check_guarded_ptt(split, frequency, XIT_OFF, None, key_reply, timeout)
+    }
+
+    fn check_guarded_ptt(
+        split: impl Fn(&mut TcpStream) + Send + 'static,
+        frequency: &'static [u8],
+        active: &'static [u8],
+        offset: Option<&'static [u8]>,
+        key_reply: &'static [u8],
+        timeout: Duration,
+    ) -> (Result<()>, Vec<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let ptt = RigctldPtt::for_dial(listener.local_addr().unwrap(), 14_074_000).unwrap();
         let server = thread::spawn(move || {
-            for (expected, response) in
-                [("s\n", b"0\n".as_slice()), ("f\n", b"7000000\n".as_slice())]
-            {
-                let (mut socket, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                BufReader::new(&socket).read_line(&mut line).unwrap();
-                assert_eq!(line, expected);
-                socket.write_all(response).unwrap();
+            let mut commands = Vec::new();
+            for (index, socket) in listener.incoming().take(2).enumerate() {
+                let mut socket = socket.unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
+                let mut reader = BufReader::new(socket.try_clone().unwrap());
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        // An early rejection can leave the rest of the reply unread.
+                        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => break,
+                        Ok(_) => {}
+                        Err(e) => panic!("could not read command: {e}"),
+                    }
+                    match (index, line.as_str()) {
+                        (0, "+s\n") => split(&mut socket),
+                        (0, "+f\n") => socket.write_all(frequency).unwrap(),
+                        (0, "+u XIT\n") => socket.write_all(active).unwrap(),
+                        (0, "+z\n") => {
+                            let reply = offset.expect("unexpected XIT offset query");
+                            socket.write_all(reply).unwrap();
+                            if !reply.ends_with(b"\n") {
+                                let _ = socket.shutdown(std::net::Shutdown::Write);
+                            }
+                        }
+                        (0, "+T 1\n") => socket.write_all(key_reply).unwrap(),
+                        (1, "T 0\n") => socket.write_all(b"RPRT 0\n").unwrap(),
+                        _ => panic!("unexpected command {index} {line:?}"),
+                    }
+                    commands.push(line);
+                }
             }
-            listener.set_nonblocking(true).unwrap();
-            listener
+            commands
         });
-        let result = ptt.key(
-            ptt.prepare_key().unwrap(),
-            Instant::now() + Duration::from_secs(2),
-        );
-        assert!(result.is_err());
-        let listener = server.join().unwrap();
-        assert!(listener.accept().is_err());
+        let result = ptt.key(ptt.prepare_key().unwrap(), Instant::now() + timeout);
+        ptt.release(Instant::now() + Duration::from_secs(2))
+            .unwrap();
+        (result, server.join().unwrap())
     }
 
     #[test]
     fn matching_rig_dial_can_key_and_release() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let ptt = RigctldPtt::for_dial(listener.local_addr().unwrap(), 14_074_000).unwrap();
-        let server = thread::spawn(move || {
-            for (expected, response) in [
-                ("s\n", b"0\n".as_slice()),
-                ("f\n", b"14074000\n".as_slice()),
-                ("u XIT\n", b"0\n".as_slice()),
-                ("T 1\n", b"RPRT 0\n".as_slice()),
-                ("T 0\n", b"RPRT 0\n".as_slice()),
-            ] {
-                let (mut socket, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                BufReader::new(&socket).read_line(&mut line).unwrap();
-                assert_eq!(line, expected);
-                socket.write_all(response).unwrap();
-            }
-        });
-        ptt.key(
-            ptt.prepare_key().unwrap(),
-            Instant::now() + Duration::from_secs(2),
-        )
-        .unwrap();
-        ptt.release(Instant::now() + Duration::from_secs(2))
-            .unwrap();
-        server.join().unwrap();
+        for vfo in ["VFOB", "currVFO", "MainA", "SubB"] {
+            let (result, commands) = check_dial(
+                move |socket| {
+                    let reply =
+                        format!("get_split_vfo:\r\nSplit: 0\r\nTX VFO: {vfo}\r\nRPRT 0\r\n");
+                    for fragment in reply.as_bytes().chunks(2) {
+                        socket.write_all(fragment).unwrap();
+                    }
+                },
+                ON_DIAL,
+                KEYED,
+                Duration::from_secs(2),
+            );
+            result.unwrap();
+            assert_eq!(commands, ["+s\n", "+f\n", "+u XIT\n", "+T 1\n", "T 0\n"]);
+        }
     }
 
     #[test]
     fn guarded_ptt_requires_no_effective_transmit_offset() {
-        for (active, offset, allowed) in [
-            ("1\n", "1500\n", false),
-            ("1\r\n", "-1\r\n", false),
-            ("1\n", "0\r\n", true),
-            ("0\r\n", "-1500\n", true),
-            ("RPRT -1\n", "0\n", true),
-            ("RPRT -4\n", "0\n", true),
-            ("RPRT -11\n", "0\n", true),
-            ("RPRT -11\n", "1500\n", false),
-            ("RPRT -4\n", "42\n", false),
-            ("RPRT -1\n", "RPRT -11\n", false),
-            ("RPRT -9\n", "0\n", false),
-            ("RPRT 0\n", "0\n", false),
-            ("2\n", "0\n", false),
-            ("0 \n", "0\n", false),
-            ("1\n", "RPRT 0\n", false),
-            ("1\n", "0\0\n", false),
-            ("1\n", "0", false),
-            ("1\n", "00\n", false),
-            ("1\n", "0.0\n", false),
-            ("1\n", "", false),
-        ] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let ptt = RigctldPtt::for_dial(listener.local_addr().unwrap(), 14_074_000).unwrap();
-            let (done, observed) = mpsc::channel();
-            let server = thread::spawn(move || {
-                let mut keys = 0;
-                for socket in listener.incoming().take(6) {
-                    let mut socket = socket.unwrap();
-                    socket
-                        .set_read_timeout(Some(Duration::from_secs(3)))
-                        .unwrap();
-                    let mut line = String::new();
-                    BufReader::new(&socket).read_line(&mut line).unwrap();
-                    let response = match line.as_str() {
-                        "s\n" => "0\nVFOA\n",
-                        "f\n" => "14074000\n",
-                        "u XIT\n" => active,
-                        "z\n" => offset,
-                        "T 1\n" => {
-                            keys += 1;
-                            "RPRT 0\n"
-                        }
-                        "T 0\n" => {
-                            socket.write_all(b"RPRT 0\n").unwrap();
-                            done.send(keys).unwrap();
-                            return;
-                        }
-                        _ => panic!("unexpected rig command {line:?}"),
-                    };
-                    socket.write_all(response.as_bytes()).unwrap();
-                }
-            });
-            let deadline = || Instant::now() + Duration::from_secs(3);
-            let result = ptt.key(ptt.prepare_key().unwrap(), deadline());
-            ptt.release(deadline()).unwrap();
-            let keys = observed.recv_timeout(Duration::from_secs(3)).unwrap();
-            server.join().unwrap();
-            assert_eq!(keys, i32::from(allowed), "{active:?}, {offset:?}");
-            assert_eq!(result.is_ok(), allowed, "{active:?}, {offset:?}");
+        const ON: &[u8] = b"get_func: XIT\n1\nRPRT 0\n";
+        const ZERO: &[u8] = b"get_xit:\nXIT: 0\nRPRT 0\n";
+        type Case = (&'static [u8], Option<&'static [u8]>, bool);
+        let cases: &[Case] = &[
+            (ON, Some(b"get_xit:\nXIT: 1500\nRPRT 0\n"), false),
+            (
+                b"get_func: XIT\r\n1\r\nRPRT 0\r\n",
+                Some(b"get_xit:\r\nXIT: -1\r\nRPRT 0\r\n"),
+                false,
+            ),
+            (ON, Some(b"get_xit:\r\nXIT: 0\r\nRPRT 0\r\n"), true),
+            (b"get_func: XIT\r\n0\r\nRPRT 0\r\n", None, true),
+            (b"get_func: XIT\nRPRT -1\n", Some(ZERO), true),
+            (b"get_func: XIT\nRPRT -4\n", Some(ZERO), true),
+            (b"get_func: XIT\nRPRT -11\n", Some(ZERO), true),
+            (
+                b"get_func: XIT\nRPRT -11\n",
+                Some(b"get_xit:\nXIT: 1500\nRPRT 0\n"),
+                false,
+            ),
+            (
+                b"get_func: XIT\nRPRT -4\n",
+                Some(b"get_xit:\nXIT: 42\nRPRT 0\n"),
+                false,
+            ),
+            (
+                b"get_func: XIT\nRPRT -1\n",
+                Some(b"get_xit:\nRPRT -11\n"),
+                false,
+            ),
+            (b"get_func: XIT\nRPRT -9\n", None, false),
+            (b"get_func: XIT\nRPRT 0\n", None, false),
+            (b"get_func: XIT\n2\nRPRT 0\n", None, false),
+            (b"get_func: XIT\n0 \nRPRT 0\n", None, false),
+            (b"get_func: RIT\n0\nRPRT 0\n", None, false),
+            (b"get_func: XIT\n0\nRPRT -9\n", None, false),
+            (b"get_func: XIT\n1\nRPRT -4\n", None, false),
+            (ON, Some(b"get_xit:\nRPRT 0\n"), false),
+            (ON, Some(b"get_xit:\nXIT: 0\0\nRPRT 0\n"), false),
+            (ON, Some(b"get_xit:\nXIT: 0"), false),
+            (ON, Some(b"get_xit:\nXIT: 00\nRPRT 0\n"), false),
+            (ON, Some(b"get_xit:\nXIT: 0.0\nRPRT 0\n"), false),
+            (ON, Some(b""), false),
+            (ON, Some(b"get_rit:\nXIT: 0\nRPRT 0\n"), false),
+            (ON, Some(b"get_xit:\nRIT: 0\nRPRT 0\n"), false),
+            (ON, Some(b"get_xit:\nXIT: 0\nRPRT -9\n"), false),
+        ];
+        for &(active, offset, allowed) in cases {
+            let (result, commands) = check_guarded_ptt(
+                |socket| socket.write_all(SPLIT_OFF).unwrap(),
+                ON_DIAL,
+                active,
+                offset,
+                KEYED,
+                Duration::from_secs(2),
+            );
+            let mut expected = vec!["+s\n", "+f\n", "+u XIT\n"];
+            if offset.is_some() {
+                expected.push("+z\n");
+            }
+            if allowed {
+                expected.push("+T 1\n");
+            }
+            expected.push("T 0\n");
+            assert_eq!(commands, expected, "{active:?}, {offset:?}");
+            if allowed {
+                result.unwrap();
+            } else {
+                let reason = if offset.is_some_and(|reply| !reply.ends_with(b"\n")) {
+                    "PTT control closed during reply"
+                } else {
+                    crate::transmit::text::BAND_UNAVAILABLE
+                };
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    reason,
+                    "{active:?}, {offset:?}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn invalid_or_incomplete_split_cannot_key() {
+        for reply in [
+            b"0\n".as_slice(),
+            b"0\nRPRT -9\n",
+            b"get_split_vfo:\nSplit: 0\n",
+            b"get_split_vfo:\nSplit: 0\nTX VFO: VFOB",
+            b"get_split_vfo:\nSplit: 0\nTX VFO: VFOB\n",
+            b"get_split_vfo:\nSplit: 0\nTX VFO: VFOB\nRPRT -9\n",
+            b"get_split_vfo:\nSplit: 0\nTX VFO: VF\nRPRT 0\n",
+            b"get_split_vfo:\nSplit: 0\nTX VFO: VFO\xff\nRPRT 0\n",
+            b"get_split_vfo:\nSplit: 0\nTX VFO: 14074000\nRPRT 0\n",
+            b"get_split_vfo:\nSplit: 1\nTX VFO: VFOB\nRPRT 0\n",
+        ] {
+            let (result, commands) = check_dial(
+                move |socket| {
+                    socket.write_all(reply).unwrap();
+                    let _ = socket.shutdown(std::net::Shutdown::Write);
+                },
+                ON_DIAL,
+                KEYED,
+                Duration::from_secs(2),
+            );
+            assert_eq!(commands, ["+s\n", "T 0\n"], "{reply:?}");
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn mismatched_rig_dial_cannot_key() {
+        for reply in [
+            b"get_freq:\nFrequency: 7074000\nRPRT 0\n".as_slice(),
+            b"get_freq:\nFrequency: 14074000\nRPRT -9\n",
+            b"get_freq:\nFrequency: 14074000\nextra\nRPRT 0\n",
+            b"get_freq:\nFrequency: +14074000\nRPRT 0\n",
+            b"get_split_freq:\nFrequency: 14074000\nRPRT 0\n",
+            b"RPRT -9\n",
+        ] {
+            let (result, commands) = check_dial(
+                |socket| socket.write_all(SPLIT_OFF).unwrap(),
+                reply,
+                KEYED,
+                Duration::from_secs(2),
+            );
+            assert_eq!(commands, ["+s\n", "+f\n", "T 0\n"]);
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn a_late_split_line_cannot_replace_the_frequency_reply() {
+        // Send the stray line only after the client has issued the dial query.
+        let (result, commands) = check_dial(
+            |socket| socket.write_all(SPLIT_OFF).unwrap(),
+            b"14074000\nget_freq:\nFrequency: 7074000\nRPRT 0\n",
+            KEYED,
+            Duration::from_secs(2),
+        );
+        assert_eq!(commands, ["+s\n", "+f\n", "T 0\n"]);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn key_needs_its_own_acknowledgement() {
+        for reply in [
+            b"RPRT 0\n".as_slice(),
+            b"set_ptt: 0\nRPRT 0\n",
+            b"set_ptt: 1\nRPRT -6\n",
+        ] {
+            let (result, commands) = check_dial(
+                |socket| socket.write_all(SPLIT_OFF).unwrap(),
+                ON_DIAL,
+                reply,
+                Duration::from_secs(2),
+            );
+            assert!(result.is_err());
+            assert_eq!(commands, ["+s\n", "+f\n", "+u XIT\n", "+T 1\n", "T 0\n"]);
+        }
+    }
+
+    fn expect_disconnect(socket: &mut TcpStream) {
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn split_errors_and_overlong_lines_fail_without_waiting_for_more_bytes() {
+        let overlong = [b"get_split_vfo:\nSplit: 0\n".as_slice(), &[b'V'; 64]].concat();
+        for reply in [
+            b"RPRT -9\n".to_vec(),
+            b"get_split_vfo:\nSplit: 1\n".to_vec(),
+            overlong,
+        ] {
+            let (result, commands) = check_dial(
+                move |socket| {
+                    socket.write_all(&reply).unwrap();
+                    expect_disconnect(socket);
+                },
+                ON_DIAL,
+                KEYED,
+                Duration::from_secs(4),
+            );
+            assert_eq!(commands, ["+s\n", "T 0\n"]);
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn stalled_split_vfo_respects_key_deadline() {
+        let (result, commands) = check_dial(
+            |socket| {
+                socket
+                    .write_all(b"get_split_vfo:\nSplit: 0\nTX VFO: VF")
+                    .unwrap();
+                expect_disconnect(socket);
+            },
+            ON_DIAL,
+            KEYED,
+            Duration::from_millis(200),
+        );
+        assert_eq!(commands, ["+s\n", "T 0\n"]);
+        let error = result.unwrap_err().downcast::<io::Error>().unwrap();
+        assert!(matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ));
     }
 
     #[test]
@@ -457,30 +704,34 @@ mod tests {
                 .unwrap(),
         );
         let deadline = Instant::now() + Duration::from_secs(3);
-        while TcpStream::connect_timeout(&address, Duration::from_millis(50)).is_err() {
+        let mut observer = loop {
+            if let Ok(socket) = TcpStream::connect_timeout(&address, Duration::from_millis(50)) {
+                break BufReader::new(socket);
+            }
             assert!(Instant::now() < deadline, "dummy rigctld did not start");
             assert!(
                 daemon.0.try_wait().unwrap().is_none(),
                 "dummy rigctld exited"
             );
             thread::sleep(Duration::from_millis(10));
-        }
+        };
         assert!(
             daemon.0.try_wait().unwrap().is_none(),
             "dummy rigctld exited"
         );
-        let query = |command: &[u8]| {
-            let mut socket = TcpStream::connect_timeout(&address, Duration::from_secs(1)).unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(1)))
-                .unwrap();
-            socket.write_all(command).unwrap();
+        observer
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let mut query = |command: &[u8]| {
+            observer.get_mut().write_all(command).unwrap();
             let mut line = String::new();
-            BufReader::new(socket).read_line(&mut line).unwrap();
+            observer.read_line(&mut line).unwrap();
             line
         };
         assert_eq!(query(b"_\n").trim(), "Nothing much (dummy)");
-        let ptt = RigctldPtt::new(address).unwrap();
+        let dial = query(b"f\n").trim().parse().unwrap();
+        let ptt = RigctldPtt::for_dial(address, dial).unwrap();
         ptt.key(
             ptt.prepare_key().unwrap(),
             Instant::now() + Duration::from_secs(2),
