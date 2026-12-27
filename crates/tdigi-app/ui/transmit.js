@@ -26,7 +26,7 @@ export const TX_TEXT = Object.freeze({
   complete: "Transmission complete",
   bandUnavailable: "Transmit is not allowed on this frequency.",
   invalidSettings: "Invalid transmit settings. Check level, offset, watchdog and device.",
-  invalidPttAddress: "Invalid rigctld address. Use a numeric IP and port.",
+  invalidPttAddress: "Invalid CAT address. Use a numeric IP and port.",
   invalidPttPort: "Invalid PTT serial port.",
 });
 
@@ -53,6 +53,10 @@ export class TransmitControls {
         const banner = document.getElementById(id);
         if (banner) banner.hidden = Boolean(status.armed || status.active);
       }
+      const openhpsdrSend = document.getElementById("openhpsdr-submit");
+      if (openhpsdrSend) openhpsdrSend.disabled = !status.armed || !status.hotkeyReady || status.active || this.stopError || this.stopping;
+      const send = document.getElementById("tci-send");
+      if (send) send.disabled = !status.armed || !status.hotkeyReady || status.active;
       const arm = document.getElementById("tx-arm");
       if (arm) arm.disabled = typeof status.requestEpoch !== "string" || !status.hotkeyReady
         || status.active || status.armed;
@@ -78,6 +82,24 @@ export class TransmitControls {
     }
   }
 
+  async send(expectedRevision, expectedSessionId, mode, message) {
+    if (!this.armed || !message || this.stopping || this.stopError || this.sending) return;
+    this.sending = true;
+    const sequence = ++this.sequence;
+    try {
+      const status = await this.invoke("tx_send", { expectedRevision, expectedSessionId,
+        expectedEpoch: this.requestEpoch, mode, message });
+      if (sequence === this.sequence) this.render(status);
+    } catch (_) {
+      if (sequence === this.sequence) {
+        await this.refresh();
+        if (sequence + 1 === this.sequence && this.armed) this.state.textContent = TX_TEXT.failed;
+      }
+    } finally {
+      this.sending = false;
+    }
+  }
+
   async refresh() {
     if (this.stopping) return;
     const sequence = ++this.sequence;
@@ -89,7 +111,7 @@ export class TransmitControls {
     }
   }
 
-  async send(request, message) {
+  async sendRequest(request, message) {
     if (!this.armed || this.stopping || this.stopError || request.expectedEpoch !== this.requestEpoch) return;
     const sequence = ++this.sequence;
     this.armed = false;

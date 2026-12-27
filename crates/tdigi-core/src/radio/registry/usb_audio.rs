@@ -45,6 +45,23 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<crate::radio::native::Settings>,
     pub rigctld: Option<SocketAddr>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flrig: Option<SocketAddr>,
+}
+
+pub fn cat_name(source: &Source) -> Option<&'static str> {
+    let Source::Driver {
+        driver, settings, ..
+    } = source
+    else {
+        return None;
+    };
+    if driver != "usbAudio" {
+        return None;
+    }
+    ["flrig", "rigctld"]
+        .into_iter()
+        .find(|name| !settings.0[*name].is_null())
 }
 
 impl Settings {
@@ -71,15 +88,21 @@ fn settings(source: &Source) -> Result<Settings> {
     crate::source::validate_rate(*rate)?;
     let options: Settings = serde_json::from_value(settings.0.clone())
         .map_err(|_| "Check the audio input, channel and CAT settings.")?;
+    if options.rigctld.is_some() && options.flrig.is_some() {
+        return Err("Choose either rigctld or flrig for dial tracking.".into());
+    }
     if options.device.trim().is_empty()
         || *freq_hz <= 0
+        || options
+            .flrig
+            .is_some_and(|addr| addr.port() == 0 || addr.ip().is_unspecified())
         || options.rigctld.is_some_and(|addr| addr.port() == 0)
     {
         return Err("Choose an input, a positive dial frequency and a valid CAT port.".into());
     }
     if let Some(native) = &options.native {
-        if options.rigctld.is_some() {
-            return Err("Choose either native CAT or rigctld.".into());
+        if options.rigctld.is_some() || options.flrig.is_some() {
+            return Err("Choose either native CAT or a rigctld/flrig address.".into());
         }
         native.validate(options.channel == Channel::Iq, *rate)?;
     }
@@ -116,7 +139,8 @@ mod capture {
         radio::{
             CentreProvenance, RetuneOutcome,
             audio_input::{CaptureChannel, open_at_rate},
-            interfaces::{AudioSource, PttProvider},
+            flrig::Flrig,
+            interfaces::{AudioSource, PttProvider, ReceiverControl, ReceiverId},
             native::control::Dial,
             rigctld::Rigctld,
         },
@@ -129,15 +153,17 @@ mod capture {
         time::Duration,
     };
 
-    fn read_dial(cat: &mut Rigctld) -> Result<Dial> {
-        let hz = cat.frequency()? as i64;
+    fn read_dial(cat: &mut dyn ReceiverControl) -> Result<Dial> {
+        let state = cat.receiver_state(&ReceiverId("current".into()))?;
+        let hz = state.frequency_hz as i64;
         if hz > i64::MAX - 3_200_000 {
             return Err("Invalid radio frequency.".into());
         }
-        let (mode, _) = cat.mode()?;
+        let mode = state.mode;
         let lower = match mode.as_str() {
-            "LSB" | "PKTLSB" | "ECSSLSB" | "CWR" => true,
-            "USB" | "PKTUSB" | "ECSSUSB" | "DIGU" | "IQ" | "CW" | "DATA" | "RTTYR" => false,
+            "LSB" | "LSB-D" | "D-LSB" | "DATA-L" | "PKTLSB" | "ECSSLSB" | "CWR" => true,
+            "USB" | "USB-D" | "D-USB" | "DATA-U" | "PKTUSB" | "ECSSUSB" | "DIGU" | "IQ" | "CW"
+            | "DATA" | "RTTYR" => false,
             "DIGL" | "RTTY" => true,
             _ => return Err(format!("Unsupported CAT mode {mode}. Select USB or LSB.").into()),
         };
@@ -151,9 +177,8 @@ mod capture {
     }
 
     impl Tracker {
-        fn start(address: SocketAddr) -> Result<(Self, Dial)> {
-            let mut cat = Rigctld::new(address, Duration::from_millis(500))?;
-            Self::spawn(move || read_dial(&mut cat).map(Some))
+        fn start(mut cat: Box<dyn ReceiverControl>) -> Result<(Self, Dial)> {
+            Self::spawn(move || read_dial(cat.as_mut()).map(Some))
         }
         fn spawn(
             mut poll: impl FnMut() -> Result<Option<Dial>> + Send + 'static,
@@ -220,13 +245,19 @@ mod capture {
         let options = settings(&source)?;
         let (rate, hz) = source.rate_and_center();
         let mut provider = None;
+        let timeout = Duration::from_millis(500);
+        let cat: Option<Box<dyn ReceiverControl>> = match (options.rigctld, options.flrig) {
+            (Some(address), None) => Some(Box::new(Rigctld::new(address, timeout)?)),
+            (None, Some(address)) => Some(Box::new(Flrig::new(address, timeout)?)),
+            _ => None,
+        };
         let (tracker, dial) = if let Some(native) = options.native {
             let mut cat = native.connect()?;
             provider = cat.provider();
             let (tracker, dial) = Tracker::spawn(move || cat.poll())?;
             (Some(tracker), dial)
-        } else if let Some(address) = options.rigctld {
-            let (tracker, dial) = Tracker::start(address)?;
+        } else if let Some(cat) = cat {
+            let (tracker, dial) = Tracker::start(cat)?;
             (Some(tracker), dial)
         } else {
             (None, Dial { hz, lower: false })
@@ -392,7 +423,14 @@ mod capture {
             let options = settings(&restored).unwrap();
             assert_eq!(options.channel, Channel::Iq);
             assert!(options.rigctld.is_none());
+            let flrig = yaml.replace("# flrig:", "flrig:");
+            let cfg = parse_config(&flrig).unwrap();
+            validate(&cfg, true).unwrap();
+            assert_eq!(cat_name(&cfg.source), Some("flrig"));
+            assert_eq!(settings(&cfg.source).unwrap().flrig.unwrap().port(), 12345);
             for invalid in [
+                flrig.replace("# rigctld:", "rigctld:"),
+                flrig.replace(":12345", ":0"),
                 yaml.replace("channel: iq", "channel: surround"),
                 yaml.replace("48000", "47999"),
                 yaml.replace("# rigctld:", "rigctld:")
@@ -421,6 +459,7 @@ mod capture {
                     address: None,
                 }),
                 rigctld: None,
+                flrig: None,
             }
             .source(48000, 14_074_000)
         }
@@ -534,6 +573,31 @@ mod capture {
         }
 
         #[test]
+        fn flrig_tracks_sideband_changes_without_an_audio_device() {
+            let (address, server) = crate::radio::flrig::tests::server(vec![
+                ("get_xcvr", "", "IC-705"),
+                ("get_vfo", "", "14074000"),
+                ("get_mode", "", "USB-D"),
+                ("get_xcvr", "", "IC-705"),
+                ("get_vfo", "", "7074000"),
+                ("get_mode", "", "LSB-D"),
+            ]);
+            let (tracker, initial) = Tracker::start(Box::new(
+                Flrig::new(address, Duration::from_secs(2)).unwrap(),
+            ))
+            .unwrap();
+            assert_eq!((initial.hz, initial.lower), (14_074_000, false));
+            let update = tracker
+                .updates
+                .recv_timeout(Duration::from_secs(4))
+                .unwrap()
+                .unwrap();
+            assert_eq!((update.hz, update.lower), (7_074_000, true));
+            drop(tracker);
+            server.join().unwrap();
+        }
+
+        #[test]
         fn cat_tracks_dial_and_mode_changes_and_closes_connection() {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
@@ -553,7 +617,10 @@ mod capture {
                 }
                 assert_eq!(reader.read_line(&mut String::new()).unwrap(), 0);
             });
-            let (tracker, initial) = Tracker::start(address).unwrap();
+            let (tracker, initial) = Tracker::start(Box::new(
+                Rigctld::new(address, Duration::from_millis(500)).unwrap(),
+            ))
+            .unwrap();
             assert_eq!((initial.hz, initial.lower), (14074000, false));
             for lower in [false, true] {
                 let update = tracker

@@ -79,6 +79,10 @@ pub struct TransmitSettings {
     pub watchdog_seconds: u8,
 }
 
+fn default_flrig_address() -> String {
+    crate::radio::flrig::DEFAULT_ADDRESS.into()
+}
+
 impl Default for TransmitSettings {
     fn default() -> Self {
         Self {
@@ -97,10 +101,22 @@ impl Default for TransmitSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransmitPtt {
-    Rigctld { address: String },
+    Rigctld {
+        address: String,
+    },
+    Flrig {
+        #[serde(default = "default_flrig_address")]
+        address: String,
+    },
     Ic7760,
     Ic705,
-    Serial { port: String, line: SerialPttLine },
+    Openhpsdr,
+    Tci,
+    Smartsdr,
+    Serial {
+        port: String,
+        line: SerialPttLine,
+    },
     Vox,
 }
 
@@ -962,7 +978,7 @@ impl Settings {
             return Err(crate::transmit::text::INVALID_SETTINGS.into());
         }
         match &self.transmit.ptt {
-            Some(TransmitPtt::Rigctld { address })
+            Some(TransmitPtt::Rigctld { address } | TransmitPtt::Flrig { address })
                 if address
                     .parse::<std::net::SocketAddr>()
                     .ok()
@@ -1397,6 +1413,27 @@ mod tests {
         settings.transmit.ptt = Some(TransmitPtt::Serial {
             port: "test".into(),
             line: SerialPttLine::Rts,
+        });
+        assert!(settings.normalize_validate().is_err());
+    }
+
+    #[test]
+    fn flrig_ptt_defaults_and_validates_address() {
+        let mut settings = Settings::default();
+        settings.transmit.ptt = Some(serde_json::from_str(r#"{"kind":"flrig"}"#).unwrap());
+        assert_eq!(
+            settings.transmit.ptt,
+            Some(TransmitPtt::Flrig {
+                address: "127.0.0.1:12345".into()
+            })
+        );
+        settings.normalize_validate().unwrap();
+        assert_eq!(
+            Settings::parse(&encoded(&settings)).unwrap().transmit,
+            settings.transmit
+        );
+        settings.transmit.ptt = Some(TransmitPtt::Flrig {
+            address: "127.0.0.1:0".into(),
         });
         assert!(settings.normalize_validate().is_err());
     }

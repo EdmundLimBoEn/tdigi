@@ -22,6 +22,11 @@
   <div class="title-right"><span id="tx-state" role="status">Not transmitting</span><span id="tx-watchdog">Watchdog off</span><button type="button" id="tx-arm">Arm TX</button><button type="button" id="tx-send" hidden>Send message</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button></div>
 </header>
 <div class="banner" id="swl">SWL MODE — RX ONLY, TX DISABLED</div>
+<div class="toolbar" id="tci-tx" hidden>
+  <label for="tci-message">TCI message</label>
+  <input id="tci-message" type="text" maxlength="35" autocomplete="off" spellcheck="false">
+  <button type="button" id="tci-send" disabled>Send once</button>
+</div>
 <div class="toolbar">
   <span id="source" title="Source">Choose a source in Settings.</span>
   <div class="seg" id="bands" aria-label="Band"></div>
@@ -32,6 +37,11 @@
   <span class="stat"><b id="records">0</b> decodes</span>
   <label for="filter" class="dim">Show</label><select id="filter"><option value="all">All</option><option value="cq">CQ</option></select>
 </div>
+<form id="openhpsdr-send" class="toolbar" hidden>
+  <label for="openhpsdr-message">OpenHPSDR message</label>
+  <input id="openhpsdr-message" type="text" maxlength="35" autocomplete="off" required>
+  <button id="openhpsdr-submit" type="submit" disabled>Send once</button>
+</form>
 <p id="error" class="error" role="alert" hidden></p>
 <section class="scope" aria-label="Shared spectrum">
   <div class="bandmap" id="bandmap"></div>
@@ -177,8 +187,10 @@
             <input id="native-address" pattern="[0-9a-fA-F]{2}" required>
           </div>
         </fieldset>
-        <label for="usb-cat">Follow rigctld dial and mode (optional)</label>
-        <input id="usb-cat" type="text" spellcheck="false" placeholder="127.0.0.1:4532">
+        <label for="usb-cat-kind">Follow dial and mode</label>
+        <select id="usb-cat-kind"><option value="">Manual</option><option value="rigctld">Hamlib rigctld</option><option value="flrig">flrig XML-RPC</option></select>
+        <label for="usb-cat">CAT address (IP:port)</label>
+        <input id="usb-cat" disabled required type="text" spellcheck="false">
       </fieldset>
       <fieldset id="ic7760-fields" data-source-kind="ic7760" hidden disabled>
         <p>Set USB SEND to OFF on the radio before connecting.</p>
@@ -213,11 +225,24 @@
         <label for="driver-center">Center frequency (Hz)</label>
         <input id="driver-center" type="number" min="1" step="1" value="14074000" required>
         <label for="driver-settings">Driver settings (JSON)</label>
+        <p id="openhpsdr-hint" hidden>Enter the radio address and protocol. Use 1 for Hermes-Lite 2 or 2 for ANAN-G2. Example <code>{"endpoint":"192.168.1.20:1024","protocol":1,"attenuation_db":0}</code></p>
         <textarea id="driver-settings" spellcheck="false" required></textarea>
       </fieldset>
       <button id="select-source" type="submit">Select source</button>
     </form>
   </details>
+  <form id="tci-cat" hidden>
+    <h3>TCI radio control</h3>
+    <div class="fields">
+      <div><label for="tci-frequency">VFO A (Hz)</label><input id="tci-frequency" type="number" min="1" step="1"></div>
+      <div><label for="tci-modulation">Radio mode</label>
+        <select id="tci-modulation"><option value="">Keep current mode</option><option>USB</option><option>LSB</option><option>DIGU</option><option>DIGL</option><option>CW</option></select>
+      </div>
+    </div>
+    <button type="submit" id="tci-apply">Apply to radio</button>
+    <button type="button" id="tci-read">Read radio</button>
+    <output id="tci-state"></output>
+  </form>
   <form id="settings-form" hidden>
     <h3 id="selected-label">Receiver</h3>
     <p id="capabilities"></p>
