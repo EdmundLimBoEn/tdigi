@@ -84,6 +84,7 @@ struct Request {
 enum PttTarget {
     Rigctld(std::net::SocketAddr, u64),
     Ic7760(Arc<dyn PttProvider>),
+    Openhpsdr(Arc<dyn PttProvider>, u64),
 }
 
 #[derive(Default)]
@@ -239,7 +240,9 @@ impl TxSession {
         if !settings.transmit.enabled || settings.station.call.trim().is_empty() {
             return Err(tdigi_core::transmit::text::NOT_ENABLED_OR_NO_CALL.into());
         }
-        if settings.transmit.output_device.is_empty() {
+        if settings.transmit.output_device.is_empty()
+            && !matches!(settings.transmit.ptt, Some(TransmitPtt::Openhpsdr))
+        {
             return Err(tdigi_core::transmit::text::NO_OUTPUT.into());
         }
         if receiver_cancel.is_cancelled() {
@@ -247,6 +250,10 @@ impl TxSession {
         }
         let ptt = match &settings.transmit.ptt {
             Some(TransmitPtt::Rigctld { address }) => PttTarget::Rigctld(address.parse()?, dial_hz),
+            Some(TransmitPtt::Openhpsdr) => PttTarget::Openhpsdr(
+                provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
+                dial_hz,
+            ),
             Some(TransmitPtt::Ic7760) => {
                 PttTarget::Ic7760(provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?)
             }
@@ -343,16 +350,31 @@ impl TxSession {
         if cancel.is_cancelled() {
             return Err(tdigi_core::transmit::text::STOPPED.into());
         }
-        let mut sink = CpalTxSink::open(settings.transmit.output_device.clone(), samples.clone())?;
-        if cancel.is_cancelled() {
-            return Err(tdigi_core::transmit::text::STOPPED.into());
+        enum Output {
+            Audio(CpalTxSink),
+            Iq(tdigi_core::radio::registry::openhpsdr::Waveform),
         }
+        let audio = || {
+            CpalTxSink::open(settings.transmit.output_device.clone(), samples.clone())
+                .map(Output::Audio)
+        };
         if receiver_cancel.is_cancelled() {
             return Err(tdigi_core::transmit::text::RECEIVER_UNAVAILABLE.into());
         }
-        let ptt: Arc<dyn PttControl> = match ptt {
-            PttTarget::Rigctld(address, dial) => Arc::new(RigctldPtt::for_dial(address, dial)?),
-            PttTarget::Ic7760(provider) => provider.acquire()?,
+        let (ptt, mut sink): (Arc<dyn PttControl>, Output) = match ptt {
+            PttTarget::Rigctld(address, dial) => {
+                (Arc::new(RigctldPtt::for_dial(address, dial)?), audio()?)
+            }
+            PttTarget::Ic7760(provider) => (provider.acquire()?, audio()?),
+            PttTarget::Openhpsdr(provider, dial) => {
+                let (ptt, iq) = provider.acquire_iq(dial)?;
+                (
+                    ptt,
+                    Output::Iq(tdigi_core::radio::registry::openhpsdr::Waveform::prepare(
+                        iq, &samples,
+                    )?),
+                )
+            }
         };
         {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
@@ -395,7 +417,10 @@ impl TxSession {
         };
         let now = OffsetDateTime::now_utc();
         let schedule = schedule_slot(mode, parity, now, Instant::now())?;
-        sink.transmit(&controller, &samples, schedule.audio_start)?;
+        match &mut sink {
+            Output::Audio(sink) => sink.transmit(&controller, &samples, schedule.audio_start)?,
+            Output::Iq(sink) => controller.transmit(sink, &samples, schedule.audio_start)?,
+        }
         self.set_state(id, tdigi_core::transmit::text::COMPLETE);
         Ok(())
     }

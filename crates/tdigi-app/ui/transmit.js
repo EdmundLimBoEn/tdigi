@@ -43,6 +43,7 @@ export class TransmitControls {
 
   render(status) {
     this.requestEpoch = status.requestEpoch;
+    this.armed = status.armed && !status.active && status.hotkeyReady;
     this.pollFast = Boolean(status.armed || status.active || status.watchdogArmed);
     const key = JSON.stringify([status, this.stopError]);
     if (key === this.renderKey) return;
@@ -52,6 +53,8 @@ export class TransmitControls {
         const banner = document.getElementById(id);
         if (banner) banner.hidden = Boolean(status.armed || status.active);
       }
+      const send = document.getElementById("openhpsdr-submit");
+      if (send) send.disabled = !this.armed || this.stopError || this.stopping;
       const arm = document.getElementById("tx-arm");
       if (arm) arm.disabled = typeof status.requestEpoch !== "string" || !status.hotkeyReady
         || status.active || status.armed;
@@ -74,6 +77,21 @@ export class TransmitControls {
       // A lost response can trigger a second delivery after the first succeeded.
       if (current()) await this.refresh();
       if (current()) this.state.textContent = TX_TEXT.armRequired;
+    }
+  }
+
+  async send(expectedRevision, expectedSessionId, mode, message) {
+    const expectedEpoch = this.requestEpoch;
+    if (!this.armed || this.sending || this.stopping || this.stopError || typeof expectedEpoch !== "string") return;
+    this.sending = true;
+    try {
+      const status = await this.invoke("tx_send", { expectedRevision, expectedSessionId, expectedEpoch, mode, message });
+      if (this.requestEpoch === expectedEpoch && !this.stopping) this.render(status);
+    } catch (_) {
+      await this.refresh();
+      if (this.requestEpoch === expectedEpoch && !this.stopError) this.state.textContent = TX_TEXT.failed;
+    } finally {
+      this.sending = false;
     }
   }
 
