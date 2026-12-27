@@ -72,6 +72,7 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-app/
 | `wsjtx.qso_invalid_grid` | Logged QSO: invalid grid | DX or My grid is not a Maidenhead locator. |
 | `wsjtx.qso_invalid_frequency` | Logged QSO: invalid frequency | TX frequency is zero. |
 | `wsjtx.qso_time_order` | Logged QSO: time off is before time on | Time off precedes time on. |
+| `wsjtx.qso_utc_range` | Use UTC dates from 1930 through 9999 for logged contacts. | One or both contact times fall outside ADIF's date range after UTC conversion. |
 
 ## macOS
 
