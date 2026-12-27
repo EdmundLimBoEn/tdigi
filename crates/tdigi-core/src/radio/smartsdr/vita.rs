@@ -56,11 +56,12 @@ impl<'a> Packet<'a> {
                 _ => return Err(INVALID.into()),
             }
         };
-        if self.class != expected || !self.payload.len().is_multiple_of(8) {
+        let (pairs, remainder) = self.payload.as_chunks::<8>();
+        if self.class != expected || !remainder.is_empty() {
             return Err(INVALID.into());
         }
-        self.payload
-            .chunks_exact(8)
+        pairs
+            .iter()
             .map(|pair| {
                 // IQ floats are little-endian in ADC units. Stereo AF uses network byte order.
                 let decode = |bytes: &[u8]| {
