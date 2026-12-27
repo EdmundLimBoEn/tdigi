@@ -134,6 +134,11 @@ const DRIVERS: &[Driver] = &[
     loopback::DRIVER,
     usb_audio::DRIVER,
     Driver {
+        manifest: super::smartsdr::MANIFEST,
+        open: super::smartsdr::open,
+        validate: Some(super::smartsdr::validate),
+    },
+    Driver {
         manifest: Manifest {
             id: "ic7760",
             label: "Icom IC-7760",
@@ -449,7 +454,7 @@ mod tests {
         assert!(
             entries
                 .iter()
-                .filter(|m| !matches!(m.id, "ic7760" | "usbAudio"))
+                .filter(|m| !matches!(m.id, "ic7760" | "usbAudio" | "smartsdr"))
                 .all(|m| m.rx_iq && !m.tx_iq && !m.tx_audio && !m.cat && m.ptt_kinds.is_empty())
         );
     }

@@ -724,7 +724,7 @@ fn select_runtime(settings: &Settings, plan: Applied) -> Result<(Applied, Settin
     candidate.imported_config = None;
     let dial = plan.requested().dial_hz;
     if plan.config.source.is_live()
-        && !matches!(&plan.config.source, tdigi_core::config::Source::Driver { driver, .. } if driver == "usbAudio")
+        && !matches!(&plan.config.source, tdigi_core::config::Source::Driver { driver, .. } if matches!(driver.as_str(), "usbAudio" | "smartsdr"))
         && let Some(meters) = selected_band(&candidate, dial)
     {
         candidate
