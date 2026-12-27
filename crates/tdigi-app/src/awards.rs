@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 use tdigi_core::{
@@ -22,9 +22,54 @@ pub struct AwardService {
 
 pub struct AwardData {
     pub countries: CountryFile,
-    pub store: Option<AwardStore>,
-    pub path: PathBuf,
-    pub country_path: PathBuf,
+    store: Option<AwardStore>,
+    path: PathBuf,
+    country_path: PathBuf,
+}
+
+struct AwardLock(fs::File);
+
+impl Drop for AwardLock {
+    fn drop(&mut self) {
+        // A forked decoder can briefly retain a duplicate of this descriptor.
+        let _ = self.0.unlock();
+    }
+}
+
+impl AwardData {
+    fn update_store<T>(
+        &mut self,
+        edit: impl FnOnce(&mut AwardStore, &Path) -> tdigi_core::Result<T>,
+    ) -> tdigi_core::Result<T> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // The JSON file itself is atomically replaced. Lock a stable sibling
+        // across both the read and write, even for the first import.
+        let mut name = self.path.as_os_str().to_owned();
+        name.push(".lock");
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(name)?;
+        lock.try_lock()?;
+        let _lock = AwardLock(lock);
+        let mut latest = AwardStore::load(&self.path)?;
+        let result = edit(&mut latest, &self.path)?;
+        self.store = Some(latest);
+        Ok(result)
+    }
+
+    fn merge_adif(&mut self, qsos: Vec<Qso>) -> tdigi_core::Result<usize> {
+        self.update_store(|store, path| store.merge_and_save(path, qsos))
+    }
+
+    /// Replace QRZ data after all pages and confirmations have been fetched.
+    pub fn replace_qrz(&mut self, qsos: Vec<Qso>) -> tdigi_core::Result<usize> {
+        self.update_store(|store, path| store.replace_source_and_save(path, "qrz", qsos))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -52,25 +97,11 @@ impl AwardService {
         }
     }
 
-    /// Replace QRZ data after all pages and confirmations have been fetched.
-    #[allow(dead_code)]
-    pub fn replace_qrz(&self, qsos: Vec<Qso>) -> Result<usize, &'static str> {
-        let mut data = self.inner.lock().map_err(|_| STORE_ERROR)?;
-        let path = data.path.clone();
-        data.store
-            .as_mut()
-            .ok_or(STORE_ERROR)?
-            .replace_source_and_save(&path, "qrz", qsos)
-            .map_err(|_| STORE_ERROR)
-    }
-
     pub fn clear_qrz(&self) -> Result<(), &'static str> {
-        let mut data = self.inner.lock().map_err(|_| STORE_ERROR)?;
-        let path = data.path.clone();
-        data.store
-            .as_mut()
-            .ok_or(STORE_ERROR)?
-            .remove_source_and_save(&path, "qrz")
+        self.inner
+            .lock()
+            .map_err(|_| STORE_ERROR)?
+            .update_store(|store, path| store.remove_source_and_save(path, "qrz"))
             .map_err(|_| STORE_ERROR)
     }
 
@@ -275,14 +306,111 @@ pub fn import_adif(
     if qsos.is_empty() {
         return Err("No contacts found. Check the ADIF file.");
     }
-    let path = data.path.clone();
-    let store = data.store.as_mut().ok_or(STORE_ERROR)?;
-    store.merge_and_save(&path, qsos).map_err(|_| ADIF_ERROR)
+    data.merge_adif(qsos).map_err(|_| ADIF_ERROR)
 }
 
 #[cfg(test)]
 mod extra_tests {
     use super::*;
+
+    fn contact(call: &str) -> Qso {
+        Qso {
+            call: call.into(),
+            date: "20261209".into(),
+            time: "1234".into(),
+            band: "20m".into(),
+            mode: "FT8".into(),
+            dxcc: Some(291),
+            confirmed: true,
+            state: None,
+            cq_zone: None,
+            grid: None,
+        }
+    }
+
+    #[test]
+    fn clearing_qrz_preserves_another_instances_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let mut other = AwardStore::default();
+        other
+            .replace_source_and_save(&path, "qrz", [contact("W1AW")])
+            .unwrap();
+        let service = AwardService::open(path.clone());
+        other.merge_and_save(&path, [contact("K1ABC")]).unwrap();
+
+        service.clear_qrz().unwrap();
+
+        let check = |store: &AwardStore| {
+            assert_eq!(
+                store.qsos().map(|q| q.call.as_str()).collect::<Vec<_>>(),
+                ["K1ABC"]
+            );
+        };
+        check(&AwardStore::load(&path).unwrap());
+        check(service.inner.lock().unwrap().store.as_ref().unwrap());
+    }
+
+    #[test]
+    fn clearing_qrz_leaves_an_unreadable_snapshot_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let service = AwardService::open(path.clone());
+        fs::write(&path, b"unfinished logbook").unwrap();
+        assert!(service.clear_qrz().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"unfinished logbook");
+    }
+
+    #[test]
+    fn stale_import_and_sync_preserve_changes_from_the_other_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new").join("awards.json");
+        let a = AwardService::open(path.clone());
+        let b = AwardService::open(path.clone());
+        let mut first = a.inner.lock().unwrap();
+        first.replace_qrz(vec![contact("W1AW")]).unwrap();
+        b.clear_qrz().unwrap();
+        first.merge_adif(vec![contact("K1ABC")]).unwrap();
+        let calls = || {
+            let snapshot = AwardStore::load(&path).unwrap();
+            let mut names = snapshot.qsos().map(|q| q.call.clone()).collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        assert_eq!(calls(), ["K1ABC"]);
+        b.inner
+            .lock()
+            .unwrap()
+            .replace_qrz(vec![contact("W2XYZ")])
+            .unwrap();
+        assert_eq!(calls(), ["K1ABC", "W2XYZ"]);
+        first.merge_adif(vec![contact("K3DEF")]).unwrap();
+        assert_eq!(calls(), ["K1ABC", "K3DEF", "W2XYZ"]);
+        assert_eq!(first.store.as_ref().unwrap().qsos().count(), 3);
+    }
+
+    #[test]
+    fn a_busy_logbook_rejects_edits_without_publishing_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let service = AwardService::open(path.clone());
+        let mut data = service.inner.lock().unwrap();
+        data.merge_adif(vec![contact("K1ABC")]).unwrap();
+        let saved = fs::read(&path).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.path().join("awards.json.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        assert!(data.merge_adif(vec![contact("K2ABC")]).is_err());
+        assert!(data.replace_qrz(vec![contact("W1AW")]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert_eq!(data.store.as_ref().unwrap().qsos().count(), 1);
+        lock.unlock().unwrap();
+        data.merge_adif(vec![contact("K2ABC")]).unwrap();
+        assert_eq!(AwardStore::load(&path).unwrap().qsos().count(), 2);
+    }
 
     #[test]
     fn extras_require_evidence_and_stop_claiming_novelty_for_incomplete_logs() {

@@ -146,12 +146,7 @@ impl QrzService {
             let qsos = records_to_qsos(records, |adif| {
                 tdigi_core::adif::parse_records(adif, &data.countries).map_err(|_| INVALID_RESPONSE)
             })?;
-            let path = data.path.clone();
-            data.store
-                .as_mut()
-                .ok_or(CACHE_ERROR)?
-                .replace_source_and_save(&path, "qrz", qsos)
-                .map_err(|_| CACHE_ERROR)?;
+            data.replace_qrz(qsos).map_err(|_| CACHE_ERROR)?;
         }
         let _ = app.emit_to("main", "tdigi-awards-changed", ());
         let path = cache_path(app)?;
