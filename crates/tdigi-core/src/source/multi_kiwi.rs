@@ -188,12 +188,14 @@ impl MultiKiwiSource {
             spectra: (0..self.plans.len()).map(|_| None).collect(),
         }));
         thread::scope(|scope| {
+            let _cancel_on_panic = crate::CancelOnPanic(cancel);
             let mut workers = Vec::new();
             for (id, plan) in self.plans.into_iter().enumerate() {
                 let tx = tx.clone();
                 let latest = latest.clone();
                 let retry = self.retry;
                 workers.push(scope.spawn(move || {
+                    let _cancel_on_panic = crate::CancelOnPanic(cancel);
                     let mut status = KiwiSliceStatus {
                         id,
                         receiver: plan.receiver.url.clone(),

@@ -1088,6 +1088,7 @@ impl Session {
             mut continuous_gate,
         } = self;
         thread::scope(|scope| {
+            let _cancel_on_panic = crate::CancelOnPanic(cancel);
             let tx = EventSender {
                 lower: false,
                 tx,
@@ -1224,6 +1225,7 @@ impl Session {
             .map(|_| (Mutex::new(Pending::default()), Condvar::new()))
             .collect();
         thread::scope(|scope| {
+            let _cancel_on_panic = crate::CancelOnPanic(cancel);
             let workers: Vec<_> = decoders
                 .into_iter()
                 .zip(&queues)
@@ -1233,6 +1235,7 @@ impl Session {
                     #[cfg(test)]
                     let gate = decoder.is_none().then(|| continuous_gate.take()).flatten();
                     scope.spawn(move || -> Result<()> {
+                        let _cancel_on_panic = crate::CancelOnPanic(cancel);
                         let Some(mut decoder) = decoder else {
                             #[cfg(test)]
                             if let Some(gate) = gate { gate.wait()?; }
