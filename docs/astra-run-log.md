@@ -42,15 +42,19 @@ and pin the exact revisions tested.
 | Capture, decoding and playback | [#57](https://github.com/EdmundLimBoEn/tdigi/pull/57), [#59](https://github.com/EdmundLimBoEn/tdigi/pull/59), [#60](https://github.com/EdmundLimBoEn/tdigi/pull/60), [#63](https://github.com/EdmundLimBoEn/tdigi/pull/63), [#65](https://github.com/EdmundLimBoEn/tdigi/pull/65), [#67](https://github.com/EdmundLimBoEn/tdigi/pull/67), [#68](https://github.com/EdmundLimBoEn/tdigi/pull/68), [#70](https://github.com/EdmundLimBoEn/tdigi/pull/70), [#72](https://github.com/EdmundLimBoEn/tdigi/pull/72), [#73](https://github.com/EdmundLimBoEn/tdigi/pull/73), [#74](https://github.com/EdmundLimBoEn/tdigi/pull/74), [#77](https://github.com/EdmundLimBoEn/tdigi/pull/77), [#79](https://github.com/EdmundLimBoEn/tdigi/pull/79), [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80), [#86](https://github.com/EdmundLimBoEn/tdigi/pull/86), [#91](https://github.com/EdmundLimBoEn/tdigi/pull/91), [#95](https://github.com/EdmundLimBoEn/tdigi/pull/95), [#96](https://github.com/EdmundLimBoEn/tdigi/pull/96), [#98](https://github.com/EdmundLimBoEn/tdigi/pull/98), [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101), [#102](https://github.com/EdmundLimBoEn/tdigi/pull/102), [#103](https://github.com/EdmundLimBoEn/tdigi/pull/103), [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105), [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108), [#112](https://github.com/EdmundLimBoEn/tdigi/pull/112), [#116](https://github.com/EdmundLimBoEn/tdigi/pull/116), [#121](https://github.com/EdmundLimBoEn/tdigi/pull/121), [#125](https://github.com/EdmundLimBoEn/tdigi/pull/125), [#128](https://github.com/EdmundLimBoEn/tdigi/pull/128), [#129](https://github.com/EdmundLimBoEn/tdigi/pull/129), [#130](https://github.com/EdmundLimBoEn/tdigi/pull/130), [#134](https://github.com/EdmundLimBoEn/tdigi/pull/134), [#148](https://github.com/EdmundLimBoEn/tdigi/pull/148), [#149](https://github.com/EdmundLimBoEn/tdigi/pull/149), [#151](https://github.com/EdmundLimBoEn/tdigi/pull/151), [#152](https://github.com/EdmundLimBoEn/tdigi/pull/152), [#155](https://github.com/EdmundLimBoEn/tdigi/pull/155), [#156](https://github.com/EdmundLimBoEn/tdigi/pull/156), [#157](https://github.com/EdmundLimBoEn/tdigi/pull/157), [#161](https://github.com/EdmundLimBoEn/tdigi/pull/161), [#165](https://github.com/EdmundLimBoEn/tdigi/pull/165), [#172](https://github.com/EdmundLimBoEn/tdigi/pull/172), [#173](https://github.com/EdmundLimBoEn/tdigi/pull/173), [#175](https://github.com/EdmundLimBoEn/tdigi/pull/175), [#176](https://github.com/EdmundLimBoEn/tdigi/pull/176), [#178](https://github.com/EdmundLimBoEn/tdigi/pull/178), [#179](https://github.com/EdmundLimBoEn/tdigi/pull/179), [#183](https://github.com/EdmundLimBoEn/tdigi/pull/183), [#197](https://github.com/EdmundLimBoEn/tdigi/pull/197), [#199](https://github.com/EdmundLimBoEn/tdigi/pull/199), [#203](https://github.com/EdmundLimBoEn/tdigi/pull/203), [#211](https://github.com/EdmundLimBoEn/tdigi/pull/211), [#213](https://github.com/EdmundLimBoEn/tdigi/pull/213), [#214](https://github.com/EdmundLimBoEn/tdigi/pull/214), [#221](https://github.com/EdmundLimBoEn/tdigi/pull/221), [#224](https://github.com/EdmundLimBoEn/tdigi/pull/224), [#228](https://github.com/EdmundLimBoEn/tdigi/pull/228), [#229](https://github.com/EdmundLimBoEn/tdigi/pull/229), [#231](https://github.com/EdmundLimBoEn/tdigi/pull/231), [#232](https://github.com/EdmundLimBoEn/tdigi/pull/232), [#238](https://github.com/EdmundLimBoEn/tdigi/pull/238), [#239](https://github.com/EdmundLimBoEn/tdigi/pull/239), [#240](https://github.com/EdmundLimBoEn/tdigi/pull/240), [#241](https://github.com/EdmundLimBoEn/tdigi/pull/241), [#248](https://github.com/EdmundLimBoEn/tdigi/pull/248), [#250](https://github.com/EdmundLimBoEn/tdigi/pull/250), [#255](https://github.com/EdmundLimBoEn/tdigi/pull/255), [#257](https://github.com/EdmundLimBoEn/tdigi/pull/257), [#258](https://github.com/EdmundLimBoEn/tdigi/pull/258), [#262](https://github.com/EdmundLimBoEn/tdigi/pull/262), [#274](https://github.com/EdmundLimBoEn/tdigi/pull/274) |
 | CLI features | [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55), [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64), [#81](https://github.com/EdmundLimBoEn/tdigi/pull/81), [#85](https://github.com/EdmundLimBoEn/tdigi/pull/85), [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99), [#113](https://github.com/EdmundLimBoEn/tdigi/pull/113), [#119](https://github.com/EdmundLimBoEn/tdigi/pull/119), [#160](https://github.com/EdmundLimBoEn/tdigi/pull/160), [#163](https://github.com/EdmundLimBoEn/tdigi/pull/163), [#167](https://github.com/EdmundLimBoEn/tdigi/pull/167), [#168](https://github.com/EdmundLimBoEn/tdigi/pull/168), [#171](https://github.com/EdmundLimBoEn/tdigi/pull/171), [#187](https://github.com/EdmundLimBoEn/tdigi/pull/187), [#191](https://github.com/EdmundLimBoEn/tdigi/pull/191), [#196](https://github.com/EdmundLimBoEn/tdigi/pull/196), [#202](https://github.com/EdmundLimBoEn/tdigi/pull/202), [#204](https://github.com/EdmundLimBoEn/tdigi/pull/204), [#207](https://github.com/EdmundLimBoEn/tdigi/pull/207), [#212](https://github.com/EdmundLimBoEn/tdigi/pull/212), [#227](https://github.com/EdmundLimBoEn/tdigi/pull/227), [#233](https://github.com/EdmundLimBoEn/tdigi/pull/233), [#235](https://github.com/EdmundLimBoEn/tdigi/pull/235), [#236](https://github.com/EdmundLimBoEn/tdigi/pull/236), [#242](https://github.com/EdmundLimBoEn/tdigi/pull/242), [#243](https://github.com/EdmundLimBoEn/tdigi/pull/243), [#244](https://github.com/EdmundLimBoEn/tdigi/pull/244), [#246](https://github.com/EdmundLimBoEn/tdigi/pull/246), [#247](https://github.com/EdmundLimBoEn/tdigi/pull/247), [#249](https://github.com/EdmundLimBoEn/tdigi/pull/249), [#251](https://github.com/EdmundLimBoEn/tdigi/pull/251), [#252](https://github.com/EdmundLimBoEn/tdigi/pull/252), [#253](https://github.com/EdmundLimBoEn/tdigi/pull/253), [#254](https://github.com/EdmundLimBoEn/tdigi/pull/254), [#256](https://github.com/EdmundLimBoEn/tdigi/pull/256), [#272](https://github.com/EdmundLimBoEn/tdigi/pull/272) |
 | Desktop settings and privacy | [#66](https://github.com/EdmundLimBoEn/tdigi/pull/66), [#71](https://github.com/EdmundLimBoEn/tdigi/pull/71), [#76](https://github.com/EdmundLimBoEn/tdigi/pull/76), [#78](https://github.com/EdmundLimBoEn/tdigi/pull/78), [#88](https://github.com/EdmundLimBoEn/tdigi/pull/88), [#94](https://github.com/EdmundLimBoEn/tdigi/pull/94), [#97](https://github.com/EdmundLimBoEn/tdigi/pull/97), [#100](https://github.com/EdmundLimBoEn/tdigi/pull/100), [#135](https://github.com/EdmundLimBoEn/tdigi/pull/135), [#150](https://github.com/EdmundLimBoEn/tdigi/pull/150), [#182](https://github.com/EdmundLimBoEn/tdigi/pull/182), [#186](https://github.com/EdmundLimBoEn/tdigi/pull/186), [#189](https://github.com/EdmundLimBoEn/tdigi/pull/189), [#190](https://github.com/EdmundLimBoEn/tdigi/pull/190), [#201](https://github.com/EdmundLimBoEn/tdigi/pull/201), [#208](https://github.com/EdmundLimBoEn/tdigi/pull/208), [#216](https://github.com/EdmundLimBoEn/tdigi/pull/216), [#223](https://github.com/EdmundLimBoEn/tdigi/pull/223), [#261](https://github.com/EdmundLimBoEn/tdigi/pull/261), [#275](https://github.com/EdmundLimBoEn/tdigi/pull/275) |
-| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120), [#123](https://github.com/EdmundLimBoEn/tdigi/pull/123), [#126](https://github.com/EdmundLimBoEn/tdigi/pull/126), [#127](https://github.com/EdmundLimBoEn/tdigi/pull/127), [#136](https://github.com/EdmundLimBoEn/tdigi/pull/136), [#158](https://github.com/EdmundLimBoEn/tdigi/pull/158), [#162](https://github.com/EdmundLimBoEn/tdigi/pull/162), [#164](https://github.com/EdmundLimBoEn/tdigi/pull/164), [#169](https://github.com/EdmundLimBoEn/tdigi/pull/169), [#170](https://github.com/EdmundLimBoEn/tdigi/pull/170), [#174](https://github.com/EdmundLimBoEn/tdigi/pull/174), [#184](https://github.com/EdmundLimBoEn/tdigi/pull/184), [#188](https://github.com/EdmundLimBoEn/tdigi/pull/188), [#192](https://github.com/EdmundLimBoEn/tdigi/pull/192), [#193](https://github.com/EdmundLimBoEn/tdigi/pull/193), [#195](https://github.com/EdmundLimBoEn/tdigi/pull/195), [#198](https://github.com/EdmundLimBoEn/tdigi/pull/198), [#200](https://github.com/EdmundLimBoEn/tdigi/pull/200), [#206](https://github.com/EdmundLimBoEn/tdigi/pull/206), [#215](https://github.com/EdmundLimBoEn/tdigi/pull/215), [#217](https://github.com/EdmundLimBoEn/tdigi/pull/217), [#234](https://github.com/EdmundLimBoEn/tdigi/pull/234), [#259](https://github.com/EdmundLimBoEn/tdigi/pull/259), [#260](https://github.com/EdmundLimBoEn/tdigi/pull/260), [#267](https://github.com/EdmundLimBoEn/tdigi/pull/267), [#269](https://github.com/EdmundLimBoEn/tdigi/pull/269), [#273](https://github.com/EdmundLimBoEn/tdigi/pull/273), [#276](https://github.com/EdmundLimBoEn/tdigi/pull/276) |
+| Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120), [#123](https://github.com/EdmundLimBoEn/tdigi/pull/123), [#126](https://github.com/EdmundLimBoEn/tdigi/pull/126), [#127](https://github.com/EdmundLimBoEn/tdigi/pull/127), [#136](https://github.com/EdmundLimBoEn/tdigi/pull/136), [#158](https://github.com/EdmundLimBoEn/tdigi/pull/158), [#162](https://github.com/EdmundLimBoEn/tdigi/pull/162), [#164](https://github.com/EdmundLimBoEn/tdigi/pull/164), [#169](https://github.com/EdmundLimBoEn/tdigi/pull/169), [#170](https://github.com/EdmundLimBoEn/tdigi/pull/170), [#174](https://github.com/EdmundLimBoEn/tdigi/pull/174), [#184](https://github.com/EdmundLimBoEn/tdigi/pull/184), [#188](https://github.com/EdmundLimBoEn/tdigi/pull/188), [#192](https://github.com/EdmundLimBoEn/tdigi/pull/192), [#193](https://github.com/EdmundLimBoEn/tdigi/pull/193), [#195](https://github.com/EdmundLimBoEn/tdigi/pull/195), [#198](https://github.com/EdmundLimBoEn/tdigi/pull/198), [#200](https://github.com/EdmundLimBoEn/tdigi/pull/200), [#206](https://github.com/EdmundLimBoEn/tdigi/pull/206), [#215](https://github.com/EdmundLimBoEn/tdigi/pull/215), [#217](https://github.com/EdmundLimBoEn/tdigi/pull/217), [#234](https://github.com/EdmundLimBoEn/tdigi/pull/234), [#259](https://github.com/EdmundLimBoEn/tdigi/pull/259), [#260](https://github.com/EdmundLimBoEn/tdigi/pull/260), [#267](https://github.com/EdmundLimBoEn/tdigi/pull/267), [#269](https://github.com/EdmundLimBoEn/tdigi/pull/269), [#273](https://github.com/EdmundLimBoEn/tdigi/pull/273), [#276](https://github.com/EdmundLimBoEn/tdigi/pull/276), [#278](https://github.com/EdmundLimBoEn/tdigi/pull/278) |
 
 ### Hosted checks
 
-At 01:56 UTC on 27 December, 167 of 223 code PRs through #275
-had passed all hosted checks and 56 had at least one failure.
+At 02:58 UTC on 27 December, 168 of 225 code PRs through #278
+had passed all hosted checks, 55 had at least one failure and two
+were still running.
 The comparisons below use the indicated commits and include earlier
 attempts.
 
+- All ten checks passed on #191 at `05ab8b3d` and #276 at `7524b5f6`.
+  The [IC-705 AppImage build](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52044217791/job/160919871143) and the new ADIF branch #278 were
+  still running.
 - All ten checks passed on #144 at `a8d3da81`, #253 at `221c22a3`,
   #273 at `d1749741` and #274 at `a274b913`, including the
   [macOS test without SoapySDR](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52037144995/job/160897154130).
@@ -241,7 +245,7 @@ The remaining entries document simulator failures and earlier packaging incident
   regression reproduced this failure before any runtime source pack
   was created.
 
-### Reproducing the 224 code PRs through #276
+### Reproducing the 225 code PRs through #278
 
 The first 14 sets cover #52 through #242 once, excluding the separate
 series in #210. Sets `15` to `18` add #243 through #250 and include
@@ -253,20 +257,22 @@ Set `28` checks #270 with the revised #180 and #241.
 Set `29` checks #271 with #272.
 Set `30` checks #273 and #274 with the revised #83, #101, #144 and #253.
 Set `31` checks #275 and #276 with the revised #191.
+Set `32` checks #278 with #52 at `d468c7c9`. The independent USB audio
+PR #277 is included in the overlap table only.
 These sets pin the exact revisions used in each trial. Set `02b` adds #56
 for the simulator. Set `05b` adds #205 to pace the CW fixture, and `05c`
 also includes #54 to measure progress during stalled-consumer tests.
 
 I used [the checker from #218](https://github.com/EdmundLimBoEn/tdigi/pull/218)
 to apply each set in both orders to separate copies of `7a47238`.
-For this comparison I replaced Cargo with a file comparator. All 68 trees
-matched the expected contents and executable bits, covering 24,408 file
+For this comparison I replaced Cargo with a file comparator. All 70 trees
+matched the expected contents and executable bits, covering 25,128 file
 comparisons. The comparison excluded Git metadata and generated Tauri
 schemas in two previously built copies. Building and running the sets is
 a separate check.
 
-The published function also passed an all-target Cargo check for all 34
-groups through #276 (`01` to `31`, including `02b`, `05b` and `05c`),
+The published function also passed an all-target Cargo check for all 35
+groups through #278 (`01` to `32`, including `02b`, `05b` and `05c`),
 using Rust 1.100.1 with `custom-protocol,soapy`. The runtime checks below
 are separate.
 
@@ -433,6 +439,9 @@ tdigi_check_set() {
     ) ;;
     31) tips=(
       191=05ab8b3d000d 275=0ff2073e5f2d 276=7524b5f6cd1c
+    ) ;;
+    32) tips=(
+      52=d468c7c91c5c 278=30a49f2afb3c
     ) ;;
     *) return 2 ;;
   esac
@@ -857,8 +866,8 @@ checks. No PRs have been merged.
 
 #### File conflicts in the published branches
 
-Checked 24,976 pairs across the 224 code PRs through #276 on 27 December.
-Git reported 708 conflicting pairs. Only documentation conflicted in 38.
+Checked 25,200 pairs across the 225 code PRs through #278 on 27 December.
+Git reported 710 conflicting pairs. Only documentation conflicted in 38.
 The table lists each pair against every affected file. Changes in disjoint
 paths were skipped. A clean text result still needs a build and a behavior
 check. This used temporary Git objects and left all branches unchanged.
@@ -892,7 +901,7 @@ check. This used temporary Git objects and left all branches unchanged.
 | `crates/tdigi-cli/src/main.rs` | #55 + #93, #55 + #99, #55 + #119, #55 + #160, #55 + #163, #55 + #167, #55 + #168, #55 + #171, #55 + #179, #55 + #187, #55 + #191, #55 + #204, #55 + #207, #55 + #212, #55 + #233, #55 + #235, #55 + #236, #55 + #239, #55 + #242, #55 + #243, #55 + #244, #55 + #247, #55 + #249, #55 + #251, #55 + #252, #55 + #253, #55 + #254, #55 + #256, #55 + #272, #64 + #160, #64 + #163, #64 + #191, #64 + #202, #64 + #242, #70 + #81, #70 + #99, #70 + #119, #70 + #160, #70 + #167, #70 + #171, #70 + #179, #70 + #187, #70 + #191, #70 + #204, #70 + #212, #70 + #227, #70 + #242, #70 + #243, #70 + #247, #70 + #251, #70 + #252, #70 + #253, #70 + #254, #70 + #256, #81 + #93, #81 + #99, #81 + #119, #81 + #163, #81 + #167, #81 + #171, #81 + #179, #81 + #191, #81 + #204, #81 + #233, #81 + #247, #81 + #251, #81 + #252, #81 + #253, #81 + #254, #81 + #256, #81 + #272, #85 + #167, #85 + #207, #85 + #253, #93 + #160, #93 + #163, #93 + #168, #93 + #179, #93 + #187, #93 + #191, #93 + #204, #93 + #212, #93 + #243, #93 + #247, #93 + #251, #93 + #254, #93 + #256, #99 + #119, #99 + #163, #99 + #167, #99 + #168, #99 + #171, #99 + #187, #99 + #191, #99 + #204, #99 + #212, #99 + #227, #99 + #233, #99 + #235, #99 + #236, #99 + #242, #99 + #243, #99 + #244, #99 + #247, #99 + #249, #99 + #251, #99 + #252, #99 + #253, #99 + #254, #99 + #256, #99 + #272, #119 + #163, #119 + #167, #119 + #168, #119 + #171, #119 + #179, #119 + #187, #119 + #191, #119 + #204, #119 + #207, #119 + #212, #119 + #227, #119 + #233, #119 + #235, #119 + #236, #119 + #242, #119 + #243, #119 + #244, #119 + #246, #119 + #247, #119 + #249, #119 + #251, #119 + #252, #119 + #253, #119 + #254, #119 + #256, #119 + #272, #160 + #163, #160 + #167, #160 + #168, #160 + #171, #160 + #179, #160 + #187, #160 + #191, #160 + #196, #160 + #202, #160 + #204, #160 + #212, #160 + #233, #160 + #235, #160 + #236, #160 + #242, #160 + #243, #160 + #244, #160 + #247, #160 + #249, #160 + #251, #160 + #252, #160 + #253, #160 + #254, #160 + #256, #163 + #167, #163 + #168, #163 + #171, #163 + #179, #163 + #187, #163 + #191, #163 + #196, #163 + #202, #163 + #204, #163 + #212, #163 + #233, #163 + #235, #163 + #236, #163 + #239, #163 + #242, #163 + #243, #163 + #244, #163 + #247, #163 + #249, #163 + #251, #163 + #252, #163 + #253, #163 + #254, #163 + #256, #163 + #272, #167 + #168, #167 + #171, #167 + #179, #167 + #187, #167 + #191, #167 + #204, #167 + #207, #167 + #212, #167 + #227, #167 + #233, #167 + #235, #167 + #236, #167 + #242, #167 + #243, #167 + #244, #167 + #246, #167 + #247, #167 + #249, #167 + #251, #167 + #252, #167 + #253, #167 + #254, #167 + #256, #167 + #272, #168 + #171, #168 + #179, #168 + #187, #168 + #191, #168 + #204, #168 + #212, #168 + #233, #168 + #242, #168 + #243, #168 + #244, #168 + #247, #168 + #249, #168 + #251, #168 + #252, #168 + #253, #168 + #254, #168 + #256, #168 + #272, #171 + #179, #171 + #187, #171 + #191, #171 + #204, #171 + #212, #171 + #233, #171 + #235, #171 + #236, #171 + #242, #171 + #243, #171 + #244, #171 + #247, #171 + #249, #171 + #251, #171 + #252, #171 + #254, #171 + #256, #171 + #272, #179 + #191, #179 + #204, #179 + #207, #179 + #233, #179 + #235, #179 + #236, #179 + #242, #179 + #251, #179 + #252, #179 + #254, #179 + #256, #187 + #191, #187 + #204, #187 + #212, #187 + #227, #187 + #233, #187 + #235, #187 + #236, #187 + #242, #187 + #243, #187 + #244, #187 + #247, #187 + #249, #187 + #251, #187 + #252, #187 + #254, #187 + #256, #187 + #272, #191 + #202, #191 + #204, #191 + #212, #191 + #227, #191 + #233, #191 + #235, #191 + #236, #191 + #242, #191 + #243, #191 + #244, #191 + #247, #191 + #251, #191 + #252, #191 + #253, #191 + #254, #191 + #256, #196 + #242, #196 + #256, #202 + #242, #204 + #207, #204 + #212, #204 + #227, #204 + #233, #204 + #235, #204 + #236, #204 + #242, #204 + #243, #204 + #244, #204 + #246, #204 + #247, #204 + #249, #204 + #251, #204 + #252, #204 + #253, #204 + #254, #204 + #256, #204 + #272, #207 + #252, #207 + #253, #207 + #254, #207 + #256, #212 + #233, #212 + #235, #212 + #236, #212 + #239, #212 + #242, #212 + #243, #212 + #244, #212 + #247, #212 + #249, #212 + #251, #212 + #252, #212 + #253, #212 + #254, #212 + #256, #212 + #272, #227 + #246, #227 + #247, #227 + #251, #227 + #252, #227 + #253, #227 + #254, #233 + #235, #233 + #236, #233 + #242, #233 + #243, #233 + #247, #233 + #249, #233 + #251, #233 + #252, #233 + #253, #233 + #254, #233 + #256, #233 + #272, #235 + #236, #235 + #242, #235 + #243, #235 + #247, #235 + #249, #235 + #251, #235 + #252, #235 + #254, #235 + #256, #236 + #242, #236 + #243, #236 + #247, #236 + #249, #236 + #251, #236 + #252, #236 + #254, #236 + #256, #239 + #243, #239 + #247, #239 + #251, #239 + #254, #239 + #256, #242 + #243, #242 + #244, #242 + #247, #242 + #249, #242 + #251, #242 + #252, #242 + #253, #242 + #254, #242 + #256, #242 + #272, #243 + #244, #243 + #247, #243 + #249, #243 + #251, #243 + #252, #243 + #253, #243 + #254, #243 + #256, #243 + #272, #244 + #247, #244 + #249, #244 + #251, #244 + #252, #244 + #254, #244 + #256, #244 + #272, #246 + #252, #246 + #254, #247 + #249, #247 + #251, #247 + #252, #247 + #254, #247 + #256, #247 + #272, #249 + #251, #249 + #252, #249 + #254, #249 + #256, #249 + #272, #251 + #252, #251 + #253, #251 + #254, #251 + #256, #251 + #272, #252 + #253, #252 + #254, #252 + #256, #252 + #272, #253 + #254, #253 + #256, #254 + #256, #254 + #272, #256 + #272 |
 | `crates/tdigi-cli/tests/replay.rs` | #55 + #251, #163 + #212, #163 + #239, #163 + #249, #163 + #251, #181 + #212, #181 + #239, #181 + #251, #196 + #243, #212 + #231, #212 + #239, #212 + #251, #227 + #249, #231 + #251, #239 + #251 |
 | `crates/tdigi-cli/tests/soapy/harness.rs` | #244 + #245 |
-| `crates/tdigi-core/src/adif.rs` | #193 + #234, #193 + #247, #234 + #273 |
+| `crates/tdigi-core/src/adif.rs` | #164 + #278, #193 + #234, #193 + #247, #234 + #273, #234 + #278 |
 | `crates/tdigi-core/src/awards.rs` | #58 + #101, #58 + #164, #58 + #169, #58 + #234, #58 + #269, #58 + #272, #101 + #164, #136 + #164, #136 + #169, #136 + #269, #164 + #269, #164 + #272, #169 + #234, #169 + #272, #192 + #247, #206 + #260, #234 + #272, #247 + #272, #269 + #272 |
 | `crates/tdigi-core/src/civ.rs` | #52 + #137, #52 + #142, #52 + #147, #137 + #147, #142 + #147 |
 | `crates/tdigi-core/src/config.rs` | #65 + #72, #70 + #167, #70 + #179, #70 + #253, #167 + #179, #167 + #253 |
@@ -927,7 +936,7 @@ check. This used temporary Git objects and left all branches unchanged.
 
 </details>
 
-I also checked each branch against the other 18 open PRs. The table
+I also checked each branch against the other 19 open PRs. The table
 below separates new file conflicts from changes to conflict blocks
 that already exist against main at `7a47238`.
 
@@ -939,6 +948,19 @@ that already exist against main at `7a47238`.
 | #45 | `crates/tdigi-app/src/discovery.rs` | New | #112 |
 | #210 | `crates/tdigi-core/src/settings.rs` | New | #190 |
 | #210 | `docs/SETTINGS.md` | New | #139 |
+| #277 | `README.md` | New | #201 |
+| #277 | `crates/tdigi-app/src/controller.rs` | New | #177, #206 |
+| #277 | `crates/tdigi-app/src/controller/picker_tests.rs` | New | #165, #189 |
+| #277 | `crates/tdigi-app/src/transmit_audio.rs` | New | #202 |
+| #277 | `crates/tdigi-app/ui/settings.js` | New | #150, #189 |
+| #277 | `crates/tdigi-cli/src/main.rs` | New | #55, #64, #70, #81, #93, #99, #119, #160, #163, #167, #168, #171, #187, #191, #202, #204, #212, #227, #233, #235, #236, #239, #242, #243, #244, #247, #249, #251, #252, #253, #254, #256, #272 |
+| #277 | `crates/tdigi-core/src/decoder.rs` | New | #151 |
+| #277 | `crates/tdigi-core/src/radio/audio_input.rs` | New | #57, #86, #143, #147 |
+| #277 | `crates/tdigi-core/src/session.rs` | New | #70, #72, #129, #157, #180, #191, #217, #258 |
+| #277 | `crates/tdigi-core/src/slice.rs` | New | #255 |
+| #277 | `crates/tdigi-core/src/source.rs` | New | #180 |
+| #277 | `docs/M1.md` | New | #55, #64, #191 |
+| #277 | `docs/NEW-STRINGS.md` | New | #187, #243, #247, #254, #256 |
 | #26 | `crates/tdigi-app/src/controller.rs` | Already present | #133, #177, #180 |
 | #26 | `crates/tdigi-app/ui/ipc.js` | Already present | #276 |
 | #26 | `docs/NEW-STRINGS.md` | Already present | #57, #74, #83, #85, #88, #137, #144, #150, #160, #163, #164, #165, #168, #169, #171, #183, #187, #196, #207, #208, #212, #225, #239, #242, #243, #246, #247, #249, #251, #253, #254, #256, #270, #272 |
@@ -960,6 +982,15 @@ For #45 with #112, keep one resolution of each candidate and pass
 the cancellation flag to its launch check. Cancellation must stop
 discovery before the next candidate. An ordinary failure can still
 advance to the fallback.
+
+The new USB audio source in #277 follows a rig over CAT. When combining
+it with #180, revoke the old capture when either side of a paired IQ
+stream fails or the reported sideband changes, including a sideband
+change at the same frequency. A CAT poll cannot date an external tune
+to a particular IQ sample. Keep #211’s verified Listen boundary separate
+from external tunes. Carry the sideband into the receive record and
+any reporter calculations. The native Icom drivers keep their own
+dial and mode checks from #52 and #83.
 
 ## Plan
 
@@ -1228,6 +1259,7 @@ and the full JavaScript suite. Individual PRs give the test counts.
 | [#274 Missing SoapySDR on macOS](https://github.com/EdmundLimBoEn/tdigi/pull/274) | `7a47238` | 370 | 306 / 63 / 378 | Exercised nine absent-library paths on Linux. The picker recovered and saved an rtl_tcp selection. Native macOS check added. |
 | [#275 Stop during playback discovery](https://github.com/EdmundLimBoEn/tdigi/pull/275) | `7a47238` | 372 | 306 / 65 / 380 | Held the ALSA list during real Apply and Reload. Stop took 35–36 µs, idle took 10–47 ms, and 300 overlap trials preserved the output. |
 | [#276 Responsive desktop award imports](https://github.com/EdmundLimBoEn/tdigi/pull/276) | `7a47238` | 374 | 306 / 67 / 382 | Both accepted imports survived all 24 close and exit trials. Stop returned in 1–16 ms during a held save. |
+| [#278 ADIF custom fields and line breaks](https://github.com/EdmundLimBoEn/tdigi/pull/278) | `7a47238` | 373 | 309 / 63 / 381 | 1,536 field names, 7,700 line endings and 5,200 typed values checked against contact and confirmation boundaries. |
 
 ## Progress
 
@@ -3497,7 +3529,10 @@ and the full JavaScript suite. Individual PRs give the test counts.
 - **27 Dec, CLI shutdown and desktop awards.** #191 at `05ab8b3d` revokes permission before writing final errors and counts. With stderr full, the old process stayed stuck through Ctrl-C. The new process exited in 316 ms on cancellation and 309 ms on a receiver error. A closed reader also terminated cleanly. All reporting was local. Set 05c with #205 and #54 passed 383 workspace tests and 315 / 67 / 391 release tests, including the loaded CW and Listen cases that failed in the two earlier combinations. All five strict Clippy runs passed.
 - **27 Dec, hidden CI-V reports.** Updated #52 to `d468c7c9`. A radio update inside an incomplete echo could leave an old dial or USB mode in a new snapshot. Both regressions first failed, then all 340 nested reports and 369 identity and ordinary state cases passed on Linux pseudo-terminals. The 50 ms preflight stayed in place. Nine late probes sent nothing. Coverage remains simulated. Set `31` now checks #191, #275 and #276 in both orders. The code and file modes matched across 360 files with 25 executables. All 33 JavaScript tests and the all-target checker passed.
 - **27 Dec, combined receiver checks.** A disposable build including the earlier #52 and the dual-input, local-award and output fixes passed 1,138 debug and 955 / 152 / 1,149 release tests, all five strict Clippy checks and 131 JavaScript tests. This is an integration trial with manual conflict resolution. The independent PR results are in the table. A later DX branch run hit the unchanged #54 gate and a #211 test run hit its scope timeout under load. Both need clean individual runs.
+- **27 Dec, [#278](https://github.com/EdmundLimBoEn/tdigi/pull/278).** Accept printable ADIF custom names within the delimiter rules. Reject a damaged line break before it can move a QSL or QRZ ID into the wrong record. Checked 128 ASCII bytes with six payloads for each of two name styles, then tested all 52 alphabetic type codes. Unknown values stay opaque. Importers using lone LF or CR inside field values may need a fresh export.
+- **27 Dec, overlap review.** Added [#277 USB audio](https://github.com/EdmundLimBoEn/tdigi/pull/277) to the comparisons. At `b74bcfd4`, 51 of the 224 code branches through #276 had textual conflicts with that proposed receiver. It changes the capture and decoder interfaces. On integration, check both IQ inputs for loss and keep the sideband with each dial and decode. A second review identified a valid 350–1,100 Hz CW window that an initial KiwiSDR filter check excluded. The focused regression failed before separating the signal window from the USB converter limits.
+- **27 Dec, combined checks.** Group `32` combines the revised IC-705 branch and #278. Both patch orders gave the same 360 files and 25 executables. Formatting, 29 desktop JavaScript tests and the all-target Cargo check passed. For the known #54 failure under heavy load, the clock and direction branches both reached the existing `session.rs:2396` sender after the 30-second gate had expired. Their complete debug checks are running again on the same commits.
 
 ## Next
 
-Finish the revised SoapySDR checks and test exact Listen boundaries with real JS8 helpers. Check current receiver attribution for logged contacts and make Listen honor KiwiSDR IQ cuts.
+Finish verification of the independent clock, direction, receiver timing, replay and CLI call changes. Recheck channel ownership and cancellation with the virtual SoapySDR module. Exercise the filtered KiwiSDR planner against narrow CW signals and validate complete JS8 slots across Listen retunes. Keep hosted packaging failures separate from local results.
