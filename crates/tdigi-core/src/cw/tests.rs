@@ -296,6 +296,164 @@ fn iq_file_speeds() {
     }
 }
 
+fn short_iq(text: &str, wpm: f32, snr: f32, jitter: f32, trailing_dits: f32) -> Vec<Complex32> {
+    let mut samples = iq(text, wpm, OFFSET as f32 + 700.0, snr, jitter);
+    let gap = (trailing_dits * 1.2 / wpm * RATE as f32).round() as usize;
+    samples.truncate(samples.len() - 2 * RATE as usize + gap);
+    samples
+}
+
+#[test]
+fn replay_eof_delimited_short_character() {
+    let events = decode_iq(&short_iq("K", 20., f32::INFINITY, 0., 7.), OFFSET);
+    verify(&events, "K", 20.0, 700.0);
+    let start = START + Duration::milliseconds(500);
+    let end = start + Duration::milliseconds(540);
+    assert!((events[0].mark_start_utc - start).abs() <= Duration::milliseconds(20));
+    assert!((events[0].utc - end).abs() <= Duration::milliseconds(20));
+}
+
+#[test]
+fn replay_eof_with_only_a_character_gap() {
+    for (sent, wpm) in [("A", 8.), ("O", 15.), ("ET", 25.), ("R", 40.), ("C", 20.)] {
+        let samples = short_iq(sent, wpm, 12., 0.04, 3.);
+        verify(&decode_iq(&samples, OFFSET), sent, wpm, 700.0);
+    }
+}
+
+#[test]
+fn replay_eof_distinguishes_short_final_gaps_at_higher_speeds() {
+    for (sent, wpm) in [("ET", 30.), ("ET", 40.), ("A", 50.), ("N", 50.)] {
+        let complete = short_iq(sent, wpm, f32::INFINITY, 0., 3.);
+        verify(&decode_iq(&complete, OFFSET), sent, wpm, 700.);
+        let short = short_iq(sent, wpm, f32::INFINITY, 0., 2.);
+        assert!(decode_iq(&short, OFFSET).is_empty(), "{sent} at {wpm}");
+    }
+}
+
+#[test]
+fn replay_eof_rejects_incomplete_or_uncertain_copy() {
+    let mut k = short_iq("K", 20., f32::INFINITY, 0., 7.);
+    let dit = RATE as usize * 60 / 1000;
+    let start = RATE as usize / 2;
+    let end = start + 9 * dit;
+    for clip in [
+        &k[..end - dit],
+        &k[..end],
+        &k[..end + 2 * dit],
+        &k[start + dit..end + 7 * dit],
+        &k[start + 3 * dit..end + 7 * dit], // Starts in the first internal gap.
+    ] {
+        let events = decode_iq(clip, OFFSET);
+        assert!(events.is_empty(), "{} samples: {events:?}", clip.len());
+    }
+    // A two-dit mark followed by plenty of silence is still ambiguous.
+    k[end - dit..end].fill(Complex32::default());
+    assert!(decode_iq(&k, OFFSET).is_empty());
+    // With timing already acquired, keep the C but no separator or unfinished K.
+    let known = short_iq("C K", 20., f32::INFINITY, 0., 2.);
+    assert_eq!(text(&decode_iq(&known, OFFSET)), "C");
+    for (sent, snr) in [
+        ("E", f32::INFINITY),
+        ("T", f32::INFINITY),
+        ("TT", f32::INFINITY), // Same durations as a slower I.
+        ("", 0.0),
+        ("K", 2.0),
+    ] {
+        let samples = short_iq(sent, 20., snr, 0., 7.);
+        assert!(decode_iq(&samples, OFFSET).is_empty(), "{sent:?}, {snr} dB");
+    }
+}
+
+#[test]
+fn replay_eof_does_not_flush_interrupted_reception() {
+    #[derive(Clone, Copy, Debug)]
+    enum Stop {
+        Gap,
+        Cancel,
+        Disconnect,
+        Failure,
+    }
+
+    struct Source {
+        samples: Option<Vec<Complex32>>,
+        stop: Option<Stop>,
+    }
+    impl IqSource for Source {
+        fn info(&self) -> SourceInfo {
+            SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: 14_000_000,
+                start_utc: START,
+            }
+        }
+        fn is_live(&self) -> bool {
+            matches!(self.stop, Some(Stop::Disconnect))
+        }
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            unreachable!("uses read_next")
+        }
+        fn read_next(&mut self, cancel: &Cancel) -> Result<ReadOutcome> {
+            if let Some(samples) = self.samples.take() {
+                return Ok(ReadOutcome::Block(IqBlock {
+                    first_index: 0,
+                    samples,
+                }));
+            }
+            match self.stop {
+                Some(Stop::Gap) => {
+                    self.stop = None;
+                    return Ok(ReadOutcome::Gap {
+                        kind: GapKind::Discontinuity,
+                        missing_samples: None,
+                    });
+                }
+                Some(Stop::Cancel) => cancel.cancel(),
+                Some(Stop::Failure) => return Err("test read failed".into()),
+                _ => {}
+            }
+            Ok(ReadOutcome::End)
+        }
+    }
+
+    let samples = short_iq("K", 20., f32::INFINITY, 0., 7.);
+    let config = [Slice {
+        name: "cw".into(),
+        mode: Mode::Cw,
+        decoder: "cw".into(),
+        offset_hz: OFFSET,
+    }];
+    for stop in [Stop::Gap, Stop::Cancel, Stop::Disconnect, Stop::Failure] {
+        let cancel = Cancel::new();
+        let source = Source {
+            samples: Some(samples.clone()),
+            stop: Some(stop),
+        };
+        let session =
+            Session::new_multi(Box::new(source), &config, Path::new("nonexistent-jt9")).unwrap();
+        let progress = session.progress();
+        let result = session.run_received(
+            &cancel,
+            |record| panic!("{stop:?} emitted {record:?}"),
+            |diagnostic| panic!("{diagnostic:?}"),
+            None,
+        );
+        assert_eq!(progress.snapshot().captured_samples, samples.len() as u64);
+        match stop {
+            Stop::Gap => assert_eq!(result.unwrap().unknown_gaps, 1),
+            Stop::Cancel => {
+                result.unwrap();
+                assert!(cancel.is_cancelled());
+            }
+            Stop::Disconnect => assert_eq!(
+                result.unwrap_err().to_string(),
+                "live IQ source disconnected"
+            ),
+            Stop::Failure => assert_eq!(result.unwrap_err().to_string(), "test read failed"),
+        }
+    }
+}
+
 #[test]
 fn two_receiver_channels_merge_tagged_decodes_and_isolate_failure() {
     use crate::radio::{
