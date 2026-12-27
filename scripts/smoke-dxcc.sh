@@ -2,8 +2,9 @@
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 app="${1:?supply the built tdigi-desktop path}"
+source "$root/scripts/smoke-cleanup.sh"
 tmp="$(mktemp -d -t tdigi-dxcc-XXXXXX)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'cleanup_desktop_smoke "$tmp" "$tmp/runtime"' EXIT
 mkdir -p "$tmp/runtime" "$tmp/out"
 chmod 700 "$tmp/runtime"
 export TDIGI_COMBINED_FIXTURE_DIR="$tmp/combined-iq"

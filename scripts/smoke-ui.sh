@@ -28,8 +28,9 @@ fi
 [[ -x "$app" ]]
 command -v xvfb-run xauth xdotool dbus-run-session python3 c++ import identify convert
 if [[ -z "$fixture" ]]; then command -v jt9 ft8sim cc; fi
+source "$root/scripts/smoke-cleanup.sh"
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+trap 'cleanup_desktop_smoke "$tmp" "$tmp/runtime"' EXIT
 out="${out:-$root/target/desktop-smoke}"
 mkdir -p "$out" "$tmp/examples" "$tmp/runtime"
 chmod 700 "$tmp/runtime"

@@ -482,6 +482,7 @@ Palette follows mockup 1 exactly (Edmund t612u). The permanent SWL banner wordin
 | `crates/tdigi-app/ui/listen.js:158` | Enter MHz with up to six decimal places | Invalid frequency entry message. |
 | `crates/tdigi-app/ui/listen.js:255–261` | Tuning; Listening; Settling; Audio unavailable; Centre unverified; {backend error}; {mode} · {dial MHz} ▾ | Actual listener state and compact settings summary. |
 | `crates/tdigi-app/ui/listen.js:264` | {min MHz}–{max MHz} MHz | Fixed-source tuning bound tooltip. |
+| `scripts/smoke-cleanup.sh` | Document portal still mounted at {path} | The desktop smoke test could not remove its temporary directory safely. |
 | `crates/tdigi-app/ui/ipc.js:349,379` | Gesture timeout: {description}; Screenshot timeout: {stage} | Smoke-only Xvfb diagnostics. |
 | `crates/tdigi-app/src/audio.rs` | The audio device did not confirm shutdown. | Report missing or late confirmation that the Listen output closed. |
 | `crates/tdigi-app/src/audio.rs:385` | Audio output unavailable; disable and enable Listen to retry | Device error and retry action. |
