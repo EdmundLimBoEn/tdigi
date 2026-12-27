@@ -359,20 +359,7 @@ async fn list_sources(controller: State<'_, Controller>) -> Result<picker::Scan,
 
 #[tauri::command]
 fn list_serial_ports() -> Vec<String> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut ports: Vec<_> = std::fs::read_dir("/dev")
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| entry.path().into_os_string().into_string().ok())
-            .filter(|path| path.starts_with("/dev/cu."))
-            .collect();
-        ports.sort();
-        ports
-    }
-    #[cfg(not(target_os = "macos"))]
-    Vec::new()
+    tdigi_core::radio::serial::ports().unwrap_or_default()
 }
 
 #[tauri::command]

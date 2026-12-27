@@ -97,6 +97,9 @@ struct Live {
     rigctld: Option<std::net::SocketAddr>,
     #[arg(long)]
     endpoint: Option<String>,
+    /// List local serial port names without opening them, then exit
+    #[arg(long, exclusive = true)]
+    list_serial_ports: bool,
     #[arg(long, value_enum)]
     profile: Option<ProfileArg>,
     #[arg(long, allow_negative_numbers = true)]
@@ -411,6 +414,15 @@ fn run(cli: Cli) -> Result<()> {
                 common.config(source)?
             };
             (config, jt9, false)
+        }
+        M1::Live(args) if args.list_serial_ports => {
+            use std::io::Write;
+
+            let mut out = std::io::stdout().lock();
+            for port in tdigi_core::radio::serial::ports()? {
+                writeln!(out, "{port}")?;
+            }
+            return Ok(());
         }
         M1::Live(args) => {
             use tdigi_core::radio::registry::usb_audio::{Channel, Settings};
