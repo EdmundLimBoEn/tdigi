@@ -610,7 +610,7 @@ fn run(cli: Cli) -> Result<()> {
     let cli = match cli.command {
         Command::TciCat(args) => return args.run(),
         Command::TciSend(args) => return args.run(),
-        command => Cli { command, ..cli },
+        command => Cli { command },
     };
     let Command::M1 { command } = cli.command else {
         for (id, name) in tdigi_core::radio::audio_input::devices() {
@@ -695,7 +695,9 @@ fn run(cli: Cli) -> Result<()> {
             if flex_flags && !matches!(args.source, Some(LiveSource::Smartsdr)) {
                 return Err("FlexRadio options require --source smartsdr".into());
             }
-            let rtl_flags = (!hpsdr && args.endpoint.is_some())
+            let endpoint_source =
+                hpsdr || matches!(args.source, Some(LiveSource::Tci | LiveSource::Smartsdr));
+            let rtl_flags = (!endpoint_source && args.endpoint.is_some())
                 || args.profile.is_some()
                 || args.converter_offset_hz.is_some()
                 || args.converter_offset_mhz.is_some()

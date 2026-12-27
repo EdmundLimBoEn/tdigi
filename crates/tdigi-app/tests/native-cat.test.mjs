@@ -50,8 +50,8 @@ test("Send once rejects an old arm and does not submit twice", async () => {
   }, {}, {}, []);
   controls.render({requestEpoch:"5",armed:true,active:false});
   const request = {expectedRevision:3, expectedSessionId:4, expectedEpoch:"5", expectedDialHz:14074000,mode:"FT8"};
-  await controls.send({...request,expectedEpoch:"4"}, "CQ K0EDL DM79");
+  await controls.sendRequest({...request,expectedEpoch:"4"}, "CQ K0EDL DM79");
   assert.equal(sent.length,0);
-  await Promise.all([controls.send(request, "CQ K0EDL DM79"), controls.send(request, "CQ K0EDL DM79")]);
+  await Promise.all([controls.sendRequest(request, "CQ K0EDL DM79"), controls.sendRequest(request, "CQ K0EDL DM79")]);
   assert.deepEqual(sent,[["tx_send",{...request,message:"CQ K0EDL DM79"}]]);
 });
