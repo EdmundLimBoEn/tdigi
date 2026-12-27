@@ -107,7 +107,11 @@ mod capture {
         source::{IqBlock, SourceInfo},
     };
     use num_complex::Complex32;
-    use std::{sync::mpsc, thread, time::Duration};
+    use std::{
+        sync::{Arc, Mutex, mpsc},
+        thread,
+        time::Duration,
+    };
 
     #[derive(PartialEq, Clone, Copy)]
     struct Dial {
@@ -131,16 +135,30 @@ mod capture {
     }
 
     struct Tracker {
-        updates: mpsc::Receiver<Result<Dial>>,
+        pending: Arc<Mutex<Option<Result<Dial>>>>,
         stop: mpsc::Sender<()>,
         worker: Option<thread::JoinHandle<()>>,
     }
 
     impl Tracker {
+        fn take_update(&self) -> Result<Option<Dial>> {
+            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if pending.is_none()
+                && self
+                    .worker
+                    .as_ref()
+                    .is_some_and(thread::JoinHandle::is_finished)
+            {
+                return Err(mpsc::TryRecvError::Disconnected.into());
+            }
+            pending.take().transpose()
+        }
+
         fn start(address: SocketAddr) -> Result<(Self, Dial)> {
             let mut cat = Rigctld::new(address, Duration::from_millis(500))?;
             let initial = read_dial(&mut cat)?;
-            let (tx, updates) = mpsc::sync_channel(1);
+            let pending = Arc::new(Mutex::new(None));
+            let updates = Arc::clone(&pending);
             let (stop, rx) = mpsc::channel();
             let worker = thread::Builder::new()
                 .name("usb-audio-cat".into())
@@ -150,23 +168,25 @@ mod capture {
                         rx.recv_timeout(Duration::from_millis(500)),
                         Err(mpsc::RecvTimeoutError::Timeout)
                     ) {
-                        match read_dial(&mut cat) {
-                            Ok(dial) if dial != last => {
-                                if tx.try_send(Ok(dial)).is_ok() {
-                                    last = dial;
-                                }
+                        let next = read_dial(&mut cat);
+                        if let Ok(dial) = &next {
+                            if *dial == last {
+                                continue;
                             }
-                            Err(error) => {
-                                let _ = tx.try_send(Err(error));
-                                break;
-                            }
-                            _ => {}
+                            last = *dial;
+                        }
+                        // Capture may still be draining the previous band. Even a
+                        // return to the original dial marks a break in the audio.
+                        let failed = next.is_err();
+                        *updates.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
+                        if failed {
+                            break;
                         }
                     }
                 })?;
             Ok((
                 Self {
-                    updates,
+                    pending,
                     stop,
                     worker: Some(worker),
                 },
@@ -280,10 +300,8 @@ mod capture {
             let Some(tracker) = &self.tracker else {
                 return Ok(None);
             };
-            let dial = match tracker.updates.try_recv() {
-                Ok(result) => result?,
-                Err(mpsc::TryRecvError::Empty) => return Ok(None),
-                Err(e) => return Err(e.into()),
+            let Some(dial) = tracker.take_update()? else {
+                return Ok(None);
             };
             let discarded_samples = self.channels[0].discard_pending();
             for channel in &self.channels[1..] {
@@ -426,38 +444,101 @@ mod capture {
             }
         }
 
-        #[test]
-        fn cat_tracks_dial_and_mode_changes_and_closes_connection() {
+        fn pending_after_changes(
+            final_hz: i64,
+            final_mode: &str,
+            take_first: bool,
+        ) -> Result<Option<Dial>> {
+            fn reply(reader: &mut BufReader<std::net::TcpStream>, hz: i64, mode: &str) {
+                for (expected, response) in
+                    [("f\n", hz.to_string()), ("m\n", format!("{mode}\n3000"))]
+                {
+                    let mut cmd = String::new();
+                    reader.read_line(&mut cmd).unwrap();
+                    assert_eq!(cmd, expected);
+                    writeln!(reader.get_mut(), "{response}").unwrap();
+                }
+            }
+
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap();
             let server = thread::spawn(move || {
                 let (socket, _) = listener.accept().unwrap();
                 socket
-                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
                 let mut reader = BufReader::new(socket);
-                for (hz, mode) in [(14074000, "PKTUSB"), (7074000, "USB"), (7074000, "PKTLSB")] {
-                    for response in [hz.to_string(), format!("{mode}\n3000")] {
-                        let mut cmd = String::new();
-                        reader.read_line(&mut cmd).unwrap();
-                        assert!(matches!(cmd.as_str(), "f\n" | "m\n"));
-                        writeln!(reader.get_mut(), "{response}").unwrap();
-                    }
-                }
-                assert_eq!(reader.read_line(&mut String::new()).unwrap(), 0);
+                reply(&mut reader, 14_074_000, "PKTUSB");
+                reader
             });
             let (tracker, initial) = Tracker::start(address).unwrap();
-            assert_eq!((initial.hz, initial.lower), (14074000, false));
-            for lower in [false, true] {
-                let update = tracker
-                    .updates
-                    .recv_timeout(Duration::from_secs(3))
-                    .unwrap()
-                    .unwrap();
-                assert_eq!((update.hz, update.lower), (7074000, lower));
+            assert_eq!((initial.hz, initial.lower), (14_074_000, false));
+            let mut radio = server.join().unwrap();
+
+            reply(&mut radio, 7_074_000, "LSB");
+            // A new request (or disconnect on error) proves the worker has
+            // processed the previous reply. Leave the request for reply().
+            assert_eq!(radio.fill_buf().unwrap().first(), Some(&b'f'));
+            if take_first {
+                let change = tracker.take_update().unwrap().unwrap();
+                assert_eq!((change.hz, change.lower), (7_074_000, true));
+                assert!(tracker.take_update().unwrap().is_none());
+            }
+            reply(&mut radio, final_hz, final_mode);
+            let closed = radio.fill_buf().unwrap().is_empty();
+            assert_eq!(closed, final_mode == "AM");
+            let update = tracker.take_update();
+            if !closed {
+                assert!(tracker.take_update().unwrap().is_none());
+                reply(&mut radio, final_hz, final_mode);
             }
             drop(tracker);
-            server.join().unwrap();
+            assert!(radio.fill_buf().unwrap().is_empty());
+            update
+        }
+
+        #[test]
+        fn cat_unchanged_dial_does_not_repeat_the_transition() {
+            assert!(
+                pending_after_changes(7_074_000, "LSB", true)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        #[test]
+        fn cat_discards_superseded_dial_and_sideband() {
+            let latest = pending_after_changes(7_074_000, "USB", false)
+                .unwrap()
+                .unwrap();
+            assert_eq!((latest.hz, latest.lower), (7_074_000, false));
+        }
+
+        #[test]
+        fn cat_return_to_initial_dial_still_breaks_sample_continuity() {
+            let latest = pending_after_changes(14_074_000, "PKTUSB", false)
+                .unwrap()
+                .unwrap();
+            assert_eq!((latest.hz, latest.lower), (14_074_000, false));
+        }
+
+        #[test]
+        fn cat_error_supersedes_a_pending_change() {
+            let error = pending_after_changes(3_573_000, "AM", false)
+                .err()
+                .expect("accepted stale dial");
+            assert!(
+                error.to_string().contains("Unsupported CAT mode AM"),
+                "{error}"
+            );
+        }
+
+        #[test]
+        fn cat_tracks_dial_and_mode_changes_and_closes_connection() {
+            let latest = pending_after_changes(7_074_000, "PKTUSB", true)
+                .unwrap()
+                .unwrap();
+            assert_eq!((latest.hz, latest.lower), (7_074_000, false));
         }
     }
 }
