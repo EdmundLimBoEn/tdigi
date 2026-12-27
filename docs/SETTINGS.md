@@ -7,6 +7,11 @@ relative to their original configuration. A trusted legacy desktop decoder
 fallback path is preserved; arbitrary imported settings cannot grant fallback
 execution. CLI reads do not write the profile.
 
+Reload Settings also reads the legacy receiver until the first YAML save.
+If the active profile disappears, Reload keeps the current receiver and
+reports an error. Restore the file before trying again. Once this instance
+has loaded or saved YAML, it will no longer fall back to the older JSON.
+
 The document contains station identity, region, source, one receive plan
 (explicit slices or a band), working-frequency overrides, decode depth, listening
 output, highlighting rules and reporting consent. A band plan resolves only
