@@ -2926,7 +2926,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::awards::{AwardService, save_country_files};
+    use crate::awards::AwardService;
     use std::{
         fs,
         net::TcpListener,
@@ -3121,6 +3121,15 @@ mod tests {
         assert_eq!(json["mode"], "FT4");
         assert_eq!(json["slice"], "ft4-custom");
         assert_eq!(json["dialHz"], 14_080_000);
+    }
+
+    fn save_country_files(
+        awards: &AwardService,
+        controller: &Controller,
+        dat: String,
+        csv: String,
+    ) -> Result<(), &'static str> {
+        tauri::async_runtime::block_on(awards.import_countries(controller.clone(), dat, csv))
     }
 
     fn open_awards(dir: &Path) -> (Controller, AwardService) {

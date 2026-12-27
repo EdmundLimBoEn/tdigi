@@ -1042,6 +1042,7 @@ fn close_after_receive(app: AppHandle, controller: Controller) {
         while controller.working() {
             thread::sleep(Duration::from_millis(50));
         }
+        tauri::async_runtime::block_on(app.state::<awards::AwardService>().finish_imports());
         app.exit(0);
     });
 }
@@ -1187,8 +1188,16 @@ fn main() {
             smoke_band_state,
             smoke_settings_checkpoint
         ])
-        .run(tauri::generate_context!())
-        .expect("TDIGI desktop runtime");
+        .build(tauri::generate_context!())
+        .expect("TDIGI desktop runtime")
+        .run(|app, event| {
+            // A native Quit can bypass the window's CloseRequested handler.
+            if let tauri::RunEvent::Exit = event
+                && let Some(service) = app.try_state::<awards::AwardService>()
+            {
+                tauri::async_runtime::block_on(service.finish_imports());
+            }
+        });
 }
 
 #[cfg(test)]

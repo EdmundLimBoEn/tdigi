@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+use tauri::async_runtime::{RwLock, Sender, channel, spawn, spawn_blocking};
 use tdigi_core::{
     adif,
     awards::{AwardStatus, AwardStore, Qso},
@@ -26,7 +27,15 @@ pub(crate) fn contact_error(error: tdigi_core::Error, fallback: &'static str) ->
 }
 
 pub struct AwardService {
-    pub inner: Mutex<AwardData>,
+    pub inner: Arc<Mutex<AwardData>>,
+    jobs: Sender<Box<dyn FnOnce() + Send>>,
+    imports: Arc<RwLock<Admission>>,
+    lookups: Arc<RwLock<Admission>>,
+}
+
+#[derive(Default)]
+struct Admission {
+    closed: bool,
 }
 
 pub struct AwardData {
@@ -95,8 +104,9 @@ impl CountryFiles {
 
 impl AwardService {
     pub fn open_for_controller(path: PathBuf, controller: &Controller) -> Self {
-        let mut service = Self::open(path);
-        controller.set_countries(service.inner.get_mut().unwrap().countries.clone());
+        let service = Self::open(path);
+        let countries = service.inner.lock().unwrap().countries.clone();
+        controller.set_countries(countries);
         service
     }
 
@@ -108,14 +118,85 @@ impl AwardService {
             .and_then(|bytes| serde_json::from_slice::<CountryFiles>(&bytes).ok())
             .and_then(|files| files.parse().ok())
             .unwrap_or_else(CountryFile::bundled);
+        // Queue accepted imports before yielding. Closing the invoking WebView
+        // cannot cancel a save waiting behind another command.
+        let (jobs, mut work) = channel::<Box<dyn FnOnce() + Send>>(4);
+        spawn(async move {
+            while let Some(job) = work.recv().await {
+                let _ = spawn_blocking(job).await;
+            }
+        });
         Self {
-            inner: Mutex::new(AwardData {
+            inner: Arc::new(Mutex::new(AwardData {
                 countries: Arc::new(countries),
                 store,
                 path,
                 country_path,
-            }),
+            })),
+            jobs,
+            // Leave room for both import buttons even during a burst of lookups.
+            imports: Arc::new(RwLock::with_max_readers(Admission::default(), 2)),
+            lookups: Arc::new(RwLock::with_max_readers(Admission::default(), 2)),
         }
+    }
+
+    pub async fn finish_imports(&self) {
+        // The write lock waits for accepted saves, including detached blocking work.
+        self.imports.write().await.closed = true;
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        slots: &Arc<RwLock<Admission>>,
+        error: &'static str,
+        work: impl FnOnce(&Mutex<AwardData>) -> Result<T, &'static str> + Send + 'static,
+    ) -> Result<T, &'static str> {
+        let slot = slots.clone().try_read_owned().map_err(|_| error)?;
+        if slot.closed {
+            return Err(error);
+        }
+        let inner = self.inner.clone();
+        let (reply, mut response) = channel(1);
+        self.jobs
+            .try_send(Box::new(move || {
+                let result = work(&inner);
+                drop(slot);
+                let _ = reply.try_send(result);
+            }))
+            .map_err(|_| error)?;
+        response.recv().await.ok_or(error)?
+    }
+
+    pub(crate) async fn import_countries(
+        &self,
+        controller: Controller,
+        dat: String,
+        csv: String,
+    ) -> Result<(), &'static str> {
+        if dat.len() > 5_000_000 || csv.len() > 5_000_000 {
+            return Err(COUNTRY_ERROR);
+        }
+        self.run(&self.imports, COUNTRY_ERROR, move |inner| {
+            save_countries(inner, &controller, dat, csv)
+        })
+        .await
+    }
+
+    async fn lookup(&self, queries: Vec<AwardQuery>) -> Result<Vec<AwardMatch>, &'static str> {
+        if queries.len() > 500 {
+            return Err("Too many lookups. Request fewer contacts.");
+        }
+        self.run(&self.lookups, STORE_ERROR, move |inner| {
+            lookup_matches(inner, queries)
+        })
+        .await
+    }
+
+    async fn import_adif(&self, input: String) -> Result<usize, &'static str> {
+        self.run(&self.imports, ADIF_ERROR, move |inner| {
+            save_adif(inner, &input)
+        })
+        .await
     }
 
     pub fn clear_qrz(&self) -> Result<(), &'static str> {
@@ -134,24 +215,26 @@ impl AwardService {
 }
 
 #[tauri::command]
-pub fn import_country_files(
+pub async fn import_country_files(
     service: tauri::State<'_, AwardService>,
     controller: tauri::State<'_, Controller>,
     dat: String,
     csv: String,
 ) -> Result<(), &'static str> {
-    save_country_files(&service, &controller, dat, csv)
+    service
+        .import_countries(controller.inner().clone(), dat, csv)
+        .await
 }
 
-pub(crate) fn save_country_files(
-    service: &AwardService,
+fn save_countries(
+    inner: &Mutex<AwardData>,
     controller: &Controller,
     dat: String,
     csv: String,
 ) -> Result<(), &'static str> {
     let files = CountryFiles { dat, csv };
     let countries = files.parse()?;
-    let mut data = service.inner.lock().map_err(|_| STORE_ERROR)?;
+    let mut data = inner.lock().map_err(|_| STORE_ERROR)?;
     let parent = data.country_path.parent().ok_or(COUNTRY_ERROR)?;
     fs::create_dir_all(parent).map_err(|_| COUNTRY_ERROR)?;
     let mut file = tempfile::NamedTempFile::new_in(parent).map_err(|_| COUNTRY_ERROR)?;
@@ -299,14 +382,18 @@ fn extra_awards(
 }
 
 #[tauri::command]
-pub fn lookup_awards(
+pub async fn lookup_awards(
     service: tauri::State<'_, AwardService>,
     queries: Vec<AwardQuery>,
 ) -> Result<Vec<AwardMatch>, &'static str> {
-    if queries.len() > 500 {
-        return Err("Too many lookups. Request fewer contacts.");
-    }
-    let data = service.inner.lock().map_err(|_| STORE_ERROR)?;
+    service.lookup(queries).await
+}
+
+fn lookup_matches(
+    inner: &Mutex<AwardData>,
+    queries: Vec<AwardQuery>,
+) -> Result<Vec<AwardMatch>, &'static str> {
+    let data = inner.lock().map_err(|_| STORE_ERROR)?;
     let store = data.store.as_ref().ok_or(STORE_ERROR)?;
     let index = store.index();
     let extras = extra_awards(store, &queries, &data.countries);
@@ -330,17 +417,205 @@ pub fn lookup_awards(
 }
 
 #[tauri::command]
-pub fn import_adif(
+pub async fn import_adif(
     service: tauri::State<'_, AwardService>,
     input: String,
 ) -> Result<usize, &'static str> {
-    let mut data = service.inner.lock().map_err(|_| STORE_ERROR)?;
-    let qsos = adif::parse(&input, &data.countries).map_err(|_| ADIF_ERROR)?;
+    service.import_adif(input).await
+}
+
+fn save_adif(inner: &Mutex<AwardData>, input: &str) -> Result<usize, &'static str> {
+    let mut data = inner.lock().map_err(|_| STORE_ERROR)?;
+    let qsos = adif::parse(input, &data.countries).map_err(|_| ADIF_ERROR)?;
     if qsos.is_empty() {
         return Err("No contacts found. Check the ADIF file.");
     }
     data.merge_adif(qsos)
         .map_err(|err| contact_error(err, ADIF_ERROR))
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    use std::{
+        pin::pin,
+        sync::mpsc,
+        task::{Context, Poll, Waker},
+        thread,
+        time::Duration,
+    };
+    use tauri::async_runtime::block_on;
+
+    const CONTACT: &str = "<CALL:5>T300A<QSO_DATE:8>20261209<TIME_ON:4>1200<BAND:2>6m<MODE:3>FT8<QSL_RCVD:1>Y<GRIDSQUARE:4>FN31<EOR>";
+
+    fn query(call: &str) -> AwardQuery {
+        AwardQuery {
+            call: call.into(),
+            band: "6M".into(),
+            mode: "ft8".into(),
+            grid: Some("FN32".into()),
+        }
+    }
+
+    #[test]
+    fn contended_commands_yield_and_preserve_import_order_and_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let service = AwardService::open(path.clone());
+        let dat = (1..=300)
+            .map(|n| format!("Test {n}:5:8:NA:0:0:0:T{n}:\nT{n};\n"))
+            .collect();
+        let csv = (1..=300).map(|n| format!("T{n},Test,{n}\n")).collect();
+        let queries = || vec![query("T299A"), query("T300A")];
+
+        // Simulate QRZ holding the logbook. The timeout bounds a regression that blocks poll.
+        let inner = service.inner.clone();
+        let (locked, ready) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let qrz = thread::spawn(move || {
+            let _guard = inner.lock().unwrap();
+            locked.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
+        ready.recv().unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut countries = pin!(service.import_countries(Controller::default(), dat, csv));
+        let mut adif = pin!(service.import_adif(CONTACT.into()));
+        let mut lookup = pin!(service.lookup(queries()));
+        let mut next = pin!(service.lookup(queries()));
+        assert!(countries.as_mut().poll(&mut cx).is_pending());
+        assert!(adif.as_mut().poll(&mut cx).is_pending());
+        assert!(lookup.as_mut().poll(&mut cx).is_pending());
+        assert!(next.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(
+            pin!(service.import_adif(CONTACT.into())).poll(&mut cx),
+            Poll::Ready(Err(ADIF_ERROR))
+        );
+        assert!(matches!(
+            pin!(service.lookup(queries())).poll(&mut cx),
+            Poll::Ready(Err(STORE_ERROR))
+        ));
+        let mut shutdown = pin!(service.finish_imports());
+        assert!(shutdown.as_mut().poll(&mut cx).is_pending());
+        release.send(()).unwrap();
+        qrz.join().unwrap();
+
+        block_on(countries).unwrap();
+        assert_eq!(block_on(adif), Ok(1));
+        block_on(shutdown);
+        let late = CONTACT.replace("T300A", "T299A");
+        assert_eq!(block_on(service.import_adif(late)), Err(ADIF_ERROR));
+        let reopened = AwardService::open(path);
+        for matches in [
+            block_on(lookup),
+            block_on(next),
+            block_on(reopened.lookup(queries())),
+        ] {
+            let matches = matches.unwrap();
+            assert_eq!(matches.len(), 2);
+            assert!(!matches[0].status.unwrap().entity_worked);
+            let entity = matches[1].entity.as_ref().unwrap();
+            assert_eq!(
+                (entity.name.as_str(), entity.dxcc_code),
+                ("Test 300", Some(300))
+            );
+            assert!(matches[1].status.unwrap().band_mode_confirmed);
+            assert!(matches[1].extras.vucc_grid_needed);
+        }
+    }
+
+    #[test]
+    fn close_commits_an_accepted_save_even_if_the_queued_caller_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let service = AwardService::open(path.clone());
+        let held = service.inner.lock().unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let adif = CONTACT.replace("<CALL:5>T300A", "<CALL:4>W1AW<DXCC:3>291");
+        let mut first = pin!(service.import_adif(adif.clone()));
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        {
+            let mut queued = pin!(service.import_adif(adif.replace("6m", "2m")));
+            assert!(queued.as_mut().poll(&mut cx).is_pending());
+        }
+        // Dropping the queued caller must not free its import slot.
+        assert_eq!(
+            pin!(service.import_adif(adif)).poll(&mut cx),
+            Poll::Ready(Err(ADIF_ERROR))
+        );
+        let mut shutdown = pin!(service.finish_imports());
+        assert!(shutdown.as_mut().poll(&mut cx).is_pending());
+        drop(held);
+        assert_eq!(block_on(first), Ok(1));
+        block_on(shutdown);
+        let disk = AwardStore::load(&path).unwrap();
+        assert!(disk.status(291, "6M", "FT8").band_mode_confirmed);
+        assert!(disk.status(291, "2M", "FT8").band_mode_confirmed);
+    }
+
+    #[test]
+    fn closing_waits_for_an_import_after_its_caller_disconnects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let service = AwardService::open(path.clone());
+        let held = service.inner.lock().unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        {
+            let adif = CONTACT.replace("<CALL:5>T300A", "<CALL:4>W1AW<DXCC:3>291");
+            let mut import = pin!(service.import_adif(adif));
+            assert!(import.as_mut().poll(&mut cx).is_pending());
+        }
+        let mut shutdown = pin!(service.finish_imports());
+        assert!(shutdown.as_mut().poll(&mut cx).is_pending());
+        // A different window can have written a newer logbook by the time
+        // the detached save gets its turn.
+        let other = AwardService::open(path.clone());
+        let contact = CONTACT.replace("<CALL:5>T300A", "<CALL:5>9V1AA<DXCC:3>381");
+        assert_eq!(block_on(other.import_adif(contact)), Ok(1));
+        drop(held);
+        block_on(shutdown);
+        let disk = AwardStore::load(&path).unwrap();
+        assert!(disk.status(291, "6M", "FT8").band_mode_confirmed);
+        assert!(disk.status(381, "6M", "FT8").band_mode_confirmed);
+    }
+
+    #[test]
+    fn validation_and_failed_saves_keep_private_data_out_of_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private.json");
+        let service = AwardService::open(path.clone());
+        let too_many = (0..501).map(|_| query("T300A")).collect();
+        assert_eq!(
+            block_on(service.lookup(too_many)).err(),
+            Some("Too many lookups. Request fewer contacts.")
+        );
+        assert_eq!(
+            block_on(service.import_adif(String::new())),
+            Err("No contacts found. Check the ADIF file.")
+        );
+        assert_eq!(
+            block_on(service.import_adif("<CALL:5>T300A".into())),
+            Err(ADIF_ERROR)
+        );
+        assert_eq!(
+            block_on(service.import_countries(
+                Controller::default(),
+                "Test:5:8:NA:0:0:0:T:\nT;".into(),
+                "T,Test,1".into()
+            )),
+            Err(COUNTRY_ERROR)
+        );
+        fs::create_dir(path).unwrap();
+        assert_eq!(
+            block_on(service.import_adif(CONTACT.into())),
+            Err(ADIF_ERROR)
+        );
+        assert!(
+            block_on(service.lookup(vec![query("9V1AA")])).unwrap()[0]
+                .status
+                .is_none()
+        );
+    }
 }
 
 #[cfg(test)]
@@ -522,7 +797,8 @@ mod extra_tests {
         if let Some(path) = env::var_os(CHILD_PATH) {
             let path = PathBuf::from(path);
             let stamp = path.with_file_name("qrz-last-sync");
-            let data = AwardService::open(path).inner.into_inner().unwrap();
+            let service = AwardService::open(path);
+            let data = service.inner.lock().unwrap();
             assert!(data.store.is_none());
             assert_eq!(data.countries.lookup("W1AW").unwrap().dxcc_code, Some(291));
             assert_eq!(crate::qrz_state::read_last_sync(&stamp), None);
