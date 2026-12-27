@@ -8,9 +8,9 @@ use std::{
 };
 
 pub(super) const TIMEOUT_ERROR: &str = "Receiver timed out. Check the address and try again.";
-pub(super) const POLL_WAIT: Duration = Duration::from_millis(5);
+pub(crate) const POLL_WAIT: Duration = Duration::from_millis(5);
 
-pub(super) fn check_budget(cancel: &Cancel, deadline: Instant) -> Result<()> {
+pub(crate) fn check_budget(cancel: &Cancel, deadline: Instant) -> Result<()> {
     if cancel.is_cancelled() {
         return Err(Cancelled.into());
     }
@@ -20,7 +20,7 @@ pub(super) fn check_budget(cancel: &Cancel, deadline: Instant) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn connect(
+pub(crate) fn connect(
     endpoint: impl ToSocketAddrs + Send + 'static,
     cancel: &Cancel,
     deadline: Instant,

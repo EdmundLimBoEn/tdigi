@@ -2051,3 +2051,27 @@ fn usb_audio_picker_preserves_dial_mapping_and_independent_tx_output() {
         assert_eq!(settings.0["rigctld"], "127.0.0.1:4532");
     }
 }
+
+#[test]
+fn tci_audio_picker_keeps_a_single_zero_offset_slice() {
+    let controller = Controller::default();
+    let select = |settings| Selection::Driver {
+        driver: "tci".into(),
+        rate_hz: 48000,
+        center_hz: 14074000,
+        settings,
+    };
+    let bad = select(
+        serde_json::json!({"endpoint":"127.0.0.1:50001","stream":"audio","secret":"redacted"}),
+    );
+    assert!(controller.select_source(0, bad).is_err());
+    let audio = select(serde_json::json!({"endpoint":"127.0.0.1:50001","stream":"audio"}));
+    let requested = controller
+        .select_source(0, audio)
+        .unwrap()
+        .requested
+        .unwrap();
+    assert!(requested.live);
+    assert_eq!(requested.slices.len(), 1);
+    assert_eq!(requested.offset_hz, 0);
+}

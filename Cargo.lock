@@ -4693,6 +4693,7 @@ dependencies = [
  "tdigi-core",
  "tempfile",
  "time",
+ "tungstenite",
 ]
 
 [[package]]

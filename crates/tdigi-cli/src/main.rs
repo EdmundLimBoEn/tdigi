@@ -1,3 +1,4 @@
+mod tci;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{path::PathBuf, process::ExitCode};
 use tdigi_core::{
@@ -11,7 +12,10 @@ use tdigi_core::{
 };
 
 #[derive(Parser)]
-#[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
+#[command(
+    version,
+    about = "TDIGI — FT8/FT4/CW monitoring and manual TCI transmit"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -21,6 +25,10 @@ struct Cli {
 enum Command {
     /// List CPAL capture device IDs and names.
     AudioInputs,
+    /// Read TCI state or change VFO A and modulation.
+    TciCat(tci::Cat),
+    /// Send one scheduled FT8 or FT4 message with an enabled TCI profile.
+    TciSend(tci::Send),
     M1 {
         #[command(subcommand)]
         command: M1,
@@ -81,6 +89,11 @@ struct Live {
     common: Common,
     #[arg(long, value_enum)]
     source: Option<LiveSource>,
+    /// Zero-based TCI receiver (default 0).
+    #[arg(long)]
+    tci_receiver: Option<u32>,
+    #[arg(long,value_parser=["iq","audio"])]
+    tci_stream: Option<String>,
     #[arg(
         long,
         help = "CPAL input ID from tdigi audio-inputs (default: system input)"
@@ -144,6 +157,7 @@ enum ProfileArg {
 enum LiveSource {
     RtlTcp,
     UsbAudio,
+    Tci,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -396,11 +410,16 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let Command::M1 { command } = cli.command else {
-        for (id, name) in tdigi_core::radio::audio_input::devices() {
-            println!("{id}\t{name}");
+    let command = match cli.command {
+        Command::M1 { command } => command,
+        Command::TciCat(args) => return args.run(),
+        Command::TciSend(args) => return args.run(),
+        Command::AudioInputs => {
+            for (id, name) in tdigi_core::radio::audio_input::devices() {
+                println!("{id}\t{name}");
+            }
+            return Ok(());
         }
-        return Ok(());
     };
     let (disabled, dx_enabled, own_grid) = match &command {
         M1::Replay(args) => (
@@ -460,8 +479,11 @@ fn run(cli: Cli) -> Result<()> {
                 || args.channel.is_some()
                 || args.iq_swap
                 || args.rigctld.is_some();
-            let rtl_flags = args.endpoint.is_some()
-                || args.profile.is_some()
+            let tci_flags = args.tci_receiver.is_some() || args.tci_stream.is_some();
+            if tci_flags && !matches!(args.source, Some(LiveSource::Tci)) {
+                return Err("TCI options require --source tci".into());
+            }
+            let rtl_flags = args.profile.is_some()
                 || args.converter_offset_hz.is_some()
                 || args.converter_offset_mhz.is_some()
                 || args.invert.is_some()
@@ -469,12 +491,37 @@ fn run(cli: Cli) -> Result<()> {
                 || args.ppm.is_some()
                 || args.gain.is_some();
             let config = if let Some(path) = &common.config {
-                if common.flags_present() || usb_flags || rtl_flags || args.source.is_some() {
+                if common.flags_present()
+                    || args.endpoint.is_some()
+                    || usb_flags
+                    || rtl_flags
+                    || args.source.is_some()
+                {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
                 load_config(path)?
+            } else if matches!(args.source, Some(LiveSource::Tci)) {
+                if usb_flags || rtl_flags {
+                    return Err("TCI cannot use USB or rtl_tcp options".into());
+                }
+                use tdigi_core::radio::tci::{Settings, Stream};
+                let settings = Settings {
+                    endpoint: required(args.endpoint, "endpoint")?.parse()?,
+                    receiver: args.tci_receiver.unwrap_or(0),
+                    stream: if args.tci_stream.as_deref() == Some("audio") {
+                        Stream::Audio
+                    } else {
+                        Stream::Iq
+                    },
+                };
+                let source = settings.source(
+                    common.rate.unwrap_or(48000),
+                    common.center.unwrap_or(14074000),
+                );
+                common.offset.get_or_insert(0);
+                common.config(source)?
             } else if matches!(required(args.source, "source")?, LiveSource::UsbAudio) {
-                if rtl_flags {
+                if rtl_flags || args.endpoint.is_some() {
                     return Err("rtl_tcp options cannot be combined with USB audio".into());
                 }
                 let channel = match args.channel.as_deref().unwrap_or("mono") {
@@ -567,13 +614,18 @@ fn run(cli: Cli) -> Result<()> {
         eprintln!("{stats:?}");
         return Ok(());
     }
+    let cat = if matches!(&config.source, Source::Driver{driver,..} if driver=="tci") {
+        "TCI"
+    } else {
+        "rigctld"
+    };
     let stats = match open_source(config.source, &cancel) {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
         Ok(source) => {
             if source.tracks_dial() {
                 eprintln!(
-                    "rigctld: {} Hz {}",
+                    "{cat}: {} Hz {}",
                     source.info().rf_center_hz,
                     if source.lower_sideband() {
                         "LSB"
@@ -590,7 +642,7 @@ fn run(cli: Cli) -> Result<()> {
                 &cancel,
                 |event| match event {
                     SessionEvent::BandRetuned(outcome) => {
-                        eprintln!("rigctld: {} Hz", outcome.info.rf_center_hz)
+                        eprintln!("{cat}: {} Hz", outcome.info.rf_center_hz)
                     }
                     SessionEvent::Diagnostic(diagnostic) => eprintln!("warning: {diagnostic}"),
                     SessionEvent::Decode(record) | SessionEvent::DecodeInEpoch { record, .. } => {
