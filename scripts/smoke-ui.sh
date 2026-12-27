@@ -531,13 +531,15 @@ def cpu_ticks(pid):
             stats[int(path.parent.name)] = (int(parts[1]), int(parts[11])+int(parts[12]))
         except (OSError, ValueError, IndexError):
             pass
+    if pid not in stats:
+        raise RuntimeError(f"Cannot measure desktop CPU: check /proc/{pid}/stat access")
     pids = {pid}
     while True:
         added = {p for p, (parent, _) in stats.items() if parent in pids} - pids
         if not added:
             break
         pids.update(added)
-    return sum(stats[p][1] for p in pids if p in stats)
+    return {p: stats[p][1] for p in pids}
 
 worker = threading.Thread(target=paced_iq, daemon=True)
 worker.start()
@@ -621,14 +623,21 @@ with subprocess.Popen([app, "--smoke-report", str(perf_path), "--smoke-perf-endp
         assert perf_path.exists(), "Timed spectrum observation missing"
         perf = json.loads(perf_path.read_text())
         metrics = perf["performance"]
-        end, end_ticks = samples[-1]
-        begin, begin_ticks = min(samples, key=lambda sample: abs(sample[0] - (end-metrics["seconds"])))
-        cpu = 100*(end_ticks-begin_ticks)/os.sysconf("SC_CLK_TCK")/(end-begin)
+        end = samples[-1][0]
+        start_index = min(range(len(samples)), key=lambda i: abs(samples[i][0] - (end-metrics["seconds"])))
+        begin, previous = samples[start_index]
+        assert end > begin, "Collect at least two timed CPU samples"
+        # Account for children before they exit and disappear from /proc.
+        ticks = 0
+        for _, current in samples[start_index+1:]:
+            ticks += sum(max(0, count - previous.get(pid, 0)) for pid, count in current.items())
+            previous = current
+        cpu = 100*ticks/os.sysconf("SC_CLK_TCK")/(end-begin)
         fps = metrics["delivered"]/metrics["seconds"]
         skipped = metrics["produced"]-metrics["delivered"]
         draw_skipped = metrics["delivered"]-metrics["drawn"]
         assert 5 <= metrics["seconds"] <= 10 and 0 < fps <= 8.2 and skipped >= 0 and draw_skipped >= 0, metrics
-        assert cpu >= 0, cpu
+        assert cpu > 0, "No CPU ticks during active spectrum capture. Check /proc sampling."
         metrics.update(deliveredFps=fps, skippedFrames=skipped, skippedDraws=draw_skipped, cpuPercent=cpu)
         perf_path.write_text(json.dumps(perf))
         print(f"Steady spectrum: {fps:.2f} delivered FPS · {skipped} skipped frames · {draw_skipped} skipped draws · {cpu:.1f}% CPU over {metrics['seconds']:.2f}s")
