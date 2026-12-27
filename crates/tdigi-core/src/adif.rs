@@ -91,7 +91,7 @@ fn to_qso(fields: &HashMap<String, String>, countries: &CountryFile) -> crate::R
         Some(band) => band.clone(),
         None => band_from_frequency(&required("FREQ")?)
             .ok_or("unknown ADIF frequency band")?
-            .to_string(),
+            .to_ascii_uppercase(),
     };
     let confirmed = ["QSL_RCVD", "LOTW_QSL_RCVD", "DCL_QSL_RCVD"]
         .iter()
@@ -165,28 +165,36 @@ const BANDS: &[(&str, u64, u64)] = &[
 
 fn band_from_frequency(value: &str) -> Option<&'static str> {
     let mhz = value.parse::<f64>().ok()?;
-    [
-        ("160M", 1.8, 2.0),
-        ("80M", 3.5, 4.0),
-        ("60M", 5.0, 5.5),
-        ("40M", 7.0, 7.3),
-        ("30M", 10.1, 10.15),
-        ("20M", 14.0, 14.35),
-        ("17M", 18.068, 18.168),
-        ("15M", 21.0, 21.45),
-        ("12M", 24.89, 24.99),
-        ("10M", 28.0, 29.7),
-        ("6M", 50.0, 54.0),
-        ("2M", 144.0, 148.0),
-    ]
-    .into_iter()
-    .find_map(|(band, low, high)| (mhz >= low && mhz <= high).then_some(band))
+    BANDS.iter().find_map(|&(band, low, high)| {
+        let range = low as f64 / 1_000_000.0..=high as f64 / 1_000_000.0;
+        range.contains(&mhz).then_some(band)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::awards::AwardStore;
+
+    #[test]
+    fn frequency_only_import_uses_adif_band_edges() {
+        let countries = CountryFile::bundled();
+        let import = |mhz: &str| {
+            let input = format!(
+                "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<FREQ:8>{mhz}<MODE:3>FT8<EOR>"
+            );
+            parse(&input, &countries)
+        };
+        for mhz in ["5.059999", "5.450001"] {
+            assert!(
+                import(mhz).is_err(),
+                "use the shared ADIF limits: {mhz} MHz is outside 60m"
+            );
+        }
+        for mhz in ["5.060000", "5.450000"] {
+            assert_eq!(import(mhz).unwrap()[0].band, "60M");
+        }
+    }
 
     #[test]
     fn import_respects_lengths_submode_and_explicit_entity() {
