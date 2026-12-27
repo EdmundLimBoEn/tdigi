@@ -1206,7 +1206,7 @@ impl Controller {
         inner.state.clone()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "audio-output"))]
     pub fn status(&self) -> Status {
         let mut inner = self.0.lock().unwrap();
         Self::refresh_progress(&mut inner);
