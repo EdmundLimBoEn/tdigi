@@ -469,20 +469,21 @@ impl Reporter {
         self.shared().state.lock().unwrap().status.clone()
     }
 
-    /// The controller calls this at session boundaries, rejecting late events.
-    /// Already-admitted spots retain their immutable observed RF and UTC.
+    /// The reporter ignores events until the caller marks a session live.
+    /// Ending the session clears its slices and RF epochs. Pending spots
+    /// stay queued with their original RF and UTC.
     pub fn set_session_live(&self, live: bool) {
         let mut state = self.shared().state.lock().unwrap();
         state.live_session = live;
+        if !live {
+            state.slices.clear();
+            state.epochs.clear();
+        }
         state.update_eligibility();
     }
 
     pub fn clear_session(&self) {
-        let mut state = self.shared().state.lock().unwrap();
-        state.live_session = false;
-        state.slices.clear();
-        state.epochs.clear();
-        state.status.eligible = false;
+        self.set_session_live(false);
     }
 
     /// Call from the current session's typed event consumer. No network I/O or
@@ -503,6 +504,9 @@ impl Reporter {
     pub fn on_event_parsed(&self, event: &SessionEvent, parsed: Option<&ParsedMessage>) {
         let shared = self.shared();
         let mut state = shared.state.lock().unwrap();
+        if !state.live_session {
+            return;
+        }
         match event {
             SessionEvent::SliceState(slice) => {
                 let epoch = state
