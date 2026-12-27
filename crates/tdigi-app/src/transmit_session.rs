@@ -85,6 +85,7 @@ enum PttTarget {
     Tci(tdigi_core::radio::tci::Settings, u64),
     Rigctld(std::net::SocketAddr, u64),
     Ic7760(Arc<dyn PttProvider>),
+    Smartsdr(Arc<dyn PttProvider>, u64),
 }
 
 #[derive(Default)]
@@ -242,7 +243,10 @@ impl TxSession {
             return Err(tdigi_core::transmit::text::NOT_ENABLED_OR_NO_CALL.into());
         }
         if settings.transmit.output_device.is_empty()
-            && settings.transmit.ptt != Some(TransmitPtt::Tci)
+            && !matches!(
+                settings.transmit.ptt,
+                Some(TransmitPtt::Tci | TransmitPtt::Smartsdr)
+            )
         {
             return Err(tdigi_core::transmit::text::NO_OUTPUT.into());
         }
@@ -255,6 +259,10 @@ impl TxSession {
                 dial_hz,
             ),
             Some(TransmitPtt::Rigctld { address }) => PttTarget::Rigctld(address.parse()?, dial_hz),
+            Some(TransmitPtt::Smartsdr) => PttTarget::Smartsdr(
+                provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
+                dial_hz,
+            ),
             Some(TransmitPtt::Ic7760) => {
                 PttTarget::Ic7760(provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?)
             }
@@ -354,6 +362,7 @@ impl TxSession {
         enum Output {
             SoundCard(CpalTxSink),
             Tci(Arc<tdigi_core::radio::tci::Transmitter>),
+            Dax(Box<dyn tdigi_core::radio::interfaces::TxAudioSink>),
         }
         let sound_card = || -> Result<Output> {
             let sink = CpalTxSink::open(settings.transmit.output_device.clone(), samples.clone())?;
@@ -370,12 +379,22 @@ impl TxSession {
                 let radio = tdigi_core::radio::tci::Transmitter::new(options, dial)?;
                 (Output::Tci(radio.clone()), radio)
             }
+            PttTarget::Smartsdr(provider, dial) => {
+                let radio = provider.acquire_audio(dial, &samples)?;
+                (Output::Dax(radio.audio), radio.ptt)
+            }
             PttTarget::Rigctld(address, dial) => (
                 sound_card()?,
                 Arc::new(RigctldPtt::for_dial(address, dial)?),
             ),
             PttTarget::Ic7760(provider) => (sound_card()?, provider.acquire()?),
         };
+        if cancel.is_cancelled() {
+            return Err(tdigi_core::transmit::text::STOPPED.into());
+        }
+        if receiver_cancel.is_cancelled() {
+            return Err(tdigi_core::transmit::text::RECEIVER_UNAVAILABLE.into());
+        }
         {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
             let job = inner
@@ -420,6 +439,9 @@ impl TxSession {
         match output {
             Output::Tci(radio) => {
                 controller.transmit(&mut radio.output(), &samples, schedule.audio_start)?
+            }
+            Output::Dax(mut audio) => {
+                controller.transmit(audio.as_mut(), &samples, schedule.audio_start)?
             }
             Output::SoundCard(mut sink) => {
                 sink.transmit(&controller, &samples, schedule.audio_start)?

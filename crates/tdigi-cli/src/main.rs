@@ -23,12 +23,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Report the native SoapySDR runtime, plugins and receivers.
+    #[cfg(feature = "soapy")]
+    #[command(long_flag = "soapy-diagnostics")]
+    SoapyDiagnostics,
     /// List CPAL capture device IDs and names.
     AudioInputs,
     /// Read TCI state or change VFO A and modulation.
     TciCat(tci::Cat),
     /// Send one scheduled FT8 or FT4 message with an enabled TCI profile.
     TciSend(tci::Send),
+    /// Listen for SmartSDR LAN broadcasts for five seconds
+    SmartsdrDiscover,
     M1 {
         #[command(subcommand)]
         command: M1,
@@ -111,6 +117,21 @@ struct Live {
     rigctld: Option<std::net::SocketAddr>,
     #[arg(long)]
     endpoint: Option<String>,
+    /// SmartSDR slice index (default 0)
+    #[arg(long)]
+    flex_slice: Option<u8>,
+    /// SmartSDR DAX channel (default 1)
+    #[arg(long)]
+    dax_channel: Option<u8>,
+    /// Receive DAX audio instead of panadapter IQ
+    #[arg(long)]
+    dax_audio: bool,
+    /// Set the SmartSDR slice mode when opening DAX audio
+    #[arg(long, value_parser=["DIGU","USB"], requires="dax_audio")]
+    flex_mode: Option<String>,
+    /// Bind to a SmartSDR GUI client ID
+    #[arg(long)]
+    flex_client_id: Option<String>,
     /// List local serial port names without opening them, then exit
     #[arg(long, exclusive = true)]
     list_serial_ports: bool,
@@ -158,6 +179,7 @@ enum LiveSource {
     RtlTcp,
     UsbAudio,
     Tci,
+    Smartsdr,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -410,16 +432,34 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    let command = match cli.command {
-        Command::M1 { command } => command,
+    if matches!(cli.command, Command::SmartsdrDiscover) {
+        for (model, address) in
+            tdigi_core::radio::smartsdr::discover(std::time::Duration::from_secs(5))?
+        {
+            println!("{model}\t{address}");
+        }
+        return Ok(());
+    }
+    #[cfg(feature = "soapy")]
+    if matches!(cli.command, Command::SoapyDiagnostics) {
+        let report = tdigi_core::source::soapy::diagnostics();
+        print!("{}", report.render());
+        return if report.healthy() {
+            Ok(())
+        } else {
+            Err("SoapySDR diagnostics failed".into())
+        };
+    }
+    let cli = match cli.command {
         Command::TciCat(args) => return args.run(),
         Command::TciSend(args) => return args.run(),
-        Command::AudioInputs => {
-            for (id, name) in tdigi_core::radio::audio_input::devices() {
-                println!("{id}\t{name}");
-            }
-            return Ok(());
+        command => Cli { command, ..cli },
+    };
+    let Command::M1 { command } = cli.command else {
+        for (id, name) in tdigi_core::radio::audio_input::devices() {
+            println!("{id}\t{name}");
         }
+        return Ok(());
     };
     let (disabled, dx_enabled, own_grid) = match &command {
         M1::Replay(args) => (
@@ -483,6 +523,14 @@ fn run(cli: Cli) -> Result<()> {
             if tci_flags && !matches!(args.source, Some(LiveSource::Tci)) {
                 return Err("TCI options require --source tci".into());
             }
+            let flex_flags = args.flex_slice.is_some()
+                || args.dax_channel.is_some()
+                || args.dax_audio
+                || args.flex_mode.is_some()
+                || args.flex_client_id.is_some();
+            if flex_flags && !matches!(args.source, Some(LiveSource::Smartsdr)) {
+                return Err("FlexRadio options require --source smartsdr".into());
+            }
             let rtl_flags = args.profile.is_some()
                 || args.converter_offset_hz.is_some()
                 || args.converter_offset_mhz.is_some()
@@ -492,9 +540,9 @@ fn run(cli: Cli) -> Result<()> {
                 || args.gain.is_some();
             let config = if let Some(path) = &common.config {
                 if common.flags_present()
-                    || args.endpoint.is_some()
                     || usb_flags
                     || rtl_flags
+                    || args.endpoint.is_some()
                     || args.source.is_some()
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
@@ -520,7 +568,25 @@ fn run(cli: Cli) -> Result<()> {
                 );
                 common.offset.get_or_insert(0);
                 common.config(source)?
-            } else if matches!(required(args.source, "source")?, LiveSource::UsbAudio) {
+            } else if matches!(required(args.source, "source")?, LiveSource::Smartsdr) {
+                if usb_flags || rtl_flags {
+                    return Err("Choose only SmartSDR options for this source.".into());
+                }
+                let settings = tdigi_core::radio::smartsdr::Settings {
+                    address: required(args.endpoint, "endpoint")?.parse()?,
+                    slice: args.flex_slice.unwrap_or(0),
+                    channel: args.dax_channel.unwrap_or(1),
+                    audio: args.dax_audio,
+                    mode: args.flex_mode,
+                    client_id: args.flex_client_id,
+                };
+                common.offset.get_or_insert(0);
+                let source = settings.source(
+                    common.rate.unwrap_or(48000),
+                    required(common.center, "center")?,
+                );
+                common.config(source)?
+            } else if matches!(args.source, Some(LiveSource::UsbAudio)) {
                 if rtl_flags || args.endpoint.is_some() {
                     return Err("rtl_tcp options cannot be combined with USB audio".into());
                 }

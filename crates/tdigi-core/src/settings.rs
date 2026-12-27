@@ -100,6 +100,7 @@ pub enum TransmitPtt {
     Rigctld { address: String },
     Ic7760,
     Tci,
+    Smartsdr,
     Serial { port: String, line: SerialPttLine },
     Vox,
 }

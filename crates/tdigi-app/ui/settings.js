@@ -256,6 +256,8 @@ export class ReceiverSettings {
     el("settings").disabled = !state || this.busy;
     el("soapy-unavailable").hidden = native || kind !== "soapy";
     el("kind").disabled = this.busy;
+    el("driver-settings").placeholder = kind === "smartsdr"
+      ? '{"address":"192.168.1.20:4992","channel":1}' : "";
     const generic = this.sourceManifests.some(manifest => manifest.id === kind && manifest.genericSettings);
     for (const fields of el("source-form").querySelectorAll("[data-source-kind]")) {
       fields.hidden = fields.dataset.sourceKind !== (generic ? "driver" : kind);
