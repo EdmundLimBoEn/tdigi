@@ -398,7 +398,7 @@ impl Applied {
         Self::from_settings(&settings, cancel).map(Some)
     }
 
-    #[cfg(all(test, feature = "soapy"))]
+    #[cfg(all(test, feature = "soapy", any(target_os = "linux", target_os = "macos")))]
     pub fn persist(&self, path: &std::path::Path) -> Result<(), CommandError> {
         let mut file = tdigi_core::settings::SettingsFile::load(path).map_err(config_error)?;
         let mut settings = file.settings.clone();

@@ -19,6 +19,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Report the native SoapySDR runtime, plugins and receivers.
+    #[cfg(feature = "soapy")]
+    #[command(long_flag = "soapy-diagnostics")]
+    SoapyDiagnostics,
     /// List CPAL capture device IDs and names.
     AudioInputs,
     /// Listen for SmartSDR LAN broadcasts for five seconds
@@ -421,6 +425,16 @@ fn run(cli: Cli) -> Result<()> {
             println!("{model}\t{address}");
         }
         return Ok(());
+    }
+    #[cfg(feature = "soapy")]
+    if matches!(cli.command, Command::SoapyDiagnostics) {
+        let report = tdigi_core::source::soapy::diagnostics();
+        print!("{}", report.render());
+        return if report.healthy() {
+            Ok(())
+        } else {
+            Err("SoapySDR diagnostics failed".into())
+        };
     }
     let Command::M1 { command } = cli.command else {
         for (id, name) in tdigi_core::radio::audio_input::devices() {
