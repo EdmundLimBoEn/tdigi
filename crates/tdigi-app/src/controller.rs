@@ -971,6 +971,9 @@ impl Controller {
         inner.revoke_reporting()?;
         // Close the gate first, but do not acknowledge durable revocation
         // until Apply has returned the file to us.
+        // Let the paused Apply test observe the closed gate under this mutex.
+        #[cfg(test)]
+        self.1.notify_all();
         while inner.writing_settings {
             inner = self.1.wait(inner).unwrap();
         }
