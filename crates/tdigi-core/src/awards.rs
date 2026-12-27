@@ -245,12 +245,32 @@ impl Qso {
         )
     }
 
+    /// ADIF 3.1.6 Date and Time types, https://www.adif.org/316/ADIF_316.htm
+    pub(crate) fn validate_timestamp(&self) -> crate::Result<()> {
+        use time::{Date, Time, macros::format_description};
+
+        let clock = match self.time.len() {
+            4 => format_description!("[hour][minute]"),
+            6 => format_description!("[hour][minute][second]"),
+            _ => return Err("invalid QSO".into()),
+        };
+        if self.date.len() != 8
+            || !Date::parse(&self.date, format_description!("[year][month][day]"))
+                .is_ok_and(|date| date.year() >= 1930)
+            || Time::parse(&self.time, clock).is_err()
+        {
+            return Err("invalid QSO".into());
+        }
+        Ok(())
+    }
+
     fn normalize(&mut self) -> crate::Result<()> {
         self.call = self.call.trim().to_ascii_uppercase();
         self.band = self.band.trim().to_ascii_uppercase();
         self.mode = self.mode.trim().to_ascii_uppercase();
         self.date = self.date.trim().to_string();
         self.time = self.time.trim().to_string();
+        self.validate_timestamp()?;
         self.state = self
             .state
             .take()
@@ -276,10 +296,6 @@ impl Qso {
                 .mode
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || c == b'-')
-            || self.date.len() != 8
-            || !self.date.bytes().all(|c| c.is_ascii_digit())
-            || !matches!(self.time.len(), 4 | 6)
-            || !self.time.bytes().all(|c| c.is_ascii_digit())
             || self.dxcc == Some(0)
             || self.cq_zone.is_some_and(|n| !(1..=40).contains(&n))
             || self
@@ -314,6 +330,28 @@ mod tests {
             cq_zone: Some(28),
             grid: Some("OJ11".into()),
         }
+    }
+
+    #[test]
+    fn invalid_utc_cannot_replace_saved_contacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("contacts.json");
+        let mut store = AwardStore::default();
+        let original = qso("9V1ABC", "20M", "FT8", true);
+        store
+            .replace_source_and_save(&path, "qrz", [original.clone()])
+            .unwrap();
+        let saved = fs::read(&path).unwrap();
+        let mut invalid = qso("9V1BAD", "40M", "FT4", true);
+        invalid.time = "240000".into();
+        let replacement = [qso("9V1NEW", "40M", "FT4", false), invalid];
+        assert!(
+            store
+                .replace_source_and_save(&path, "qrz", replacement)
+                .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert!(store.qsos().eq([&original]));
     }
 
     #[test]
