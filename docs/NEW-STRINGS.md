@@ -901,3 +901,25 @@ Working English for the desktop picker, CLI and radio errors.
 - SmartSDR transmit unavailable. Check the TX slice, dial, DAX and interlock.
 - SmartSDR audio stopped or late. Check the radio.
 - Radio audio output unavailable.
+
+## TCI radio
+
+| Context | English text |
+| --- | --- |
+| Picker and readback | TCI (ExpertSDR / Thetis) · Following TCI receiver |
+| Desktop manual transmission | TCI message · Send once |
+| Driver settings | Check the TCI IP address, port, stream and sample rate. |
+| Initialization | Invalid TCI response. Check the server and receiver number. |
+| Stream | Invalid TCI stream. Check the sample rate and format. |
+| Disconnect | TCI disconnected. Check the radio and reconnect. |
+| Packet counter | TCI packet lost. Restart the stream. |
+| Audio | Select USB, LSB, DIGU, DIGL or CW for TCI audio. |
+| CAT | Unsupported TCI mode. · TCI power control is unavailable. |
+| TX | TCI transmit unavailable. Check the dial, USB or DIGU mode, split, XIT and TX permission. |
+| Stop | TCI transmission stopped. · TCI release not confirmed. Check PTT on the radio. |
+| CLI options | TCI options require `--source tci` · TCI cannot use USB or rtl_tcp options |
+| CLI transmission | Confirm authorization with `--licensed`. · Check the TCI transmit profile, station call and band. · Select a TCI source. · Check PTT on the radio. · TCI transmission scheduled. Press Ctrl+C to stop. |
+| CLI commands | Read TCI state or change VFO A and modulation. · Send one scheduled FT8 or FT4 message with an enabled TCI profile. |
+| CLI help | Zero-based TCI receiver (default 0). · Your local TDIGI settings with TCI PTT enabled. · Expected VFO A in Hz. The radio must already be tuned. · Confirm your licence covers this transmission and arm one message. |
+| Desktop CAT | TCI radio control · VFO A (Hz) · Radio mode · Keep current mode · Apply to radio · Read radio |
+| CLI summary | TDIGI — FT8/FT4/CW monitoring and manual TCI transmit |

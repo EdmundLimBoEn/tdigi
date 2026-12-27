@@ -19,6 +19,7 @@ ctrlc = "3"
 soapy = ["tdigi-core/soapy"]
 
 [dev-dependencies]
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 num-complex.workspace = true
 hound.workspace = true
 tempfile.workspace = true

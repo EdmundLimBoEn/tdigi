@@ -66,7 +66,23 @@ export class ReceiverSettings {
       this.pollTimer = null;
       el("settings").focus();
     });
-    el("kind").onchange = () => this.refresh();
+    const tci = write => this.perform(async () => {
+      const sessionId = this.getState().sessionId;
+      const [hz, mode] = await this.invoke("tci_cat", {
+        sessionId, frequency: write && el("tci-frequency").value ? number("tci-frequency") : null,
+        modulation: write && el("tci-modulation").value || null,
+      });
+      if (this.getState()?.sessionId === sessionId) el("tci-state").textContent = hz + " Hz · " + mode;
+    });
+    el("tci-read").onclick = () => tci(false);
+    el("tci-cat").onsubmit = event => { event.preventDefault(); void tci(true); };
+    el("kind").onchange = () => {
+      const settings = el("driver-settings");
+      if (el("kind").value === "tci" && !settings.value.trim()) {
+        settings.value = JSON.stringify({ endpoint: "127.0.0.1:50001", receiver: 0, stream: "iq" });
+      }
+      this.refresh();
+    };
     this.webSdrEndpoint = el("websdr-url").value.trim();
     this.webSdrConsent = null;
     this.webSdrLayout = "";
@@ -231,6 +247,12 @@ export class ReceiverSettings {
     const blocked = !state || receiving || commandPending || this.busy;
     const kind = el("kind").value;
     const native = state?.enabledSourceTypes.includes("soapy");
+    el("tci-cat").hidden = state?.effective?.readback !== "tci" || state?.phase !== "running";
+    el("tci-read").disabled = el("tci-apply").disabled = this.busy || commandPending;
+    if (this.tciSession !== state?.sessionId) {
+      this.tciSession = state?.sessionId;
+      el("tci-state").textContent = el("tci-frequency").value = el("tci-modulation").value = "";
+    }
     el("settings").disabled = !state || this.busy;
     el("soapy-unavailable").hidden = native || kind !== "soapy";
     el("kind").disabled = this.busy;

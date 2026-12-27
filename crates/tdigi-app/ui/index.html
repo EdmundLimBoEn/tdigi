@@ -14,6 +14,11 @@
   <div class="title-right"><span id="tx-state" role="status">Not transmitting</span><span id="tx-watchdog">Watchdog off</span><button type="button" id="tx-arm">Arm TX</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button></div>
 </header>
 <div class="banner" id="swl">SWL MODE — RX ONLY, TX DISABLED</div>
+<div class="toolbar" id="tci-tx" hidden>
+  <label for="tci-message">TCI message</label>
+  <input id="tci-message" type="text" maxlength="35" autocomplete="off" spellcheck="false">
+  <button type="button" id="tci-send" disabled>Send once</button>
+</div>
 <div class="toolbar">
   <span id="source" title="Source">Choose a source in Settings.</span>
   <div class="seg" id="bands" aria-label="Band"></div>
@@ -187,6 +192,18 @@
       <button id="select-source" type="submit">Select source</button>
     </form>
   </details>
+  <form id="tci-cat" hidden>
+    <h3>TCI radio control</h3>
+    <div class="fields">
+      <div><label for="tci-frequency">VFO A (Hz)</label><input id="tci-frequency" type="number" min="1" step="1"></div>
+      <div><label for="tci-modulation">Radio mode</label>
+        <select id="tci-modulation"><option value="">Keep current mode</option><option>USB</option><option>LSB</option><option>DIGU</option><option>DIGL</option><option>CW</option></select>
+      </div>
+    </div>
+    <button type="submit" id="tci-apply">Apply to radio</button>
+    <button type="button" id="tci-read">Read radio</button>
+    <output id="tci-state"></output>
+  </form>
   <form id="settings-form" hidden>
     <h3 id="selected-label">Receiver</h3>
     <p id="capabilities"></p>

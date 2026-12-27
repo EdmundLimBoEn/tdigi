@@ -17,7 +17,7 @@ pub mod kiwi;
 pub mod multi_kiwi;
 #[cfg(feature = "soapy")]
 pub mod soapy;
-mod tcp;
+pub(crate) mod tcp;
 
 const BLOCK_SAMPLES: usize = 16_384;
 const SOCKET_POLL: Duration = Duration::from_millis(200);

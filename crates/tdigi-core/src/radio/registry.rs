@@ -10,6 +10,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 const INVALID_DRIVER: &str = "Invalid driver settings. Check the receiver configuration.";
 
 mod loopback;
+mod tci;
 pub mod usb_audio;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -133,6 +134,7 @@ const DRIVERS: &[Driver] = &[
     },
     loopback::DRIVER,
     usb_audio::DRIVER,
+    tci::DRIVER,
     Driver {
         manifest: super::smartsdr::MANIFEST,
         open: super::smartsdr::open,
@@ -454,7 +456,7 @@ mod tests {
         assert!(
             entries
                 .iter()
-                .filter(|m| !matches!(m.id, "ic7760" | "usbAudio" | "smartsdr"))
+                .filter(|m| !matches!(m.id, "ic7760" | "usbAudio" | "tci" | "smartsdr"))
                 .all(|m| m.rx_iq && !m.tx_iq && !m.tx_audio && !m.cat && m.ptt_kinds.is_empty())
         );
     }
