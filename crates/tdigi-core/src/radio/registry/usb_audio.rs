@@ -42,6 +42,8 @@ pub struct Settings {
     pub channel: Channel,
     #[serde(default)]
     pub swap: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<crate::radio::native::Settings>,
     pub rigctld: Option<SocketAddr>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flrig: Option<SocketAddr>,
@@ -85,7 +87,7 @@ fn settings(source: &Source) -> Result<Settings> {
     };
     crate::source::validate_rate(*rate)?;
     let options: Settings = serde_json::from_value(settings.0.clone())
-        .map_err(|_| "Check the audio input, channel and CAT address (IP:port).")?;
+        .map_err(|_| "Check the audio input, channel and CAT settings.")?;
     if options.rigctld.is_some() && options.flrig.is_some() {
         return Err("Choose either rigctld or flrig for dial tracking.".into());
     }
@@ -98,10 +100,23 @@ fn settings(source: &Source) -> Result<Settings> {
     {
         return Err("Choose an input, a positive dial frequency and a valid CAT port.".into());
     }
+    if let Some(native) = &options.native {
+        if options.rigctld.is_some() || options.flrig.is_some() {
+            return Err("Choose either native CAT or a rigctld/flrig address.".into());
+        }
+        native.validate(options.channel == Channel::Iq, *rate)?;
+    }
     if options.swap && options.channel != Channel::Iq {
         return Err("Swap requires stereo IQ.".into());
     }
     Ok(options)
+}
+
+pub fn native_model(source: &Source) -> Option<crate::radio::native::Model> {
+    if !matches!(source,Source::Driver{driver,..} if driver==DRIVER.manifest.id) {
+        return None;
+    }
+    Some(settings(source).ok()?.native?.model)
 }
 
 pub fn is_af(source: &Source) -> bool {
@@ -125,19 +140,18 @@ mod capture {
             CentreProvenance, RetuneOutcome,
             audio_input::{CaptureChannel, open_at_rate},
             flrig::Flrig,
-            interfaces::{AudioSource, ReceiverControl, ReceiverId},
+            interfaces::{AudioSource, PttProvider, ReceiverControl, ReceiverId},
+            native::control::Dial,
             rigctld::Rigctld,
         },
         source::{IqBlock, SourceInfo},
     };
     use num_complex::Complex32;
-    use std::{sync::mpsc, thread, time::Duration};
-
-    #[derive(PartialEq, Clone, Copy)]
-    struct Dial {
-        hz: i64,
-        lower: bool,
-    }
+    use std::{
+        sync::{Arc, mpsc},
+        thread,
+        time::Duration,
+    };
 
     fn read_dial(cat: &mut dyn ReceiverControl) -> Result<Dial> {
         let state = cat.receiver_state(&ReceiverId("current".into()))?;
@@ -164,7 +178,12 @@ mod capture {
 
     impl Tracker {
         fn start(mut cat: Box<dyn ReceiverControl>) -> Result<(Self, Dial)> {
-            let initial = read_dial(cat.as_mut())?;
+            Self::spawn(move || read_dial(cat.as_mut()).map(Some))
+        }
+        fn spawn(
+            mut poll: impl FnMut() -> Result<Option<Dial>> + Send + 'static,
+        ) -> Result<(Self, Dial)> {
+            let initial = poll()?.ok_or("CI-V control unavailable")?;
             let (tx, updates) = mpsc::sync_channel(1);
             let (stop, rx) = mpsc::channel();
             let worker = thread::Builder::new()
@@ -175,8 +194,8 @@ mod capture {
                         rx.recv_timeout(Duration::from_millis(500)),
                         Err(mpsc::RecvTimeoutError::Timeout)
                     ) {
-                        match read_dial(cat.as_mut()) {
-                            Ok(dial) if dial != last => {
+                        match poll() {
+                            Ok(Some(dial)) if dial != last => {
                                 if tx.try_send(Ok(dial)).is_ok() {
                                     last = dial;
                                 }
@@ -214,6 +233,7 @@ mod capture {
         info: SourceInfo,
         dial: Dial,
         tracker: Option<Tracker>,
+        provider: Option<Arc<dyn PttProvider>>,
         origin: u64,
         next: u64,
     }
@@ -224,13 +244,19 @@ mod capture {
         }
         let options = settings(&source)?;
         let (rate, hz) = source.rate_and_center();
+        let mut provider = None;
         let timeout = Duration::from_millis(500);
         let cat: Option<Box<dyn ReceiverControl>> = match (options.rigctld, options.flrig) {
             (Some(address), None) => Some(Box::new(Rigctld::new(address, timeout)?)),
             (None, Some(address)) => Some(Box::new(Flrig::new(address, timeout)?)),
             _ => None,
         };
-        let (tracker, dial) = if let Some(cat) = cat {
+        let (tracker, dial) = if let Some(native) = options.native {
+            let mut cat = native.connect()?;
+            provider = cat.provider();
+            let (tracker, dial) = Tracker::spawn(move || cat.poll())?;
+            (Some(tracker), dial)
+        } else if let Some(cat) = cat {
             let (tracker, dial) = Tracker::start(cat)?;
             (Some(tracker), dial)
         } else {
@@ -257,6 +283,7 @@ mod capture {
             info,
             dial,
             tracker,
+            provider,
             origin: 0,
             next: 0,
         }))
@@ -303,6 +330,9 @@ mod capture {
         }
         fn lower_sideband(&self) -> bool {
             self.dial.lower
+        }
+        fn ptt_provider(&self) -> Option<Arc<dyn PttProvider>> {
+            self.provider.clone()
         }
         fn tracks_dial(&self) -> bool {
             self.tracker.is_some()
@@ -414,6 +444,84 @@ mod capture {
                         .is_err(),
                     "{invalid}"
                 );
+            }
+        }
+
+        fn kx3_source(swap: bool) -> Source {
+            Settings {
+                device: "stereo-line".into(),
+                channel: Channel::Iq,
+                swap,
+                native: Some(crate::radio::native::Settings {
+                    model: crate::radio::native::Model::Kx3,
+                    port: "ACC1".into(),
+                    baud: None,
+                    address: None,
+                }),
+                rigctld: None,
+                flrig: None,
+            }
+            .source(48000, 14_074_000)
+        }
+
+        #[test]
+        fn kx3_rejects_conflicting_cat_unsupported_rates_and_af_only_rigs() {
+            let source = kx3_source(false);
+            assert!(!is_af(&source));
+            assert!(settings(&source).is_ok());
+            for (key, value) in [
+                ("model", serde_json::json!("ic705")),
+                ("model", serde_json::json!("k4")),
+                ("baud", serde_json::json!(0)),
+                ("port", serde_json::json!("  ")),
+                ("address", serde_json::json!(164)),
+                ("password", serde_json::json!("redacted")),
+            ] {
+                let mut invalid = source.clone();
+                let Source::Driver {
+                    settings: options, ..
+                } = &mut invalid
+                else {
+                    unreachable!()
+                };
+                options.0["native"][key] = value;
+                assert!(settings(&invalid).is_err());
+            }
+            let mut opts = settings(&source).unwrap();
+            opts.rigctld = Some("127.0.0.1:4532".parse().unwrap());
+            assert!(settings(&opts.source(48000, 14_074_000)).is_err());
+            assert!(settings(&settings(&source).unwrap().source(44100, 14_074_000)).is_err());
+        }
+
+        #[test]
+        fn kx3_quadrature_pair_preserves_signed_tone_and_gain() {
+            let frames: Vec<_> = (0..4800)
+                .flat_map(|n| {
+                    let angle = std::f32::consts::TAU * n as f32 / 48.0;
+                    [0.25 * angle.cos(), -0.25 * angle.sin()].map(I24::from_sample)
+                })
+                .collect();
+            for swap in [false, true] {
+                let opts = settings(&kx3_source(swap)).unwrap();
+                let block = capture(opts.channel, opts.swap, &frames);
+                let energy = |hz: f32| {
+                    block
+                        .samples
+                        .iter()
+                        .enumerate()
+                        .map(|(n, x)| {
+                            x * Complex32::from_polar(
+                                1.0,
+                                -std::f32::consts::TAU * hz * n as f32 / 48000.0,
+                            )
+                        })
+                        .sum::<Complex32>()
+                        .norm()
+                        / 4800.0
+                };
+                let expected = if swap { 1000.0 } else { -1000.0 };
+                assert!((energy(expected) - 0.25).abs() < 0.0001);
+                assert!(energy(-expected) < 0.0001);
             }
         }
 

@@ -161,6 +161,11 @@ pub trait PttProvider: Send + Sync {
         Err(crate::transmit::text::PTT_UNAVAILABLE.into())
     }
     fn acquire(&self) -> Result<Arc<dyn PttControl>>;
+    /// Bind a new permit issuer to the dial confirmed by the operator.
+    /// Providers with only a fixed capture-time dial cannot do this.
+    fn acquire_for_dial(&self, _dial_hz: u64) -> Result<Arc<dyn PttControl>> {
+        Err(crate::transmit::text::PTT_UNAVAILABLE.into())
+    }
     fn acquire_audio(&self, _dial: u64, _samples: &[f32]) -> Result<RadioTx> {
         Err("Radio audio output unavailable.".into())
     }

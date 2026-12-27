@@ -43,6 +43,22 @@ el("tx-arm").onclick = async () => {
   if (mode) await tx.arm(state.configRevision, state.sessionId, mode, () => window.confirm(TX_TEXT.licenceConfirmation));
 };
 
+const messageDialog = el("ic705-message");
+el("ic705-cancel").onclick = () => messageDialog.close("cancel");
+el("tx-send").onclick = () => {
+  const mode = state?.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
+  if (state?.effective?.readback !== "ic705" || !mode || !tx.armed) return;
+  const request = {expectedRevision:state.configRevision, expectedSessionId:state.sessionId,
+    expectedEpoch:tx.requestEpoch, expectedDialHz:state.effective.dialHz, mode};
+  el("ic705-prompt").textContent = mode + " standard message · " + mhz(state.effective.dialHz);
+  el("ic705-text").value = "";
+  messageDialog.returnValue = "";
+  messageDialog.onclose = () => {
+    if (messageDialog.returnValue === "send") void tx.sendRequest(request, el("ic705-text").value.trim());
+  };
+  messageDialog.showModal();
+  };
+
 el("openhpsdr-send").onsubmit = async event => {
   event.preventDefault();
   const plan = state?.sessionRequested;
@@ -60,6 +76,7 @@ el("tci-send").onclick = async () => {
 async function pollTx() {
   if (perfEndpoint) perfEvents.txStatus++;
   await tx.refresh();
+  el("tx-send").hidden = !tx.armed || state?.effective?.readback !== "ic705";
   setTimeout(pollTx, tx.pollFast ? 500 : 2000);
 }
 void pollTx();
@@ -254,6 +271,8 @@ function render(snapshot) {
     text("config-label", "Following TCI receiver");
   } else if (effective?.readback === "flrig") {
     text("config-label", "Following flrig dial and mode");
+  } else if (["nativeCat","ic705"].includes(effective?.readback)) {
+    text("config-label", "Following the radio dial and mode");
   } else if (effective?.readback === "rigctld") {
     text("config-label", "Following rigctld dial and mode");
   } else if (effective?.readback === "driver" && selectedPlan) {

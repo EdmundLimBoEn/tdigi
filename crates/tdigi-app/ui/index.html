@@ -8,10 +8,18 @@
 <script type="module" src="ipc.js"></script>
 </head>
 <body>
+<dialog id="ic705-message">
+  <form method="dialog">
+    <label for="ic705-text" id="ic705-prompt">Standard message</label>
+    <input id="ic705-text" autocomplete="off" maxlength="35" required>
+    <button value="cancel" type="button" id="ic705-cancel">Cancel</button>
+    <button value="send" type="submit">Send once</button>
+  </form>
+</dialog>
 <header class="titlebar">
   <div class="brand"><span class="logo" aria-hidden="true">TDG</span><strong>TDIGI</strong><span class="dim">Total Digital</span><span class="dim">·</span><span class="layout-tag">Contest</span></div>
   <div class="title-mid"><span id="dial" class="freq-big">—</span><span id="band" class="band-pill" hidden></span></div>
-  <div class="title-right"><span id="tx-state" role="status">Not transmitting</span><span id="tx-watchdog">Watchdog off</span><button type="button" id="tx-arm">Arm TX</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button></div>
+  <div class="title-right"><span id="tx-state" role="status">Not transmitting</span><span id="tx-watchdog">Watchdog off</span><button type="button" id="tx-arm">Arm TX</button><button type="button" id="tx-send" hidden>Send message</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button></div>
 </header>
 <div class="banner" id="swl">SWL MODE — RX ONLY, TX DISABLED</div>
 <div class="toolbar" id="tci-tx" hidden>
@@ -156,6 +164,29 @@
         <input id="usb-rate" type="number" min="12000" max="3200000" step="50" value="48000" required>
         <label for="usb-center">Radio dial (Hz)</label>
         <input id="usb-center" type="number" min="1" value="14074000" required>
+        <label for="usb-radio">Radio preset</label>
+        <select id="usb-radio">
+          <option value="">Manual dial or rigctld</option>
+          <option value="ic705">Icom IC-705</option><option value="ic7300">Icom IC-7300</option>
+          <option value="ic7610">Icom IC-7610</option><option value="ic9700">Icom IC-9700</option>
+          <option value="ic905">Icom IC-905</option>
+          <option value="ftdx10">Yaesu FTDX10</option><option value="ftdx101">Yaesu FTDX101D / MP</option>
+          <option value="ft710">Yaesu FT-710</option>
+          <option value="ts890s">Kenwood TS-890S</option><option value="ts990s">Kenwood TS-990S</option>
+          <option value="k4">Elecraft K4</option><option value="kx3">Elecraft KX3</option>
+        </select>
+        <fieldset id="native-cat" hidden disabled>
+          <p>Disable serial keying and USB SEND before connecting. Use VFO A or Main and turn off automatic CAT updates.</p>
+          <p id="native-route"></p>
+          <label for="native-port">CAT serial port</label>
+          <input id="native-port" list="serial-ports" required spellcheck="false">
+          <label for="native-baud">Baud rate</label>
+          <input id="native-baud" type="number" min="1" required>
+          <div id="native-icom">
+            <label for="native-address">CI-V address</label>
+            <input id="native-address" pattern="[0-9a-fA-F]{2}" required>
+          </div>
+        </fieldset>
         <label for="usb-cat-kind">Follow dial and mode</label>
         <select id="usb-cat-kind"><option value="">Manual</option><option value="rigctld">Hamlib rigctld</option><option value="flrig">flrig XML-RPC</option></select>
         <label for="usb-cat">CAT address (IP:port)</label>
@@ -259,6 +290,12 @@
       <h3>Listen</h3>
       <label for="audio-output">Output:</label>
       <select id="audio-output"></select>
+      <fieldset id="ic705-tx" hidden>
+        <legend>IC-705 transmit</legend>
+        <p>Use USB-D, USB modulation, simplex and a 3-minute timeout. Verify the output on a dummy load.</p>
+        <label for="ic705-output">Transmit audio output</label><select id="ic705-output"></select>
+        <label><input type="checkbox" id="ic705-enable"> Enable IC-705 CAT PTT</label>
+      </fieldset>
       <p id="audio-device-status" role="status"></p>
     </section>
     <section id="panel-frequencies" role="tabpanel" aria-labelledby="tab-frequencies" hidden>

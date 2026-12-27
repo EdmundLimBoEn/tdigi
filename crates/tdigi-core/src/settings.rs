@@ -109,6 +109,7 @@ pub enum TransmitPtt {
         address: String,
     },
     Ic7760,
+    Ic705,
     Openhpsdr,
     Tci,
     Smartsdr,

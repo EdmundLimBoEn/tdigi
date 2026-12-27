@@ -107,7 +107,7 @@ export class ReceiverSettings {
     el("profile").onchange = () => this.refresh();
     el("gain-mode").onchange = () => this.refresh();
     el("scan").onclick = () => this.scan();
-    el("ic7760-port").onfocus = async () => {
+    el("native-port").onfocus = el("ic7760-port").onfocus = async () => {
       const ports = await this.invoke("list_serial_ports");
       el("serial-ports").replaceChildren(...ports.map(port => new Option(port, port)));
     };
@@ -115,13 +115,30 @@ export class ReceiverSettings {
     el("usb-scan").onclick = () => this.scanAudio("usb-device");
     el("usb-channel").onchange = () => {
       el("usb-swap").disabled = el("usb-channel").value !== "iq";
+      if (!el("usb-swap").disabled && el("usb-radio").value === "kx3") el("usb-rate").value = 48000;
       if (el("usb-swap").disabled) el("usb-swap").checked = false;
     };
-    el("usb-cat-kind").onchange = () => {
+    el("usb-radio").onchange = () => {
+      const model = el("usb-radio").value;
+      const address = {ic705:"A4", ic7300:"94", ic7610:"98", ic9700:"A2", ic905:"AC"}[model];
+      el("native-cat").hidden = el("native-cat").disabled = !model;
+      el("native-icom").hidden = el("native-address").disabled = !address;
+      el("native-address").value = address ?? "";
+      el("native-baud").value = address ? 19200 : model.startsWith("ts") ? 115200 : 38400;
+      el("native-route").textContent = model === "kx3"
+        ? "ACC1 for CAT. Use PHONES for audio or RX I/Q into a 48000 Hz stereo line input."
+        : "Select the radio’s USB audio input and match the CAT baud rate.";
+      el("usb-cat-kind").disabled = !!model;
+      el("usb-cat").disabled = !!model || !el("usb-cat-kind").value;
+      el("usb-center").readOnly = !!model || !!el("usb-cat").value.trim();
+      if (model && model !== "kx3" && el("usb-channel").value === "iq") el("usb-channel").value = "mono";
+      el("usb-channel").onchange();
+    };
+        el("usb-cat-kind").onchange = () => {
       const kind = el("usb-cat-kind").value;
       el("usb-cat").disabled = !kind;
       el("usb-cat").value = kind === "flrig" ? "127.0.0.1:12345" : kind ? "127.0.0.1:4532" : "";
-      el("usb-center").readOnly = !!kind;
+      el("usb-center").readOnly = !!kind || !!el("usb-radio").value;
     };
     el("source-form").onsubmit = event => {
       event.preventDefault();
@@ -364,8 +381,14 @@ export class ReceiverSettings {
       } else if (type === "usbAudio") {
         const settings = { device: el("usb-device").value, channel: el("usb-channel").value,
           swap: el("usb-swap").checked };
-        const cat = el("usb-cat-kind").value;
-        if (cat) settings[cat] = el("usb-cat").value.trim();
+        const model = el("usb-radio").value;
+        if (model) {
+          settings.native = { model, port: el("native-port").value.trim(), baud: number("native-baud"),
+            address: model.startsWith("ic") ? parseInt(el("native-address").value, 16) : null };
+        } else {
+          const cat = el("usb-cat-kind").value;
+          if (cat) settings[cat] = el("usb-cat").value.trim();
+        }
         selection = { type, rateHz: number("usb-rate"), centerHz: number("usb-center"), settings };
       } else if (type === "ic7760") {
         selection = { type, port: el("ic7760-port").value.trim(), virtualPort: el("ic7760-virtual-port").value,

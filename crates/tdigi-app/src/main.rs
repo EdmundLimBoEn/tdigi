@@ -224,12 +224,14 @@ fn tx_arm(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn tx_send(
     app: AppHandle,
     controller: State<'_, Controller>,
     expected_revision: u64,
     expected_session_id: u64,
     expected_epoch: String,
+    expected_dial_hz: Option<u64>,
     mode: tdigi_core::decoder::Mode,
     message: String,
 ) -> Result<serde_json::Value, String> {
@@ -239,6 +241,13 @@ fn tx_send(
         let context = controller
             .transmit_context(expected_revision, expected_session_id, mode)
             .map_err(|error| error.message)?;
+        if matches!(
+            context.settings.transmit.ptt,
+            Some(tdigi_core::settings::TransmitPtt::Ic705)
+        ) && expected_dial_hz != Some(context.dial_hz)
+        {
+            return Err(tdigi_core::transmit::text::BAND_UNAVAILABLE.into());
+        }
         tx.queue(context, mode, &message, epoch).map_err(|error| {
             let text = error.to_string();
             if tdigi_core::transmit::text::is_transmit_message(&text) {
@@ -255,6 +264,7 @@ fn tx_send(
         expected_revision,
         expected_session_id,
         expected_epoch,
+        expected_dial_hz,
         mode,
         message,
     );

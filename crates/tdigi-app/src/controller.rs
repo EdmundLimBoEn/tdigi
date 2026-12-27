@@ -839,6 +839,19 @@ impl Controller {
             })?;
         let effective = inner.state.effective.as_ref().unwrap();
         let dial = effective.dial_hz;
+        if matches!(effective.readback, "ic705" | "nativeCat")
+            && (effective.readback != "ic705"
+                || !matches!(
+                    inner.settings.transmit.ptt,
+                    Some(tdigi_core::settings::TransmitPtt::Ic705)
+                ))
+        {
+            return Err(CommandError::new(
+                "Transmit",
+                tdigi_core::transmit::text::PTT_UNAVAILABLE,
+                None,
+            ));
+        }
         if effective.source == "openhpsdr"
             && (!matches!(
                 inner.settings.transmit.ptt,
@@ -1845,6 +1858,8 @@ impl Controller {
                 }
             }
         }
+        let native_model =
+            tdigi_core::radio::registry::usb_audio::native_model(&plan.config.source);
         let tci = tdigi_core::radio::tci::Settings::from_source(&plan.config.source).ok();
         let ptt_provider = source.ptt_provider();
         let mut requested = plan.requested();
@@ -1867,6 +1882,8 @@ impl Controller {
                     && inner.settings.transmit.ptt == Some(tdigi_core::settings::TransmitPtt::Tci)
             },
             readback: match requested.source {
+                _ if native_model == Some(tdigi_core::radio::native::Model::Ic705) => "ic705",
+                _ if native_model.is_some() => "nativeCat",
                 _ if tci.is_some() => "tci",
                 _ if source.tracks_dial() => {
                     tdigi_core::radio::registry::usb_audio::cat_name(&plan.config.source)
@@ -2005,12 +2022,12 @@ impl Controller {
                         if inner.state.phase != Phase::Running {
                             return;
                         }
-                        if inner
-                            .state
-                            .effective
-                            .as_ref()
-                            .is_some_and(|e| matches!(e.readback, "rigctld" | "flrig" | "tci"))
-                        {
+                        if inner.state.effective.as_ref().is_some_and(|e| {
+                            matches!(
+                                e.readback,
+                                "rigctld" | "flrig" | "tci" | "nativeCat" | "ic705"
+                            )
+                        }) {
                             let state = &mut inner.state;
                             let center = outcome.info.rf_center_hz;
                             if let Some(plan) = &mut state.session_requested {

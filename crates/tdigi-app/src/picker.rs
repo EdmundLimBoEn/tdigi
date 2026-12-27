@@ -791,7 +791,10 @@ impl Applied {
                     "usbIq"
                 },
                 format!(
-                    "{} · {}",
+                    "{}{} · {}",
+                    tdigi_core::radio::registry::usb_audio::native_model(&self.config.source)
+                        .map(|m| format!("{} · ", m.label()))
+                        .unwrap_or_default(),
                     settings.0["device"].as_str().unwrap_or("default"),
                     settings.0["channel"].as_str().unwrap_or("mono")
                 ),

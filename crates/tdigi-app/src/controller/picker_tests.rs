@@ -2059,6 +2059,38 @@ fn usb_audio_picker_preserves_dial_mapping_and_independent_tx_output() {
     }
 }
 
+#[cfg(feature = "audio-output")]
+#[test]
+fn native_cat_picker_roundtrips_model_and_config_without_opening_a_port() {
+    for (model, label, channel, kind) in [
+        ("ic705", "IC-705", "mono", "usbAudio"),
+        ("kx3", "KX3", "iq", "usbIq"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.yaml");
+        let controller = Controller::default();
+        controller.configure_startup(path.clone());
+        let selection=serde_json::from_value(serde_json::json!({
+            "type":"usbAudio","centerHz":14074000,"rateHz":48000,
+            "settings":{"device":"line","channel":channel,"native":{"port":"not-opened","model":model}}
+        })).unwrap();
+        let current = controller
+            .select_source(0, selection)
+            .unwrap()
+            .requested
+            .unwrap();
+        assert_eq!(current.source, kind);
+        assert!(current.label.starts_with(label));
+        let restored = Applied::restore(&path, &Cancel::new()).unwrap().unwrap();
+        assert_eq!(restored.requested().label, current.label);
+        let tdigi_core::config::Source::Driver { settings, .. } = restored.config.source else {
+            panic!()
+        };
+        assert_eq!(settings.0["native"]["port"], "not-opened");
+        assert_eq!(settings.0["native"]["model"], model);
+    }
+}
+
 #[test]
 fn openhpsdr_selection_is_live_and_checks_protocol_before_connecting() {
     let selection = |protocol| Selection::Driver {

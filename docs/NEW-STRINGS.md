@@ -950,3 +950,24 @@ Working English for the desktop picker, CLI and radio errors.
 | CLI | TDIGI — FT8/FT4/CW monitoring and manual OpenHPSDR transmission · OpenHPSDR protocol (1 for Hermes-Lite 2, 2 for ANAN-G2) · OpenHPSDR input attenuation in dB (0 to 31) |
 | CLI | Radio protocol and attenuation require --source openhpsdr. · Select only OpenHPSDR options. |
 | CLI | Send one scheduled FT8 or FT4 message using a trusted OpenHPSDR station profile · Confirm operating privileges and arm this transmission once · Confirm operating privileges with --arm. |
+
+## Native serial CAT and audio presets
+
+Working English for the USB audio picker, Audio settings, live status and single-message dialog.
+
+| Context | Text |
+| --- | --- |
+| Picker | Radio preset · Manual dial or rigctld · CAT serial port · Baud rate · CI-V address |
+| Model choices | Icom IC-705 · Icom IC-7300 · Icom IC-7610 · Icom IC-9700 · Icom IC-905 · Yaesu FTDX10 · Yaesu FTDX101D / MP · Yaesu FT-710 · Kenwood TS-890S · Kenwood TS-990S · Elecraft K4 · Elecraft KX3 |
+| Before opening | Disable serial keying and USB SEND before connecting. Use VFO A or Main and turn off automatic CAT updates. |
+| USB route | Select the radio’s USB audio input and match the CAT baud rate. |
+| KX3 route | ACC1 for CAT. Use PHONES for audio or RX I/Q into a 48000 Hz stereo line input. |
+| Tracking | Following the radio dial and mode |
+| TX settings | IC-705 transmit · Transmit audio output · Choose the radio output · Enable IC-705 CAT PTT |
+| TX setup | Use USB-D, USB modulation, simplex and a 3-minute timeout. Verify the output on a dummy load. |
+| TX message | Send message · Standard message · {mode} standard message · {dial} · Cancel · Send once |
+| Audio validation | Check the audio input, channel and CAT settings. · Choose either native CAT or rigctld. |
+| Serial validation | Check the CAT port, baud rate and radio preset. · Choose a CI-V address from 02 to DF. · Native stereo IQ requires a KX3 and a 48000 Hz stereo input. |
+| CAT errors | CI-V model mismatch. Check the radio preset. · Invalid CAT reply. Check the port, baud rate and radio preset. · Select USB, LSB or a supported data sideband on the radio. · Unexpected CAT traffic. Disable automatic updates on the radio. · CAT response timed out. |
+| Keying guard | Check IC-705 dial, simplex, USB-D, USB modulation and 3-minute timeout. |
+| CLI | Native CAT preset: ic705, ic7300, ic7610, ic9700, ic905, ftdx10, ftdx101, ft710, ts890s, ts990s, k4, kx3 · Serial port for native CAT. Disable RTS/DTR keying before connecting · Two hexadecimal digits, overriding the Icom preset address · Use two hexadecimal digits. · Unknown radio preset. · USB audio {rate} Hz, native CAT, offset={offset} Hz · CAT: {dial} Hz {sideband} · CAT: {dial} Hz |

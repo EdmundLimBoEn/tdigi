@@ -86,6 +86,7 @@ enum PttTarget {
     Rigctld(std::net::SocketAddr, u64),
     Flrig(std::net::SocketAddr, u64),
     Ic7760(Arc<dyn PttProvider>),
+    Ic705(Arc<dyn PttProvider>, u64),
     Openhpsdr(Arc<dyn PttProvider>, u64),
     Smartsdr(Arc<dyn PttProvider>, u64),
 }
@@ -270,6 +271,10 @@ impl TxSession {
                 provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
                 dial_hz,
             ),
+            Some(TransmitPtt::Ic705) => PttTarget::Ic705(
+                provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
+                dial_hz,
+            ),
             Some(TransmitPtt::Ic7760) => {
                 PttTarget::Ic7760(provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?)
             }
@@ -400,6 +405,7 @@ impl TxSession {
                 Arc::new(tdigi_core::radio::flrig::FlrigPtt::for_dial(address, dial)?),
             ),
             PttTarget::Ic7760(provider) => (sound_card()?, provider.acquire()?),
+            PttTarget::Ic705(provider, dial) => (sound_card()?, provider.acquire_for_dial(dial)?),
             PttTarget::Openhpsdr(provider, dial) => {
                 let (ptt, iq) = provider.acquire_iq(dial)?;
                 (
