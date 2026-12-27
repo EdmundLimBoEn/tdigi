@@ -1,5 +1,5 @@
 use super::{ListenMode, VfoPlan};
-use crate::Result;
+use crate::{Result, source::validate_iq_sample};
 use num_complex::Complex32;
 use rubato::{
     FftFixedInOut, SincFixedIn, SincInterpolationParameters, SincInterpolationType, VecResampler,
@@ -430,12 +430,7 @@ impl Demodulator {
         if self.finished {
             return Err("cannot feed a finished listener".into());
         }
-        if samples
-            .iter()
-            .any(|z| !z.re.is_finite() || !z.im.is_finite())
-        {
-            return Err("nonfinite listen IQ".into());
-        }
+        samples.iter().try_for_each(validate_iq_sample)?;
         self.captured = self
             .captured
             .checked_add(samples.len() as u64)

@@ -1,6 +1,6 @@
 use super::{
     GapKind, IqBlock, IqSource, ReadOutcome, SourceInfo, block_samples, make_block, take_first,
-    validate_rate,
+    validate_iq_sample, validate_rate,
 };
 use crate::{
     Cancel, Cancelled, Result,
@@ -987,11 +987,7 @@ impl IqSource for SoapySource {
             }
             let (kind, missing_samples) = match read {
                 Ok(samples) if samples.is_empty() => continue,
-                Ok(samples)
-                    if samples
-                        .iter()
-                        .any(|s| !s.re.is_finite() || !s.im.is_finite()) =>
-                {
+                Ok(samples) if samples.iter().try_for_each(validate_iq_sample).is_err() => {
                     (GapKind::Corruption, Some(samples.len() as u64))
                 }
                 Ok(mut samples) => {

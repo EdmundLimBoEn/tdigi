@@ -398,6 +398,17 @@ fn odd_pcm_rate_uses_bounded_sinc_chunks() {
 }
 
 #[test]
+fn extreme_iq_does_not_advance_listening_audio() {
+    let mut dsp = Demodulator::new(240_000, CENTER, plan(ListenMode::Usb, 10_000), 48_000).unwrap();
+    let mut invalid = [Complex32::new(0.0, 1.0); 50];
+    invalid[49].im = f32::MIN;
+    assert!(dsp.push(&invalid).is_err());
+    let mut audio = dsp.push(&[Complex32::default(); 50]).unwrap();
+    audio.extend(dsp.finish().unwrap());
+    assert_eq!(audio, [0.0; 10]);
+}
+
+#[test]
 fn validate_mode_rate_and_edges() {
     let wfm = plan(ListenMode::Wfm, 0);
     assert!(!wfm.fits(CENTER, 239_950));
