@@ -155,6 +155,8 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    env:
+      CARGO_BUILD_JOBS: 2
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -182,6 +184,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/tdigi-windows-cache
           key: ${{ steps.windows-inputs.outputs.cache-primary-key }}
+      - run: python -B packaging/windows/test_soapy.py
+      - run: python -B packaging/windows/soapy.py
       - name: Install verified Tauri CLI
         shell: pwsh
         run: |
@@ -197,8 +201,11 @@ jobs:
           $cli.DirectoryName >> $env:GITHUB_PATH
       - run: cargo fmt --all --check
       - run: cargo clippy --locked -p tdigi-app --all-targets -- -D warnings
-      - run: cargo clippy --locked -p tdigi-app --all-targets --features custom-protocol -- -D warnings
-      - run: cargo test --locked -p tdigi-app --release --features custom-protocol
+      - run: cargo clippy --locked -p tdigi-app -p tdigi-cli --all-targets --features custom-protocol,soapy -- -D warnings
+      - run: cargo test --locked -p tdigi-app --release --features custom-protocol,soapy
+      - run: cargo test --locked -p tdigi-core --release --features soapy --lib source::soapy
+      - run: cargo build --locked -p tdigi-cli --release --features soapy
+      - run: Copy-Item target/release/tdigi.exe packaging/generated/windows/tdigi.exe
       - run: cargo test --locked -p tdigi-core --release reporter --lib
       - run: cargo test --locked -p tdigi-core --release settings --lib
       - name: Generate locked Windows Rust notices
@@ -210,7 +217,7 @@ jobs:
         working-directory: crates/tdigi-app
         run: |
           cargo tauri --version
-          cargo tauri build --ci --bundles nsis --config ../../packaging/tauri-bundled-windows.json -- --locked
+          cargo tauri build --ci --features soapy --bundles nsis --config ../../packaging/tauri-bundled-windows.json -- --locked
       - name: Verify silent install, real webview, bundled decoder and missing DLL mutation
         shell: pwsh
         run: ./packaging/windows/check-installed.ps1
