@@ -649,6 +649,52 @@ mod native {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "macOS packaging runs this with the weak-linked SoapySDR library removed"]
+    fn missing_soapy_runtime_keeps_receiver_selection_available() {
+        use tdigi_core::source::soapy::{self, MISSING_RUNTIME};
+
+        assert!(!soapy::runtime_available());
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("station.yaml");
+        let controller = Controller::default().with_offline_reporter(true);
+        controller.configure_startup(path.clone());
+        let failed = controller.auto_start(temp.path().into()).unwrap();
+        assert_eq!(failed.phase, Phase::Failed);
+        let startup = failed.last_error.unwrap();
+        assert_eq!(startup.code, "Probe");
+        assert_eq!(startup.message, MISSING_RUNTIME);
+
+        let scan = controller.list_sources().err().expect("missing runtime");
+        assert_eq!(scan.code, "Probe");
+        assert_eq!(scan.message, MISSING_RUNTIME);
+        let cancel = Cancel::new();
+        assert_eq!(
+            soapy::resolve("rtlsdr", "saved", &cancel)
+                .unwrap_err()
+                .to_string(),
+            MISSING_RUNTIME
+        );
+        assert_eq!(
+            soapy::explain_empty_scan().as_deref(),
+            Some(MISSING_RUNTIME)
+        );
+
+        cancel.cancel();
+        assert!(
+            soapy::enumerate(&cancel)
+                .unwrap_err()
+                .is::<tdigi_core::Cancelled>()
+        );
+        assert!(!path.exists());
+        let selected = controller
+            .select_source(failed.config_revision, rtl("127.0.0.1:1234".into()))
+            .unwrap();
+        assert_eq!(selected.requested.unwrap().source, "rtlTcp");
+        assert!(path.is_file());
+    }
+
     #[test]
     fn empty_scan_names_rejected_plugins_but_not_missing_hardware() {
         let Some(dir) = env::var_os("TDIGI_TEST_SOAPY_DIR") else {
