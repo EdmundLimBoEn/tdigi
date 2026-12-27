@@ -2058,3 +2058,47 @@ fn usb_audio_picker_preserves_dial_mapping_and_independent_tx_output() {
         assert_eq!(settings.0[cat], address);
     }
 }
+
+#[test]
+fn tci_audio_picker_keeps_a_single_zero_offset_slice() {
+    let controller = Controller::default();
+    let select = |settings| Selection::Driver {
+        driver: "tci".into(),
+        rate_hz: 48000,
+        center_hz: 14074000,
+        settings,
+    };
+    let bad = select(
+        serde_json::json!({"endpoint":"127.0.0.1:50001","stream":"audio","secret":"redacted"}),
+    );
+    assert!(controller.select_source(0, bad).is_err());
+    let audio = select(serde_json::json!({"endpoint":"127.0.0.1:50001","stream":"audio"}));
+    let requested = controller
+        .select_source(0, audio)
+        .unwrap()
+        .requested
+        .unwrap();
+    assert!(requested.live);
+    assert_eq!(requested.slices.len(), 1);
+    assert_eq!(requested.offset_hz, 0);
+}
+
+#[test]
+fn smartsdr_picker_preserves_dax_audio_and_rejects_invalid_rates() {
+    let selection = |rate_hz| Selection::Driver {
+        driver: "smartsdr".into(),
+        rate_hz,
+        center_hz: 14_074_000,
+        settings: serde_json::json!({"address":"127.0.0.1:4992","audio":true,"slice":2,"mode":"DIGU"}),
+    };
+    let controller = Controller::default();
+    assert!(controller.select_source(0, selection(96_000)).is_err());
+    let state = controller.select_source(0, selection(48_000)).unwrap();
+    let plan = state.requested.unwrap();
+    assert!(plan.live && plan.label.contains("SmartSDR"));
+    assert_eq!(plan.dial_hz, 14_074_000);
+    assert!(plan.planned_slices.is_empty());
+    let inner = controller.0.lock().unwrap();
+    let source = inner.applied.as_ref().unwrap().connection_source();
+    assert!(tdigi_core::radio::smartsdr::is_audio(&source));
+}

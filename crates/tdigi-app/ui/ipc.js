@@ -42,6 +42,12 @@ el("tx-arm").onclick = async () => {
   if (mode) await tx.arm(state.configRevision, state.sessionId, mode, () => window.confirm(TX_TEXT.licenceConfirmation));
 };
 
+el("tci-send").onclick = async () => {
+  if (!state?.effective?.tciTransmit || state.phase !== "running") return;
+  const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
+  if (mode) await tx.send(state.configRevision, state.sessionId, mode, el("tci-message").value.trim());
+};
+
 async function pollTx() {
   if (perfEndpoint) perfEvents.txStatus++;
   await tx.refresh();
@@ -230,7 +236,10 @@ function render(snapshot) {
   text("receiver-status", status.join(" · "));
   el("receiver-status").title = el("receiver-status").textContent;
   const isLive = plan && plan.source !== "file" && plan.live !== false;
-  if (effective?.readback === "flrig") {
+  el("tci-tx").hidden = !effective?.tciTransmit || state.phase !== "running";
+  if (effective?.readback === "tci") {
+    text("config-label", "Following TCI receiver");
+  } else if (effective?.readback === "flrig") {
     text("config-label", "Following flrig dial and mode");
   } else if (effective?.readback === "rigctld") {
     text("config-label", "Following rigctld dial and mode");

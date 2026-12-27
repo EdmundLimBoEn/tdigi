@@ -1,3 +1,4 @@
+mod tci;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{path::PathBuf, process::ExitCode};
 use tdigi_core::{
@@ -11,7 +12,10 @@ use tdigi_core::{
 };
 
 #[derive(Parser)]
-#[command(version, about = "TDIGI — receive-only FT8/FT4/CW monitoring")]
+#[command(
+    version,
+    about = "TDIGI — FT8/FT4/CW monitoring and manual TCI transmit"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -19,8 +23,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Report the native SoapySDR runtime, plugins and receivers.
+    #[cfg(feature = "soapy")]
+    #[command(long_flag = "soapy-diagnostics")]
+    SoapyDiagnostics,
     /// List CPAL capture device IDs and names.
     AudioInputs,
+    /// Read TCI state or change VFO A and modulation.
+    TciCat(tci::Cat),
+    /// Send one scheduled FT8 or FT4 message with an enabled TCI profile.
+    TciSend(tci::Send),
+    /// Listen for SmartSDR LAN broadcasts for five seconds
+    SmartsdrDiscover,
     M1 {
         #[command(subcommand)]
         command: M1,
@@ -81,6 +95,11 @@ struct Live {
     common: Common,
     #[arg(long, value_enum)]
     source: Option<LiveSource>,
+    /// Zero-based TCI receiver (default 0).
+    #[arg(long)]
+    tci_receiver: Option<u32>,
+    #[arg(long,value_parser=["iq","audio"])]
+    tci_stream: Option<String>,
     #[arg(
         long,
         help = "CPAL input ID from tdigi audio-inputs (default: system input)"
@@ -107,6 +126,21 @@ struct Live {
     flrig: Option<std::net::SocketAddr>,
     #[arg(long)]
     endpoint: Option<String>,
+    /// SmartSDR slice index (default 0)
+    #[arg(long)]
+    flex_slice: Option<u8>,
+    /// SmartSDR DAX channel (default 1)
+    #[arg(long)]
+    dax_channel: Option<u8>,
+    /// Receive DAX audio instead of panadapter IQ
+    #[arg(long)]
+    dax_audio: bool,
+    /// Set the SmartSDR slice mode when opening DAX audio
+    #[arg(long, value_parser=["DIGU","USB"], requires="dax_audio")]
+    flex_mode: Option<String>,
+    /// Bind to a SmartSDR GUI client ID
+    #[arg(long)]
+    flex_client_id: Option<String>,
     /// List local serial port names without opening them, then exit
     #[arg(long, exclusive = true)]
     list_serial_ports: bool,
@@ -153,6 +187,8 @@ enum ProfileArg {
 enum LiveSource {
     RtlTcp,
     UsbAudio,
+    Tci,
+    Smartsdr,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -405,6 +441,29 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    if matches!(cli.command, Command::SmartsdrDiscover) {
+        for (model, address) in
+            tdigi_core::radio::smartsdr::discover(std::time::Duration::from_secs(5))?
+        {
+            println!("{model}\t{address}");
+        }
+        return Ok(());
+    }
+    #[cfg(feature = "soapy")]
+    if matches!(cli.command, Command::SoapyDiagnostics) {
+        let report = tdigi_core::source::soapy::diagnostics();
+        print!("{}", report.render());
+        return if report.healthy() {
+            Ok(())
+        } else {
+            Err("SoapySDR diagnostics failed".into())
+        };
+    }
+    let cli = match cli.command {
+        Command::TciCat(args) => return args.run(),
+        Command::TciSend(args) => return args.run(),
+        command => Cli { command, ..cli },
+    };
     let Command::M1 { command } = cli.command else {
         for (id, name) in tdigi_core::radio::audio_input::devices() {
             println!("{id}\t{name}");
@@ -470,8 +529,19 @@ fn run(cli: Cli) -> Result<()> {
                 || args.iq_swap
                 || args.rigctld.is_some()
                 || args.flrig.is_some();
-            let rtl_flags = args.endpoint.is_some()
-                || args.profile.is_some()
+            let tci_flags = args.tci_receiver.is_some() || args.tci_stream.is_some();
+            if tci_flags && !matches!(args.source, Some(LiveSource::Tci)) {
+                return Err("TCI options require --source tci".into());
+            }
+            let flex_flags = args.flex_slice.is_some()
+                || args.dax_channel.is_some()
+                || args.dax_audio
+                || args.flex_mode.is_some()
+                || args.flex_client_id.is_some();
+            if flex_flags && !matches!(args.source, Some(LiveSource::Smartsdr)) {
+                return Err("FlexRadio options require --source smartsdr".into());
+            }
+            let rtl_flags = args.profile.is_some()
                 || args.converter_offset_hz.is_some()
                 || args.converter_offset_mhz.is_some()
                 || args.invert.is_some()
@@ -479,12 +549,55 @@ fn run(cli: Cli) -> Result<()> {
                 || args.ppm.is_some()
                 || args.gain.is_some();
             let config = if let Some(path) = &common.config {
-                if common.flags_present() || usb_flags || rtl_flags || args.source.is_some() {
+                if common.flags_present()
+                    || usb_flags
+                    || rtl_flags
+                    || args.endpoint.is_some()
+                    || args.source.is_some()
+                {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
                 load_config(path)?
-            } else if matches!(required(args.source, "source")?, LiveSource::UsbAudio) {
-                if rtl_flags {
+            } else if matches!(args.source, Some(LiveSource::Tci)) {
+                if usb_flags || rtl_flags {
+                    return Err("TCI cannot use USB or rtl_tcp options".into());
+                }
+                use tdigi_core::radio::tci::{Settings, Stream};
+                let settings = Settings {
+                    endpoint: required(args.endpoint, "endpoint")?.parse()?,
+                    receiver: args.tci_receiver.unwrap_or(0),
+                    stream: if args.tci_stream.as_deref() == Some("audio") {
+                        Stream::Audio
+                    } else {
+                        Stream::Iq
+                    },
+                };
+                let source = settings.source(
+                    common.rate.unwrap_or(48000),
+                    common.center.unwrap_or(14074000),
+                );
+                common.offset.get_or_insert(0);
+                common.config(source)?
+            } else if matches!(required(args.source, "source")?, LiveSource::Smartsdr) {
+                if usb_flags || rtl_flags {
+                    return Err("Choose only SmartSDR options for this source.".into());
+                }
+                let settings = tdigi_core::radio::smartsdr::Settings {
+                    address: required(args.endpoint, "endpoint")?.parse()?,
+                    slice: args.flex_slice.unwrap_or(0),
+                    channel: args.dax_channel.unwrap_or(1),
+                    audio: args.dax_audio,
+                    mode: args.flex_mode,
+                    client_id: args.flex_client_id,
+                };
+                common.offset.get_or_insert(0);
+                let source = settings.source(
+                    common.rate.unwrap_or(48000),
+                    required(common.center, "center")?,
+                );
+                common.config(source)?
+            } else if matches!(args.source, Some(LiveSource::UsbAudio)) {
+                if rtl_flags || args.endpoint.is_some() {
                     return Err("rtl_tcp options cannot be combined with USB audio".into());
                 }
                 let channel = match args.channel.as_deref().unwrap_or("mono") {
@@ -578,7 +691,11 @@ fn run(cli: Cli) -> Result<()> {
         eprintln!("{stats:?}");
         return Ok(());
     }
-    let cat = tdigi_core::radio::registry::usb_audio::cat_name(&config.source).unwrap_or("CAT");
+    let cat = if matches!(&config.source, Source::Driver{driver,..} if driver=="tci") {
+        "TCI"
+    } else {
+        tdigi_core::radio::registry::usb_audio::cat_name(&config.source).unwrap_or("CAT")
+    };
     let stats = match open_source(config.source, &cancel) {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),

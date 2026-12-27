@@ -453,6 +453,7 @@ mod tests {
         assert!(input.read_block(&cancel).unwrap().is_none());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn alsa_null_output_contracts() {
         use std::{path::Path, process::Command};
