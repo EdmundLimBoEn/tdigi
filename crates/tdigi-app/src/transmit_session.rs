@@ -26,6 +26,8 @@ use time::OffsetDateTime;
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TxStatus {
+    // A decimal string keeps the full generation intact across JavaScript IPC.
+    pub request_epoch: String,
     pub active: bool,
     pub armed: bool,
     pub hotkey_ready: bool,
@@ -69,6 +71,8 @@ pub struct TxSession {
     inner: Arc<Mutex<Inner>>,
     hotkey_ready: Arc<AtomicBool>,
     configuration: Arc<Mutex<()>>,
+    // Stop invalidates pending requests. Arm also advances this counter so a
+    // retried command cannot extend or consume a later consent.
     stop_epoch: Arc<AtomicU64>,
 }
 
@@ -79,7 +83,28 @@ impl TxSession {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    pub fn stop_epoch(&self) -> u64 {
+    pub fn request_guard(
+        &self,
+        observed: &str,
+    ) -> std::result::Result<(MutexGuard<'_, ()>, u64), &'static str> {
+        self.request_guard_with(observed, || self.configuration_guard())
+    }
+
+    fn request_guard_with<'a>(
+        &'a self,
+        observed: &str,
+        lock: impl FnOnce() -> MutexGuard<'a, ()>,
+    ) -> std::result::Result<(MutexGuard<'a, ()>, u64), &'static str> {
+        // Stop can run before an IPC retry or while settings hold the lock.
+        // Arm and Send recheck this same generation under the session lock.
+        let epoch = self.stop_epoch();
+        if epoch == u64::MAX || observed != epoch.to_string() {
+            return Err(tdigi_core::transmit::text::STOPPED);
+        }
+        Ok((lock(), epoch))
+    }
+
+    fn stop_epoch(&self) -> u64 {
         self.stop_epoch.load(Ordering::Acquire)
     }
 
@@ -113,11 +138,13 @@ impl TxSession {
         } else {
             inner.state
         };
+        let epoch = self.stop_epoch();
         TxStatus {
+            request_epoch: epoch.to_string(),
             active: inner.job.is_some(),
-            armed: inner.arm.is_some_and(|(expiry, epoch)| {
-                expiry > Instant::now() && epoch == self.stop_epoch()
-            }),
+            armed: inner
+                .arm
+                .is_some_and(|(expiry, armed_at)| expiry > Instant::now() && armed_at == epoch),
             hotkey_ready: self.hotkey_ready.load(Ordering::Acquire),
             watchdog_armed,
             state,
@@ -139,7 +166,18 @@ impl TxSession {
         if inner.job.is_some() {
             return Err(tdigi_core::transmit::text::BUSY.into());
         }
-        inner.arm = Some((Instant::now() + Duration::from_secs(60), expected_epoch));
+        // A retry must not renew consent, and a delayed Send must not use a
+        // subsequent Arm even when the first one simply timed out.
+        let next = expected_epoch + 1;
+        if next == u64::MAX
+            || self
+                .stop_epoch
+                .compare_exchange(expected_epoch, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+        {
+            return Err(tdigi_core::transmit::text::STOPPED.into());
+        }
+        inner.arm = Some((Instant::now() + Duration::from_secs(60), next));
         Ok(())
     }
 
@@ -607,6 +645,141 @@ mod tests {
     }
 
     #[test]
+    fn retried_arm_cannot_renew_expired_consent() {
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let mut settings = Settings::default();
+        settings.transmit.enabled = true;
+        settings.station.call = "K0EDL".into();
+        let before_confirmation = session.stop_epoch();
+        session.arm(&settings, true, before_confirmation).unwrap();
+        assert!(session.status().armed);
+        session.inner.lock().unwrap().arm = Some((Instant::now(), session.stop_epoch()));
+        assert!(!session.status().armed);
+
+        let retry = session.arm(&settings, true, before_confirmation);
+        assert_eq!(
+            retry.unwrap_err().to_string(),
+            tdigi_core::transmit::text::STOPPED
+        );
+        assert!(!session.status().armed);
+    }
+
+    #[test]
+    fn delayed_send_cannot_use_a_later_arm() {
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let mut settings = Settings::default();
+        settings.station.call = "K0EDL".into();
+        settings.transmit.enabled = true;
+        settings.transmit.output_device = "default".into();
+        settings.transmit.ptt = Some(TransmitPtt::Rigctld {
+            address: "127.0.0.1:4532".into(),
+        });
+        session.arm(&settings, true, session.stop_epoch()).unwrap();
+        let first_arm = session.stop_epoch();
+        session.inner.lock().unwrap().arm = Some((Instant::now(), first_arm));
+        assert!(!session.status().armed);
+        session.arm(&settings, true, session.stop_epoch()).unwrap();
+        let stale = session.queue(context(settings), Mode::Ft8, "CQ K0EDL OJ11", first_arm);
+        assert_eq!(
+            stale.unwrap_err().to_string(),
+            tdigi_core::transmit::text::STOPPED
+        );
+        assert!(session.status().armed);
+        assert!(!session.status().active);
+    }
+
+    #[test]
+    fn stop_rejects_a_retried_arm_before_the_settings_lock() {
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        session.stop_epoch.store((1 << 53) + 1, Ordering::Release);
+        let before = serde_json::to_value(session.status()).unwrap();
+        let observed = before["requestEpoch"].as_str().unwrap();
+        assert_eq!(observed, "9007199254740993");
+        let mut settings = Settings::default();
+        settings.station.call = "K0EDL".into();
+        settings.transmit.enabled = true;
+        {
+            let (_guard, first) = session.request_guard(observed).unwrap();
+            session.arm(&settings, true, first).unwrap();
+        }
+        assert!(session.status().armed);
+        session.stop().unwrap();
+        for stale in [
+            observed,
+            "",
+            "+9007199254740995",
+            "9007199254740994",
+            "18446744073709551616",
+        ] {
+            assert_eq!(
+                session
+                    .request_guard_with(stale, || panic!("stale approval waited for settings"))
+                    .unwrap_err(),
+                tdigi_core::transmit::text::STOPPED
+            );
+        }
+        assert!(!session.status().armed);
+        let (_guard, fresh) = session
+            .request_guard(&session.status().request_epoch)
+            .unwrap();
+        session.arm(&settings, true, fresh).unwrap();
+        assert!(session.status().armed);
+    }
+
+    #[test]
+    fn stop_while_waiting_for_configuration_cancels_arm_and_send() {
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        let mut settings = Settings::default();
+        settings.station.call = "K0EDL".into();
+        settings.transmit.enabled = true;
+        settings.transmit.output_device = "default".into();
+        settings.transmit.ptt = Some(TransmitPtt::Rigctld {
+            address: "127.0.0.1:4532".into(),
+        });
+
+        let held = session.configuration_guard();
+        let (entered, waiting) = mpsc::sync_channel(0);
+        let pending = session.clone();
+        let request = thread::spawn(move || {
+            let observed = pending.status().request_epoch;
+            let (_guard, epoch) = pending
+                .request_guard_with(&observed, || {
+                    entered.send(()).unwrap();
+                    pending.configuration_guard()
+                })
+                .unwrap();
+            epoch
+        });
+        waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        session.stop().unwrap();
+        drop(held);
+        let stale = request.join().unwrap();
+        assert_eq!(
+            session.arm(&settings, true, stale).unwrap_err().to_string(),
+            tdigi_core::transmit::text::STOPPED
+        );
+        assert!(!session.status().armed);
+        assert!(!session.status().active);
+
+        let (_guard, fresh) = session
+            .request_guard(&session.status().request_epoch)
+            .unwrap();
+        session.arm(&settings, true, fresh).unwrap();
+        assert!(session.status().armed);
+        let queued = session.queue(context(settings), Mode::Ft8, "CQ K0EDL OJ11", stale);
+        assert_eq!(
+            queued.unwrap_err().to_string(),
+            tdigi_core::transmit::text::STOPPED
+        );
+        assert!(session.status().armed);
+        assert!(!session.status().active);
+    }
+
+    #[test]
     fn stop_invalidates_a_request_before_it_is_queued() {
         let session = TxSession::default();
         session.set_hotkey_ready(true);
@@ -619,10 +792,10 @@ mod tests {
         });
         let stale = session.stop_epoch();
         session.stop().unwrap();
-        assert!(
-            session
-                .queue(context(settings), Mode::Ft8, "CQ K0EDL OJ11", stale)
-                .is_err()
+        let result = session.queue(context(settings), Mode::Ft8, "CQ K0EDL OJ11", stale);
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            tdigi_core::transmit::text::STOPPED
         );
         assert!(!session.status().active);
     }
