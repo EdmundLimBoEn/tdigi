@@ -12,19 +12,23 @@ Follow [the log PR](https://github.com/EdmundLimBoEn/tdigi/pull/51) for updates.
 
 ## Review guide
 
-Start with [#52, native IC-705 control](https://github.com/EdmundLimBoEn/tdigi/pull/52)
-and [#54, the stalled-worker regression](https://github.com/EdmundLimBoEn/tdigi/pull/54).
-The IC-705 tests used simulated CI-V traffic. Physical USB, firmware, audio
-and transmission remain unverified. The [verification table](#review-queue)
+Main now includes [#52, native IC-705 control](https://github.com/EdmundLimBoEn/tdigi/pull/52)
+at `442c5b37` and [#54, the stalled-worker regression](https://github.com/EdmundLimBoEn/tdigi/pull/54)
+at `285f6097`. The IC-705 tests used simulated CI-V traffic. Physical USB,
+firmware, audio and transmission remain unverified.
+
+For the current base, start with #280 and the three transmit checks
+#209, #220 and #222. The [verification table](#review-queue)
 lists local results by PR number. Pick an area below, then check the
 [combination notes](#when-combining-changes) for interactions that can
 survive a clean Git diff. See [next](#next) for work in progress.
 
 If review time is short, these groups have the clearest interactions.
 
-- **Repeatable tests.** Review #54, #56 and #61 together. They isolate a
-  stalled worker, loopback timeouts and KiwiSDR scheduling delays. See
-  [hosted checks](#hosted-checks) for failures reproduced on other branches.
+- **Repeatable tests.** #280 limits the ALSA test launcher to Linux,
+  where its child runs. #245 keeps a random directory name ending in
+  `so` from being mistaken for a plugin. Both problems recur on other
+  branches. See [hosted checks](#hosted-checks) for examples.
 - **Transmit checks.** #177 checks the operator’s selection, #180
   cancels a queued request on capture loss and #209 checks the start
   window. #220 and #222 verify the transmit dial immediately before
@@ -49,6 +53,20 @@ and pin the exact revisions tested.
 | Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120), [#123](https://github.com/EdmundLimBoEn/tdigi/pull/123), [#126](https://github.com/EdmundLimBoEn/tdigi/pull/126), [#127](https://github.com/EdmundLimBoEn/tdigi/pull/127), [#136](https://github.com/EdmundLimBoEn/tdigi/pull/136), [#158](https://github.com/EdmundLimBoEn/tdigi/pull/158), [#162](https://github.com/EdmundLimBoEn/tdigi/pull/162), [#164](https://github.com/EdmundLimBoEn/tdigi/pull/164), [#169](https://github.com/EdmundLimBoEn/tdigi/pull/169), [#170](https://github.com/EdmundLimBoEn/tdigi/pull/170), [#174](https://github.com/EdmundLimBoEn/tdigi/pull/174), [#184](https://github.com/EdmundLimBoEn/tdigi/pull/184), [#188](https://github.com/EdmundLimBoEn/tdigi/pull/188), [#192](https://github.com/EdmundLimBoEn/tdigi/pull/192), [#193](https://github.com/EdmundLimBoEn/tdigi/pull/193), [#195](https://github.com/EdmundLimBoEn/tdigi/pull/195), [#198](https://github.com/EdmundLimBoEn/tdigi/pull/198), [#200](https://github.com/EdmundLimBoEn/tdigi/pull/200), [#206](https://github.com/EdmundLimBoEn/tdigi/pull/206), [#215](https://github.com/EdmundLimBoEn/tdigi/pull/215), [#217](https://github.com/EdmundLimBoEn/tdigi/pull/217), [#234](https://github.com/EdmundLimBoEn/tdigi/pull/234), [#259](https://github.com/EdmundLimBoEn/tdigi/pull/259), [#260](https://github.com/EdmundLimBoEn/tdigi/pull/260), [#267](https://github.com/EdmundLimBoEn/tdigi/pull/267), [#269](https://github.com/EdmundLimBoEn/tdigi/pull/269), [#273](https://github.com/EdmundLimBoEn/tdigi/pull/273), [#276](https://github.com/EdmundLimBoEn/tdigi/pull/276), [#278](https://github.com/EdmundLimBoEn/tdigi/pull/278), [#279](https://github.com/EdmundLimBoEn/tdigi/pull/279) |
 
 ### Hosted checks
+
+At 07:47 UTC on 27 December, 72 of the 133 open code PRs from this run
+through #282 had passed their hosted checks. The other 61 showed at
+least one failure. #280 passed after the macOS download rerun.
+
+- The Linux-only ALSA child was missing on [#209 on macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52062869536/job/160979738281),
+  [#220 on Windows](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52063387216/job/160981357698),
+  [#222 on Windows](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52069093302/job/160999549709)
+  and [#282 on macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52062344040/job/160978043341).
+  The fix stays separate in #280.
+- [Arch on #220](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52063387216/job/160981357601)
+  passed the directory `.tmpR16wso` to the dynamic loader. This matches
+  #245's reproduction. [macOS on #222](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52069093363/job/160999549314)
+  ran out of time fetching WS source before reaching the radio tests.
 
 At 05:21 UTC on 27 December, 74 of the 132 open code PRs from this run
 through #281 had passed their hosted checks and 58 had at least one
@@ -3577,6 +3595,8 @@ An earlier pass does not cover later changes to main.
 - **27 Dec, 06:30 UTC, IC-7760.** Refreshed #222 at `ad35156c` against `4942bdea`. The first update still allowed ON and 120 audio samples in nine bad-reply retries. Now a malformed Main or ΔTX answer requires reconnection. All 36 delayed replies produced only OFF edges and no PCM. The independent 264-case serial check, 66 focused tests, the Linux matrix and 85 JS tests passed. A real radio can change after the last check.
 - **27 Dec, scheduler and Stop checks.** The release suite for the source archive fix hit the queued serial frequency test. Reproduced on serial and TCP by delaying the real queue checks. A test-only clock change passed 128 pinned checks and both tests still failed when a local mutation hid old replies. Repeating the unchanged archive suite. Also found that Stop could leave rigctld polling during stalled sound-card shutdown. On loopback, the #177 candidate rejected the wrong primary mode and #180 cancelled old transmit permission through an outage while preserving it across a secondary loss. Both still need full checks.
 - **Earlier combined check on `7a47238`.** #55 `fc157467`, #131 `04ce0a84`, #147 `dcfe7be7` and #153 `c1c13cd8` together passed 384 debug tests, 316 release core and CLI tests, 56 release desktop tests, 392 with Soapy and 37 JS tests plus strict Clippy. Main has since moved. Treat this as a historical compatibility check.
+- **27 Dec, 07:47 UTC, restart.** Rechecked `origin/main` at `4942bdea` and the five new independent PRs #283–287. Preserved completed release checks for #137 and #146 by matching the commit, test commands and build settings. Restarted both debug sequences and six full checks. Removed only obsolete build caches from this run. The host had 44 GB free after restarting.
+- **27 Dec, sound-card Stop.** Tested startup queries against a private rigctld peer. All eight interrupted cases failed on main. All eight now exit normally in 2–67 ms. A second test blocked sound-card teardown while the radio remained available. The first fix still sent 22 more CAT requests across four trials. After moving shutdown earlier there were none. Kept this change independent of #286, which introduces a separate control adapter.
 
 ## Next
 
