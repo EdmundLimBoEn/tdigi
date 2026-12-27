@@ -36,6 +36,17 @@ pub enum Mode {
 }
 
 impl Mode {
+    pub const fn decoder_name(self) -> &'static str {
+        match self {
+            Self::Ft8 | Self::Ft4 => "jt9",
+            Self::Cw => "cw",
+            Self::Rtty => "rtty",
+            Self::Psk31 => "psk31",
+            Self::Olivia | Self::Olivia16 => "olivia",
+            Self::Js8 | Self::Js8Fast | Self::Js8Turbo | Self::Js8Slow => "js8call",
+        }
+    }
+
     /// Zero for a streaming mode without a UTC slot period.
     pub const fn period_nanos(self) -> i128 {
         match self {
