@@ -43,6 +43,7 @@ export class TransmitControls {
 
   render(status) {
     this.requestEpoch = status.requestEpoch;
+    this.armed = status.armed && !status.active;
     this.pollFast = Boolean(status.armed || status.active || status.watchdogArmed);
     const key = JSON.stringify([status, this.stopError]);
     if (key === this.renderKey) return;
@@ -85,6 +86,18 @@ export class TransmitControls {
       if (sequence === this.sequence && !this.stopping) this.render(status);
     } catch (_) {
       if (sequence === this.sequence) this.state.textContent = TX_TEXT.statusUnavailable;
+    }
+  }
+
+  async send(request, message) {
+    if (!this.armed || this.stopping || this.stopError || request.expectedEpoch !== this.requestEpoch) return;
+    const sequence = ++this.sequence;
+    this.armed = false;
+    try {
+      const status = await this.invoke("tx_send", {...request, message});
+      if (sequence === this.sequence) this.render(status);
+    } catch (error) {
+      if (sequence === this.sequence) this.state.textContent = String(error);
     }
   }
 

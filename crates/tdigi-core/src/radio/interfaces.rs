@@ -152,6 +152,11 @@ pub trait PttControl: Send + Sync {
 /// Creates a guarded PTT handle for an already-open radio connection.
 pub trait PttProvider: Send + Sync {
     fn acquire(&self) -> Result<Arc<dyn PttControl>>;
+    /// Bind a new permit issuer to the dial confirmed by the operator.
+    /// Providers with only a fixed capture-time dial cannot do this.
+    fn acquire_for_dial(&self, _dial_hz: u64) -> Result<Arc<dyn PttControl>> {
+        Err(crate::transmit::text::PTT_UNAVAILABLE.into())
+    }
 }
 
 /// A write queues the entire block or returns an error; an error can occur

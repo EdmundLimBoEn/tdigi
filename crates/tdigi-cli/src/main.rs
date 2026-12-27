@@ -75,6 +75,13 @@ struct Replay {
     start_utc: Option<String>,
 }
 
+fn parse_civ(text: &str) -> std::result::Result<u8, String> {
+    if text.len() != 2 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Use two hexadecimal digits.".into());
+    }
+    u8::from_str_radix(text, 16).map_err(|e| e.to_string())
+}
+
 #[derive(Args)]
 struct Live {
     #[command(flatten)]
@@ -96,6 +103,17 @@ struct Live {
         help = "Follow the rigctld dial and sideband"
     )]
     rigctld: Option<std::net::SocketAddr>,
+    /// Native CAT preset: ic705, ic7300, ic7610, ic9700, ic905, ftdx10, ftdx101, ft710, ts890s, ts990s, k4, kx3
+    #[arg(long, requires = "cat_port", conflicts_with = "rigctld")]
+    radio: Option<tdigi_core::radio::native::Model>,
+    /// Serial port for native CAT. Disable RTS/DTR keying before connecting
+    #[arg(long, requires = "radio")]
+    cat_port: Option<String>,
+    #[arg(long, requires = "radio")]
+    baud: Option<u32>,
+    /// Two hexadecimal digits, overriding the Icom preset address
+    #[arg(long,requires="radio",value_parser=parse_civ)]
+    civ_address: Option<u8>,
     #[arg(long)]
     endpoint: Option<String>,
     /// List local serial port names without opening them, then exit
@@ -371,7 +389,9 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
             freq_hz,
             settings,
         } => {
-            if driver == "usbAudio" && !settings.0["rigctld"].is_null() {
+            if driver == "usbAudio" && !settings.0["native"].is_null() {
+                eprintln!("USB audio {rate} Hz, native CAT, offset={offset:+} Hz");
+            } else if driver == "usbAudio" && !settings.0["rigctld"].is_null() {
                 eprintln!("USB audio {rate} Hz, rigctld, offset={offset:+} Hz");
             } else {
                 eprintln!("Receiver driver {driver} {rate} {freq_hz} {offset}");
@@ -453,13 +473,15 @@ fn run(cli: Cli) -> Result<()> {
             return Ok(());
         }
         M1::Live(args) => {
+            let args = *args;
             use tdigi_core::radio::registry::usb_audio::{Channel, Settings};
             let mut common = args.common;
             let jt9 = common.jt9.clone();
             let usb_flags = args.device.is_some()
                 || args.channel.is_some()
                 || args.iq_swap
-                || args.rigctld.is_some();
+                || args.rigctld.is_some()
+                || args.radio.is_some();
             let rtl_flags = args.endpoint.is_some()
                 || args.profile.is_some()
                 || args.converter_offset_hz.is_some()
@@ -489,8 +511,14 @@ fn run(cli: Cli) -> Result<()> {
                     channel,
                     swap: args.iq_swap,
                     rigctld: args.rigctld,
+                    native: args.radio.map(|model| tdigi_core::radio::native::Settings {
+                        model,
+                        port: args.cat_port.unwrap_or_default(),
+                        baud: args.baud,
+                        address: args.civ_address,
+                    }),
                 };
-                let center = if args.rigctld.is_some() {
+                let center = if args.rigctld.is_some() || args.radio.is_some() {
                     common.center.unwrap_or(14_074_000)
                 } else {
                     required(common.center, "center")?
@@ -573,7 +601,7 @@ fn run(cli: Cli) -> Result<()> {
         Ok(source) => {
             if source.tracks_dial() {
                 eprintln!(
-                    "rigctld: {} Hz {}",
+                    "CAT: {} Hz {}",
                     source.info().rf_center_hz,
                     if source.lower_sideband() {
                         "LSB"
@@ -590,7 +618,7 @@ fn run(cli: Cli) -> Result<()> {
                 &cancel,
                 |event| match event {
                     SessionEvent::BandRetuned(outcome) => {
-                        eprintln!("rigctld: {} Hz", outcome.info.rf_center_hz)
+                        eprintln!("CAT: {} Hz", outcome.info.rf_center_hz)
                     }
                     SessionEvent::Diagnostic(diagnostic) => eprintln!("warning: {diagnostic}"),
                     SessionEvent::Decode(record) | SessionEvent::DecodeInEpoch { record, .. } => {
@@ -834,6 +862,65 @@ mod tests {
             let error = run(parse(flags)).unwrap_err().to_string();
             assert!(error.contains(message), "{error}");
         }
+    }
+
+    #[test]
+    fn native_cat_requires_one_controller_and_a_valid_model() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(
+                ["tdigi", "m1", "live", "--source", "usb_audio"]
+                    .into_iter()
+                    .chain(args.iter().copied()),
+            )
+        };
+        for flags in [
+            &["--radio", "ic705"][..],
+            &["--cat-port", "COM3"],
+            &["--radio", "bad", "--cat-port", "COM3"],
+            &[
+                "--radio",
+                "kx3",
+                "--cat-port",
+                "COM3",
+                "--rigctld",
+                "127.0.0.1:4532",
+            ],
+            &[
+                "--radio",
+                "ic705",
+                "--cat-port",
+                "COM3",
+                "--civ-address",
+                "ZZ",
+            ],
+        ] {
+            assert!(parse(flags).is_err());
+        }
+        let Command::M1 {
+            command: M1::Live(live),
+        } = parse(&[
+            "--radio",
+            "ic705",
+            "--cat-port",
+            "COM3",
+            "--civ-address",
+            "A6",
+            "--baud",
+            "19200",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!()
+        };
+        assert_eq!(live.civ_address, Some(166));
+        assert_eq!(live.baud, Some(19200));
+        assert!(live.common.center.is_none());
+        assert_eq!(live.radio, Some(tdigi_core::radio::native::Model::Ic705));
+        let err =
+            run(parse(&["--radio", "ic705", "--cat-port", "COM3", "--channel", "iq"]).unwrap())
+                .unwrap_err();
+        assert!(err.to_string().contains("KX3"), "{err}");
     }
 
     #[test]

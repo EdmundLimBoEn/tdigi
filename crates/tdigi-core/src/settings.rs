@@ -99,6 +99,7 @@ impl Default for TransmitSettings {
 pub enum TransmitPtt {
     Rigctld { address: String },
     Ic7760,
+    Ic705,
     Serial { port: String, line: SerialPttLine },
     Vox,
 }

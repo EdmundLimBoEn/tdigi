@@ -836,6 +836,19 @@ impl Controller {
             })?;
         let effective = inner.state.effective.as_ref().unwrap();
         let dial = effective.dial_hz;
+        if matches!(effective.readback, "ic705" | "nativeCat")
+            && (effective.readback != "ic705"
+                || !matches!(
+                    inner.settings.transmit.ptt,
+                    Some(tdigi_core::settings::TransmitPtt::Ic705)
+                ))
+        {
+            return Err(CommandError::new(
+                "Transmit",
+                tdigi_core::transmit::text::PTT_UNAVAILABLE,
+                None,
+            ));
+        }
         if matches!(effective.source, "ic7760" | "usbAudio" | "usbIq")
             && effective.center_hz != dial
         {
@@ -1775,6 +1788,8 @@ impl Controller {
                 }
             }
         }
+        let native_model =
+            tdigi_core::radio::registry::usb_audio::native_model(&plan.config.source);
         let ptt_provider = source.ptt_provider();
         let mut requested = plan.requested();
         let info = source.info();
@@ -1791,6 +1806,8 @@ impl Controller {
                 "fileUtc"
             },
             readback: match requested.source {
+                _ if native_model == Some(tdigi_core::radio::native::Model::Ic705) => "ic705",
+                _ if native_model.is_some() => "nativeCat",
                 _ if source.tracks_dial() => "rigctld",
                 "soapy" => "driver",
                 "file" => "fileMetadata",
@@ -1924,12 +1941,9 @@ impl Controller {
                         if inner.state.phase != Phase::Running {
                             return;
                         }
-                        if inner
-                            .state
-                            .effective
-                            .as_ref()
-                            .is_some_and(|e| e.readback == "rigctld")
-                        {
+                        if inner.state.effective.as_ref().is_some_and(|e| {
+                            matches!(e.readback, "rigctld" | "nativeCat" | "ic705")
+                        }) {
                             let state = &mut inner.state;
                             let center = outcome.info.rf_center_hz;
                             if let Some(plan) = &mut state.session_requested {

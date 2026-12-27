@@ -410,6 +410,7 @@ mod tests {
                 channel: Channel::Iq,
                 swap: false,
                 rigctld: None,
+                native: None,
             }
             .source(48000, 14074000),
             &cancel,

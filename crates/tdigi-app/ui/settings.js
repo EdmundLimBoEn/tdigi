@@ -91,7 +91,7 @@ export class ReceiverSettings {
     el("profile").onchange = () => this.refresh();
     el("gain-mode").onchange = () => this.refresh();
     el("scan").onclick = () => this.scan();
-    el("ic7760-port").onfocus = async () => {
+    el("native-port").onfocus = el("ic7760-port").onfocus = async () => {
       const ports = await this.invoke("list_serial_ports");
       el("serial-ports").replaceChildren(...ports.map(port => new Option(port, port)));
     };
@@ -99,7 +99,23 @@ export class ReceiverSettings {
     el("usb-scan").onclick = () => this.scanAudio("usb-device");
     el("usb-channel").onchange = () => {
       el("usb-swap").disabled = el("usb-channel").value !== "iq";
+      if (!el("usb-swap").disabled && el("usb-radio").value === "kx3") el("usb-rate").value = 48000;
       if (el("usb-swap").disabled) el("usb-swap").checked = false;
+    };
+    el("usb-radio").onchange = () => {
+      const model = el("usb-radio").value;
+      const address = {ic705:"A4", ic7300:"94", ic7610:"98", ic9700:"A2", ic905:"AC"}[model];
+      el("native-cat").hidden = el("native-cat").disabled = !model;
+      el("native-icom").hidden = el("native-address").disabled = !address;
+      el("native-address").value = address ?? "";
+      el("native-baud").value = address ? 19200 : model.startsWith("ts") ? 115200 : 38400;
+      el("native-route").textContent = model === "kx3"
+        ? "ACC1 for CAT. Use PHONES for audio or RX I/Q into a 48000 Hz stereo line input."
+        : "Select the radio’s USB audio input and match the CAT baud rate.";
+      el("usb-cat").disabled = !!model;
+      el("usb-center").readOnly = !!model || !!el("usb-cat").value.trim();
+      if (model && model !== "kx3" && el("usb-channel").value === "iq") el("usb-channel").value = "mono";
+      el("usb-channel").onchange();
     };
     el("usb-cat").oninput = () => { el("usb-center").readOnly = !!el("usb-cat").value.trim(); };
     el("source-form").onsubmit = event => {
@@ -332,9 +348,13 @@ export class ReceiverSettings {
         catch { throw new Error("Invalid driver settings. Enter valid JSON."); }
         selection = { type: "driver", driver: type, settings, rateHz: number("driver-rate"), centerHz: number("driver-center") };
       } else if (type === "usbAudio") {
+        const model = el("usb-radio").value;
+        const cat = model ? { native: { model, port: el("native-port").value.trim(), baud: number("native-baud"),
+          address: model.startsWith("ic") ? parseInt(el("native-address").value, 16) : null } }
+          : { rigctld: el("usb-cat").value.trim() || null };
         selection = { type, rateHz: number("usb-rate"), centerHz: number("usb-center"),
           settings: { device: el("usb-device").value, channel: el("usb-channel").value,
-            swap: el("usb-swap").checked, rigctld: el("usb-cat").value.trim() || null } };
+            swap: el("usb-swap").checked, ...cat } };
       } else if (type === "ic7760") {
         selection = { type, port: el("ic7760-port").value.trim(), virtualPort: el("ic7760-virtual-port").value,
           baud: number("ic7760-baud"), address: parseInt(el("ic7760-address").value, 16), pttMethod: "cat",

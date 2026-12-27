@@ -11,6 +11,7 @@ pub mod icom;
 pub mod interfaces;
 pub mod loopback;
 pub mod multichannel;
+pub mod native;
 pub mod registry;
 pub mod rigctld;
 pub mod serial;

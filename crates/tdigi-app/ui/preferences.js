@@ -12,7 +12,7 @@ export const highlightLabels = {
 };
 
 const preferenceControls = [
-  "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "reporting-enabled",
+  "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "ic705-enable", "ic705-output", "reporting-enabled",
   "wsjtx-enabled", "wsjtx-host", "wsjtx-port", "wsjtx-client-id", "wsjtx-ttl",
   ...Object.keys(highlightLabels).flatMap(name => ["rule-", "fg-", "bg-"].map(prefix => prefix + name)),
   ...modeChoices.map((_, index) => "mode-visible-" + index),
@@ -179,6 +179,16 @@ export class StationPreferences {
     const select = el("audio-output");
     const devices = snapshot.audioDevices ?? [];
     select.replaceChildren(...devices.map(device => new Option(device.label, device.id)));
+    const tx = this.draft.transmit;
+    const ic705 = this.draft.source?.settings?.native?.model === "ic705";
+    el("ic705-tx").hidden = !ic705;
+    if (ic705) {
+      const outputs = devices.filter(device => device.id !== "default");
+      el("ic705-output").replaceChildren(new Option("Choose the radio output", ""),
+        ...outputs.map(device => new Option(device.label, device.id)));
+      el("ic705-output").value = tx.ptt?.kind === "ic705" ? tx.output_device : "";
+      el("ic705-enable").checked = tx.enabled && tx.ptt?.kind === "ic705";
+    }
     const output = audio.listen_output ?? "default";
     if (![...select.options].some(option => option.value === output)) select.append(new Option(output === "default" ? "System default" : output, output));
     select.value = output;
@@ -361,7 +371,7 @@ export class StationPreferences {
   updateControls(receiving, busy) {
     this.receiving = receiving;
     this.busy = busy;
-    for (const id of ["iaru-region","decode-depth","frequency-reset","audio-output"]) el(id).disabled = receiving || busy;
+    for (const id of ["iaru-region","decode-depth","frequency-reset","audio-output","ic705-enable","ic705-output"]) el(id).disabled = receiving || busy;
     for (const [index] of modeChoices.entries()) el("mode-visible-" + index).disabled = receiving || busy;
     for (const node of el("frequency-rows").querySelectorAll("input,button")) node.disabled = receiving || busy;
     el("frequency-add").disabled = receiving || busy || this.rowsIfReady().length >= 3;
@@ -398,6 +408,13 @@ export class StationPreferences {
       ...hidden.filter(mode => !saved.includes(mode)),
     ];
     next.decode.columns = Object.fromEntries(Object.keys(columnChoices).map(name => [name, el("column-" + name).checked]));
+    if (next.source?.settings?.native?.model === "ic705") {
+      if (el("ic705-enable").checked) {
+        const output = value("ic705-output");
+        if (!output || output === "default") this.invalid("ic705-output", "Choose the radio output");
+        Object.assign(next.transmit, {enabled:true, output_device:output, ptt:{kind:"ic705"}});
+      } else if (next.transmit.ptt?.kind === "ic705") next.transmit.enabled = false;
+    }
     next.audio.listen_output = value("audio-output");
     next.working_frequencies = [...this.frequencyDrafts.values()].map(row => {
       const { mhzInput, ...fields } = row;
