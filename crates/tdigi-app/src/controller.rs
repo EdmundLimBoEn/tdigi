@@ -627,11 +627,26 @@ impl Inner {
     }
 }
 
-struct ProbeReservation {
+pub struct ProbeReservation {
     controller: Controller,
     catalog: Catalog,
+    js8_visible: bool,
     cancel: Cancel,
 }
+
+impl ProbeReservation {
+    pub fn select(self, selection: Selection) -> Result<Status, CommandError> {
+        let applied = Applied::select(selection, &self.catalog, self.js8_visible, &self.cancel)?;
+        let mut inner = self.controller.0.lock().unwrap();
+        if inner.closing {
+            return Err(CommandError::new("Closing", "Window is closing", None));
+        }
+        let (applied, candidate) = select_runtime(&inner.settings, applied)?;
+        inner.save_apply(applied, candidate)?;
+        Ok(inner.state.status.clone())
+    }
+}
+
 impl Drop for ProbeReservation {
     fn drop(&mut self) {
         self.controller.0.lock().unwrap().probe = None;
@@ -1354,6 +1369,10 @@ impl Controller {
         Ok(ProbeReservation {
             controller: self.clone(),
             catalog: inner.catalog.clone(),
+            js8_visible: inner
+                .settings
+                .decode
+                .visible(tdigi_core::decoder::Mode::Js8),
             cancel,
         })
     }
@@ -1365,20 +1384,17 @@ impl Controller {
         scan
     }
 
+    #[cfg(test)]
     pub fn select_source(
         &self,
         revision: u64,
         selection: Selection,
     ) -> Result<Status, CommandError> {
-        let probe = self.reserve_probe(Some(revision))?;
-        let applied = Applied::select(selection, &probe.catalog, &probe.cancel)?;
-        let mut inner = self.0.lock().unwrap();
-        if inner.closing {
-            return Err(CommandError::new("Closing", "Window is closing", None));
-        }
-        let (applied, candidate) = select_runtime(&inner.settings, applied)?;
-        inner.save_apply(applied, candidate)?;
-        Ok(inner.state.status.clone())
+        self.reserve_selection(revision)?.select(selection)
+    }
+
+    pub fn reserve_selection(&self, revision: u64) -> Result<ProbeReservation, CommandError> {
+        self.reserve_probe(Some(revision))
     }
 
     #[cfg(test)]
@@ -1849,7 +1865,9 @@ impl Controller {
             let mut settings = self.0.lock().unwrap().settings.clone();
             if matches!(settings.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
                 settings.source = Some(plan.config.source.clone());
-                plan.config = settings.runtime().map_err(settings_error)?;
+                plan.config = settings
+                    .runtime_cancellable(cancel)
+                    .map_err(settings_error)?;
                 let center = plan.config.source.rate_and_center().1;
                 if center != source.info().rf_center_hz {
                     source
@@ -1916,11 +1934,12 @@ impl Controller {
         let vfo = VfoState::initial(&*source, generation, effective.dial_hz);
         let view = ScopeView::full(info.rf_center_hz, info.rate_hz);
         let control = MonitorControl::default();
-        let session = Session::new_multi_with_depth(
+        let session = Session::new_multi_cancellable(
             source,
             &plan.config.slices,
             &effective.decoder_path,
             plan.config.depth,
+            cancel,
         )
         .map_err(|e| CommandError::new("Decoder", e, None))?;
         {

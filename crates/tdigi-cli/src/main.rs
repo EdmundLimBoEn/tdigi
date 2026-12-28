@@ -3,7 +3,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{path::PathBuf, process::ExitCode};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
-    config::{Config, Format, Profile, Slice, Source, load_config, open_source, validate},
+    config::{
+        Config, Format, Profile, Slice, Source, load_config_cancellable, open_source, validate,
+    },
     decoder::Mode,
     dx_info,
     dxcc::CountryFile,
@@ -649,6 +651,16 @@ fn run(cli: Cli) -> Result<()> {
         Command::AudioInputs { json, info } => return describe_audio_inputs(json, info.as_deref()),
         Command::M1 { command } => command,
     };
+    // A saved KiwiSDR preset can qualify the JS8 helpers during loading.
+    let cancel = Cancel::new();
+    if !matches!(&command, M1::Live(args) if args.list_serial_ports) {
+        let interrupt = cancel.clone();
+        ctrlc::set_handler(move || interrupt.cancel())?;
+    }
+    receive(command, cancel)
+}
+
+fn receive(command: M1, cancel: Cancel) -> Result<()> {
     let (disabled, dx_enabled, own_grid) = match &command {
         M1::Replay(args) => (
             &args.common.disable_modes,
@@ -677,7 +689,7 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config(path)?
+                load_config_cancellable(path, &cancel)?
             } else {
                 let source = Source::File {
                     path: required(args.iq, "iq")?,
@@ -745,7 +757,7 @@ fn run(cli: Cli) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config(path)?
+                load_config_cancellable(path, &cancel)?
             } else if hpsdr {
                 if rtl_flags || usb_flags {
                     return Err("Select only OpenHPSDR options.".into());
@@ -857,9 +869,6 @@ fn run(cli: Cli) -> Result<()> {
     filter_modes(&mut config, &disabled)?;
     validate(&config, live)?;
     let countries = dx_enabled.then(CountryFile::bundled);
-    let cancel = Cancel::new();
-    let interrupt = cancel.clone();
-    ctrlc::set_handler(move || interrupt.cancel())?;
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
     log_source(&config.source, config.slices[0].offset_hz)?;
     if config.slices.len() > 1 {
@@ -907,23 +916,24 @@ fn run(cli: Cli) -> Result<()> {
     } else {
         tdigi_core::radio::registry::usb_audio::cat_name(&config.source).unwrap_or("CAT")
     };
-    let stats = match open_source(config.source, &cancel) {
+    let session = open_source(config.source, &cancel).and_then(|source| {
+        if source.tracks_dial() {
+            eprintln!(
+                "{cat}: {} Hz {}",
+                source.info().rf_center_hz,
+                if source.lower_sideband() {
+                    "LSB"
+                } else {
+                    "USB"
+                }
+            );
+        }
+        Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)
+    });
+    let stats = match session {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
-        Ok(source) => {
-            if source.tracks_dial() {
-                eprintln!(
-                    "{cat}: {} Hz {}",
-                    source.info().rf_center_hz,
-                    if source.lower_sideband() {
-                        "LSB"
-                    } else {
-                        "USB"
-                    }
-                );
-            }
-            let session =
-                Session::new_multi_with_depth(source, &config.slices, &jt9, config.depth)?;
+        Ok(session) => {
             let progress = session.progress();
             use tdigi_core::session::SessionEvent;
             let result = session.run_events(
@@ -1016,6 +1026,7 @@ fn run(cli: Cli) -> Result<()> {
 fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.is::<Cancelled>() => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("tdigi: {error}");
             ExitCode::FAILURE
@@ -1195,7 +1206,10 @@ mod tests {
             (&["--endpoint", "example:1234"], "rtl_tcp options"),
             (&["--config", "test.yaml"], "cannot be combined"),
         ] {
-            let error = run(parse(flags)).unwrap_err().to_string();
+            let Command::M1 { command } = parse(flags).command else {
+                unreachable!()
+            };
+            let error = receive(command, Cancel::new()).unwrap_err().to_string();
             assert!(error.contains(message), "{error}");
         }
     }
@@ -1253,9 +1267,14 @@ mod tests {
         assert_eq!(live.baud, Some(19200));
         assert!(live.common.center.is_none());
         assert_eq!(live.radio, Some(tdigi_core::radio::native::Model::Ic705));
-        let err =
-            run(parse(&["--radio", "ic705", "--cat-port", "COM3", "--channel", "iq"]).unwrap())
-                .unwrap_err();
+        let Command::M1 { command } =
+            parse(&["--radio", "ic705", "--cat-port", "COM3", "--channel", "iq"])
+                .unwrap()
+                .command
+        else {
+            unreachable!()
+        };
+        let err = receive(command, Cancel::new()).unwrap_err();
         assert!(err.to_string().contains("KX3"), "{err}");
     }
 

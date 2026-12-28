@@ -925,12 +925,23 @@ impl Session {
         jt9: &Path,
         depth: Depth,
     ) -> Result<Self> {
+        Self::new_multi_cancellable(source, slices, jt9, depth, &Cancel::new())
+    }
+
+    /// Allows cancellation while qualifying JS8 helpers during session setup.
+    pub fn new_multi_cancellable(
+        source: Box<dyn IqSource>,
+        slices: &[Slice],
+        jt9: &Path,
+        depth: Depth,
+        cancel: &Cancel,
+    ) -> Result<Self> {
         if source.is_audio() && slices.iter().any(|slice| slice.offset_hz != 0) {
             return Err("Audio input requires zero offset. Tune on the radio.".into());
         }
         let progress = Arc::new(SessionProgress::new(slices));
         let configs = slices.to_vec();
-        let slices = Self::build_slices(source.info(), slices, jt9, depth)?;
+        let slices = Self::build_slices(source.info(), slices, jt9, depth, cancel)?;
         Ok(Self {
             progress,
             configs,
@@ -948,6 +959,7 @@ impl Session {
         slices: &[Slice],
         jt9: &Path,
         depth: Depth,
+        cancel: &Cancel,
     ) -> Result<Vec<(SliceCapture, Option<SlotBackend>)>> {
         validate_slices(slices, info.rate_hz, info.rf_center_hz)?;
         slices
@@ -975,10 +987,11 @@ impl Session {
                     if config.mode.period_nanos() == 0 {
                         None
                     } else if config.mode.js8_speed().is_some() {
-                        Some(SlotBackend::Js8(crate::js8::Js8Backend::new(
+                        Some(SlotBackend::Js8(crate::js8::Js8Backend::with_cancel(
                             config.mode,
                             config.name.clone(),
                             dial,
+                            cancel,
                         )?))
                     } else {
                         Some(SlotBackend::Jt9(Jt9Backend::with_depth(
@@ -1339,7 +1352,12 @@ impl Session {
                 while !cancel.is_cancelled() {
                     if let Some(outcome) = source.poll_dial()? {
                         let center_hz = outcome.info.rf_center_hz;
-                        let prepared = Self::build_slices(outcome.info, configs, jt9, depth)?;
+                        let prepared =
+                            Self::build_slices(outcome.info, configs, jt9, depth, cancel);
+                        if cancel.is_cancelled() {
+                            return Ok(None);
+                        }
+                        let prepared = prepared?;
                         if let Some(runtime) = monitor.as_mut() {
                             runtime.begin_band(center_hz, capture_tx)?;
                         }
@@ -1373,6 +1391,7 @@ impl Session {
                                     &request.slices,
                                     &launchable,
                                     depth,
+                                    cancel,
                                 )
                             })()
                         } else {

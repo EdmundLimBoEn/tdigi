@@ -141,8 +141,9 @@ impl Send {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Cli, run};
+    use crate::{Cli, Command, receive, run};
     use clap::Parser;
+    use tdigi_core::Cancel;
 
     #[test]
     fn tci_rejects_mixed_sources_invalid_audio_and_unarmed_send() {
@@ -170,7 +171,12 @@ mod tests {
         ] {
             let cli = Cli::try_parse_from(std::iter::once("tdigi").chain(args.split_whitespace()))
                 .unwrap();
-            let error = run(cli).unwrap_err().to_string();
+            let error = match cli.command {
+                Command::M1 { command } => receive(command, Cancel::new()),
+                _ => run(cli),
+            }
+            .unwrap_err()
+            .to_string();
             assert!(error.contains(expected), "{args}: {error}");
         }
     }

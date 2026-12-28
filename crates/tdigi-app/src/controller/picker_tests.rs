@@ -1337,7 +1337,13 @@ fn startup_detection_uses_current_consent() {
     controller
         .auto_start_with(temp.path().into(), |cancel| {
             controller.revoke_reporting().unwrap();
-            Applied::select(rtl("127.0.0.1:1234".into()), &Catalog::default(), cancel).map(Some)
+            Applied::select(
+                rtl("127.0.0.1:1234".into()),
+                &Catalog::default(),
+                true,
+                cancel,
+            )
+            .map(Some)
         })
         .unwrap();
     assert!(!controller.settings_view().reporter.enabled);
@@ -1448,8 +1454,13 @@ fn kiwi_callsign_startup_can_be_repaired_without_losing_the_source_callsign() {
     for (two, call) in [(false, "K1ABC/MOBILE/TEST"), (true, "K1ABC#BAD")] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.yaml");
-        let plan =
-            Applied::select(kiwi_selection(two), &Catalog::default(), &Cancel::new()).unwrap();
+        let plan = Applied::select(
+            kiwi_selection(two),
+            &Catalog::default(),
+            true,
+            &Cancel::new(),
+        )
+        .unwrap();
         let mut settings = Settings::from_config(plan.config);
         let Some(tdigi_core::config::Source::WebSdr { callsign, .. }) = &mut settings.source else {
             unreachable!()
@@ -1831,6 +1842,67 @@ fn saved_user_edit_preserves_secondary_slices_when_primary_offset_changes() {
             })
             .is_err()
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_cancels_single_kiwi_qualification() {
+    use std::{env, os::unix::fs::PermissionsExt, process::Command};
+
+    // Keep the helper cache and executable overrides local to this test.
+    let Some(ready) = env::var_os("TDIGI_TEST_KIWI_READY") else {
+        let temp = tempfile::tempdir().unwrap();
+        let helper = temp.path().join("helper");
+        let ready = temp.path().join("ready");
+        fs::write(
+            &helper,
+            "#!/bin/sh\n: > \"$TDIGI_TEST_KIWI_READY\"\nexec sleep 10\n",
+        )
+        .unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "controller::picker_tests::closing_cancels_single_kiwi_qualification",
+            ])
+            .env("TDIGI_TEST_KIWI_READY", &ready)
+            .env("TDIGI_JS8", &helper)
+            .env("TDIGI_JS8_TEXT", &helper)
+            .output()
+            .unwrap();
+        assert!(output.status.success() && ready.is_file(), "{output:?}");
+        return;
+    };
+
+    let hidden = Controller::default();
+    hidden
+        .0
+        .lock()
+        .unwrap()
+        .settings
+        .decode
+        .hidden_modes
+        .push(tdigi_core::decoder::Mode::Js8);
+    hidden.select_source(0, kiwi_selection(false)).unwrap();
+    assert!(!Path::new(&ready).exists(), "hidden JS8 launched a helper");
+
+    let controller = Controller::default();
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| controller.select_source(0, kiwi_selection(false)));
+        let ready = PathBuf::from(ready);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ready.is_file() && !worker.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(ready.is_file(), "JS8 helper did not start");
+        controller.close();
+        let Err(error) = worker.join().unwrap() else {
+            panic!("cancelled selection was applied");
+        };
+        assert_eq!(error.message, tdigi_core::Cancelled.to_string());
+    });
+    assert!(!controller.working());
+    assert_eq!(controller.status().config_revision, 0);
 }
 
 #[test]

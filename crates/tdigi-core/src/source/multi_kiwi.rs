@@ -270,11 +270,12 @@ impl MultiKiwiSource {
                             let source = KiwiIqSource::connect(plan.receiver.clone(), &attempt)?;
                             status.center_hz = source.info().rf_center_hz;
                             status.rate_hz = source.info().rate_hz;
-                            let session = Session::new_multi_with_depth(
+                            let session = Session::new_multi_cancellable(
                                 Box::new(source),
                                 &plan.slices,
                                 decoder,
                                 depth,
+                                &attempt,
                             )?;
                             let connected_at = now();
                             status.phase = ConnectionPhase::Connected;

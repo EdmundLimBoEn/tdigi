@@ -327,9 +327,9 @@ impl Applied {
         cancel: &Cancel,
     ) -> Result<Self, CommandError> {
         let path = std::path::absolute(path).map_err(config_error)?;
-        let settings = Settings::load(&path, false)
+        let settings = Settings::load_cancellable(&path, false, cancel)
             .map_err(|e| CommandError::new("Config", e, Some("configPath")))?;
-        let config = settings.runtime().map_err(config_error)?;
+        let config = settings.runtime_cancellable(cancel).map_err(config_error)?;
         if replay_only && config.source.is_live() {
             return Err(CommandError::new(
                 "Config",
@@ -346,7 +346,7 @@ impl Applied {
         settings: &Settings,
         cancel: &Cancel,
     ) -> Result<Self, CommandError> {
-        let config = settings.runtime().map_err(config_error)?;
+        let config = settings.runtime_cancellable(cancel).map_err(config_error)?;
         let mut applied = Self::from_config(config, settings.imported_config.clone(), cancel)?;
         applied.decoder_fallback = settings.decode.fallback_path.clone();
         Ok(applied)
@@ -394,7 +394,7 @@ impl Applied {
         if !path.exists() {
             return Ok(None);
         }
-        let settings = Settings::load(path, true).map_err(config_error)?;
+        let settings = Settings::load_cancellable(path, true, cancel).map_err(config_error)?;
         Self::from_settings(&settings, cancel).map(Some)
     }
 
@@ -429,6 +429,7 @@ impl Applied {
                         channel: 0,
                     },
                     &catalog,
+                    true,
                     cancel,
                 )
                 .map(Some);
@@ -442,6 +443,7 @@ impl Applied {
     pub fn select(
         selection: Selection,
         catalog: &Catalog,
+        js8_visible: bool,
         cancel: &Cancel,
     ) -> Result<Self, CommandError> {
         #[cfg(not(feature = "soapy"))]
@@ -517,11 +519,16 @@ impl Applied {
                         Some("optedIn"),
                     ));
                 }
+                let url = tdigi_core::source::kiwi::receiver_url(&url).map_err(config_error)?;
+                // Even a single receiver can include JS8 on the selected band. Cache
+                // qualification before the controller locks its settings to save it.
+                let js8 = !js8_visible
+                    || tdigi_core::js8::available_cancellable(cancel).map_err(config_error)?;
                 let extra_slices = extra_slices
                     .into_iter()
                     .map(|extra| {
                         let (center_hz, slices) = Settings::default()
-                            .kiwi_slices(20, Some(extra.mode), 12_000, tdigi_core::js8::available())
+                            .kiwi_slices(20, Some(extra.mode), 12_000, js8)
                             .map_err(config_error)?;
                         Ok(tdigi_core::source::multi_kiwi::KiwiSliceConfig {
                             url: tdigi_core::source::kiwi::receiver_url(&extra.url)
@@ -534,7 +541,7 @@ impl Applied {
                 let source = Source::WebSdr {
                     extra_slices,
                     allow_shared_receiver,
-                    url: tdigi_core::source::kiwi::receiver_url(&url).map_err(config_error)?,
+                    url,
                     password: password
                         .filter(|password| !password.trim().is_empty())
                         .map(Into::into),

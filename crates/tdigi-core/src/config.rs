@@ -557,8 +557,13 @@ pub(crate) fn parse_legacy_config(input: &str) -> Result<Config> {
 }
 
 pub fn parse_config(input: &str) -> Result<Config> {
+    parse_config_cancellable(input, &Cancel::new())
+}
+
+fn parse_config_cancellable(input: &str, cancel: &Cancel) -> Result<Config> {
     if crate::settings::version(input)?.is_some() {
-        return crate::settings::Settings::parse(input)?.runtime();
+        return crate::settings::Settings::parse_cancellable(input, cancel)?
+            .runtime_cancellable(cancel);
     }
     parse_legacy_config(input)
 }
@@ -600,8 +605,12 @@ pub(crate) fn read_file(path: &Path) -> Result<String> {
 }
 
 pub fn load_config(path: &Path) -> Result<Config> {
+    load_config_cancellable(path, &Cancel::new())
+}
+
+pub fn load_config_cancellable(path: &Path, cancel: &Cancel) -> Result<Config> {
     let input = read_file(path)?;
-    let mut config = parse_config(&input)?;
+    let mut config = parse_config_cancellable(&input, cancel)?;
     if let Source::File { path: iq, .. } = &mut config.source {
         *iq = path.parent().unwrap_or(Path::new(".")).join(&*iq);
     }
