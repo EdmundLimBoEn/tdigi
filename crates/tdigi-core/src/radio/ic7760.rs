@@ -335,6 +335,47 @@ impl<T: Transport> Ic7760<T> {
         }
     }
 
+    fn tx_dial_matches(&mut self, expected: u64, deadline: Instant) -> Result<bool> {
+        use crate::transmit::text::BAND_UNAVAILABLE;
+        let flag = |bytes: &[u8]| -> Result<bool> {
+            match bytes {
+                [0] => Ok(false),
+                [1] => Ok(true),
+                _ => Err(BAND_UNAVAILABLE.into()),
+            }
+        };
+        let dial_matches = |bytes: &[u8]| -> Result<bool> {
+            decode_frequency(bytes)
+                .map(|hz| hz == expected)
+                .map_err(|_| BAND_UNAVAILABLE.into())
+        };
+        // Outside split, Main transmits even when Sub is selected.
+        if self.bus.read_checked_before(&[0x0f], deadline, flag)?
+            || !self
+                .bus
+                .read_checked_before(&[0x03], deadline, dial_matches)?
+            || !self
+                .bus
+                .read_checked_before(&[0x25, 0x00], deadline, dial_matches)?
+        {
+            return Ok(false);
+        }
+        // RIT shares the offset with ΔTX. Only ΔTX moves the transmit frequency.
+        if !self
+            .bus
+            .read_checked_before(&[0x21, 0x02], deadline, flag)?
+        {
+            return Ok(true);
+        }
+        self.bus
+            .read_checked_before(&[0x21, 0x00], deadline, |bytes| match bytes {
+                [lo, hi, 0 | 1] if bytes[..2].iter().all(|b| b >> 4 <= 9 && b & 0xf <= 9) => {
+                    Ok(*lo == 0 && *hi == 0)
+                }
+                _ => Err(BAND_UNAVAILABLE.into()),
+            })
+    }
+
     fn tx_active_before(&mut self, deadline: Instant) -> Result<bool> {
         self.bus
             .read_checked_before(&[0x1c, 0x00], deadline, decode_tx_active)
@@ -722,18 +763,10 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
         {
             return Err("PTT permit invalidated".into());
         }
-        if let Some(expected) = self.inner.expected_dial {
-            let split = radio.bus.read_checked_before(&[0x0f], deadline, |bytes| {
-                decode_split(bytes).map_err(|_| crate::transmit::text::BAND_UNAVAILABLE.into())
-            })?;
-            if split
-                || radio
-                    .bus
-                    .read_checked_before(&[0x03], deadline, decode_frequency)?
-                    != expected
-            {
-                return Err(crate::transmit::text::BAND_UNAVAILABLE.into());
-            }
+        if let Some(expected) = self.inner.expected_dial
+            && !radio.tx_dial_matches(expected, deadline)?
+        {
+            return Err(crate::transmit::text::BAND_UNAVAILABLE.into());
         }
         // Three minutes is the shortest documented CI-V timeout. It does not
         // apply to USB SEND, so RTS/DTR still needs an independent timeout.
@@ -909,11 +942,18 @@ mod tests {
     use super::*;
     use simulator::Simulator;
 
+    fn guarded_ptt(
+        peer: Simulator,
+        kind: PttKind,
+    ) -> (SharedRadio<Simulator>, PttHandle<Simulator>) {
+        let shared = SharedRadio::new(Ic7760::new(peer, ADDRESS));
+        let ptt = PttHandle::enable_shared_at_dial(shared.clone(), kind, Some(14_074_000)).unwrap();
+        (shared, ptt)
+    }
+
     #[test]
     fn guarded_ptt_rejects_split_or_changed_dial() {
-        let shared = SharedRadio::new(Ic7760::new(Simulator::default(), ADDRESS));
-        let ptt = PttHandle::enable_shared_at_dial(shared.clone(), PttKind::Cat, Some(14_074_000))
-            .unwrap();
+        let (shared, ptt) = guarded_ptt(Simulator::default(), PttKind::Cat);
         shared.with_radio(|radio| radio.set_split(true)).unwrap();
         assert!(
             ptt.key(
@@ -1046,6 +1086,112 @@ mod tests {
             assert!(error.is::<crate::Cancelled>(), "{error}");
             assert_eq!(radio.bus.transport.writes, stop_at);
             assert!(radio.bus.is_ready());
+        }
+    }
+
+    #[test]
+    fn guarded_ptt_requires_both_dials_when_sub_is_selected() {
+        let (shared, ptt) = guarded_ptt(Simulator::default(), PttKind::Cat);
+        let deadline = || Instant::now() + Duration::from_secs(1);
+        let key = || ptt.key(ptt.prepare_key().unwrap(), deadline());
+        let sub = ReceiverId(SUB.into());
+        shared
+            .with_radio(|radio| radio.select_receiver(&sub))
+            .unwrap();
+        assert!(key().is_err());
+        assert!(!shared.radio.lock().unwrap().bus.transport.tx());
+
+        shared
+            .with_radio(|radio| radio.set_frequency_for(&sub, 14_074_000))
+            .unwrap();
+        key().unwrap();
+        assert!(shared.radio.lock().unwrap().bus.transport.tx());
+
+        // A Main dial change must allow OFF and block the next ON.
+        shared
+            .with_radio(|radio| radio.set_frequency_for(&ReceiverId(MAIN.into()), 14_074_001))
+            .unwrap();
+        ptt.release(deadline()).unwrap();
+        assert!(!shared.radio.lock().unwrap().bus.transport.tx());
+        assert_eq!(
+            key().unwrap_err().to_string(),
+            crate::transmit::text::BAND_UNAVAILABLE
+        );
+        assert!(!shared.radio.lock().unwrap().bus.transport.tx());
+    }
+
+    #[test]
+    fn guarded_ptt_rechecks_delta_tx_and_allows_rit_only() {
+        let deadline = || Instant::now() + Duration::from_secs(1);
+        for kind in [PttKind::Cat, PttKind::SerialRts, PttKind::SerialDtr] {
+            let (shared, ptt) = guarded_ptt(Simulator::default(), kind);
+            for (delta_tx, offset, allowed) in [
+                (0, [1, 0, 0], true),
+                (1, [1, 0, 0], false),
+                (1, [0, 0, 0], true),
+                (1, [0, 1, 1], false),
+                (1, [0, 0, 1], true),
+            ] {
+                let permit = ptt.prepare_key().unwrap();
+                {
+                    let mut radio = shared.radio.lock().unwrap();
+                    let data = &mut radio.bus.transport.read_data;
+                    data.insert(vec![0x21, 0x01], vec![1]);
+                    data.insert(vec![0x21, 0x02], vec![delta_tx]);
+                    data.insert(vec![0x21, 0x00], offset.to_vec());
+                }
+                let result = ptt.key(permit, deadline());
+                assert_eq!(
+                    result.is_ok(),
+                    allowed,
+                    "{kind:?} ΔTX={delta_tx} {offset:?}"
+                );
+                assert_eq!(shared.radio.lock().unwrap().bus.transport.tx(), allowed);
+                ptt.release(deadline()).unwrap();
+                assert!(!shared.radio.lock().unwrap().bus.transport.tx());
+            }
+        }
+    }
+
+    #[test]
+    fn guarded_ptt_rejects_malformed_main_and_delta_tx_replies() {
+        for (command, payload) in [
+            (&[0x0f][..], &[][..]),
+            (&[0x0f], &[0, 0]),
+            (&[0x03], &[0; 4]),
+            (&[0x03], &[0x0a, 0x40, 7, 0x14, 0]),
+            (&[0x25, 0x00], &[]),
+            (&[0x25, 0x00], &[0x0a, 0x40, 0x07, 0x14, 0]),
+            (&[0x25, 0x00], &[0, 0x40, 0x07, 0x14, 0, 0]),
+            (&[0x21, 0x02], &[]),
+            (&[0x21, 0x02], &[2]),
+            (&[0x21, 0x02], &[0, 0]),
+            (&[0x21, 0x00], &[]),
+            (&[0x21, 0x00], &[0, 0]),
+            (&[0x21, 0x00], &[0, 0, 2]),
+            (&[0x21, 0x00], &[0, 0, 0, 0]),
+            (&[0x21, 0x00], &[0, 0x0a, 1]),
+        ] {
+            let mut peer = Simulator::default();
+            peer.read_data.insert(vec![0x21, 0x02], vec![1]);
+            peer.read_data.insert(vec![0x21, 0x00], vec![0, 0, 0]);
+            peer.read_data.insert(command.to_vec(), payload.to_vec());
+            let (shared, ptt) = guarded_ptt(peer, PttKind::Cat);
+            let deadline = Instant::now() + Duration::from_secs(1);
+            assert_eq!(
+                ptt.key(ptt.prepare_key().unwrap(), deadline)
+                    .unwrap_err()
+                    .to_string(),
+                crate::transmit::text::BAND_UNAVAILABLE,
+                "{command:?} {payload:?}"
+            );
+            assert!(!shared.radio.lock().unwrap().bus.transport.tx());
+
+            // Even a plausible answer next time could be the late original reply.
+            shared.radio.lock().unwrap().bus.transport.read_data.clear();
+            assert!(ptt.key(ptt.prepare_key().unwrap(), deadline).is_err());
+            assert!(!shared.radio.lock().unwrap().bus.transport.tx());
+            assert!(ptt.release(deadline).is_err());
         }
     }
 
@@ -1965,19 +2111,27 @@ mod tests {
 
     #[test]
     fn release_invalidates_a_key_blocked_during_preparation() {
+        check_release_during_key(None, &[0x1a, 0x05, 0x00, 0x56, 0x01]);
+    }
+
+    #[test]
+    fn guarded_ptt_honors_release_during_delta_tx_read() {
+        check_release_during_key(Some(14_074_000), &[0x21, 0x02]);
+    }
+
+    fn check_release_during_key(expected_dial: Option<u64>, command: &'static [u8]) {
         use std::sync::{atomic::AtomicBool, mpsc};
         struct Blocked {
             inner: Simulator,
             block: Arc<AtomicBool>,
-            entered: mpsc::Sender<()>,
+            command: &'static [u8],
+            entered: mpsc::Sender<Instant>,
             resume: mpsc::Receiver<()>,
         }
         impl Transport for Blocked {
             fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
-                if self.block.load(Ordering::SeqCst)
-                    && bytes.windows(4).any(|w| w == [0x1a, 0x05, 0x00, 0x56])
-                {
-                    self.entered.send(())?;
+                if self.block.load(Ordering::SeqCst) && &bytes[4..bytes.len() - 1] == self.command {
+                    self.entered.send(deadline)?;
                     self.resume.recv_timeout(Duration::from_secs(1))?;
                 }
                 self.inner.write_frame(bytes, deadline)
@@ -1997,24 +2151,31 @@ mod tests {
         let transport = Blocked {
             inner: Simulator::default(),
             block: block.clone(),
+            command,
             entered: entered_tx,
             resume: resume_rx,
         };
-        let ptt = PttHandle::enable(Ic7760::new(transport, ADDRESS), PttKind::Cat).unwrap();
+        let shared = SharedRadio::new(Ic7760::new(transport, ADDRESS));
+        let ptt = PttHandle::enable_shared_at_dial(shared, PttKind::Cat, expected_dial).unwrap();
         let permit = ptt.prepare_key().unwrap();
         block.store(true, Ordering::SeqCst);
         let worker_ptt = ptt.clone();
-        let worker = std::thread::spawn(move || {
-            worker_ptt.key(permit, Instant::now() + Duration::from_secs(1))
-        });
-        entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let worker = std::thread::spawn(move || worker_ptt.key(permit, deadline));
+        assert_eq!(
+            entered_rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            deadline
+        );
         assert!(
             ptt.release(Instant::now() + Duration::from_millis(20))
                 .is_err()
         );
         block.store(false, Ordering::SeqCst);
         resume_tx.send(()).unwrap();
-        assert!(worker.join().unwrap().is_err());
+        assert_eq!(
+            worker.join().unwrap().unwrap_err().to_string(),
+            "PTT permit invalidated"
+        );
         assert!(
             !ptt.inner
                 .shared
