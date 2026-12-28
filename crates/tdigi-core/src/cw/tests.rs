@@ -175,6 +175,10 @@ fn decode_audio(samples: &[f32], decoder: &mut CwDecoder) -> Vec<CwEvent> {
 }
 
 fn decode_iq(samples: &[Complex32], offset: i64) -> Vec<CwEvent> {
+    decode_iq_with(samples, offset, "cw")
+}
+
+fn decode_iq_with(samples: &[Complex32], offset: i64, decoder: &str) -> Vec<CwEvent> {
     let mut file = tempfile::NamedTempFile::new().unwrap();
     {
         let mut writer = BufWriter::new(&mut file);
@@ -198,7 +202,7 @@ fn decode_iq(samples: &[Complex32], offset: i64) -> Vec<CwEvent> {
         Slice {
             name: "cw".into(),
             mode: Mode::Cw,
-            decoder: "cw".into(),
+            decoder: decoder.into(),
             offset_hz: offset,
         },
         Slice {
@@ -1474,4 +1478,49 @@ fn rejected_character_does_not_emit_pending_separator() {
     timing.silence(180.0, START, &mut events);
     assert_eq!(text(&events), "E E");
     assert_eq!(events[1].mark_start_utc, events[2].mark_start_utc);
+}
+
+#[test]
+fn vail_iq_file_session() {
+    let samples = iq("CQ TEST DE K1ABC", 20., OFFSET as f32 + 713., 35., 0.);
+    let events = decode_iq_with(&samples, OFFSET, "vail");
+    verify(&events, "CQ TEST DE K1ABC", 20., 713.);
+    // Vail timestamps follow the 85/8000 s frame grid even through the IQ slicer.
+    for event in events {
+        assert_eq!((event.utc - START).whole_nanoseconds() % 10_625_000, 0);
+    }
+}
+
+#[test]
+fn vail_streaming_audio() {
+    for wpm in [15., 30.] {
+        let mut samples = audio("CQ TEST DE K1ABC", wpm, 710., 35., 0.);
+        samples.truncate(samples.len() - 2 * AUDIO_RATE_HZ as usize + 120);
+        let run = |chunk: usize| {
+            let mut rx = vail::Vail::new(START).unwrap();
+            let mut events = vec![];
+            for (i, mono) in samples.chunks(chunk).enumerate() {
+                events.extend(
+                    rx.push(AudioBlock {
+                        first_index: (i * chunk) as u64,
+                        rate_hz: AUDIO_RATE_HZ,
+                        mono: mono.to_vec(),
+                    })
+                    .unwrap(),
+                );
+            }
+            assert!(text(&events).starts_with("CQ TEST"), "{events:?}");
+            let live = events.len();
+            rx.finish_replay(&mut events);
+            assert!(events.len() > live);
+            verify(&events, "CQ TEST DE K1ABC", wpm, 710.);
+            let first = &events[0];
+            assert!(
+                ((first.utc - START).as_seconds_f32() - (0.5 + 11. * 1.2 / wpm)).abs() < 0.06,
+                "{first:?}"
+            );
+            events
+        };
+        assert_eq!(run(73), run(4096));
+    }
 }

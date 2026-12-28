@@ -635,7 +635,11 @@ pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Resul
     let mut names = HashSet::new();
     for slice in slices {
         let expected = slice.mode.decoder_name();
-        if slice.decoder != expected || slice.name.trim().is_empty() || !names.insert(&slice.name) {
+        let vail = slice.mode == Mode::Cw && slice.decoder == "vail";
+        if (!vail && slice.decoder != expected)
+            || slice.name.trim().is_empty()
+            || !names.insert(&slice.name)
+        {
             return Err(
                 "receive slices require unique nonempty names and a matching decoder".into(),
             );
@@ -889,12 +893,21 @@ mod tests {
         }
     }
     #[test]
-    fn cw_configuration_requires_its_in_tree_decoder() {
+    fn cw_configuration_accepts_both_cw_decoders() {
         let yaml = include_str!("../../../examples/m1-file.yaml")
             .replace("mode: FT8", "mode: CW")
             .replace("decoder: jt9", "decoder: cw");
         let config = parse_config(&yaml).unwrap();
         assert_eq!(config.slices[0].mode, Mode::Cw);
+        let vail = yaml.replace("decoder: cw", "decoder: vail");
+        validate(&parse_config(&vail).unwrap(), false).unwrap();
+        assert!(
+            validate(
+                &parse_config(&vail.replace("mode: CW", "mode: FT8")).unwrap(),
+                false
+            )
+            .is_err()
+        );
         validate(&config, false).unwrap();
         assert!(
             validate(

@@ -14,7 +14,7 @@ import tempfile
 from ubuntu_inputs import fetch_all, load
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from notices import PROFILES, WS_NAME, WS_VERSION, ws_copyright
+from notices import PROFILES, VAIL_NOTICE, WS_NAME, WS_VERSION, ws_copyright
 from reproducible_tar import archive_tree
 
 
@@ -235,6 +235,7 @@ def main(appdir, origins_path, out, build):
     ws_url = "https://sourceforge.net/projects/wsjt-x-improved/files/WS_v3.2.0/" + ws["path"] + "/download"
     native_notices = [
         "# TDIGI AppImage third-party notices",
+        "", VAIL_NOTICE,
         "",
         f"The receive-only decoder is derived from {WS_NAME}",
         f"{WS_VERSION}, GPL-3.0-or-later. SuperFox and unresolved Numerical Recipes",

@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+VAIL = ROOT.parent / "crates/tdigi-core/vendor/vail"
+VAIL_NOTICE = (VAIL / "NOTICE.txt").read_text(encoding="utf-8").strip()
 WS_NAME = "WS (formerly WSJT-X Improved)"
 WS_VERSION = "3.2.0 build 260924"
 PROFILES = {
@@ -107,6 +109,8 @@ https://github.com/w1hkj/fldigi/tree/61b97f4133c488063f3de1795c894d22d5032e8a
 The exact table and TDIGI receiver implementation are included in the
 matching TDIGI source archive; the project LICENSE contains GPLv3.
 
+{VAIL_NOTICE}
+
 The Olivia receiver includes eight pinned fldigi Jalocha headers (copyright
 Pawel Jalocha 1999–2004 and David Freese W1HKJ 2019, GPL-3.0-or-later),
 their COPYING, one portability patch and TDIGI's RX-only adapter in
@@ -122,6 +126,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     path = ROOT / "THIRD-PARTY-NOTICES.md"
     if args.check:
+        digest = hashlib.sha256()
+        for file in [VAIL / "LICENSE", *sorted((VAIL / "src").iterdir())]:
+            digest.update(file.name.encode() + b"\0" + hashlib.sha256(file.read_bytes()).digest())
+        assert digest.hexdigest() == "de99d3a231ac13028f76cdf69120f7fdb641eb7fd5a5e6702fccc231b75c7d43", "Vail source or license differs from pinned upstream"
         assert path.read_text() == overview(), "Regenerate with python3 packaging/notices.py"
     else:
         path.write_text(overview(), encoding="utf-8")

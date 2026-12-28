@@ -19,6 +19,21 @@ enabled rows against the selected source's center/rate; explicit plans remain
 explicit. The runtime configuration does not persist derived offsets for a band
 plan. Default frequency tables are version-1 data, not mutable network data.
 
+Desktop and CLI accept Vail on an explicit CW slice in the same YAML profile.
+
+```yaml
+slices:
+  - {name: morse, mode: CW, decoder: vail, offset_hz: 0}
+```
+
+Tune for a tone near 700 Hz. Vail follows one selected signal per slice
+(roughly 280–1120 Hz). TDIGI feeds 12 kHz real audio into Vail's complex
+front end with zero quadrature, alternating 127 and 128 samples per frame.
+Character end times come from Vail's frame positions. First-mark times are
+estimated from the decoded symbol and speed. Published text is append-only,
+so late corrections cannot replace earlier characters. The native `cw`
+decoder remains the default for automatic band plans and CLI `--mode cw`.
+
 Write switches as YAML booleans, for example `enabled: false`. Older
 versions also accepted quoted text for some switches. If a hand-edited
 profile fails to load, remove the quotes around `true` or `false`.
