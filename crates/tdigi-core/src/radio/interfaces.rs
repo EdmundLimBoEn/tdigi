@@ -112,6 +112,7 @@ pub enum PttKind {
     SerialRts,
     SerialDtr,
     Vox,
+    Network,
     Loopback,
 }
 
@@ -149,9 +150,25 @@ pub trait PttControl: Send + Sync {
     fn release(&self, deadline: Instant) -> Result<()>;
 }
 
+pub struct RadioTx {
+    pub ptt: Arc<dyn PttControl>,
+    pub audio: Box<dyn TxAudioSink>,
+}
+
 /// Creates a guarded PTT handle for an already-open radio connection.
 pub trait PttProvider: Send + Sync {
+    fn acquire_iq(&self, _dial_hz: u64) -> Result<(Arc<dyn PttControl>, Box<dyn TxIqSink>)> {
+        Err(crate::transmit::text::PTT_UNAVAILABLE.into())
+    }
     fn acquire(&self) -> Result<Arc<dyn PttControl>>;
+    /// Bind a new permit issuer to the dial confirmed by the operator.
+    /// Providers with only a fixed capture-time dial cannot do this.
+    fn acquire_for_dial(&self, _dial_hz: u64) -> Result<Arc<dyn PttControl>> {
+        Err(crate::transmit::text::PTT_UNAVAILABLE.into())
+    }
+    fn acquire_audio(&self, _dial: u64, _samples: &[f32]) -> Result<RadioTx> {
+        Err("Radio audio output unavailable.".into())
+    }
 }
 
 /// A write queues the entire block or returns an error; an error can occur
