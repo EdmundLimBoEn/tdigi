@@ -301,7 +301,7 @@ fn interruption_and_whole_sample_truncation_discard_observed_rows() {
             file.as_file().set_len(0).unwrap();
             let output = child.wait_with_output().unwrap();
             assert_eq!(output.status.code(), Some(1));
-            failure(&output, "length changed");
+            failure(&output, "IQ file ended earlier than expected");
         }
     }
 }

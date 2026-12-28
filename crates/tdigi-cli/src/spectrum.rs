@@ -14,8 +14,6 @@ use time::OffsetDateTime;
 // The finest supported FFT grid can use 18 fractional bits. Reserve those
 // bits in the f64 mapping, including at the upper band edge.
 const MAX_RF_HZ: i64 = 1 << 35;
-// Even finite float components can overflow the FFT power calculation.
-const MAX_IQ: f32 = (1_u64 << 40) as f32;
 const LENGTH_CHANGED: &str = "IQ recording length changed during spectrum analysis";
 
 #[derive(Args)]
@@ -80,14 +78,6 @@ impl Options {
             remaining = remaining
                 .checked_sub(block.samples.len() as u64)
                 .ok_or(LENGTH_CHANGED)?;
-            if format == FileFormat::Cf32le
-                && block
-                    .samples
-                    .iter()
-                    .any(|z| z.re.abs() > MAX_IQ || z.im.abs() > MAX_IQ)
-            {
-                return Err("IQ sample is out of range".into());
-            }
             zoom.push(&block.samples, |row| {
                 if rows == 0 {
                     peaks = row;
