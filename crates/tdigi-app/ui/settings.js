@@ -153,10 +153,20 @@ export class ReceiverSettings {
     el("ic7760-audio-scan").onclick = () => this.scanAudio("ic7760-audio");
     el("usb-scan").onclick = () => this.scanAudio("usb-device");
     el("usb-device").onchange = () => this.refresh();
+    let editableRate = null;
     el("usb-channel").onchange = () => {
-      el("usb-swap").disabled = el("usb-channel").value !== "iq";
-      if (!el("usb-swap").disabled && el("usb-radio").value === "kx3") el("usb-rate").value = 48000;
-      if (el("usb-swap").disabled) el("usb-swap").checked = false;
+      const iq = el("usb-channel").value === "iq";
+      el("usb-swap").disabled = !iq;
+      if (!iq) el("usb-swap").checked = false;
+      const rate = el("usb-rate");
+      rate.readOnly = iq && el("usb-radio").value === "kx3";
+      if (rate.readOnly) {
+        editableRate ??= rate.value;
+        rate.value = 48000;
+      } else if (editableRate !== null) {
+        rate.value = editableRate;
+        editableRate = null;
+      }
     };
     el("usb-radio").onchange = () => {
       const model = el("usb-radio").value;
@@ -171,7 +181,9 @@ export class ReceiverSettings {
       el("usb-cat-kind").disabled = !!model;
       el("usb-cat").disabled = !!model || !el("usb-cat-kind").value;
       el("usb-center").readOnly = !!model || !!el("usb-cat").value.trim();
-      if (model && model !== "kx3" && el("usb-channel").value === "iq") el("usb-channel").value = "mono";
+      const audioOnly = !!model && model !== "kx3";
+      el("usb-iq").disabled = audioOnly;
+      if (audioOnly && el("usb-channel").value === "iq") el("usb-channel").value = "mono";
       el("usb-channel").onchange();
     };
     el("usb-cat-kind").onchange = () => {
