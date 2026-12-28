@@ -1,0 +1,637 @@
+//! A sound card supplies either demodulated AF or a clocked pair of I/Q channels.
+use super::{Driver, Manifest, SampleRates, VendorDriver};
+use crate::{
+    Cancel, Result,
+    config::{DriverSettings, Source},
+    source::IqSource,
+};
+use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
+
+pub(super) const DRIVER: Driver = Driver {
+    manifest: Manifest {
+        rx_audio: true,
+        cat: true,
+        ..super::receive_manifest(
+            "usbAudio",
+            "USB audio / stereo IQ",
+            cfg!(feature = "audio-input"),
+            true,
+            SampleRates::DeviceDependent,
+            VendorDriver::No,
+        )
+    },
+    open,
+    validate: Some(|source| settings(source).map(drop)),
+};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Channel {
+    Mono,
+    Left,
+    Right,
+    Mix,
+    Iq,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub device: String,
+    pub channel: Channel,
+    #[serde(default)]
+    pub swap: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native: Option<crate::radio::native::Settings>,
+    pub rigctld: Option<SocketAddr>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flrig: Option<SocketAddr>,
+}
+
+pub fn cat_name(source: &Source) -> Option<&'static str> {
+    let Source::Driver {
+        driver, settings, ..
+    } = source
+    else {
+        return None;
+    };
+    if driver != "usbAudio" {
+        return None;
+    }
+    ["flrig", "rigctld"]
+        .into_iter()
+        .find(|name| !settings.0[*name].is_null())
+}
+
+impl Settings {
+    pub fn source(self, rate: u32, freq_hz: i64) -> Source {
+        Source::Driver {
+            driver: DRIVER.manifest.id.into(),
+            rate,
+            freq_hz,
+            settings: DriverSettings(serde_json::to_value(self).unwrap()),
+        }
+    }
+}
+
+fn settings(source: &Source) -> Result<Settings> {
+    let Source::Driver {
+        settings,
+        rate,
+        freq_hz,
+        ..
+    } = source
+    else {
+        return Err(super::INVALID_DRIVER.into());
+    };
+    crate::source::validate_rate(*rate)?;
+    let options: Settings = serde_json::from_value(settings.0.clone())
+        .map_err(|_| "Check the audio input, channel and CAT settings.")?;
+    if options.rigctld.is_some() && options.flrig.is_some() {
+        return Err("Choose either rigctld or flrig for dial tracking.".into());
+    }
+    if options.device.trim().is_empty()
+        || *freq_hz <= 0
+        || options
+            .flrig
+            .is_some_and(|addr| addr.port() == 0 || addr.ip().is_unspecified())
+        || options.rigctld.is_some_and(|addr| addr.port() == 0)
+    {
+        return Err("Choose an input, a positive dial frequency and a valid CAT port.".into());
+    }
+    if let Some(native) = &options.native {
+        if options.rigctld.is_some() || options.flrig.is_some() {
+            return Err("Choose either native CAT or a rigctld/flrig address.".into());
+        }
+        native.validate(options.channel == Channel::Iq, *rate)?;
+    }
+    if options.swap && options.channel != Channel::Iq {
+        return Err("Swap requires stereo IQ.".into());
+    }
+    Ok(options)
+}
+
+pub fn native_model(source: &Source) -> Option<crate::radio::native::Model> {
+    if !matches!(source,Source::Driver{driver,..} if driver==DRIVER.manifest.id) {
+        return None;
+    }
+    Some(settings(source).ok()?.native?.model)
+}
+
+pub fn is_af(source: &Source) -> bool {
+    matches!(source, Source::Driver { driver, .. } if driver == DRIVER.manifest.id)
+        && settings(source).is_ok_and(|s| s.channel != Channel::Iq)
+}
+
+#[cfg(not(feature = "audio-input"))]
+fn open(_: Source, _: &Cancel) -> Result<Box<dyn IqSource>> {
+    Err("Audio input unavailable. Use a build with audio support.".into())
+}
+
+#[cfg(feature = "audio-input")]
+use capture::open;
+
+#[cfg(feature = "audio-input")]
+mod capture {
+    use super::*;
+    use crate::{
+        radio::{
+            CentreProvenance, RetuneOutcome,
+            audio_input::{CaptureChannel, open_at_rate},
+            flrig::Flrig,
+            interfaces::{AudioSource, PttProvider, ReceiverControl, ReceiverId},
+            native::control::Dial,
+            rigctld::Rigctld,
+        },
+        source::{IqBlock, SourceInfo},
+    };
+    use num_complex::Complex32;
+    use std::{
+        sync::{Arc, mpsc},
+        thread,
+        time::Duration,
+    };
+
+    fn read_dial(cat: &mut dyn ReceiverControl) -> Result<Dial> {
+        let state = cat.receiver_state(&ReceiverId("current".into()))?;
+        let hz = state.frequency_hz as i64;
+        if hz > i64::MAX - 3_200_000 {
+            return Err("Invalid radio frequency.".into());
+        }
+        let mode = state.mode;
+        let lower = match mode.as_str() {
+            "LSB" | "LSB-D" | "D-LSB" | "DATA-L" | "PKTLSB" | "ECSSLSB" | "CWR" => true,
+            "USB" | "USB-D" | "D-USB" | "DATA-U" | "PKTUSB" | "ECSSUSB" | "DIGU" | "IQ" | "CW"
+            | "DATA" | "RTTYR" => false,
+            "DIGL" | "RTTY" => true,
+            _ => return Err(format!("Unsupported CAT mode {mode}. Select USB or LSB.").into()),
+        };
+        Ok(Dial { hz, lower })
+    }
+
+    struct Tracker {
+        updates: mpsc::Receiver<Result<Dial>>,
+        stop: mpsc::Sender<()>,
+        worker: Option<thread::JoinHandle<()>>,
+    }
+
+    impl Tracker {
+        fn start(mut cat: Box<dyn ReceiverControl>) -> Result<(Self, Dial)> {
+            Self::spawn(move || read_dial(cat.as_mut()).map(Some))
+        }
+        fn spawn(
+            mut poll: impl FnMut() -> Result<Option<Dial>> + Send + 'static,
+        ) -> Result<(Self, Dial)> {
+            let initial = poll()?.ok_or("CI-V control unavailable")?;
+            let (tx, updates) = mpsc::sync_channel(1);
+            let (stop, rx) = mpsc::channel();
+            let worker = thread::Builder::new()
+                .name("usb-audio-cat".into())
+                .spawn(move || {
+                    let mut last = initial;
+                    while matches!(
+                        rx.recv_timeout(Duration::from_millis(500)),
+                        Err(mpsc::RecvTimeoutError::Timeout)
+                    ) {
+                        match poll() {
+                            Ok(Some(dial)) if dial != last => {
+                                if tx.try_send(Ok(dial)).is_ok() {
+                                    last = dial;
+                                }
+                            }
+                            Err(error) => {
+                                let _ = tx.try_send(Err(error));
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                })?;
+            Ok((
+                Self {
+                    updates,
+                    stop,
+                    worker: Some(worker),
+                },
+                initial,
+            ))
+        }
+    }
+    impl Drop for Tracker {
+        fn drop(&mut self) {
+            let _ = self.stop.send(());
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+
+    struct Input {
+        channels: Vec<CaptureChannel>,
+        channel: Channel,
+        info: SourceInfo,
+        dial: Dial,
+        tracker: Option<Tracker>,
+        provider: Option<Arc<dyn PttProvider>>,
+        origin: u64,
+        next: u64,
+    }
+
+    pub(super) fn open(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+        if cancel.is_cancelled() {
+            return Err(crate::Cancelled.into());
+        }
+        let options = settings(&source)?;
+        let (rate, hz) = source.rate_and_center();
+        let mut provider = None;
+        let timeout = Duration::from_millis(500);
+        let cat: Option<Box<dyn ReceiverControl>> = match (options.rigctld, options.flrig) {
+            (Some(address), None) => Some(Box::new(Rigctld::new(address, timeout)?)),
+            (None, Some(address)) => Some(Box::new(Flrig::new(address, timeout)?)),
+            _ => None,
+        };
+        let (tracker, dial) = if let Some(native) = options.native {
+            let mut cat = native.connect()?;
+            provider = cat.provider();
+            let (tracker, dial) = Tracker::spawn(move || cat.poll())?;
+            (Some(tracker), dial)
+        } else if let Some(cat) = cat {
+            let (tracker, dial) = Tracker::start(cat)?;
+            (Some(tracker), dial)
+        } else {
+            (None, Dial { hz, lower: false })
+        };
+        if cancel.is_cancelled() {
+            return Err(crate::Cancelled.into());
+        }
+        let indices = indices(options.channel, options.swap);
+        let needed = if options.channel == Channel::Mono {
+            1
+        } else {
+            2
+        };
+        let channels = open_at_rate(options.device, indices, Some((rate, needed)))?;
+        let info = SourceInfo {
+            rate_hz: rate,
+            rf_center_hz: dial.hz,
+            start_utc: channels[0].started_utc(),
+        };
+        Ok(Box::new(Input {
+            channels,
+            channel: options.channel,
+            info,
+            dial,
+            tracker,
+            provider,
+            origin: 0,
+            next: 0,
+        }))
+    }
+
+    fn indices(channel: Channel, swap: bool) -> Vec<usize> {
+        match channel {
+            Channel::Mono | Channel::Left => vec![0],
+            Channel::Right => vec![1],
+            Channel::Iq if swap => vec![1, 0],
+            Channel::Iq | Channel::Mix => vec![0, 1],
+        }
+    }
+
+    fn combine(channel: Channel, first: Vec<f32>, second: Option<Vec<f32>>) -> Vec<Complex32> {
+        match second {
+            None => first.into_iter().map(Complex32::from).collect(),
+            Some(other) => first
+                .into_iter()
+                .zip(other)
+                .map(|(a, b)| {
+                    if channel == Channel::Mix {
+                        Complex32::from((a + b) * 0.5)
+                    } else {
+                        Complex32::new(a, b)
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    impl IqSource for Input {
+        fn info(&self) -> SourceInfo {
+            self.info
+        }
+        fn is_live(&self) -> bool {
+            true
+        }
+        fn is_audio(&self) -> bool {
+            self.channel != Channel::Iq
+        }
+        fn has_spectrum(&self) -> bool {
+            true
+        }
+        fn lower_sideband(&self) -> bool {
+            self.dial.lower
+        }
+        fn ptt_provider(&self) -> Option<Arc<dyn PttProvider>> {
+            self.provider.clone()
+        }
+        fn tracks_dial(&self) -> bool {
+            self.tracker.is_some()
+        }
+        fn poll_dial(&mut self) -> Result<Option<RetuneOutcome>> {
+            let Some(tracker) = &self.tracker else {
+                return Ok(None);
+            };
+            let dial = match tracker.updates.try_recv() {
+                Ok(result) => result?,
+                Err(mpsc::TryRecvError::Empty) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            let discarded_samples = self.channels[0].discard_pending();
+            for channel in &self.channels[1..] {
+                channel.discard_samples(discarded_samples)?;
+            }
+            self.origin = self.next + discarded_samples;
+            self.next = self.origin;
+            self.info.start_utc = self.channels[0].started_utc()
+                + time::Duration::seconds_f64(self.origin as f64 / f64::from(self.info.rate_hz));
+            self.dial = dial;
+            self.info.rf_center_hz = dial.hz;
+            Ok(Some(RetuneOutcome {
+                info: self.info,
+                provenance: CentreProvenance::Verified,
+                discarded_samples,
+            }))
+        }
+        fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>> {
+            let Some(first) = self.channels[0].read_audio(cancel)? else {
+                return Ok(None);
+            };
+            if first.first_index != self.next {
+                return Err("Audio interrupted. Restart capture.".into());
+            }
+            let second = if let Some(channel) = self.channels.get_mut(1) {
+                let Some(other) = channel.read_audio(cancel)? else {
+                    return Ok(None);
+                };
+                if other.first_index != first.first_index
+                    || other.samples.len() != first.samples.len()
+                {
+                    return Err("Stereo channels lost synchronization.".into());
+                }
+                Some(other.samples)
+            } else {
+                None
+            };
+            self.next += first.samples.len() as u64;
+            Ok(Some(IqBlock {
+                first_index: first.first_index - self.origin,
+                samples: combine(self.channel, first.samples, second),
+            }))
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::{
+            radio::audio_input::dispatch,
+            slice::UsbSlice,
+            spectrum::{Spectrum, bin_hz},
+        };
+        use cpal::{I24, Sample};
+        use std::io::{BufRead, BufReader, Write};
+
+        fn capture(channel: Channel, swap: bool, frames: &[I24]) -> IqBlock {
+            let mapping = indices(channel, swap);
+            let (senders, receivers): (Vec<_>, Vec<_>) =
+                mapping.iter().map(|_| mpsc::sync_channel(1)).unzip();
+            dispatch(frames, 2, &mapping, &senders, &mut 0).unwrap();
+            let mut blocks = receivers.iter().map(|rx| rx.try_recv().unwrap().samples);
+            IqBlock {
+                first_index: 0,
+                samples: combine(channel, blocks.next().unwrap(), blocks.next()),
+            }
+        }
+
+        #[test]
+        fn usb_yaml_round_trip_validates_channel_rate_and_pairing() {
+            use crate::config::{parse_config, validate};
+            let yaml = include_str!("../../../../../examples/usb-audio-iq.yaml");
+            let config = parse_config(yaml).unwrap();
+            validate(&config, true).unwrap();
+            let json = serde_json::to_vec(&config.source).unwrap();
+            let restored: Source = serde_json::from_slice(&json).unwrap();
+            let options = settings(&restored).unwrap();
+            assert_eq!(options.channel, Channel::Iq);
+            assert!(options.rigctld.is_none());
+            let flrig = yaml.replace("# flrig:", "flrig:");
+            let cfg = parse_config(&flrig).unwrap();
+            validate(&cfg, true).unwrap();
+            assert_eq!(cat_name(&cfg.source), Some("flrig"));
+            assert_eq!(settings(&cfg.source).unwrap().flrig.unwrap().port(), 12345);
+            for invalid in [
+                flrig.replace("# rigctld:", "rigctld:"),
+                flrig.replace(":12345", ":0"),
+                yaml.replace("channel: iq", "channel: surround"),
+                yaml.replace("48000", "47999"),
+                yaml.replace("# rigctld:", "rigctld:")
+                    .replace(":4532", ":0"),
+                yaml.replace("channel: iq", "channel: mono")
+                    .replace("offset_hz: 0", "offset_hz: 200"),
+            ] {
+                assert!(
+                    parse_config(&invalid)
+                        .and_then(|cfg| validate(&cfg, true))
+                        .is_err(),
+                    "{invalid}"
+                );
+            }
+        }
+
+        fn kx3_source(swap: bool) -> Source {
+            Settings {
+                device: "stereo-line".into(),
+                channel: Channel::Iq,
+                swap,
+                native: Some(crate::radio::native::Settings {
+                    model: crate::radio::native::Model::Kx3,
+                    port: "ACC1".into(),
+                    baud: None,
+                    address: None,
+                }),
+                rigctld: None,
+                flrig: None,
+            }
+            .source(48000, 14_074_000)
+        }
+
+        #[test]
+        fn kx3_rejects_conflicting_cat_unsupported_rates_and_af_only_rigs() {
+            let source = kx3_source(false);
+            assert!(!is_af(&source));
+            assert!(settings(&source).is_ok());
+            for (key, value) in [
+                ("model", serde_json::json!("ic705")),
+                ("model", serde_json::json!("k4")),
+                ("baud", serde_json::json!(0)),
+                ("port", serde_json::json!("  ")),
+                ("address", serde_json::json!(164)),
+                ("password", serde_json::json!("redacted")),
+            ] {
+                let mut invalid = source.clone();
+                let Source::Driver {
+                    settings: options, ..
+                } = &mut invalid
+                else {
+                    unreachable!()
+                };
+                options.0["native"][key] = value;
+                assert!(settings(&invalid).is_err());
+            }
+            let mut opts = settings(&source).unwrap();
+            opts.rigctld = Some("127.0.0.1:4532".parse().unwrap());
+            assert!(settings(&opts.source(48000, 14_074_000)).is_err());
+            assert!(settings(&settings(&source).unwrap().source(44100, 14_074_000)).is_err());
+        }
+
+        #[test]
+        fn kx3_quadrature_pair_preserves_signed_tone_and_gain() {
+            let frames: Vec<_> = (0..4800)
+                .flat_map(|n| {
+                    let angle = std::f32::consts::TAU * n as f32 / 48.0;
+                    [0.25 * angle.cos(), -0.25 * angle.sin()].map(I24::from_sample)
+                })
+                .collect();
+            for swap in [false, true] {
+                let opts = settings(&kx3_source(swap)).unwrap();
+                let block = capture(opts.channel, opts.swap, &frames);
+                let energy = |hz: f32| {
+                    block
+                        .samples
+                        .iter()
+                        .enumerate()
+                        .map(|(n, x)| {
+                            x * Complex32::from_polar(
+                                1.0,
+                                -std::f32::consts::TAU * hz * n as f32 / 48000.0,
+                            )
+                        })
+                        .sum::<Complex32>()
+                        .norm()
+                        / 4800.0
+                };
+                let expected = if swap { 1000.0 } else { -1000.0 };
+                assert!((energy(expected) - 0.25).abs() < 0.0001);
+                assert!(energy(-expected) < 0.0001);
+            }
+        }
+
+        #[test]
+        fn pcm24_channel_levels_and_mix() {
+            let frames = [0.75f32, -0.25, -0.5, 0.5].map(I24::from_sample);
+            for (channel, levels) in [
+                (Channel::Mono, [0.75, -0.5]),
+                (Channel::Left, [0.75, -0.5]),
+                (Channel::Right, [-0.25, 0.5]),
+                (Channel::Mix, [0.25, 0.0]),
+            ] {
+                assert_eq!(
+                    capture(channel, false, &frames).samples,
+                    levels.map(Complex32::from)
+                );
+            }
+        }
+
+        #[test]
+        fn stereo_tone_moves_across_dial_and_rejects_opposite_sideband() {
+            let frames: Vec<_> = (0..19200)
+                .flat_map(|n| {
+                    let phase = std::f64::consts::TAU * 1500.0 * n as f64 / 48000.0;
+                    [0.5 * phase.cos(), 0.5 * phase.sin()].map(I24::from_sample)
+                })
+                .collect();
+            for swap in [false, true] {
+                let block = capture(Channel::Iq, swap, &frames);
+                let mut peak = None;
+                Spectrum::new(48000).push(&block.samples, |row| {
+                    let bin = row.iter().enumerate().max_by_key(|(_, x)| **x).unwrap().0;
+                    peak = Some(bin_hz(14074000, 48000, bin));
+                });
+                assert_eq!(peak, Some(if swap { 14072500.0 } else { 14075500.0 }));
+                for lower in [false, true] {
+                    let mut slice = UsbSlice::new(48000, 0).unwrap();
+                    slice.select_sideband(lower, 0).unwrap();
+                    let audio = slice.push(&block).unwrap().unwrap();
+                    let measured = &audio.mono[500..];
+                    let power = measured.iter().map(|x| x * x).sum::<f32>() / measured.len() as f32;
+                    if lower == swap {
+                        assert!((0.12..0.13).contains(&power), "{power}");
+                    } else {
+                        assert!(power < 1e-8, "image power {power}");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn flrig_tracks_sideband_changes_without_an_audio_device() {
+            let (address, server) = crate::radio::flrig::tests::server(vec![
+                ("get_xcvr", "", "IC-705"),
+                ("get_vfo", "", "14074000"),
+                ("get_mode", "", "USB-D"),
+                ("get_xcvr", "", "IC-705"),
+                ("get_vfo", "", "7074000"),
+                ("get_mode", "", "LSB-D"),
+            ]);
+            let (tracker, initial) = Tracker::start(Box::new(
+                Flrig::new(address, Duration::from_secs(2)).unwrap(),
+            ))
+            .unwrap();
+            assert_eq!((initial.hz, initial.lower), (14_074_000, false));
+            let update = tracker
+                .updates
+                .recv_timeout(Duration::from_secs(4))
+                .unwrap()
+                .unwrap();
+            assert_eq!((update.hz, update.lower), (7_074_000, true));
+            drop(tracker);
+            server.join().unwrap();
+        }
+
+        #[test]
+        fn cat_tracks_dial_and_mode_changes_and_closes_connection() {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = thread::spawn(move || {
+                let (socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
+                let mut reader = BufReader::new(socket);
+                for (hz, mode) in [(14074000, "PKTUSB"), (7074000, "USB"), (7074000, "PKTLSB")] {
+                    for response in [hz.to_string(), format!("{mode}\n3000")] {
+                        let mut cmd = String::new();
+                        reader.read_line(&mut cmd).unwrap();
+                        assert!(matches!(cmd.as_str(), "f\n" | "m\n"));
+                        writeln!(reader.get_mut(), "{response}").unwrap();
+                    }
+                }
+                assert_eq!(reader.read_line(&mut String::new()).unwrap(), 0);
+            });
+            let (tracker, initial) = Tracker::start(Box::new(
+                Rigctld::new(address, Duration::from_millis(500)).unwrap(),
+            ))
+            .unwrap();
+            assert_eq!((initial.hz, initial.lower), (14074000, false));
+            for lower in [false, true] {
+                let update = tracker
+                    .updates
+                    .recv_timeout(Duration::from_secs(3))
+                    .unwrap()
+                    .unwrap();
+                assert_eq!((update.hz, update.lower), (7074000, lower));
+            }
+            drop(tracker);
+            server.join().unwrap();
+        }
+    }
+}

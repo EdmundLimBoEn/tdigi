@@ -12,7 +12,7 @@ export const highlightLabels = {
 };
 
 const preferenceControls = [
-  "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "reporting-enabled",
+  "my-call", "my-grid", "iaru-region", "station-antenna", "decode-depth", "audio-output", "ic705-enable", "ic705-output", "reporting-enabled",
   "wsjtx-enabled", "wsjtx-host", "wsjtx-port", "wsjtx-client-id", "wsjtx-ttl",
   ...Object.keys(highlightLabels).flatMap(name => ["rule-", "fg-", "bg-"].map(prefix => prefix + name)),
   ...modeChoices.map((_, index) => "mode-visible-" + index),
@@ -62,10 +62,11 @@ export const WSJTX_DEFAULTS = Object.freeze({ enabled:false, host:"127.0.0.1", p
 export function wsjtxCandidate({ enabled, host, port, clientId, ttl }) {
   const portNumber = Number(port), ttlNumber = Number(ttl);
   host = host.trim();
-  clientId = clientId.trim();
+  // Qt consumes an initial byte-order mark. Keep interior and trailing U+FEFF.
+  clientId = clientId.replace(/^[\p{White_Space}\uFEFF]+|(\P{White_Space})\p{White_Space}+$/gu, "$1");
   if (!host) return [null, ["wsjtx-host", "Enter a numeric IP address"]];
   if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) return [null, ["wsjtx-port", "Port must be 1 to 65535"]];
-  if (!clientId || clientId.length > 32) return [null, ["wsjtx-client-id", "Client ID must be 1 to 32 characters"]];
+  if (!/^[^\p{Cc}\p{Cs}]{1,32}$/u.test(clientId)) return [null, ["wsjtx-client-id", "Client ID must be 1 to 32 characters"]];
   if (!Number.isInteger(ttlNumber) || ttlNumber < 1 || ttlNumber > 255) return [null, ["wsjtx-ttl", "Multicast TTL must be 1 to 255"]];
   return [{ enabled: Boolean(enabled), host, port: portNumber, client_id: clientId, multicast_ttl: ttlNumber }, null];
 }
@@ -187,6 +188,16 @@ export class StationPreferences {
     const devices = snapshot.audioDevices ?? [];
     el("audio-output").replaceChildren(...devices.map(device => new Option(device.label, device.id)));
     selectAudioOutput(audio.listen_output ?? "default", devices);
+    const tx = this.draft.transmit;
+    const ic705 = this.draft.source?.settings?.native?.model === "ic705";
+    el("ic705-tx").hidden = !ic705;
+    if (ic705) {
+      const outputs = devices.filter(device => device.id !== "default");
+      el("ic705-output").replaceChildren(new Option("Choose the radio output", ""),
+        ...outputs.map(device => new Option(device.label, device.id)));
+      el("ic705-output").value = tx.ptt?.kind === "ic705" ? tx.output_device : "";
+      el("ic705-enable").checked = tx.enabled && tx.ptt?.kind === "ic705";
+    }
     const band = el("frequency-band");
     const meters = [...new Set([...(snapshot.defaultWorkingFrequencies ?? []), ...(snapshot.workingFrequencies ?? []), ...(this.draft.working_frequencies ?? [])].map(row => row.meters))].sort((a,b) => b-a);
     const activeBand = this.draft.receive_plan?.meters ?? (Number(band.value) || 20);
@@ -366,7 +377,7 @@ export class StationPreferences {
   updateControls(receiving, busy) {
     this.receiving = receiving;
     this.busy = busy;
-    for (const id of ["iaru-region","decode-depth","frequency-reset","audio-output"]) el(id).disabled = receiving || busy;
+    for (const id of ["iaru-region","decode-depth","frequency-reset","audio-output","ic705-enable","ic705-output"]) el(id).disabled = receiving || busy;
     for (const [index] of modeChoices.entries()) el("mode-visible-" + index).disabled = receiving || busy;
     for (const node of el("frequency-rows").querySelectorAll("input,button")) node.disabled = receiving || busy;
     el("frequency-add").disabled = receiving || busy || this.rowsIfReady().length >= 3;
@@ -394,9 +405,22 @@ export class StationPreferences {
     if (grid && !validGrid(grid)) this.invalid("my-grid","Invalid locator");
     Object.assign(next.station,{call,grid,iaru_region:Number(value("iaru-region")),antenna:value("station-antenna")});
     next.decode.depth = value("decode-depth");
-    next.decode.hidden_modes = modeChoices.filter((_, index) => !el("mode-visible-" + index).checked);
-    if (next.decode.hidden_modes.length === modeChoices.length) this.invalid("mode-visible-0", "Keep at least one decoder mode visible");
+    const hidden = modeChoices.filter((_, index) => !el("mode-visible-" + index).checked);
+    if (hidden.length === modeChoices.length) this.invalid("mode-visible-0", "Keep at least one decoder mode visible");
+    // The controller compares the ordered list, including imported variants without checkboxes.
+    const saved = next.decode.hidden_modes ?? [];
+    next.decode.hidden_modes = [
+      ...saved.filter(mode => !modeChoices.includes(mode) || hidden.includes(mode)),
+      ...hidden.filter(mode => !saved.includes(mode)),
+    ];
     next.decode.columns = Object.fromEntries(Object.keys(columnChoices).map(name => [name, el("column-" + name).checked]));
+    if (next.source?.settings?.native?.model === "ic705") {
+      if (el("ic705-enable").checked) {
+        const output = value("ic705-output");
+        if (!output || output === "default") this.invalid("ic705-output", "Choose the radio output");
+        Object.assign(next.transmit, {enabled:true, output_device:output, ptt:{kind:"ic705"}});
+      } else if (next.transmit.ptt?.kind === "ic705") next.transmit.enabled = false;
+    }
     next.audio.listen_output = value("audio-output");
     next.working_frequencies = [...this.frequencyDrafts.values()].map(row => {
       const { mhzInput, ...fields } = row;
@@ -430,6 +454,16 @@ export class StationPreferences {
       try {
         this.accept(await this.invoke("apply_settings",{expectedRevision:this.revision,settings}),true);
       } catch (error) {
+        // Revocation takes effect before validation. Keep the draft editable
+        // without rebasing an old opt-in or obscuring the original field error.
+        if (this.draft.reporting.psk_reporter.enabled && !settings.reporting.psk_reporter.enabled) {
+          const latest = await this.refresh().catch(() => null);
+          if (latest && latest === this.snapshot && latest.revision === this.revision + 1 &&
+              !latest.settings.reporting.psk_reporter.enabled) {
+            this.rebase(latest);
+            el("reporting-enabled").checked = false;
+          }
+        }
         const field = String(error.field ?? "");
         if (field === "wsjtx_udp") this.invalid(wsjtxErrorControl(error.message), error.message);
         const input = field.includes("grid") ? "my-grid" : field.includes("call") ? "my-call" :

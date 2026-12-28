@@ -79,6 +79,14 @@ pub fn wsjtx_mode(mode: Mode) -> &'static str {
 }
 
 impl LoggedQso {
+    fn utc_times(&self) -> Option<(OffsetDateTime, OffsetDateTime)> {
+        let utc = |time: OffsetDateTime| {
+            time.checked_to_offset(UtcOffset::UTC)
+                .filter(|value| (1930..=9999).contains(&value.year()))
+        };
+        Some((utc(self.time_on)?, utc(self.time_off)?))
+    }
+
     pub fn validate(&self) -> crate::Result<()> {
         let texts = [
             &self.dx_call,
@@ -112,7 +120,10 @@ impl LoggedQso {
         if self.tx_frequency_hz == 0 {
             return Err("Logged QSO: invalid frequency".into());
         }
-        if self.time_off < self.time_on {
+        let (on, off) = self
+            .utc_times()
+            .ok_or("Use UTC dates from 1930 through 9999 for logged contacts.")?;
+        if off < on {
             return Err("Logged QSO: time off is before time on".into());
         }
         Ok(())
@@ -121,8 +132,8 @@ impl LoggedQso {
     pub fn message(&self) -> Message {
         Message::QsoLogged(QsoLogged {
             time_off: self.time_off,
-            dx_call: self.dx_call.clone(),
-            dx_grid: self.dx_grid.clone(),
+            dx_call: self.dx_call.trim().into(),
+            dx_grid: self.dx_grid.trim().into(),
             tx_frequency_hz: self.tx_frequency_hz,
             mode: wsjtx_mode(self.mode).into(),
             report_sent: self.report_sent.clone(),
@@ -131,9 +142,9 @@ impl LoggedQso {
             comments: self.comments.clone(),
             name: self.name.clone(),
             time_on: self.time_on,
-            operator_call: self.operator_call.clone(),
-            my_call: self.my_call.clone(),
-            my_grid: self.my_grid.clone(),
+            operator_call: self.operator_call.trim().into(),
+            my_call: self.my_call.trim().into(),
+            my_grid: self.my_grid.trim().into(),
             exchange_sent: self.exchange_sent.clone(),
             exchange_received: self.exchange_received.clone(),
             propagation_mode: self.propagation_mode.clone(),
@@ -141,11 +152,14 @@ impl LoggedQso {
     }
 
     /// ADIF header plus one record, in WSJT-X's Logged ADIF field order.
+    /// Call `validate` before dispatch. An unrepresentable date returns an
+    /// empty payload, which the datagram encoder rejects.
     pub fn adif(&self, program_version: &str) -> String {
         let date = format_description!("[year][month][day]");
         let clock = format_description!("[hour][minute][second]");
-        let on = self.time_on.to_offset(UtcOffset::UTC);
-        let off = self.time_off.to_offset(UtcOffset::UTC);
+        let Some((on, off)) = self.utc_times() else {
+            return String::new();
+        };
         let stamp = |value: OffsetDateTime, format| value.format(format).unwrap_or_default();
         let (mode, submode) = adif_mode(self.mode);
         let freq = format!(
@@ -156,8 +170,8 @@ impl LoggedQso {
         let band = adif::band_from_hz(self.tx_frequency_hz).unwrap_or("");
         let mut out = adif::header("TDIGI", program_version);
         for (name, value) in [
-            ("call", self.dx_call.as_str()),
-            ("gridsquare", &self.dx_grid),
+            ("call", self.dx_call.trim()),
+            ("gridsquare", self.dx_grid.trim()),
             ("mode", mode),
             ("submode", submode.unwrap_or("")),
             ("rst_sent", &self.report_sent),
@@ -168,12 +182,12 @@ impl LoggedQso {
             ("time_off", &stamp(off, clock)),
             ("band", band),
             ("freq", &freq),
-            ("station_callsign", &self.my_call),
-            ("my_gridsquare", &self.my_grid),
+            ("station_callsign", self.my_call.trim()),
+            ("my_gridsquare", self.my_grid.trim()),
             ("tx_pwr", &self.tx_power),
             ("comment", &self.comments),
             ("name", &self.name),
-            ("operator", &self.operator_call),
+            ("operator", self.operator_call.trim()),
             ("stx_string", &self.exchange_sent),
             ("srx_string", &self.exchange_received),
             ("prop_mode", &self.propagation_mode),
@@ -211,6 +225,37 @@ mod tests {
             exchange_received: "".into(),
             propagation_mode: "".into(),
         }
+    }
+
+    #[test]
+    fn utc_bounds_are_checked_before_dispatching_a_logged_contact() {
+        let mut data = serde_json::to_value(qso(Mode::Ft8)).unwrap();
+        data["timeOff"] = "9999-12-31T23:59:59-08:00".into();
+        let contact: LoggedQso = serde_json::from_value(data).unwrap();
+        assert!(contact.validate().is_err());
+        assert!(encode("TDIGI", &contact.message()).is_err());
+    }
+
+    #[test]
+    fn utc_bounds_cannot_produce_a_partial_adif_record() {
+        let mut contact = qso(Mode::Ft8);
+        contact.time_off = datetime!(9999-12-31 23:59:59 -08:00);
+        let adif = contact.adif("0.1.0");
+        assert!(encode("TDIGI", &Message::LoggedAdif(adif)).is_err());
+    }
+
+    #[test]
+    fn logged_dates_use_the_utc_year_at_both_adif_boundaries() {
+        let mut contact = qso(Mode::Ft8);
+        contact.time_on = datetime!(1930-01-01 00:30 +01:00);
+        assert!(contact.validate().is_err());
+        contact.time_on = datetime!(1929-12-31 23:30 -01:00);
+        contact.time_off = datetime!(9999-12-31 23:59:59 UTC);
+        contact.validate().unwrap();
+        let adif = contact.adif("0.1.0");
+        assert!(adif.contains("<qso_date:8>19300101 <time_on:6>003000"));
+        assert!(adif.contains("<qso_date_off:8>99991231 <time_off:6>235959"));
+        assert!(encode("TDIGI", &contact.message()).is_ok());
     }
 
     #[test]
@@ -252,6 +297,61 @@ mod tests {
             .expect("FT4 mode field");
         // Mode follows the 8-byte TX frequency, which follows DX call and grid.
         assert_eq!(&bytes[mode_at - 8..mode_at], &14_075_512u64.to_be_bytes());
+    }
+
+    #[test]
+    fn logged_packets_trim_pasted_calls_and_grids_but_keep_free_text() {
+        let contact = LoggedQso {
+            dx_call: " JA1ABC ".into(),
+            dx_grid: "  fN31 ".into(),
+            my_call: "K0EDL ".into(),
+            operator_call: " K0EDL/P".into(),
+            comments: " CQ ".into(),
+            my_grid: " PM95xI\u{2003}".into(),
+            ..qso(Mode::Ft8)
+        };
+        contact.validate().unwrap();
+
+        let bytes = encode("TDIGI", &contact.message()).unwrap();
+        let dx = b"\0\0\0\x06JA1ABC\0\0\0\x04fN31";
+        let station = b"\0\0\0\x07K0EDL/P\0\0\0\x05K0EDL\0\0\0\x06PM95xI";
+        assert!(bytes.windows(dx.len()).any(|w| w == dx));
+        assert!(bytes.windows(station.len()).any(|w| w == station));
+
+        let bytes = encode("TDIGI", &Message::LoggedAdif(contact.adif("0.1.0"))).unwrap();
+        let mut input = crate::wsjt_udp::Cursor { rest: &bytes };
+        input.take(8).unwrap(); // magic and schema
+        assert_eq!(input.u32().unwrap(), 12);
+        assert_eq!(input.required_string("id").unwrap(), "TDIGI");
+        assert_eq!(input.u32().unwrap() as usize, input.rest.len());
+        let record = std::str::from_utf8(input.rest).unwrap();
+        assert!(record.contains("<call:6>JA1ABC <gridsquare:4>fN31 <mode:"));
+        assert!(record.contains("<station_callsign:5>K0EDL <my_gridsquare:6>PM95xI <tx_pwr:"));
+        assert!(record.contains("<comment:4> CQ  <operator:7>K0EDL/P "));
+        assert_eq!(contact.dx_call, " JA1ABC ");
+        assert_eq!(contact.dx_grid, "  fN31 ");
+        assert_eq!(contact.my_grid, " PM95xI\u{2003}");
+    }
+
+    #[test]
+    fn logged_grids_allow_empty_but_reject_blank_or_invalid_values() {
+        let mut contact = qso(Mode::Ft8);
+        contact.dx_grid.clear();
+        contact.my_grid.clear();
+        contact.validate().unwrap();
+        let bytes = encode("TDIGI", &contact.message()).unwrap();
+        assert!(bytes.windows(10).any(|w| w == b"JA1ABC\0\0\0\0"));
+        assert!(bytes.windows(9).any(|w| w == b"K0EDL\0\0\0\0"));
+        assert!(!contact.adif("0.1.0").contains("gridsquare:"));
+
+        for bad in ["   ", " ZZ99 ", "FN31\t", "\nPM95"] {
+            contact.dx_grid = bad.into();
+            assert!(contact.validate().is_err());
+            contact.dx_grid.clear();
+            contact.my_grid = bad.into();
+            assert!(contact.validate().is_err());
+            contact.my_grid.clear();
+        }
     }
 
     #[test]
