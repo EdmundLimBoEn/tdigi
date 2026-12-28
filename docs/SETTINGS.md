@@ -140,6 +140,11 @@ You can also add rows for `RTTY`, `PSK31`, `OLIVIA` (8/500) and
 profiles can share a dial. Hiding `OLIVIA` hides both profiles, while
 hiding `OLIVIA16` leaves 8/500 available.
 
+When you switch bands during reception, TDIGI checks `jt9` only if the new
+plan includes FT8 or FT4. If that check fails, the receiver stays on the
+current band. You can switch to JS8 or the built-in modes without installing
+`jt9`.
+
 ## Desktop transmission
 
 New profiles and imported configurations start with transmission and

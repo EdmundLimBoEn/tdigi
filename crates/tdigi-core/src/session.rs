@@ -1455,18 +1455,20 @@ impl Session {
                         let info = source.info();
                         let prepared = if source.tuning_capability().can_tune(request.center_hz) {
                             (|| {
-                                let launchable = match decoder {
-                                    monitor::BandDecoder::Discover(find) => find(cancel)?,
-                                    monitor::BandDecoder::Selected(path) => {
-                                        let path = path.as_deref().unwrap_or(jt9);
-                                        if request.slices.iter().any(|slice| slice.mode != Mode::Cw)
-                                        {
-                                            probe_executable_cancellable(path, cancel)?
-                                        } else {
-                                            path.to_owned()
+                                let launchable =
+                                    if request.slices.iter().any(|slice| slice.mode.is_jt9()) {
+                                        match decoder {
+                                            monitor::BandDecoder::Discover(find) => find(cancel)?,
+                                            monitor::BandDecoder::Selected(path) => {
+                                                probe_executable_cancellable(
+                                                    path.as_deref().unwrap_or(jt9),
+                                                    cancel,
+                                                )?
+                                            }
                                         }
-                                    }
-                                };
+                                    } else {
+                                        std::path::PathBuf::new()
+                                    };
                                 Self::build_slices(
                                     SourceInfo {
                                         rf_center_hz: request.center_hz,
