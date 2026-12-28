@@ -14,6 +14,7 @@ use crate::{
     source::{GapKind, IqBlock, IqSource, ReadOutcome, SourceInfo},
 };
 pub use control::Control;
+use num_complex::Complex32;
 use serde::{Deserialize, Serialize};
 use std::{
     net::{SocketAddr, UdpSocket},
@@ -167,6 +168,7 @@ struct Receiver {
     settings: Settings,
     id: u32,
     info: SourceInfo,
+    pending: Option<IqBlock>,
     count: Option<u8>,
     index: u64,
     buffer: Vec<u8>,
@@ -234,6 +236,7 @@ pub(super) fn open(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>>
             rf_center_hz: hz as i64,
             start_utc: OffsetDateTime::now_utc(),
         },
+        pending: None,
         count: None,
         index: 0,
         buffer: vec![0; 65536],
@@ -258,9 +261,23 @@ impl Receiver {
         }
         Ok(())
     }
+    fn block(&mut self, samples: Vec<Complex32>) -> IqBlock {
+        let first_index = self.index;
+        if first_index == 0 {
+            self.info.start_utc = OffsetDateTime::now_utc();
+        }
+        self.index += samples.len() as u64;
+        IqBlock {
+            first_index,
+            samples,
+        }
+    }
     fn next(&mut self, cancel: &Cancel) -> Result<ReadOutcome> {
         let deadline = Instant::now() + TIMEOUT_DURATION;
         while !cancel.is_cancelled() {
+            if let Some(block) = self.pending.take() {
+                return Ok(ReadOutcome::Block(block));
+            }
             if Instant::now() >= deadline {
                 return Err(control::TIMEOUT.into());
             }
@@ -294,20 +311,17 @@ impl Receiver {
                 && packet.count != (prev + 1) & 15
             {
                 self.index = 0;
+                // Report the gap before the first packet of the new epoch.
+                // A repeated counter could be a duplicate of the previous packet.
+                if packet.count != prev {
+                    self.pending = Some(self.block(samples));
+                }
                 return Ok(ReadOutcome::Gap {
                     kind: GapKind::Discontinuity,
                     missing_samples: None,
                 });
             }
-            let first_index = self.index;
-            if first_index == 0 {
-                self.info.start_utc = OffsetDateTime::now_utc();
-            }
-            self.index += samples.len() as u64;
-            return Ok(ReadOutcome::Block(IqBlock {
-                first_index,
-                samples,
-            }));
+            return Ok(ReadOutcome::Block(self.block(samples)));
         }
         Ok(ReadOutcome::End)
     }

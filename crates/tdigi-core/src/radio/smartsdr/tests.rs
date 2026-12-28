@@ -190,12 +190,15 @@ fn mock_radio(
                 }
                 "stream set 0x20000001 daxiq_rate=48" => {
                     iq_started = true;
-                    for (id, seq) in [
-                        (2, 5),
-                        (0x20000001, 15),
-                        (0x20000001, 0),
-                        (0x20000001, 2),
-                        (0x20000001, 3),
+                    for (id, seq, level) in [
+                        (2, 5, 0.0_f32),
+                        (0x20000001, 15, 0.5),
+                        (0x20000001, 0, 0.5),
+                        (0x20000001, 2, 0.25),
+                        (0x20000001, 3, 0.125),
+                        (0x20000001, 3, 0.125),
+                        (0x20000001, 4, 0.75),
+                        (0x20000001, 6, 0.25),
                     ] {
                         udp.send_to(
                             &words(&[
@@ -206,7 +209,7 @@ fn mock_radio(
                                 0,
                                 0,
                                 0,
-                                0x00008046,
+                                (level * 32768.0).to_bits().swap_bytes(),
                                 0x000000c6,
                             ]),
                             ("127.0.0.1", port),
@@ -295,7 +298,23 @@ fn iq_filters_foreign_streams_and_resets_after_loss() {
             ..
         }
     ));
-    assert_eq!(rx.read_block(&cancel).unwrap().unwrap().first_index, 0);
+    for (index, level) in [(0, 0.25), (1, 0.125)] {
+        let block = rx.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(block.first_index, index);
+        assert_eq!(block.samples, [Complex32::new(level, -0.25)]);
+    }
+    // A repeated sequence number must not replay the same samples.
+    assert!(matches!(
+        rx.read_next(&cancel).unwrap(),
+        ReadOutcome::Gap { .. }
+    ));
+    let block = rx.read_block(&cancel).unwrap().unwrap();
+    assert_eq!(block.first_index, 0);
+    assert_eq!(block.samples, [Complex32::new(0.75, -0.25)]);
+    assert!(matches!(
+        rx.read_next(&cancel).unwrap(),
+        ReadOutcome::Gap { .. }
+    ));
     cancel.cancel();
     assert!(rx.read_block(&cancel).unwrap().is_none());
     drop(rx);
