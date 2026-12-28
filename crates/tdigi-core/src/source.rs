@@ -439,6 +439,7 @@ pub struct RtlSource {
     next_index: u64,
     raw: Vec<u8>,
     first: Option<IqBlock>,
+    terminal_error: Option<crate::Error>,
     invert: bool,
     config: RtlConfig,
     valid: bool,
@@ -496,10 +497,12 @@ impl RtlSource {
         }
 
         let mut next_index = 0;
+        let mut terminal_error = None;
         let first = match read_tcp_block(
             &mut stream,
             &mut raw,
             &mut next_index,
+            &mut terminal_error,
             config.invert,
             cancel,
         )? {
@@ -507,6 +510,10 @@ impl RtlSource {
             None if cancel.is_cancelled() => return Err(Cancelled.into()),
             None => return Err("rtl_tcp ended before first retained samples".into()),
         };
+        // A failed first read must not confirm startup or a retune.
+        if let Some(error) = terminal_error {
+            return Err(error);
+        }
         let start_utc = config.origin_override.unwrap_or_else(|| {
             // The transport provides no acquisition timestamps. Estimate once, then use the sample clock.
             OffsetDateTime::now_utc()
@@ -524,6 +531,7 @@ impl RtlSource {
             next_index,
             raw,
             first: Some(first),
+            terminal_error: None,
             invert: config.invert,
             config,
             valid: true,
@@ -594,6 +602,7 @@ impl IqSource for RtlSource {
             &mut self.stream,
             &mut self.raw,
             &mut self.next_index,
+            &mut self.terminal_error,
             self.invert,
             cancel,
         )
@@ -615,26 +624,46 @@ fn connect_endpoint(endpoint: &str, cancel: &Cancel) -> Result<TcpStream> {
 }
 
 fn read_tcp_block(
-    stream: &mut TcpStream,
+    stream: &mut impl Read,
     raw: &mut [u8],
     next_index: &mut u64,
+    terminal_error: &mut Option<crate::Error>,
     invert: bool,
     cancel: &Cancel,
 ) -> Result<Option<IqBlock>> {
-    let Some(count) = fill_block(stream, raw, cancel, Some(Instant::now() + SOCKET_TIMEOUT))?
-    else {
-        return Ok(None);
+    let count = if terminal_error.is_some() {
+        0
+    } else {
+        let deadline = Instant::now() + SOCKET_TIMEOUT;
+        match fill_with_progress(stream, raw, cancel, Some(deadline), Instant::now) {
+            Ok(Some(count)) => count,
+            Ok(None) => return Ok(None),
+            Err((count, error)) => {
+                *terminal_error = Some(error);
+                count
+            }
+        }
     };
-    if count == 0 {
+    let (pairs, tail) = raw[..count].as_chunks::<2>();
+    if !tail.is_empty() && terminal_error.is_none() {
+        *terminal_error = Some("rtl_tcp ended with incomplete IQ pair".into());
+    }
+    if cancel.is_cancelled() {
         return Ok(None);
     }
-    if !count.is_multiple_of(2) {
-        return Err("rtl_tcp ended with incomplete IQ pair".into());
+    if pairs.is_empty() {
+        let Some(error) = terminal_error.take() else {
+            return Ok(None);
+        };
+        // Return the original error and keep retries from splicing in later bytes.
+        *terminal_error = Some(match error.downcast_ref::<io::Error>() {
+            Some(io) => io::Error::new(io.kind(), io.to_string()).into(),
+            None => error.to_string().into(),
+        });
+        return Err(error);
     }
     let q_sign = if invert { -1.0 } else { 1.0 };
-    let samples = raw[..count]
-        .as_chunks::<2>()
-        .0
+    let samples = pairs
         .iter()
         .map(|pair| {
             Complex32::new(
@@ -671,14 +700,23 @@ fn require_block(
     }
 }
 
-/// Accumulate fragments across arbitrary read boundaries. Since callers supply complete
-/// samples' worth of capacity, only EOF can leave a partial final sample.
 fn fill_block(
     reader: &mut impl Read,
     buffer: &mut [u8],
     cancel: &Cancel,
     deadline: Option<Instant>,
 ) -> Result<Option<usize>> {
+    fill_with_progress(reader, buffer, cancel, deadline, Instant::now).map_err(|(_, error)| error)
+}
+
+/// Only retained rtl_tcp IQ can use a partial buffer after a read error.
+fn fill_with_progress(
+    reader: &mut impl Read,
+    buffer: &mut [u8],
+    cancel: &Cancel,
+    deadline: Option<Instant>,
+    mut now: impl FnMut() -> Instant,
+) -> std::result::Result<Option<usize>, (usize, crate::Error)> {
     let mut filled = 0;
     while filled < buffer.len() {
         if cancel.is_cancelled() {
@@ -690,10 +728,11 @@ fn fill_block(
             return Ok(None);
         }
         // A trickle of bytes can keep every socket read below its poll timeout.
-        if deadline.is_some_and(|end| Instant::now() >= end) {
-            return Err(
+        if deadline.is_some_and(|end| now() >= end) {
+            return Err((
+                filled,
                 "rtl_tcp read timed out. Check the receiver and network connection.".into(),
-            );
+            ));
         }
         match read {
             Ok(0) => break,
@@ -707,7 +746,7 @@ fn fill_block(
             {
                 continue;
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err((filled, error.into())),
         }
     }
     Ok(Some(filled))
@@ -862,6 +901,20 @@ mod tests {
         }
         let cancel = Cancel::default();
         assert!(fill_block(&mut Idle(None), &mut [0; 2], &cancel, Some(Instant::now())).is_err());
+        let mut partial = (&[0, 255, 37][..]).chain(Idle(None));
+        let start = Instant::now();
+        let deadline = start + SOCKET_TIMEOUT;
+        let mut times = [start, deadline].into_iter();
+        let (filled, error) =
+            fill_with_progress(&mut partial, &mut [0; 6], &cancel, Some(deadline), || {
+                times.next().unwrap()
+            })
+            .unwrap_err();
+        assert_eq!(filled, 3);
+        assert_eq!(
+            error.to_string(),
+            "rtl_tcp read timed out. Check the receiver and network connection."
+        );
         let cancelled = fill_block(
             &mut Idle(Some(cancel.clone())),
             &mut [0; 2],
@@ -886,10 +939,10 @@ mod tests {
         }
         for outcome in [None, Some(io::ErrorKind::ConnectionReset)] {
             let cancel = Cancel::default();
-            let mut reader = CancelThen(cancel.clone(), outcome);
+            let mut reader = (&[0, 255, 37][..]).chain(CancelThen(cancel.clone(), outcome));
             let result = fill_block(
                 &mut reader,
-                &mut [0; 2],
+                &mut [0; 4],
                 &cancel,
                 Some(Instant::now() + SOCKET_TIMEOUT),
             );
@@ -1325,6 +1378,100 @@ mod tests {
         );
         drop(source);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn rtl_tcp_does_not_read_past_a_reset() {
+        struct Reset(bool);
+        impl Read for Reset {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                assert!(!self.0, "read after reset");
+                self.0 = true;
+                Err(io::ErrorKind::ConnectionReset.into())
+            }
+        }
+        let cancel = Cancel::new();
+        for count in 0..=3 {
+            let mut reader = (&[0, 255, 37][..count]).chain(Reset(false));
+            let mut index = 42;
+            let mut failure = None;
+            let mut read = || {
+                read_tcp_block(
+                    &mut reader,
+                    &mut [0; 4],
+                    &mut index,
+                    &mut failure,
+                    false,
+                    &cancel,
+                )
+            };
+            if count >= 2 {
+                let prefix = read().unwrap().unwrap();
+                assert_eq!(prefix.first_index, 42);
+                assert_eq!(prefix.samples, [Complex32::new(-1.0, 1.0)]);
+            }
+            for _ in 0..2 {
+                let error = read().unwrap_err();
+                assert_eq!(
+                    error.downcast_ref::<io::Error>().unwrap().kind(),
+                    io::ErrorKind::ConnectionReset
+                );
+            }
+            assert_eq!(index, 42 + (count / 2) as u64);
+        }
+    }
+
+    #[test]
+    fn rtl_tcp_keeps_complete_pairs_before_an_odd_close() {
+        for prior in [BLOCK_SAMPLES, 0] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut config = config(&listener, ReceiverProfile::Converter);
+            config.converter_offset_hz = 125_000_000;
+            config.invert = true;
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
+                socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
+                socket.read_exact(&mut [0; 30]).unwrap();
+                socket.write_all(&vec![128; 480_000 + prior * 2]).unwrap();
+                socket.write_all(&[0, 255].repeat(1920)).unwrap();
+                socket.write_all(&[255]).unwrap();
+                socket.write_all(&[0, 37]).unwrap();
+            });
+
+            let cancel = Cancel::new();
+            let stopped = Cancel::new();
+            stopped.cancel();
+            let result = RtlSource::connect(config, &cancel);
+            if prior == 0 {
+                assert_eq!(
+                    result.err().unwrap().to_string(),
+                    "rtl_tcp ended with incomplete IQ pair"
+                );
+                server.join().unwrap();
+                continue;
+            }
+            let mut source = result.unwrap();
+            let first = source.read_block(&cancel).unwrap().unwrap();
+            assert_eq!(first.first_index, 0);
+            assert_eq!(first.samples.len(), prior);
+            source.set_interactive(true);
+            assert!(source.read_block(&stopped).unwrap().is_none());
+            let block = source.read_block(&cancel).unwrap().unwrap();
+            assert_eq!(block.first_index, prior as u64);
+            assert_eq!(block.samples, vec![Complex32::new(-1.0, -1.0); 1920]);
+            let tail = source.read_block(&cancel).unwrap().unwrap();
+            assert_eq!(tail.first_index, prior as u64 + 1920);
+            assert_eq!(tail.samples, [Complex32::new(1.0, 1.0)]);
+            for _ in 0..2 {
+                assert!(source.read_block(&stopped).unwrap().is_none());
+                assert_eq!(
+                    source.read_next(&cancel).unwrap_err().to_string(),
+                    "rtl_tcp ended with incomplete IQ pair"
+                );
+            }
+            server.join().unwrap();
+        }
     }
 
     #[test]
