@@ -291,6 +291,7 @@ pub struct Effective {
 pub struct SpectrumFrame {
     pub session_id: u64,
     pub sequence: u64,
+    produced: u64,
     dial_hz: i64,
     epoch: u64,
     center_hz: i64,
@@ -2100,6 +2101,7 @@ impl Controller {
             let frame = Arc::new(SpectrumFrame {
                 session_id: generation,
                 sequence: state.spectrum_sequence,
+                produced: state.spectrum_produced,
                 dial_hz: state.effective.as_ref().unwrap().dial_hz,
                 epoch,
                 center_hz: info.rf_center_hz,
@@ -3050,6 +3052,7 @@ mod tests {
             inner.state.spectrum = Some(Arc::new(SpectrumFrame {
                 session_id: 0,
                 sequence: 1,
+                produced: 1,
                 epoch: 0,
                 center_hz: 14_050_000,
                 rate_hz: 240_000,
@@ -3075,6 +3078,8 @@ mod tests {
         assert!(status.get("records").is_none() && status.get("spectrum").is_none());
         let status_bytes = serde_json::to_vec(&status).unwrap().len();
         let delta_bytes = serde_json::to_vec(&update.records).unwrap().len();
+        let frame = serde_json::to_value(&update.spectrum).unwrap();
+        assert_eq!(frame["produced"], status["spectrumProduced"]);
         let frame_bytes = serde_json::to_vec(&update.spectrum).unwrap().len();
         assert!(full > 100_000 && status_bytes < 1000 && delta_bytes < 1000 && frame_bytes < 9000);
         println!(
