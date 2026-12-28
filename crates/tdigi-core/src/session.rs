@@ -193,6 +193,8 @@ impl fmt::Display for Diagnostic {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CwRecord {
     pub lower_sideband: bool,
+    /// Groups contiguous characters within the same slice and RF context.
+    /// Both missing audio and dropped live events break continuity.
     pub segment: u64,
     pub slice: String,
     pub dial_hz: i64,
@@ -297,9 +299,9 @@ struct LiveDelivery {
 }
 
 impl LiveDelivery {
-    fn push(&self, item: DeliveryItem, progress: &SessionProgress) {
+    fn push(&self, mut item: DeliveryItem, progress: &SessionProgress) {
         let mut pending = self.pending.lock().unwrap();
-        match &item {
+        match &mut item {
             DeliveryItem::Event(SessionEvent::SliceState(state)) => {
                 pending.retain(|entry| {
                     !matches!(entry,
@@ -345,6 +347,9 @@ impl LiveDelivery {
                     SessionProgress::count(&progress.cw_events_dropped, &record.slice, 1);
                     return;
                 }
+                // CW has no fragment index. Apply losses at enqueue time so
+                // characters already waiting keep their original segment.
+                record.segment += progress.cw_events_dropped.lock().unwrap()[&record.slice];
             }
             DeliveryItem::Event(
                 SessionEvent::Decode(ReceiveRecord::Text(record))
@@ -2000,26 +2005,19 @@ mod delivery_tests {
         assert_eq!(delivery.pending.lock().unwrap().len(), EVENT_CAPACITY);
     }
 
-    #[test]
-    fn live_cw_allowance_is_bounded_and_losses_are_attributed() {
-        let slices = ["cw-a", "cw-b"].map(|name| Slice {
+    fn cw_slice(name: &str) -> Slice {
+        Slice {
             name: name.into(),
             mode: Mode::Cw,
             decoder: "cw".into(),
             offset_hz: 0,
-        });
-        let progress = SessionProgress::new(&slices);
-        let delivery = LiveDelivery::default();
-        let (tx, _rx) = mpsc::sync_channel(1);
-        let tx = EventSender {
-            lower: false,
-            tx,
-            live: Some(&delivery),
-            progress: &progress,
-        };
-        let record = |name: &str| CwRecord {
+        }
+    }
+
+    fn cw_record(name: &str, text: &str, segment: u64) -> CwRecord {
+        CwRecord {
             lower_sideband: false,
-            segment: 0,
+            segment,
             slice: name.into(),
             dial_hz: 14_059_300,
             provenance: Provenance::Live,
@@ -2029,9 +2027,79 @@ mod delivery_tests {
                 tone_hz: 700.,
                 wpm: 20.,
                 confidence: 1.,
-                text: "E".into(),
+                text: text.into(),
             },
+        }
+    }
+
+    #[test]
+    fn dropped_cw_breaks_only_the_affected_slice_line() {
+        let slices = ["other", "signal"].map(cw_slice);
+        for monitored in [false, true] {
+            let progress = SessionProgress::new(&slices);
+            let delivery = LiveDelivery::default();
+            let event = |slice: &str, text: &str, segment| {
+                let context = monitored.then(|| RfContext {
+                    receiver_id: "primary".into(),
+                    session_id: 1,
+                    rf_epoch: 1,
+                    slice_id: slice.into(),
+                });
+                let mut record = cw_record(slice, text, segment);
+                record.lower_sideband = true;
+                decode_event(context, ReceiveRecord::Cw(record))
+            };
+            let send = |slice: &str, text: &str, segment| {
+                delivery.push(DeliveryItem::Event(event(slice, text, segment)), &progress);
+            };
+
+            for _ in 1..EVENT_CAPACITY {
+                send("other", "E", 1);
+            }
+            send("signal", "C", 1);
+            send("signal", "X", 1);
+            for _ in 1..EVENT_CAPACITY {
+                assert!(delivery.pop().is_some());
+            }
+            send("signal", "Q", 1);
+            send("signal", "R", 1);
+            send("other", "E", 1);
+            send("signal", "S", 2);
+
+            let mut received = Vec::new();
+            while let Some(item) = delivery.pop() {
+                dispatch(item, &mut |event| received.push(event));
+            }
+            assert_eq!(
+                received,
+                [
+                    event("signal", "C", 1),
+                    event("signal", "Q", 2),
+                    event("signal", "R", 2),
+                    event("other", "E", 1),
+                    event("signal", "S", 3),
+                ]
+            );
+            assert_eq!(
+                progress.snapshot().cw_events_dropped,
+                BTreeMap::from([("other".into(), 0), ("signal".into(), 1)])
+            );
+        }
+    }
+
+    #[test]
+    fn live_cw_allowance_is_bounded_and_losses_are_attributed() {
+        let slices = ["cw-a", "cw-b"].map(cw_slice);
+        let progress = SessionProgress::new(&slices);
+        let delivery = LiveDelivery::default();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let tx = EventSender {
+            lower: false,
+            tx,
+            live: Some(&delivery),
+            progress: &progress,
         };
+        let record = |name: &str| cw_record(name, "E", 0);
         for _ in 0..EVENT_CAPACITY {
             tx.send(SessionEvent::Decode(ReceiveRecord::Cw(record("cw-a"))))
                 .unwrap();
