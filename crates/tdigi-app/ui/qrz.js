@@ -1,6 +1,8 @@
 const el = id => document.getElementById(id);
 const invalidKey = "Invalid QRZ key. Check the key and try again.";
+export const LOCATION_CONFLICT = "Duplicate contacts disagree on location. Check the logbook.";
 const errors = new Set([
+  LOCATION_CONFLICT,
   "QRZ connection failed. Check your network.", "QRZ denied access. Check your API key.", "QRZ service error. Try again later.",
   "Unexpected QRZ response. Try again later.", "Keychain unavailable. Unlock it and try again.", invalidKey,
   "QRZ cache unavailable. Check storage permissions.", "Sync in progress. Try again shortly.", "QRZ request limit reached. Try again later.", "No key saved. Enter a QRZ API key.",

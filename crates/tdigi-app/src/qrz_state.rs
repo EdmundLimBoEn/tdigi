@@ -194,7 +194,8 @@ impl QrzService {
             let qsos = records_to_qsos(records, |adif| {
                 tdigi_core::adif::parse_records(adif, &data.countries).map_err(|_| INVALID_RESPONSE)
             })?;
-            data.replace_qrz(qsos).map_err(|_| CACHE_ERROR)?;
+            data.replace_qrz(qsos)
+                .map_err(|err| crate::awards::contact_error(err, CACHE_ERROR))?;
         }
         let _ = app.emit_to("main", "tdigi-awards-changed", ());
         let parent = path.parent().ok_or(CACHE_ERROR)?;
