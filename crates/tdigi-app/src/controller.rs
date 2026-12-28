@@ -31,6 +31,8 @@ use tdigi_core::{
 };
 use time::format_description::well_known::Rfc3339;
 
+mod warnings;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Phase {
@@ -87,7 +89,7 @@ pub struct Record {
     slice: String,
     mode: String,
     dial_hz: i64,
-    df_hz: u32,
+    df_hz: i64,
     snr_db: Option<i32>,
     dt_s: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -127,10 +129,10 @@ impl Record {
             rf_context: None,
             slot_utc: decode.slot_utc.format(&Rfc3339).unwrap_or_default(),
             mark_start_utc: None,
+            df_hz: decode.rf_offset_hz(),
             slice: decode.slice,
             mode: decode.mode.to_string(),
             dial_hz: decode.dial_hz,
-            df_hz: decode.df_hz,
             snr_db: Some(decode.snr_db),
             dt_s: Some(decode.dt_s),
             wpm: None,
@@ -161,7 +163,7 @@ impl Record {
             slice: record.slice,
             mode: record.mode.to_string(),
             dial_hz: record.dial_hz,
-            df_hz: record.event.audio_hz,
+            df_hz: i64::from(record.event.audio_hz) * if record.lower_sideband { -1 } else { 1 },
             snr_db: None,
             dt_s: None,
             wpm: None,
@@ -193,12 +195,16 @@ impl Record {
             slice: record.slice,
             mode: "CW".into(),
             dial_hz: record.dial_hz,
-            df_hz: record.event.tone_hz.round() as u32,
+            df_hz: record.event.tone_hz.round() as i64 * if record.lower_sideband { -1 } else { 1 },
             snr_db: None,
             dt_s: None,
             wpm: Some(record.event.wpm),
             confidence: Some(record.event.confidence),
-            tone_hz: Some(record.event.tone_hz),
+            tone_hz: Some(if record.lower_sideband {
+                -record.event.tone_hz
+            } else {
+                record.event.tone_hz
+            }),
             parsed_message: None,
             dx_info: None,
             segment: Some(record.segment),
@@ -272,6 +278,7 @@ pub struct Effective {
     source: &'static str,
     config_path: Option<PathBuf>,
     readback: &'static str,
+    tci_transmit: bool,
     timing_source: &'static str,
     gain_db: Option<f64>,
     rate_hz: u32,
@@ -454,6 +461,7 @@ fn decoder_for_slices(
     slices: &[tdigi_core::config::Slice],
     resource: &Path,
     fallback: Option<&Path>,
+    cancel: &Cancel,
 ) -> Result<PathBuf, CommandError> {
     let decoder_path = if slices.iter().all(|slice| !slice.mode.is_jt9()) {
         PathBuf::new()
@@ -464,6 +472,7 @@ fn decoder_for_slices(
                 .iter()
                 .flat_map(std::env::split_paths),
             fallback,
+            cancel,
         )
         .map_err(|e| CommandError::new("Decoder", e, Some("fallback")))?
     };
@@ -480,6 +489,7 @@ struct Inner {
     monitor: Option<MonitorControl>,
     next_progress: Option<Instant>,
     cancel: Option<Cancel>,
+    tci: Option<tdigi_core::radio::tci::Settings>,
     ptt_provider: Option<Arc<dyn tdigi_core::radio::interfaces::PttProvider>>,
     closing: bool,
     null_audio: bool,
@@ -545,10 +555,9 @@ impl Inner {
     fn revoke_reporting(&mut self) -> Result<(), CommandError> {
         self.reporter.configure(None).map_err(settings_error)?;
         self.reporter_revocation = self.reporter_revocation.wrapping_add(1);
-        if self.settings.reporting.psk_reporter.enabled {
-            self.settings.reporting.psk_reporter.revoke();
-            self.state.sequence += 1;
-        }
+        self.settings.reporting.psk_reporter.revoke();
+        self.state.config_revision += 1;
+        self.state.sequence += 1;
         if let Some((_, candidate, _)) = &mut self.pending_band {
             candidate.reporting.psk_reporter.revoke();
         }
@@ -585,6 +594,14 @@ impl Inner {
     fn apply(&mut self, plan: Applied) {
         use tdigi_core::config::Source::WebSdr;
 
+        if self.state.phase == Phase::Failed
+            && self.state.session_id == 0
+            && let Some(error) = &self.state.last_error
+            && error.field == Some("call")
+        {
+            self.state.phase = Phase::Idle;
+            self.state.last_error = None;
+        }
         let plan_key = |plan: &Applied| {
             serde_json::json!([
                 plan.config.source,
@@ -613,12 +630,13 @@ impl Inner {
 pub struct ProbeReservation {
     controller: Controller,
     catalog: Catalog,
+    js8_visible: bool,
     cancel: Cancel,
 }
 
 impl ProbeReservation {
     pub fn select(self, selection: Selection) -> Result<Status, CommandError> {
-        let applied = Applied::select(selection, &self.catalog, &self.cancel)?;
+        let applied = Applied::select(selection, &self.catalog, self.js8_visible, &self.cancel)?;
         let mut inner = self.controller.0.lock().unwrap();
         if inner.closing {
             return Err(CommandError::new("Closing", "Window is closing", None));
@@ -723,6 +741,7 @@ fn select_runtime(settings: &Settings, plan: Applied) -> Result<(Applied, Settin
     candidate.imported_config = None;
     let dial = plan.requested().dial_hz;
     if plan.config.source.is_live()
+        && !matches!(&plan.config.source, tdigi_core::config::Source::Driver { driver, .. } if matches!(driver.as_str(), "usbAudio" | "smartsdr" | "tci"))
         && let Some(meters) = selected_band(&candidate, dial)
     {
         candidate
@@ -768,6 +787,7 @@ fn clock_sync() -> &'static str {
 pub struct TransmitContext {
     pub settings: Settings,
     pub dial_hz: u64,
+    pub tci: Option<tdigi_core::radio::tci::Settings>,
     pub provider: Option<Arc<dyn tdigi_core::radio::interfaces::PttProvider>>,
     pub receiver_cancel: Cancel,
     pub encoder: PathBuf,
@@ -778,11 +798,13 @@ impl Controller {
     pub fn transmit_context(
         &self,
         revision: u64,
+        session_id: u64,
         mode: tdigi_core::decoder::Mode,
     ) -> Result<TransmitContext, CommandError> {
         let inner = self.0.lock().unwrap();
         if inner.closing
             || inner.state.config_revision != revision
+            || inner.state.session_id != session_id
             || inner.state.phase != Phase::Running
             || inner.state.retuning
             || inner.state.decoding_paused
@@ -832,7 +854,39 @@ impl Controller {
             })?;
         let effective = inner.state.effective.as_ref().unwrap();
         let dial = effective.dial_hz;
-        if effective.source == "ic7760" && effective.center_hz != dial {
+        if matches!(effective.readback, "ic705" | "nativeCat")
+            && (effective.readback != "ic705"
+                || !matches!(
+                    inner.settings.transmit.ptt,
+                    Some(tdigi_core::settings::TransmitPtt::Ic705)
+                ))
+        {
+            return Err(CommandError::new(
+                "Transmit",
+                tdigi_core::transmit::text::PTT_UNAVAILABLE,
+                None,
+            ));
+        }
+        if effective.source == "openhpsdr"
+            && (!matches!(
+                inner.settings.transmit.ptt,
+                Some(tdigi_core::settings::TransmitPtt::Openhpsdr)
+            ) || effective.center_hz != dial
+                || !inner.state.session_requested.as_ref().is_some_and(|r| {
+                    r.slices.iter().any(|s| {
+                        s.mode == mode.to_string() && s.offset_hz == 0 && s.decoder_available
+                    })
+                }))
+        {
+            return Err(CommandError::new(
+                "Transmit",
+                tdigi_core::transmit::text::PTT_UNAVAILABLE,
+                None,
+            ));
+        }
+        if matches!(effective.source, "ic7760" | "usbAudio" | "usbIq")
+            && effective.center_hz != dial
+        {
             return Err(CommandError::new(
                 "Transmit",
                 tdigi_core::transmit::text::BAND_UNAVAILABLE,
@@ -853,10 +907,58 @@ impl Controller {
         Ok(TransmitContext {
             settings: inner.settings.clone(),
             dial_hz: dial as u64,
+            tci: inner.tci,
             provider: inner.ptt_provider.clone(),
             receiver_cancel: cancel,
             encoder,
         })
+    }
+
+    pub fn tci_cat(
+        &self,
+        session_id: u64,
+        frequency: Option<u64>,
+        modulation: Option<String>,
+    ) -> Result<(u64, String), CommandError> {
+        use tdigi_core::radio::{interfaces::RigControl, tci::Client};
+        let unavailable = || {
+            CommandError::new(
+                "TCI",
+                tdigi_core::transmit::text::RECEIVER_UNAVAILABLE,
+                None,
+            )
+        };
+        let (settings, cancel) = {
+            let inner = self.0.lock().unwrap();
+            if inner.closing
+                || inner.state.phase != Phase::Running
+                || inner.state.session_id != session_id
+            {
+                return Err(unavailable());
+            }
+            (
+                inner.tci.ok_or_else(unavailable)?,
+                inner.cancel.clone().ok_or_else(unavailable)?,
+            )
+        };
+        let error = |e: tdigi_core::Error| CommandError::new("TCI", e, None);
+        let mut cat = Client::connect(settings, &cancel).map_err(error)?;
+        if frequency.is_some() || modulation.is_some() {
+            if cat.state().map_err(error)?.ptt != Some(false) || cancel.is_cancelled() {
+                return Err(unavailable());
+            }
+            if let Some(hz) = frequency {
+                cat.set_frequency(hz).map_err(error)?;
+            }
+            if let Some(mode) = modulation {
+                if cancel.is_cancelled() {
+                    return Err(unavailable());
+                }
+                cat.set_mode(&mode).map_err(error)?;
+            }
+        }
+        let state = cat.state().map_err(error)?;
+        Ok((state.frequency_hz, state.mode))
     }
 
     pub fn new(pending_replay: Option<PathBuf>) -> Self {
@@ -977,16 +1079,16 @@ impl Controller {
     pub fn revoke_reporting(&self) -> Result<(), CommandError> {
         let mut inner = self.0.lock().unwrap();
         inner.revoke_reporting()?;
-        inner.state.config_revision += 1;
-        inner.state.sequence += 1;
         // Close the gate first, but do not acknowledge durable revocation
         // until Apply has returned the file to us.
+        // Let the paused Apply test observe the closed gate under this mutex.
+        #[cfg(test)]
+        self.1.notify_all();
         while inner.writing_settings {
             inner = self.1.wait(inner).unwrap();
         }
         if inner.settings.reporting.psk_reporter.enabled {
             inner.revoke_reporting()?;
-            inner.state.config_revision += 1;
         }
         let candidate = inner.settings.clone();
         if let Some(file) = &mut inner.settings_file {
@@ -1004,14 +1106,21 @@ impl Controller {
 
     pub fn reload_settings(&self) -> Result<(), CommandError> {
         let probe = self.reserve_probe(None)?;
-        let path = self
-            .0
-            .lock()
-            .unwrap()
-            .settings_path
-            .clone()
-            .ok_or_else(|| settings_error("No settings file to reload"))?;
-        let mut file = SettingsFile::load(&path).map_err(settings_error)?;
+        let (path, previous) = {
+            let inner = self.0.lock().unwrap();
+            let path = inner
+                .settings_path
+                .clone()
+                .ok_or_else(|| settings_error("No settings file to reload"))?;
+            (
+                path,
+                inner
+                    .settings_file
+                    .as_ref()
+                    .and_then(SettingsFile::desktop_document),
+            )
+        };
+        let mut file = SettingsFile::load_desktop(&path, previous).map_err(settings_error)?;
         let applied = if file.settings.source.is_some() {
             Some(Applied::from_settings(&file.settings, &probe.cancel)?)
         } else {
@@ -1062,17 +1171,16 @@ impl Controller {
         before_write: impl FnOnce(),
     ) -> Result<(), CommandError> {
         let mut inner = self.0.lock().unwrap();
-        let disabling = !candidate.reporting.psk_reporter.enabled;
-        let was_enabled = inner.settings.reporting.psk_reporter.enabled || inner.probe.is_some();
-        if disabling {
+        // Revocation invalidates earlier drafts even if this Apply later fails.
+        // Check this draft against the revision it saw before revocation.
+        let stale = revision != inner.state.config_revision;
+        let revoking = !candidate.reporting.psk_reporter.enabled
+            && (inner.settings.reporting.psk_reporter.enabled || inner.probe.is_some());
+        if revoking {
             inner.revoke_reporting()?;
         }
-        if revision != inner.state.config_revision
-            || inner.closing
-            || inner.probe.is_some()
-            || inner.state.retuning
-        {
-            if disabling && was_enabled {
+        if stale || inner.closing || inner.probe.is_some() || inner.state.retuning {
+            if revoking {
                 return Err(settings_error(
                     "PSK Reporter disabled locally; settings not saved because the profile changed or is busy",
                 ));
@@ -1122,13 +1230,16 @@ impl Controller {
             || inner.settings.decode.hidden_modes != candidate.decode.hidden_modes
             || previous["station"]["iaru_region"] != next["station"]["iaru_region"];
         if requires_idle {
-            inner.idle(Some(revision))?;
+            inner.idle(None)?;
         }
-        let applied = inner
-            .applied
-            .as_ref()
-            .map(|plan| plan.with_settings(&candidate))
-            .transpose()?;
+        let applied = match (&inner.applied, &candidate.source) {
+            (Some(plan), _) => Some(plan.with_settings(&candidate)?),
+            // An invalid saved My Call can leave startup without a plan to update.
+            (None, Some(tdigi_core::config::Source::WebSdr { .. })) => {
+                Some(Applied::from_settings(&candidate, &Cancel::new())?)
+            }
+            (None, _) => None,
+        };
         if let Some(error) = &inner.settings_error {
             return Err(settings_error(error));
         }
@@ -1202,7 +1313,7 @@ impl Controller {
         inner.state.clone()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "audio-output"))]
     pub fn status(&self) -> Status {
         let mut inner = self.0.lock().unwrap();
         Self::refresh_progress(&mut inner);
@@ -1258,6 +1369,10 @@ impl Controller {
         Ok(ProbeReservation {
             controller: self.clone(),
             catalog: inner.catalog.clone(),
+            js8_visible: inner
+                .settings
+                .decode
+                .visible(tdigi_core::decoder::Mode::Js8),
             cancel,
         })
     }
@@ -1341,6 +1456,18 @@ impl Controller {
                 ));
             }
             plan
+        } else if let Some(ReceivePlan::Explicit { slices }) = &mut candidate.receive_plan {
+            // The picker edits the first visible slice, which may follow hidden entries.
+            let primary = slices
+                .iter_mut()
+                .find(|slice| candidate.decode.visible(slice.mode))
+                .ok_or_else(|| settings_error("expected a receive slice"))?;
+            primary.offset_hz = receiver.offset_hz;
+            // The runtime source also omits secondary receivers whose slices are hidden.
+            let mut editable = old.clone();
+            editable.config.source = candidate.source.take().ok_or_else(no_selection)?;
+            candidate.source = Some(editable.updated(receiver)?.config.source);
+            old.with_settings(&candidate)?
         } else {
             let adjusted = old.updated(receiver)?;
             candidate.replace_runtime(adjusted.config.clone());
@@ -1365,7 +1492,7 @@ impl Controller {
             .ok_or_else(|| CommandError::new("Config", "Unknown band preset", Some("band")))?;
         let mut inner = self.0.lock().unwrap();
         if inner.state.phase == Phase::Running
-            && inner.monitor.is_some()
+            && let (Some(monitor), Some(cancel)) = (&inner.monitor, &inner.cancel)
             && inner
                 .state
                 .listen
@@ -1407,8 +1534,9 @@ impl Controller {
                 &applied.config.slices,
                 &inner.decoder_resource,
                 inner.decoder_fallback.as_deref(),
+                cancel,
             )?;
-            inner.monitor.as_ref().unwrap().retune_band_with_decoder(
+            monitor.retune_band_with_decoder(
                 CentreRetune {
                     center_hz: requested.center_hz,
                     slices: applied.config.slices.clone(),
@@ -1438,12 +1566,26 @@ impl Controller {
         rate: u32,
         focus: Option<tdigi_core::decoder::Mode>,
     ) -> Result<(Applied, Settings), CommandError> {
+        use tdigi_core::config::Source::WebSdr;
+
         let old = inner.applied.as_ref().ok_or_else(no_selection)?;
         if !old.config.source.is_live() {
             return Err(settings_error("Band presets require a live source"));
         }
         let mut candidate = inner.settings.clone();
-        let source = old.source_at(rate, band.center_hz, 0, None)?;
+        let mut source = old.source_at(rate, band.center_hz, 0, None)?;
+        // The active receiver omits hidden slices. Retune the saved receiver
+        // list so a mode can be shown again on the new band.
+        if let (
+            WebSdr { extra_slices, .. },
+            Some(WebSdr {
+                extra_slices: saved,
+                ..
+            }),
+        ) = (&mut source, candidate.source.take())
+        {
+            *extra_slices = saved;
+        }
         candidate
             .set_band(source, band.meters)
             .map_err(settings_error)?;
@@ -1459,23 +1601,9 @@ impl Controller {
 
     pub fn configure_startup(&self, settings_path: PathBuf) {
         let mut inner = self.0.lock().unwrap();
-        match SettingsFile::load(&settings_path) {
+        match SettingsFile::load_desktop(&settings_path, None) {
             Ok(file) => {
                 inner.settings = file.settings.clone();
-                // The pre-versioned desktop remembered its source as JSON.
-                if !settings_path.exists()
-                    && settings_path
-                        .file_name()
-                        .is_some_and(|n| n == "config.yaml")
-                {
-                    let legacy = settings_path.with_file_name("last-receiver.json");
-                    if legacy.exists() {
-                        match Settings::load_legacy_desktop(&legacy) {
-                            Ok(settings) => inner.settings = settings,
-                            Err(e) => inner.settings_error = Some(e.to_string()),
-                        }
-                    }
-                }
                 inner.settings_file = Some(file);
                 if let Err(e) = inner.configure_reporter() {
                     inner.settings_error = Some(e.message);
@@ -1587,6 +1715,7 @@ impl Controller {
             };
             let cancel = Cancel::new();
             inner.cancel = Some(cancel.clone());
+            inner.tci = None;
             inner.ptt_provider = None;
             inner.reporter.clear_session();
             inner.wsjtx.end_session();
@@ -1686,6 +1815,7 @@ impl Controller {
             if let Some(cancel) = inner.cancel.take() {
                 cancel.cancel();
             }
+            inner.tci = None;
             inner.ptt_provider = None;
             inner.pending_band = None;
             inner.state.retuning = false;
@@ -1709,8 +1839,9 @@ impl Controller {
                 if cancel.is_cancelled() || inner.state.session_id != generation {
                     return Ok(SessionStats::default());
                 }
-                inner.reporter.configure(None).map_err(settings_error)?;
-                inner.settings = plan.imported_settings.clone().expect("path input settings");
+                let (plan, candidate) = select_runtime(&inner.settings, plan)?;
+                inner.settings = candidate;
+                inner.configure_reporter()?;
                 inner.apply(plan.clone());
                 inner.state.session_requested = inner.state.requested.clone();
                 inner.state.session_revision = Some(inner.state.plan_revision);
@@ -1722,7 +1853,7 @@ impl Controller {
             return self.run_multi_kiwi(generation, plan, fallback, resource, cancel);
         }
         let fallback = fallback.or(plan.decoder_fallback.as_deref());
-        let decoder_path = decoder_for_slices(&plan.config.slices, resource, fallback)?;
+        let decoder_path = decoder_for_slices(&plan.config.slices, resource, fallback, cancel)?;
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
@@ -1734,7 +1865,9 @@ impl Controller {
             let mut settings = self.0.lock().unwrap().settings.clone();
             if matches!(settings.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
                 settings.source = Some(plan.config.source.clone());
-                plan.config = settings.runtime().map_err(settings_error)?;
+                plan.config = settings
+                    .runtime_cancellable(cancel)
+                    .map_err(settings_error)?;
                 let center = plan.config.source.rate_and_center().1;
                 if center != source.info().rf_center_hz {
                     source
@@ -1743,9 +1876,15 @@ impl Controller {
                 }
             }
         }
+        let native_model =
+            tdigi_core::radio::registry::usb_audio::native_model(&plan.config.source);
+        let tci = tdigi_core::radio::tci::Settings::from_source(&plan.config.source).ok();
         let ptt_provider = source.ptt_provider();
-        let requested = plan.requested();
+        let mut requested = plan.requested();
         let info = source.info();
+        if source.tracks_dial() {
+            requested.follow_dial(info.rf_center_hz);
+        }
         let slice = &plan.config.slices[0];
         let effective = Effective {
             source: requested.source,
@@ -1755,7 +1894,19 @@ impl Controller {
             } else {
                 "fileUtc"
             },
+            tci_transmit: tci.is_some() && {
+                let inner = self.0.lock().unwrap();
+                inner.settings.transmit.enabled
+                    && inner.settings.transmit.ptt == Some(tdigi_core::settings::TransmitPtt::Tci)
+            },
             readback: match requested.source {
+                _ if native_model == Some(tdigi_core::radio::native::Model::Ic705) => "ic705",
+                _ if native_model.is_some() => "nativeCat",
+                _ if tci.is_some() => "tci",
+                _ if source.tracks_dial() => {
+                    tdigi_core::radio::registry::usb_audio::cat_name(&plan.config.source)
+                        .unwrap_or("driver")
+                }
                 "soapy" => "driver",
                 "file" => "fileMetadata",
                 _ => "requested",
@@ -1812,6 +1963,7 @@ impl Controller {
             inner.wsjtx.begin_session(requested.source != "file");
             inner.progress = Some(session.progress());
             inner.monitor = Some(control.clone());
+            inner.tci = tci;
             inner.ptt_provider = ptt_provider;
             inner.decoder_resource = resource.to_owned();
             inner.decoder_fallback = fallback.map(Path::to_owned);
@@ -1887,6 +2039,27 @@ impl Controller {
                     }
                     if let SessionEvent::BandRetuned(outcome) = &event {
                         if inner.state.phase != Phase::Running {
+                            return;
+                        }
+                        if inner.state.effective.as_ref().is_some_and(|e| {
+                            matches!(
+                                e.readback,
+                                "rigctld" | "flrig" | "tci" | "nativeCat" | "ic705"
+                            )
+                        }) {
+                            let state = &mut inner.state;
+                            let center = outcome.info.rf_center_hz;
+                            if let Some(plan) = &mut state.session_requested {
+                                plan.follow_dial(center);
+                            }
+                            if let Some(active) = &mut state.effective {
+                                active.center_hz = center;
+                                active.dial_hz = center + active.offset_hz;
+                            }
+                            state.slice_states.clear();
+                            state.spectrum = None;
+                            state.spectrum_history.clear();
+                            state.sequence += 1;
                             return;
                         }
                         let Some((plan, candidate, decoder)) = inner.pending_band.take() else {
@@ -1987,7 +2160,10 @@ impl Controller {
                             state.listen = Some(vfo);
                             state.sequence += 1;
                         }
-                        SessionEvent::Diagnostic(diagnostic) => eprintln!("warning: {diagnostic}"),
+                        SessionEvent::Diagnostic(diagnostic) => {
+                            drop(inner);
+                            warnings::submit(diagnostic);
+                        }
                         _ => {}
                     }
                 },
@@ -2044,13 +2220,7 @@ impl Controller {
         cancel: &Cancel,
     ) -> Result<SessionStats, CommandError> {
         use tdigi_core::source::multi_kiwi::{ConnectionPhase, MultiKiwiEvent, MultiKiwiSource};
-        let mut config_source = plan.config.source.clone();
-        if let tdigi_core::config::Source::WebSdr { callsign, .. } = &mut config_source
-            && let Some(call) = plan.config.station_call().filter(|call| !call.is_empty())
-        {
-            *callsign = call.to_owned();
-        }
-        let source = MultiKiwiSource::from_config(&config_source, &plan.config.slices)
+        let source = MultiKiwiSource::from_config(&plan.connection_source(), &plan.config.slices)
             .map_err(settings_error)?;
         let slices: Vec<_> = source
             .plans()
@@ -2061,6 +2231,7 @@ impl Controller {
             &slices,
             resource,
             fallback.or(plan.decoder_fallback.as_deref()),
+            cancel,
         )?;
         let requested = plan.requested();
         {
@@ -2073,6 +2244,7 @@ impl Controller {
                 source: "webSdr",
                 config_path: plan.path.clone(),
                 timing_source: "hostArrivalUtc",
+                tci_transmit: false,
                 readback: "requested",
                 gain_db: None,
                 rate_hz: requested.rate_hz,
@@ -2131,7 +2303,8 @@ impl Controller {
                                 inner.state.sequence += 1;
                             }
                             SessionEvent::Diagnostic(diagnostic) => {
-                                eprintln!("warning: {diagnostic}")
+                                drop(inner);
+                                warnings::submit(diagnostic);
                             }
                             _ => {}
                         }
@@ -2307,6 +2480,7 @@ impl Controller {
                 cancel.cancel();
             }
             if inner.state.phase != Phase::Stopping {
+                inner.reporter.clear_session();
                 inner.state.phase = Phase::Stopping;
                 inner.state.sequence += 1;
             }
@@ -2334,17 +2508,15 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn listener_rejects_stale_views_and_fixed_off_edge_requests() {
-        use tdigi_core::{
-            listen::ListenMode,
-            source::{IqBlock, IqSource},
-        };
-        struct Fixed;
+    use tdigi_core::listen::ListenMode;
+
+    fn fixed_listener(center_hz: i64, dial_hz: i64) -> Controller {
+        use tdigi_core::source::{IqBlock, IqSource};
+        struct Fixed(i64);
         impl IqSource for Fixed {
             fn info(&self) -> SourceInfo {
                 SourceInfo {
-                    rf_center_hz: 14_050_000,
+                    rf_center_hz: self.0,
                     rate_hz: 240_000,
                     start_utc: time::OffsetDateTime::UNIX_EPOCH,
                 }
@@ -2358,10 +2530,53 @@ mod tests {
             let mut inner = controller.0.lock().unwrap();
             inner.state.phase = Phase::Running;
             inner.state.session_id = 7;
-            inner.state.listen = Some(VfoState::initial(&Fixed, 7, 14_074_000));
-            inner.state.scope_view = Some(ScopeView::full(14_050_000, 240_000));
+            inner.state.listen = Some(VfoState::initial(&Fixed(center_hz), 7, dial_hz));
+            inner.state.scope_view = Some(ScopeView::full(center_hz, 240_000));
             inner.monitor = Some(MonitorControl::default());
         }
+        controller
+    }
+
+    #[test]
+    fn listener_rejects_nonpositive_rf_before_acknowledgement() {
+        let request = |dial_hz| ListenRequest {
+            receiver_id: "default".into(),
+            vfo_id: "listen".into(),
+            session_id: 7,
+            base_vfo_revision: 0,
+            rf_epoch: 0,
+            base_view_revision: Some(0),
+            request_id: 1,
+            enabled: true,
+            plan: VfoPlan::new(dial_hz, ListenMode::Lsb),
+        };
+        for capability in ["fixed", "verified", "requestedOnly"] {
+            let controller = fixed_listener(50_000, 50_000);
+            {
+                let mut inner = controller.0.lock().unwrap();
+                inner.state.listen.as_mut().unwrap().tuning_capability = capability;
+            }
+            let before = controller.status();
+            for dial in [2_000, 2_800] {
+                assert!(
+                    controller
+                        .set_listen(request(dial))
+                        .is_err_and(|e| e.code == "Listen")
+                );
+                let after = controller.status();
+                assert_eq!(after.listen_request_id, None);
+                assert_eq!(after.sequence, before.sequence);
+                assert_eq!(after.listen, before.listen);
+            }
+            let accepted = controller.set_listen(request(2_801)).unwrap();
+            assert_eq!(accepted.listen_request_id, Some(1));
+            assert_eq!(accepted.listen.unwrap().revision, 1);
+        }
+    }
+
+    #[test]
+    fn listener_rejects_stale_views_and_fixed_off_edge_requests() {
+        let controller = fixed_listener(14_050_000, 14_074_000);
         let request = |request_id, revision, rf_epoch, base_view_revision, dial_hz| ListenRequest {
             receiver_id: "default".into(),
             vfo_id: "listen".into(),
@@ -2438,6 +2653,7 @@ mod tests {
         let mut state = Snapshot::default();
         for i in 0..501 {
             state.record_decode(Decode {
+                lower_sideband: false,
                 slot_utc: time::OffsetDateTime::UNIX_EPOCH,
                 slice: "ft8".into(),
                 mode: tdigi_core::decoder::Mode::Ft8,
@@ -2461,6 +2677,7 @@ mod tests {
     fn decode_event_preserves_ft4_mode_and_slice() {
         let mut state = Snapshot::default();
         state.record_decode(Decode {
+            lower_sideband: false,
             slot_utc: time::OffsetDateTime::UNIX_EPOCH,
             slice: "ft4-custom".into(),
             mode: tdigi_core::decoder::Mode::Ft4,
@@ -2485,13 +2702,14 @@ mod tests {
     fn transmit_context_requires_current_live_receiver_and_mode() {
         use tdigi_core::decoder::Mode;
         let controller = Controller::default();
-        assert!(controller.transmit_context(0, Mode::Ft8).is_err());
+        assert!(controller.transmit_context(0, 0, Mode::Ft8).is_err());
         let cancel = Cancel::new();
         {
             let mut inner = controller.0.lock().unwrap();
             inner.cancel = Some(cancel.clone());
             inner.state.phase = Phase::Running;
             inner.state.config_revision = 7;
+            inner.state.session_id = 41;
             inner.state.plan_revision = 2;
             inner.state.session_revision = Some(2);
             inner.state.session_requested = Some(Requested {
@@ -2520,6 +2738,7 @@ mod tests {
             inner.state.effective = Some(Effective {
                 source: "ic7760",
                 config_path: None,
+                tci_transmit: false,
                 readback: "driver",
                 timing_source: "hostArrivalUtc",
                 gain_db: None,
@@ -2530,19 +2749,29 @@ mod tests {
                 decoder_path: PathBuf::from("jt9"),
             });
         }
-        assert!(controller.transmit_context(6, Mode::Ft8).is_err());
-        assert!(controller.transmit_context(7, Mode::Ft4).is_err());
-        let context = controller.transmit_context(7, Mode::Ft8).unwrap();
+        assert!(controller.transmit_context(6, 41, Mode::Ft8).is_err());
+        assert!(controller.transmit_context(7, 41, Mode::Ft4).is_err());
+        let context = controller.transmit_context(7, 41, Mode::Ft8).unwrap();
         assert!(!context.receiver_cancel.is_cancelled());
         cancel.cancel();
         assert!(context.receiver_cancel.is_cancelled());
-        assert!(controller.transmit_context(7, Mode::Ft8).is_err());
+        assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
+        // Restarting the same receiver need not change the configuration revision.
+        {
+            let mut inner = controller.0.lock().unwrap();
+            inner.cancel = Some(Cancel::new());
+            inner.state.session_id = 42;
+        }
+        assert!(controller.transmit_context(7, 41, Mode::Ft8).is_err());
+        let current = controller.transmit_context(7, 42, Mode::Ft8).unwrap();
+        assert!(!current.receiver_cancel.is_cancelled());
     }
 
     #[test]
     fn cw_record_exposes_measured_metadata_without_slot_metrics() {
         let mut state = Snapshot::default();
         state.record_received(ReceiveRecord::Cw(CwRecord {
+            lower_sideband: false,
             segment: 0,
             slice: "cw".into(),
             dial_hz: 14_039_300,
@@ -2578,6 +2807,7 @@ mod tests {
             let mut inner = controller.0.lock().unwrap();
             for i in 0..500 {
                 inner.state.record_decode(Decode {
+                    lower_sideband: false,
                     slot_utc: time::OffsetDateTime::UNIX_EPOCH,
                     slice: "ft8".into(),
                     mode: tdigi_core::decoder::Mode::Ft8,
@@ -2640,6 +2870,92 @@ mod tests {
         );
     }
 
+    #[test]
+    fn replay_import_keeps_local_decoder_and_disables_reporting() {
+        use std::net::UdpSocket;
+        use tdigi_core::wsjt_udp::encode::{CLOSE, HEARTBEAT};
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let profile = dir.join("config.yaml");
+        let replay = dir.join("replay.yaml");
+        let fallback = dir.join("local-jt9");
+        let local = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let imported = UdpSocket::bind("127.0.0.1:0").unwrap();
+        local
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        imported.set_nonblocking(true).unwrap();
+        let receive_kind = || {
+            let mut packet = [0; 2048];
+            let (len, _) = local.recv_from(&mut packet).unwrap();
+            u32::from_be_bytes(packet[..len][8..12].try_into().unwrap())
+        };
+
+        let save = |path: &Path, mut settings: Settings, decoder: PathBuf, target: &UdpSocket| {
+            settings.decode.fallback_path = Some(decoder);
+            settings.station.grid = "FN42".into();
+            let consent = &mut settings.reporting.psk_reporter;
+            consent.enabled = true;
+            consent.confirmed_call = settings.station.call.clone();
+            consent.confirmed_grid = settings.station.grid.clone();
+            let target = target.local_addr().unwrap();
+            settings.reporting.wsjtx_udp.enabled = true;
+            settings.reporting.wsjtx_udp.host = target.ip().to_string();
+            settings.reporting.wsjtx_udp.port = target.port();
+            SettingsFile::load(path).unwrap().save(settings).unwrap();
+        };
+        let mut owned = Settings::default();
+        owned.station.call = "N1DQ".into();
+        save(&profile, owned, fallback.clone(), &local);
+        let original = fs::read(&profile).unwrap();
+        let recording = Settings::parse(
+            &include_str!("../../../examples/m1-file.yaml")
+                .replace("../demo-iq/sample.cf32", "sample.cf32"),
+        )
+        .unwrap();
+        save(&replay, recording, dir.join("imported-jt9"), &imported);
+        fs::write(dir.join("sample.cf32"), vec![0u8; 2048 * 8]).unwrap();
+        discovery::tests::create(&dir.join("decoders/ws").join(discovery::BASENAME));
+
+        let controller = Controller::default()
+            .with_settings_smoke(true)
+            .with_offline_reporter(true);
+        controller.configure_startup(profile.clone());
+        assert!(controller.settings_view().reporter.enabled);
+        assert_eq!(receive_kind(), HEARTBEAT);
+        controller
+            .start(replay.clone(), None, dir.into(), true)
+            .unwrap();
+        wait_until(|| !controller.status().phase.active());
+        let state = controller.status();
+        assert_eq!(state.phase, Phase::Finished, "{:?}", state.last_error);
+        assert!(state.slice_states.contains_key("ft8"));
+        let view = controller.settings_view();
+        assert_eq!(view.settings.imported_config, Some(replay));
+        assert!(!view.settings.reporting.psk_reporter.enabled);
+        assert!(!view.settings.reporting.wsjtx_udp.enabled);
+        assert!(!view.reporter.enabled);
+        assert!(!view.wsjtx.enabled, "{:?}", view.wsjtx);
+        assert!(view.wsjtx.target.is_none());
+        assert_eq!(view.settings.decode.fallback_path.as_ref(), Some(&fallback));
+        assert_eq!(
+            state.session_requested.unwrap().decoder_fallback,
+            Some(fallback)
+        );
+        assert_eq!(fs::read(profile).unwrap(), original);
+
+        wait_until(|| {
+            let kind = receive_kind();
+            assert!(matches!(kind, HEARTBEAT | CLOSE));
+            kind == CLOSE
+        });
+        assert_eq!(
+            imported.recv_from(&mut [0; 2048]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn non_regular_config_does_not_block_close() {
@@ -2683,6 +2999,103 @@ mod tests {
                     .contains("not a regular config file")
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_interrupts_jt9_discovery_for_replay_and_multi_kiwi() {
+        let kiwi = r#"swl: true
+source:
+  type: web_sdr
+  url: "ws://127.0.0.1:1"
+  rate: 12000
+  freq_hz: 14050000
+  opted_in: true
+  extra_slices:
+    - url: "ws://127.0.0.2:1"
+      center_hz: 14074000
+      slices: [{name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}]
+slices: [{name: cw, mode: CW, offset_hz: 0, decoder: cw}]"#;
+        for input in [include_str!("../../../examples/m1-file.yaml"), kiwi] {
+            let temp = tempfile::tempdir().unwrap();
+            let config = temp.path().join("receive.yaml");
+            fs::write(&config, input).unwrap();
+            let ready = discovery::tests::stalled_probe(temp.path());
+            let controller = Controller::default().with_offline_reporter(true);
+            let accepted = controller
+                .start(config, None, temp.path().into(), false)
+                .unwrap();
+            wait_until(|| ready.is_file() || controller.status().phase != Phase::Starting);
+            let state = controller.status();
+            let start = Instant::now();
+            let stopping = controller.stop(accepted.session_id);
+            assert_eq!(state.phase, Phase::Starting, "{:?}", state.last_error);
+            assert_eq!(stopping.phase, Phase::Stopping);
+            wait_until(|| !controller.status().phase.active());
+            let state = controller.status();
+            assert_eq!(state.phase, Phase::Idle);
+            assert!(state.last_error.is_none() && state.effective.is_none());
+            assert!(start.elapsed() < Duration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn stop_ends_reporter_eligibility_before_worker_exit() {
+        use tdigi_core::{decoder::Mode, session::SlicePhase};
+
+        let controller = Controller::default()
+            .with_settings_smoke(true)
+            .with_offline_reporter(true);
+        let mut settings = controller.settings_view().settings;
+        settings.station.call = "N1DQ".into();
+        settings.station.grid = "FN42".into();
+        controller.apply_settings(0, settings).unwrap();
+        let mut settings = controller.settings_view().settings;
+        settings.reporting.psk_reporter.enabled = true;
+        controller.apply_settings(1, settings).unwrap();
+
+        // Hold the session in Stopping without racing the supervisor's cleanup.
+        let cancel = Cancel::new();
+        let reporter = {
+            let mut inner = controller.0.lock().unwrap();
+            inner.cancel = Some(cancel.clone());
+            inner.state.session_id = 7;
+            inner.state.phase = Phase::Running;
+            inner.reporter.clone()
+        };
+        let slice = SessionEvent::SliceState(SliceState {
+            receiver_id: "default".into(),
+            session_id: 7,
+            rf_epoch: 0,
+            slice: "ft8".into(),
+            mode: Mode::Ft8,
+            phase: SlicePhase::Capturing,
+            dial_hz: 14_074_000,
+            offset_hz: Some(24_000),
+        });
+        reporter.set_session_live(true);
+        reporter.on_event(&slice);
+        let before = controller.settings_view();
+        assert!(before.reporter.eligible);
+
+        assert_eq!(controller.stop(6).phase, Phase::Running);
+        assert!(!cancel.is_cancelled());
+        assert!(controller.settings_view().reporter.eligible);
+
+        let stopped = controller.stop(7);
+        assert_eq!(stopped.phase, Phase::Stopping);
+        assert!(cancel.is_cancelled());
+        let after = controller.settings_view();
+        assert!(!after.reporter.eligible);
+        assert!(after.reporter.enabled);
+        assert_eq!(
+            after.settings.reporting.psk_reporter,
+            before.settings.reporting.psk_reporter
+        );
+
+        reporter.on_event(&slice);
+        assert!(!reporter.status().eligible);
+        assert_eq!(controller.stop(7).sequence, stopped.sequence);
     }
 
     #[test]
