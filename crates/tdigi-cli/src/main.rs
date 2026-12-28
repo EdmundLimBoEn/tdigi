@@ -44,6 +44,7 @@ struct Cli {
     command: Command,
 }
 
+mod psk_reporter;
 mod radio;
 
 #[derive(Subcommand)]
@@ -230,6 +231,15 @@ struct Live {
     /// Show the preferred format as JSON for a playback device ID or default
     #[arg(long, exclusive = true, value_name = "ID")]
     audio_output_info: Option<String>,
+    #[arg(
+        long,
+        requires = "config",
+        num_args = 2,
+        value_names = ["CALL", "GRID"],
+        action = clap::ArgAction::Set,
+        help = "PSK Reporter will publicly share the receiving site's call, locator and received stations for this run. Match the saved CALL and GRID. For KiwiSDR use the receiver's locator."
+    )]
+    psk_reporter: Option<Vec<String>>,
     #[arg(long, value_enum)]
     source: Option<LiveSource>,
     /// Zero-based TCI receiver (default 0).
@@ -541,7 +551,8 @@ impl Common {
         path: &Path,
         band: Option<tdigi_core::bands::BandPreset>,
         cancel: &Cancel,
-    ) -> Result<Config> {
+        spotting: Option<&[String]>,
+    ) -> Result<(Config, Option<tdigi_core::reporter::Receiver>)> {
         if self.enable_modes.iter().any(|include| {
             self.decoder.disable_modes.iter().any(|exclude| {
                 include.matches((*exclude).into()) || exclude.matches((*include).into())
@@ -563,6 +574,13 @@ impl Common {
                 None
             }
         };
+        if let Some(values) = spotting {
+            let [call, grid] = values else {
+                return Err("--psk-reporter requires CALL and GRID".into());
+            };
+            return Settings::load_for_spotting(path, call, grid, band, cancel, visibility)
+                .map(|(config, receiver)| (config, Some(receiver)));
+        }
         match band {
             Some(preset) => Settings::load_band_session(path, preset, cancel, visibility),
             None if self.enable_modes.is_empty() => {
@@ -570,6 +588,7 @@ impl Common {
             }
             None => load_config_with_mode_overrides_cancellable(path, cancel, visibility),
         }
+        .map(|config| (config, None))
         .map_err(|error| {
             // YAML and filesystem errors can quote private fields or paths.
             if self.show_plan
@@ -1046,17 +1065,21 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         }
         text
     };
+    let mut receiver = None;
     let mut replay_offset = None;
     let jt9 = decoder.jt9().to_owned();
     let (mut config, live, show_plan) = match command {
         M1::ReplayWav(args) => {
             return run_session(
-                console,
                 args.session(console, &cancel),
                 &cancel,
                 "CAT",
-                udp,
-                false,
+                SessionOutput {
+                    console,
+                    udp,
+                    live: false,
+                    reporting: None,
+                },
                 suffix,
             );
         }
@@ -1071,7 +1094,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
                     return Err("--config cannot be combined with --iq, --format, --rate, --center or --start-utc".into());
                 }
                 replay_offset = common.offset;
-                common.load_profile(path, None, &cancel)?
+                common.load_profile(path, None, &cancel, None)?.0
             } else {
                 let source = Source::File {
                     path: required(args.iq, "iq")?,
@@ -1140,7 +1163,10 @@ fn receive(command: M1, console: &Console) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                common.load_profile(path, args.band, &cancel)?
+                let (config, confirmed) =
+                    common.load_profile(path, args.band, &cancel, args.psk_reporter.as_deref())?;
+                receiver = confirmed;
+                config
             } else if args.band.is_some()
                 && matches!(
                     args.source,
@@ -1296,8 +1322,16 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         };
         config.apply_receiver(rate, freq_hz, offset, None)?;
     }
+    let reporting = receiver
+        .map(|identity| {
+            psk_reporter::Reporting::new(console.reporter.clone(), identity, &config.slices)
+        })
+        .transpose()?;
     if show_plan {
         return plan::print(&config);
+    }
+    if let Some(reporting) = &reporting {
+        console.defer_summary(reporting.summary());
     }
     log_source(console, &config.source, config.slices[0].offset_hz)?;
     if config.slices.len() > 1 {
@@ -1335,6 +1369,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     } else {
         tdigi_core::radio::registry::usb_audio::cat_name(&config.source).unwrap_or("CAT")
     };
+    let requested_center = config.source.rate_and_center().1;
     let session = open_receiver(console, &mut config, &jt9, &cancel).and_then(|source| {
         if source.tracks_dial() {
             diagnostic!(
@@ -1351,20 +1386,45 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         if cancel.is_cancelled() {
             return Err(Cancelled.into());
         }
+        if let Some(reporting) = &reporting {
+            reporting.start(source.as_ref(), requested_center, &cancel)?;
+        }
         Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)
     });
-    run_session(console, session, &cancel, cat, udp, live, suffix)
+    run_session(
+        session,
+        &cancel,
+        cat,
+        SessionOutput {
+            console,
+            udp,
+            live,
+            reporting,
+        },
+        suffix,
+    )
+}
+
+struct SessionOutput<'a> {
+    console: &'a Console,
+    udp: Option<tdigi_core::wsjt_udp::broadcast::Config>,
+    live: bool,
+    reporting: Option<psk_reporter::Reporting>,
 }
 
 fn run_session(
-    console: &Console,
     session: Result<Session>,
     cancel: &Cancel,
     cat: &str,
-    udp: Option<tdigi_core::wsjt_udp::broadcast::Config>,
-    live: bool,
+    output: SessionOutput<'_>,
     suffix: impl Fn(&tdigi_core::Decode) -> String,
 ) -> Result<()> {
+    let SessionOutput {
+        console,
+        udp,
+        live,
+        reporting,
+    } = output;
     let stats = match session {
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
@@ -1373,19 +1433,17 @@ fn run_session(
             let progress = session.progress();
             use tdigi_core::session::SessionEvent;
             let output = wsjtx::start(udp, live);
-            let result = session.run_events(
-                cancel,
-                |event| {
-                    output.on_event(&event);
-                    match event {
-                        SessionEvent::BandRetuned(outcome) => {
-                            diagnostic!(console, "{cat}: {} Hz", outcome.info.rf_center_hz)
-                        }
-                        SessionEvent::Diagnostic(diagnostic) => {
-                            diagnostic!(console, "warning: {diagnostic}")
-                        }
-                        SessionEvent::Decode(record)
-                        | SessionEvent::DecodeInEpoch { record, .. } => match record {
+            let result = psk_reporter::run(session, reporting, cancel, |event| {
+                output.on_event(event);
+                match event {
+                    SessionEvent::BandRetuned(outcome) => {
+                        diagnostic!(console, "{cat}: {} Hz", outcome.info.rf_center_hz)
+                    }
+                    SessionEvent::Diagnostic(diagnostic) => {
+                        diagnostic!(console, "warning: {diagnostic}")
+                    }
+                    SessionEvent::Decode(record) | SessionEvent::DecodeInEpoch { record, .. } => {
+                        match record {
                             tdigi_core::session::ReceiveRecord::Digital(decode) => {
                                 if decode.js8.as_ref().is_some_and(|message| !message.complete) {
                                     diagnostic!(
@@ -1396,7 +1454,7 @@ fn run_session(
                                         decode.df_hz
                                     );
                                 }
-                                decoded.line(format_args!("{decode}{}", suffix(&decode)));
+                                decoded.line(format_args!("{decode}{}", suffix(decode)));
                             }
                             tdigi_core::session::ReceiveRecord::Text(record) => {
                                 decoded.line(format_args!(
@@ -1426,12 +1484,12 @@ fn run_session(
                                     record.event.text
                                 ))
                             }
-                        },
-                        _ => {}
+                        }
                     }
-                },
-                None,
-            );
+                    _ => {}
+                }
+                Ok(())
+            });
             let delivery_stats = progress.snapshot();
             for (kind, drops) in [
                 ("CW", delivery_stats.cw_events_dropped),
@@ -1441,30 +1499,24 @@ fn run_session(
             ] {
                 for (slice, count) in drops {
                     if count > 0 {
-                        diagnostic!(
-                            console,
-                            "warning: dropped {count} overloaded live {kind} events on slice {slice}"
-                        );
+                        console.final_message(format_args!("warning: dropped {count} overloaded live {kind} events on slice {slice}"
+                        ));
                     }
                 }
             }
             decoded.finish(wsjtx::finish(output, result))?
         }
     };
-    diagnostic!(
-        console,
+    console.final_message(format_args!(
         "SWL: decoded {} slots, dropped {}, clipped {} samples",
-        stats.slots_decoded,
-        stats.slots_dropped,
-        stats.clipped_samples
-    );
+        stats.slots_decoded, stats.slots_dropped, stats.clipped_samples
+    ));
     for (slice, dropped) in &stats.slots_dropped_by_slice {
         let failed = stats.slots_failed_by_slice[slice];
         if *dropped > 0 || failed > 0 {
-            diagnostic!(
-                console,
+            console.final_message(format_args!(
                 "SWL: slice {slice}: dropped {dropped} queued slots, {failed} decoder failures"
-            );
+            ));
         }
     }
     Ok(())
@@ -1479,14 +1531,16 @@ fn main() -> std::io::Result<ExitCode> {
         }
     );
     let console = Console::new()?;
-    Ok(match run(cli, &console) {
+    let code = match run(cli, &console) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if receiving && error.is::<Cancelled>() => ExitCode::SUCCESS,
         Err(error) => {
-            diagnostic!(console, "tdigi: {error}");
+            console.final_message(format_args!("tdigi: {error}"));
             ExitCode::FAILURE
         }
-    })
+    };
+    console.finish();
+    Ok(code)
 }
 
 #[cfg(test)]
@@ -1659,6 +1713,10 @@ mod tests {
             (&["--channel", "mix", "--iq-swap"][..], "Swap requires"),
             (&["--channel", "left", "--offset", "1500"], "zero offset"),
             (&["--endpoint", "example:1234"], "rtl_tcp options"),
+            (
+                &["--config", "test.yaml", "--psk-reporter", "N1DQ", "FN42"],
+                "cannot be combined",
+            ),
             (&["--config", "test.yaml"], "cannot be combined"),
         ] {
             let Command::M1 { command } = parse(flags).command else {
