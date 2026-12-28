@@ -51,6 +51,11 @@ are recorded per change. GitHub checks can have different results.
 | [#292](https://github.com/EdmundLimBoEn/tdigi/pull/292) | [`18be6503aa28455ca6effb8c778a92aadc6890c8`](https://github.com/EdmundLimBoEn/tdigi/commit/18be6503aa28455ca6effb8c778a92aadc6890c8) | 687¹ | 90 | Eight clean startup stops, six error controls, and no extra queries in four blocked ALSA shutdowns. Main sent 22 extra queries. Hamlib’s dummy rig passed. |
 | [#293](https://github.com/EdmundLimBoEn/tdigi/pull/293) | [`579f02e1b8d1876266b77836bc9ede5be8a31f38`](https://github.com/EdmundLimBoEn/tdigi/commit/579f02e1b8d1876266b77836bc9ede5be8a31f38) | 687¹ | 90 | Sixty operator stops returned the receive summary and sent the right stop command. All 40 disconnect and malformed-frame controls retained their errors. Main failed all 12 stop trials. |
 | [#142](https://github.com/EdmundLimBoEn/tdigi/pull/142) | [`9caba020b76beedcb0c6fef4bc217b97e860812e`](https://github.com/EdmundLimBoEn/tdigi/commit/9caba020b76beedcb0c6fef4bc217b97e860812e) | 690 | 90 | All 96 simulated drop and fallback cases, four failed idle probes and 56 split arrivals passed. On main four delayed OFF replies changed the outcome of the next mode command. |
+| [#294](https://github.com/EdmundLimBoEn/tdigi/pull/294) | [`359e9fa23be7c09aa4355e101ebf26fe733a627c`](https://github.com/EdmundLimBoEn/tdigi/commit/359e9fa23be7c09aa4355e101ebf26fe733a627c) | 688¹ | 90 | Real `jt9` recovered the expected FT4 messages at all 12 read boundaries. Main lost a completed slot or admitted a partial one in five cases. |
+| [#209](https://github.com/EdmundLimBoEn/tdigi/pull/209) | [`834d1b13c28dc67b859af71c4adea1a5012a42b1`](https://github.com/EdmundLimBoEn/tdigi/commit/834d1b13c28dc67b859af71c4adea1a5012a42b1) | 689¹ | 90 | All 132 simulated late-start checks passed, including 72 local rigctld trials. A missed keying deadline kept audio from starting. |
+| [#282](https://github.com/EdmundLimBoEn/tdigi/pull/282) | [`982ec8a0e6a523f69dce47a3300b460533a9d572`](https://github.com/EdmundLimBoEn/tdigi/commit/982ec8a0e6a523f69dce47a3300b460533a9d572) | 690¹ | 90 | All 11 capture tests and 100 delayed CAT trials passed. Main lost a sideband change, a return to the original dial and a terminal mode error. |
+| [#295](https://github.com/EdmundLimBoEn/tdigi/pull/295) | [`19b9f47fd90c4091d9ec4c33aaeb0f304681c132`](https://github.com/EdmundLimBoEn/tdigi/commit/19b9f47fd90c4091d9ec4c33aaeb0f304681c132) | 689¹ | 90 | The 17 CLI and YAML checks passed. Real `jt9` recovered both +22 kHz LSB signals at the expected RF. Fixed USB and mixed-sideband plans kept their limits. |
+| [#220](https://github.com/EdmundLimBoEn/tdigi/pull/220) | [`0a068757aca754586cae216c886dd598f3568978`](https://github.com/EdmundLimBoEn/tdigi/commit/0a068757aca754586cae216c886dd598f3568978) | 687¹ | 90 | All 702 simulated XIT trials passed. Main requested PTT on 683 invalid reports. The updated code refused all 683 and allowed the 17 valid requests. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -735,6 +740,8 @@ connected. The release results in the table are for each PR individually.
 </details>
 
 ### When combining changes
+
+On the radio backend base, three separate decisions affect audio captured during tuning. [#282](https://github.com/EdmundLimBoEn/tdigi/pull/282) keeps a radio update available while the audio consumer is busy. [#294](https://github.com/EdmundLimBoEn/tdigi/pull/294) checks for that update when a read finishes and counts the uncertain period once. [#295](https://github.com/EdmundLimBoEn/tdigi/pull/295) checks that all slices fit on the observed sideband. The current table records their independent runs. A combined check must exercise both a frequency change and a sideband change on the same dial.
 
 Each PR starts on main. The combined tests above overlap and pin specific
 revisions. The [per-PR table](#review-queue) records the independent
@@ -3684,6 +3691,10 @@ An earlier pass does not cover later changes to main.
 - **28 Dec, USB capture loss.** The local #180 candidate `43636c6537217c047c422cd05a7f01506857c00d` passed 75 virtual ALSA trials while a consumer was blocked. All 54 faults affecting selected samples revoked the queued request. All 21 healthy and unused-channel controls retained it. The trials covered left, right, mixed, IQ and swapped IQ capture. Full workspace verification is pending.
 - **28 Dec, receiver stops.** #292 passed four blocked audio shutdown trials and eight startup interruptions. #293 passed 60 operator stops and 40 error controls. The [current table](#current-checks) identifies the exact tested revisions.
 
+- **28 Dec, retune boundaries.** With #294, the last completed 7.5-second FT4 slot survived a CAT change while the next read was blocked. The 12 replay cases put the change just before, on and after the 90,000-sample boundary. They used 120, 1,024 and 2,048-sample reads. Main reported an incorrect set of decodes five times. The scripted source used real `jt9`. The monitor regression also checks the capture count, discarded samples and RF epoch.
+- **28 Dec, stereo IQ.** Main rejected a +22 kHz LSB slice at 48 ksps before consulting the receiver. #295 recovered the expected signal at 14,078,500 Hz on a 14,080,000 Hz dial and at 7,046,000 Hz on a 7,047,500 Hz dial. Both decodes retained a positive 1,500 Hz audio offset. The RF calculation subtracts it on LSB. Fixed USB, a plan requiring two opposing sidebands and an out-of-band offset stayed invalid.
+- **28 Dec, guarded starts.** #209 tested the start deadline with both a simulated controller and loopback rigctld. #220 tested 702 simulated XIT replies and associated release behavior. Main sent 700 key requests to the fake peer, including 683 where effective zero offset was unconfirmed. The candidate allowed only the 17 valid requests. These tests exercise independent branches and never key a physical transmitter.
+
 ## Next
 
-Continue verification on the new main, starting with queued transmit requests, receiver shutdown, audio capture and settings restoration. Keep the checks for real radio hardware separate from simulated results.
+Check capture loss, receiver selection, saved settings, replay and award imports on the radio backend base. Exercise the CAT changes together on simulated sources. Keep physical radio testing separate from the Linux fixture results.
