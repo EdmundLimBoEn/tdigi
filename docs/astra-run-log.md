@@ -68,8 +68,14 @@ are recorded per change. GitHub checks can have different results.
 | [#190](https://github.com/EdmundLimBoEn/tdigi/pull/190) | [`11f9a576fe7edc6af74dd04b0f052421a116387c`](https://github.com/EdmundLimBoEn/tdigi/commit/11f9a576fe7edc6af74dd04b0f052421a116387c) | 689¹ | 90 | Three focused regressions checked private values, unknown keys, nearby YAML, field hints and legacy JSON migration. |
 | [#83](https://github.com/EdmundLimBoEn/tdigi/pull/83) | [`246e7745c2dc6fa693aca9817c2024740f3f4977`](https://github.com/EdmundLimBoEn/tdigi/commit/246e7745c2dc6fa693aca9817c2024740f3f4977) | 693¹ | 90 | All 20 IC-7760 tests passed. Coverage includes mode confirmation on each selected receiver, slow reads, malformed replies and Stop during verification. |
 | [#200](https://github.com/EdmundLimBoEn/tdigi/pull/200) | [`6c5666d8b999ae9f05dcfb6673ef0e72d1260614`](https://github.com/EdmundLimBoEn/tdigi/commit/6c5666d8b999ae9f05dcfb6673ef0e72d1260614) | 690¹ | 90 | Four desktop regressions passed for imported country data, preserving earlier decodes, rejecting incomplete data and retaining the previous file after failure. |
+| [#180](https://github.com/EdmundLimBoEn/tdigi/pull/180) | [`ce5b4d1d5e35ef3900c3fa832cd235e7d46b660f`](https://github.com/EdmundLimBoEn/tdigi/commit/ce5b4d1d5e35ef3900c3fa832cd235e7d46b660f) | 696² | 90 | All 75 virtual ALSA trials passed while the consumer was blocked. The 54 faults affecting captured audio revoked the queued request. The 21 controls retained it. |
+| [#269](https://github.com/EdmundLimBoEn/tdigi/pull/269) | [`2e384c5ba2489cabc2e4640c3561cf6fc4b6c6aa`](https://github.com/EdmundLimBoEn/tdigi/commit/2e384c5ba2489cabc2e4640c3561cf6fc4b6c6aa) | 687¹ | 90 | Eight award-store tests passed, including an explicit DXCC zero, a missing entity field, conflicting updates, and agreement between indexed and scanned status. |
+| [#101](https://github.com/EdmundLimBoEn/tdigi/pull/101) | [`dce92b8f58b9043e5b4c279bc4bc8177fe3d563c`](https://github.com/EdmundLimBoEn/tdigi/commit/dce92b8f58b9043e5b4c279bc4bc8177fe3d563c) | 693¹ | 90 | Five targeted tests covered regular files, opening a FIFO without a writer, read limits and the desktop startup and sync paths. |
+| [#64](https://github.com/EdmundLimBoEn/tdigi/pull/64) | [`6870ab4de1d1b9c06fbff0dcd363d2f31cfdbdbd`](https://github.com/EdmundLimBoEn/tdigi/commit/6870ab4de1d1b9c06fbff0dcd363d2f31cfdbdbd) | 691¹ | 90 | All five input discovery tests passed, including virtual ALSA input inspection, direction, malformed configuration and missing IDs. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
+
+² The workspace test command used the same tdigi-core option plus `--config 'profile.test.package.rustfft.opt-level=3'` for FFTs. Debug assertions remained enabled.
 
 ## Review guide
 
@@ -148,7 +154,18 @@ fixture directory with a trailing `so`.
 
 The refreshed [Arch job for #146](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52208709220/job/161447218970)
 failed as KDE returned HTTP 403 for the Qt WebSockets repository. The
-independent packaging change in #226 covers that source path.
+independent packaging change in #226 covers that source path. The
+[Arch job for #264](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52214071686/job/161464472574)
+also hit the KDE 403. The [AppImage job for #154](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52213883625/job/161463864758)
+hit an HTTP 503 in the runtime package downloader. #230 covers that step.
+
+The [Windows job for #220](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52211580828/job/161456517398)
+passed the standalone decoder checks. The installed desktop smoke then
+reported a missing effective decoder path. The check inspected the path
+before reading the replay status. A failed replay clears the effective
+settings, so this message cannot identify the original error. I reproduced
+the masking with PowerShell 7.5.5 on Linux using both launch and read
+errors. The underlying Windows failure is still unconfirmed.
 
 At 07:47 UTC on 27 December, 72 of the 133 open code PRs from this run
 through #282 had passed their hosted checks. The other 61 showed at
@@ -757,7 +774,24 @@ connected. The release results in the table are for each PR individually.
 
 ### When combining changes
 
-On the radio backend base, three separate decisions affect audio captured during tuning. [#282](https://github.com/EdmundLimBoEn/tdigi/pull/282) keeps a radio update available while the audio consumer is busy. [#294](https://github.com/EdmundLimBoEn/tdigi/pull/294) checks for that update when a read finishes and counts the uncertain period once. [#295](https://github.com/EdmundLimBoEn/tdigi/pull/295) checks that all slices fit on the observed sideband. The current table records their independent runs. A combined check must exercise both a frequency change and a sideband change on the same dial.
+On the radio backend base, three separate decisions affect audio captured during tuning. [#282](https://github.com/EdmundLimBoEn/tdigi/pull/282) keeps a radio update available while the audio consumer is busy. [#294](https://github.com/EdmundLimBoEn/tdigi/pull/294) checks for that update when a read finishes and counts the uncertain period once. [#295](https://github.com/EdmundLimBoEn/tdigi/pull/295) checks that all slices fit on the observed sideband. The [current table](#current-checks) records each independent run.
+
+A local combined build at `61146b7cf30c119e43c0a18cbbc6568e3066e051`
+used the listed #282, #292, #294, #295 and #180 revisions with the
+first-packet change at `0d4a3e9135eaffae298cc24ea929bdf8a996653c`.
+It passed formatting, the non-desktop workspace build, strict workspace
+Clippy and the focused receiver and CLI tests. The fixture runs covered
+eight interruptions during startup, four stops with blocked audio, 12
+FT4 dial or sideband changes near the slot boundary, 17 CLI and YAML
+cases, two LSB frequencies decoded by `jt9` and all 75 ALSA loss trials.
+
+- Keep the pending dial and its loss counter under the same lock. Report
+  any loss on the previous segment before replacing it or returning an
+  error. Stop the CAT worker before shutting down audio. The shutdown
+  fixture in #292 also needs to initialize the loss counter from #180.
+- With #294 and #295 together, retain the observed sideband when rebuilding
+  the slices after a read crosses a retune. Check for the absence of a
+  segment when dating the first USB packet after the #180 change.
 
 Each PR starts on main. The combined tests above overlap and pin specific
 revisions. The [per-PR table](#review-queue) records the independent
@@ -3704,7 +3738,7 @@ An earlier pass does not cover later changes to main.
 - **28 Dec, CI-V timing.** [#291](https://github.com/EdmundLimBoEn/tdigi/pull/291) uses a controlled idle clock while reading from a real serial pseudo-terminal and TCP socket. Delaying return from the empty and nonempty queue probes by 85 ms reproduced four failures on main. All four passed with the fixture change, followed by 30 ordinary runs of both tests. Production deadlines are unchanged.
 - **28 Dec, TCI stop.** On main, interrupting the CLI during reception produced an error exit in 12 of 12 trials. The loopback peer saw the correct stop command. The checks covered idle reception, a stream that had delivered data and a half-duplex pause in both IQ and audio modes. Disconnects and malformed frames were separate failure controls.
 
-- **28 Dec, USB capture loss.** The local #180 candidate `43636c6537217c047c422cd05a7f01506857c00d` passed 75 virtual ALSA trials while a consumer was blocked. All 54 faults affecting selected samples revoked the queued request. All 21 healthy and unused-channel controls retained it. The trials covered left, right, mixed, IQ and swapped IQ capture. Full workspace verification is pending.
+- **28 Dec, USB capture loss.** [#180](https://github.com/EdmundLimBoEn/tdigi/pull/180) at `ce5b4d1d5e35ef3900c3fa832cd235e7d46b660f` passed 75 virtual ALSA trials while a consumer was blocked. All 54 faults affecting selected samples revoked the queued request. All 21 healthy and unused-channel controls retained it. The trials covered left, right, mixed, IQ and swapped IQ capture. All 696 workspace tests selected on Linux passed.
 - **28 Dec, receiver stops.** #292 passed four blocked audio shutdown trials and eight startup interruptions. #293 passed 60 operator stops and 40 error controls. The [current table](#current-checks) identifies the exact tested revisions.
 
 - **28 Dec, retune boundaries.** With #294, the last completed 7.5-second FT4 slot survived a CAT change while the next read was blocked. The 12 replay cases put the change just before, on and after the 90,000-sample boundary. They used 120, 1,024 and 2,048-sample reads. Main reported an incorrect set of decodes five times. The scripted source used real `jt9`. The monitor regression also checks the capture count, discarded samples and RF epoch.
@@ -3716,8 +3750,8 @@ An earlier pass does not cover later changes to main.
 
 - **28 Dec, CI-V and IC-7760.** #141 accepted 62,750 valid address pairs and rejected 2,786 invalid ones. A separate CLI trial on a serial pseudo-terminal verified that the radio client did not query the local controller ID. #83 rechecked mode on the selected receivers, including after delayed reads, and tested Stop and malformed replies.
 - **28 Dec, playback and profile data.** #275 tested a blocked device scan, joined overlapping requests, then returned a fresh selection after recovery. #190 kept field and position hints without printing nearby profile data. #200 tested four country-data import and restart paths, including a rejected update with a previously usable file.
-- **28 Dec, first packet time.** The receiver can learn its sample origin after setup. On main, starting a decoder clock 750 ms before the first packet yielded one complete slot instead of three from 15.25 seconds of aligned FT8 and FT4 input. In separate FT4 runs with real `jt9`, two controls decoded correctly and all four delayed runs lost the second message. Local candidate `5e8e3915be37e9f73a9b54813560a109e617d156` passed both slot tests and all six decoder cases. The delays ranged from 350 ms to one second and blocks from 120 to 4,093 samples.
+- **28 Dec, first packet time.** The receiver can learn its sample origin after setup. On main, starting a decoder clock 750 ms before the first packet yielded one complete slot instead of three from 15.25 seconds of aligned FT8 and FT4 input. In separate FT4 runs with real `jt9`, two controls decoded correctly and all four delayed runs lost the second message. Candidate `0d4a3e9135eaffae298cc24ea929bdf8a996653c` passed the slot tests, the TCI and SmartSDR loopback tests and all six decoder cases. The TCI source now dates the first valid packet after setup or a restart. The delays ranged from 350 ms to one second and blocks from 120 to 4,093 samples.
 
 ## Next
 
-Check capture loss, receiver selection, saved settings, replay and award imports on the radio backend base. Exercise the CAT changes together on simulated sources. Keep physical radio testing separate from the Linux fixture results.
+Continue checking receiver selection, saved settings, replay and award imports on the radio backend base. Verify failed and successful desktop replay reports and check the radio startup and retune paths on loopback. Keep physical radio testing separate from the Linux fixture results.
