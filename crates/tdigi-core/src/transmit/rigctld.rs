@@ -117,6 +117,25 @@ impl RigctldPtt {
             && Self::read_line(socket, deadline)? == b"RPRT 0")
     }
 
+    fn transmit_offset_clear(socket: &mut TcpStream, deadline: Instant) -> Result<bool> {
+        // XIT activation and its stored Hz value are independent. Some backends
+        // expose only the value, which is sufficient when it is exactly zero.
+        Self::request(socket, b"+u XIT\n", deadline)?;
+        if Self::read_line(socket, deadline)? != b"get_func: XIT" {
+            return Ok(false);
+        }
+        match Self::read_line(socket, deadline)?.as_slice() {
+            b"0" => return Ok(Self::read_line(socket, deadline)? == b"RPRT 0"),
+            b"1" if Self::read_line(socket, deadline)? == b"RPRT 0" => {}
+            b"RPRT -1" | b"RPRT -4" | b"RPRT -11" => {}
+            _ => return Ok(false),
+        }
+        Self::request(socket, b"+z\n", deadline)?;
+        Ok(Self::read_line(socket, deadline)? == b"get_xit:"
+            && Self::read_line(socket, deadline)? == b"XIT: 0"
+            && Self::read_line(socket, deadline)? == b"RPRT 0")
+    }
+
     fn known_vfo(vfo: &[u8]) -> bool {
         // Hamlib's rig_strvfo vocabulary excludes truncated names and bare numbers.
         matches!(
@@ -175,7 +194,9 @@ impl PttControl for RigctldPtt {
         }
         let mut socket = TcpStream::connect_timeout(&self.address, remaining(deadline)?)?;
         let request: &[u8] = if let Some(expected) = self.expected_dial {
-            if !Self::at_dial(&mut socket, expected, deadline)? {
+            if !Self::at_dial(&mut socket, expected, deadline)?
+                || !Self::transmit_offset_clear(&mut socket, deadline)?
+            {
                 return Err(crate::transmit::text::BAND_UNAVAILABLE.into());
             }
             b"+T 1\n"
@@ -210,6 +231,7 @@ mod tests {
 
     const SPLIT_OFF: &[u8] = b"get_split_vfo:\nSplit: 0\nTX VFO: VFOB\nRPRT 0\n";
     const ON_DIAL: &[u8] = b"get_freq:\nFrequency: 14074000\nRPRT 0\n";
+    const XIT_OFF: &[u8] = b"get_func: XIT\n0\nRPRT 0\n";
     const KEYED: &[u8] = b"set_ptt: 1\nRPRT 0\n";
 
     fn accept_connection(listener: &TcpListener) -> TcpStream {
@@ -246,6 +268,17 @@ mod tests {
         key_reply: &'static [u8],
         timeout: Duration,
     ) -> (Result<()>, Vec<String>) {
+        check_guarded_ptt(split, frequency, XIT_OFF, None, key_reply, timeout)
+    }
+
+    fn check_guarded_ptt(
+        split: impl Fn(&mut TcpStream) + Send + 'static,
+        frequency: &'static [u8],
+        active: &'static [u8],
+        offset: Option<&'static [u8]>,
+        key_reply: &'static [u8],
+        timeout: Duration,
+    ) -> (Result<()>, Vec<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let ptt = RigctldPtt::for_dial(listener.local_addr().unwrap(), 14_074_000).unwrap();
         let server = thread::spawn(move || {
@@ -265,6 +298,14 @@ mod tests {
                     match (index, line.as_str()) {
                         (0, "+s\n") => split(&mut socket),
                         (0, "+f\n") => socket.write_all(frequency).unwrap(),
+                        (0, "+u XIT\n") => socket.write_all(active).unwrap(),
+                        (0, "+z\n") => {
+                            let reply = offset.expect("unexpected XIT offset query");
+                            socket.write_all(reply).unwrap();
+                            if !reply.ends_with(b"\n") {
+                                let _ = socket.shutdown(std::net::Shutdown::Write);
+                            }
+                        }
                         (0, "+T 1\n") => socket.write_all(key_reply).unwrap(),
                         (1, "T 0\n") => socket.write_all(b"RPRT 0\n").unwrap(),
                         _ => panic!("unexpected command {index} {line:?}"),
@@ -296,7 +337,91 @@ mod tests {
                 Duration::from_secs(2),
             );
             result.unwrap();
-            assert_eq!(commands, ["+s\n", "+f\n", "+T 1\n", "T 0\n"]);
+            assert_eq!(commands, ["+s\n", "+f\n", "+u XIT\n", "+T 1\n", "T 0\n"]);
+        }
+    }
+
+    #[test]
+    fn guarded_ptt_requires_no_effective_transmit_offset() {
+        const ON: &[u8] = b"get_func: XIT\n1\nRPRT 0\n";
+        const ZERO: &[u8] = b"get_xit:\nXIT: 0\nRPRT 0\n";
+        type Case = (&'static [u8], Option<&'static [u8]>, bool);
+        let cases: &[Case] = &[
+            (ON, Some(b"get_xit:\nXIT: 1500\nRPRT 0\n"), false),
+            (
+                b"get_func: XIT\r\n1\r\nRPRT 0\r\n",
+                Some(b"get_xit:\r\nXIT: -1\r\nRPRT 0\r\n"),
+                false,
+            ),
+            (ON, Some(b"get_xit:\r\nXIT: 0\r\nRPRT 0\r\n"), true),
+            (b"get_func: XIT\r\n0\r\nRPRT 0\r\n", None, true),
+            (b"get_func: XIT\nRPRT -1\n", Some(ZERO), true),
+            (b"get_func: XIT\nRPRT -4\n", Some(ZERO), true),
+            (b"get_func: XIT\nRPRT -11\n", Some(ZERO), true),
+            (
+                b"get_func: XIT\nRPRT -11\n",
+                Some(b"get_xit:\nXIT: 1500\nRPRT 0\n"),
+                false,
+            ),
+            (
+                b"get_func: XIT\nRPRT -4\n",
+                Some(b"get_xit:\nXIT: 42\nRPRT 0\n"),
+                false,
+            ),
+            (
+                b"get_func: XIT\nRPRT -1\n",
+                Some(b"get_xit:\nRPRT -11\n"),
+                false,
+            ),
+            (b"get_func: XIT\nRPRT -9\n", None, false),
+            (b"get_func: XIT\nRPRT 0\n", None, false),
+            (b"get_func: XIT\n2\nRPRT 0\n", None, false),
+            (b"get_func: XIT\n0 \nRPRT 0\n", None, false),
+            (b"get_func: RIT\n0\nRPRT 0\n", None, false),
+            (b"get_func: XIT\n0\nRPRT -9\n", None, false),
+            (b"get_func: XIT\n1\nRPRT -4\n", None, false),
+            (ON, Some(b"get_xit:\nRPRT 0\n"), false),
+            (ON, Some(b"get_xit:\nXIT: 0\0\nRPRT 0\n"), false),
+            (ON, Some(b"get_xit:\nXIT: 0"), false),
+            (ON, Some(b"get_xit:\nXIT: 00\nRPRT 0\n"), false),
+            (ON, Some(b"get_xit:\nXIT: 0.0\nRPRT 0\n"), false),
+            (ON, Some(b""), false),
+            (ON, Some(b"get_rit:\nXIT: 0\nRPRT 0\n"), false),
+            (ON, Some(b"get_xit:\nRIT: 0\nRPRT 0\n"), false),
+            (ON, Some(b"get_xit:\nXIT: 0\nRPRT -9\n"), false),
+        ];
+        for &(active, offset, allowed) in cases {
+            let (result, commands) = check_guarded_ptt(
+                |socket| socket.write_all(SPLIT_OFF).unwrap(),
+                ON_DIAL,
+                active,
+                offset,
+                KEYED,
+                Duration::from_secs(2),
+            );
+            let mut expected = vec!["+s\n", "+f\n", "+u XIT\n"];
+            if offset.is_some() {
+                expected.push("+z\n");
+            }
+            if allowed {
+                expected.push("+T 1\n");
+            }
+            expected.push("T 0\n");
+            assert_eq!(commands, expected, "{active:?}, {offset:?}");
+            if allowed {
+                result.unwrap();
+            } else {
+                let reason = if offset.is_some_and(|reply| !reply.ends_with(b"\n")) {
+                    "PTT control closed during reply"
+                } else {
+                    crate::transmit::text::BAND_UNAVAILABLE
+                };
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    reason,
+                    "{active:?}, {offset:?}"
+                );
+            }
         }
     }
 
@@ -376,7 +501,7 @@ mod tests {
                 Duration::from_secs(2),
             );
             assert!(result.is_err());
-            assert_eq!(commands, ["+s\n", "+f\n", "+T 1\n", "T 0\n"]);
+            assert_eq!(commands, ["+s\n", "+f\n", "+u XIT\n", "+T 1\n", "T 0\n"]);
         }
     }
 

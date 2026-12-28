@@ -19,9 +19,10 @@ cargo test -p tdigi-core radio::rigctld::tests::hamlib_dummy_supports_frequency_
 The desktop uses `RigctldPtt::for_dial`. It requires Hamlib's
 [Extended Response Protocol](https://manpages.debian.org/trixie/libhamlib-utils/rigctld.1.en.html#Extended_Response_Protocol)
 with the default newline separator and no `--vfo`. The split query
-(`+s`), frequency query (`+f`) and PTT request (`+T 1`) share one
-connection and one deadline. Each reply must carry the right command
-name, labeled values and a successful final status.
+(`+s`), frequency query (`+f`), XIT checks and PTT request (`+T 1`) share
+one connection and one deadline. TDIGI checks the command name, field
+labels and final status. Only the XIT function query allows the specific
+error responses described below.
 
 TDIGI requires split off, a recognized TX VFO name and the expected
 frequency in Hz. A missing field, wrong command or timeout stops the
@@ -36,6 +37,25 @@ without a physical radio.
 ```sh
 cargo test --locked -p tdigi-core --lib transmit::rigctld::tests::real_rigctld_dummy_reports_key_and_release -- --ignored --exact
 ```
+
+## Transmit offset check
+
+Before requesting PTT, TDIGI also checks that the radio reports no
+effective transmit offset. A transmitter can shift its output while
+leaving the displayed dial unchanged. The [Hamlib protocol](https://manpages.debian.org/trixie/libhamlib-utils/rigctld.1.en.html#Z,_set_xit_'XIT')
+reports XIT activation and the stored offset separately.
+
+An explicit XIT off (`+u XIT` returns `0`) permits a stored nonzero offset.
+If XIT is active or the backend rejects the function query as invalid
+(`RPRT -1`), unimplemented (`RPRT -4`) or unavailable (`RPRT -11`),
+the offset read (`+z`) must return zero.
+Other errors stop the check. Drivers that cannot confirm either condition
+will block guarded PTT, including some radios without XIT. TDIGI does not
+change the operator's XIT settings.
+
+These are separate daemon readings. Caching or a subsequent setting
+change can make them stale. The queries share the key deadline. Release
+and the low-level `RigctldPtt::new` interface do not depend on XIT readback.
 
 Hamlib's [rigctld protocol documentation](https://hamlib.sourceforge.net/html/rigctld.1.html) describes the wire commands and supported daemon options. The adapter speaks that protocol and does not link or bundle Hamlib. Hamlib is LGPL-2.1-or-later; distribution of the daemon or its libraries has separate licence requirements. The daemon has no built-in authentication. Keep it on a trusted interface or use a secured tunnel.
 
