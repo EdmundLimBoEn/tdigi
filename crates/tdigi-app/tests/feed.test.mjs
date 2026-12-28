@@ -200,6 +200,54 @@ for (const [phase, slicePhase] of [["running", "gap"], ["running", "captureEnded
   assert.equal(ft8.body.children[0].children.at(-1).textContent, record.message);
 }
 
+{
+  const primary = { ...state.sessionRequested.slices[0], name: "kiwi1-ft8" };
+  const sibling = { ...state.sessionRequested.slices[1], name: "kiwi2-ft4" };
+  const plan = { ...state.sessionRequested, source: "webSdr", slices: [primary, sibling] };
+  const connected = { id: 0, phase: "connected", attempt: 1 };
+  const capture = { slice: primary.name, dialHz: primary.dialHz, phase: "capturing",
+    receiverId: "kiwi1", sessionId: state.sessionId, rfEpoch: 1 };
+  const records = [{ ...record, slice: primary.name }];
+  const renderKiwi = (status, live, active) => {
+    feed.render(records, { ...state, sessionRequested: plan,
+      kiwiSlices: { 0: status, 1: { ...connected, id: 1 } },
+      sliceStates: { [primary.name]: live,
+        [sibling.name]: { ...capture, slice: sibling.name, dialHz: sibling.dialHz, receiverId: "kiwi2" } }
+    });
+    assert.equal(ft8.pane.dataset.active, String(active));
+    assert.equal(ft4.pane.dataset.active, "true");
+    assert.equal(ft8.body.children[0].children.at(-1).textContent, record.message);
+  };
+
+  const reconnected = { ...connected, attempt: 2 };
+  const fresh = { ...capture, rfEpoch: 2 };
+  feed.render(records, { ...state, sessionRequested: plan, kiwiSlices: {}, sliceStates: { [primary.name]: capture } });
+  assert.equal(ft8.pane.dataset.active, "false");
+  renderKiwi(connected, capture, true);
+  // The UI can miss Dropped and see only a new connection attempt on the same dial.
+  renderKiwi(reconnected, capture, false);
+  renderKiwi(reconnected, fresh, true);
+  renderKiwi(reconnected, capture, false);
+  renderKiwi(reconnected, fresh, true);
+  renderKiwi({ ...reconnected, phase: "dropped" }, fresh, false);
+  renderKiwi(undefined, fresh, false);
+  renderKiwi({ ...connected, id: 1 }, capture, false);
+  // Capture can also reach the UI before the matching connection status.
+  renderKiwi(connected, fresh, false);
+  renderKiwi(reconnected, fresh, true);
+  renderKiwi(connected, { ...capture, sessionId: 0 }, false);
+  renderKiwi(connected, { ...capture, receiverId: "default" }, false);
+  renderKiwi(connected, { ...capture, receiverId: "kiwi2" }, false);
+  renderKiwi(connected, { ...capture, slice: sibling.name }, false);
+  renderKiwi(connected, { ...capture, dialHz: primary.dialHz + 1 }, false);
+
+  for (const source of ["webSdr", "soapy"]) {
+    feed.render(records, { ...state, sessionRequested: { ...plan, source, slices: [primary] },
+      kiwiSlices: {}, sliceStates: { [primary.name]: { ...capture, receiverId: "default", sessionId: 0, rfEpoch: 0 } } });
+    assert.equal(ft8.pane.dataset.active, "true");
+  }
+}
+
 const js8 = feed.panels.get("js8");
 const js8State = { ...state, sliceStates: {js8: {phase: "capturing"}},
   sessionRequested: { ...state.sessionRequested, slices: [
