@@ -998,7 +998,9 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.mode_config` | `the argument '--mode <MODE>' cannot be used with '--config <CONFIG>'` | YAML already defines the slices. |
 | `cli.mode_repeat` | `the argument '--mode <MODE>' cannot be used multiple times` | Direct commands accept one mode. |
 | `cli.mode_offset` | `the following required arguments were not provided:` `--offset <OFFSET>` | Missing dial offset for an explicit mode. |
-| `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
+| `cli.dx_info` | `--dx-info` | Append DX fields to digital decodes using bundled or local Big CTY data |
+| `cli.cty_dat` | `--cty-dat <FILE>` | Use a local Big CTY DAT file with --cty-csv and --dx-info |
+| `cli.cty_csv` | `--cty-csv <FILE>` | Use the matching Big CTY CSV file with --cty-dat and --dx-info |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |
 
@@ -1103,3 +1105,24 @@ Working English for the USB audio picker, Audio settings, live status and single
 | CAT errors | CI-V model mismatch. Check the radio preset. · Invalid CAT reply. Check the port, baud rate and radio preset. · Select USB, LSB or a supported data sideband on the radio. · Unexpected CAT traffic. Disable automatic updates on the radio. · CAT response timed out. |
 | Keying guard | Check IC-705 dial, simplex, USB-D, USB modulation and 3-minute timeout. |
 | CLI | Native CAT preset: ic705, ic7300, ic7610, ic9700, ic905, ftdx10, ftdx101, ft710, ts890s, ts990s, k4, kx3 · Serial port for native CAT. Disable RTS/DTR keying before connecting · Two hexadecimal digits, overriding the Icom preset address · Use two hexadecimal digits. · Unknown radio preset. · USB audio {rate} Hz, native CAT, offset={offset} Hz · CAT: {dial} Hz {sideband} · CAT: {dial} Hz |
+
+### Local Big CTY diagnostics for CLI live and replay
+
+Clap lists the missing flags in its standard required-argument diagnostic
+when either country file is supplied without its partner or `--dx-info`.
+The read errors include the operating system or UTF-8 error, or one of the
+file checks below. Parser errors use the existing core wording.
+
+| Key | English text | Context |
+| --- | --- | --- |
+| `cli.cty_dat_read` | Cannot read Big CTY DAT file ({e}) | Reading the DAT path. |
+| `cli.cty_csv_read` | Cannot read Big CTY CSV file ({e}) | Reading the CSV path. |
+| `cli.cty_file_type` | not a regular file | Directory, pipe or device. |
+| `cli.cty_size` | Big CTY file exceeds 5,000,000 bytes | Applies independently to each file. |
+| `cli.cty_count` | Big CTY requires at least 300 entities | Incomplete country list. |
+| `cli.cty_header_size` | Big CTY country header exceeds 512 bytes | Long DAT record header. |
+| `cli.cty_mismatch` | CTY files do not match | Missing CSV prefix. |
+| `cli.cty_csv_format` | `invalid CTY CSV`, `invalid CTY DXCC code` | CSV rows. |
+| `cli.cty_header` | `invalid CTY entity header`, `empty CTY entity prefix`, `incomplete CTY file` | DAT structure. |
+| `cli.cty_location` | `invalid CTY zone`, `invalid CTY continent`, `invalid CTY latitude`, `invalid CTY longitude`, `invalid CTY coordinates` | DAT location fields. |
+| `cli.cty_alias` | `invalid CTY alias`, `invalid CTY override`, `unterminated CTY override` | DAT aliases. |
