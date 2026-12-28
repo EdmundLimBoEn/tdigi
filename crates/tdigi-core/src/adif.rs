@@ -91,23 +91,29 @@ fn to_qso(fields: &HashMap<String, String>, countries: &CountryFile) -> crate::R
         Some(band) => band.clone(),
         None => band_from_frequency(&required("FREQ")?)
             .ok_or("unknown ADIF frequency band")?
-            .to_string(),
+            .to_ascii_uppercase(),
     };
+    // ADIF III.B.15 retains V (verified) for imports from older logs.
     let confirmed = ["QSL_RCVD", "LOTW_QSL_RCVD", "DCL_QSL_RCVD"]
         .iter()
         .any(|key| {
             fields
                 .get(*key)
-                .is_some_and(|v| v.eq_ignore_ascii_case("Y"))
+                .is_some_and(|v| v.eq_ignore_ascii_case("Y") || v.eq_ignore_ascii_case("V"))
         });
-    Ok(Qso {
+    let qso = Qso {
         call,
         date: required("QSO_DATE")?,
         time: required("TIME_ON")?,
         band,
         mode,
         dxcc,
-        confirmed,
+        // APP_QRZLOG_QSLDATE records the first confirmation date. The status
+        // field tells us whether the QRZ contact is currently confirmed.
+        confirmed: confirmed
+            || fields
+                .get("APP_QRZLOG_STATUS")
+                .is_some_and(|status| status.eq_ignore_ascii_case("C")),
         state: fields.get("STATE").cloned(),
         cq_zone: fields
             .get("CQZ")
@@ -115,7 +121,9 @@ fn to_qso(fields: &HashMap<String, String>, countries: &CountryFile) -> crate::R
             .map(|s| s.parse())
             .transpose()?,
         grid: fields.get("GRIDSQUARE").cloned(),
-    })
+    };
+    qso.validate_timestamp()?;
+    Ok(qso)
 }
 
 /// ADI header as WSJT-X writes it before a Logged ADIF record.
@@ -165,28 +173,36 @@ const BANDS: &[(&str, u64, u64)] = &[
 
 fn band_from_frequency(value: &str) -> Option<&'static str> {
     let mhz = value.parse::<f64>().ok()?;
-    [
-        ("160M", 1.8, 2.0),
-        ("80M", 3.5, 4.0),
-        ("60M", 5.0, 5.5),
-        ("40M", 7.0, 7.3),
-        ("30M", 10.1, 10.15),
-        ("20M", 14.0, 14.35),
-        ("17M", 18.068, 18.168),
-        ("15M", 21.0, 21.45),
-        ("12M", 24.89, 24.99),
-        ("10M", 28.0, 29.7),
-        ("6M", 50.0, 54.0),
-        ("2M", 144.0, 148.0),
-    ]
-    .into_iter()
-    .find_map(|(band, low, high)| (mhz >= low && mhz <= high).then_some(band))
+    BANDS.iter().find_map(|&(band, low, high)| {
+        let range = low as f64 / 1_000_000.0..=high as f64 / 1_000_000.0;
+        range.contains(&mhz).then_some(band)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::awards::AwardStore;
+
+    #[test]
+    fn frequency_only_import_uses_adif_band_edges() {
+        let countries = CountryFile::bundled();
+        let import = |mhz: &str| {
+            let input = format!(
+                "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<FREQ:8>{mhz}<MODE:3>FT8<EOR>"
+            );
+            parse(&input, &countries)
+        };
+        for mhz in ["5.059999", "5.450001"] {
+            assert!(
+                import(mhz).is_err(),
+                "use the shared ADIF limits: {mhz} MHz is outside 60m"
+            );
+        }
+        for mhz in ["5.060000", "5.450000"] {
+            assert_eq!(import(mhz).unwrap()[0].band, "60M");
+        }
+    }
 
     #[test]
     fn import_respects_lengths_submode_and_explicit_entity() {
@@ -199,6 +215,48 @@ mod tests {
         assert!(!store.status(381, "20M", "FT8").entity_worked);
     }
 
+    const W1AW_FT8: &str = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8";
+
+    #[test]
+    fn qrz_confirmation_upgrades_one_imported_contact() {
+        let countries = CountryFile::bundled();
+        let mut store = AwardStore::default();
+        for (status, confirmed) in [("N", false), ("C", true)] {
+            let input = format!("{W1AW_FT8}<QSL_RCVD:1>N<APP_QRZLOG_STATUS:1>{status}<EOR>");
+            store.merge(parse(&input, &countries).unwrap()).unwrap();
+            let award = store.status(291, "20M", "FT8");
+            assert!(award.band_mode_worked);
+            assert_eq!(award.band_mode_confirmed, confirmed);
+            assert_eq!(store.qsos().count(), 1);
+        }
+    }
+
+    #[test]
+    fn qrz_status_and_standard_qsl_can_each_confirm_a_contact() {
+        let countries = CountryFile::bundled();
+        let metadata = "<APP_QRZLOG_LOGID:2>42<APP_QRZLOG_QSLDATE:8>20261210";
+        for (fields, confirmed) in [
+            ("", false),
+            ("<APP_QRZLOG_STATUS:1>A", false),
+            ("<APP_QRZLOG_STATUS:1>N", false),
+            ("<APP_QRZLOG_STATUS:1>2", false),
+            ("<APP_QRZLOG_STATUS:1>S", false),
+            ("<APP_QRZLOG_STATUS:1>R", false),
+            ("<APP_QRZLOG_STATUS:0>", false),
+            ("<APP_QRZLOG_STATUS:1>Y", false),
+            ("<APP_QRZLOG_STATUS:2>CC", false),
+            ("<app_qrzlog_status:1>c", true),
+            ("<APP_QRZLOG_STATUS:1>N<QSL_RCVD:1>Y", true),
+            ("<APP_QRZLOG_STATUS:1>N<LOTW_QSL_RCVD:1>Y", true),
+            ("<APP_QRZLOG_STATUS:1>N<DCL_QSL_RCVD:1>Y", true),
+        ] {
+            let input = format!("{W1AW_FT8}{metadata}{fields}<EOR>");
+            let rows = parse_records(&input, &countries).unwrap();
+            assert_eq!(rows[0].qrz_log_id, Some(42));
+            assert_eq!(rows[0].qso.confirmed, confirmed, "{fields}");
+        }
+    }
+
     #[test]
     fn rejects_incomplete_and_length_corrupted_records() {
         let countries = CountryFile::bundled();
@@ -209,6 +267,49 @@ mod tests {
             "<CALL:1>é<EOR>",
         ] {
             assert!(parse(input, &countries).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn imported_utc_must_exist_and_keep_its_reported_precision() {
+        let countries = CountryFile::bundled();
+        let record = |date: &str, clock: &str| {
+            format!(
+                "<CALL:4>W1AW<QSO_DATE:{}>{date}<TIME_ON:{}>{clock}<BAND:3>20M<MODE:3>FT8<EOR>",
+                date.len(),
+                clock.len()
+            )
+        };
+        let valid = record("20000229", "235959") + &record("19300101", "0000");
+        let contacts = parse(&valid, &countries).unwrap();
+        assert_eq!(contacts.len(), 2);
+        assert_eq!(contacts[0].date, "20000229");
+        assert_eq!(contacts[0].time, "235959");
+        assert_eq!(contacts[1].time, "0000");
+        for date in [
+            "19291231",
+            "20230001",
+            "20230229",
+            "21000229",
+            "20260431",
+            "20261301",
+            "20261200",
+            "2026121",
+            "202612010",
+            "2026-101",
+        ] {
+            assert!(
+                parse_records(&(valid.clone() + &record(date, "1234")), &countries).is_err(),
+                "{date}"
+            );
+        }
+        for clock in [
+            "0", "120", "12000", "2400", "1260", "235960", "1200000", "12:3",
+        ] {
+            assert!(
+                parse(&record("20261201", clock), &countries).is_err(),
+                "{clock}"
+            );
         }
     }
 
@@ -238,6 +339,31 @@ mod tests {
                 bytes[index] = (seed >> 24) as u8;
             }
             let _ = parse(&String::from_utf8_lossy(&bytes), &countries);
+        }
+    }
+
+    #[test]
+    fn verified_cards_upgrade_worked_contacts_on_import() {
+        let countries = CountryFile::bundled();
+        let contact = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8";
+        for confirmation in [
+            "<QSL_RCVD:1:E>V",
+            "<QSL_RCVD:1>N<lotw_qsl_rcvd:1>v",
+            "<DCL_QSL_RCVD:1>V",
+        ] {
+            let mut store = AwardStore::default();
+            let pending = format!("{contact}<QSL_RCVD:1>R<LOTW_QSL_RCVD:1>I<EOR>");
+            store.merge(parse(&pending, &countries).unwrap()).unwrap();
+            let status = store.status(291, "20M", "FT8");
+            assert!(status.band_mode_worked && !status.entity_confirmed);
+
+            let verified = format!("{contact}{confirmation}<EOR>");
+            store.merge(parse(&verified, &countries).unwrap()).unwrap();
+            assert!(
+                store.status(291, "20M", "FT8").band_mode_confirmed,
+                "{confirmation}"
+            );
+            assert!(!store.status(291, "20M", "FT4").band_mode_confirmed);
         }
     }
 }

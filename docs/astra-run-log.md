@@ -4,11 +4,46 @@ Started 16 December 2026 UTC on edserve. The starting point was `origin/main` at
 `7a47238`. Each outcome has its own review branch. This branch carries only the log.
 I have not merged any PR, made any releases, created tags, deployed or transmitted.
 
-**Main changed on 27 December.** Separate review activity folded in #277,
-then #52, #53, #54 and other changes. The table records verification on the
-listed base for each branch. Use GitHub for the current review state. The
-pairwise comparisons through #279 describe the branches before that change.
-Follow [the log PR](https://github.com/EdmundLimBoEn/tdigi/pull/51) for updates.
+## Verification on 28 December
+
+The radio backend PRs #283 through #289 are in
+[main at e0bbd5cc](https://github.com/EdmundLimBoEn/tdigi/commit/e0bbd5ccfeb6c7b37f1f0c4ba9263b17e880df68).
+The starting inventory had 133 open Astra code PRs. Of those, **31 applied
+cleanly, 5 conflicted only in documentation and 97 conflicted in code**.
+Thirty-four conflicts touched the CLI entry point. The initial GitHub checks
+showed 70 passing branches and 63 with failures. These counts exclude this
+log and other contributors’ branches.
+
+The results below refer to the listed commits on
+`e0bbd5ccfeb6c7b37f1f0c4ba9263b17e880df68`. Earlier counts in the
+[review queue](#review-queue) and the combination notes describe their
+original bases. The tests use local fixtures, simulated transports and
+virtual audio devices. No physical radio or RF path was tested.
+
+### Current checks
+
+Each refreshed code branch gets its own clean checkout state and a Cargo
+target directory private to that checkout. The commands below run with
+Rust 1.100.1, two Cargo jobs, debug symbols disabled for the development
+and test profiles, and the installed `jt9` and `ft8sim` helpers.
+
+```sh
+git diff --check e0bbd5ccfeb6c7b37f1f0c4ba9263b17e880df68
+cargo fmt --all --check
+cargo build --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+node --experimental-default-type=module --test crates/tdigi-app/tests/*.test.mjs
+cargo clippy --locked --workspace --all-targets --features custom-protocol,soapy -- -D warnings
+```
+
+The table records fresh local passes only. Extra checks and limitations
+are recorded per change. GitHub checks can have different results.
+
+| PR | Tested commit | Rust | Node | Reproduction or direct check |
+| --- | --- | ---: | ---: | --- |
+| Main | [`e0bbd5ccfeb6c7b37f1f0c4ba9263b17e880df68`](https://github.com/EdmundLimBoEn/tdigi/commit/e0bbd5ccfeb6c7b37f1f0c4ba9263b17e880df68) | 686 | 90 | Radio backends #283 through #289. The workspace passed with 19 ignored tests. |
+| [#245](https://github.com/EdmundLimBoEn/tdigi/pull/245) | [`0ac9087aad833e34fb51d408526712558ae4e553`](https://github.com/EdmundLimBoEn/tdigi/commit/0ac9087aad833e34fb51d408526712558ae4e553) | 686 | 90 | With a directory ending in `so`, the original loader missed `brokenSupport.so`. The forced-suffix diagnostics and native SoapySDR receiver contract passed. |
 
 ## Review guide
 
@@ -17,7 +52,7 @@ at `442c5b37` and [#54, the stalled-worker regression](https://github.com/Edmund
 at `285f6097`. The IC-705 tests used simulated CI-V traffic. Physical USB,
 firmware, audio and transmission remain unverified.
 
-For the current base, start with #280 and the three transmit checks
+Start with [current checks](#current-checks) and the three transmit checks
 #209, #220 and #222. The [verification table](#review-queue)
 lists local results by PR number. Pick an area below, then check the
 [combination notes](#when-combining-changes) for interactions that can
@@ -25,10 +60,10 @@ survive a clean Git diff. See [next](#next) for work in progress.
 
 If review time is short, these groups have the clearest interactions.
 
-- **Repeatable tests.** #280 limits the ALSA test launcher to Linux,
-  where its child runs. #245 keeps a random directory name ending in
-  `so` from being mistaken for a plugin. Both problems recur on other
-  branches. See [hosted checks](#hosted-checks) for examples.
+- **Repeatable tests.** Main now limits both ALSA launchers to Linux.
+  #280 keeps the entire ALSA family together, including the last ignored
+  Linux child. #245 keeps directory names ending in `so` from being
+  mistaken for plugin files. See [hosted checks](#hosted-checks).
 - **Transmit checks.** #177 checks the operator’s selection, #180
   cancels a queued request on capture loss and #209 checks the start
   window. #220 and #222 verify the transmit dial immediately before
@@ -53,6 +88,15 @@ and pin the exact revisions tested.
 | Logs, awards and reporting | [#58](https://github.com/EdmundLimBoEn/tdigi/pull/58), [#62](https://github.com/EdmundLimBoEn/tdigi/pull/62), [#69](https://github.com/EdmundLimBoEn/tdigi/pull/69), [#82](https://github.com/EdmundLimBoEn/tdigi/pull/82), [#84](https://github.com/EdmundLimBoEn/tdigi/pull/84), [#89](https://github.com/EdmundLimBoEn/tdigi/pull/89), [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93), [#104](https://github.com/EdmundLimBoEn/tdigi/pull/104), [#107](https://github.com/EdmundLimBoEn/tdigi/pull/107), [#109](https://github.com/EdmundLimBoEn/tdigi/pull/109), [#114](https://github.com/EdmundLimBoEn/tdigi/pull/114), [#115](https://github.com/EdmundLimBoEn/tdigi/pull/115), [#117](https://github.com/EdmundLimBoEn/tdigi/pull/117), [#120](https://github.com/EdmundLimBoEn/tdigi/pull/120), [#123](https://github.com/EdmundLimBoEn/tdigi/pull/123), [#126](https://github.com/EdmundLimBoEn/tdigi/pull/126), [#127](https://github.com/EdmundLimBoEn/tdigi/pull/127), [#136](https://github.com/EdmundLimBoEn/tdigi/pull/136), [#158](https://github.com/EdmundLimBoEn/tdigi/pull/158), [#162](https://github.com/EdmundLimBoEn/tdigi/pull/162), [#164](https://github.com/EdmundLimBoEn/tdigi/pull/164), [#169](https://github.com/EdmundLimBoEn/tdigi/pull/169), [#170](https://github.com/EdmundLimBoEn/tdigi/pull/170), [#174](https://github.com/EdmundLimBoEn/tdigi/pull/174), [#184](https://github.com/EdmundLimBoEn/tdigi/pull/184), [#188](https://github.com/EdmundLimBoEn/tdigi/pull/188), [#192](https://github.com/EdmundLimBoEn/tdigi/pull/192), [#193](https://github.com/EdmundLimBoEn/tdigi/pull/193), [#195](https://github.com/EdmundLimBoEn/tdigi/pull/195), [#198](https://github.com/EdmundLimBoEn/tdigi/pull/198), [#200](https://github.com/EdmundLimBoEn/tdigi/pull/200), [#206](https://github.com/EdmundLimBoEn/tdigi/pull/206), [#215](https://github.com/EdmundLimBoEn/tdigi/pull/215), [#217](https://github.com/EdmundLimBoEn/tdigi/pull/217), [#234](https://github.com/EdmundLimBoEn/tdigi/pull/234), [#259](https://github.com/EdmundLimBoEn/tdigi/pull/259), [#260](https://github.com/EdmundLimBoEn/tdigi/pull/260), [#267](https://github.com/EdmundLimBoEn/tdigi/pull/267), [#269](https://github.com/EdmundLimBoEn/tdigi/pull/269), [#273](https://github.com/EdmundLimBoEn/tdigi/pull/273), [#276](https://github.com/EdmundLimBoEn/tdigi/pull/276), [#278](https://github.com/EdmundLimBoEn/tdigi/pull/278), [#279](https://github.com/EdmundLimBoEn/tdigi/pull/279) |
 
 ### Hosted checks
+
+On 28 December, the previous [Windows](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52078656215/job/161029902647)
+and [macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52078656208/job/161029902163)
+failures on #137 both reached `alsa_null_output_contracts`. Main already
+gated that launcher in `1b4768fb`. The [AppImage job on #245](https://github.com/EdmundLimBoEn/tdigi/actions/runs/51948430189/job/160614607127)
+failed downloading WS source after HTTP 503 responses. Reproducing the
+actual SoapySDR defect separately on this base required only naming the
+fixture directory with a trailing `so`.
+
 
 At 07:47 UTC on 27 December, 72 of the 133 open code PRs from this run
 through #282 had passed their hosted checks. The other 61 showed at
@@ -3600,6 +3644,9 @@ An earlier pass does not cover later changes to main.
 - **27 Dec, 08:01 UTC, transmit playback.** Refreshed #146 at `a9b7473a` against `4942bdea`. If Stop wins before the first frame and the worker closes the device, no nonexistent waveform needs draining. A zero-valued frame still counts once taken. All 30,000 callback races, 624 debug tests, three release suites, 85 Node tests and strict Clippy passed. No physical sound card or transmitter was used.
 - **27 Dec, 08:02 UTC, CI-V reply ownership.** Updated #137 at `b104bd87` on `4942bdea`. Kept payload validation inside the active transaction on the shared Icom bus. A matching prefix followed by malformed data now requires resynchronization. The 138 stale replies reproduced on main and all were blocked on this revision. All 630 debug tests, release checks, 85 JS tests and strict Clippy passed. A well-formed stale reply arriving first is still indistinguishable from a current one.
 
+- **28 Dec, new radio backends.** On `e0bbd5cc`, 138 malformed IC-7760 replies still allowed another request. Four delayed OFF replies changed the result of an unrelated mode change. The CLI also addressed its own CI-V controller ID on a simulated serial link. In the rigctld check, 683 of 702 scenarios issued a key command without confirming the transmit offset. All peers were local simulations.
+- **28 Dec, capture.** Eight interrupted rigctld startup trials exited with an error. A blocked ALSA shutdown allowed 22 further queries in four runs. A CAT transition during a read caused five failures in twelve FT4 slot-boundary trials with real `jt9`. The CLI rejected a valid +22 kHz LSB slice before polling the radio, with either flags or a YAML plan.
+
 ## Next
 
-Recheck IC-7760 reply ownership and address validation. Verify the serial and TCP timing fixture and paired sound-card Stop independently, then exercise transmit permission during real callback interruptions on the virtual device.
+Verify the independent CI-V, transmit and receiver fixes on the new base. Check queue timing with both TCP and a serial pseudo-terminal, then exercise capture loss on a virtual device. Leave the review decisions to Edmund.
