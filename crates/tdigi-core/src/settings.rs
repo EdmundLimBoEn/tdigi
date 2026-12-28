@@ -14,6 +14,8 @@ use std::{
 
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 pub const VERSION: u32 = 1;
+const NO_KIWI_DIAL: &str =
+    "No enabled frequency for this mode. Check Working Frequencies or choose another band.";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,7 +67,9 @@ impl Default for Settings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TransmitSettings {
+    #[serde(deserialize_with = "strict_bool")]
     pub enabled: bool,
+    #[serde(deserialize_with = "strict_bool")]
     pub auto_sequence: bool,
     pub output_device: String,
     pub ptt: Option<TransmitPtt>,
@@ -73,6 +77,10 @@ pub struct TransmitSettings {
     pub level: f32,
     pub parity: TransmitParity,
     pub watchdog_seconds: u8,
+}
+
+fn default_flrig_address() -> String {
+    crate::radio::flrig::DEFAULT_ADDRESS.into()
 }
 
 impl Default for TransmitSettings {
@@ -93,9 +101,22 @@ impl Default for TransmitSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TransmitPtt {
-    Rigctld { address: String },
+    Rigctld {
+        address: String,
+    },
+    Flrig {
+        #[serde(default = "default_flrig_address")]
+        address: String,
+    },
     Ic7760,
-    Serial { port: String, line: SerialPttLine },
+    Ic705,
+    Openhpsdr,
+    Tci,
+    Smartsdr,
+    Serial {
+        port: String,
+        line: SerialPttLine,
+    },
     Vox,
 }
 
@@ -150,6 +171,7 @@ pub struct WorkingFrequency {
     pub meters: u16,
     pub mode: Mode,
     pub dial_hz: i64,
+    #[serde(deserialize_with = "strict_bool")]
     pub enabled: bool,
 }
 
@@ -166,10 +188,15 @@ pub struct DecodeSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DecodeColumns {
+    #[serde(deserialize_with = "strict_bool")]
     pub call: bool,
+    #[serde(deserialize_with = "strict_bool")]
     pub entity: bool,
+    #[serde(deserialize_with = "strict_bool")]
     pub prefix: bool,
+    #[serde(deserialize_with = "strict_bool")]
     pub distance: bool,
+    #[serde(deserialize_with = "strict_bool")]
     pub bearing: bool,
 }
 
@@ -186,11 +213,18 @@ impl Default for DecodeColumns {
 }
 
 impl DecodeSettings {
+    /// A family exclusion also covers its profiles. A profile exclusion is exact.
+    pub fn hides(exclusion: Mode, mode: Mode) -> bool {
+        exclusion == mode
+            || (exclusion == Mode::Js8 && mode.js8_speed().is_some())
+            || (exclusion == Mode::Olivia && mode == Mode::Olivia16)
+    }
+
     pub fn visible(&self, mode: Mode) -> bool {
-        !self.hidden_modes.contains(&mode)
-            && !(matches!(mode, Mode::Js8Fast | Mode::Js8Turbo | Mode::Js8Slow)
-                && self.hidden_modes.contains(&Mode::Js8))
-            && !(mode == Mode::Olivia16 && self.hidden_modes.contains(&Mode::Olivia))
+        !self
+            .hidden_modes
+            .iter()
+            .any(|&hidden| Self::hides(hidden, mode))
     }
 }
 
@@ -211,6 +245,7 @@ impl Default for AudioSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HighlightRule {
+    #[serde(deserialize_with = "strict_bool")]
     pub enabled: bool,
     pub fg: String,
     pub bg: String,
@@ -254,6 +289,7 @@ pub struct ReportingSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WsjtxUdpSettings {
+    #[serde(deserialize_with = "strict_bool")]
     pub enabled: bool,
     /// Numeric IPv4 or IPv6 unicast address, or an IPv4 multicast group.
     pub host: String,
@@ -279,11 +315,12 @@ impl WsjtxUdpSettings {
     pub const MAX_CLIENT_ID: usize = 32;
 
     pub fn target(&self) -> Result<std::net::SocketAddr> {
-        let ip: std::net::IpAddr = self
+        let ip = self
             .host
             .trim()
-            .parse()
-            .map_err(|_| "WSJT-X UDP host: enter a numeric IP address")?;
+            .parse::<std::net::IpAddr>()
+            .map_err(|_| "WSJT-X UDP host: enter a numeric IP address")?
+            .to_canonical();
         if ip.is_unspecified() || (ip.is_ipv6() && ip.is_multicast()) {
             return Err("WSJT-X UDP host: use a unicast address or an IPv4 multicast group".into());
         }
@@ -295,10 +332,15 @@ impl WsjtxUdpSettings {
 
     fn normalize_validate(&mut self) -> Result<()> {
         self.host = self.host.trim().to_owned();
-        self.client_id = self.client_id.trim().to_owned();
+        // Qt reads an initial U+FEFF as a byte-order mark in a UTF-8 client ID.
+        self.client_id = self
+            .client_id
+            .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+            .trim_end()
+            .to_owned();
         self.target()?;
         if self.client_id.is_empty()
-            || self.client_id.len() > Self::MAX_CLIENT_ID
+            || self.client_id.chars().count() > Self::MAX_CLIENT_ID
             || self.client_id.chars().any(char::is_control)
         {
             return Err("WSJT-X UDP client ID: expected 1 to 32 characters".into());
@@ -313,6 +355,7 @@ impl WsjtxUdpSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PskReporterSettings {
+    #[serde(deserialize_with = "strict_bool")]
     pub enabled: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub confirmed_call: String,
@@ -671,6 +714,17 @@ impl Settings {
         rate: u32,
         js8: bool,
     ) -> Result<(i64, Vec<Slice>)> {
+        self.kiwi_slices_if_available(meters, focus, rate, js8)?
+            .ok_or_else(|| NO_KIWI_DIAL.into())
+    }
+
+    fn kiwi_slices_if_available(
+        &self,
+        meters: u16,
+        focus: Option<Mode>,
+        rate: u32,
+        js8: bool,
+    ) -> Result<Option<(i64, Vec<Slice>)>> {
         let band = bands::preset(meters).ok_or("Unknown band preset")?;
         let rows = self.effective_rows(self.station.iaru_region, meters);
         let dial = |mode, fallback| match rows.iter().find(|row| row.mode == mode) {
@@ -688,8 +742,6 @@ impl Settings {
             (Mode::Ft4, ft4, "ft4", "jt9"),
             (Mode::Js8, js, "js8", "js8call"),
         ];
-        let unavailable =
-            "No enabled frequency for this mode. Check Working Frequencies or choose another band.";
         if focus == Mode::Js8 && !js8 {
             return Err(
                 "JS8Call needs the js8 and tdigi-js8-text helpers. Install both and restart TDIGI."
@@ -702,10 +754,12 @@ impl Settings {
                 Mode::Rtty => ("rtty", band.text_dials().0),
                 Mode::Olivia => ("olivia", band.text_dials().1),
                 Mode::Psk31 => ("psk31", band.text_dials().2),
-                _ => return Err(unavailable.into()),
+                _ => return Err(NO_KIWI_DIAL.into()),
             };
-            let center = dial(focus, Some(fallback)).ok_or(unavailable)?;
-            return Ok((
+            let Some(center) = dial(focus, Some(fallback)) else {
+                return Ok(None);
+            };
+            return Ok(Some((
                 center,
                 vec![Slice {
                     name: name.into(),
@@ -713,13 +767,15 @@ impl Settings {
                     decoder: name.into(),
                     offset_hz: 0,
                 }],
-            ));
+            )));
         }
-        let primary = digital
+        let Some(primary) = digital
             .iter()
             .find(|entry| entry.0 == focus)
             .and_then(|entry| entry.1)
-            .ok_or(unavailable)?;
+        else {
+            return Ok(None);
+        };
         // Reserve 500 Hz inside each Kiwi filter edge. The USB converter
         // also needs 500 Hz above the 3 kHz audio band for its transition.
         let half = crate::source::kiwi::filter_edge(rate) - 500;
@@ -750,10 +806,22 @@ impl Settings {
             slice.offset_hz -= center;
         }
         slices.sort_by_key(|slice| slice.mode != focus);
-        Ok((center, slices))
+        Ok(Some((center, slices)))
     }
 
     pub fn runtime(&self) -> Result<Config> {
+        let mut config = self.resolve_plan()?;
+        // Filter only the runtime copy. Each extra receiver's first slice sets its next tuning focus.
+        if let Source::WebSdr { extra_slices, .. } = &mut config.source {
+            for extra in extra_slices.iter_mut() {
+                extra.slices.retain(|slice| self.decode.visible(slice.mode));
+            }
+            extra_slices.retain(|extra| !extra.slices.is_empty());
+        }
+        Ok(config)
+    }
+
+    fn resolve_plan(&self) -> Result<Config> {
         let mut source = self.source.clone().ok_or("expected a receive source")?;
         let (_, center) = source.rate_and_center();
         self.validate_rows()?;
@@ -773,8 +841,9 @@ impl Settings {
                 else {
                     return Err("Choose a KiwiSDR source for this plan.".into());
                 };
-                let (center, slices) =
-                    self.kiwi_slices(*meters, *focus, *rate, crate::js8::available())?;
+                // A hidden JS8 focus still anchors the tuning, but never starts a decoder.
+                let include_js8 = !self.decode.visible(Mode::Js8) || crate::js8::available();
+                let (center, slices) = self.kiwi_slices(*meters, *focus, *rate, include_js8)?;
                 *freq_hz = center;
                 for extra in extra_slices.iter_mut() {
                     let focus = extra
@@ -782,10 +851,20 @@ impl Settings {
                         .first()
                         .ok_or("Choose a mode for each receiver slice.")?
                         .mode;
-                    let (center, slices) =
-                        self.kiwi_slices(*meters, Some(focus), 12_000, crate::js8::available())?;
-                    extra.center_hz = center;
-                    extra.slices = slices;
+                    match self.kiwi_slices_if_available(
+                        *meters,
+                        Some(focus),
+                        12_000,
+                        include_js8,
+                    )? {
+                        Some((center, slices)) => {
+                            extra.center_hz = center;
+                            extra.slices = slices;
+                        }
+                        // Keep the hidden focus without running companion slices from the old band.
+                        None if !self.decode.visible(focus) => extra.slices.truncate(1),
+                        None => return Err(NO_KIWI_DIAL.into()),
+                    }
                 }
                 slices
             }
@@ -797,14 +876,28 @@ impl Settings {
                     .into_iter()
                     .filter(|r| r.enabled)
                     .map(|row| {
+                        // Profiles that share a display name or dial still need separate state.
+                        let (name, decoder) = match row.mode {
+                            Mode::Ft8 => ("ft8", "jt9"),
+                            Mode::Ft4 => ("ft4", "jt9"),
+                            Mode::Cw => ("cw", "cw"),
+                            Mode::Rtty => ("rtty", "rtty"),
+                            Mode::Psk31 => ("psk31", "psk31"),
+                            Mode::Olivia => ("olivia", "olivia"),
+                            Mode::Olivia16 => ("olivia16", "olivia"),
+                            Mode::Js8 => ("js8", "js8call"),
+                            Mode::Js8Fast => ("js8-fast", "js8call"),
+                            Mode::Js8Turbo => ("js8-turbo", "js8call"),
+                            Mode::Js8Slow => ("js8-slow", "js8call"),
+                        };
                         Ok(Slice {
-                            name: row.mode.to_string().to_ascii_lowercase(),
+                            name: name.into(),
                             mode: row.mode,
                             offset_hz: row
                                 .dial_hz
                                 .checked_sub(center)
                                 .ok_or("dial frequency overflow")?,
-                            decoder: if row.mode == Mode::Cw { "cw" } else { "jt9" }.into(),
+                            decoder: decoder.into(),
                         })
                     })
                     .collect::<Result<Vec<_>>>()?
@@ -814,23 +907,17 @@ impl Settings {
             .into_iter()
             .filter(|slice| self.decode.visible(slice.mode))
             .collect();
-        if let Source::WebSdr { extra_slices, .. } = &mut source {
-            for extra in extra_slices.iter_mut() {
-                extra.slices.retain(|slice| self.decode.visible(slice.mode));
-            }
-            extra_slices.retain(|extra| !extra.slices.is_empty());
-        }
         if slices.is_empty() {
             return Err("Enable at least one decoder mode used by this receive plan".into());
         }
-        let mut runtime = Config::new(source, slices);
-        runtime.depth = self.decode.depth;
-        runtime._station = Some(Station {
+        let mut config = Config::new(source, slices);
+        config.depth = self.decode.depth;
+        config._station = Some(Station {
             _call: self.station.call.clone(),
             _tz: self.station.tz.clone(),
         });
-        config::validate(&runtime, runtime.source.is_live())?;
-        Ok(runtime)
+        config::validate(&config, config.source.is_live())?;
+        Ok(config)
     }
 
     pub fn normalize_validate(&mut self) -> Result<()> {
@@ -891,7 +978,7 @@ impl Settings {
             return Err(crate::transmit::text::INVALID_SETTINGS.into());
         }
         match &self.transmit.ptt {
-            Some(TransmitPtt::Rigctld { address })
+            Some(TransmitPtt::Rigctld { address } | TransmitPtt::Flrig { address })
                 if address
                     .parse::<std::net::SocketAddr>()
                     .ok()
@@ -935,7 +1022,7 @@ impl Settings {
                 self.validate_rows()?;
             }
             (Some(_), Some(_)) => {
-                let config = self.runtime()?;
+                let config = self.resolve_plan()?;
                 if matches!(self.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
                     self.source = Some(config.source);
                 }
@@ -963,6 +1050,22 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+// strict_booleans restricts spelling, but a typed bool still coerces quoted
+// text. Request the actual scalar type so that a string cannot grant consent.
+fn strict_bool<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+    struct Visitor;
+    impl serde::de::Visitor<'_> for Visitor {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a YAML boolean (true or false)")
+        }
+        fn visit_bool<E: serde::de::Error>(self, value: bool) -> std::result::Result<bool, E> {
+            Ok(value)
+        }
+    }
+    d.deserialize_any(Visitor)
 }
 
 fn yaml_options() -> serde_saphyr::Options {
@@ -1026,6 +1129,13 @@ enum PersistStep {
     DirectorySync,
 }
 
+/// A desktop can migrate from the legacy receiver to YAML, never the reverse.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DesktopDocument {
+    LegacyReceiver,
+    Yaml,
+}
+
 /// Tracks the bytes loaded under a stable sibling lock so a second desktop cannot
 /// overwrite a more recent profile. The fingerprint is the exact bounded document bytes.
 pub struct SettingsFile {
@@ -1035,6 +1145,14 @@ pub struct SettingsFile {
 }
 
 struct SettingsLock(fs::File);
+
+impl SettingsLock {
+    fn acquire(file: fs::File) -> Result<Self> {
+        file.try_lock()
+            .map_err(|e| format!("config is locked by another writer: {e}"))?;
+        Ok(Self(file))
+    }
+}
 
 impl Drop for SettingsLock {
     fn drop(&mut self) {
@@ -1046,6 +1164,38 @@ impl Drop for SettingsLock {
 }
 
 impl SettingsFile {
+    pub fn desktop_document(&self) -> Option<DesktopDocument> {
+        if self.loaded.is_some() {
+            Some(DesktopDocument::Yaml)
+        } else {
+            // Before the first save only a migrated receiver has a source.
+            self.settings
+                .source
+                .as_ref()
+                .map(|_| DesktopDocument::LegacyReceiver)
+        }
+    }
+
+    /// Load the owned desktop profile, migrating its trusted predecessor in memory.
+    /// Callers importing an arbitrary file must use `Settings::load(path, false)`.
+    pub fn load_desktop(path: &Path, previous: Option<DesktopDocument>) -> Result<Self> {
+        let mut file = Self::load(path)?;
+        // Use the same snapshot as save's conflict check, even if YAML changes now.
+        if file.loaded.is_some() {
+            return Ok(file);
+        }
+        let legacy = path.with_file_name("last-receiver.json");
+        if previous != Some(DesktopDocument::Yaml)
+            && path.ends_with("config.yaml")
+            && legacy.try_exists()?
+        {
+            file.settings = Settings::load_legacy_desktop(&legacy)?;
+        } else if previous.is_some() {
+            return Err("No settings file to reload".into());
+        }
+        Ok(file)
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         let loaded = read_optional(path)?;
         let mut settings = match &loaded {
@@ -1109,9 +1259,7 @@ impl SettingsFile {
             .create(true)
             .truncate(false)
             .open(lock_name)?;
-        lock.try_lock()
-            .map_err(|e| format!("config is locked by another writer: {e}"))?;
-        let _lock = SettingsLock(lock);
+        let _lock = SettingsLock::acquire(lock)?;
         if read_optional(&self.path)? != self.loaded {
             return Err("config changed on disk; reload settings before applying".into());
         }
@@ -1228,6 +1376,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::source::multi_kiwi::KiwiSliceConfig;
     const RTL_YAML: &str = include_str!("../../../examples/m1-rtl-tcp.yaml");
     const SOAPY_YAML: &str = include_str!("../../../examples/m2-soapy.yaml");
     const REPLAY_YAML: &str = include_str!("../../../examples/m1-file.yaml");
@@ -1267,6 +1416,27 @@ mod tests {
         settings.transmit.ptt = Some(TransmitPtt::Serial {
             port: "test".into(),
             line: SerialPttLine::Rts,
+        });
+        assert!(settings.normalize_validate().is_err());
+    }
+
+    #[test]
+    fn flrig_ptt_defaults_and_validates_address() {
+        let mut settings = Settings::default();
+        settings.transmit.ptt = Some(serde_json::from_str(r#"{"kind":"flrig"}"#).unwrap());
+        assert_eq!(
+            settings.transmit.ptt,
+            Some(TransmitPtt::Flrig {
+                address: "127.0.0.1:12345".into()
+            })
+        );
+        settings.normalize_validate().unwrap();
+        assert_eq!(
+            Settings::parse(&encoded(&settings)).unwrap().transmit,
+            settings.transmit
+        );
+        settings.transmit.ptt = Some(TransmitPtt::Flrig {
+            address: "127.0.0.1:0".into(),
         });
         assert!(settings.normalize_validate().is_err());
     }
@@ -1333,7 +1503,6 @@ mod tests {
             "station: {grid: XZ22}\n",
             "station: {iaru_region: 0}\n",
             "decode: {depth: intense}\n",
-            "reporting: {psk_reporter: {enabled: 'true'}}\n",
             "reporting: {psk_reporter: {enabled: true}}\n",
             "radio: {ptt: true}\n",
             "source: {type: file\n",
@@ -1350,6 +1519,73 @@ mod tests {
         };
         assert!(Settings::parse(&encoded(&duplicate)).is_err());
         assert!(Settings::parse(&"a".repeat(MAX_CONFIG_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn yaml_switches_require_boolean_scalars_in_an_otherwise_valid_profile() {
+        let base = "version: 1\nswl: true\nstation: {call: K1ABC, grid: FN42}\n";
+        for section in [
+            "reporting: {psk_reporter: {enabled: VALUE, confirmed_call: K1ABC, confirmed_grid: FN42}}",
+            "reporting: {wsjtx_udp: {enabled: VALUE}}",
+            "transmit: {enabled: VALUE}",
+            "transmit: {auto_sequence: VALUE}",
+            "working_frequencies: [{region: 3, meters: 20, mode: FT8, dial_hz: 14074000, enabled: VALUE}]",
+            "highlights: {cq: {enabled: VALUE, fg: '#FFFFFF', bg: '#000000'}}",
+            "decode: {columns: {call: VALUE}}",
+            "decode: {columns: {entity: VALUE}}",
+            "decode: {columns: {prefix: VALUE}}",
+            "decode: {columns: {distance: VALUE}}",
+            "decode: {columns: {bearing: VALUE}}",
+        ] {
+            let parse = |value: &str| {
+                Settings::parse(&format!("{base}{}", section.replace("VALUE", value)))
+            };
+            for value in ["true", "false"] {
+                let settings = parse(value).unwrap();
+                if section.contains("psk_reporter") {
+                    assert_eq!(
+                        settings.reporting.psk_reporter.eligible(&settings.station),
+                        value == "true"
+                    );
+                }
+            }
+            for bad in [
+                "'true'",
+                "\"false\"",
+                "!!str true",
+                "yes",
+                "1",
+                "null",
+                "[]",
+            ] {
+                assert!(parse(bad).is_err(), "{section} accepted {bad}");
+            }
+        }
+    }
+
+    #[test]
+    fn receiver_switches_reject_quoted_booleans() {
+        let kiwi = r#"swl: true
+source:
+  type: web_sdr
+  url: "ws://localhost:8073"
+  rate: 12000
+  freq_hz: 14074000
+  opted_in: true
+  allow_shared_receiver: false
+slices: [{name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}]
+"#;
+        for (input, field, value) in [
+            (RTL_YAML, "bias_tee", "false"),
+            (RTL_YAML, "invert", "false"),
+            (kiwi, "opted_in", "true"),
+            (kiwi, "allow_shared_receiver", "false"),
+        ] {
+            assert!(Settings::parse(input).is_ok());
+            let quoted =
+                input.replace(&format!("{field}: {value}"), &format!("{field}: '{value}'"));
+            assert!(Settings::parse(&quoted).is_err(), "{field}");
+        }
     }
 
     #[test]
@@ -1610,6 +1846,253 @@ receive_plan:
         }
     }
 
+    fn kiwi_pair(focus: Mode) -> Settings {
+        let mut settings = Settings::default();
+        let (center_hz, slices) = settings
+            .kiwi_slices(20, Some(focus), 12_000, false)
+            .unwrap();
+        let source = Source::WebSdr {
+            url: "ws://first.example:8073".into(),
+            extra_slices: vec![KiwiSliceConfig {
+                url: "wss://second.example".into(),
+                center_hz,
+                slices,
+            }],
+            allow_shared_receiver: false,
+            password: None,
+            callsign: String::new(),
+            rate: 12_000,
+            freq_hz: 14_074_000,
+            low_cut_hz: -5000,
+            high_cut_hz: 5000,
+            opted_in: true,
+        };
+        settings.set_band(source, 20).unwrap();
+        settings
+    }
+
+    fn kiwi_extras(source: &Source) -> &[KiwiSliceConfig] {
+        let Source::WebSdr { extra_slices, .. } = source else {
+            panic!("expected Kiwi source")
+        };
+        extra_slices
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn hidden_kiwi_js8_keeps_the_dials_without_running_helpers() {
+        use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+        const MARKER: &str = "TDIGI_TEST_KIWI_JS8_PROBE";
+        let Some(marker) = env::var_os(MARKER) else {
+            // Helper qualification is cached for the lifetime of the process.
+            let dir = tempfile::tempdir().unwrap();
+            let helper = dir.path().join("unavailable");
+            fs::write(
+                &helper,
+                "#!/bin/sh\n: > \"$TDIGI_TEST_KIWI_JS8_PROBE\"\nexit 1\n",
+            )
+            .unwrap();
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+            let output = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "settings::tests::hidden_kiwi_js8_keeps_the_dials_without_running_helpers",
+                ])
+                .env(MARKER, dir.path().join("called"))
+                .env("TDIGI_JS8_TEXT", &helper)
+                .env("TDIGI_JS8", &helper)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        };
+
+        let settings = Settings::parse(
+            r#"
+version: 1
+swl: true
+source:
+  type: web_sdr
+  url: ws://first.example:8073
+  rate: 12000
+  freq_hz: 10134500
+  opted_in: true
+  extra_slices:
+    - url: ws://second.example:8073
+      center_hz: 10134500
+      slices: [{name: js8, mode: JS8Call, decoder: js8call, offset_hz: -4500}]
+receive_plan: {kind: kiwi, meters: 30, focus: JS8Call}
+decode: {hidden_modes: [JS8Call]}
+"#,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("receiver.yaml");
+        SettingsFile::load(&profile)
+            .unwrap()
+            .save(settings)
+            .unwrap();
+        let mut saved = SettingsFile::load(&profile).unwrap().settings;
+        let extra = &kiwi_extras(saved.source.as_ref().unwrap())[0];
+        assert_eq!(extra.slices[0].mode, Mode::Js8);
+        assert_eq!(extra.center_hz + extra.slices[0].offset_hz, 10_130_000);
+
+        let runtime = saved.runtime().unwrap();
+        let extra = &kiwi_extras(&runtime.source)[0];
+        for (center, slices) in [
+            (runtime.source.rate_and_center().1, &runtime.slices),
+            (extra.center_hz, &extra.slices),
+        ] {
+            assert_eq!(center, 10_134_500);
+            assert_eq!(slices.len(), 1);
+            assert_eq!(slices[0].mode, Mode::Ft8);
+            assert_eq!(center + slices[0].offset_hz, 10_136_000);
+        }
+        assert!(!Path::new(&marker).exists());
+
+        saved.decode.hidden_modes.clear();
+        let error = saved.runtime().unwrap_err();
+        assert!(error.to_string().contains("JS8Call needs"), "{error}");
+        assert!(Path::new(&marker).is_file());
+    }
+
+    #[test]
+    fn hidden_kiwi_receiver_survives_save_and_reload() {
+        let mut settings = kiwi_pair(Mode::Cw);
+        settings.decode.hidden_modes.push(Mode::Cw);
+        settings.normalize_validate().unwrap();
+        let hidden = settings.runtime().unwrap();
+        assert!(kiwi_extras(&hidden.source).is_empty());
+        assert_eq!(hidden.slices[0].mode, Mode::Ft8);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.yaml");
+        SettingsFile::load(&path).unwrap().save(settings).unwrap();
+        let mut reloaded = SettingsFile::load(&path).unwrap().settings;
+        assert!(kiwi_extras(&reloaded.runtime().unwrap().source).is_empty());
+        reloaded.decode.hidden_modes.clear();
+        reloaded.normalize_validate().unwrap();
+        let restored = reloaded.runtime().unwrap();
+        let [extra] = kiwi_extras(&restored.source) else {
+            panic!("expected the secondary receiver")
+        };
+        assert_eq!(extra.url, "wss://second.example");
+        assert_eq!(extra.slices[0].mode, Mode::Cw);
+        assert_eq!(extra.center_hz, 14_059_300);
+    }
+
+    #[test]
+    fn hidden_kiwi_receiver_waits_for_a_band_with_an_enabled_dial() {
+        let mut settings = kiwi_pair(Mode::Cw);
+        settings.decode.hidden_modes.push(Mode::Cw);
+        settings.working_frequencies.push(WorkingFrequency {
+            region: 3,
+            meters: 40,
+            mode: Mode::Cw,
+            dial_hz: 7_029_300,
+            enabled: false,
+        });
+        settings
+            .set_band(settings.source.clone().unwrap(), 40)
+            .unwrap();
+        let tuned = settings.runtime().unwrap();
+        assert_eq!(
+            tuned.source.rate_and_center().1 + tuned.slices[0].offset_hz,
+            7_074_000
+        );
+        assert!(kiwi_extras(&tuned.source).is_empty());
+
+        let mut saved = Settings::parse(&encoded(&settings)).unwrap();
+        assert!(kiwi_extras(&saved.runtime().unwrap().source).is_empty());
+        saved.decode.hidden_modes.clear();
+        assert_eq!(
+            saved.normalize_validate().unwrap_err().to_string(),
+            NO_KIWI_DIAL
+        );
+        saved.decode.hidden_modes.push(Mode::Cw);
+        saved.set_band(saved.source.clone().unwrap(), 20).unwrap();
+        assert!(kiwi_extras(&saved.runtime().unwrap().source).is_empty());
+        saved.decode.hidden_modes.clear();
+        let restored = saved.runtime().unwrap();
+        let extra = &kiwi_extras(&restored.source)[0];
+        assert_eq!(extra.url, "wss://second.example");
+        assert_eq!(extra.slices[0].mode, Mode::Cw);
+        assert_eq!(extra.center_hz, 14_059_300);
+    }
+
+    #[test]
+    fn missing_hidden_ft4_dial_keeps_the_old_ft8_slice_inactive() {
+        let mut settings = kiwi_pair(Mode::Ft4);
+        settings.decode.hidden_modes.push(Mode::Ft4);
+        assert_eq!(
+            kiwi_extras(&settings.runtime().unwrap().source)[0].slices[0].mode,
+            Mode::Ft8
+        );
+        settings
+            .set_band(settings.source.clone().unwrap(), 160)
+            .unwrap();
+        assert!(kiwi_extras(&settings.runtime().unwrap().source).is_empty());
+        let Some(Source::WebSdr { extra_slices, .. }) = &mut settings.source else {
+            unreachable!()
+        };
+        assert_eq!(extra_slices[0].slices[0].mode, Mode::Ft4);
+        extra_slices[0].url = "wss://FIRST.example".into();
+        assert!(settings.normalize_validate().is_err());
+    }
+
+    #[test]
+    fn hidden_kiwi_focus_survives_a_band_change() {
+        let mut settings = kiwi_pair(Mode::Ft4);
+        settings.decode.hidden_modes.push(Mode::Ft4);
+        settings.normalize_validate().unwrap();
+        let hidden = settings.runtime().unwrap();
+        assert_eq!(kiwi_extras(&hidden.source)[0].slices[0].mode, Mode::Ft8);
+        settings.working_frequencies.push(WorkingFrequency {
+            region: 3,
+            meters: 40,
+            mode: Mode::Ft4,
+            dial_hz: 7_048_000,
+            enabled: true,
+        });
+        settings
+            .set_band(settings.source.clone().unwrap(), 40)
+            .unwrap();
+        let tuned = settings.runtime().unwrap();
+        assert!(kiwi_extras(&tuned.source).is_empty());
+        let saved = settings.source.as_ref().unwrap();
+        assert_eq!(saved.rate_and_center(), tuned.source.rate_and_center());
+        let extra = &kiwi_extras(saved)[0];
+        assert_eq!(extra.center_hz + extra.slices[0].offset_hz, 7_048_000);
+        settings.decode.hidden_modes.clear();
+        let restored = settings.runtime().unwrap();
+        let extra = &kiwi_extras(&restored.source)[0];
+        assert_eq!(extra.slices[0].mode, Mode::Ft4);
+        assert_eq!(extra.center_hz + extra.slices[0].offset_hz, 7_048_000);
+    }
+
+    #[test]
+    fn a_visible_kiwi_secondary_cannot_replace_a_hidden_primary() {
+        let mut settings = kiwi_pair(Mode::Ft4);
+        settings.receive_plan = Some(ReceivePlan::Kiwi {
+            meters: 20,
+            focus: Some(Mode::Cw),
+        });
+        settings.decode.hidden_modes.push(Mode::Cw);
+        assert!(settings.normalize_validate().is_err());
+    }
+
+    #[test]
+    fn hiding_a_kiwi_receiver_does_not_bypass_shared_slot_consent() {
+        let mut settings = kiwi_pair(Mode::Cw);
+        let Some(Source::WebSdr { extra_slices, .. }) = &mut settings.source else {
+            unreachable!()
+        };
+        extra_slices[0].url = "wss://FIRST.example".into();
+        settings.decode.hidden_modes.push(Mode::Cw);
+        assert!(settings.normalize_validate().is_err());
+    }
+
     #[test]
     fn kiwi_passbands_follow_the_receiver_rate_and_working_frequencies() {
         let mut settings = Settings::default();
@@ -1666,6 +2149,82 @@ receive_plan:
                 .kiwi_slices(20, Some(Mode::Ft4), 12000, true)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn band_plan_keeps_js8_profiles_distinct_at_the_same_dial() {
+        let document = r#"
+version: 1
+swl: true
+source: {type: rtl_tcp, endpoint: "127.0.0.1:1", receiver_profile: tuner, rate: 240000, freq_hz: 14050000}
+receive_plan: {kind: band, meters: 20}
+working_frequencies:
+  - {region: 3, meters: 20, mode: JS8,      dial_hz: 14078000, enabled: true}
+  - {region: 3, meters: 20, mode: JS8Fast,  dial_hz: 14078000, enabled: true}
+  - {region: 3, meters: 20, mode: JS8Turbo, dial_hz: 14078000, enabled: true}
+  - {region: 3, meters: 20, mode: JS8Slow,  dial_hz: 14079000, enabled: true}
+"#;
+        let mut settings = Settings::parse(document).unwrap();
+        let runtime = settings.runtime().unwrap();
+        for (mode, offset) in [
+            (Mode::Js8, 28_000),
+            (Mode::Js8Fast, 28_000),
+            (Mode::Js8Turbo, 28_000),
+            (Mode::Js8Slow, 29_000),
+        ] {
+            let slice = runtime.slices.iter().find(|s| s.mode == mode).unwrap();
+            assert_eq!(slice.offset_hz, offset);
+            assert_eq!(slice.decoder, "js8call");
+        }
+        settings.decode.hidden_modes.push(Mode::Js8);
+        let visible = settings.runtime().unwrap();
+        let modes: Vec<_> = visible.slices.iter().map(|s| s.mode).collect();
+        assert_eq!(modes, [Mode::Ft8, Mode::Ft4, Mode::Cw]);
+        assert!(Settings::parse(&document.replace("JS8Fast", "JS8Call")).is_err());
+    }
+
+    #[test]
+    fn band_plan_resolves_text_profiles_at_their_saved_dials() {
+        let mut settings = Settings::parse(
+            r#"
+version: 1
+swl: true
+source: {type: rtl_tcp, endpoint: "127.0.0.1:1", receiver_profile: tuner, rate: 240000, freq_hz: 14050000}
+receive_plan: {kind: band, meters: 20}
+decode: {hidden_modes: [FT8, FT4, CW]}
+working_frequencies:
+  - {region: 3, meters: 20, mode: RTTY,     dial_hz: 14083000, enabled: true}
+  - {region: 3, meters: 20, mode: PSK31,    dial_hz: 14070000, enabled: true}
+  - {region: 3, meters: 20, mode: OLIVIA,   dial_hz: 14107000, enabled: true}
+  - {region: 3, meters: 20, mode: OLIVIA16, dial_hz: 14107000, enabled: true}
+"#,
+        )
+        .unwrap();
+        let plan = settings.runtime().unwrap();
+        let (_, center) = plan.source.rate_and_center();
+        let dials = plan
+            .slices
+            .iter()
+            .map(|s| (s.mode, center + s.offset_hz))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            dials,
+            [
+                (Mode::Rtty, 14_083_000),
+                (Mode::Psk31, 14_070_000),
+                (Mode::Olivia, 14_107_000),
+                (Mode::Olivia16, 14_107_000),
+            ]
+        );
+        config::validate_desktop(&plan).unwrap();
+        assert_ne!(plan.slices[2].name, plan.slices[3].name);
+        settings.decode.hidden_modes.push(Mode::Olivia16);
+        let filtered = settings.runtime().unwrap();
+        assert_eq!(filtered.slices.len(), 3);
+        assert_eq!(filtered.slices[2].mode, Mode::Olivia);
+        assert_eq!(filtered.slices[2].name, plan.slices[2].name);
+        settings.decode.hidden_modes.push(Mode::Olivia);
+        assert_eq!(settings.runtime().unwrap().slices.len(), 2);
     }
 
     #[test]
@@ -1799,7 +2358,10 @@ receive_plan:
             .write(true)
             .open(lock_path)
             .unwrap();
-        lock.try_lock().unwrap();
+        let lock = SettingsLock::acquire(lock).unwrap();
+        // Another test can fork a decoder while this simulated writer holds the lock.
+        #[cfg(unix)]
+        let _inherited = lock.0.try_clone().unwrap();
         assert!(
             active
                 .save(candidate.clone())
@@ -1808,7 +2370,13 @@ receive_plan:
                 .contains("locked")
         );
         drop(lock);
-        assert!(stale.save(Settings::default()).is_err());
+        assert!(
+            stale
+                .save(Settings::default())
+                .unwrap_err()
+                .to_string()
+                .contains("changed on disk")
+        );
         assert_eq!(fs::read(&file).unwrap(), initial);
         candidate.station.grid = "blah".into();
         assert!(active.save(candidate.clone()).is_err());
@@ -1917,12 +2485,11 @@ receive_plan:
                 .open(&path)
                 .unwrap()
         };
-        let file = open();
-        file.try_lock().unwrap();
-        let inherited = file.try_clone().unwrap();
+        let lock = SettingsLock::acquire(open()).unwrap();
+        let inherited = lock.0.try_clone().unwrap();
         let contender = open();
         assert!(contender.try_lock().is_err());
-        drop(SettingsLock(file));
+        drop(lock);
         contender.try_lock().unwrap();
         drop(inherited);
         contender.unlock().unwrap();
@@ -2010,6 +2577,25 @@ receive_plan:
     }
 
     #[test]
+    fn mapped_ipv4_addresses_follow_the_same_udp_target_rules() {
+        let mut udp = WsjtxUdpSettings::default();
+        for invalid in ["0.0.0.0", "::", "::ffff:0.0.0.0", "::ffff:0:0", "ff02::1"] {
+            udp.host = invalid.into();
+            assert!(udp.target().is_err(), "{invalid}");
+        }
+        for (host, target) in [
+            ("::ffff:127.0.0.1", "127.0.0.1:2237"),
+            ("::ffff:efff:1", "239.255.0.1:2237"),
+            ("::ffff:255.255.255.255", "255.255.255.255:2237"),
+            ("::1", "[::1]:2237"),
+            ("2001:db8::1", "[2001:db8::1]:2237"),
+        ] {
+            udp.host = host.into();
+            assert_eq!(udp.target().unwrap(), target.parse().unwrap(), "{host}");
+        }
+    }
+
+    #[test]
     fn wsjtx_udp_defaults_validation_and_import() {
         let defaults = Settings::parse(REPLAY_YAML).unwrap();
         let udp = &defaults.reporting.wsjtx_udp;
@@ -2072,6 +2658,36 @@ receive_plan:
                 .enabled
         );
     }
+
+    #[test]
+    fn wsjtx_unicode_client_ids_survive_profile_round_trips() {
+        let mut settings = Settings::parse(REPLAY_YAML).unwrap();
+        for id in [
+            "📻".repeat(32),
+            "é".repeat(32),
+            "e\u{301}".repeat(16),
+            "sh\u{feff}ack".into(),
+            "rx\u{feff}".into(),
+        ] {
+            settings.reporting.wsjtx_udp.client_id =
+                format!(" \u{feff}\u{85}\u{feff} {id}\u{2003}");
+            settings.normalize_validate().unwrap();
+            let saved = Settings::parse(&encoded(&settings)).unwrap();
+            assert_eq!(saved.reporting.wsjtx_udp.client_id, id);
+        }
+        for id in [
+            "📻".repeat(33),
+            "e\u{301}".repeat(16) + "A",
+            "\u{85}".into(),
+            "\u{feff}".into(),
+            " \u{feff}\u{2003}".into(),
+            "a\u{85}b".into(),
+        ] {
+            settings.reporting.wsjtx_udp.client_id = id;
+            assert!(settings.normalize_validate().is_err());
+        }
+    }
+
     #[test]
     fn decode_preferences_round_trip_and_old_files_load() {
         let old = r#"{"version":1,"swl":true,"decode":{"depth":"normal"}}"#;
