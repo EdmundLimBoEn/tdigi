@@ -293,7 +293,10 @@ fn capture_errors_revoke_reporting_and_propagate() -> Result<()> {
         &config.slices[..1],
         &std::env::current_exe()?,
     )?;
-    let error = run(session, Some(reporting), &cancel, None, |_| Ok(())).unwrap_err();
+    let error = run(session, Some(reporting), &cancel, None, |_| {
+        Ok(Delivery::Skipped)
+    })
+    .unwrap_err();
     assert_eq!(error.to_string(), "fixture disconnected");
     assert!(!reporter.status().enabled);
     Ok(())
@@ -303,6 +306,12 @@ fn capture_errors_revoke_reporting_and_propagate() -> Result<()> {
 #[test]
 fn live_slot_reaches_loopback_and_interrupt_blocks_further_spots() {
     deliver_live_spots(End::Interrupt);
+}
+
+#[cfg(unix)]
+#[test]
+fn filtered_decodes_do_not_supply_public_spots() {
+    deliver_live_spots(End::FilterSecond);
 }
 
 #[cfg(unix)]
@@ -326,6 +335,7 @@ fn receiver_panic_revokes_reporting_before_output_resumes() {
 #[cfg(unix)]
 #[derive(Clone, Copy, PartialEq)]
 enum End {
+    FilterSecond,
     Interrupt,
     Disconnect,
     BrokenPipe,
@@ -536,18 +546,18 @@ fn deliver_live_spots(end: End) {
             let decode = match event {
                 SessionEvent::Diagnostic(diagnostic) => {
                     warnings.push(diagnostic.clone());
-                    return Ok(());
+                    return Ok(Delivery::Skipped);
                 }
                 SessionEvent::DecodeInEpoch {
                     record: ReceiveRecord::Digital(decode),
                     ..
                 } => decode,
                 SessionEvent::Decode(_) => panic!("missing capture epoch"),
-                _ => return Ok(()),
+                _ => return Ok(Delivery::Skipped),
             };
             records.push(decode.message.clone());
             if records.len() == 1 {
-                return Ok(());
+                return Ok(Delivery::Written);
             }
             if records.len() == 2 {
                 let mut buf = [0; 1024];
@@ -566,7 +576,10 @@ fn deliver_live_spots(end: End) {
                     }
                     assert_eq!(released, Err(mpsc::RecvTimeoutError::Disconnected));
                     assert!(!reporter.status().enabled);
-                    return Ok(());
+                    return Ok(Delivery::Written);
+                }
+                if end == End::FilterSecond {
+                    return Ok(Delivery::Skipped);
                 }
                 if end == End::BrokenPipe {
                     resume.send(ReadOutcome::End).unwrap();
@@ -608,7 +621,7 @@ fn deliver_live_spots(end: End) {
                 assert!(!reporter.status().enabled);
                 resume.send(ReadOutcome::End).unwrap();
             }
-            Ok(())
+            Ok(Delivery::Written)
         },
     );
     assert!(rows > 0, "no spectrum rows while reporting");

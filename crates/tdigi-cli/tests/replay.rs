@@ -458,6 +458,39 @@ fn assert_combined(records: &[Record]) {
     );
 }
 
+fn assert_cq_replay(config: &Path, jt9: &Path) {
+    let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args(["m1", "replay", "--cq-only", "--config"])
+        .arg(config)
+        .arg("--wsjtx-udp")
+        .arg(listener.local_addr().unwrap().to_string())
+        .args(["--wsjtx-id", "Receiver"])
+        .arg("--jt9")
+        .arg(jt9)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("SWL: decoded 3 slots, dropped 0"),
+        "{stderr}"
+    );
+    assert_replay_datagrams(listener);
+    let mut calls: Vec<_> = parse_terminal(&output.stdout)
+        .into_iter()
+        .map(|r| (r.mode, r.message))
+        .collect();
+    calls.sort();
+    assert_eq!(
+        calls,
+        [
+            ("FT4".to_string(), "CQ K2ABC FN31".to_string()),
+            ("FT8".to_string(), "CQ K1ABC FN42".to_string()),
+        ]
+    );
+}
+
 fn assert_combined_slice_status(config: &Path, jt9: &Path, default: &[u8]) {
     let default = String::from_utf8_lossy(default);
     assert!(!default.contains("slice status:"));
@@ -884,6 +917,7 @@ fn combined_replay_exact_messages() {
         "combined YAML replay failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert_cq_replay(&config_path, &jt9);
     assert_combined_slice_status(&config_path, &jt9, &output.stderr);
     assert_combined(&parse_terminal(&output.stdout));
     assert_replay_datagrams(listener);
