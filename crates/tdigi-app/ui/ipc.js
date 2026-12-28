@@ -2,6 +2,7 @@ import { KiwiSlices } from "./kiwi-slices.js";
 import { LOCATION_CONFLICT } from "./qrz.js";
 import { active, awardQuery, bandFor, canSelectBand, sessionPlan, displayPlan, groupedFreq } from "./modes.js";
 import { Feed } from "./feed.js";
+import { createAwardRefresh } from "./highlights.js";
 import { Scope } from "./spectrum.js";
 import { ListenControls } from "./listen.js";
 import { ReceiverSettings, settingsShortcut } from "./settings.js";
@@ -79,22 +80,12 @@ async function pollTx() {
   setTimeout(pollTx, tx.pollFast ? 500 : 2000);
 }
 void pollTx();
-let awardRequest = 0;
 
-async function refreshAwards() {
-  const request = ++awardRequest;
-  const eligible = records.filter(record => record.parsedMessage?.sender || record.call);
-  const queries = eligible.map(record => awardQuery(record, bands));
-  if (!queries.length) return;
-  const newest = eligible.at(-1).sequence;
-  const current = () => request === awardRequest && records[0]?.sequence <= newest;
-  try {
-    const matches = await invoke("lookup_awards", {queries});
-    if (current()) feed.setAwards(new Map(eligible.map((record, i) => [record.sequence, matches[i]])));
-  } catch (_) {
-    if (current()) feed.setAwards(new Map());
-  }
-}
+const awardRefresh = createAwardRefresh(
+  () => records,
+  eligible => invoke("lookup_awards", {queries: eligible.map(record => awardQuery(record, bands))}),
+  matches => feed.setAwards(matches)
+);
 
 el("adif-import").onclick = async () => {
   const file = el("adif-file").files[0];
@@ -103,7 +94,7 @@ el("adif-import").onclick = async () => {
   try {
     await invoke("import_adif", {input: await file.text()});
     text("adif-status", "Log imported.");
-    await refreshAwards();
+    await awardRefresh.refresh();
   } catch (error) {
     const empty = "No contacts found. Check the ADIF file.";
     text("adif-status", error === empty || error === LOCATION_CONFLICT ? error : "Import failed. Check the ADIF file and storage permissions.");
@@ -116,7 +107,7 @@ el("country-import").onclick = async () => {
   try {
     await invoke("import_country_files", {dat:await dat.text(), csv:await csv.text()});
     text("country-status", "Country list updated.");
-    await refreshAwards();
+    await awardRefresh.refresh();
   } catch (_) { text("country-status", "Import failed. Check both country files and the 5 MB limit."); }
   finally { el("country-import").disabled = false; }
 };
@@ -216,7 +207,7 @@ function render(snapshot) {
   if (state?.sessionId !== snapshot.sessionId) {
     records = [];
     recordWatermark = 0;
-    awardRequest++;
+    awardRefresh.reset();
   }
   const previousRevision = state?.configRevision;
   state = snapshot;
@@ -319,7 +310,7 @@ function applySnapshot(snapshot) {
   records = snapshot.records;
   recordWatermark = snapshot.sequence;
   feed.render(records, state, true);
-  void refreshAwards();
+  void awardRefresh.refresh();
   if (snapshot.spectrumHistory?.length) scope.receive(snapshot.spectrumHistory);
   else if (snapshot.spectrum) scope.receive(snapshot.spectrum);
   observe();
@@ -340,7 +331,7 @@ function decodeDelta(delta) {
   records = records.concat(fresh).slice(-500);
   feed.render(records, state);
   // A stream of text must not supersede an in-flight lookup for a digital row.
-  if (fresh.some(record => awardQuery(record, bands)?.call)) void refreshAwards();
+  if (fresh.some(record => awardQuery(record, bands)?.call)) void awardRefresh.onDecode();
   observe();
 }
 
@@ -964,7 +955,7 @@ async function settingsChecks() {
   await liveMessages(secondSession,ft4);
   await settingsCheckpoint("feed-ft4-only",{invalidDialUntouched,audioErrorStatus});
   await invoke("import_adif", {input:"<CALL:5>9V1AA<QSO_DATE:8>20261209<TIME_ON:4>1200<BAND:3>20m<MODE:3>FT8<DXCC:3>381<EOR>"});
-  await refreshAwards();
+  await awardRefresh.refresh();
   await waitFor(()=>el("panels").querySelector(".row.award_entity"),"Award highlight available");
   await settingsCheckpoint("award-feed");
   await settingsCheckpoint("done");
@@ -977,7 +968,7 @@ function subscribe(name, handler) {
 try {
   await subscribe("tdigi-status", render);
   await subscribe("tdigi-decode", decodeDelta);
-  await subscribe("tdigi-awards-changed", () => { void refreshAwards(); });
+  await subscribe("tdigi-awards-changed", () => { void awardRefresh.refresh(); });
   await subscribe("tdigi-spectrum", receiveSpectrum);
   await listen("tdigi-heartbeat", event => heartbeat(event.payload));
   ({ smoke, smokeReplay, smokeCloseActive, perfEndpoint, perfSeconds, perfRate, smokeListen, smokeBand, smokeSettings, settingsSource, kiwiPort } = await invoke("smoke_enabled"));

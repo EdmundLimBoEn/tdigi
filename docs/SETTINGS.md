@@ -129,6 +129,16 @@ TDIGI never replays skipped packets. The drop counter includes these packets
 and commands rejected when the queue is full. The other counters show local
 socket acceptance and errors. UDP cannot confirm delivery to a listener.
 
+## Award imports and highlights
+
+You can use Stop while the desktop checks award status or imports an ADIF
+log or country list. Closing the app waits for accepted imports to finish.
+Imports do not change the saved receiver settings or highlighting rules.
+
+The feed checks new calls in batches. If more calls arrive during a lookup,
+the next batch includes them. After a successful import or QRZ update, the
+feed checks the current history again, even when no new calls have arrived.
+
 ## Decoder profiles in wideband plans
 
 For wideband IQ with `receive_plan: {kind: band, meters: 20}`, add one

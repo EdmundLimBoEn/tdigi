@@ -13,6 +13,38 @@ const awardLabels = {
   "band_mode": "New band and mode"
 };
 
+// Appended decodes keep earlier sequence-keyed matches valid. Replacing
+// history, changing the logbook or switching sessions invalidates them.
+export function createAwardRefresh(getRecords, lookup, apply) {
+  let active = Promise.resolve(), revision = 0, queued = null;
+  const run = async () => {
+    const batch = queued;
+    queued = null;
+    if (batch !== revision) return;
+    const eligible = getRecords().filter(record => record.parsedMessage?.sender || record.call);
+    if (!eligible.length) return;
+    const newest = eligible.at(-1).sequence;
+    const current = () => batch === revision && getRecords()[0]?.sequence <= newest;
+    let matches;
+    try { matches = await lookup(eligible); }
+    catch (_) {
+      if (current() && queued === null) apply(new Map());
+      return;
+    }
+    if (current()) apply(new Map(eligible.map((record, i) => [record.sequence, matches[i]])));
+  };
+  const schedule = () => {
+    if (queued === null) active = active.then(run, run);
+    queued = revision;
+    return active;
+  };
+  return {
+    onDecode: schedule,
+    refresh() { revision++; return schedule(); },
+    reset() { revision++; }
+  };
+}
+
 export class HighlightReducer {
   constructor() { this.reset(null); }
 
