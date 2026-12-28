@@ -34,6 +34,7 @@ pub const MANIFEST: Manifest = Manifest {
 #[derive(Debug)]
 enum ProtocolError {
     Timeout,
+    Cancelled,
     Transport,
     Invalid,
     ModeMismatch,
@@ -43,6 +44,7 @@ enum ProtocolError {
 impl std::fmt::Display for ProtocolError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Cancelled => std::fmt::Display::fmt(&crate::Cancelled, f),
             Self::Timeout => f.write_str("Radio timed out. Check the rigctld connection."),
             Self::Transport => {
                 f.write_str("Connection failed. Check the rigctld address and port.")
@@ -70,33 +72,55 @@ fn io_error(error: io::Error) -> ProtocolError {
     }
 }
 
-fn remaining(deadline: Instant) -> std::result::Result<Duration, ProtocolError> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|d| !d.is_zero())
-        .ok_or(ProtocolError::Timeout)
+#[derive(Clone, Copy)]
+struct Deadline<'a> {
+    end: Instant,
+    cancel: Option<&'a crate::Cancel>,
+}
+
+impl Deadline<'_> {
+    fn remaining(self) -> std::result::Result<Duration, ProtocolError> {
+        if self.cancel.is_some_and(crate::Cancel::is_cancelled) {
+            return Err(ProtocolError::Cancelled);
+        }
+        self.end
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or(ProtocolError::Timeout)
+    }
 }
 
 fn read_line(
     stream: &mut TcpStream,
-    deadline: Instant,
+    deadline: Deadline<'_>,
 ) -> std::result::Result<String, ProtocolError> {
     let mut bytes = Vec::with_capacity(32);
     while bytes.len() < 128 {
-        stream
-            .set_read_timeout(Some(remaining(deadline)?))
-            .map_err(io_error)?;
+        let mut wait = deadline.remaining()?;
+        if deadline.cancel.is_some() {
+            wait = wait.min(Duration::from_millis(50));
+        }
+        stream.set_read_timeout(Some(wait)).map_err(io_error)?;
         let mut byte = [0];
         match stream.read(&mut byte) {
             Ok(0) => return Err(ProtocolError::Transport),
             Ok(_) if byte[0] == b'\n' => {
-                remaining(deadline)?;
+                deadline.remaining()?;
                 if bytes.last() == Some(&b'\r') {
                     bytes.pop();
                 }
                 return String::from_utf8(bytes).map_err(|_| ProtocolError::Invalid);
             }
             Ok(_) => bytes.push(byte[0]),
+            Err(error)
+                if deadline.cancel.is_some()
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+            {
+                continue;
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(io_error(error)),
         }
@@ -123,6 +147,7 @@ pub struct Rigctld {
     address: SocketAddr,
     timeout: Duration,
     socket: Option<TcpStream>,
+    cancel: Option<crate::Cancel>,
 }
 
 impl Rigctld {
@@ -134,14 +159,23 @@ impl Rigctld {
             address,
             timeout,
             socket: None,
+            cancel: None,
         })
+    }
+
+    #[cfg(feature = "audio-input")]
+    pub(super) fn interrupt_on(&mut self, cancel: &crate::Cancel) {
+        self.cancel = Some(cancel.clone());
     }
 
     fn operation(&mut self) -> Operation<'_> {
         Operation {
             address: self.address,
             socket: &mut self.socket,
-            deadline: Instant::now() + self.timeout,
+            deadline: Deadline {
+                end: Instant::now() + self.timeout,
+                cancel: self.cancel.as_ref(),
+            },
         }
     }
 
@@ -159,7 +193,7 @@ impl Rigctld {
 struct Operation<'a> {
     address: SocketAddr,
     socket: &'a mut Option<TcpStream>,
-    deadline: Instant,
+    deadline: Deadline<'a>,
 }
 
 impl Operation<'_> {
@@ -171,9 +205,8 @@ impl Operation<'_> {
         let deadline = self.deadline;
         let mut socket = match self.socket.take() {
             Some(socket) => socket,
-            None => {
-                TcpStream::connect_timeout(&self.address, remaining(deadline)?).map_err(io_error)?
-            }
+            None => TcpStream::connect_timeout(&self.address, deadline.remaining()?)
+                .map_err(io_error)?,
         };
         let result = request_on(&mut socket, command, values, deadline);
         if result.is_ok() || matches!(result, Err(ProtocolError::Rejected(_))) {
@@ -250,12 +283,12 @@ fn request_on(
     socket: &mut TcpStream,
     command: &str,
     values: usize,
-    deadline: Instant,
+    deadline: Deadline<'_>,
 ) -> std::result::Result<Vec<String>, ProtocolError> {
     let mut bytes = command.as_bytes();
     while !bytes.is_empty() {
         socket
-            .set_write_timeout(Some(remaining(deadline)?))
+            .set_write_timeout(Some(deadline.remaining()?))
             .map_err(io_error)?;
         match socket.write(bytes) {
             Ok(0) => return Err(ProtocolError::Transport),

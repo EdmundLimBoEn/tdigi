@@ -167,6 +167,23 @@ pub struct CaptureChannel {
 }
 
 impl CaptureChannel {
+    #[cfg(test)]
+    pub(crate) fn with_test_teardown(on_stop: impl FnOnce() + Send + 'static) -> Self {
+        let (stop, stopped) = mpsc::channel::<mpsc::Sender<()>>();
+        thread::spawn(move || {
+            let closed = stopped.recv().unwrap();
+            on_stop();
+            let _ = closed.send(());
+        });
+        Self {
+            rate: 48_000,
+            started_utc: time::OffsetDateTime::UNIX_EPOCH,
+            received: mpsc::channel().1,
+            failure: Arc::default(),
+            _owner: Arc::new(CaptureOwner { stop }),
+        }
+    }
+
     pub(crate) fn discard_pending(&self) -> u64 {
         self.received
             .try_iter()
