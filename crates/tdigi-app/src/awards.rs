@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 use tdigi_core::{
@@ -30,9 +30,54 @@ pub struct AwardService {
 
 pub struct AwardData {
     pub countries: CountryFile,
-    pub store: Option<AwardStore>,
-    pub path: PathBuf,
-    pub country_path: PathBuf,
+    store: Option<AwardStore>,
+    path: PathBuf,
+    country_path: PathBuf,
+}
+
+struct AwardLock(fs::File);
+
+impl Drop for AwardLock {
+    fn drop(&mut self) {
+        // A forked decoder can briefly retain a duplicate of this descriptor.
+        let _ = self.0.unlock();
+    }
+}
+
+impl AwardData {
+    fn update_store<T>(
+        &mut self,
+        edit: impl FnOnce(&mut AwardStore, &Path) -> tdigi_core::Result<T>,
+    ) -> tdigi_core::Result<T> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        // The JSON file itself is atomically replaced. Lock a stable sibling
+        // across both the read and write, even for the first import.
+        let mut name = self.path.as_os_str().to_owned();
+        name.push(".lock");
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(name)?;
+        lock.try_lock()?;
+        let _lock = AwardLock(lock);
+        let mut latest = AwardStore::load(&self.path)?;
+        let result = edit(&mut latest, &self.path)?;
+        self.store = Some(latest);
+        Ok(result)
+    }
+
+    fn merge_adif(&mut self, qsos: Vec<Qso>) -> tdigi_core::Result<usize> {
+        self.update_store(|store, path| store.merge_and_save(path, qsos))
+    }
+
+    /// Replace QRZ data after all pages and confirmations have been fetched.
+    pub fn replace_qrz(&mut self, qsos: Vec<Qso>) -> tdigi_core::Result<usize> {
+        self.update_store(|store, path| store.replace_source_and_save(path, "qrz", qsos))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -60,25 +105,11 @@ impl AwardService {
         }
     }
 
-    /// Replace QRZ data after all pages and confirmations have been fetched.
-    #[allow(dead_code)]
-    pub fn replace_qrz(&self, qsos: Vec<Qso>) -> Result<usize, &'static str> {
-        let mut data = self.inner.lock().map_err(|_| STORE_ERROR)?;
-        let path = data.path.clone();
-        data.store
-            .as_mut()
-            .ok_or(STORE_ERROR)?
-            .replace_source_and_save(&path, "qrz", qsos)
-            .map_err(|_| STORE_ERROR)
-    }
-
     pub fn clear_qrz(&self) -> Result<(), &'static str> {
-        let mut data = self.inner.lock().map_err(|_| STORE_ERROR)?;
-        let path = data.path.clone();
-        data.store
-            .as_mut()
-            .ok_or(STORE_ERROR)?
-            .remove_source_and_save(&path, "qrz")
+        self.inner
+            .lock()
+            .map_err(|_| STORE_ERROR)?
+            .update_store(|store, path| store.remove_source_and_save(path, "qrz"))
             .map_err(|_| STORE_ERROR)
     }
 
@@ -165,8 +196,13 @@ fn extra_awards(
     let mut zones = HashMap::<u8, bool>::new();
     let mut grids = HashMap::<(String, String), bool>::new();
     let mut missing_grids = HashSet::new();
-    let mut states = HashMap::<String, bool>::new();
-    let mut calls = HashMap::<String, HashSet<String>>::new();
+    let mut states = HashMap::<&str, bool>::new();
+    // State confirmations apply to everyone, but only queried calls need
+    // their possible states tracked individually.
+    let mut calls: HashMap<_, HashSet<&str>> = queries
+        .iter()
+        .map(|query| (query.call.to_ascii_uppercase(), HashSet::new()))
+        .collect();
     let mut missing_zone = false;
     let mut missing_state = false;
     const STATES: &str = " AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY ";
@@ -197,11 +233,10 @@ fn extra_awards(
             missing_state = true;
         }
         if let Some(state) = valid_state {
-            *states.entry(state.clone()).or_default() |= qso.confirmed;
-            calls
-                .entry(qso.call.clone())
-                .or_default()
-                .insert(state.clone());
+            *states.entry(state).or_default() |= qso.confirmed;
+            if let Some(values) = calls.get_mut(&qso.call) {
+                values.insert(state);
+            }
         }
     }
     queries
@@ -229,7 +264,7 @@ fn extra_awards(
                         && values
                             .iter()
                             .next()
-                            .is_some_and(|state| states.get(state) == Some(&false))
+                            .is_some_and(|state| states.get(*state) == Some(&false))
                 });
             AwardExtras {
                 waz_possible,
@@ -283,16 +318,112 @@ pub fn import_adif(
     if qsos.is_empty() {
         return Err("No contacts found. Check the ADIF file.");
     }
-    let path = data.path.clone();
-    let store = data.store.as_mut().ok_or(STORE_ERROR)?;
-    store
-        .merge_and_save(&path, qsos)
+    data.merge_adif(qsos)
         .map_err(|err| contact_error(err, ADIF_ERROR))
 }
 
 #[cfg(test)]
 mod extra_tests {
     use super::*;
+
+    fn contact(call: &str) -> Qso {
+        Qso {
+            call: call.into(),
+            date: "20261209".into(),
+            time: "1234".into(),
+            band: "20m".into(),
+            mode: "FT8".into(),
+            dxcc: Some(291),
+            confirmed: true,
+            state: None,
+            cq_zone: None,
+            grid: None,
+        }
+    }
+
+    #[test]
+    fn clearing_qrz_preserves_another_instances_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let mut other = AwardStore::default();
+        other
+            .replace_source_and_save(&path, "qrz", [contact("W1AW")])
+            .unwrap();
+        let service = AwardService::open(path.clone());
+        other.merge_and_save(&path, [contact("K1ABC")]).unwrap();
+
+        service.clear_qrz().unwrap();
+
+        let check = |store: &AwardStore| {
+            assert_eq!(
+                store.qsos().map(|q| q.call.as_str()).collect::<Vec<_>>(),
+                ["K1ABC"]
+            );
+        };
+        check(&AwardStore::load(&path).unwrap());
+        check(service.inner.lock().unwrap().store.as_ref().unwrap());
+    }
+
+    #[test]
+    fn clearing_qrz_leaves_an_unreadable_snapshot_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let service = AwardService::open(path.clone());
+        fs::write(&path, b"unfinished logbook").unwrap();
+        assert!(service.clear_qrz().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"unfinished logbook");
+    }
+
+    #[test]
+    fn stale_import_and_sync_preserve_changes_from_the_other_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new").join("awards.json");
+        let a = AwardService::open(path.clone());
+        let b = AwardService::open(path.clone());
+        let mut first = a.inner.lock().unwrap();
+        first.replace_qrz(vec![contact("W1AW")]).unwrap();
+        b.clear_qrz().unwrap();
+        first.merge_adif(vec![contact("K1ABC")]).unwrap();
+        let calls = || {
+            let snapshot = AwardStore::load(&path).unwrap();
+            let mut names = snapshot.qsos().map(|q| q.call.clone()).collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+        assert_eq!(calls(), ["K1ABC"]);
+        b.inner
+            .lock()
+            .unwrap()
+            .replace_qrz(vec![contact("W2XYZ")])
+            .unwrap();
+        assert_eq!(calls(), ["K1ABC", "W2XYZ"]);
+        first.merge_adif(vec![contact("K3DEF")]).unwrap();
+        assert_eq!(calls(), ["K1ABC", "K3DEF", "W2XYZ"]);
+        assert_eq!(first.store.as_ref().unwrap().qsos().count(), 3);
+    }
+
+    #[test]
+    fn a_busy_logbook_rejects_edits_without_publishing_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("awards.json");
+        let service = AwardService::open(path.clone());
+        let mut data = service.inner.lock().unwrap();
+        data.merge_adif(vec![contact("K1ABC")]).unwrap();
+        let saved = fs::read(&path).unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.path().join("awards.json.lock"))
+            .unwrap();
+        lock.try_lock().unwrap();
+        assert!(data.merge_adif(vec![contact("K2ABC")]).is_err());
+        assert!(data.replace_qrz(vec![contact("W1AW")]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), saved);
+        assert_eq!(data.store.as_ref().unwrap().qsos().count(), 1);
+        lock.unlock().unwrap();
+        data.merge_adif(vec![contact("K2ABC")]).unwrap();
+        assert_eq!(AwardStore::load(&path).unwrap().qsos().count(), 2);
+    }
 
     #[test]
     fn extras_require_evidence_and_stop_claiming_novelty_for_incomplete_logs() {
@@ -325,6 +456,26 @@ mod extra_tests {
         let mut other = query();
         other.grid = Some("FN32".into());
         assert!(extra_awards(&store, &[other], &countries)[0].vucc_grid_needed);
+        let mut lower = query();
+        lower.call = "w1aw".into();
+        let mut other = query();
+        other.call = "K1XYZ".into();
+        let results = extra_awards(&store, &[lower, other, query()], &countries);
+        assert!(results[0].was_unconfirmed_possible);
+        assert!(!results[1].was_unconfirmed_possible);
+        assert!(results[2].was_unconfirmed_possible);
+        let mut elsewhere = qso.clone();
+        elsewhere.state = Some("MA".into());
+        elsewhere.time = "1235".into();
+        let mut ambiguous = store.clone();
+        ambiguous.merge([elsewhere]).unwrap();
+        assert!(!extra_awards(&ambiguous, &[query()], &countries)[0].was_unconfirmed_possible);
+        let mut confirmed = qso.clone();
+        confirmed.call = "K1XYZ".into();
+        confirmed.confirmed = true;
+        let mut worked = store.clone();
+        worked.merge([confirmed]).unwrap();
+        assert!(!extra_awards(&worked, &[query()], &countries)[0].was_unconfirmed_possible);
         qso.call = "K1ABC".into();
         qso.cq_zone = None;
         qso.grid = None;
