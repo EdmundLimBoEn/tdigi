@@ -171,7 +171,12 @@ settings work in a receive YAML source with `type: driver`, `driver: smartsdr`,
   Moving a slice alone does not move that center.
 - **Audio** — use 48000, offset zero and
   `{"address":"192.168.1.20:4992","audio":true,"slice":0,"channel":1,"mode":"DIGU"}`.
-  Opening this source **changes the existing slice dial, mode and DAX assignment**.
+  Opening this source **can change the existing slice dial, mode and DAX assignment**.
+  TDIGI skips matching settings. Before each change it checks the
+  [radio interlock](https://github.com/flexradio/smartsdr-api-docs/wiki/TCPIP-xmit)
+  for receive. If the status is missing or busy, setup stops. A change
+  that already reached the radio stays in effect. Another operator can
+  still key the radio between a status check and a command.
   A reassignment can take a channel from another slice. Omit mode to retain
   USB or DIGU. These radio settings persist after disconnect. Stereo is
   mixed to mono. The optional `client_id` binds to an existing GUI client.
@@ -197,7 +202,10 @@ the radio timeout, select the same TX slice, disable XIT, enable DAX as the
 transmit source and verify filters, power and frequency on the radio. The
 existing callsign, band, manual arm, stop shortcut and watchdog checks
 apply to FT8/FT4 via the desktop `tx_send` command. The current UI has arm
-and stop buttons only. TDIGI opens a dedicated DAX TX stream, checks slice,
+and stop buttons only. TDIGI subscribes to
+[radio status](https://github.com/flexradio/smartsdr-api-docs/wiki/TCPIP-sub#sub-radio)
+for interlock updates and transmitter status for the dial and DAX settings.
+TDIGI opens a dedicated DAX TX stream, checks slice,
 transmit frequency, DAX and interlock status before keying and paces stereo
 float packets to UDP 4991. A successful UDP send cannot confirm playback.
 If control is lost, verify release at the radio. No CLI transmit command.
