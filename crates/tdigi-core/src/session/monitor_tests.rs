@@ -342,6 +342,94 @@ fn enabling_listener_renders_the_only_iq_block_in_its_revision() {
 }
 
 #[test]
+fn external_dial_keeps_the_listening_filter_until_the_sideband_changes() {
+    use crate::radio::{CentreProvenance, RetuneOutcome};
+
+    const NEW: i64 = 7_050_000;
+    struct Radio {
+        center: i64,
+        lower: bool,
+        changed: bool,
+    }
+
+    impl IqSource for Radio {
+        fn info(&self) -> SourceInfo {
+            SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: self.center,
+                start_utc: time::OffsetDateTime::UNIX_EPOCH,
+            }
+        }
+
+        fn lower_sideband(&self) -> bool {
+            self.lower
+        }
+
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            unreachable!()
+        }
+
+        fn read_next(&mut self, _: &Cancel) -> Result<ReadOutcome> {
+            if self.center == CENTER {
+                self.center = NEW;
+            } else if !self.lower {
+                self.lower = true;
+            } else {
+                return Ok(ReadOutcome::End);
+            }
+            self.changed = true;
+            Ok(ReadOutcome::Gap {
+                kind: GapKind::Discontinuity,
+                missing_samples: None,
+            })
+        }
+
+        fn poll_dial(&mut self) -> Result<Option<RetuneOutcome>> {
+            Ok(std::mem::take(&mut self.changed).then_some(RetuneOutcome {
+                info: self.info(),
+                provenance: CentreProvenance::Verified,
+                discarded_samples: 0,
+            }))
+        }
+    }
+
+    let source = Radio {
+        center: CENTER,
+        lower: false,
+        changed: false,
+    };
+    let (session, mut monitor) = setup(source, MonitorControl::default());
+    let cw = VfoPlan {
+        low_hz: -125,
+        high_hz: 125,
+        ..VfoPlan::new(CENTER, ListenMode::Cw)
+    };
+    monitor.state.enabled = true;
+    monitor.state.plan = cw;
+    let mut plans = Vec::new();
+    session
+        .run_monitored(
+            &Cancel::new(),
+            |event| {
+                if let SessionEvent::VfoState(state) = event
+                    && state.phase == "tuning"
+                {
+                    plans.push(state.plan);
+                }
+            },
+            monitor,
+        )
+        .unwrap();
+    assert_eq!(
+        plans,
+        [
+            VfoPlan { dial_hz: NEW, ..cw },
+            VfoPlan::new(NEW, ListenMode::Lsb)
+        ]
+    );
+}
+
+#[test]
 fn rejected_band_change_preserves_the_audio_failure() {
     let control = MonitorControl::default();
     let requests = control.clone();
