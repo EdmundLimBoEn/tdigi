@@ -351,14 +351,16 @@ impl MultiKiwiSource {
                         }
                         let error = result.err();
                         status.error = error.as_ref().map(ToString::to_string);
-                        status.phase =
-                            match error.as_ref().and_then(|e| e.downcast_ref::<KiwiKick>()) {
-                                Some(KiwiKick::IpLimit | KiwiKick::OperatorKick) => break,
-                                Some(KiwiKick::TooBusy(_) | KiwiKick::Backoff(_)) => {
-                                    ConnectionPhase::TooBusy
-                                }
-                                _ => ConnectionPhase::Dropped,
-                            };
+                        status.phase = match error.as_ref().and_then(|e| {
+                            e.downcast_ref::<KiwiKick>()
+                                .or_else(|| e.source()?.downcast_ref())
+                        }) {
+                            Some(KiwiKick::IpLimit | KiwiKick::OperatorKick) => break,
+                            Some(KiwiKick::TooBusy(_) | KiwiKick::Backoff(_)) => {
+                                ConnectionPhase::TooBusy
+                            }
+                            _ => ConnectionPhase::Dropped,
+                        };
                         status.retry_in_ms = Some(delay.as_millis() as u64);
                         latest.lock().unwrap().statuses.push(status.clone());
                         let until = Instant::now() + delay;
