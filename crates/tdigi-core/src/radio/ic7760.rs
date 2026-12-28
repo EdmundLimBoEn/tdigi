@@ -231,12 +231,28 @@ impl<T: Transport> Ic7760<T> {
         self.bus.poll_broadcast(deadline)
     }
 
-    // A shared radio can be replaced while a handle exists. This fallback
+    // A shared radio can be replaced while a handle exists. The last-resort write
     // bypasses Session::begin, so validate the current address here too.
     fn best_effort_off(&mut self, deadline: Instant) {
         if !valid_address(self.bus.address) {
             return;
         }
+        // A clean rejection leaves the bus usable. Consume OFF's own reply
+        // even though an ACK alone cannot verify release.
+        let mut attempted = false;
+        let _ = self
+            .bus
+            .exchange_if(&PTT_OFF, ExpectedReply::Ack, deadline, || {
+                attempted = true;
+                Ok(())
+            });
+        if attempted {
+            return;
+        }
+
+        // An invalid session or failed idle drain must still allow one OFF
+        // attempt. Its untracked reply makes further exchanges unsafe.
+        self.bus.invalidate();
         let frame = Frame {
             to: self.bus.address,
             from: civ::DEFAULT_CONTROLLER,
@@ -1234,6 +1250,172 @@ mod tests {
             radio.frequency(&ReceiverId(MAIN.into())).unwrap(),
             14_074_000
         );
+    }
+
+    #[derive(Default)]
+    struct OffPeer {
+        simulator: Simulator,
+        off_writes: usize,
+        reject_first_off: bool,
+        partial_off: Option<usize>,
+        fail_probe: bool,
+    }
+
+    impl Transport for OffPeer {
+        fn idle_clock(start: Instant) -> impl FnMut() -> Instant {
+            crate::radio::icom::simulated_idle_clock(start)
+        }
+
+        fn buffered_bytes(&self) -> Result<usize> {
+            if self.fail_probe {
+                return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into());
+            }
+            // Replies arrive on the next blocking read, after any idle probe.
+            Ok(0)
+        }
+
+        fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+            let reject = match &bytes[4..bytes.len() - 1] {
+                [0x1c, 0, 0] => {
+                    self.off_writes += 1;
+                    if self.partial_off == Some(self.off_writes) {
+                        self.simulator.write_frame(&bytes[..5], deadline)?;
+                        return Err("simulated partial write".into());
+                    }
+                    self.reject_first_off && self.off_writes == 1
+                }
+                [0x06, _] => true,
+                _ => false,
+            };
+            if reject {
+                // An unknown command makes the simulator send a real NG.
+                let mut unknown = bytes.to_vec();
+                unknown[4] = 0x77;
+                return self.simulator.write_frame(&unknown, deadline);
+            }
+            self.simulator.write_frame(bytes, deadline)
+        }
+
+        fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+            self.simulator.read_byte(deadline)
+        }
+    }
+
+    impl PttTransport for OffPeer {
+        fn set_line(&mut self, _: PttKind, _: bool) -> Result<()> {
+            panic!("unexpected serial PTT")
+        }
+    }
+
+    fn key_simulator(peer: OffPeer) -> (SharedRadio<OffPeer>, PttHandle<OffPeer>) {
+        let shared = SharedRadio::new(Ic7760::new(peer, ADDRESS));
+        let ptt = PttHandle::enable_shared(shared.clone(), PttKind::Cat).unwrap();
+        ptt.key(
+            ptt.prepare_key().unwrap(),
+            Instant::now() + Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(shared.radio.lock().unwrap().bus.transport.simulator.tx());
+        (shared, ptt)
+    }
+
+    fn check_mode_rejection(shared: &SharedRadio<OffPeer>, off_writes: usize) {
+        let mut radio = shared.radio.lock().unwrap();
+        assert_eq!(radio.bus.transport.off_writes, off_writes);
+        assert_eq!(radio.bus.transport.simulator.buffered_bytes().unwrap(), 0);
+        assert_eq!(
+            radio.set_mode("CW").unwrap_err().to_string(),
+            "CI-V command rejected"
+        );
+        radio.set_split(false).unwrap();
+    }
+
+    #[test]
+    fn rejected_off_fallback_cannot_acknowledge_a_mode_change() {
+        let (shared, ptt) = key_simulator(OffPeer {
+            reject_first_off: true,
+            ..Default::default()
+        });
+        let old = ptt.prepare_key().unwrap();
+        let deadline = || Instant::now() + Duration::from_secs(1);
+        assert_eq!(
+            ptt.release(deadline()).unwrap_err().to_string(),
+            "PTT release unverified; physical state unknown"
+        );
+        assert_ne!(old, ptt.prepare_key().unwrap());
+        assert!(!ptt.inner.known_released.load(Ordering::Acquire));
+        assert!(!shared.radio.lock().unwrap().bus.transport.simulator.tx());
+        check_mode_rejection(&shared, 2);
+        ptt.release(deadline()).unwrap();
+        drop(ptt);
+        assert!(PttHandle::enable_shared(shared, PttKind::Cat).is_ok());
+    }
+
+    #[test]
+    fn drop_off_replies_do_not_leak_into_later_commands() {
+        for reject_first_off in [false, true] {
+            let (shared, ptt) = key_simulator(OffPeer {
+                reject_first_off,
+                ..Default::default()
+            });
+            drop(ptt);
+            assert_eq!(
+                shared.radio.lock().unwrap().bus.transport.simulator.tx(),
+                reject_first_off
+            );
+            assert!(PttHandle::enable_shared(shared.clone(), PttKind::Cat).is_err());
+            check_mode_rejection(&shared, 1);
+        }
+    }
+
+    #[test]
+    fn partial_off_write_blocks_further_exchanges_but_still_attempts_off() {
+        for partial in [1, 2] {
+            let (shared, ptt) = key_simulator(OffPeer {
+                reject_first_off: true,
+                partial_off: Some(partial),
+                ..Default::default()
+            });
+            let deadline = Instant::now() + Duration::from_secs(1);
+            assert!(ptt.release(deadline).is_err());
+            assert_eq!(shared.radio.lock().unwrap().bus.transport.off_writes, 2);
+            assert!(
+                shared
+                    .with_radio(|radio| radio.poll_broadcast(Instant::now()))
+                    .is_err()
+            );
+            assert_eq!(
+                shared
+                    .with_radio(|radio| radio.set_mode("CW"))
+                    .unwrap_err()
+                    .to_string(),
+                "CI-V session busy or requires resynchronization"
+            );
+            drop(ptt);
+            assert_eq!(shared.radio.lock().unwrap().bus.transport.off_writes, 3);
+        }
+    }
+
+    #[test]
+    fn failed_idle_drain_still_attempts_off_and_blocks_untracked_replies() {
+        for dropping in [false, true] {
+            let (shared, ptt) = key_simulator(OffPeer::default());
+            shared.radio.lock().unwrap().bus.transport.fail_probe = true;
+            if dropping {
+                drop(ptt);
+            } else {
+                assert!(
+                    ptt.release(Instant::now() + Duration::from_secs(1))
+                        .is_err()
+                );
+            }
+            let mut radio = shared.radio.lock().unwrap();
+            radio.bus.transport.fail_probe = false;
+            assert_eq!(radio.bus.transport.off_writes, 1);
+            assert!(!radio.bus.transport.simulator.tx());
+            assert!(radio.poll_broadcast(Instant::now()).is_err());
+            assert!(radio.set_mode("CW").is_err());
+        }
     }
 
     #[test]

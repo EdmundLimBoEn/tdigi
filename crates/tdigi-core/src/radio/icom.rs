@@ -261,6 +261,10 @@ impl<T: Transport> Bus<T> {
         }
     }
 
+    pub(super) fn invalidate(&mut self) {
+        self.session.invalidate();
+    }
+
     pub fn next_broadcast(&mut self) -> Option<Frame> {
         self.broadcasts.pop_front()
     }
