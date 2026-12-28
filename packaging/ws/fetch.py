@@ -239,6 +239,7 @@ def fetch(cache, key, local=None):
         # Multiple mirrors can redirect to the same host. Give it one
         # recovery window only after every immediate alternative has failed.
         deadline = min(stream_deadline, monotonic() + retry_budget)
+        recovered = None
         for ready, url in sorted(retries):
             if ready >= deadline - 1:
                 break
@@ -247,15 +248,32 @@ def fetch(cache, key, local=None):
             if timeout < 1:
                 break
             part.unlink(missing_ok=True)
-            stream(url, timeout)
+            code = stream(url, timeout)
             if verify(part, item):
                 return accept(url, "from")
+            # A mirror that was down on the first pass can now be the only
+            # one delivering bytes. Keep its prefix across the other retries.
+            if code not in (18, 28, 56) or not part.is_file():
+                continue
+            size = part.stat().st_size
+            if not 0 < size < item["bytes"] or (recovered and size <= recovered[0]):
+                continue
+            # Only a timeout measures a full window. Skip a trickle that
+            # would need more than the extra mirror budget at this rate.
+            if code == 28 and (item["bytes"] - size) * timeout > size * mirror_budget:
+                continue
+            recovered = size, url, part.replace(part.with_name("retry.part"))
+
         # A slow resume must not starve a mirror that has asked us to retry.
-        if best is not None:
+        if recovered is not None:
+            deferred.append(recovered)
+        if best is not None or deferred:
             if deferred or 2 * best[0] >= item["bytes"]:
                 deadline = min(stream_deadline, deadline + mirror_budget)
             # A redirect may no longer support ranges on the preferred URL.
-            candidates = [best, *sorted(deferred, reverse=True)]
+            candidates = sorted(deferred, reverse=True)
+            if best is not None:
+                candidates.insert(0, best)
             for index, (size, url, partial) in enumerate(candidates):
                 remaining = int(deadline - monotonic())
                 if remaining < 1:
