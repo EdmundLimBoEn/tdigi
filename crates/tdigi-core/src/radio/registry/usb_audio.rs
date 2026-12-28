@@ -269,7 +269,10 @@ mod capture {
             _ => None,
         };
         let (tracker, dial) = if let Some(native) = options.native {
-            let mut cat = native.connect()?;
+            // Only the handshake and initial dial read belong to this token.
+            // Later polling and IC-705 PTT release share the same serial port.
+            let opening = Arc::new(cancel.clone());
+            let mut cat = native.connect(&opening)?;
             provider = cat.provider();
             let (tracker, dial) = Tracker::spawn(move || cat.poll())?;
             (Some(tracker), dial)
