@@ -370,6 +370,28 @@ FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existin
 | `cli.plan_depth` | `depth={depth}` | FT8 and FT4 decode depth, either `fast`, `normal` or `deep`. |
 | `cli.plan_config_error` | Could not read or validate the receive profile. Check --config. | Avoid quoting paths or private profile content on a failed preview. |
 
+## CLI waterfall export
+
+`tdigi m1 waterfall --iq <FILE> --format <FORMAT> --rate <HZ> --center <HZ> --output <FILE>`
+
+| Help or diagnostic | Text |
+| --- | --- |
+| `waterfall` | Save a full-band IQ waterfall as a grayscale PGM, oldest row first |
+| `--iq` | Local recording of interleaved I/Q pairs |
+| `--format` | Little-endian sample format (`cf32le`, `s16le`) |
+| `--rate` | IQ sample rate in Hz |
+| `--center` | Recorded RF center in Hz |
+| `--output` | New binary PGM file in an existing directory |
+| Completion on stderr | `waterfall: {width}x{rows} center_hz={center} rate_hz={rate} stride_samples={stride}` |
+| RF range | waterfall RF span must stay above 0 Hz and at or below 2^43 Hz |
+| Minimum input | waterfall needs at least 2048 IQ pairs |
+| Maximum height | waterfall exceeds 2147483647 rows |
+| Length check | IQ file length changed |
+| Row check | unexpected waterfall row count |
+| Existing path | waterfall output already exists |
+
+Errors use the existing `tdigi: {error}` prefix, including `cancelled by operator`, file-source validation and system I/O errors. Clap supplies option and usage errors.
+
 ## CW receive decoder strings
 
 The dedicated CW panel is integrated from the mockup/presets PR.
