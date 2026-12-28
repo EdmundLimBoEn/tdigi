@@ -756,7 +756,7 @@ impl KiwiPreset {
             slices.retain(|s| s.mode.js8_speed().is_none());
         }
         if slices.is_empty() {
-            return Err("No enabled decoder slices remain".into());
+            return Err(config::NoEnabledSlices.into());
         }
         // A second SET discards confirmed IQ and needs a fresh acknowledgment.
         // Widening with no new active dial never requires that interruption.

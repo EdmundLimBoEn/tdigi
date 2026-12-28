@@ -24,6 +24,7 @@ mod awards;
 mod band;
 mod listen_wav;
 mod lookup_awards;
+mod plan;
 mod spectrum;
 
 #[derive(Parser)]
@@ -130,6 +131,9 @@ struct Common {
     awards_adif: Option<PathBuf>,
     #[arg(long)]
     config: Option<PathBuf>,
+    /// Print the validated receive plan and exit without opening the source
+    #[arg(long)]
+    show_plan: bool,
     #[arg(long)]
     jt9: Option<PathBuf>,
     /// Set FT8/FT4 decode depth for this run only (fast, normal, or deep).
@@ -477,9 +481,6 @@ impl Common {
         band: Option<tdigi_core::bands::BandPreset>,
         cancel: &Cancel,
     ) -> Result<Config> {
-        if band.is_none() && self.enable_modes.is_empty() {
-            return load_config_for_session(path, cancel, |mode| self.enabled(mode));
-        }
         if self.enable_modes.iter().any(|include| {
             self.disable_modes.iter().any(|exclude| {
                 include.matches((*exclude).into()) || exclude.matches((*include).into())
@@ -498,8 +499,22 @@ impl Common {
         };
         match band {
             Some(preset) => Settings::load_band_session(path, preset, cancel, visibility),
+            None if self.enable_modes.is_empty() => {
+                load_config_for_session(path, cancel, |mode| self.enabled(mode))
+            }
             None => load_config_with_mode_overrides_cancellable(path, cancel, visibility),
         }
+        .map_err(|error| {
+            // YAML and filesystem errors can quote private fields or paths.
+            if self.show_plan
+                && !error.is::<tdigi_core::config::NoEnabledSlices>()
+                && !error.is::<Cancelled>()
+            {
+                "Could not read or validate the receive profile. Check --config.".into()
+            } else {
+                error
+            }
+        })
     }
 
     fn flags_present(&self) -> bool {
@@ -795,6 +810,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
+    let show_plan = common.show_plan;
     let dx_enabled = common.dx_info;
     let countries = match (&common.cty_dat, &common.cty_csv) {
         (Some(dat), Some(csv)) => Some(CountryFile::load_big_cty(dat, csv)?),
@@ -1045,6 +1061,9 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     };
 
     validate(&config, live)?;
+    if show_plan {
+        return plan::print(&config);
+    }
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
     log_source(&config.source, config.slices[0].offset_hz)?;
     if config.slices.len() > 1 {
