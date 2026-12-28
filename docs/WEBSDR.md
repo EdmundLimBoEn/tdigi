@@ -285,6 +285,12 @@ sample rate and each extra receiver's slices at 12 kHz. Each socket checks its
 slices again at the rate the receiver offers. If the passband is too narrow,
 only that socket retries.
 
+The desktop and the open Receiver tab show the primary receiver’s sample
+rate after it connects. During retries they keep its last successful rate
+until it reconnects. Secondary receivers keep their own rates. **Stop**
+restores the saved tuning in Settings, so applying a decoder path leaves
+the configured rate, centre and offset unchanged.
+
 An explicit listening limit (`ip_limit`) or operator kick (`kiwi_kick`) leaves
 that slice **Stopped** with its reason and no automatic retry. The other
 slices keep receiving. If all receivers stop this way, the band session
