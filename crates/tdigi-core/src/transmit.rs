@@ -283,25 +283,38 @@ impl WaveEncoder {
         if !status.success() {
             return Err(format!("transmit encoder exited with {status}").into());
         }
-        let bytes = read_encoded_audio(&output, frames)?;
-        Ok(bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|sample| i16::from_le_bytes([sample[0], sample[1]]) as f32 / 32767.0)
-            .collect())
+        read_encoded_audio(&output, frames)
     }
 }
 
-fn read_encoded_audio(output: &Path, frames: usize) -> Result<Vec<u8>> {
+fn read_encoded_audio(output: &Path, frames: usize) -> Result<Vec<f32>> {
     let mut bytes = Vec::with_capacity(frames * 2);
     crate::regular_file::reader(output)?
         .take((frames * 2 + 1) as u64)
         .read_to_end(&mut bytes)?;
+    decode_pcm(&bytes, frames)
+}
+
+fn decode_pcm(bytes: &[u8], frames: usize) -> Result<Vec<f32>> {
     if bytes.len() != frames * 2 {
         return Err("transmit encoder produced an invalid audio length".into());
     }
-    Ok(bytes)
+    let samples: Vec<_> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|sample| i16::from_le_bytes(*sample) as f32 / 32767.0)
+        .collect();
+    if !valid_waveform(&samples) {
+        return Err(
+            "Transmit audio is silent or out of range. Check the level and encoder.".into(),
+        );
+    }
+    Ok(samples)
+}
+
+fn valid_waveform(samples: &[f32]) -> bool {
+    samples.iter().any(|&sample| sample != 0.0) && samples.iter().all(|sample| sample.abs() <= 1.0)
 }
 
 #[cfg(test)]
@@ -315,7 +328,10 @@ mod tests {
         let path = dir.path().join("wave.pcm");
         let pcm = [0x25, 0xff, 0x04, 0x01, 0x30, 0x09];
         std::fs::write(&path, pcm).unwrap();
-        assert_eq!(read_encoded_audio(&path, 3).unwrap(), pcm);
+        assert_eq!(
+            read_encoded_audio(&path, 3).unwrap(),
+            [-219.0 / 32767.0, 260.0 / 32767.0, 2352.0 / 32767.0]
+        );
         for len in [0, 2, 3, 5, 6] {
             std::fs::write(&path, &pcm[..len]).unwrap();
             assert!(read_encoded_audio(&path, 2).is_err(), "{len} bytes");
@@ -355,6 +371,26 @@ mod tests {
         reader.join().unwrap();
         let error = result.unwrap_err().downcast::<std::io::Error>().unwrap();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn tx_pcm_must_retain_a_signal_after_quantization() {
+        for frames in [60_480, 151_680] {
+            let mut pcm = vec![0_u8; frames * 2];
+            assert!(decode_pcm(&pcm, frames).is_err());
+
+            // A single quantization step must survive without amplification.
+            let last = (frames - 1) * 2;
+            pcm[last..].copy_from_slice(&(-1_i16).to_le_bytes());
+            let audio = decode_pcm(&pcm, frames).unwrap();
+            assert_eq!(audio.len(), frames);
+            assert_eq!(audio[frames - 1], -1.0 / 32767.0);
+            assert!(audio[..frames - 1].iter().all(|&sample| sample == 0.0));
+            assert!(decode_pcm(&pcm[..last], frames).is_err());
+
+            pcm[..2].copy_from_slice(&i16::MIN.to_le_bytes());
+            assert!(decode_pcm(&pcm, frames).is_err());
+        }
     }
 
     #[test]
@@ -604,6 +640,17 @@ mod tests {
             (Mode::Ft4, "K1ABC", "W1AW K1ABC R+00"),
         ] {
             let message = StandardMessage::parse(text).unwrap();
+            assert!(
+                encoder
+                    .encode(mode, &message, 1500.0, 0.000001, &cancel)
+                    .is_err()
+            );
+            let quiet = encoder
+                .encode(mode, &message, 1500.0, 0.00002, &cancel)
+                .unwrap();
+            assert!(quiet.contains(&(1.0 / 32767.0)));
+            assert!(quiet.contains(&(-1.0 / 32767.0)));
+
             let radio = LoopbackTx::default();
             let controller = controller::Controller::new(
                 std::sync::Arc::new(radio.ptt()),
