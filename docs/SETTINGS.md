@@ -69,6 +69,8 @@ when output is turned off, reconfigured or a session ends, and QSO Logged (5)
 plus Logged ADIF (12) when a contact is logged through the `wsjtx_log_qso`
 command. Each FT8/FT4 slice is its own client: the first slice in a session uses
 the client ID and later ones add `-2`, `-3`… so listeners keep per-band state.
+If you enable output during reception, TDIGI announces the current dial and
+mode of each active FT8/FT4 slice in session order, even before any decodes.
 CW, RTTY, PSK31, Olivia and JS8 decodes are not sent; WSJT-X listeners cannot
 parse them. TDIGI never reads datagrams sent back (Reply, Halt Tx, Free Text,
 Location…), so click-to-call from GridTracker does nothing. Status TX fields are
