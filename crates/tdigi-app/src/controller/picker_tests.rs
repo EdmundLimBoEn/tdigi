@@ -782,7 +782,9 @@ mod native {
 
         // A mismatched hardware readback invalidates the old live state but
         // keeps the attempted band as the next editable request.
-        let bad = Controller::default();
+        let profile = dir.join("failed-retune/config.yaml");
+        let bad = Controller::default().with_settings_smoke(true);
+        bad.configure_startup(profile.clone());
         let scan = serde_json::to_value(bad.list_sources().unwrap()).unwrap();
         let id = scan["devices"]
             .as_array()
@@ -809,12 +811,32 @@ mod native {
                 .all(|s| !s.decoder_available)
         );
         assert_eq!(failed.requested.as_ref().unwrap().dial_hz, 7_074_000);
-        bad.start_selected(failed.config_revision, None, dir.into())
+        let mut preferences = bad.settings_view().settings;
+        preferences.station.antenna = "Dipole".into();
+        bad.apply_settings(failed.config_revision, preferences)
+            .unwrap();
+        let saved = SettingsFile::load(&profile).unwrap().settings;
+        assert_eq!(saved.station.antenna, "Dipole");
+        assert!(matches!(
+            saved.receive_plan,
+            Some(ReceivePlan::Band { meters: 20 })
+        ));
+        assert_eq!(saved.source.unwrap().rate_and_center().1, 14_050_000);
+
+        bad.start_selected(bad.status().config_revision, None, dir.into())
             .unwrap();
         let retry = wait_for(&bad, Phase::Running);
         assert_eq!(retry.effective.as_ref().unwrap().dial_hz, 7_074_000);
         bad.stop(retry.session_id);
-        wait_for(&bad, Phase::Idle);
+        let idle = wait_for(&bad, Phase::Idle);
+        bad.set_receiver(idle.config_revision, receiver(240_000, 7_050_000))
+            .unwrap();
+        let saved = SettingsFile::load(&profile).unwrap().settings;
+        assert!(matches!(
+            saved.receive_plan,
+            Some(ReceivePlan::Band { meters: 40 })
+        ));
+        assert_eq!(saved.source.unwrap().rate_and_center().1, 7_050_000);
 
         // Missing saved device: retain the selection on disk, fail once, no fallback or retry.
         fs::write(dir.join("autostart-none"), []).unwrap();
@@ -1307,6 +1329,51 @@ fn controller_with_reporting(path: &Path) -> Controller {
         .unwrap();
     assert!(controller.settings_view().reporter.enabled);
     controller
+}
+
+#[test]
+fn failed_retune_stays_out_of_preference_and_consent_saves() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let controller = controller_with_reporting(&path);
+    let revision = controller.status().config_revision;
+    controller
+        .select_source(revision, rtl("127.0.0.1:1234".into()))
+        .unwrap();
+    let saved = || SettingsFile::load(&path).unwrap().settings;
+    let receiver_fields = |s: &Settings| serde_json::json!([s.source, s.receive_plan]);
+    let original = receiver_fields(&saved());
+    {
+        let mut inner = controller.0.lock().unwrap();
+        let band = tdigi_core::bands::preset(40).unwrap();
+        let (plan, candidate) = Controller::band_candidate(&inner, band, 2_048_000, None).unwrap();
+        inner.pending_band = Some((plan, candidate, Arc::new(OnceLock::new())));
+        inner.retain_failed_retune();
+    }
+    let mut preferences = controller.settings_view();
+    let retry = receiver_fields(&preferences.settings);
+    assert_ne!(retry, original);
+    preferences.settings.station.antenna = "Dipole".into();
+    controller
+        .apply_settings(preferences.revision, preferences.settings)
+        .unwrap();
+    let updated = saved();
+    assert_eq!(updated.station.antenna, "Dipole");
+    assert!(updated.reporting.psk_reporter.eligible(&updated.station));
+    assert_eq!(receiver_fields(&updated), original);
+
+    controller.revoke_reporting().unwrap();
+    let revoked = saved();
+    assert_eq!(revoked.reporting.psk_reporter, Default::default());
+    assert_eq!(receiver_fields(&revoked), original);
+    assert_eq!(receiver_fields(&controller.settings_view().settings), retry);
+    assert_eq!(controller.status().requested.unwrap().dial_hz, 7_074_000);
+
+    controller.reload_settings().unwrap();
+    let restored = controller.settings_view();
+    assert_eq!(receiver_fields(&restored.settings), original);
+    assert_eq!(restored.settings.station.antenna, "Dipole");
+    assert!(!restored.reporter.enabled);
 }
 
 #[test]
