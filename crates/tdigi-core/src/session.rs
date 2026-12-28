@@ -1126,6 +1126,8 @@ impl Session {
                             slice.rf_epoch = runtime.state.rf_epoch;
                         }
                     }
+                    // A TCI read can change the sideband before poll_dial reports a retune.
+                    let was_lower = source.lower_sideband();
                     let Some(prepared) = Self::run_capture_epoch(
                         &mut *source,
                         slices,
@@ -1175,7 +1177,12 @@ impl Session {
                     capture_tx.send(SessionEvent::BandRetuned(outcome))?;
                     if let Some(runtime) = &mut monitor {
                         if prepared.external.is_some() {
-                            runtime.follow_dial(preferred, source.lower_sideband());
+                            let lower = source.lower_sideband();
+                            if lower == was_lower {
+                                runtime.state.plan.dial_hz = preferred;
+                            } else {
+                                runtime.follow_dial(preferred, lower);
+                            }
                         }
                         runtime.finish_band(outcome, preferred, &capture_tx)?;
                     }
