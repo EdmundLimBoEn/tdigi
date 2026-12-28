@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-async function desktop(t) {
+async function desktop(t, bands = [], receivePlan) {
   const node = () => ({
     value: "", textContent: "", children: [], dataset: {}, style: { setProperty() {} }, classList: { toggle() {} },
-    addEventListener() {}, setAttribute() {}, append() {}, replaceChildren() {},
+    addEventListener() {}, setAttribute(key, value) { this[key] = value; },
+    append(child) { this.children.push(child); }, replaceChildren() {},
     querySelectorAll: () => [], getContext: () => ({ clearRect() {} })
   });
   const nodes = new Map();
@@ -15,8 +16,8 @@ async function desktop(t) {
   const initial = { sessionId: 0, sequence: 0, phase: "idle", configRevision: 1,
     enabledSourceTypes: [], decodedRecords: 0, records: [], counters: null };
   const replies = {
-    smoke_enabled: {}, band_presets: [], get_state: initial, view_ready: initial,
-    get_settings: { revision: 1, settings: { station: { call: "" }, highlights: {} } },
+    smoke_enabled: {}, band_presets: bands, get_state: initial, view_ready: initial,
+    get_settings: { revision: 1, settings: { station: { call: "" }, highlights: {}, receive_plan: receivePlan } },
     lookup_awards: [], tx_status: {}
   };
   const handlers = new Map();
@@ -33,7 +34,7 @@ async function desktop(t) {
     delete globalThis.document;
     delete globalThis.ResizeObserver;
   });
-  await import("../ui/ipc.js");
+  await import(`../ui/ipc.js?${encodeURIComponent(t.name)}`);
   assert.equal(el("error").textContent, "");
   const plan = { source: "rtlTcp", label: "Receiver", centerHz: 14050000, dialHz: 14074000, rateHz: 12000, gain: "auto" };
   const render = snapshot => handlers.get("tdigi-status")({ payload: {
@@ -83,4 +84,40 @@ test("session status distinguishes failed decoder slots from dropped data", asyn
   render({ ...next, sequence: 6, phase: "idle", kiwiSlices: { 0: stopped(0), 1: stopped(1) },
     counters: { slotsFailedBySlice: { "kiwi1-ft8": 0, "kiwi2-ft8": 1 } } });
   assert.equal(status.textContent, `Failed slots: kiwi2-ft8 ${number(1)} · ${kiwiStatus}`);
+});
+
+test("the band label and buttons follow the live dial until the receiver stops", async t => {
+  const { el, render } = await desktop(t, [
+    { meters: 20, lowHz: 14000000, highHz: 14350000 },
+    { meters: 40, lowHz: 7000000, highHz: 7200000 }
+  ], { kind: "band", meters: 20 });
+  const saved = { source: "driver", label: "TCI", centerHz: 14050000, dialHz: 14074000, rateHz: 192000 };
+  const update = (sequence, dialHz, phase = "running") => {
+    const live = { ...saved, centerHz: dialHz - 24000, dialHz };
+    render({ sequence, phase, requested: saved, sessionRequested: live, effective: { ...live, readback: "tci" } });
+  };
+  const pressed = () => el("bands").children.filter(button => button["aria-pressed"] === "true").map(button => button.textContent);
+  update(1, 14074000);
+  assert.deepEqual(pressed(), ["20 m"]);
+  update(2, 7074000);
+  assert.equal(el("dial").textContent, "7.074.000");
+  assert.equal(el("band").textContent, "40 m");
+  assert.deepEqual(pressed(), ["40 m"]);
+  update(3, 10000000);
+  assert.equal(el("band").hidden, true);
+  assert.deepEqual(pressed(), []);
+  update(4, 10000000, "idle");
+  assert.equal(el("band").textContent, "20 m");
+  assert.deepEqual(pressed(), ["20 m"]);
+});
+
+test("an unchanged working frequency keeps its saved regional band", async t => {
+  const { el, render } = await desktop(t, [
+    { meters: 40, lowHz: 7000000, highHz: 7200000 }
+  ], { kind: "band", meters: 40 });
+  // A Region 2 operator can save a dial beyond the Region 3 preset.
+  const saved = { source: "rtlTcp", label: "Receiver", centerHz: 7010000, dialHz: 7225000, rateHz: 2048000 };
+  render({ sequence: 1, requested: saved, sessionRequested: saved, effective: saved });
+  assert.equal(el("band").textContent, "40 m");
+  assert.equal(el("bands").children[0]["aria-pressed"], "true");
 });
