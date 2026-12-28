@@ -117,40 +117,66 @@ test("source picker follows registry availability and keeps selection across upd
   }
 });
 
-test("generic radio selections validate JSON and preserve driver settings", async () => {
-  const elements = new Map();
-  const element = id => {
-    if (!elements.has(id)) elements.set(id, {
-      value: "", valueAsNumber: 0, checked: false, dataset: {},
-      querySelectorAll: () => [], addEventListener() {}, append() {}, replaceChildren() {},
-    });
-    return elements.get(id);
+function radioForm(t, drivers) {
+  const fields = {};
+  const element = id => fields[id] ??= {
+    value: "", checked: false, dataset: {}, querySelectorAll: () => [],
+    addEventListener() {}, append() {}, replaceChildren() {},
+    get valueAsNumber() { return Number(this.value); },
   };
   globalThis.document = { getElementById: element, createElement: () => ({}) };
   globalThis.Option = class { constructor(label, value) { this.label = label; this.value = value; } };
-  try {
-    const sent = [];
-    const state = { configRevision: 0, enabledSourceTypes: ["testDriver"] };
-    const settings = new ReceiverSettings(async (command, args) => {
-      assert.equal(command, "select_source");
-      sent.push(args.selection);
-      return state;
-    }, () => state, () => {}, () => {}, () => {});
-    settings.preferences.refresh = async () => {};
-    settings.setSourceManifests([{ id: "testDriver", label: "Test receiver", enabled: true, genericSettings: true }]);
-    element("driver-rate").valueAsNumber = 48000;
-    element("driver-center").valueAsNumber = 14074000;
-    element("driver-settings").value = "not-json";
-    await settings.selectSource();
-    assert.deepEqual(sent, []);
-    assert.match(element("settings-error").textContent, /JSON/);
-    element("driver-settings").value = '{"serial":"abc"}';
-    await settings.selectSource();
-    assert.deepEqual(sent, [{ type: "driver", driver: "testDriver", settings: { serial: "abc" }, rateHz: 48000, centerHz: 14074000 }]);
-  } finally {
-    delete globalThis.document;
-    delete globalThis.Option;
-  }
+  t.after(() => { delete globalThis.document; delete globalThis.Option; });
+
+  const rate = element("driver-rate"), center = element("driver-center"), json = element("driver-settings");
+  rate.defaultValue = rate.value = "48000";
+  center.defaultValue = center.value = "14074000";
+  const state = { configRevision: 0, enabledSourceTypes: drivers };
+  const sent = [];
+  const picker = new ReceiverSettings(async (command, args) => {
+    assert.equal(command, "select_source");
+    sent.push(args.selection);
+    return state;
+  }, () => state, () => {}, () => picker.updateControls(false, false), () => {});
+  picker.preferences.refresh = async () => {};
+  picker.preferences.updateControls = () => {};
+  const manifests = state.enabledSourceTypes.map(id => ({ id, label: id, enabled: true, genericSettings: id !== "file" }));
+  picker.setSourceManifests(manifests);
+  picker.updateControls(false, false);
+  return { picker, sent, element, rate, center, json };
+}
+
+test("generic radio selections validate JSON and preserve driver settings", async t => {
+  const { picker, sent, element, json } = radioForm(t, ["testDriver"]);
+  json.value = "not-json";
+  await picker.selectSource();
+  assert.deepEqual(sent, []);
+  assert.match(element("settings-error").textContent, /JSON/);
+  json.value = '{"serial":"abc"}';
+  await picker.selectSource();
+  assert.deepEqual(sent, [{ type: "driver", driver: "testDriver", settings: { serial: "abc" }, rateHz: 48000, centerHz: 14074000 }]);
+});
+
+test("switching radio drivers keeps each address, center and sample rate together", async t => {
+  const { picker, sent, element, rate, center, json } = radioForm(t, ["file", "tci", "smartsdr", "openhpsdr"]);
+  const choose = id => {
+    element("kind").value = id;
+    element("kind").onchange();
+    return [json.value, rate.value, center.value];
+  };
+
+  assert.deepEqual(JSON.parse(choose("tci")[0]), { endpoint: "127.0.0.1:50001", receiver: 0, stream: "iq" });
+  const draft = ['{"endpoint":"127.0.0.1:50004","receiver":1,"stream":"iq"}', "96000", "7074000"];
+  [json.value, rate.value, center.value] = draft;
+  assert.deepEqual(choose("smartsdr"), ["", "48000", "14074000"]);
+  json.value = '{"address":';
+  picker.updateControls(false, false);
+  choose("file");
+  assert.deepEqual(choose("openhpsdr"), ["", "48000", "14074000"]);
+  assert.deepEqual(choose("smartsdr"), ['{"address":', "48000", "14074000"]);
+  assert.deepEqual(choose("tci"), draft);
+  await picker.selectSource();
+  assert.deepEqual(sent, [{ type: "driver", driver: "tci", settings: JSON.parse(draft[0]), rateHz: 96000, centerHz: 7074000 }]);
 });
 
 test("browser and bare receiver addresses retain proxy paths and TLS", () => {
