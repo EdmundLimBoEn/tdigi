@@ -20,7 +20,7 @@ tdigi m1 live --source openhpsdr --endpoint 192.168.1.21:1024 --protocol 2 --rat
 tdigi m1 live --config examples/openhpsdr.yaml
 ```
 
-- Discovery is directed at one numeric IPv4 address. A busy reply aborts the connection. There is no broadcast scan, firmware programming or IP configuration. Protocol 2 uses the standard ports relative to the discovery port, including DDC0 from port 1035 at the default base.
+- Discovery is directed at one numeric IPv4 address. A busy reply aborts the connection. There is no broadcast scan, firmware programming or IP configuration. Protocol 1 uses a single UDP port from 1 to 65535. Protocol 2 needs a base port from 1 to 65524 because DDC0 uses the base plus 11 (1035 at the default base).
 - The driver requests 48, 96, 192 or 384 ksample/s, a center of 1 through 60000000 Hz and 0 through 31 dB of step attenuation. Actual bandwidth and tuning limits depend on the radio. HL2 uses the Hermes compatibility gain mapping. Change rate or attenuation by reopening the source.
 - RX uses signed big-endian 24-bit I/Q. The first packet anchors UTC to host time. Synchronize the host clock. Sequence gaps restart the sample timeline. Retuning drains queued IQ before sending the command, then discards at least 100 ms of incoming samples. The center is requested, without readback. TDIGI can pause decoding after an unverified retune. Restart reception at the chosen center if needed.
 - Multiple local slices can share the passband. Additional DDCs, wideband ADC blocks, CAT, microphone audio, diversity, PureSignal, power calibration and meters are outside this driver.

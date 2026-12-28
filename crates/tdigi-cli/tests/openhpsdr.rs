@@ -10,7 +10,7 @@ fn cli_live_hl2_starts_and_stops_on_corrupt_stream() {
     radio
         .set_read_timeout(Some(Duration::from_secs(6)))
         .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tdigi"))
         .args([
             "m1",
             "live",
@@ -35,7 +35,19 @@ fn cli_live_hl2_starts_and_stops_on_corrupt_stream() {
         .spawn()
         .unwrap();
     let mut buf = [0; 1500];
-    let (len, peer) = radio.recv_from(&mut buf).unwrap();
+    let (len, peer) = match radio.recv_from(&mut buf) {
+        Ok(packet) => packet,
+        Err(err) => {
+            let _ = child.kill();
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "No discovery at {} ({err}). CLI {}: {}",
+                radio.local_addr().unwrap(),
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    };
     assert_eq!(len, 63);
     assert_eq!(buf[..3], [239, 254, 2]);
     let mut reply = [0; 60];
