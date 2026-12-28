@@ -508,6 +508,12 @@ struct Inner {
 }
 
 impl Inner {
+    fn monitor_control(&self, command: &'static str) -> Result<MonitorControl, CommandError> {
+        self.monitor.clone().ok_or_else(|| {
+            CommandError::new(command, "IQ controls unavailable. Tune on the radio.", None)
+        })
+    }
+
     fn idle(&self, revision: Option<u64>) -> Result<(), CommandError> {
         if self.closing || self.probe.is_some() || self.state.phase.active() {
             return Err(CommandError::new(
@@ -2034,6 +2040,7 @@ impl Controller {
             (inner.null_audio, inner.verify_replay, inner.settings_smoke)
         };
         let audio_controller = self.clone();
+        let has_spectrum = source.has_spectrum();
         let vfo = VfoState::initial(&*source, generation, effective.dial_hz);
         let view = ScopeView::full(info.rf_center_hz, info.rate_hz);
         let control = MonitorControl::default();
@@ -2058,14 +2065,15 @@ impl Controller {
                 }
             }
             state.effective = Some(effective.clone());
-            state.listen = Some(vfo.clone());
-            state.scope_view = Some(view);
+            // Keep tracking RF epochs even when capture sends no blocks to the monitor.
+            state.listen = has_spectrum.then(|| vfo.clone());
+            state.scope_view = has_spectrum.then_some(view);
             state.phase = Phase::Running;
             state.sequence += 1;
             inner.reporter.set_session_live(requested.source != "file");
             inner.wsjtx.begin_session(requested.source != "file");
             inner.progress = Some(session.progress());
-            inner.monitor = Some(control.clone());
+            inner.monitor = has_spectrum.then(|| control.clone());
             inner.tci = tci;
             inner.ptt_provider = ptt_provider;
             inner.decoder_resource = resource.to_owned();
@@ -2235,7 +2243,7 @@ impl Controller {
                         }
                         SessionEvent::VfoState(vfo)
                             if state.phase == Phase::Running
-                                && state.listen.as_ref().is_none_or(|old| {
+                                && state.listen.as_ref().is_some_and(|old| {
                                     (vfo.revision, vfo.rf_epoch) >= (old.revision, old.rf_epoch)
                                 }) =>
                         {
@@ -2440,18 +2448,6 @@ impl Controller {
             plan,
         } = request;
         let mut inner = self.0.lock().unwrap();
-        if inner
-            .state
-            .session_requested
-            .as_ref()
-            .is_some_and(|source| source.source == "ic7760")
-        {
-            return Err(CommandError::new(
-                "Listen",
-                "IQ controls unavailable. Tune on the radio.",
-                None,
-            ));
-        }
         if receiver_id != "default"
             || vfo_id != "listen"
             || inner.state.phase != Phase::Running
@@ -2464,6 +2460,7 @@ impl Controller {
                 None,
             ));
         }
+        let control = inner.monitor_control("Listen")?;
         if inner.state.listen_request_id == Some(request_id) {
             return Ok(inner.state.status.clone());
         }
@@ -2489,10 +2486,6 @@ impl Controller {
                 None,
             ));
         }
-        let control = inner
-            .monitor
-            .clone()
-            .ok_or_else(|| CommandError::new("Busy", "Receiver not running", None))?;
         let state = inner.state.listen.as_mut().unwrap();
         if revision != state.revision {
             return Err(CommandError::new(
@@ -2531,18 +2524,6 @@ impl Controller {
         span_hz: f64,
     ) -> Result<Status, CommandError> {
         let mut inner = self.0.lock().unwrap();
-        if inner
-            .state
-            .session_requested
-            .as_ref()
-            .is_some_and(|source| source.source == "ic7760")
-        {
-            return Err(CommandError::new(
-                "Scope",
-                "IQ controls unavailable. Tune on the radio.",
-                None,
-            ));
-        }
         if receiver_id != "default"
             || inner.state.phase != Phase::Running
             || inner.state.retuning
@@ -2554,13 +2535,10 @@ impl Controller {
                 None,
             ));
         }
+        let control = inner.monitor_control("Scope")?;
         if !center_hz.is_finite() || !span_hz.is_finite() || span_hz <= 0.0 {
             return Err(CommandError::new("Scope", "Invalid scope viewport", None));
         }
-        let control = inner
-            .monitor
-            .clone()
-            .ok_or_else(|| CommandError::new("Busy", "Receiver not running", None))?;
         let state = &mut inner.state;
         let vfo = state.listen.as_ref().unwrap();
         if vfo.rf_epoch != rf_epoch || state.scope_view.unwrap().revision != revision {
@@ -2644,6 +2622,42 @@ mod tests {
             inner.monitor = Some(MonitorControl::default());
         }
         controller
+    }
+
+    #[test]
+    fn receiver_without_spectrum_rejects_listen_and_scope_commands() {
+        let controller = Controller::default();
+        {
+            let mut inner = controller.0.lock().unwrap();
+            inner.state.phase = Phase::Running;
+            inner.state.session_id = 7;
+        }
+        let before = controller.status();
+        let request = ListenRequest {
+            receiver_id: "default".into(),
+            vfo_id: "listen".into(),
+            session_id: 7,
+            base_vfo_revision: 0,
+            rf_epoch: 0,
+            base_view_revision: Some(0),
+            request_id: 1,
+            enabled: true,
+            plan: VfoPlan::new(14_074_000, ListenMode::Usb),
+        };
+        assert!(
+            controller
+                .set_listen(request)
+                .is_err_and(|e| e.code == "Listen")
+        );
+        assert!(
+            controller
+                .set_scope_view("default", 7, 0, 0, 14_074_000.0, 6_000.0)
+                .is_err_and(|e| e.code == "Scope")
+        );
+        let after = controller.status();
+        assert!(after.listen_request_id.is_none());
+        assert!(after.listen.is_none() && after.scope_view.is_none());
+        assert_eq!(after.sequence, before.sequence);
     }
 
     #[test]
