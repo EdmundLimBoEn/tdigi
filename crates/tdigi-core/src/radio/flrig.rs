@@ -37,7 +37,7 @@ fn valid_mode(mode: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_ +/.".contains(&b))
 }
 
-impl Rpc {
+impl Rpc<'_> {
     // When offline flrig can return a plausible default dial and USB mode.
     fn probe(&self) -> Result<String> {
         let name = self.call("get_xcvr", None)?;
@@ -97,6 +97,7 @@ fn valid_address(address: SocketAddr) -> bool {
 pub struct Flrig {
     address: SocketAddr,
     timeout: Duration,
+    cancel: Option<crate::Cancel>,
 }
 
 impl Flrig {
@@ -104,12 +105,22 @@ impl Flrig {
         if !valid_address(address) || timeout.is_zero() || timeout > Duration::from_secs(30) {
             return Err("Invalid flrig settings. Check the address, port and timeout.".into());
         }
-        Ok(Self { address, timeout })
+        Ok(Self {
+            address,
+            timeout,
+            cancel: None,
+        })
     }
-    fn operation(&self) -> Rpc {
+    #[cfg(feature = "audio-input")]
+    pub(super) fn interrupt_on(&mut self, cancel: &crate::Cancel) {
+        self.cancel = Some(cancel.clone());
+    }
+
+    fn operation(&self) -> Rpc<'_> {
         Rpc {
             address: self.address,
             deadline: Instant::now() + self.timeout,
+            cancel: self.cancel.as_ref(),
         }
     }
     pub fn probe(&self) -> Result<String> {

@@ -79,6 +79,7 @@ impl PttControl for FlrigPtt {
         let rpc = Rpc {
             address: self.address,
             deadline,
+            cancel: None,
         };
         rpc.probe()?;
         if rpc.flag("get_split")? || rpc.frequency()? != self.dial {
@@ -94,6 +95,7 @@ impl PttControl for FlrigPtt {
         let rpc = Rpc {
             address: self.address,
             deadline,
+            cancel: None,
         };
         self.switch(&rpc, None)?;
         rpc.probe().map(drop)

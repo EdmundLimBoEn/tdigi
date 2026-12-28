@@ -191,24 +191,24 @@ mod capture {
             pending.take().transpose()
         }
 
-        fn rigctld(address: SocketAddr, cancel: &Cancel) -> Result<(Self, Dial)> {
-            let mut cat = Rigctld::new(address, Duration::from_millis(500))?;
-            cat.interrupt_on(cancel);
+        fn start<C: ReceiverControl + 'static>(
+            mut cat: C,
+            cancel: &Cancel,
+            interrupt_on: fn(&mut C, &Cancel),
+        ) -> Result<(Self, Dial)> {
+            interrupt_on(&mut cat, cancel);
             let initial = read_dial(&mut cat);
             if cancel.is_cancelled() {
                 return Err(crate::Cancelled.into());
             }
             // The caller can use a different cancellation token after startup.
             let interrupt = Cancel::new();
-            cat.interrupt_on(&interrupt);
+            interrupt_on(&mut cat, &interrupt);
             Self::run(initial?, Some(interrupt), move || {
                 read_dial(&mut cat).map(Some)
             })
         }
 
-        fn start(mut cat: Box<dyn ReceiverControl>) -> Result<(Self, Dial)> {
-            Self::spawn(move || read_dial(cat.as_mut()).map(Some))
-        }
         fn spawn(
             mut poll: impl FnMut() -> Result<Option<Dial>> + Send + 'static,
         ) -> Result<(Self, Dial)> {
@@ -301,11 +301,12 @@ mod capture {
             let (tracker, dial) = Tracker::spawn(move || cat.poll())?;
             (Some(tracker), dial)
         } else if let Some(address) = options.rigctld {
-            let (tracker, dial) = Tracker::rigctld(address, cancel)?;
+            let cat = Rigctld::new(address, Duration::from_millis(500))?;
+            let (tracker, dial) = Tracker::start(cat, cancel, Rigctld::interrupt_on)?;
             (Some(tracker), dial)
         } else if let Some(address) = options.flrig {
             let cat = Flrig::new(address, Duration::from_millis(500))?;
-            let (tracker, dial) = Tracker::start(Box::new(cat))?;
+            let (tracker, dial) = Tracker::start(cat, cancel, Flrig::interrupt_on)?;
             (Some(tracker), dial)
         } else {
             (None, Dial { hz, lower: false })
@@ -640,6 +641,43 @@ mod capture {
         }
 
         #[test]
+        fn stop_interrupts_a_partial_flrig_reply_during_startup() {
+            use std::io::Read;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let cancel = Cancel::new();
+            let stop = cancel.clone();
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut reader = BufReader::new(&mut socket);
+                while !request.ends_with(b"</methodCall>") {
+                    assert_ne!(reader.read_until(b'>', &mut request).unwrap(), 0);
+                }
+                assert!(String::from_utf8(request).unwrap().contains("rig.get_xcvr"));
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 256\r\n\r\n<methodResponse>")
+                    .unwrap();
+                stop.cancel();
+                // The peer must close without waiting for the rest of the response.
+                match socket.read(&mut [0]) {
+                    Ok(0) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    result => panic!("flrig still connected after Stop: {result:?}"),
+                }
+            });
+            let cat = Flrig::new(address, Duration::from_secs(5)).unwrap();
+            let error = Tracker::start(cat, &cancel, Flrig::interrupt_on)
+                .err()
+                .unwrap();
+            server.join().unwrap();
+            assert!(error.is::<crate::Cancelled>(), "{error}");
+        }
+
+        #[test]
         fn flrig_tracks_sideband_changes_without_an_audio_device() {
             let (address, server) = crate::radio::flrig::tests::server(vec![
                 ("get_xcvr", "", "IC-705"),
@@ -649,10 +687,10 @@ mod capture {
                 ("get_vfo", "", "7074000"),
                 ("get_mode", "", "LSB-D"),
             ]);
-            let (tracker, initial) = Tracker::start(Box::new(
-                Flrig::new(address, Duration::from_secs(2)).unwrap(),
-            ))
-            .unwrap();
+            let startup = Cancel::new();
+            let cat = Flrig::new(address, Duration::from_secs(2)).unwrap();
+            let (tracker, initial) = Tracker::start(cat, &startup, Flrig::interrupt_on).unwrap();
+            startup.cancel();
             assert_eq!((initial.hz, initial.lower), (14_074_000, false));
             let deadline = std::time::Instant::now() + Duration::from_secs(4);
             let update = loop {
@@ -703,7 +741,10 @@ mod capture {
                     }
                 });
 
-                let error = Tracker::rigctld(address, &cancel).err().unwrap();
+                let cat = Rigctld::new(address, Duration::from_millis(500)).unwrap();
+                let error = Tracker::start(cat, &cancel, Rigctld::interrupt_on)
+                    .err()
+                    .unwrap();
                 server.join().unwrap();
                 assert!(error.is::<crate::Cancelled>(), "{error}");
             }
@@ -737,7 +778,8 @@ mod capture {
                 reader
             });
             let startup = Cancel::new();
-            let (tracker, initial) = Tracker::rigctld(address, &startup).unwrap();
+            let cat = Rigctld::new(address, Duration::from_millis(500)).unwrap();
+            let (tracker, initial) = Tracker::start(cat, &startup, Rigctld::interrupt_on).unwrap();
             startup.cancel();
             assert_eq!((initial.hz, initial.lower), (14_074_000, false));
             let mut radio = server.join().unwrap();
@@ -791,11 +833,15 @@ mod capture {
                 }
                 peer
             });
-            let (tracker, initial) = Tracker::rigctld(address, &Cancel::new()).unwrap();
+            let cat = Rigctld::new(address, Duration::from_secs(8)).unwrap();
+            let (tracker, initial) =
+                Tracker::start(cat, &Cancel::new(), Rigctld::interrupt_on).unwrap();
             let mut peer = server.join().unwrap();
+            let interrupt = tracker.interrupt.clone().unwrap();
             // Hold audio teardown until the CAT peer sees EOF or a stray query.
             let (sent, received) = mpsc::channel();
             let audio = CaptureChannel::with_test_teardown(move || {
+                assert!(interrupt.is_cancelled(), "audio closed before CAT stopped");
                 let mut command = String::new();
                 match peer.read_line(&mut command) {
                     Ok(_) => {}
@@ -818,8 +864,9 @@ mod capture {
                 origin: 0,
                 next: 0,
             };
-            drop(input);
-            assert_eq!(received.recv_timeout(Duration::from_secs(2)).unwrap(), "");
+            let stopped = thread::spawn(move || drop(input));
+            assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap(), "");
+            stopped.join().unwrap();
         }
 
         #[test]
