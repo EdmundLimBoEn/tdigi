@@ -173,6 +173,7 @@ mod capture {
     struct Tracker {
         pending: Arc<Mutex<Option<Result<Dial>>>>,
         stop: mpsc::Sender<()>,
+        interrupt: Option<Cancel>,
         worker: Option<thread::JoinHandle<()>>,
     }
 
@@ -190,13 +191,36 @@ mod capture {
             pending.take().transpose()
         }
 
-        fn start(mut cat: Box<dyn ReceiverControl>) -> Result<(Self, Dial)> {
-            Self::spawn(move || read_dial(cat.as_mut()).map(Some))
+        fn start<C: ReceiverControl + 'static>(
+            mut cat: C,
+            cancel: &Cancel,
+            interrupt_on: fn(&mut C, &Cancel),
+        ) -> Result<(Self, Dial)> {
+            interrupt_on(&mut cat, cancel);
+            let initial = read_dial(&mut cat);
+            if cancel.is_cancelled() {
+                return Err(crate::Cancelled.into());
+            }
+            // The caller can use a different cancellation token after startup.
+            let interrupt = Cancel::new();
+            interrupt_on(&mut cat, &interrupt);
+            Self::run(initial?, Some(interrupt), move || {
+                read_dial(&mut cat).map(Some)
+            })
         }
+
         fn spawn(
             mut poll: impl FnMut() -> Result<Option<Dial>> + Send + 'static,
         ) -> Result<(Self, Dial)> {
             let initial = poll()?.ok_or("CI-V control unavailable")?;
+            Self::run(initial, None, poll)
+        }
+
+        fn run(
+            initial: Dial,
+            interrupt: Option<Cancel>,
+            mut poll: impl FnMut() -> Result<Option<Dial>> + Send + 'static,
+        ) -> Result<(Self, Dial)> {
             let pending = Arc::new(Mutex::new(None));
             let updates = Arc::clone(&pending);
             let (stop, rx) = mpsc::channel();
@@ -229,6 +253,7 @@ mod capture {
                 Self {
                     pending,
                     stop,
+                    interrupt,
                     worker: Some(worker),
                 },
                 initial,
@@ -237,6 +262,9 @@ mod capture {
     }
     impl Drop for Tracker {
         fn drop(&mut self) {
+            if let Some(interrupt) = &self.interrupt {
+                interrupt.cancel();
+            }
             let _ = self.stop.send(());
             if let Some(worker) = self.worker.take() {
                 let _ = worker.join();
@@ -245,11 +273,12 @@ mod capture {
     }
 
     struct Input {
+        // Fields drop in order. Stop polling before native audio teardown can block.
+        tracker: Option<Tracker>,
         channels: Vec<CaptureChannel>,
         channel: Channel,
         info: SourceInfo,
         dial: Dial,
-        tracker: Option<Tracker>,
         provider: Option<Arc<dyn PttProvider>>,
         origin: u64,
         next: u64,
@@ -263,12 +292,6 @@ mod capture {
         let (rate, hz) = source.rate_and_center();
         let input = PendingInput::reserve(options.device, cancel).map_err(capture_error)?;
         let mut provider = None;
-        let timeout = Duration::from_millis(500);
-        let cat: Option<Box<dyn ReceiverControl>> = match (options.rigctld, options.flrig) {
-            (Some(address), None) => Some(Box::new(Rigctld::new(address, timeout)?)),
-            (None, Some(address)) => Some(Box::new(Flrig::new(address, timeout)?)),
-            _ => None,
-        };
         let (tracker, dial) = if let Some(native) = options.native {
             // Only the handshake and initial dial read belong to this token.
             // Later polling and IC-705 PTT release share the same serial port.
@@ -277,8 +300,13 @@ mod capture {
             provider = cat.provider();
             let (tracker, dial) = Tracker::spawn(move || cat.poll())?;
             (Some(tracker), dial)
-        } else if let Some(cat) = cat {
-            let (tracker, dial) = Tracker::start(cat)?;
+        } else if let Some(address) = options.rigctld {
+            let cat = Rigctld::new(address, Duration::from_millis(500))?;
+            let (tracker, dial) = Tracker::start(cat, cancel, Rigctld::interrupt_on)?;
+            (Some(tracker), dial)
+        } else if let Some(address) = options.flrig {
+            let cat = Flrig::new(address, Duration::from_millis(500))?;
+            let (tracker, dial) = Tracker::start(cat, cancel, Flrig::interrupt_on)?;
             (Some(tracker), dial)
         } else {
             (None, Dial { hz, lower: false })
@@ -299,11 +327,11 @@ mod capture {
             start_utc: channels[0].started_utc(),
         };
         Ok(Box::new(Input {
+            tracker,
             channels,
             channel: options.channel,
             info,
             dial,
-            tracker,
             provider,
             origin: 0,
             next: 0,
@@ -613,6 +641,43 @@ mod capture {
         }
 
         #[test]
+        fn stop_interrupts_a_partial_flrig_reply_during_startup() {
+            use std::io::Read;
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let cancel = Cancel::new();
+            let stop = cancel.clone();
+            let server = thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut request = Vec::new();
+                let mut reader = BufReader::new(&mut socket);
+                while !request.ends_with(b"</methodCall>") {
+                    assert_ne!(reader.read_until(b'>', &mut request).unwrap(), 0);
+                }
+                assert!(String::from_utf8(request).unwrap().contains("rig.get_xcvr"));
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 256\r\n\r\n<methodResponse>")
+                    .unwrap();
+                stop.cancel();
+                // The peer must close without waiting for the rest of the response.
+                match socket.read(&mut [0]) {
+                    Ok(0) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    result => panic!("flrig still connected after Stop: {result:?}"),
+                }
+            });
+            let cat = Flrig::new(address, Duration::from_secs(5)).unwrap();
+            let error = Tracker::start(cat, &cancel, Flrig::interrupt_on)
+                .err()
+                .unwrap();
+            server.join().unwrap();
+            assert!(error.is::<crate::Cancelled>(), "{error}");
+        }
+
+        #[test]
         fn flrig_tracks_sideband_changes_without_an_audio_device() {
             let (address, server) = crate::radio::flrig::tests::server(vec![
                 ("get_xcvr", "", "IC-705"),
@@ -622,10 +687,10 @@ mod capture {
                 ("get_vfo", "", "7074000"),
                 ("get_mode", "", "LSB-D"),
             ]);
-            let (tracker, initial) = Tracker::start(Box::new(
-                Flrig::new(address, Duration::from_secs(2)).unwrap(),
-            ))
-            .unwrap();
+            let startup = Cancel::new();
+            let cat = Flrig::new(address, Duration::from_secs(2)).unwrap();
+            let (tracker, initial) = Tracker::start(cat, &startup, Flrig::interrupt_on).unwrap();
+            startup.cancel();
             assert_eq!((initial.hz, initial.lower), (14_074_000, false));
             let deadline = std::time::Instant::now() + Duration::from_secs(4);
             let update = loop {
@@ -638,6 +703,51 @@ mod capture {
             assert_eq!((update.hz, update.lower), (7_074_000, true));
             drop(tracker);
             server.join().unwrap();
+        }
+
+        #[test]
+        fn stopping_during_startup_closes_cat_without_another_query() {
+            for (during_mode, partial) in [(false, ""), (false, "14074"), (true, "USB\n30")] {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let address = listener.local_addr().unwrap();
+                let cancel = Cancel::new();
+                let stop = cancel.clone();
+                let server = thread::spawn(move || {
+                    let (socket, _) = listener.accept().unwrap();
+                    let guard = Some(Duration::from_secs(4));
+                    socket.set_read_timeout(guard).unwrap();
+                    socket.set_write_timeout(guard).unwrap();
+                    let mut reader = BufReader::new(socket);
+                    let mut cmd = String::new();
+                    reader.read_line(&mut cmd).unwrap();
+                    assert_eq!(cmd, "f\n");
+                    if during_mode {
+                        writeln!(reader.get_mut(), "14074000").unwrap();
+                        cmd.clear();
+                        reader.read_line(&mut cmd).unwrap();
+                        assert_eq!(cmd, "m\n");
+                    }
+                    write!(reader.get_mut(), "{partial}").unwrap();
+                    stop.cancel();
+                    if partial.is_empty() {
+                        // This complete reply arrives after Stop. It cannot authorize m.
+                        let _ = writeln!(reader.get_mut(), "14074000");
+                    }
+                    cmd.clear();
+                    match reader.read_line(&mut cmd) {
+                        Ok(0) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                        result => panic!("unexpected CAT traffic after Stop: {result:?} {cmd:?}"),
+                    }
+                });
+
+                let cat = Rigctld::new(address, Duration::from_millis(500)).unwrap();
+                let error = Tracker::start(cat, &cancel, Rigctld::interrupt_on)
+                    .err()
+                    .unwrap();
+                server.join().unwrap();
+                assert!(error.is::<crate::Cancelled>(), "{error}");
+            }
         }
 
         fn pending_after_changes(
@@ -667,10 +777,10 @@ mod capture {
                 reply(&mut reader, 14_074_000, "PKTUSB");
                 reader
             });
-            let (tracker, initial) = Tracker::start(Box::new(
-                Rigctld::new(address, Duration::from_millis(500)).unwrap(),
-            ))
-            .unwrap();
+            let startup = Cancel::new();
+            let cat = Rigctld::new(address, Duration::from_millis(500)).unwrap();
+            let (tracker, initial) = Tracker::start(cat, &startup, Rigctld::interrupt_on).unwrap();
+            startup.cancel();
             assert_eq!((initial.hz, initial.lower), (14_074_000, false));
             let mut radio = server.join().unwrap();
 
@@ -699,6 +809,64 @@ mod capture {
                 other => panic!("expected CAT disconnect, got {other:?}"),
             }
             update
+        }
+
+        #[test]
+        fn stop_interrupts_an_incomplete_poll_before_audio_teardown() {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = thread::spawn(move || {
+                let (socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(4)))
+                    .unwrap();
+                let mut peer = BufReader::new(socket);
+                for (expected, reply) in [
+                    ("f\n", "14074000\n"),
+                    ("m\n", "USB\n3000\n"),
+                    ("f\n", "707"),
+                ] {
+                    let mut cmd = String::new();
+                    peer.read_line(&mut cmd).unwrap();
+                    assert_eq!(cmd, expected);
+                    write!(peer.get_mut(), "{reply}").unwrap();
+                }
+                peer
+            });
+            let cat = Rigctld::new(address, Duration::from_secs(8)).unwrap();
+            let (tracker, initial) =
+                Tracker::start(cat, &Cancel::new(), Rigctld::interrupt_on).unwrap();
+            let mut peer = server.join().unwrap();
+            let interrupt = tracker.interrupt.clone().unwrap();
+            // Hold audio teardown until the CAT peer sees EOF or a stray query.
+            let (sent, received) = mpsc::channel();
+            let audio = CaptureChannel::with_test_teardown(move || {
+                assert!(interrupt.is_cancelled(), "audio closed before CAT stopped");
+                let mut command = String::new();
+                match peer.read_line(&mut command) {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    Err(e) => panic!("CAT teardown failed: {e}"),
+                }
+                sent.send(command).unwrap();
+            });
+            let input = Input {
+                tracker: Some(tracker),
+                info: SourceInfo {
+                    start_utc: audio.started_utc(),
+                    rf_center_hz: initial.hz,
+                    rate_hz: audio.rate_hz(),
+                },
+                channels: vec![audio],
+                channel: Channel::Mono,
+                dial: initial,
+                provider: None,
+                origin: 0,
+                next: 0,
+            };
+            let stopped = thread::spawn(move || drop(input));
+            assert_eq!(received.recv_timeout(Duration::from_secs(3)).unwrap(), "");
+            stopped.join().unwrap();
         }
 
         #[test]

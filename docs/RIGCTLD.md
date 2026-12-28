@@ -10,7 +10,9 @@ The configured timeout covers the whole operation, including connection setup an
 
 Mode names must match exactly, including case. The adapter treats each of these Hamlib pairs as equivalent in either direction — `CW-R` and `CWR`, `RTTY-R` and `RTTYR`, `USB-D` and `PKTUSB`, `LSB-D` and `PKTLSB`, `FM-D` and `PKTFM`, and `AM-D` and `PKTAM`. It checks that the reported width is in range (`-1` through `1000000`) without requiring a particular passband. The adapter does not infer Icom DATA1, DATA2, DATA3, or filter settings from a mode token.
 
-The USB audio source uses the adapter for read-only dial and mode tracking. Desktop transmit uses a separate rigctld PTT connection. It has been exercised against a stateful mock server and Hamlib 4.5.5's dummy rig. No real radio has been tested.
+The USB audio source uses the adapter for read-only dial and mode tracking. Stop interrupts a pending startup reply and discards incomplete data. It also interrupts a background poll when the input closes. A connection attempt already in progress can take the rest of its 500 ms timeout.
+
+Desktop transmit uses a separate rigctld PTT connection. It has been exercised against a stateful mock server and Hamlib 4.5.5's dummy rig. No real radio has been tested.
 
 Run the dummy-rig test with Hamlib installed:
 

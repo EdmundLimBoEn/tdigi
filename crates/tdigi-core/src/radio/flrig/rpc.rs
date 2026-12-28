@@ -9,13 +9,6 @@ use std::{
 const TIMEOUT: &str = "flrig timed out. Check the connection.";
 const LIMIT: usize = 16 * 1024;
 
-fn remaining(deadline: Instant) -> Result<Duration> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|d| !d.is_zero())
-        .ok_or(TIMEOUT.into())
-}
-
 fn transport(error: io::Error) -> crate::Error {
     match error.kind() {
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => TIMEOUT.into(),
@@ -110,12 +103,23 @@ fn parse(body: &[u8], method: &str) -> Result<String> {
     Ok(node.text().unwrap_or_default().trim().to_owned())
 }
 
-pub(super) struct Rpc {
+pub(super) struct Rpc<'a> {
     pub address: SocketAddr,
     pub deadline: Instant,
+    pub cancel: Option<&'a crate::Cancel>,
 }
 
-impl Rpc {
+impl Rpc<'_> {
+    fn remaining(&self) -> Result<Duration> {
+        if self.cancel.is_some_and(crate::Cancel::is_cancelled) {
+            return Err(crate::Cancelled.into());
+        }
+        self.deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or(TIMEOUT.into())
+    }
+
     // flrig's xmlrpcpp sends Content-Length even on persistent connections.
     // One socket per call keeps a late reply from acknowledging another command.
     pub fn call(&self, method: &str, argument: Option<&str>) -> Result<String> {
@@ -139,12 +143,12 @@ impl Rpc {
             self.address,
             xml.len()
         );
-        let mut socket = TcpStream::connect_timeout(&self.address, remaining(self.deadline)?)
-            .map_err(transport)?;
+        let mut socket =
+            TcpStream::connect_timeout(&self.address, self.remaining()?).map_err(transport)?;
         let mut pending = request.as_bytes();
         while !pending.is_empty() {
             socket
-                .set_write_timeout(Some(remaining(self.deadline)?))
+                .set_write_timeout(Some(self.remaining()?))
                 .map_err(transport)?;
             check()?;
             let count = socket.write(pending).map_err(transport)?;
@@ -157,10 +161,26 @@ impl Rpc {
         let mut used = 0;
         let mut frame = None;
         loop {
-            socket
-                .set_read_timeout(Some(remaining(self.deadline)?))
-                .map_err(transport)?;
-            let count = socket.read(&mut buffer[used..]).map_err(transport)?;
+            let mut wait = self.remaining()?;
+            if self.cancel.is_some() {
+                wait = wait.min(Duration::from_millis(50));
+            }
+            socket.set_read_timeout(Some(wait)).map_err(transport)?;
+            let count = match socket.read(&mut buffer[used..]) {
+                Ok(count) => count,
+                Err(error)
+                    if self.cancel.is_some()
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::TimedOut
+                                | io::ErrorKind::WouldBlock
+                                | io::ErrorKind::Interrupted
+                        ) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(transport(error)),
+            };
             if count == 0 {
                 return Err(INVALID.into());
             }
@@ -172,7 +192,7 @@ impl Rpc {
                 && used >= end
             {
                 let value = parse(&buffer[start..end], method)?;
-                remaining(self.deadline)?;
+                self.remaining()?;
                 return Ok(value);
             }
         }
