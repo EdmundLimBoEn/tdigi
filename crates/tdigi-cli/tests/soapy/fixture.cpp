@@ -36,6 +36,7 @@ class Receiver final : public SoapySDR::Device {
     std::ifstream iq;
     double appliedRate = 0, center = 0, gain = 0;
     bool agc = false, active = false, waiting = false;
+    bool changedOnActivation = false;
     size_t reads = 0, sample = 0, faults = 0, activations = 0;
     bool retunable() const { return serial.rfind("retune-", 0) == 0; }
     bool rtl() const { return serial == "v4l" || (retunable() && serial != "retune-generic"); }
@@ -122,6 +123,13 @@ public:
         active = true;
         log("activate");
         ++activations;
+        if (serial == "retune-ok") {
+            std::string change;
+            std::ifstream(root() + "/change-on-activate") >> change;
+            if (change == "rate") appliedRate += 10000;
+            if (change == "frequency") center += 500000;
+            changedOnActivation = !change.empty();
+        }
         if (retunable()) sample = 0;
         return 0;
     }
@@ -137,6 +145,7 @@ public:
         flags = 0;
         timeNs = 0;
         ++reads;
+        if (changedOnActivation && !sample) log("read mismatched IQ");
         if (retunable()) {
             if (serial == "retune-stall" && activations == 2) {
                 if (!waiting) log("waiting");
