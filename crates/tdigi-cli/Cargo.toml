@@ -18,6 +18,7 @@ serde_json = "1"
 tempfile.workspace = true
 
 [features]
+audio-output = ["tdigi-core/audio-output"]
 soapy = ["tdigi-core/soapy"]
 
 [dev-dependencies]
