@@ -5,7 +5,7 @@ use crate::{
     Cancel, Decode, Result,
     config::{Slice, validate_slices},
     cw::{CwDecoder, CwEvent},
-    decoder::{Depth, Jt9Backend, Mode, Provenance, probe_executable},
+    decoder::{Depth, Jt9Backend, Mode, Provenance, probe_executable_cancellable},
     slice::{AudioBlock, UsbSlice},
     slot::{Slot, SlotFramer},
     source::{GapKind, IqSource, ReadOutcome, SourceInfo},
@@ -192,6 +192,7 @@ impl fmt::Display for Diagnostic {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CwRecord {
+    pub lower_sideband: bool,
     pub segment: u64,
     pub slice: String,
     pub dial_hz: i64,
@@ -201,6 +202,7 @@ pub struct CwRecord {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextRecord {
+    pub lower_sideband: bool,
     pub mode: Mode,
     pub slice: String,
     pub dial_hz: i64,
@@ -344,10 +346,30 @@ impl LiveDelivery {
                     return;
                 }
             }
-            DeliveryItem::Event(SessionEvent::Decode(ReceiveRecord::Text(record))) => {
-                if pending.iter().filter(|entry|
-                    matches!(entry, DeliveryItem::Event(SessionEvent::Decode(ReceiveRecord::Text(old))) if old.slice == record.slice)
-                ).count() >= EVENT_CAPACITY {
+            DeliveryItem::Event(
+                SessionEvent::Decode(ReceiveRecord::Text(record))
+                | SessionEvent::DecodeInEpoch {
+                    record: ReceiveRecord::Text(record),
+                    ..
+                },
+            ) => {
+                if pending
+                    .iter()
+                    .filter(|entry| {
+                        matches!(
+                            entry,
+                            DeliveryItem::Event(
+                                SessionEvent::Decode(ReceiveRecord::Text(old))
+                                    | SessionEvent::DecodeInEpoch {
+                                        record: ReceiveRecord::Text(old),
+                                        ..
+                                    }
+                            ) if old.slice == record.slice
+                        )
+                    })
+                    .count()
+                    >= EVENT_CAPACITY
+                {
                     SessionProgress::count(&progress.text_events_dropped, &record.slice, 1);
                     return;
                 }
@@ -397,6 +419,7 @@ impl LiveDelivery {
 
 #[derive(Clone)]
 struct EventSender<'a> {
+    lower: bool,
     tx: mpsc::SyncSender<DeliveryItem>,
     live: Option<&'a LiveDelivery>,
     progress: &'a SessionProgress,
@@ -434,6 +457,7 @@ impl EventSender<'_> {
         if self.live.is_some() {
             for record in &mut records {
                 record.provenance = Provenance::Live;
+                record.lower_sideband = self.lower;
             }
             self.publish(DeliveryItem::Digital {
                 slice,
@@ -472,6 +496,8 @@ fn dispatch(item: DeliveryItem, consume: &mut impl FnMut(SessionEvent)) {
 #[derive(Default)]
 struct Pending {
     slots: VecDeque<(Slot, Option<RfContext>, u64)>,
+    // A segment ends at the gap, but the next one starts only on reanchor.
+    ended_through: Option<u64>,
     audio: VecDeque<AudioWork>,
     closed: bool,
 }
@@ -516,13 +542,13 @@ impl SlotBackend {
 
 enum CaptureDecoder {
     Slotted(SlotFramer),
-    Continuous,
+    Continuous(time::OffsetDateTime),
 }
 
 impl CaptureDecoder {
     fn new(mode: Mode, start: time::OffsetDateTime) -> Result<Self> {
         Ok(if mode.period_nanos() == 0 {
-            Self::Continuous
+            Self::Continuous(start)
         } else {
             Self::Slotted(SlotFramer::with_mode(start, mode)?)
         })
@@ -534,6 +560,7 @@ struct AudioWork {
     anchor: time::OffsetDateTime,
     segment: u64,
     context: Option<RfContext>,
+    replay_eof: bool,
 }
 
 const AUDIO_QUEUE_CAPACITY: usize = 8;
@@ -576,6 +603,7 @@ fn continuous_worker(
             anchor,
             segment: source_segment,
             context,
+            replay_eof,
         } = {
             let mut state = queue.0.lock().unwrap();
             while state.audio.is_empty() && !state.closed && !cancel.is_cancelled() {
@@ -609,10 +637,15 @@ fn continuous_worker(
             block.first_index -= origin;
             match receiver.as_mut().unwrap() {
                 ContinuousReceiver::Cw(decoder) => {
-                    for event in decoder.push(block)? {
+                    let mut events = decoder.push(block)?;
+                    if replay_eof && !cancel.is_cancelled() {
+                        decoder.finish_replay(&mut events);
+                    }
+                    for event in events {
                         tx.send(decode_event(
                             context.clone(),
                             ReceiveRecord::Cw(CwRecord {
+                                lower_sideband: tx.lower,
                                 segment,
                                 slice: slice.clone(),
                                 dial_hz,
@@ -627,6 +660,7 @@ fn continuous_worker(
                         tx.send(decode_event(
                             context.clone(),
                             ReceiveRecord::Text(TextRecord {
+                                lower_sideband: tx.lower,
                                 mode,
                                 slice: slice.clone(),
                                 dial_hz,
@@ -659,7 +693,6 @@ struct SliceCapture {
     mode: Mode,
     slice: UsbSlice,
     capture_decoder: CaptureDecoder,
-    anchor: time::OffsetDateTime,
     last_slot: Option<time::OffsetDateTime>,
     paused: Option<SlicePhase>,
     receiver_id: Option<String>,
@@ -695,10 +728,17 @@ impl SliceCapture {
         })
     }
 
+    fn notify_gap(&self, queue: &Queue, tx: &EventSender<'_>) -> Result<()> {
+        if self.mode.js8_speed().is_some() {
+            queue.0.lock().unwrap().ended_through = Some(self.segment);
+            queue.1.notify_one();
+        }
+        tx.send(self.state(SlicePhase::Gap))
+    }
+
     fn reanchor(&mut self, info: SourceInfo) -> Result<()> {
         self.offset_hz = self.dial_hz - info.rf_center_hz;
         self.segment += 1;
-        self.anchor = info.start_utc;
         if self.paused.is_some() {
             return Ok(());
         }
@@ -717,7 +757,7 @@ impl SliceCapture {
     ) -> Result<Vec<Slot>> {
         match &mut self.capture_decoder {
             CaptureDecoder::Slotted(framer) => framer.push(audio),
-            CaptureDecoder::Continuous => {
+            CaptureDecoder::Continuous(anchor) => {
                 let mut state = queue.0.lock().unwrap();
                 while state.audio.len() == AUDIO_QUEUE_CAPACITY && !live && !cancel.is_cancelled() {
                     state = queue
@@ -737,9 +777,11 @@ impl SliceCapture {
                 progress.audio_blocks_pending.fetch_add(1, Relaxed);
                 state.audio.push_back(AudioWork {
                     block: audio,
-                    anchor: self.anchor,
+                    anchor: *anchor,
                     segment: self.segment,
                     context: self.context(),
+                    // Queue closure alone can also mean a failure or retune.
+                    replay_eof: !live && self.slice.is_finished(),
                 });
                 queue.1.notify_all();
                 Ok(Vec::new())
@@ -807,8 +849,39 @@ pub struct CentreRetune {
 type DecoderSlices = Vec<(SliceCapture, Option<SlotBackend>)>;
 
 struct PreparedBand {
+    external: Option<crate::radio::RetuneOutcome>,
     request: CentreRetune,
     slices: DecoderSlices,
+}
+
+#[cfg(test)]
+enum GateEvent {
+    CaptureProgress,
+    Release,
+}
+
+#[cfg(test)]
+struct CaptureGate {
+    events: mpsc::Receiver<GateEvent>,
+    timeout: std::time::Duration,
+}
+
+#[cfg(test)]
+impl CaptureGate {
+    fn new(timeout: std::time::Duration) -> (mpsc::Sender<GateEvent>, Self) {
+        let (sender, events) = mpsc::channel();
+        (sender, Self { events, timeout })
+    }
+
+    fn wait(&self) -> Result<()> {
+        // Debug DSP can be slow. Only a lack of progress should trip this timeout.
+        loop {
+            match self.events.recv_timeout(self.timeout)? {
+                GateEvent::CaptureProgress => {}
+                GateEvent::Release => return Ok(()),
+            }
+        }
+    }
 }
 
 /// A single-use decoding session. Running it consumes the source and DSP state.
@@ -818,8 +891,9 @@ pub struct Session {
     jt9: std::path::PathBuf,
     depth: Depth,
     slices: DecoderSlices,
+    configs: Vec<Slice>,
     #[cfg(test)]
-    continuous_gate: Option<mpsc::Receiver<()>>,
+    continuous_gate: Option<CaptureGate>,
 }
 
 impl Session {
@@ -855,9 +929,11 @@ impl Session {
             return Err("Audio input requires zero offset. Tune on the radio.".into());
         }
         let progress = Arc::new(SessionProgress::new(slices));
+        let configs = slices.to_vec();
         let slices = Self::build_slices(source.info(), slices, jt9, depth)?;
         Ok(Self {
             progress,
+            configs,
             source,
             jt9: jt9.into(),
             depth,
@@ -889,7 +965,6 @@ impl Session {
                         mode: config.mode,
                         slice: UsbSlice::new(info.rate_hz, config.offset_hz)?,
                         capture_decoder: CaptureDecoder::new(config.mode, info.start_utc)?,
-                        anchor: info.start_utc,
                         last_slot: None,
                         paused: None,
                         receiver_id: None,
@@ -1020,6 +1095,7 @@ impl Session {
         let Self {
             progress,
             mut source,
+            mut configs,
             jt9,
             depth,
             mut slices,
@@ -1027,7 +1103,9 @@ impl Session {
             mut continuous_gate,
         } = self;
         thread::scope(|scope| {
+            let _cancel_on_panic = crate::CancelOnPanic(cancel);
             let tx = EventSender {
+                lower: false,
                 tx,
                 live: live_delivery.as_ref(),
                 progress: &progress,
@@ -1051,7 +1129,7 @@ impl Session {
                     let Some(prepared) = Self::run_capture_epoch(
                         &mut *source,
                         slices,
-                        (&jt9, depth),
+                        (&jt9, depth, &configs),
                         cancel,
                         &capture_tx,
                         &mut observer,
@@ -1067,17 +1145,22 @@ impl Session {
                     }
                     let request = prepared.request;
                     let old = source.info();
-                    let outcome = crate::radio::RadioControl::set_rx_center(
-                        &mut *source,
-                        request.center_hz,
-                        cancel,
-                    )?;
+                    let outcome = if let Some(outcome) = prepared.external {
+                        outcome
+                    } else {
+                        crate::radio::RadioControl::set_rx_center(
+                            &mut *source,
+                            request.center_hz,
+                            cancel,
+                        )?
+                    };
                     if outcome.info.rf_center_hz != request.center_hz
                         || outcome.info.rate_hz != old.rate_hz
                     {
                         return Err("receiver settings differ from retune request".into());
                     }
                     progress.register_slices(&request.slices);
+                    configs = request.slices;
                     slices = prepared.slices;
                     for (slice, _) in &mut slices {
                         slice.capture_decoder =
@@ -1091,6 +1174,9 @@ impl Session {
                         .map_or(outcome.info.rf_center_hz, |(slice, _)| slice.dial_hz);
                     capture_tx.send(SessionEvent::BandRetuned(outcome))?;
                     if let Some(runtime) = &mut monitor {
+                        if prepared.external.is_some() {
+                            runtime.follow_dial(preferred, source.lower_sideband());
+                        }
                         runtime.finish_band(outcome, preferred, &capture_tx)?;
                     }
                     if let Some(observer) = &mut observer {
@@ -1118,18 +1204,27 @@ impl Session {
     fn run_capture_epoch(
         source: &mut dyn IqSource,
         slices: Vec<(SliceCapture, Option<SlotBackend>)>,
-        (jt9, depth): (&Path, Depth),
+        (jt9, depth, configs): (&Path, Depth, &[Slice]),
         cancel: &Cancel,
         capture_tx: &EventSender<'_>,
         observer: &mut Option<&mut SpectrumObserver<'_>>,
         monitor: &mut Option<monitor::Runtime>,
-        #[cfg(test)] continuous_gate: &mut Option<mpsc::Receiver<()>>,
+        #[cfg(test)] continuous_gate: &mut Option<CaptureGate>,
     ) -> Result<Option<PreparedBand>> {
         let progress = capture_tx.progress;
         // Earlier epochs' workers have been joined; whatever they left queued is gone.
         progress.audio_blocks_pending.store(0, Relaxed);
         let live = source.is_live();
         let (mut slices, decoders): (Vec<_>, Vec<_>) = slices.into_iter().unzip();
+        let lower = source.lower_sideband();
+        let sender = EventSender {
+            lower,
+            ..capture_tx.clone()
+        };
+        let capture_tx = &sender;
+        for slice in &mut slices {
+            slice.slice.select_sideband(lower, slice.offset_hz)?;
+        }
         let identities: Vec<_> = slices
             .iter()
             .map(|slice| (slice.name.clone(), slice.mode, slice.dial_hz))
@@ -1137,14 +1232,15 @@ impl Session {
         let footprints: Vec<_> = slices
             .iter()
             .map(|slice| crate::radio::RfFootprint {
-                low_hz: slice.dial_hz,
-                high_hz: slice.dial_hz + 3500,
+                low_hz: slice.dial_hz - if lower { 3500 } else { 0 },
+                high_hz: slice.dial_hz + if lower { 0 } else { 3500 },
             })
             .collect();
         let queues: Vec<_> = (0..slices.len())
             .map(|_| (Mutex::new(Pending::default()), Condvar::new()))
             .collect();
         thread::scope(|scope| {
+            let _cancel_on_panic = crate::CancelOnPanic(cancel);
             let workers: Vec<_> = decoders
                 .into_iter()
                 .zip(&queues)
@@ -1154,18 +1250,28 @@ impl Session {
                     #[cfg(test)]
                     let gate = decoder.is_none().then(|| continuous_gate.take()).flatten();
                     scope.spawn(move || -> Result<()> {
+                        let _cancel_on_panic = crate::CancelOnPanic(cancel);
                         let Some(mut decoder) = decoder else {
                             #[cfg(test)]
-                            if let Some(gate) = gate { gate.recv_timeout(std::time::Duration::from_secs(30))?; }
+                            if let Some(gate) = gate { gate.wait()?; }
                             return continuous_worker(queue, cancel, &tx, (slice, mode, dial_hz), live);
                         };
                         let result = (|| {
                             let mut last_segment = None;
                             let mut context: Option<RfContext> = None;
-                            loop {
+                            'worker: loop {
                                 let (slot, slot_context, segment) = {
                                     let mut state = queue.0.lock().unwrap();
                                     while state.slots.is_empty() && !state.closed && !cancel.is_cancelled() {
+                                        // Queued slots already carry their segment and must drain first.
+                                        if let Some(last) = last_segment
+                                            && state.ended_through.is_some_and(|end| last <= end)
+                                        {
+                                            drop(state);
+                                            last_segment = None;
+                                            tx.digital(slice.clone(), context.take(), decoder.finish_segment())?;
+                                            continue 'worker;
+                                        }
                                         state = queue.1.wait_timeout(state, std::time::Duration::from_millis(100)).unwrap().0;
                                     }
                                     if cancel.is_cancelled() { break; }
@@ -1220,7 +1326,7 @@ impl Session {
                 }).collect();
 
             let result = (|| -> Result<Option<PreparedBand>> {
-                let mut spectrum = if source.is_audio() {
+                let mut spectrum = if !source.has_spectrum() {
                     None
                 } else {
                     observer
@@ -1231,6 +1337,21 @@ impl Session {
                 let mut capturing = false;
                 let mut segment_first = 0;
                 while !cancel.is_cancelled() {
+                    if let Some(outcome) = source.poll_dial()? {
+                        let center_hz = outcome.info.rf_center_hz;
+                        let prepared = Self::build_slices(outcome.info, configs, jt9, depth)?;
+                        if let Some(runtime) = monitor.as_mut() {
+                            runtime.begin_band(center_hz, capture_tx)?;
+                        }
+                        return Ok(Some(PreparedBand {
+                            external: Some(outcome),
+                            request: CentreRetune {
+                                center_hz,
+                                slices: configs.to_vec(),
+                            },
+                            slices: prepared,
+                        }));
+                    }
                     if let Some(runtime) = monitor.as_mut()
                         && let Some((request, decoder)) = runtime.take_band()
                     {
@@ -1243,7 +1364,7 @@ impl Session {
                                         let path = path.as_deref().unwrap_or(jt9);
                                         if request.slices.iter().any(|slice| slice.mode != Mode::Cw)
                                         {
-                                            probe_executable(path)?
+                                            probe_executable_cancellable(path, cancel)?
                                         } else {
                                             path.to_owned()
                                         }
@@ -1267,9 +1388,10 @@ impl Session {
                         }
                         match prepared {
                             Err(error) => {
+                                // The receiver did not move. Republishing the capture
+                                // state would overwrite the audio worker's status.
                                 capture_tx
                                     .send(SessionEvent::BandRetuneRejected(error.to_string()))?;
-                                runtime.reject_band(error.to_string(), capture_tx)?;
                             }
                             Ok(prepared) => {
                                 runtime.begin_band(request.center_hz, capture_tx)?;
@@ -1286,6 +1408,7 @@ impl Session {
                                 }
                                 return Ok(Some(PreparedBand {
                                     request,
+                                    external: None,
                                     slices: prepared,
                                 }));
                             }
@@ -1294,9 +1417,9 @@ impl Session {
                     if let Some(monitor) = monitor.as_mut()
                         && let Some(provenance) =
                             monitor.commands(source, &footprints, cancel, capture_tx, |epoch| {
-                                for slice in &mut slices {
+                                for (slice, queue) in slices.iter_mut().zip(&queues) {
                                     slice.rf_epoch = epoch;
-                                    capture_tx.send(slice.state(SlicePhase::Gap))?;
+                                    slice.notify_gap(queue, capture_tx)?;
                                 }
                                 Ok(())
                             })?
@@ -1326,6 +1449,9 @@ impl Session {
                                 let info = source.info();
                                 for slice in &mut slices {
                                     slice.reanchor(info)?;
+                                    if slice.paused.is_none() {
+                                        slice.slice.select_sideband(lower, slice.offset_hz)?;
+                                    }
                                 }
                                 if let Some(spectrum) = &mut spectrum {
                                     spectrum.reset(info.rate_hz);
@@ -1353,7 +1479,7 @@ impl Session {
                                 spectrum.push(&block.samples, |row| observer(info, Some(row)));
                             }
                             let block = Arc::new(block);
-                            if !source.is_audio()
+                            if source.has_spectrum()
                                 && let Some(monitor) = monitor.as_mut()
                             {
                                 monitor.block(Arc::clone(&block), source.info(), live, cancel);
@@ -1381,8 +1507,8 @@ impl Session {
                                     slice.rf_epoch = monitor.state.rf_epoch;
                                 }
                             }
-                            for slice in &slices {
-                                capture_tx.send(slice.state(SlicePhase::Gap))?;
+                            for (slice, queue) in slices.iter().zip(&queues) {
+                                slice.notify_gap(queue, capture_tx)?;
                             }
                             if let (Some(spectrum), Some(observer)) =
                                 (&mut spectrum, &mut *observer)
@@ -1458,6 +1584,7 @@ mod delivery_tests {
         let delivery = LiveDelivery::default();
         let (tx, _rx) = mpsc::sync_channel(1);
         let tx = EventSender {
+            lower: false,
             tx,
             live: Some(&delivery),
             progress: &progress,
@@ -1465,6 +1592,7 @@ mod delivery_tests {
         let records = |name: &str| {
             vec![
                 Decode {
+                    lower_sideband: false,
                     slot_utc: OffsetDateTime::UNIX_EPOCH,
                     snr_db: -12,
                     dt_s: 0.2,
@@ -1542,12 +1670,14 @@ mod delivery_tests {
         let delivery = LiveDelivery::default();
         let (tx, _rx) = mpsc::sync_channel(1);
         let tx = EventSender {
+            lower: false,
             tx,
             live: Some(&delivery),
             progress: &progress,
         };
         let send = |slice: &Slice, fragment_index| {
             tx.send(SessionEvent::Decode(ReceiveRecord::Text(TextRecord {
+                lower_sideband: false,
                 mode: slice.mode,
                 slice: slice.name.clone(),
                 dial_hz: 14_083_000,
@@ -1574,6 +1704,58 @@ mod delivery_tests {
     }
 
     #[test]
+    fn live_text_allowance_covers_monitored_epoch_records() {
+        let slices = [Slice {
+            name: "rtty".into(),
+            mode: Mode::Rtty,
+            decoder: "rtty".into(),
+            offset_hz: 0,
+        }];
+        let progress = SessionProgress::new(&slices);
+        let delivery = LiveDelivery::default();
+        let (tx, _rx) = mpsc::sync_channel(1);
+        let tx = EventSender {
+            tx,
+            live: Some(&delivery),
+            progress: &progress,
+            lower: false,
+        };
+        let send = |fragment_index: u64| {
+            tx.send(SessionEvent::DecodeInEpoch {
+                context: RfContext {
+                    receiver_id: "default".into(),
+                    session_id: 1,
+                    rf_epoch: 0,
+                    slice_id: "rtty".into(),
+                },
+                record: ReceiveRecord::Text(TextRecord {
+                    mode: Mode::Rtty,
+                    slice: "rtty".into(),
+                    dial_hz: 14_083_000,
+                    lower_sideband: false,
+                    provenance: Provenance::Live,
+                    segment: 0,
+                    event: TextEvent {
+                        utc: OffsetDateTime::UNIX_EPOCH,
+                        audio_hz: 1500,
+                        fragment_index,
+                        text: "E".into(),
+                    },
+                }),
+            })
+            .unwrap();
+        };
+        for i in 0..(EVENT_CAPACITY + 1) {
+            send(i as u64);
+        }
+        assert_eq!(
+            progress.snapshot().text_events_dropped,
+            BTreeMap::from([("rtty".into(), 1)])
+        );
+        assert_eq!(delivery.pending.lock().unwrap().len(), EVENT_CAPACITY);
+    }
+
+    #[test]
     fn live_cw_allowance_is_bounded_and_losses_are_attributed() {
         let slices = ["cw-a", "cw-b"].map(|name| Slice {
             name: name.into(),
@@ -1585,11 +1767,13 @@ mod delivery_tests {
         let delivery = LiveDelivery::default();
         let (tx, _rx) = mpsc::sync_channel(1);
         let tx = EventSender {
+            lower: false,
             tx,
             live: Some(&delivery),
             progress: &progress,
         };
         let record = |name: &str| CwRecord {
+            lower_sideband: false,
             segment: 0,
             slice: name.into(),
             dial_hz: 14_059_300,
@@ -1654,6 +1838,207 @@ mod tests {
     struct ScriptedSource {
         info: SourceInfo,
         steps: VecDeque<(Option<OffsetDateTime>, ReadOutcome)>,
+    }
+
+    #[test]
+    fn js8_gap_drains_queued_slots_and_flushes_before_stop() {
+        use std::{env, process::Command};
+
+        // The helper paths and qualification cache are process-wide.
+        let Some(gate) = env::var_os("TDIGI_TEST_JS8_GATE") else {
+            let dir = tempfile::tempdir().unwrap();
+            let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/js8-gap.sh");
+            let gate = dir.path().join("gate");
+            let result = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "session::tests::js8_gap_drains_queued_slots_and_flushes_before_stop",
+                ])
+                .env("TDIGI_JS8", &helper)
+                .env("TDIGI_JS8_TEXT", &helper)
+                .env("TDIGI_TEST_JS8_GATE", &gate)
+                .output()
+                .unwrap();
+            assert!(result.status.success() && gate.exists(), "{result:?}");
+            return;
+        };
+
+        check_js8_gap(gate.clone(), false);
+        check_js8_gap(gate, true);
+    }
+
+    fn check_js8_gap(gate: std::ffi::OsString, retune: bool) {
+        use crate::{
+            listen::{ListenMode, NullSink, VfoPlan},
+            radio::{CentreProvenance, RetuneOutcome, TuningCapability, TuningRange},
+        };
+        use std::{io::Write, os::unix::fs::OpenOptionsExt, time::Duration};
+
+        const NEW_DIAL: i64 = 7_078_000;
+        struct Source {
+            info: SourceInfo,
+            step: u8,
+            gate: std::ffi::OsString,
+            delivered: mpsc::Receiver<()>,
+            retune: Option<MonitorControl>,
+        }
+        impl IqSource for Source {
+            fn info(&self) -> SourceInfo {
+                self.info
+            }
+            fn is_live(&self) -> bool {
+                true
+            }
+            fn tuning_capability(&self) -> TuningCapability {
+                TuningCapability::Verified(vec![TuningRange {
+                    minimum_hz: 7_000_000,
+                    maximum_hz: 15_000_000,
+                    step_hz: 0,
+                }])
+            }
+            fn set_rx_center(&mut self, hz: i64, _: &Cancel) -> Result<RetuneOutcome> {
+                self.info.rf_center_hz = hz;
+                self.info.start_utc += time::Duration::seconds(8);
+                Ok(RetuneOutcome {
+                    info: self.info,
+                    provenance: CentreProvenance::Verified,
+                    discarded_samples: 0,
+                })
+            }
+            fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+                unreachable!()
+            }
+            fn read_next(&mut self, cancel: &Cancel) -> Result<ReadOutcome> {
+                let block = |seconds: usize| {
+                    ReadOutcome::Block(IqBlock {
+                        first_index: 0,
+                        samples: vec![Complex32::default(); seconds * 12_000],
+                    })
+                };
+                let gap = ReadOutcome::Gap {
+                    kind: GapKind::Overflow,
+                    missing_samples: None,
+                };
+                let wait = || self.delivered.recv_timeout(Duration::from_secs(10));
+                self.step += 1;
+                Ok(match self.step {
+                    1 => block(13),
+                    2 | 3 | 5 => gap,
+                    4 => block(1), // Advance the segment without queuing a slot.
+                    6 => {
+                        // Keep the second slot queued until capture has crossed all three gaps.
+                        let mut gate = fs::OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .custom_flags(libc::O_NONBLOCK)
+                            .open(&self.gate)?;
+                        gate.write_all(b"go\n")?;
+                        wait().map_err(|_| "queued JS8 partial stalled at gap")?;
+                        self.info.start_utc += time::Duration::seconds(12);
+                        block(7)
+                    }
+                    7 => {
+                        // The orphan LAST confirms the next FIRST has been accepted.
+                        wait().map_err(|_| "missing orphan after gap")?;
+                        if let Some(control) = &self.retune {
+                            control.listen(1, true, VfoPlan::new(NEW_DIAL, ListenMode::Usb));
+                            // The command runs between reads. Keep this final old-centre block contiguous.
+                            ReadOutcome::Block(IqBlock {
+                                first_index: 7 * 12_000,
+                                samples: vec![Complex32::default(); 12_000],
+                            })
+                        } else {
+                            gap
+                        }
+                    }
+                    8 if self.retune.is_some() => {
+                        if !VfoPlan::new(NEW_DIAL, ListenMode::Usb)
+                            .fits(self.info.rf_center_hz, self.info.rate_hz)
+                        {
+                            return Err("Listen did not retune the source".into());
+                        }
+                        // The original JS8 slice is now outside the usable span.
+                        block(1)
+                    }
+                    _ => {
+                        wait().map_err(|_| "idle JS8 partial stalled at gap or Listen retune")?;
+                        cancel.cancel();
+                        ReadOutcome::End
+                    }
+                })
+            }
+        }
+
+        let (delivered, received) = mpsc::channel();
+        let start = datetime!(2026-12-04 12:00:06 UTC);
+        let control = MonitorControl::default();
+        let source = Source {
+            info: SourceInfo {
+                rate_hz: 12_000,
+                rf_center_hz: 14_078_000,
+                start_utc: start,
+            },
+            step: 0,
+            gate,
+            delivered: received,
+            retune: retune.then(|| control.clone()),
+        };
+        let state = VfoState::initial(&source, 42, source.info.rf_center_hz);
+        let monitor = Monitor {
+            view: state.scope_view,
+            state,
+            control,
+            sink: Box::new(|| Ok(Box::new(NullSink::new(48_000)))),
+            observer: Box::new(|_, _, _, _, _| {}),
+            offline_drain: false,
+        };
+        let slice = Slice {
+            name: "js8".into(),
+            mode: Mode::Js8Turbo,
+            offset_hz: 0,
+            decoder: "js8call".into(),
+        };
+        let session = Session::new_multi(Box::new(source), &[slice], Path::new("unused")).unwrap();
+        let mut records = Vec::new();
+        let mut diagnostics = Vec::new();
+        let stats = session
+            .run_monitored(
+                &Cancel::new(),
+                |event| match event {
+                    SessionEvent::DecodeInEpoch {
+                        context,
+                        record: ReceiveRecord::Digital(record),
+                    } => {
+                        records.push((context, record));
+                        let _ = delivered.send(());
+                    }
+                    SessionEvent::Diagnostic(diagnostic) => diagnostics.push(diagnostic),
+                    _ => {}
+                },
+                monitor,
+            )
+            .unwrap();
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(
+            (stats.slots_decoded, stats.slots_dropped, stats.overflows),
+            (3, 0, if retune { 3 } else { 4 })
+        );
+        assert_eq!(records.len(), 3, "{records:?}");
+        for ((context, record), (epoch, seconds, message, frames)) in records.iter().zip([
+            (0, 0, "FIRST0000001MIDDLE000001", 2),
+            (3, 12, "LAST00000001", 1),
+            (3, 12, "NEXT00000001", 1),
+        ]) {
+            assert_eq!((context.session_id, context.rf_epoch), (42, epoch));
+            assert_eq!(context.slice_id, "js8");
+            assert_eq!(record.provenance, Provenance::Live);
+            assert_eq!(record.dial_hz, 14_078_000);
+            assert_eq!(record.slot_utc, start + time::Duration::seconds(seconds));
+            assert_eq!(record.message, message);
+            let meta = record.js8.as_ref().unwrap();
+            assert!(record.low_confidence && !meta.complete);
+            assert_eq!(meta.frames.len(), frames);
+        }
     }
 
     #[test]
@@ -2317,6 +2702,7 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
                 .collect();
             let delivery = LiveDelivery::default();
             let tx = EventSender {
+                lower: false,
                 tx,
                 live: Some(&delivery),
                 progress: &session.progress,
@@ -2346,7 +2732,10 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
 
     #[test]
     fn stalled_continuous_worker_drops_its_audio_without_stalling_ft8() {
-        struct LiveBlocks(u64);
+        struct LiveBlocks {
+            blocks: u64,
+            events: mpsc::Sender<GateEvent>,
+        }
         impl IqSource for LiveBlocks {
             fn info(&self) -> SourceInfo {
                 SourceInfo {
@@ -2359,11 +2748,12 @@ printf '%s -12 -0.2 1200 %s  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc" "$s
                 true
             }
             fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
-                if self.0 == 16 {
+                if self.blocks == 16 {
                     return Ok(None);
                 }
-                let first_index = self.0 * 12_000;
-                self.0 += 1;
+                self.events.send(GateEvent::CaptureProgress)?;
+                let first_index = self.blocks * 12_000;
+                self.blocks += 1;
                 Ok(Some(IqBlock {
                     first_index,
                     samples: vec![Complex32::default(); 12_000],
@@ -2389,9 +2779,13 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
             offset_hz: -5000,
             decoder: "psk31".into(),
         };
-        let mut session = Session::new_multi(Box::new(LiveBlocks(0)), &slices, &decoder).unwrap();
+        let (events, gate) = CaptureGate::new(std::time::Duration::from_secs(30));
+        let source = LiveBlocks {
+            blocks: 0,
+            events: events.clone(),
+        };
+        let mut session = Session::new_multi(Box::new(source), &slices, &decoder).unwrap();
         let progress = session.progress();
-        let (release, gate) = mpsc::channel();
         session.continuous_gate = Some(gate);
         let mut received = false;
         let error = session
@@ -2401,7 +2795,9 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
                     if let ReceiveRecord::Digital(record) = record {
                         assert_eq!(record.message, "CQ K1ABC FN42");
                         assert!(progress.snapshot().audio_blocks_dropped_by_slice["psk"] > 0);
-                        release.send(()).unwrap();
+                        assert_eq!(record.slice, "ft8");
+                        assert_eq!(record.mode, Mode::Ft8);
+                        events.send(GateEvent::Release).unwrap();
                         received = true;
                     }
                 },
