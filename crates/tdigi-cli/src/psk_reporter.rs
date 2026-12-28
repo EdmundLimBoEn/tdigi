@@ -4,7 +4,7 @@ use tdigi_core::{
     config::Slice,
     radio::CentreProvenance,
     reporter::{Receiver, Reporter},
-    session::{ReceiveRecord, SessionEvent, SlicePhase},
+    session::{ReceiveRecord, SessionEvent, SlicePhase, SpectrumObserver},
     source::IqSource,
 };
 
@@ -94,6 +94,7 @@ pub(super) fn run(
     session: Session,
     reporting: Option<Reporting>,
     cancel: &Cancel,
+    observer: Option<&mut SpectrumObserver<'_>>,
     mut consume: impl FnMut(&SessionEvent) -> io::Result<()>,
 ) -> Result<SessionStats> {
     let mut output_error = None;
@@ -122,7 +123,7 @@ pub(super) fn run(
         }
     };
     let result = if let Some(reporting) = &reporting {
-        session.run_with_slot_epochs(
+        session.run_with_slot_epochs_and_spectrum(
             cancel,
             |state| {
                 if state.phase == SlicePhase::CaptureEnded {
@@ -134,9 +135,10 @@ pub(super) fn run(
                 }
             },
             forward,
+            observer,
         )
     } else {
-        session.run_events(cancel, forward, None)
+        session.run_events(cancel, forward, observer)
     };
     output_error.map_or(result, |error| Err(error.into()))
 }
