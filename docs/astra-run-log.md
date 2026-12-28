@@ -44,6 +44,9 @@ are recorded per change. GitHub checks can have different results.
 | --- | --- | ---: | ---: | --- |
 | Main | [`e0bbd5ccfeb6c7b37f1f0c4ba9263b17e880df68`](https://github.com/EdmundLimBoEn/tdigi/commit/e0bbd5ccfeb6c7b37f1f0c4ba9263b17e880df68) | 686 | 90 | Radio backends #283 through #289. The workspace passed with 19 ignored tests. |
 | [#245](https://github.com/EdmundLimBoEn/tdigi/pull/245) | [`0ac9087aad833e34fb51d408526712558ae4e553`](https://github.com/EdmundLimBoEn/tdigi/commit/0ac9087aad833e34fb51d408526712558ae4e553) | 686 | 90 | With a directory ending in `so`, the original loader missed `brokenSupport.so`. The forced-suffix diagnostics and native SoapySDR receiver contract passed. |
+| [#280](https://github.com/EdmundLimBoEn/tdigi/pull/280) | [`5bb1578ee02a7287857c860335e95abb95f64c1a`](https://github.com/EdmundLimBoEn/tdigi/commit/5bb1578ee02a7287857c860335e95abb95f64c1a) | 686 | 90 | Both Linux launchers and their child processes passed. Rust configuration checks kept seven Linux tests and only portable playback for Windows. No Windows executable was run. |
+| [#137](https://github.com/EdmundLimBoEn/tdigi/pull/137) | [`5776377063913e4ab92a3c412e498d1619af6c6d`](https://github.com/EdmundLimBoEn/tdigi/commit/5776377063913e4ab92a3c412e498d1619af6c6d) | 694 | 90 | With malformed IC-7760 dial replies, main sent a second request in 138 of 138 trials. The update sent none, and both clean retunes passed. |
+| [#291](https://github.com/EdmundLimBoEn/tdigi/pull/291) | [`e558b53492ca23b75f0f5baacdcaa64dfb0c72e2`](https://github.com/EdmundLimBoEn/tdigi/commit/e558b53492ca23b75f0f5baacdcaa64dfb0c72e2) | 686 | 90 | Both serial and TCP tests passed four delayed buffer checks that failed on main and 60 additional runs. Production timeouts are unchanged. |
 
 ## Review guide
 
@@ -89,6 +92,20 @@ and pin the exact revisions tested.
 
 ### Hosted checks
 
+The first pass through the 63 failing code PRs on 28 December found
+48 with WS source download errors, including seven that also saw a
+KDE download return HTTP 403 on Arch. These are counts of branches,
+so a second failing job on the same PR does not increase the total.
+
+Seven older Apple Silicon runs failed in the [busy KiwiSDR slot
+fixture](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52049491796/job/160936902313).
+Two others failed in the IC-7760 simulator during
+[coordinated release](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50516294591/job/155871446116)
+or [watchdog expiry](https://github.com/EdmundLimBoEn/tdigi/actions/runs/50667742387/job/156344580297).
+Main already includes the fixture changes from #61 and #56. Those tests
+passed in the Linux workspace on the current base. The historical macOS
+results alone cannot establish whether these failures have the same cause.
+
 On 28 December, the previous [Windows](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52078656215/job/161029902647)
 and [macOS](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52078656208/job/161029902163)
 failures on #137 both reached `alsa_null_output_contracts`. Main already
@@ -96,7 +113,6 @@ gated that launcher in `1b4768fb`. The [AppImage job on #245](https://github.com
 failed downloading WS source after HTTP 503 responses. Reproducing the
 actual SoapySDR defect separately on this base required only naming the
 fixture directory with a trailing `so`.
-
 
 At 07:47 UTC on 27 December, 72 of the 133 open code PRs from this run
 through #282 had passed their hosted checks. The other 61 showed at
@@ -3647,6 +3663,9 @@ An earlier pass does not cover later changes to main.
 - **28 Dec, new radio backends.** On `e0bbd5cc`, 138 malformed IC-7760 replies still allowed another request. Four delayed OFF replies changed the result of an unrelated mode change. The CLI also addressed its own CI-V controller ID on a simulated serial link. In the rigctld check, 683 of 702 scenarios issued a key command without confirming the transmit offset. All peers were local simulations.
 - **28 Dec, capture.** Eight interrupted rigctld startup trials exited with an error. A blocked ALSA shutdown allowed 22 further queries in four runs. A CAT transition during a read caused five failures in twelve FT4 slot-boundary trials with real `jt9`. The CLI rejected a valid +22 kHz LSB slice before polling the radio, with either flags or a YAML plan.
 
+- **28 Dec, CI-V timing.** [#291](https://github.com/EdmundLimBoEn/tdigi/pull/291) uses a controlled idle clock while reading from a real serial pseudo-terminal and TCP socket. Delaying return from the empty and nonempty queue probes by 85 ms reproduced four failures on main. All four passed with the fixture change, followed by 30 ordinary runs of both tests. Production deadlines are unchanged.
+- **28 Dec, TCI stop.** On main, interrupting the CLI during reception produced an error exit in 12 of 12 trials. The loopback peer saw the correct stop command. The checks covered idle reception, a stream that had delivered data and a half-duplex pause in both IQ and audio modes. Disconnects and malformed frames were separate failure controls.
+
 ## Next
 
-Verify the independent CI-V, transmit and receiver fixes on the new base. Check queue timing with both TCP and a serial pseudo-terminal, then exercise capture loss on a virtual device. Leave the review decisions to Edmund.
+Continue verification on the new main, starting with queued transmit requests, receiver shutdown, audio capture and settings restoration. Keep the checks for real radio hardware separate from simulated results.
