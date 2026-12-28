@@ -1,9 +1,11 @@
-use crate::{Cancel, Result, decoder_process::ProcessTree, slice::AUDIO_RATE_HZ, slot::Slot};
+use crate::{
+    Cancel, Cancelled, Result, decoder_process::ProcessTree, slice::AUDIO_RATE_HZ, slot::Slot,
+};
 use std::{
     env, fmt, fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -13,6 +15,7 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 const STDOUT_LIMIT: usize = 128 * 1024;
 const STDERR_LIMIT: usize = 8 * 1024;
 const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(250);
+const PIPE_DRAIN_ERROR: &str = "decoder output pipes did not close after process tree termination";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "UPPERCASE")]
@@ -36,6 +39,17 @@ pub enum Mode {
 }
 
 impl Mode {
+    pub const fn decoder_name(self) -> &'static str {
+        match self {
+            Self::Ft8 | Self::Ft4 => "jt9",
+            Self::Cw => "cw",
+            Self::Rtty => "rtty",
+            Self::Psk31 => "psk31",
+            Self::Olivia | Self::Olivia16 => "olivia",
+            Self::Js8 | Self::Js8Fast | Self::Js8Turbo | Self::Js8Slow => "js8call",
+        }
+    }
+
     /// Zero for a streaming mode without a UTC slot period.
     pub const fn period_nanos(self) -> i128 {
         match self {
@@ -129,6 +143,7 @@ pub enum Provenance {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Decode {
+    pub lower_sideband: bool,
     pub slot_utc: OffsetDateTime,
     pub snr_db: i32,
     pub dt_s: f64,
@@ -143,6 +158,16 @@ pub struct Decode {
     pub js8: Option<crate::js8::Js8Metadata>,
 }
 
+impl Decode {
+    pub fn rf_offset_hz(&self) -> i64 {
+        if self.lower_sideband {
+            -i64::from(self.df_hz)
+        } else {
+            i64::from(self.df_hz)
+        }
+    }
+}
+
 impl fmt::Display for Decode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let utc = self
@@ -153,9 +178,30 @@ impl fmt::Display for Decode {
         write!(
             f,
             "{utc} {:+} {:+.1} {} {} {}",
-            self.snr_db, self.dt_s, self.df_hz, self.mode, self.message
+            self.snr_db,
+            self.dt_s,
+            self.rf_offset_hz(),
+            self.mode,
+            self.message
         )
     }
+}
+
+pub(crate) fn validate_wav_offsets<'a>(
+    records: impl IntoIterator<Item = &'a Decode>,
+) -> Result<()> {
+    // A signal with nonzero bandwidth cannot start at the mono WAV's Nyquist frequency.
+    const NYQUIST_HZ: u32 = AUDIO_RATE_HZ / 2;
+    for record in records {
+        if record.df_hz >= NYQUIST_HZ {
+            return Err(format!(
+                "{} decoder reported an audio offset of {} Hz (must be below {NYQUIST_HZ} Hz)",
+                record.mode, record.df_hz
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -252,7 +298,7 @@ impl Jt9Backend {
         let wav = self.workdir.path().join(&basename);
         let result = self
             .write_and_decode(&wav, &basename, slot, cancel)
-            .and_then(|stdout| parse_jt9_mode(&stdout, utc, &self.slice, self.dial_hz, self.mode));
+            .and_then(|stdout| parse_jt9_wav(&stdout, utc, &self.slice, self.dial_hz, self.mode));
         let cleanup = fs::remove_file(&wav);
         match result {
             Err(error) => Err(error),
@@ -317,6 +363,18 @@ impl Jt9Backend {
     }
 }
 
+fn parse_jt9_wav(
+    stdout: &str,
+    slot_utc: OffsetDateTime,
+    slice: &str,
+    dial_hz: i64,
+    mode: Mode,
+) -> Result<Vec<Decode>> {
+    let records = parse_jt9_mode(stdout, slot_utc, slice, dial_hz, mode)?;
+    validate_wav_offsets(&records)?;
+    Ok(records)
+}
+
 pub(crate) fn run_decoder(
     mut command: Command,
     executable: &Path,
@@ -330,19 +388,28 @@ pub(crate) fn run_decoder(
         .stderr(Stdio::piped());
     #[cfg(target_os = "linux")]
     isolate_host_decoder(&mut command, executable);
-    let (mut child, mut tree) = ProcessTree::spawn(&mut command)
+    let (child, tree) = ProcessTree::spawn(&mut command)
         .map_err(|error| format!("could not start {}: {error}", executable.display()))?;
-    // Drain both pipes concurrently: waiting on a full child pipe would deadlock.
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
+    collect_decoder(child, tree, timeout, cancel)
+}
+
+fn collect_decoder(
+    mut child: Child,
+    mut tree: ProcessTree,
+    timeout: Duration,
+    cancel: &Cancel,
+) -> Result<String> {
     #[cfg(unix)]
-    let pipes = {
-        use std::os::fd::AsFd;
-        // Keep the read ends valid for the deadline check even if a reader exits.
-        [stdout.as_fd(), stderr.as_fd()].map(|fd| fd.try_clone_to_owned())
+    let mut pipes = DecoderPipes::default();
+    #[cfg(windows)]
+    let (stdout_reader, stderr_reader) = {
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        (
+            thread::spawn(move || read_bounded(stdout, STDOUT_LIMIT)),
+            thread::spawn(move || read_bounded(stderr, STDERR_LIMIT)),
+        )
     };
-    let stdout_reader = thread::spawn(move || read_bounded(stdout, STDOUT_LIMIT));
-    let stderr_reader = thread::spawn(move || read_bounded(stderr, STDERR_LIMIT));
     let start = Instant::now();
     let completion: Result<()> = loop {
         match tree.has_exited(&mut child) {
@@ -356,6 +423,11 @@ pub(crate) fn run_decoder(
         if start.elapsed() >= timeout {
             break Err(format!("decoder timed out after {:?}", timeout).into());
         }
+        #[cfg(unix)]
+        if let Err(error) = pipes.poll(&mut child, false) {
+            break Err(error);
+        }
+        #[cfg(windows)]
         thread::sleep(Duration::from_millis(10));
     };
     if tree.reaped() {
@@ -372,49 +444,45 @@ pub(crate) fn run_decoder(
     }
     let status = child.wait()?;
     let deadline = Instant::now() + PIPE_DRAIN_GRACE;
+    #[cfg(windows)]
     while !(stdout_reader.is_finished() && stderr_reader.is_finished()) && Instant::now() < deadline
     {
         thread::sleep(Duration::from_millis(5));
     }
     completion?;
     terminated?;
-    let drained = stdout_reader.is_finished() && stderr_reader.is_finished();
-    // An unscheduled reader can still have buffered output to collect. Once both
-    // writers are gone, joining cannot block on a surviving descendant.
     #[cfg(unix)]
-    let drained = drained
-        || pipes.iter().all(|pipe| {
-            use std::os::fd::AsRawFd;
-            let Ok(pipe) = pipe else { return false };
-            let mut poll = libc::pollfd {
-                fd: pipe.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: the owned descriptor and pollfd are live for the call.
-            unsafe { libc::poll(&mut poll, 1, 0) == 1 && poll.revents & libc::POLLHUP != 0 }
-        });
-    if !drained {
-        return Err("decoder output pipes did not close after process tree termination".into());
-    }
-    let stdout = stdout_reader
-        .join()
-        .map_err(|_| "decoder stdout reader panicked")??;
-    let stderr = stderr_reader
-        .join()
-        .map_err(|_| "decoder stderr reader panicked")??;
+    let (stdout, stderr) = {
+        while child.stdout.is_some() || child.stderr.is_some() {
+            pipes.poll(&mut child, Instant::now() >= deadline)?;
+        }
+        (pipes.stdout, pipes.stderr)
+    };
+    #[cfg(windows)]
+    let (stdout, stderr) = {
+        if !(stdout_reader.is_finished() && stderr_reader.is_finished()) {
+            return Err(PIPE_DRAIN_ERROR.into());
+        }
+        let stdout = stdout_reader
+            .join()
+            .map_err(|_| "decoder stdout reader panicked")??;
+        let stderr = stderr_reader
+            .join()
+            .map_err(|_| "decoder stderr reader panicked")??;
+        (stdout, stderr)
+    };
     if !status.success() {
         return Err(format!(
             "decoder exited with {status}: {}{}",
-            String::from_utf8_lossy(&stderr.0),
-            if stderr.1 { " [truncated]" } else { "" }
+            String::from_utf8_lossy(&stderr.bytes),
+            if stderr.truncated { " [truncated]" } else { "" }
         )
         .into());
     }
-    if stdout.1 {
+    if stdout.truncated {
         return Err("decoder stdout exceeded its limit".into());
     }
-    Ok(String::from_utf8(stdout.0)?)
+    Ok(String::from_utf8(stdout.bytes)?)
 }
 
 #[cfg(target_os = "linux")]
@@ -648,19 +716,107 @@ echo host-only
     );
 }
 
-fn read_bounded(mut reader: impl Read, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
-    let mut bytes = Vec::new();
-    let mut buf = [0u8; 4096];
-    let mut truncated = false;
-    loop {
-        let count = reader.read(&mut buf)?;
+#[derive(Default)]
+struct PipeOutput {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+impl PipeOutput {
+    fn read_chunk(&mut self, pipe: &mut Option<impl Read>, limit: usize) -> std::io::Result<()> {
+        #[cfg(unix)]
+        use std::io::ErrorKind::{Interrupted, WouldBlock};
+
+        let Some(reader) = pipe else { return Ok(()) };
+        let mut buf = [0u8; 4096];
+        let count = match reader.read(&mut buf) {
+            #[cfg(unix)]
+            Err(error) if matches!(error.kind(), Interrupted | WouldBlock) => return Ok(()),
+            result => result?,
+        };
         if count == 0 {
-            return Ok((bytes, truncated));
+            *pipe = None;
+            return Ok(());
         }
-        let keep = count.min(limit - bytes.len());
-        bytes.extend_from_slice(&buf[..keep]);
-        truncated |= keep < count;
+        let keep = count.min(limit - self.bytes.len());
+        self.bytes.extend_from_slice(&buf[..keep]);
+        self.truncated |= keep < count;
+        Ok(())
     }
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct DecoderPipes {
+    stdout: PipeOutput,
+    stderr: PipeOutput,
+    nonblocking: bool,
+}
+
+#[cfg(unix)]
+impl DecoderPipes {
+    fn poll(&mut self, child: &mut Child, expired: bool) -> Result<()> {
+        use std::os::fd::AsRawFd;
+
+        let mut pipes = [
+            child.stdout.as_ref().map(AsRawFd::as_raw_fd),
+            child.stderr.as_ref().map(AsRawFd::as_raw_fd),
+        ]
+        .map(|fd| libc::pollfd {
+            fd: fd.unwrap_or(-1),
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        if !self.nonblocking {
+            for pipe in pipes.iter().filter(|pipe| pipe.fd >= 0) {
+                // SAFETY: child owns these read ends. Stale readiness must never block a read.
+                let flags = unsafe { libc::fcntl(pipe.fd, libc::F_GETFL) };
+                if flags == -1
+                    || unsafe { libc::fcntl(pipe.fd, libc::F_SETFL, flags | libc::O_NONBLOCK) }
+                        == -1
+                {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+            }
+            self.nonblocking = true;
+        }
+        let wait_ms = if expired { 0 } else { 10 };
+        // SAFETY: child owns both read ends. poll ignores negative descriptors after EOF.
+        if unsafe { libc::poll(pipes.as_mut_ptr(), pipes.len() as _, wait_ms) } < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                return Ok(());
+            }
+            return Err(error.into());
+        }
+        // POLLHUP can accompany unread bytes. Once all writers are gone, drain those
+        // bytes even if we were descheduled past the deadline.
+        if expired
+            && pipes
+                .iter()
+                .any(|p| p.fd >= 0 && p.revents & libc::POLLHUP == 0)
+        {
+            return Err(PIPE_DRAIN_ERROR.into());
+        }
+        // One read per ready pipe keeps cancellation responsive even under continuous output.
+        if pipes[0].revents != 0 {
+            self.stdout.read_chunk(&mut child.stdout, STDOUT_LIMIT)?;
+        }
+        if pipes[1].revents != 0 {
+            self.stderr.read_chunk(&mut child.stderr, STDERR_LIMIT)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(windows, test))]
+fn read_bounded(reader: impl Read, limit: usize) -> std::io::Result<PipeOutput> {
+    let mut output = PipeOutput::default();
+    let mut reader = Some(reader);
+    while reader.is_some() {
+        output.read_chunk(&mut reader, limit)?;
+    }
+    Ok(output)
 }
 
 #[cfg(unix)]
@@ -691,13 +847,21 @@ fn check_execute_access(path: &Path) -> std::io::Result<()> {
 
 /// Verify a discovery candidate can actually launch before changing receiver state.
 pub fn probe_executable(path: &Path) -> Result<PathBuf> {
+    probe_executable_cancellable(path, &Cancel::new())
+}
+
+/// Stop searching and reap any running launch probe on cancellation.
+pub fn probe_executable_cancellable(path: &Path, cancel: &Cancel) -> Result<PathBuf> {
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
+    }
     resolve_with(path, |candidate| {
         check_execute_access(candidate)?;
-        launch_probe(candidate)
+        launch_probe(candidate, cancel)
     })
 }
 
-fn launch_probe(executable: &Path) -> Result<()> {
+fn launch_probe(executable: &Path, cancel: &Cancel) -> Result<()> {
     let workdir = tempfile::tempdir()?;
     let mut command = Command::new(executable);
     command
@@ -715,10 +879,14 @@ fn launch_probe(executable: &Path) -> Result<()> {
         use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
+    }
     let (mut child, mut tree) = ProcessTree::spawn(&mut command)?;
     let deadline = Instant::now() + Duration::from_secs(2);
     let completion: Result<()> = loop {
         match tree.has_exited(&mut child) {
+            Ok(_) if cancel.is_cancelled() => break Err(Cancelled.into()),
             Ok(true) => break Ok(()),
             Ok(false) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
             Ok(false) => break Err("jt9 launch probe timed out".into()),
@@ -775,6 +943,7 @@ fn resolve_with(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<Path
             })();
             match checked {
                 Ok(resolved) => return Ok(resolved),
+                Err(error) if error.is::<Cancelled>() => return Err(error),
                 Err(error) => {
                     last_error = Some(format!(
                         "jt9 at '{}' is not executable: {error}",
@@ -787,6 +956,15 @@ fn resolve_with(path: &Path, check: impl Fn(&Path) -> Result<()>) -> Result<Path
     Err(last_error
         .unwrap_or_else(|| format!("jt9 executable '{}' was not found", path.display()))
         .into())
+}
+
+// Both decoders print fixed-width records. Check before trimming fields so
+// tabs and other controls cannot disappear into column padding.
+pub(crate) fn check_decoder_record(line: &str) -> Result<()> {
+    if !line.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+        return Err("The decoder returned a record with invalid characters.".into());
+    }
+    Ok(())
 }
 
 /// Parse the observed jt9 FT8 console format without reading decoder scratch files.
@@ -815,6 +993,7 @@ pub fn parse_jt9_mode(
     let mut finished = None;
     for line in stdout.lines() {
         if let Some(rest) = line.strip_prefix("<DecodeFinished>") {
+            check_decoder_record(rest)?;
             let fields: Vec<_> = rest.split_whitespace().collect();
             if fields.len() != 3 || finished.is_some() {
                 return Err("invalid or duplicate jt9 completion record".into());
@@ -828,26 +1007,21 @@ pub fn parse_jt9_mode(
         if !line.as_bytes().first().is_some_and(u8::is_ascii_digit) {
             continue;
         }
+        check_decoder_record(line)?;
         if finished.is_some()
-            || !line.is_ascii()
             || line.len() <= 24
             || line[..6] != hhmmss
             || &line[20..24] != mode.jt9_marker()
         {
             return Err(format!("unexpected jt9 {mode} candidate: {line:?}").into());
         }
-        let snr_db: i32 = line[6..10].trim().parse()?;
-        let dt_s: f64 = line[10..15].trim().parse()?;
-        let df_hz: u32 = line[15..20].trim().parse()?;
-        if !dt_s.is_finite() {
-            return Err("nonfinite jt9 DT".into());
-        }
+        let (snr_db, dt_s, df_hz) = parse_decoder_fields(line)?;
         let end = line.len().min(61);
         let low_confidence = line.as_bytes().get(60) == Some(&b'?');
         let message = line[24..if low_confidence { 60 } else { end }]
             .trim_end()
             .to_owned();
-        if message.is_empty() || message.chars().any(char::is_control) {
+        if message.is_empty() {
             return Err("invalid jt9 message".into());
         }
         // The optional fixed-width AP annotation is outside the message.
@@ -855,6 +1029,7 @@ pub fn parse_jt9_mode(
             return Err(format!("unexpected jt9 annotation: {line:?}").into());
         }
         records.push(Decode {
+            lower_sideband: false,
             slot_utc: utc,
             snr_db,
             dt_s,
@@ -877,6 +1052,26 @@ pub fn parse_jt9_mode(
         .into());
     }
     Ok(records)
+}
+
+// Both decoders use Fortran I4,F5.1,I5. Only leading spaces are padding.
+// F5.1 can omit the zero before the decimal point.
+pub(crate) fn parse_decoder_fields(line: &str) -> Result<(i32, f64, u32)> {
+    let field = |range: std::ops::Range<usize>| line.get(range).map(|s| s.trim_start_matches(' '));
+    let snr_db = field(6..10)
+        .and_then(|s| s.parse().ok())
+        .ok_or("invalid decoder SNR field")?;
+    const INVALID_DT: &str = "invalid decoder DT field";
+    let dt = field(10..15).ok_or(INVALID_DT)?;
+    let unsigned = dt.strip_prefix(['+', '-']).unwrap_or(dt);
+    let dt_s = match unsigned.as_bytes() {
+        [whole @ .., b'.', b'0'..=b'9'] if whole.iter().all(u8::is_ascii_digit) => dt.parse()?,
+        _ => return Err(INVALID_DT.into()),
+    };
+    let df_hz = field(15..20)
+        .and_then(|s| s.parse().ok())
+        .ok_or("invalid decoder DF field")?;
+    Ok((snr_db, dt_s, df_hz))
 }
 
 #[cfg(test)]
@@ -909,6 +1104,33 @@ mod tests {
     }
 
     #[test]
+    fn jt9_wav_offsets_are_checked_after_the_completion_count() {
+        for (mode, marker) in [(Mode::Ft8, '~'), (Mode::Ft4, '+')] {
+            let output = |df_hz: u32, count: usize| {
+                format!(
+                    "120000  23  0.0 1200 {marker}  CQ K1ABC FN42\n\
+                     120000  24 -0.2{df_hz:5} {marker}  K2ABC W1XYZ -09\n\
+                     <DecodeFinished> 0 {count} 0"
+                )
+            };
+            let wav = |stdout: &str| parse_jt9_wav(stdout, UTC, "slice", 0, mode);
+            let records = wav(&output(5999, 2)).unwrap();
+            assert_eq!(records.len(), 2);
+            assert_eq!(records[1].df_hz, 5999);
+            for hz in [6000, 12345] {
+                let stdout = output(hz, 2);
+                let parsed = parse_jt9_mode(&stdout, UTC, "slice", 0, mode).unwrap();
+                assert_eq!(parsed[1].df_hz, hz);
+                let error = wav(&stdout).unwrap_err().to_string();
+                assert!(error.contains(&format!("{hz} Hz")), "{error}");
+                assert!(error.contains("below 6000 Hz"), "{error}");
+            }
+            let error = wav(&output(12345, 1)).unwrap_err().to_string();
+            assert!(error.contains("jt9 completion count"), "{error}");
+        }
+    }
+
+    #[test]
     fn ft4_candidate_retains_fractional_utc_and_requires_its_marker() {
         let utc = datetime!(2026-12-04 12:00:07.5 UTC);
         let stdout = "120007  24 -0.2 1500 +  K2ABC W1XYZ -09\n<DecodeFinished> 0 1 0";
@@ -927,6 +1149,32 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn control_bytes_cannot_hide_in_fixed_width_records() {
+        for (mode, marker) in [(Mode::Ft8, '~'), (Mode::Ft4, '+')] {
+            let row = format!("120000 -12 -0.2 2200 {marker}  {:<37} a1", "CQ K1ABC FN42");
+            let output = format!("{row}\r\n<DecodeFinished>   0   1        0\r\n");
+            let parse = |s: &str| parse_jt9_mode(s, UTC, "rx", 14_074_000, mode);
+            let records = parse(&format!("diagnostic\t…\n{output}")).unwrap();
+            assert_eq!(records[0].message, "CQ K1ABC FN42");
+            let mut bytes = output.into_bytes();
+            for pos in 0..bytes.len() {
+                let original = bytes[pos];
+                if matches!(original, b'\r' | b'\n') {
+                    continue;
+                }
+                for byte in (0..=31).chain([127]).filter(|&b| b != b'\n') {
+                    bytes[pos] = byte;
+                    assert!(
+                        parse(std::str::from_utf8(&bytes).unwrap()).is_err(),
+                        "{mode} accepted byte {byte} at offset {pos}"
+                    );
+                }
+                bytes[pos] = original;
+            }
+        }
     }
 
     #[test]
@@ -950,6 +1198,54 @@ mod tests {
     }
 
     #[test]
+    fn jt9_integer_fields_must_end_with_a_digit() {
+        let read = |snr: &str, df: &str| {
+            let output = format!("120000{snr} -0.2{df} ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0");
+            parse_jt9(&output, UTC, "ft8", 14_074_000)
+                .map(|records| (records[0].snr_db, records[0].df_hz))
+        };
+        assert_eq!(read(" +12", " +123").unwrap(), (12, 123));
+        assert_eq!(read("-123", "12345").unwrap(), (-123, 12345));
+        // A lost final digit must not turn -12 dB into -1 dB or 1500 Hz into 150 Hz.
+        for (snr, df) in [
+            (" -1 ", " 1500"),
+            (" -12", " 150 "),
+            ("\t-12", " 1500"),
+            (" -12", "\t1500"),
+        ] {
+            assert!(read(snr, df).is_err(), "{snr:?} {df:?}");
+        }
+    }
+
+    #[test]
+    fn jt9_dt_field_requires_fixed_tenths() {
+        let read = |dt: &str| {
+            let output = format!("120000 -12{dt} 2200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0");
+            parse_jt9(&output, UTC, "ft8", 14_074_000).map(|records| records[0].dt_s)
+        };
+        for (field, expected) in [
+            ("   .1", 0.1_f64),
+            ("  -.1", -0.1),
+            (" +0.2", 0.2),
+            (" -0.0", -0.0),
+            ("-99.9", -99.9),
+            ("999.9", 999.9),
+        ] {
+            assert_eq!(
+                read(field).unwrap().to_bits(),
+                expected.to_bits(),
+                "{field:?}"
+            );
+        }
+        for field in [
+            "1e100", "99999", " 1e-1", " 0.10", " 0.1 ", "  0. ", "\t 0.1", "1 2.3", "--1.2",
+            "*****",
+        ] {
+            assert!(read(field).is_err(), "{field:?}");
+        }
+    }
+
+    #[test]
     fn missing_executable_is_setup_error() {
         let dir = tempfile::tempdir().unwrap();
         assert!(Jt9Backend::new(&dir.path().join("not-present"), "ft8".into(), 0).is_err());
@@ -958,9 +1254,174 @@ mod tests {
     #[test]
     fn bounded_read_drains_even_after_limit() {
         let input = vec![b'x'; 12_345];
-        let (kept, truncated) = read_bounded(&input[..], 32).unwrap();
-        assert_eq!(kept.len(), 32);
-        assert!(truncated);
+        let mut remaining = &input[..];
+        let output = read_bounded(&mut remaining, 32).unwrap();
+        assert_eq!(output.bytes.len(), 32);
+        assert!(output.truncated);
+        assert!(remaining.is_empty());
+    }
+
+    #[cfg(unix)]
+    fn isolated_pipe_test(name: &str, case: impl FnOnce()) {
+        // Another test can fork between pipe creation and close. Until exec, its
+        // child holds the same descriptors even with close-on-exec set.
+        const KEY: &str = "TDIGI_TEST_PIPE_LIFETIME";
+        if env::var(KEY).as_deref() == Ok(name) {
+            case();
+            return;
+        }
+        // Use the decoder's spawn lock on macOS so the harness cannot
+        // inherit another test's pipe before FD_CLOEXEC is set.
+        let (child, _) = ProcessTree::spawn(
+            Command::new(env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env(KEY, name)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        )
+        .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+            "{result:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retained_writers_lose_both_readers_on_exit_cancel_and_timeout() {
+        isolated_pipe_test(
+            "decoder::tests::retained_writers_lose_both_readers_on_exit_cancel_and_timeout",
+            check_retained_writers,
+        );
+    }
+
+    #[cfg(unix)]
+    fn check_retained_writers() {
+        use std::{io::Write, os::fd::OwnedFd, sync::mpsc};
+
+        let long = Duration::from_secs(10);
+        for (script, timeout, flood, expected) in [
+            ("exit 0", long, false, "decoder output pipes did not close"),
+            (
+                "while :; do printf '%4096s' ''; printf '%4096s' '' >&2; done",
+                long,
+                true,
+                "decoder cancelled",
+            ),
+            ("exec sleep 5", Duration::ZERO, false, "decoder timed out"),
+        ] {
+            // Keep copies of the wrapper's writers outside its process group.
+            let (out, stdout) = std::io::pipe().unwrap();
+            let (err, stderr) = std::io::pipe().unwrap();
+            let (mut child, tree) = ProcessTree::spawn(
+                Command::new("/bin/sh")
+                    .args(["-c", script])
+                    .stdout(stdout.try_clone().unwrap())
+                    .stderr(stderr.try_clone().unwrap()),
+            )
+            .unwrap();
+            child.stdout = Some(OwnedFd::from(out).into());
+            child.stderr = Some(OwnedFd::from(err).into());
+            let signal = Cancel::new();
+            let writer = flood.then(|| {
+                let signal = signal.clone();
+                let mut out = stdout.try_clone().unwrap();
+                let mut err = stderr.try_clone().unwrap();
+                thread::spawn(move || {
+                    // Verify that both streams are draining before cancelling
+                    // the continuously writing helper.
+                    for _ in 0..64 {
+                        out.write_all(&[1; 4096]).unwrap();
+                        err.write_all(&[2; 4096]).unwrap();
+                    }
+                    signal.cancel();
+                })
+            });
+            let (tx, rx) = mpsc::channel();
+            let worker = thread::spawn(move || {
+                let _ = tx.send(collect_decoder(child, tree, timeout, &signal));
+            });
+            let result = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            worker.join().unwrap();
+            if let Some(writer) = writer {
+                writer.join().unwrap();
+            }
+            let error = result.unwrap_err().to_string();
+            assert!(error.starts_with(expected), "{error}");
+            let writes =
+                [stdout, stderr].map(|mut writer| writer.write(b"x").map_err(|e| e.kind()));
+            assert_eq!(writes, [Err(std::io::ErrorKind::BrokenPipe); 2], "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expired_grace_only_drains_buffered_output_from_closed_writers() {
+        isolated_pipe_test(
+            "decoder::tests::expired_grace_only_drains_buffered_output_from_closed_writers",
+            check_expired_grace,
+        );
+    }
+
+    #[cfg(unix)]
+    fn check_expired_grace() {
+        use std::os::fd::OwnedFd;
+
+        let (out, writer) = std::io::pipe().unwrap();
+        let (mut child, _) = ProcessTree::spawn(
+            Command::new("/bin/sh")
+                .args(["-c", "printf tail; printf warning >&2"])
+                .stdout(writer.try_clone().unwrap())
+                .stderr(Stdio::piped()),
+        )
+        .unwrap();
+        child.stdout = Some(OwnedFd::from(out).into());
+        assert!(child.wait().unwrap().success());
+        let mut pipes = DecoderPipes::default();
+        // Readable bytes alone must not let an open writer extend the deadline.
+        let error = pipes.poll(&mut child, true).unwrap_err();
+        assert_eq!(error.to_string(), PIPE_DRAIN_ERROR);
+        drop(writer);
+        pipes.poll(&mut child, true).unwrap();
+        assert_eq!(pipes.stdout.bytes, b"tail");
+        assert_eq!(pipes.stderr.bytes, b"warning");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decoder_drains_both_streams_and_keeps_the_last_bytes() {
+        let run = |script: &str| {
+            let shell = Path::new("/bin/sh");
+            let mut command = Command::new(shell);
+            command.args(["-c", script]);
+            run_decoder(command, shell, Duration::from_secs(30), &Cancel::new())
+        };
+        let prefix = STDOUT_LIMIT - 3;
+        let output = run(&format!(
+            "printf '%{STDOUT_LIMIT}s' '' >&2; printf '%{prefix}sEND' ''"
+        ))
+        .unwrap();
+        assert_eq!(output.len(), STDOUT_LIMIT);
+        assert!(output.ends_with("END"));
+
+        let overflow = format!("printf '%{}s' ''", STDOUT_LIMIT + 1);
+        let error = run(&overflow).unwrap_err();
+        assert_eq!(error.to_string(), "decoder stdout exceeded its limit");
+
+        let error = run(&format!(
+            "{overflow}; printf '%{}s' '' >&2; exit 23",
+            STDERR_LIMIT + 1
+        ))
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "decoder exited with exit status: 23: {} [truncated]",
+                " ".repeat(STDERR_LIMIT)
+            )
+        );
     }
 
     #[cfg(unix)]
@@ -971,6 +1432,44 @@ mod tests {
         fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
         Jt9Backend::new(&exe, "ft8".into(), 0).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_launch_probe_reaps_the_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = fake_decoder(
+            dir.path(),
+            r#"echo $$ > "$0.pid"
+            : > "$0.ready"
+            exec sleep 30"#,
+        );
+        let path = &decoder.executable;
+        let ready = path.with_extension("ready");
+        let cancel = Cancel::new();
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| probe_executable_cancellable(path, &cancel));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ready.is_file() && !worker.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            cancel.cancel();
+            let error = worker.join().unwrap().unwrap_err();
+            assert!(ready.is_file(), "probe did not start: {error}");
+            assert!(error.is::<Cancelled>(), "{error}");
+        });
+        let pid = fs::read_to_string(path.with_extension("pid"))
+            .unwrap()
+            .trim()
+            .parse::<libc::pid_t>()
+            .unwrap();
+        // SAFETY: Only query the probe's PID, without blocking or requesting status.
+        let result = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+        assert_eq!(result, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
     }
 
     fn silent_slot() -> Slot {
@@ -1078,6 +1577,7 @@ mod tests {
         assert!(observed, "descendant did not become ready: {result:?}");
         assert!(result.unwrap_err().to_string().contains("cancelled"));
         assert!(cancelled_at.elapsed() < Duration::from_secs(1));
+        assert!(!decoder.workdir.path().join("261204_120000.wav").exists());
     }
 
     #[cfg(target_os = "macos")]
@@ -1153,24 +1653,12 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn timeout_and_cancel_reap_and_remove_wav() {
+    fn timeout_reaps_and_removes_wav() {
         let dir = tempfile::tempdir().unwrap();
         let mut decoder = fake_decoder(dir.path(), "exec sleep 10");
         decoder.timeout = Duration::from_millis(50);
         let result = decoder.decode_slot(silent_slot(), &Cancel::new());
         assert!(result.unwrap_err().to_string().contains("timed out"));
-        assert!(!decoder.workdir.path().join("261204_120000.wav").exists());
-
-        decoder.timeout = Duration::from_secs(5);
-        let cancel = Cancel::new();
-        let signal = cancel.clone();
-        let trigger = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(50));
-            signal.cancel();
-        });
-        let result = decoder.decode_slot(silent_slot(), &cancel);
-        trigger.join().unwrap();
-        assert!(result.unwrap_err().to_string().contains("cancelled"));
         assert!(!decoder.workdir.path().join("261204_120000.wav").exists());
     }
 }

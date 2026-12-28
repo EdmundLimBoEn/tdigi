@@ -128,7 +128,14 @@ impl VfoState {
             revision: 0,
             rf_epoch: 0,
             enabled: false,
-            plan: VfoPlan::new(dial_hz, ListenMode::Usb),
+            plan: VfoPlan::new(
+                dial_hz,
+                if source.lower_sideband() {
+                    ListenMode::Lsb
+                } else {
+                    ListenMode::Usb
+                },
+            ),
             phase: "disabled",
             error: None,
             tuning_capability: match source.tuning_capability() {
@@ -222,11 +229,19 @@ impl Runtime {
         let discarded = Arc::clone(&audio_discards);
         let mut factory = config.sink;
         scope.spawn(move || {
+            let _cancel_on_panic = crate::CancelOnPanic(cancel);
             let mut sink: Option<Box<dyn AudioSink>> = None;
             let mut dsp: Option<Demodulator> = None;
             let mut previous = None;
             let mut pcm_epoch = 0;
-            let mut failed_revision = None;
+            let mut failure: Option<(u64, u64, String)> = None;
+            let report_failure = |mut state: VfoState, error: String| {
+                state.monitor_drops =
+                    audio_loss.load(Relaxed) + discarded.fetch_add(1, Relaxed) + 1;
+                state.phase = "audioUnavailable";
+                state.error = Some(error);
+                let _ = tx.send(SessionEvent::VfoState(state));
+            };
             let mut sink_drops = 0;
             let mut report_at = Instant::now();
             while !cancel.is_cancelled() {
@@ -259,14 +274,26 @@ impl Runtime {
                     || generation != loss
                     || block.state.rf_epoch != state.rf_epoch
                     || block.state.revision != state.revision
-                    || failed_revision == Some(state.revision)
                 {
                     discarded.fetch_add(1, Relaxed);
+                    continue;
+                }
+                if let Some((revision, reported_epoch, error)) = &mut failure
+                    && *revision == state.revision
+                {
+                    // A gap publishes settling, but only a new listen revision retries audio.
+                    if *reported_epoch != state.rf_epoch {
+                        *reported_epoch = state.rf_epoch;
+                        report_failure(state, error.clone());
+                    } else {
+                        discarded.fetch_add(1, Relaxed);
+                    }
                     continue;
                 }
                 let result = (|| -> Result<()> {
                     if sink.is_none() {
                         let mut opened = factory()?;
+                        failure = None;
                         opened.invalidate(pcm_epoch);
                         sink = Some(opened);
                     }
@@ -314,13 +341,9 @@ impl Runtime {
                     Ok(())
                 })();
                 if let Err(error) = result {
-                    failed_revision = Some(state.revision);
-                    let mut failed = state;
-                    failed.monitor_drops =
-                        audio_loss.load(Relaxed) + discarded.fetch_add(1, Relaxed) + 1;
-                    failed.phase = "audioUnavailable";
-                    failed.error = Some(error.to_string());
-                    let _ = tx.send(SessionEvent::VfoState(failed));
+                    let error = error.to_string();
+                    failure = Some((state.revision, state.rf_epoch, error.clone()));
+                    report_failure(state, error);
                     if let Some(mut sink) = sink.take() {
                         let _ = sink.finish();
                     }
@@ -350,6 +373,7 @@ impl Runtime {
         });
         let mut observer = config.observer;
         scope.spawn(move || {
+            let _cancel_on_panic = crate::CancelOnPanic(cancel);
             let mut spectrum: Option<ZoomSpectrum> = None;
             let mut previous = None;
             while !cancel.is_cancelled() {
@@ -430,11 +454,6 @@ impl Runtime {
         self.control.0.lock().unwrap().band.take()
     }
 
-    pub(super) fn reject_band(&mut self, error: String, tx: &EventSender<'_>) -> Result<()> {
-        self.state.error = Some(error);
-        self.publish(tx)
-    }
-
     pub(super) fn begin_band(&mut self, center: i64, tx: &EventSender<'_>) -> Result<()> {
         let mut requests = self.control.0.lock().unwrap();
         if let Some(listen) = requests.listen.take() {
@@ -450,6 +469,21 @@ impl Runtime {
         self.gap(tx)?;
         self.state.phase = "settling";
         self.publish(tx)
+    }
+
+    pub(super) fn follow_dial(&mut self, dial: i64, lower: bool) {
+        let plan = VfoPlan::new(
+            dial,
+            if lower {
+                ListenMode::Lsb
+            } else {
+                ListenMode::Usb
+            },
+        );
+        self.state.plan.dial_hz = dial;
+        self.state.plan.mode = plan.mode;
+        self.state.plan.low_hz = plan.low_hz;
+        self.state.plan.high_hz = plan.high_hz;
     }
 
     pub(super) fn finish_band(

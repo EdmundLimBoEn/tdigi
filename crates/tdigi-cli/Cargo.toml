@@ -10,17 +10,17 @@ name = "tdigi"
 path = "src/main.rs"
 
 [dependencies]
-tdigi-core = { path = "../tdigi-core" }
+tdigi-core = { path = "../tdigi-core", features = ["audio-input"] }
 clap = { version = "4.6", features = ["derive"] }
 time.workspace = true
 ctrlc = "3"
-serde_json = { version = "1", optional = true }
+serde_json = "1"
 
 [features]
-audio-input = ["tdigi-core/audio-input", "dep:serde_json"]
 soapy = ["tdigi-core/soapy"]
 
 [dev-dependencies]
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 num-complex.workspace = true
 hound.workspace = true
 tempfile.workspace = true

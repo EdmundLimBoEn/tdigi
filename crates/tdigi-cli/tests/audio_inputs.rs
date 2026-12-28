@@ -1,45 +1,38 @@
 use std::process::Command;
 
-fn live() -> Command {
+fn audio_inputs() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tdigi"));
-    command.args(["m1", "live"]);
+    command.arg("audio-inputs");
     command
 }
 
 #[test]
-fn discovery_cannot_accidentally_start_a_session() {
+fn discovery_queries_are_standalone() {
     for args in [
-        ["--list-audio-inputs", "--config", "missing.yaml"],
-        ["--audio-input-info", "default", "--dx-info"],
-        ["--list-audio-inputs", "--audio-input-info", "default"],
+        &["--json", "--config", "missing.yaml"][..],
+        &["--info", "default", "--dx-info"],
+        &["--json", "--info", "default"],
+        &["--info"],
     ] {
-        let output = live().args(args).output().unwrap();
+        let output = audio_inputs().args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("cannot be used with"));
+        assert!(!output.stderr.is_empty());
     }
 }
 
-#[cfg(not(feature = "audio-input"))]
-#[test]
-fn headless_build_explains_how_to_enable_discovery() {
-    let output = live().arg("--list-audio-inputs").output().unwrap();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--features audio-input"));
-}
-
-#[cfg(all(feature = "audio-input", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn invalid_alsa_configuration_is_a_reported_error() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("asound.conf");
     std::fs::write(&config, "pcm.bad {").unwrap();
-    for args in [
-        &["--list-audio-inputs"][..],
-        &["--audio-input-info", "default"],
+    for (args, error) in [
+        (&[][..], "Could not list audio inputs"),
+        (&["--json"], "Could not list audio inputs"),
+        (&["--info", "default"], "Could not inspect audio input"),
     ] {
-        let result = live()
+        let result = audio_inputs()
             .env("ALSA_CONFIG_PATH", &config)
             .args(args)
             .output()
@@ -48,13 +41,13 @@ fn invalid_alsa_configuration_is_a_reported_error() {
         assert!(result.stdout.is_empty());
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(
-            stderr.contains("tdigi:") && !stderr.contains("panicked"),
+            stderr.contains(error) && !stderr.contains("panicked"),
             "{stderr}"
         );
     }
 }
 
-#[cfg(all(feature = "audio-input", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn virtual_input_id_can_be_used_to_query_the_actual_stream_format() {
     let dir = tempfile::tempdir().unwrap();
@@ -68,13 +61,13 @@ fn virtual_input_id_can_be_used_to_query_the_actual_stream_format() {
     )
     .unwrap();
     let inspect = |args: &[&str]| {
-        live()
+        audio_inputs()
             .env("ALSA_CONFIG_PATH", &config)
             .args(args)
             .output()
             .unwrap()
     };
-    let list = inspect(&["--list-audio-inputs"]);
+    let list = inspect(&["--json"]);
     assert!(list.status.success(), "{list:?}");
     let inputs: Vec<serde_json::Value> = serde_json::from_slice(&list.stdout).unwrap();
     let fixture = inputs
@@ -82,19 +75,28 @@ fn virtual_input_id_can_be_used_to_query_the_actual_stream_format() {
         .find(|i| i["name"] == "TDIGI virtual input")
         .unwrap();
     let id = fixture["audio_device"].as_str().unwrap();
-    let info = inspect(&["--audio-input-info", id]);
+    assert_eq!(id, "alsa:tdigi_fixture");
+    let tsv = inspect(&[]);
+    assert!(tsv.status.success(), "{tsv:?}");
+    assert!(
+        String::from_utf8(tsv.stdout)
+            .unwrap()
+            .lines()
+            .any(|line| line == "alsa:tdigi_fixture\tTDIGI virtual input")
+    );
+    let info = inspect(&["--info", id]);
     assert!(info.status.success(), "{info:?}");
     let format: serde_json::Value = serde_json::from_slice(&info.stdout).unwrap();
     assert_eq!(format["audio_device"], id);
     assert_eq!(format["channels"], 2);
     assert_eq!(format["rate"], 48_000);
 
-    let missing = inspect(&["--audio-input-info", "alsa:tdigi_missing"]);
+    let missing = inspect(&["--info", "alsa:tdigi_missing"]);
     assert!(!missing.status.success());
     assert!(missing.stdout.is_empty());
 }
 
-#[cfg(all(feature = "audio-input", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn alsa_inspection_preserves_listed_ids_and_direction() {
     let dir = tempfile::tempdir().unwrap();
@@ -113,16 +115,18 @@ fn alsa_inspection_preserves_listed_ids_and_direction() {
         namehint.pcm.4 "hw:CARD=OTHER,DEV=0|Another input|IOIDInput"
         namehint.pcm.5 "hw:CARD=DUAL,DEV=0|Speaker|IOIDOutput"
         namehint.pcm.6 "hw:CARD=DUAL,DEV=0|Microphone|IOIDInput"
+        namehint.pcm.7 "hw:CARD=BLOCKED,DEV=0|Explicit input|IOIDInput"
+        namehint.pcm.8 "hw:BLOCKED,0|Playback alias|IOIDOutput"
         "#,
     ).unwrap();
     let run = |args: &[&str]| {
-        live()
+        audio_inputs()
             .env("ALSA_CONFIG_PATH", &path)
             .args(args)
             .output()
             .unwrap()
     };
-    let list = run(&["--list-audio-inputs"]);
+    let list = run(&["--json"]);
     assert!(list.status.success(), "{list:?}");
     let list: Vec<serde_json::Value> = serde_json::from_slice(&list.stdout).unwrap();
     let card = list
@@ -138,9 +142,10 @@ fn alsa_inspection_preserves_listed_ids_and_direction() {
         "alsa:hw:CARD=OTHER,DEV=0",
         "alsa:hw:CARD=DUAL,DEV=0",
         "alsa:hw:DUAL,0",
+        "alsa:hw:CARD=BLOCKED,DEV=0",
         "default",
     ] {
-        let result = run(&["--audio-input-info", id]);
+        let result = run(&["--info", id]);
         assert!(result.status.success(), "{result:?}");
         let info: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(info["audio_device"], id);
@@ -150,19 +155,20 @@ fn alsa_inspection_preserves_listed_ids_and_direction() {
     // Adding DEV=0 can select another input when the named ID is absent or output-only.
     for id in [
         "alsa:sink",
+        "alsa:hw:BLOCKED,0",
         "alsa:hw:DUAL",
         "alsa:hw:OTHER",
         "alsa:hw:CARD=USB",
         "alsa:hw:CARD=OTHER",
         "ALSA:hw:CARD=OTHER",
     ] {
-        let sink = run(&["--audio-input-info", id]);
+        let sink = run(&["--info", id]);
         assert_eq!(sink.status.code(), Some(1), "{sink:?}");
         assert!(sink.stdout.is_empty());
     }
 }
 
-#[cfg(all(feature = "audio-input", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 #[test]
 fn missing_positional_hint_cannot_redirect_to_another_device() {
     let dir = tempfile::tempdir().unwrap();
@@ -195,9 +201,9 @@ namehint.pcm.5 "swapped:CARD=1,DEV=0|Other device|IOIDInput"
 namehint.pcm.6 "swapped:CARD=0,DEV=1|Original device|IOIDInput"
 "#;
     let inspect = |id: &str| {
-        live()
+        audio_inputs()
             .env("ALSA_CONFIG_PATH", &path)
-            .args(["--audio-input-info", id])
+            .args(["--info", id])
             .output()
             .unwrap()
     };

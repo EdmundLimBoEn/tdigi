@@ -23,8 +23,7 @@ const CHANNEL_ERROR: &str = "Invalid audio channel. Choose a channel on this inp
 const CAPTURE_ERROR: &str = "Audio capture failed. Check the input and permissions.";
 
 fn input_host() -> Result<cpal::Host> {
-    // TDIGI builds one host per platform. CPAL's default_host() panics
-    // when that host fails to initialize, e.g. with a broken ALSA config.
+    // CPAL's default_host() panics on a broken ALSA configuration.
     match cpal::ALL_HOSTS {
         [id] => Ok(cpal::host_from_id(*id)?),
         _ => Ok(cpal::default_host()),
@@ -54,36 +53,42 @@ pub fn input_info(device_id: &str) -> Result<(u32, usize)> {
     Ok((config.sample_rate(), usize::from(config.channels())))
 }
 
+fn alsa_alias(id: &cpal::DeviceId) -> Option<cpal::DeviceId> {
+    let (pcm, args) = id.id().split_once(':')?;
+    let (card, device) = args.split_once(',')?;
+    // Other plugins may take DEV first. ALSA can default to a nonzero device
+    // and read padded numbers as octal, so require an explicit decimal DEV.
+    if id.host().name() != "ALSA"
+        || !matches!(pcm, "hw" | "plughw")
+        || card.is_empty()
+        || card != card.trim()
+        || card.contains('=')
+        || device.parse::<u32>().ok()?.to_string() != device
+    {
+        return None;
+    }
+    Some(cpal::DeviceId::new(
+        id.host(),
+        format!("{pcm}:CARD={card},DEV={device}"),
+    ))
+}
+
 fn input_device(device_id: &str) -> Result<cpal::Device> {
     let host = input_host()?;
     let device = if device_id == "default" {
         host.default_input_device()
     } else {
         let mut id = device_id.parse::<cpal::DeviceId>()?;
-        // A hint may have separate input and output entries with the same ID.
-        // CPAL resolves a positional ALSA alias to the first one, in either direction.
+        // CPAL's device_by_id can rewrite even a listed ALSA ID. An exact
+        // output-only hint must block aliasing, but a later input hint may share its ID.
         let devices: Vec<_> = host
             .devices()?
             .filter_map(|device| Some((device.id().ok()?, device)))
             .collect();
-
-        // Only hw and plughw have a known CARD,DEV order. Custom plugins may reverse it.
-        // Unlike CPAL, ALSA can default to a nonzero device and read a padded number as octal.
         if !devices.iter().any(|(key, _)| *key == id)
-            && id
-                .id()
-                .split_once(':')
-                .filter(|(pcm, _)| matches!(*pcm, "hw" | "plughw"))
-                .and_then(|(_, args)| args.split_once(','))
-                .is_some_and(|(card, device)| {
-                    !card.is_empty()
-                        && card == card.trim()
-                        && !card.contains('=')
-                        && device.parse::<u32>().is_ok_and(|n| n.to_string() == device)
-                })
-            && let Some(alias) = host.device_by_id(&id)
+            && let Some(alias) = alsa_alias(&id)
         {
-            id = alias.id()?;
+            id = alias;
         }
         devices
             .into_iter()
@@ -115,6 +120,24 @@ pub struct CaptureChannel {
 }
 
 impl CaptureChannel {
+    pub(crate) fn discard_pending(&self) -> u64 {
+        self.received
+            .try_iter()
+            .take(32)
+            .map(|b| b.samples.len() as u64)
+            .sum()
+    }
+
+    pub(crate) fn discard_samples(&self, mut count: u64) -> Result<()> {
+        while count > 0 {
+            let block = self.received.recv_timeout(Duration::from_millis(100))?;
+            count = count
+                .checked_sub(block.samples.len() as u64)
+                .ok_or(CAPTURE_ERROR)?;
+        }
+        Ok(())
+    }
+
     pub fn started_utc(&self) -> time::OffsetDateTime {
         self.started_utc
     }
@@ -202,6 +225,14 @@ impl AudioSource for CaptureChannel {
 
 /// The selected indices are explicit: no radio-specific L/R mapping is assumed.
 pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<CaptureChannel>> {
+    open_at_rate(device_id, channels, None)
+}
+
+pub(crate) fn open_at_rate(
+    device_id: String,
+    channels: Vec<usize>,
+    requested: Option<(u32, usize)>,
+) -> Result<Vec<CaptureChannel>> {
     if channels.is_empty()
         || channels.iter().copied().collect::<HashSet<_>>().len() != channels.len()
     {
@@ -220,8 +251,8 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
     let (stop_tx, stop_rx) = mpsc::channel();
     let worker = thread::Builder::new()
         .name("receiver-audio-input".into())
-        .spawn(
-            move || match start_input(&device_id, channels, senders, worker_failed) {
+        .spawn(move || {
+            match start_input(&device_id, channels, senders, worker_failed, requested) {
                 Ok((rate, started_utc, stream)) => {
                     if ready_tx.send(Ok((rate, started_utc))).is_ok() {
                         let _ = stop_rx.recv();
@@ -231,8 +262,8 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
                 Err(error) => {
                     let _ = ready_tx.send(Err(error));
                 }
-            },
-        )?;
+            }
+        })?;
     let (rate, started_utc) = ready_rx.recv_timeout(Duration::from_secs(5))??;
     let owner = Arc::new(CaptureOwner {
         stop: stop_tx,
@@ -255,19 +286,59 @@ fn start_input(
     channels: Vec<usize>,
     senders: Vec<mpsc::SyncSender<AudioBlock>>,
     failed: Arc<AtomicBool>,
+    requested: Option<(u32, usize)>,
 ) -> Result<(u32, time::OffsetDateTime, cpal::Stream)> {
     let device = input_device(device_id)?;
-    let config = device.default_input_config()?;
+    let config = if let Some((rate, needed)) = requested {
+        device
+            .supported_input_configs()?
+            .filter(|range| usize::from(range.channels()) >= needed)
+            .filter_map(|range| range.try_with_sample_rate(rate))
+            .max_by_key(|config| {
+                let format = config.sample_format();
+                (
+                    usize::from(config.channels()) == needed,
+                    format.bits_per_sample().min(32),
+                    format.is_float(),
+                )
+            })
+            .ok_or_else(|| {
+                format!(
+                    "Input needs {needed} channel(s) at {rate} Hz. Choose another rate or device."
+                )
+            })?
+    } else {
+        device.default_input_config()?
+    };
     let count = usize::from(config.channels());
     if channels.iter().any(|&channel| channel >= count) {
         return Err(CHANNEL_ERROR.into());
     }
     let rate = config.sample_rate();
-    let stream_config = config.config();
+    let mut stream_config = config.config();
+    if requested.is_some()
+        && let cpal::SupportedBufferSize::Range { min, max } = *config.buffer_size()
+    {
+        stream_config.buffer_size = cpal::BufferSize::Fixed((rate / 100).clamp(min, max));
+    }
+    macro_rules! build {
+        ($ty:ty) => {
+            build::<$ty>(&device, &stream_config, channels, senders, failed)?
+        };
+    }
     let stream = match config.sample_format() {
-        SampleFormat::F32 => build::<f32>(&device, &stream_config, channels, senders, failed)?,
-        SampleFormat::I16 => build::<i16>(&device, &stream_config, channels, senders, failed)?,
-        SampleFormat::U16 => build::<u16>(&device, &stream_config, channels, senders, failed)?,
+        SampleFormat::F32 => build!(f32),
+        SampleFormat::F64 => build!(f64),
+        SampleFormat::I8 => build!(i8),
+        SampleFormat::I16 => build!(i16),
+        SampleFormat::I24 => build!(cpal::I24),
+        SampleFormat::I32 => build!(i32),
+        SampleFormat::I64 => build!(i64),
+        SampleFormat::U8 => build!(u8),
+        SampleFormat::U16 => build!(u16),
+        SampleFormat::U24 => build!(cpal::U24),
+        SampleFormat::U32 => build!(u32),
+        SampleFormat::U64 => build!(u64),
         _ => return Err("Unsupported audio format. Choose another input.".into()),
     };
     let started_utc = time::OffsetDateTime::now_utc();
@@ -302,7 +373,7 @@ where
     )?)
 }
 
-fn dispatch<T: Copy>(
+pub(crate) fn dispatch<T: Copy>(
     data: &[T],
     count: usize,
     channels: &[usize],
