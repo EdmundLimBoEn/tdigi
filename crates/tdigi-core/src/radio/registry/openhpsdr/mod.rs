@@ -98,6 +98,16 @@ fn settings(source: &Source) -> Result<(Settings, SourceInfo)> {
     ))
 }
 
+fn check_receive(cancel: &Cancel, until: Instant) -> Result<()> {
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
+    }
+    if Instant::now() >= until {
+        return Err("OpenHPSDR timed out. Check the address and protocol.".into());
+    }
+    Ok(())
+}
+
 fn receive(
     socket: &UdpSocket,
     peer: SocketAddrV4,
@@ -106,12 +116,7 @@ fn receive(
     until: Instant,
 ) -> Result<usize> {
     loop {
-        if cancel.is_cancelled() {
-            return Err(Cancelled.into());
-        }
-        if Instant::now() >= until {
-            return Err("OpenHPSDR timed out. Check the address and protocol.".into());
-        }
+        check_receive(cancel, until)?;
         match socket.recv_from(buf) {
             Ok((len, addr)) if addr == peer.into() => return Ok(len),
             Ok(_) => continue,
@@ -207,9 +212,12 @@ impl IqSource for Receiver {
         if cancel.is_cancelled() {
             return Err(Cancelled.into());
         }
-        self.link.lock().unwrap().retune(hz)?;
+        let queued = self.link.lock().unwrap().retune(hz, self.peer, cancel)?;
+        let pending = self
+            .pending
+            .take()
+            .map_or(0, |samples| samples.len() as u64);
         self.index = 0;
-        self.pending = None;
         self.info.rf_center_hz = hz;
         let mut discarded = 0;
         while discarded < self.info.rate_hz / 10 {
@@ -219,7 +227,7 @@ impl IqSource for Receiver {
         Ok(RetuneOutcome {
             info: self.info,
             provenance: CentreProvenance::Requested,
-            discarded_samples: discarded.into(),
+            discarded_samples: queued + pending + u64::from(discarded),
         })
     }
     fn ptt_provider(&self) -> Option<Arc<dyn PttProvider>> {

@@ -129,12 +129,40 @@ impl Link {
             let _ = self.run_metis();
         }
     }
-    pub fn retune(&mut self, hz: i64) -> Result<()> {
+    fn discard_queued(&self, peer: SocketAddrV4, cancel: &Cancel) -> Result<u64> {
+        let mut discarded = 0;
+        let mut buf = [0; 1500];
+        let until = Instant::now() + Duration::from_secs(2);
+        loop {
+            check_receive(cancel, until)?;
+            match self.socket.recv_from(&mut buf) {
+                Ok((len, addr)) if addr == peer.into() => {
+                    if let Some((_, samples)) = self.decode(&buf[..len])? {
+                        discarded += samples.len() as u64;
+                    }
+                }
+                Ok(_) => continue,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(discarded),
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    pub fn retune(&mut self, hz: i64, peer: SocketAddrV4, cancel: &Cancel) -> Result<u64> {
         if !(1..=60_000_000).contains(&hz) || self.lease.is_some() {
             return Err(INVALID_DRIVER.into());
         }
+        // Samples already on the socket cannot count toward settling after the command.
+        self.socket.set_nonblocking(true)?;
+        let queued = self.discard_queued(peer, cancel);
+        self.socket.set_nonblocking(false)?;
+        let queued = queued?;
+        if cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
         self.info.rf_center_hz = hz;
-        self.control()
+        self.control()?;
+        Ok(queued)
     }
     pub fn heartbeat(&mut self) -> Result<()> {
         self.last_rx = Instant::now();

@@ -98,20 +98,28 @@ fn start(socket: &UdpSocket) -> SocketAddr {
 fn hl2_tone_survives_usb_decode_and_retune_resets_epoch() {
     let socket = bind(0).unwrap();
     let source = profile(&socket, 1).source(48000, 14074000);
+    let (queued, ready) = std::sync::mpsc::channel();
     let radio = thread::spawn(move || {
         let peer = start(&socket);
-        for seq in 0..48 {
+        for seq in 0..51 {
             socket.send_to(&metis(seq), peer).unwrap();
         }
+        queued.send(()).unwrap();
         loop {
             let (packet, _) = recv(&socket);
             if packet[11] == 4 && packet[12..16] == 7074000u32.to_be_bytes() {
                 break;
             }
         }
-        for seq in 48..90 {
+        // The first packet after 100 ms of settling is silent.
+        for seq in 51..90 {
             socket.send_to(&metis(seq), peer).unwrap();
         }
+        let mut silent = metis(90);
+        for frame in silent[8..].as_chunks_mut::<512>().0 {
+            frame[8..].fill(0);
+        }
+        socket.send_to(&silent, peer).unwrap();
         loop {
             let (packet, _) = recv(&socket);
             if packet.len() == 64 {
@@ -141,9 +149,13 @@ fn hl2_tone_survives_usb_decode_and_retune_resets_epoch() {
             / audio.len() as f32
     };
     assert!(power(1000.) > 0.15 && power(1000.) > 20. * power(1500.));
+    ready.recv().unwrap();
     let change = rx.set_rx_center(7074000, &cancel).unwrap();
     assert_eq!(change.provenance, CentreProvenance::Requested);
-    assert_eq!(rx.read_block(&cancel).unwrap().unwrap().first_index, 0);
+    let first = rx.read_block(&cancel).unwrap().unwrap();
+    assert_eq!(first.first_index, 0);
+    assert!(first.samples.iter().all(|s| s.norm_sqr() == 0.0));
+    assert_eq!(change.discarded_samples, (3 + 39) * 126);
     drop(rx);
     radio.join().unwrap();
 }
