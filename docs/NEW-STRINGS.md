@@ -494,12 +494,13 @@ has no sender field; its Call cell remains empty.
 
 | Location | Text / format | Purpose |
 | --- | --- | --- |
+| Decoder lookup (`tdigi-core/src/js8.rs`, `decoder.rs`) | `{helper} executable '{path}' was not found` or `{helper} at '{path}' is not executable: {error}` | Identify `js8 (TDIGI_JS8)`, `tdigi-js8-text (TDIGI_JS8_TEXT)` or `jt9` and the requested command or file that failed the check. |
 | JS8 helper configuration | JS8 frame helper must be version 2.2.0 | Reject a mismatched codec. |
 | Shared WAV decoder diagnostics | {mode} decoder reported an audio offset of {df_hz} Hz (must be below {nyquist_hz} Hz) | Reject the entire FT8, FT4 or JS8Call slot if any offset reaches or exceeds the WAV Nyquist frequency. |
 | JS8 backend | not a JS8 mode; JS8 requires a complete aligned slot | Reject unsupported mode and incomplete UTC slots. |
 | JS8 text helper qualification | JS8 text helper failed v2.2 reference-frame qualification | Reject a helper that returns no text or the wrong frame type or message for the known Normal frame. |
 | JS8 decoder diagnostics | unexpected JS8 frame; invalid JS8 frame; invalid JS8 flag; duplicate JS8 completion; JS8 completion count mismatch; malformed JS8 text helper response | Report malformed backend output rather than displaying packed tokens. |
-| Shared decoder diagnostics | decoder executable {path} was not found; decoder timed out; decoder exited; decoder output pipes did not close; decoder stdout exceeded its limit | Use mode-independent process errors for JT9 and JS8. |
+| Shared decoder diagnostics | decoder timed out; decoder exited; decoder output pipes did not close; decoder stdout exceeded its limit | Use mode-independent process errors for JT9 and JS8. |
 | Shared decoder diagnostics | Decoder slots require a UTC year from 0000 through 9999. | Reject jt9 and JS8 slot times outside the RFC 3339 date range after UTC conversion. |
 | Decode display | {original timestamp with offset} | Preserve the supplied time when a manually constructed decode cannot be displayed in UTC using RFC 3339. |
 | `crates/tdigi-core/src/decoder.rs` | `invalid decoder SNR field`, `invalid decoder DT field`, `invalid decoder DF field` | Reject a jt9 or JS8 candidate with a malformed signal report, time offset or audio frequency. |
