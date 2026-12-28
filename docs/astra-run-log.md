@@ -182,6 +182,10 @@ are recorded per change. GitHub checks can have different results.
 | [#151](https://github.com/EdmundLimBoEn/tdigi/pull/151) | [`f9c2e72de033452e17d9a790980b41312f22e01e`](https://github.com/EdmundLimBoEn/tdigi/commit/f9c2e72de033452e17d9a790980b41312f22e01e) | 690² | 90 | 32 UTC boundary checks passed. The same recording replayed at UTC, +08 and −08 produced all 24 expected FT4 and FT8 messages across New Year. |
 | [#186](https://github.com/EdmundLimBoEn/tdigi/pull/186) | [`7718a6f1c135f93ed38b6e3007589daaae0827c8`](https://github.com/EdmundLimBoEn/tdigi/commit/7718a6f1c135f93ed38b6e3007589daaae0827c8) | 687² | 90 | Eight failed retunes left the saved receiver intact through a station edit, reporter revocation and reload. |
 | [#152](https://github.com/EdmundLimBoEn/tdigi/pull/152) | [`6a22441d47cc88e16213f74b32d333c5298bca69`](https://github.com/EdmundLimBoEn/tdigi/commit/6a22441d47cc88e16213f74b32d333c5298bca69) | 687² | 90 | Both loopback receivers connected at 12, 20.25 and 24 kHz primary rates. All three invalid secondary slices failed before either connection. |
+| [#193](https://github.com/EdmundLimBoEn/tdigi/pull/193) | [`2d48e77441537880433b3b50393a341b53ea8fa8`](https://github.com/EdmundLimBoEn/tdigi/commit/2d48e77441537880433b3b50393a341b53ea8fa8) | 690² | 90 | 2,000 valid contacts retained their fields. All 3,000 damaged ADIF inputs were rejected, preventing 1,000 transfers of a confirmation to another call. |
+| [#196](https://github.com/EdmundLimBoEn/tdigi/pull/196) | [`f2d7aec62d646c133321c5cf24893677a810c010`](https://github.com/EdmundLimBoEn/tdigi/commit/f2d7aec62d646c133321c5cf24893677a810c010) | 690² | 90 | 15 loopback and formatting checks passed. Numbered diagnostics stayed stable across reconnects and kept private URLs out of the terminal. |
+| [#175](https://github.com/EdmundLimBoEn/tdigi/pull/175) | [`ae4f216d0714165993137682a0f301125a102088`](https://github.com/EdmundLimBoEn/tdigi/commit/ae4f216d0714165993137682a0f301125a102088) | 687² | 90 | 36 reconnect and rate-change checks cleared only the affected KiwiSDR waterfall. The slow consumer test passed five runs. |
+| [#198](https://github.com/EdmundLimBoEn/tdigi/pull/198) | [`ff106bba0cf78abe2968a81869946960901f6d96`](https://github.com/EdmundLimBoEn/tdigi/commit/ff106bba0cf78abe2968a81869946960901f6d96) | 689² | 90 | All 1,024 Unicode and timing variants matched Qt byte for byte over loopback UDP. All 195 control-character cases stopped at the encoder. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -305,7 +309,8 @@ independent packaging change in #226 covers that source path. The
 [#310](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52246308144/job/161567062083)
 [#248](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52246561871/job/161567862250)
 [#261](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52250334935/job/161579897582)
-and [#311](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52252255366/job/161586051325)
+[#311](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52252255366/job/161586051325)
+and [#65](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52258259294/job/161605533190)
 also hit the KDE 403. The verified cache restore in #226 at
 `5c7f6f580df1207fac1a5959a53671c2632c190a` covered repeat builds.
 At `0e1b2bc53d8e9159f93abdd7e1506abc20804238` the first build retries
