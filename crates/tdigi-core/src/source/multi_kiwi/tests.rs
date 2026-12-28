@@ -358,14 +358,15 @@ fn run(
     shared: bool,
     done: impl FnMut(&[KiwiSliceStatus], &[(RfContext, ReceiveRecord)]) -> bool,
 ) -> (Vec<KiwiSliceStatus>, Records, SessionStats) {
-    run_with_clock(plans, shared, Instant::now, done)
+    run_observed(plans, shared, Instant::now, done, |_| {})
 }
 
-fn run_with_clock(
+fn run_observed(
     plans: Vec<SlicePlan>,
     shared: bool,
     now: impl Fn() -> Instant + Copy + Send,
     mut done: impl FnMut(&[KiwiSliceStatus], &[(RfContext, ReceiveRecord)]) -> bool,
+    mut observe: impl FnMut(&MultiKiwiEvent),
 ) -> (Vec<KiwiSliceStatus>, Records, SessionStats) {
     let mut source = MultiKiwiSource::new(plans, shared).unwrap();
     source.retry = RetryPolicy {
@@ -400,6 +401,7 @@ fn run_with_clock(
             Depth::Normal,
             now,
             |event| {
+                observe(&event);
                 match event {
                     MultiKiwiEvent::Status(status) => statuses.push(status),
                     MultiKiwiEvent::Session(event) => {
@@ -489,7 +491,7 @@ fn retry_delay_resets_only_after_thirty_seconds_connected() {
         let connected: u64 = [0, 29, 30].into_iter().take(drops).sum();
         start + Duration::from_secs(setup + connected)
     };
-    let (statuses, _, _) = run_with_clock(
+    let (statuses, _, _) = run_observed(
         vec![plan(mock.url(), 14_030_000, 0)],
         false,
         now,
@@ -498,6 +500,7 @@ fn retry_delay_resets_only_after_thirty_seconds_connected() {
                 .iter()
                 .any(|s| s.attempt == 3 && s.phase == ConnectionPhase::Dropped)
         },
+        |_| {},
     );
     let retries: Vec<_> = statuses
         .iter()
@@ -634,12 +637,14 @@ fn terminal_notices_end_the_session_when_no_receiver_remains() {
 #[test]
 fn dropped_slice_reconnects_without_stopping_sibling_and_has_new_epoch() {
     let mock = Mock::new(Behavior::DropOnce(14_090_000), None, 0);
-    let (states, records, _) = run(
+    let mut order = Vec::new();
+    let (states, records, _) = run_observed(
         vec![
             plan(mock.url(), 14_030_000, 0),
             plan(mock.url(), 14_090_000, 0),
         ],
         true,
+        Instant::now,
         |_, records| {
             records
                 .iter()
@@ -650,7 +655,24 @@ fn dropped_slice_reconnects_without_stopping_sibling_and_has_new_epoch() {
                     .count()
                     >= 12
         },
+        |event| match event {
+            MultiKiwiEvent::ReceiverEnded { id: 1 } => order.push(None),
+            MultiKiwiEvent::Session(event) => match &**event {
+                SessionEvent::DecodeInEpoch { context, .. } if context.receiver_id == "kiwi2" => {
+                    order.push(Some(context.rf_epoch));
+                }
+                SessionEvent::SliceState(state) if state.receiver_id == "kiwi2" => {
+                    order.push(Some(state.rf_epoch));
+                }
+                _ => {}
+            },
+            _ => {}
+        },
     );
+    let boundary = order.iter().position(Option::is_none).unwrap();
+    assert!(boundary > 0 && boundary + 1 < order.len(), "{order:?}");
+    assert!(order[..boundary].iter().all(|epoch| *epoch == Some(1)));
+    assert!(order[boundary + 1..].iter().all(|epoch| *epoch == Some(2)));
     assert!(
         states.iter().any(|s| s.id == 1
             && s.phase == ConnectionPhase::Dropped
