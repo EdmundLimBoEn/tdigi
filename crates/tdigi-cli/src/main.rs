@@ -89,6 +89,11 @@ enum M1 {
         #[arg(long, value_name = "PROFILE")]
         config: PathBuf,
     },
+    /// Run jt9 --help without opening a receiver or reading IQ
+    CheckJt9 {
+        #[arg(long, value_name = "PATH", default_value = "jt9")]
+        jt9: PathBuf,
+    },
     /// Export peak levels for each spectrum bin in an IQ recording as CSV
     Spectrum(spectrum::Options),
     /// Demodulate an IQ file to a 48 kHz mono float WAV
@@ -700,6 +705,26 @@ fn openhpsdr_tx(
     })
 }
 
+fn check_decoder<T>(probe: impl FnOnce(&Cancel) -> Result<T>) -> Result<T> {
+    use std::sync::{Arc, Mutex};
+
+    // Helpers run in their own process group. Give the probe time to reap
+    // them first, then keep Ctrl-C effective even if output is blocked.
+    let cancel = Cancel::new();
+    let active = Arc::new(Mutex::new(Some(cancel.clone())));
+    let interrupt = active.clone();
+    ctrlc::set_handler(move || match &*interrupt.lock().unwrap() {
+        Some(token) => token.cancel(),
+        None => std::process::exit(130),
+    })?;
+    let result = probe(&cancel);
+    *active.lock().unwrap() = None;
+    if cancel.is_cancelled() {
+        std::process::exit(130);
+    }
+    result.map_err(|error| error.to_string().escape_debug().to_string().into())
+}
+
 fn working_frequencies(path: &Path) -> Result<()> {
     let mut rows = Settings::load_working_frequencies(path)
         .map_err(|_| "Could not read or validate the desktop profile. Check --config.")?;
@@ -839,6 +864,15 @@ fn run(cli: Cli) -> Result<()> {
 
 fn receive(command: M1, cancel: Cancel) -> Result<()> {
     let common = match &command {
+        M1::CheckJt9 { jt9 } => {
+            let path =
+                check_decoder(|cancel| tdigi_core::decoder::Jt9Backend::check_launch(jt9, cancel))?;
+            writeln!(
+                std::io::stdout().lock(),
+                "jt9 --help succeeded for {path:?}"
+            )?;
+            return Ok(());
+        }
         M1::Spectrum(args) => return args.run(),
         M1::ListenWav(args) => return args.run(),
         M1::WorkingFrequencies { config } => return working_frequencies(config),
@@ -1096,7 +1130,8 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
             };
             (common.with_depth(config), jt9, true)
         }
-        M1::Spectrum(_)
+        M1::CheckJt9 { .. }
+        | M1::Spectrum(_)
         | M1::ListenWav(_)
         | M1::LookupAwards(_)
         | M1::WorkingFrequencies { .. } => {
