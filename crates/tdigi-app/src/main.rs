@@ -209,7 +209,7 @@ fn tx_arm(
         let context = controller
             .transmit_context(expected_revision, expected_session_id, mode)
             .map_err(|error| error.message)?;
-        tx.arm(&context.settings, licensed, epoch)
+        tx.arm(&context, licensed, epoch)
             .map_err(|error| error.to_string())?;
         return Ok(serde_json::to_value(tx.status()).expect("transmit status is serializable"));
     }
@@ -242,15 +242,18 @@ fn tx_send(
         let (_configuration, epoch) = tx.request_guard(&expected_epoch)?;
         let context = controller
             .transmit_context(expected_revision, expected_session_id, mode)
-            .map_err(|error| error.message)?;
-        if matches!(
-            context.settings.transmit.ptt,
-            Some(tdigi_core::settings::TransmitPtt::Ic705)
-        ) && expected_dial_hz != Some(context.dial_hz)
-        {
-            return Err(tdigi_core::transmit::text::BAND_UNAVAILABLE.into());
-        }
-        tx.queue(context, mode, &message, epoch).map_err(|error| {
+            .map_err(|error| error.message.into())
+            .and_then(|context| {
+                if matches!(
+                    context.settings.transmit.ptt,
+                    Some(tdigi_core::settings::TransmitPtt::Ic705)
+                ) && expected_dial_hz != Some(context.target.dial_hz)
+                {
+                    return Err(tdigi_core::transmit::text::BAND_UNAVAILABLE.into());
+                }
+                Ok(context)
+            });
+        tx.queue(context, &message, epoch).map_err(|error| {
             let text = error.to_string();
             if tdigi_core::transmit::text::is_transmit_message(&text) {
                 text
