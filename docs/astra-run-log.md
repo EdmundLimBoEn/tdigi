@@ -178,6 +178,10 @@ are recorded per change. GitHub checks can have different results.
 | [#135](https://github.com/EdmundLimBoEn/tdigi/pull/135) | [`18e77ac2b2cee008752d13bc2c5bacd805c67d93`](https://github.com/EdmundLimBoEn/tdigi/commit/18e77ac2b2cee008752d13bc2c5bacd805c67d93) | 687² | 90 | 54 save and reload cycles across 18 KiwiSDR profiles preserved every explicit plan and upgraded only the legacy default. |
 | [#174](https://github.com/EdmundLimBoEn/tdigi/pull/174) | [`3a9baaa0bd8038217d6a09932b7e2806eb0c4572`](https://github.com/EdmundLimBoEn/tdigi/commit/3a9baaa0bd8038217d6a09932b7e2806eb0c4572) | 691² | 90 | Eight runs of five WSJT-X tests checked disconnects, a full queue, sibling IDs and heartbeat retries on ID reuse. |
 | [#143](https://github.com/EdmundLimBoEn/tdigi/pull/143) | [`978a317fb6770a08c0eb3389de251252c7ba3909`](https://github.com/EdmundLimBoEn/tdigi/commit/978a317fb6770a08c0eb3389de251252c7ba3909) | 687² | 90 | All 62,400 stereo frames matched in 26 virtual ALSA captures. Ten test runs also covered each padding byte. |
+| [#184](https://github.com/EdmundLimBoEn/tdigi/pull/184) | [`f36f1eb4236a10e0769033469e0b894e77cfd05e`](https://github.com/EdmundLimBoEn/tdigi/commit/f36f1eb4236a10e0769033469e0b894e77cfd05e) | 688² | 90 | All 29,564 DXCC queries matched. Bundled load used 31,682 allocations versus 149,930 with unchanged parsing on #151. |
+| [#151](https://github.com/EdmundLimBoEn/tdigi/pull/151) | [`f9c2e72de033452e17d9a790980b41312f22e01e`](https://github.com/EdmundLimBoEn/tdigi/commit/f9c2e72de033452e17d9a790980b41312f22e01e) | 690² | 90 | 32 UTC boundary checks passed. The same recording replayed at UTC, +08 and −08 produced all 24 expected FT4 and FT8 messages across New Year. |
+| [#186](https://github.com/EdmundLimBoEn/tdigi/pull/186) | [`7718a6f1c135f93ed38b6e3007589daaae0827c8`](https://github.com/EdmundLimBoEn/tdigi/commit/7718a6f1c135f93ed38b6e3007589daaae0827c8) | 687² | 90 | Eight failed retunes left the saved receiver intact through a station edit, reporter revocation and reload. |
+| [#152](https://github.com/EdmundLimBoEn/tdigi/pull/152) | [`6a22441d47cc88e16213f74b32d333c5298bca69`](https://github.com/EdmundLimBoEn/tdigi/commit/6a22441d47cc88e16213f74b32d333c5298bca69) | 687² | 90 | Both loopback receivers connected at 12, 20.25 and 24 kHz primary rates. All three invalid secondary slices failed before either connection. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -363,6 +367,8 @@ on all eleven ports from 65525 to 65535. With #307 added in
 `0112bba7cba8279fc061005d9f0d3ed27ffd573f`, the equivalent fixture
 `caa110825a757d13e2a252dff26803c64f94eb08` passed on all twelve ports. This used
 loopback UDP and simulated audio.
+The Apple Silicon retry on #247 passed on the same commit, bringing
+all ten hosted checks to passing at `450a6a8b5fe3f6d4028588c5157ed0316ec8ba7e`.
 
 The [native Linux job on #301](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52227993370/job/161509007580)
 counted 39 spectrum frames produced but 40 delivered and drawn.
