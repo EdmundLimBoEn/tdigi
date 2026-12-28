@@ -714,7 +714,7 @@ impl Applied {
     }
 
     pub fn idle_band_rate(&self) -> u32 {
-        if let Source::WebSdr { rate, .. } = self.config.source {
+        if let Source::WebSdr { rate, .. } | Source::Driver { rate, .. } = self.config.source {
             return rate;
         }
         let rate = tdigi_core::bands::PRESET_RATE;
