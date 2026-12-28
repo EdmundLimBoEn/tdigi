@@ -43,6 +43,44 @@ test("switching from rigctld to native CAT sends only the selected controller", 
   } finally { delete globalThis.document; }
 });
 
+test("USB channel and rate choices follow the selected radio preset", t => {
+  const fields = {};
+  const el = id => fields[id] ??= {
+    value: "", checked: false, append() {}, addEventListener() {}, querySelectorAll: () => [],
+  };
+  globalThis.document = { getElementById: el, createElement: () => ({}) };
+  t.after(() => { delete globalThis.document; });
+  new ReceiverSettings(() => {}, () => {}, () => {}, () => {}, () => {});
+  const choose = (id, value) => {
+    el(id).value = value;
+    el(id).onchange();
+  };
+  const rate = el("usb-rate");
+  rate.value = "44100";
+  choose("usb-radio", "ic705");
+  assert.equal(el("usb-iq").disabled, true);
+  assert.equal(rate.readOnly, false);
+
+  choose("usb-radio", "kx3");
+  assert.equal(el("usb-iq").disabled, false);
+  choose("usb-channel", "iq");
+  assert.equal(rate.readOnly, true);
+  assert.equal(Number(rate.value), 48000);
+  el("usb-swap").checked = true;
+  choose("usb-radio", "ft710");
+  assert.equal(el("usb-iq").disabled, true);
+  assert.equal(el("usb-channel").value, "mono");
+  assert.equal(el("usb-swap").checked, false);
+  assert.equal(rate.readOnly, false);
+  assert.equal(rate.value, "44100");
+
+  choose("usb-radio", "");
+  assert.equal(el("usb-iq").disabled, false);
+  choose("usb-channel", "iq");
+  assert.equal(rate.readOnly, false);
+  assert.equal(rate.value, "44100");
+});
+
 test("Send once rejects an old arm and does not submit twice", async () => {
   const sent = [];
   const controls = new TransmitControls(async (command, args) => {
