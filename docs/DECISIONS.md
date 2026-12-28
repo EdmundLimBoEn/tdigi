@@ -120,8 +120,10 @@ slice name, dial Hz, rounded
 `dfHz`, fractional `toneHz`, `wpm`, `confidence`, `message`, and
 provenance; `snrDb` and `dtS` are null, and `lowConfidence` is omitted.
 The CW panel assembles those records into UTC, frequency and text lines per
-slice, splitting at long silences between the previous end and next first
-mark, or frequency changes. Confidence remains in
+slice. A segment change, a frequency change or a long silence between marks
+starts a new line. When KiwiSDR receivers decode the same CW character, each
+slice whose copy is suppressed starts a new segment. Otherwise, skipping the
+X in CXQ could make the panel show CQ. Confidence remains in
 the raw records; the CQ filter only affects message-based modes. The default
 slice uses the preset activity frequency minus 700 Hz. Core API: `Session::run_received`
 delivers distinct `ReceiveRecord::Digital` and `ReceiveRecord::Cw` variants;
