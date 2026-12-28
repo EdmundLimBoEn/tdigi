@@ -22,7 +22,7 @@ pub const COMPLETE: &str = "Transmission complete";
 pub const BAND_UNAVAILABLE: &str = "Transmit is not allowed on this frequency.";
 pub const INVALID_SETTINGS: &str =
     "Invalid transmit settings. Check level, offset, watchdog and device.";
-pub const INVALID_PTT_ADDRESS: &str = "Invalid rigctld address. Use a numeric IP and port.";
+pub const INVALID_PTT_ADDRESS: &str = "Invalid CAT address. Use a numeric IP and port.";
 pub const INVALID_PTT_PORT: &str = "Invalid PTT serial port.";
 
 const ALL: &[&str] = &[
