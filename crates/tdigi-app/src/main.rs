@@ -12,7 +12,6 @@ mod qrz_state;
 pub mod transmit_audio;
 #[cfg(feature = "audio-output")]
 pub mod transmit_session;
-mod wsjtx_udp;
 
 use clap::Parser;
 use controller::{CommandError, Controller, Snapshot, Status};
@@ -24,6 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tdigi_core::wsjt_udp::broadcast as wsjtx_udp;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 const QRZ_UNAVAILABLE: &str = "QRZ unavailable. Try again later.";

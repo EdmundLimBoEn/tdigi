@@ -1,12 +1,12 @@
 use super::*;
-use std::net::UdpSocket;
-use tdigi_core::{
+use crate::{
     decoder::Provenance,
     radio::{CentreProvenance, RetuneOutcome},
     session::{ReceiveRecord, RfContext, SessionEvent, SlicePhase, SliceState},
     source::SourceInfo,
     wsjt_udp::parse_decode,
 };
+use std::net::UdpSocket;
 use time::macros::datetime;
 
 fn config(target: SocketAddr) -> Config {
@@ -368,7 +368,7 @@ fn a_full_queue_closes_after_the_last_decode_even_without_another_submission() {
     let socket = local_receiver();
     let broadcaster = Broadcaster::with_interval(Duration::from_millis(500));
     let (tx, rx) = mpsc::sync_channel(1);
-    *broadcaster.sender.lock().unwrap() = Some(tx);
+    hold_worker(&broadcaster, tx);
     broadcaster.configure(Some(config(socket.local_addr().unwrap())));
     broadcaster.begin_session(true);
     for _ in 0..QUEUE - 3 {
@@ -406,7 +406,7 @@ fn a_full_queue_closes_after_the_last_decode_even_without_another_submission() {
 fn a_retirement_cannot_take_the_only_space_left_for_disable() {
     let broadcaster = Broadcaster::default();
     let (tx, _rx) = mpsc::sync_channel(1);
-    *broadcaster.sender.lock().unwrap() = Some(tx);
+    hold_worker(&broadcaster, tx);
     broadcaster.configure(Some(config(target())));
     for _ in 0..QUEUE - 2 {
         broadcaster.on_event(&slice_event("kiwi1-ft4", 14_080_000, Mode::Ft4));
@@ -432,7 +432,7 @@ fn listener_switch_carries_only_receivers_still_connected() {
     planner.slice("kiwi2-ft8", 7_074_000, Mode::Ft8);
     let broadcaster = Broadcaster::default();
     let (tx, rx) = mpsc::sync_channel(1);
-    *broadcaster.sender.lock().unwrap() = Some(tx);
+    hold_worker(&broadcaster, tx);
     broadcaster.configure(Some(initial));
     broadcaster.on_event(&slice_event("kiwi1-ft4", 14_080_000, Mode::Ft4));
     broadcaster.end_receiver(0);
@@ -636,6 +636,39 @@ fn multicast_socket_uses_configured_ttl() {
     assert!(socket.multicast_loop_v4().unwrap());
     let unicast = open_socket(target(), 4).unwrap();
     assert!(unicast.local_addr().unwrap().is_ipv4());
+}
+
+#[test]
+fn replay_retune_preserves_off_air_and_finish_drains_through_close() {
+    let listener = local_receiver();
+    let broadcaster = Broadcaster::with_interval(Duration::from_secs(60));
+    broadcaster.configure(Some(config(listener.local_addr().unwrap())));
+    broadcaster.begin_session(false);
+    broadcaster.on_event(&SessionEvent::BandRetuned(RetuneOutcome {
+        info: SourceInfo {
+            rate_hz: 240_000,
+            rf_center_hz: 7_050_000,
+            start_utc: datetime!(2026-12-13 04:00:15 UTC),
+        },
+        provenance: CentreProvenance::Verified,
+        discarded_samples: 0,
+    }));
+    // Even a live-labelled record must stay off air in a replay session.
+    let mut record = decode("ft8", 7_074_000, Mode::Ft8, "CQ JA1ABC PM95");
+    record.off_air = Some(false);
+    broadcaster.on_event(&SessionEvent::Decode(ReceiveRecord::Digital(
+        record.clone(),
+    )));
+    record.lower_sideband = true;
+    broadcaster.on_event(&SessionEvent::Decode(ReceiveRecord::Digital(record)));
+    let status = broadcaster.finish(Duration::from_secs(2)).unwrap();
+    assert!(!status.enabled && status.target.is_none() && status.clients.is_empty());
+    assert_eq!((status.sent, status.dropped, status.errors), (4, 0, 0));
+    assert_heartbeat(&receive(&listener), "TDIGI");
+    assert_status(&receive(&listener), "TDIGI", 7_074_000);
+    let sent = parse_decode(&receive(&listener)).unwrap().unwrap();
+    assert_eq!(sent.off_air, Some(true));
+    assert_eq!(header(&receive(&listener)), (2, 6, "TDIGI".into()));
 }
 
 #[test]
@@ -979,7 +1012,7 @@ fn full_queue_respects_the_new_listener_and_rejects_a_logged_contact() {
     let broadcaster = Broadcaster::default();
     // Hold the worker until both the data queue and its wakeup are full.
     let (tx, rx) = mpsc::sync_channel(1);
-    *broadcaster.sender.lock().unwrap() = Some(tx);
+    hold_worker(&broadcaster, tx);
     broadcaster.configure(Some(config(old.local_addr().unwrap())));
     broadcaster.begin_session(true);
     let event = |message| {
@@ -1020,7 +1053,7 @@ fn full_queue_keeps_the_logged_band_then_retires_both_receivers_on_retune() {
     let listener = local_receiver();
     let broadcaster = Broadcaster::default();
     let (tx, rx) = mpsc::sync_channel(1);
-    *broadcaster.sender.lock().unwrap() = Some(tx);
+    hold_worker(&broadcaster, tx);
     broadcaster.configure(Some(config(listener.local_addr().unwrap())));
     broadcaster.begin_session(true);
     let forty = slice_event("forty", 7_074_000, Mode::Ft8);
@@ -1771,5 +1804,37 @@ fn loopback_initial_heartbeat_precedes_status_and_decode_for_each_id() {
         assert_heartbeat(&receive(&listener), "TDIGI");
     }
     broadcaster.configure(None);
+    assert_eq!(header(&receive(&listener)), (2, 6, "TDIGI".into()));
+}
+
+fn hold_worker(broadcaster: &Broadcaster, sender: SyncSender<()>) {
+    *broadcaster.worker.lock().unwrap() = Some(Worker {
+        sender,
+        finished: mpsc::channel().1,
+    });
+}
+
+#[test]
+fn retune_before_worker_start_does_not_mark_live_decodes_off_air() {
+    let listener = local_receiver();
+    let broadcaster = Broadcaster::default();
+    let (tx, rx) = mpsc::sync_channel(1);
+    hold_worker(&broadcaster, tx);
+    broadcaster.configure(Some(config(listener.local_addr().unwrap())));
+    broadcaster.begin_session(true);
+    broadcaster.on_event(&retuned());
+    broadcaster.on_event(&SessionEvent::Decode(ReceiveRecord::Digital(decode(
+        "ft8",
+        7_074_000,
+        Mode::Ft8,
+        "CQ JA1ABC PM95",
+    ))));
+    let outbox = broadcaster.outbox.clone();
+    drop(broadcaster);
+    run(Planner::default(), rx, outbox, HEARTBEAT_INTERVAL);
+    assert_heartbeat(&receive(&listener), "TDIGI");
+    assert_status(&receive(&listener), "TDIGI", 7_074_000);
+    let sent = parse_decode(&receive(&listener)).unwrap().unwrap();
+    assert_eq!(sent.off_air, Some(false));
     assert_eq!(header(&receive(&listener)), (2, 6, "TDIGI".into()));
 }
