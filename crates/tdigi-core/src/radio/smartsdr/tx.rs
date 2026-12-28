@@ -20,6 +20,17 @@ impl PttProvider for Provider {
         Err(INHIBIT.into())
     }
     fn acquire_audio(&self, dial: u64, samples: &[f32]) -> Result<RadioTx> {
+        self.acquire_audio_with_clock(dial, samples, Instant::now)
+    }
+}
+
+impl Provider {
+    pub(super) fn acquire_audio_with_clock(
+        &self,
+        dial: u64,
+        samples: &[f32],
+        now: impl Fn() -> Instant + Send + 'static,
+    ) -> Result<RadioTx> {
         if dial != self.1 {
             return Err(INHIBIT.into());
         }
@@ -48,6 +59,7 @@ impl PttProvider for Provider {
             stopped: AtomicBool::new(false),
         });
         let audio = Box::new(Audio {
+            now,
             udp,
             id,
             ptt: ptt.clone(),
@@ -172,7 +184,8 @@ impl TxAudioStop for Key {
         self.release(deadline)
     }
 }
-struct Audio {
+struct Audio<C> {
+    now: C,
     udp: UdpSocket,
     id: u32,
     ptt: Arc<Key>,
@@ -180,10 +193,10 @@ struct Audio {
     converted: Vec<f32>,
     finish: Option<Instant>,
 }
-impl Audio {
+impl<C: Fn() -> Instant> Audio<C> {
     fn wait(&self, when: Instant, cancel: &Cancel, deadline: Instant) -> Result<()> {
         loop {
-            let now = Instant::now();
+            let now = (self.now)();
             if cancel.is_cancelled()
                 || self.ptt.stopped.load(Ordering::Acquire)
                 || now >= deadline
@@ -198,7 +211,7 @@ impl Audio {
         }
     }
 }
-impl TxAudioSink for Audio {
+impl<C: Fn() -> Instant + Send> TxAudioSink for Audio<C> {
     fn rate_hz(&self) -> u32 {
         12000
     }
@@ -212,7 +225,7 @@ impl TxAudioSink for Audio {
         {
             return Err(STOP.into());
         }
-        let start = Instant::now();
+        let start = (self.now)();
         for (i, chunk) in self.converted.chunks(128).enumerate() {
             self.wait(
                 start + Duration::from_secs_f64((i * 128) as f64 / 48000.0),
