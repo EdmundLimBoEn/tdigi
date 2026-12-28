@@ -350,6 +350,23 @@ fn volume_mute_agc_and_short_tail() {
 }
 
 #[test]
+fn cancelling_the_tail_still_finalizes_only_the_wav_already_written() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("cancelled.wav");
+    let mut output = WavSink::new(&path, 48_000).unwrap();
+    output.write_mono(u64::MAX, &[0.125, -0.25]).unwrap();
+    let cancel = crate::Cancel::new();
+    cancel.cancel();
+    output.finish_with_tail(u64::MAX, &[0.5], &cancel).unwrap();
+    let mut wav = hound::WavReader::open(path).unwrap();
+    let frames = wav
+        .samples::<f32>()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(frames, [0.125, -0.25]);
+}
+
+#[test]
 fn null_and_wav_match_captured_pcm_and_reject_stale_generation() {
     let pcm = recover(240_000, plan(ListenMode::Usb, 10_000), 48_000, 0.1, |t| {
         tone(11_200.0, t) * 0.4

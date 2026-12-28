@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tdigi_core::{
-    Result,
+    Cancel, Result,
     listen::{AudioSink, AudioSinkStats, WriteReport},
 };
 
@@ -81,6 +81,32 @@ impl PcmQueue {
         let read = self.read.load(Ordering::Acquire);
         let written = self.write.load(Ordering::Acquire);
         written.saturating_sub(read).min(self.slots.len() as u64) as usize
+    }
+
+    fn free(&self) -> usize {
+        self.slots.len() - self.fill()
+    }
+
+    fn drain(&self, mut tail: &[f32], mut wait: impl FnMut() -> bool) {
+        self.draining.store(true, Ordering::Release);
+        while (!tail.is_empty() || self.fill() != 0) && !self.failed.load(Ordering::Acquire) {
+            let n = tail.len().min(self.free());
+            if n != 0 {
+                self.push(&tail[..n]);
+                tail = &tail[n..];
+            }
+            if !wait() {
+                break;
+            }
+        }
+        self.dropped.fetch_add(tail.len() as u64, Ordering::Relaxed);
+    }
+
+    fn check_device(&self) -> Result<()> {
+        if self.failed.load(Ordering::Acquire) {
+            return Err("Audio output unavailable; disable and enable Listen to retry".into());
+        }
+        Ok(())
     }
 
     fn invalidate(&self) {
@@ -182,8 +208,11 @@ impl Consumer {
             return None;
         }
         let value = f32::from_bits(frame.sample.load(Ordering::Relaxed));
+        // Once the last slot is free, the draining worker can stop the stream
+        // and invalidate the queue. Check the generation before releasing it.
+        let current = self.queue.generation.load(Ordering::Acquire);
         self.queue.read.store(read + 1, Ordering::Release);
-        if generation != self.queue.generation.load(Ordering::Acquire) {
+        if generation != current {
             self.queue.dropped.fetch_add(1, Ordering::Relaxed);
             self.ready = false;
             return None;
@@ -432,9 +461,7 @@ impl AudioSink for CpalSink {
     }
 
     fn write_mono(&mut self, epoch: u64, frames: &[f32]) -> Result<WriteReport> {
-        if self.queue.failed.load(Ordering::Acquire) {
-            return Err("Audio output unavailable; disable and enable Listen to retry".into());
-        }
+        self.queue.check_device()?;
         if self.epoch.is_none_or(|old| epoch > old) {
             self.invalidate(epoch);
         }
@@ -465,13 +492,35 @@ impl AudioSink for CpalSink {
         }
     }
 
+    fn finish_with_tail(&mut self, epoch: u64, frames: &[f32], cancel: &Cancel) -> Result<()> {
+        if cancel.is_cancelled() {
+            return self.stop();
+        }
+        // Below prefill the callback will not make room. Fill the FIFO first,
+        // then feed the rest of the replay as the callback releases slots.
+        let n = if self.drift.is_some()
+            || self.epoch.is_some_and(|old| epoch < old)
+            || self.queue.stopped.load(Ordering::Acquire)
+        {
+            frames.len()
+        } else {
+            frames.len().min(self.queue.free())
+        };
+        let write = self.write_mono(epoch, &frames[..n]);
+        write.and(self.drain(&frames[n..], Some(cancel)))?;
+        self.queue.check_device()
+    }
+
     fn finish(&mut self) -> Result<()> {
+        self.drain(&[], None)
+    }
+}
+
+impl CpalSink {
+    fn drain(&mut self, tail: &[f32], cancel: Option<&Cancel>) -> Result<()> {
         if self.queue.stopped.load(Ordering::Acquire) {
             return self.stop();
         }
-        // EOF has no more input to offer. Give queued frames a bounded tail
-        // drain; a Stop or retune should invalidate the epoch before calling.
-        self.queue.draining.store(true, Ordering::Release);
         if let Some(drift) = &mut self.drift {
             self.queue
                 .dropped
@@ -479,12 +528,10 @@ impl AudioSink for CpalSink {
             drift.pending.clear();
         }
         let deadline = Instant::now() + Duration::from_millis(100);
-        while self.queue.fill() != 0
-            && Instant::now() < deadline
-            && !self.queue.failed.load(Ordering::Acquire)
-        {
+        self.queue.drain(tail, || {
             thread::sleep(Duration::from_millis(2));
-        }
+            Instant::now() < deadline && !cancel.is_some_and(Cancel::is_cancelled)
+        });
         self.stop()
     }
 }
@@ -776,16 +823,82 @@ mod tests {
         assert_eq!(closed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
-    #[test]
-    fn stale_sink_epochs_and_device_errors_are_reported() {
-        let queue = queue(48_000, 480);
-        let mut sink = CpalSink {
-            queue: Arc::clone(&queue),
+    fn replay_sink() -> CpalSink {
+        CpalSink {
+            queue: queue(48_000, 480),
             rate: 48_000,
             epoch: None,
             drift: None,
             close: StreamClose::Confirmed,
-        };
+        }
+    }
+
+    #[test]
+    fn replay_tail_preserves_every_sample_across_prefill_and_ring_wrap() {
+        let mut sink = replay_sink();
+        let queue = Arc::clone(&sink.queue);
+        let mut consumer = Consumer::new(Arc::clone(&queue));
+        let pcm: Vec<_> = (1..=3072).map(|n| n as f32 / 4096.0).collect();
+        let (head, tail) = pcm.split_at(1104);
+        sink.write_mono(1, head).unwrap();
+        let mut period = [0.0_f32; 480];
+        consumer.render(&mut period, 1);
+        assert_eq!(period, [0.0; 480]);
+        let mut played = Vec::new();
+        queue.drain(tail, || {
+            consumer.render(&mut period, 1);
+            played.extend_from_slice(&period);
+            played.len() <= pcm.len()
+        });
+        assert_eq!(sink.stats().dropped_frames, 0);
+        assert_eq!(&played[..pcm.len()], pcm);
+        assert!(played[pcm.len()..].iter().all(|&sample| sample == 0.0));
+    }
+
+    #[test]
+    fn stalled_replay_drain_stops_and_counts_unwritten_tail() {
+        let (done, result) = mpsc::channel();
+        thread::spawn(move || {
+            let mut sink = replay_sink();
+            sink.write_mono(1, &[0.25; 1104]).unwrap();
+            sink.finish_with_tail(1, &[0.5; 1968], &Cancel::new())
+                .unwrap();
+            done.send(sink).unwrap();
+        });
+        let sink = result.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(sink.queue.stopped.load(Ordering::Acquire));
+        assert_eq!(sink.stats().dropped_frames, 192);
+        assert!(!sink.queue.overflow.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn replay_tail_reports_device_loss_and_unconfirmed_close() {
+        struct LostDevice(Arc<AtomicBool>);
+        impl Drop for LostDevice {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let mut sink = CpalSink::open_with(false, || {
+            let queue = queue(48_000, 480);
+            let device = LostDevice(Arc::clone(&queue.failed));
+            Ok((queue, 48_000, device))
+        })
+        .unwrap();
+        assert!(sink.finish_with_tail(1, &[], &Cancel::new()).is_err());
+        assert!(sink.stats().device_error);
+
+        let mut sink = replay_sink();
+        sink.close = StreamClose::Open(mpsc::channel().0);
+        let error = sink.finish_with_tail(1, &[], &Cancel::new()).unwrap_err();
+        assert!(error.to_string().contains("confirm"));
+        assert!(sink.finish().is_err());
+    }
+
+    #[test]
+    fn stale_sink_epochs_and_device_errors_are_reported() {
+        let mut sink = replay_sink();
+        let queue = Arc::clone(&sink.queue);
         let mut consumer = Consumer::new(Arc::clone(&queue));
         let report = sink.write_mono(2, &vec![0.5; 1300]).unwrap();
         assert_eq!(report.written, 1300);
@@ -933,7 +1046,7 @@ mod tests {
             scope.spawn(move || {
                 let mut pending = input.as_slice();
                 while !pending.is_empty() {
-                    let free = writer_queue.slots.len() - writer_queue.fill();
+                    let free = writer_queue.free();
                     if free == 0 {
                         assert!(Instant::now() < deadline, "writer stalled");
                         thread::yield_now();
