@@ -729,3 +729,283 @@ fn spectrum_panic_interrupts_a_live_source_waiting_for_data() {
         assert!(cancel.is_cancelled());
     });
 }
+
+#[cfg(unix)]
+mod listen_retune {
+    use super::*;
+    use crate::radio::{
+        CentreProvenance::{self, Requested, Verified},
+        RetuneOutcome,
+    };
+    use num_complex::Complex32;
+    use time::{OffsetDateTime, macros::datetime};
+
+    const DIAL: i64 = CENTER + 500;
+    const OTHER_CENTER: i64 = CENTER + 4_000;
+
+    struct Radio {
+        control: MonitorControl,
+        start: OffsetDateTime,
+        segments: [(CentreProvenance, usize); 2],
+        tune_back_error: Option<&'static str>,
+        epoch: usize,
+        index: usize,
+    }
+
+    impl IqSource for Radio {
+        fn info(&self) -> SourceInfo {
+            SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: [CENTER, OTHER_CENTER, CENTER][self.epoch],
+                start_utc: self.start + time::Duration::seconds(30 * self.epoch as i64),
+            }
+        }
+
+        fn is_live(&self) -> bool {
+            true
+        }
+
+        fn tuning_capability(&self) -> TuningCapability {
+            let ranges = vec![TuningRange {
+                minimum_hz: CENTER,
+                maximum_hz: OTHER_CENTER,
+                step_hz: OTHER_CENTER - CENTER,
+            }];
+            if self.epoch == 0 && self.segments[1].0 == Requested {
+                TuningCapability::RequestedOnly(ranges)
+            } else {
+                TuningCapability::Verified(ranges)
+            }
+        }
+
+        fn centre_provenance(&self) -> CentreProvenance {
+            self.segments.get(self.epoch).map_or(Verified, |s| s.0)
+        }
+
+        fn set_rx_center(&mut self, hz: i64, _: &Cancel) -> Result<RetuneOutcome> {
+            if self.epoch == 1
+                && let Some(error) = self.tune_back_error
+            {
+                assert_eq!(hz, CENTER);
+                return Err(error.into());
+            }
+            self.epoch += 1;
+            self.index = 0;
+            assert_eq!(hz, self.info().rf_center_hz);
+            Ok(RetuneOutcome {
+                info: self.info(),
+                provenance: self.centre_provenance(),
+                discarded_samples: 123,
+            })
+        }
+
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            let Some(&(_, frames)) = self.segments.get(self.epoch) else {
+                return Ok(None);
+            };
+            let first = self.index;
+            assert!(first < frames, "Listen did not retune between reads");
+            // An in-span Listen revision immediately before the last sample
+            // must leave the filter open. Only the off-edge command ends it.
+            let (revision, listen) = if first == 0 && frames > 1 {
+                self.index = frames - 1;
+                (1, self.info().rf_center_hz)
+            } else {
+                self.index = frames;
+                (2, [OTHER_CENTER, CENTER - 3_000][self.epoch])
+            };
+            self.control.listen(
+                2 * self.epoch as u64 + revision,
+                true,
+                VfoPlan::new(listen, ListenMode::Usb),
+            );
+            let tone = DIAL + 1_500 - self.info().rf_center_hz;
+            Ok(Some(IqBlock {
+                first_index: first as u64,
+                samples: (first..self.index)
+                    .map(|n| {
+                        let phase = (n as i64 * tone) % i64::from(RATE);
+                        Complex32::from_polar(
+                            0.5,
+                            std::f32::consts::TAU * phase as f32 / RATE as f32,
+                        )
+                    })
+                    .collect(),
+            }))
+        }
+    }
+
+    fn check(mode: Mode, segments: [(CentreProvenance, usize); 2], expected: &[u64]) {
+        check_retune(mode, segments, None, expected);
+    }
+
+    fn check_retune(
+        mode: Mode,
+        segments: [(CentreProvenance, usize); 2],
+        tune_back_error: Option<&'static str>,
+        expected: &[u64],
+    ) {
+        let start = match mode {
+            Mode::Ft4 => datetime!(2026-12-04 12:00:07.5 UTC),
+            Mode::Ft8 | Mode::Js8Turbo => datetime!(2026-12-04 12:00 UTC),
+            _ => unreachable!(),
+        };
+        let control = MonitorControl::default();
+        let source = Radio {
+            control: control.clone(),
+            start,
+            segments,
+            tune_back_error,
+            epoch: 0,
+            index: 0,
+        };
+        let mut state = VfoState::initial(&source, 17, DIAL);
+        state.receiver_id = "test-rx".into();
+        let monitor = Monitor {
+            control,
+            view: state.scope_view,
+            state,
+            sink: Box::new(|| Ok(Box::new(NullSink::new(48_000)))),
+            observer: Box::new(|_, _, _, _, _| {}),
+            offline_drain: false,
+        };
+        let session = Session::new_multi(
+            Box::new(source),
+            &[Slice {
+                name: "digital".into(),
+                mode,
+                offset_hz: DIAL - CENTER,
+                decoder: mode.decoder_name().into(),
+            }],
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/listen-retune-jt9.sh"),
+        )
+        .unwrap();
+        let progress = session.progress();
+        let mut epochs = Vec::new();
+        let mut tuned_back = false;
+        let error = session
+            .run_monitored(
+                &Cancel::new(),
+                |event| match event {
+                    SessionEvent::DecodeInEpoch {
+                        context,
+                        record: ReceiveRecord::Digital(record),
+                    } => {
+                        assert_eq!(context.receiver_id, "test-rx");
+                        assert_eq!(context.session_id, 17);
+                        assert_eq!(context.slice_id, "digital");
+                        assert_eq!(record.slice, context.slice_id);
+                        assert_eq!(record.dial_hz, DIAL);
+                        assert_eq!(record.mode, mode);
+                        assert!(!record.lower_sideband);
+                        assert_eq!(record.provenance, Provenance::Live);
+                        if mode == Mode::Js8Turbo {
+                            assert_eq!(record.message, "TAIL");
+                            assert!(record.js8.unwrap().complete);
+                        }
+                        assert_eq!(
+                            record.slot_utc,
+                            start + time::Duration::seconds(30 * context.rf_epoch as i64)
+                        );
+                        epochs.push(context.rf_epoch);
+                    }
+                    SessionEvent::VfoState(state)
+                        if state.rf_epoch == 2 && state.center_hz == CENTER =>
+                    {
+                        assert_eq!(state.intentional_discard_samples, 246);
+                        tuned_back = true;
+                    }
+                    SessionEvent::Diagnostic(diagnostic) => panic!("{diagnostic}"),
+                    _ => {}
+                },
+                monitor,
+            )
+            .unwrap_err();
+        // Neither segment reaches EOF before its off-edge Listen command.
+        assert_eq!(
+            error.to_string(),
+            tune_back_error.unwrap_or("live IQ source disconnected")
+        );
+        assert_eq!(tuned_back, tune_back_error.is_none());
+        assert_eq!(epochs, expected);
+        let stats = progress.snapshot();
+        assert_eq!(
+            stats.captured_samples,
+            (segments[0].1 + segments[1].1) as u64
+        );
+        assert_eq!(stats.slots_decoded, expected.len() as u64);
+        assert_eq!(stats.slots_failed_by_slice["digital"], 0);
+        assert_eq!(stats.digital_events_dropped["digital"], 0);
+        assert_eq!(stats.slots_dropped, 0);
+        assert_eq!(stats.dropped_samples, 0);
+        assert_eq!(stats.overflows, 0);
+        assert_eq!(stats.unknown_gaps, 0);
+    }
+
+    #[test]
+    fn ft4_retains_the_verified_slot_before_a_requested_only_tune() {
+        check(Mode::Ft4, [(Verified, 90_000), (Requested, 90_000)], &[0]);
+    }
+
+    #[test]
+    fn ft4_discards_a_slot_one_sample_short_and_reacquires() {
+        check(Mode::Ft4, [(Verified, 89_999), (Verified, 90_000)], &[1]);
+    }
+
+    #[test]
+    fn ft4_retains_each_verified_slot_once_across_repeated_tunes() {
+        check(Mode::Ft4, [(Verified, 90_000), (Verified, 90_000)], &[0, 1]);
+    }
+
+    #[test]
+    fn ft4_does_not_drain_an_unverified_initial_capture() {
+        check(Mode::Ft4, [(Requested, 90_000), (Verified, 1)], &[]);
+    }
+
+    #[test]
+    fn ft8_retains_a_complete_slot_once_across_two_tunes() {
+        check(Mode::Ft8, [(Verified, 180_000), (Verified, 1)], &[0]);
+    }
+
+    #[test]
+    fn ft4_retains_the_second_slot_and_reports_the_failed_return_tune() {
+        check_retune(
+            Mode::Ft4,
+            [(Verified, 90_000); 2],
+            Some("receiver failed to tune back"),
+            &[0, 1],
+        );
+    }
+
+    #[test]
+    fn js8_retains_only_complete_verified_slots() {
+        use std::{env, process::Command};
+
+        // Helper qualification is cached for the life of the process.
+        if env::var_os("TDIGI_TEST_LISTEN_JS8").is_none() {
+            let helper =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/listen-retune-js8.sh");
+            let result = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "session::monitor_tests::listen_retune::js8_retains_only_complete_verified_slots",
+                ])
+                .env("TDIGI_TEST_LISTEN_JS8", "1")
+                .env("TDIGI_JS8", &helper)
+                .env("TDIGI_JS8_TEXT", &helper)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert!(
+                String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{result:?}"
+            );
+            return;
+        }
+
+        let mode = Mode::Js8Turbo;
+        let full = mode.frames_per_slot();
+        check(mode, [(Verified, full), (Verified, full - 1)], &[0]);
+        check(mode, [(Requested, full), (Verified, full)], &[1]);
+    }
+}

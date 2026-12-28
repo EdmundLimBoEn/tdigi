@@ -1480,10 +1480,31 @@ impl Session {
                             }
                         }
                     }
+                    let finish_slots = capturing
+                        && monitor
+                            .as_ref()
+                            .is_some_and(|monitor| monitor.state.centre_verified);
                     if let Some(monitor) = monitor.as_mut()
                         && let Some(provenance) =
                             monitor.commands(source, &footprints, cancel, capture_tx, |epoch| {
                                 for (slice, queue) in slices.iter_mut().zip(&queues) {
+                                    // Queue the last complete slot under the old RF epoch before
+                                    // notify_gap lets JS8 flush the segment, even if tuning fails.
+                                    if finish_slots
+                                        && slice.paused.is_none()
+                                        && matches!(
+                                            slice.capture_decoder,
+                                            CaptureDecoder::Slotted(_)
+                                        )
+                                        && !cancel.is_cancelled()
+                                        && let Some(audio) = slice.slice.finish()?
+                                    {
+                                        let slots =
+                                            slice.audio(audio, queue, live, cancel, progress)?;
+                                        slice.enqueue(
+                                            slots, queue, live, cancel, progress, capture_tx,
+                                        );
+                                    }
                                     slice.rf_epoch = epoch;
                                     slice.notify_gap(queue, capture_tx)?;
                                 }
@@ -1504,7 +1525,6 @@ impl Session {
                             } else {
                                 None
                             };
-                            slice.rf_epoch = monitor.state.rf_epoch;
                         }
                         reanchor = true;
                         capturing = false;
