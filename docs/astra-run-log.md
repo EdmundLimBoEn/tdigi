@@ -48,7 +48,7 @@ are recorded per change. GitHub checks can have different results.
 | [#137](https://github.com/EdmundLimBoEn/tdigi/pull/137) | [`5776377063913e4ab92a3c412e498d1619af6c6d`](https://github.com/EdmundLimBoEn/tdigi/commit/5776377063913e4ab92a3c412e498d1619af6c6d) | 694 | 90 | With malformed IC-7760 dial replies, main sent a second request in 138 of 138 trials. The update sent none, and both clean retunes passed. |
 | [#291](https://github.com/EdmundLimBoEn/tdigi/pull/291) | [`e558b53492ca23b75f0f5baacdcaa64dfb0c72e2`](https://github.com/EdmundLimBoEn/tdigi/commit/e558b53492ca23b75f0f5baacdcaa64dfb0c72e2) | 686 | 90 | Both serial and TCP tests passed four delayed buffer checks that failed on main and 60 additional runs. Production timeouts are unchanged. |
 | [#146](https://github.com/EdmundLimBoEn/tdigi/pull/146) | [`b8c75dcd4506897b37b051b16f9c14e01767ae43`](https://github.com/EdmundLimBoEn/tdigi/commit/b8c75dcd4506897b37b051b16f9c14e01767ae43) | 688 | 90 | All 30,000 callback races respected the Stop result. They produced 19,465 silent buffers, 5,270 partial buffers and 5,265 complete buffers. |
-| [#292](https://github.com/EdmundLimBoEn/tdigi/pull/292) | [`18be6503aa28455ca6effb8c778a92aadc6890c8`](https://github.com/EdmundLimBoEn/tdigi/commit/18be6503aa28455ca6effb8c778a92aadc6890c8) | 687¹ | 90 | Eight clean startup stops, six error controls, and no extra queries in four blocked ALSA shutdowns. Main sent 22 extra queries. Hamlib’s dummy rig passed. |
+| [#292](https://github.com/EdmundLimBoEn/tdigi/pull/292) | [`44e4f93cfe33f447af093fd8a2eee885c10049c6`](https://github.com/EdmundLimBoEn/tdigi/commit/44e4f93cfe33f447af093fd8a2eee885c10049c6) | 688¹ | 90 | All 45 flrig and eight rigctld startup interruptions exited cleanly. The 12 control cases kept their errors. Passed 29 USB and CAT tests plus the Hamlib dummy rig round trip. Four blocked ALSA shutdowns were verified on `18be6503aa28455ca6effb8c778a92aadc6890c8`. |
 | [#293](https://github.com/EdmundLimBoEn/tdigi/pull/293) | [`579f02e1b8d1876266b77836bc9ede5be8a31f38`](https://github.com/EdmundLimBoEn/tdigi/commit/579f02e1b8d1876266b77836bc9ede5be8a31f38) | 687¹ | 90 | Sixty operator stops returned the receive summary and sent the right stop command. All 40 disconnect and malformed-frame controls retained their errors. Main failed all 12 stop trials. |
 | [#142](https://github.com/EdmundLimBoEn/tdigi/pull/142) | [`9caba020b76beedcb0c6fef4bc217b97e860812e`](https://github.com/EdmundLimBoEn/tdigi/commit/9caba020b76beedcb0c6fef4bc217b97e860812e) | 690 | 90 | All 96 simulated drop and fallback cases, four failed idle probes and 56 split arrivals passed. On main four delayed OFF replies changed the outcome of the next mode command. |
 | [#294](https://github.com/EdmundLimBoEn/tdigi/pull/294) | [`359e9fa23be7c09aa4355e101ebf26fe733a627c`](https://github.com/EdmundLimBoEn/tdigi/commit/359e9fa23be7c09aa4355e101ebf26fe733a627c) | 688¹ | 90 | Real `jt9` recovered the expected FT4 messages at all 12 read boundaries. Main lost a completed slot or admitted a partial one in five cases. |
@@ -78,7 +78,7 @@ are recorded per change. GitHub checks can have different results.
 | [#202](https://github.com/EdmundLimBoEn/tdigi/pull/202) | [`bc25b91f7f83ae3d99444a19c176deffaf205913`](https://github.com/EdmundLimBoEn/tdigi/commit/bc25b91f7f83ae3d99444a19c176deffaf205913) | 689¹ | 90 | Two default CLI checks and three audio-output checks passed, including virtual ALSA listing, explicit inspection and missing device hints. |
 | [#297](https://github.com/EdmundLimBoEn/tdigi/pull/297) | [`8f90fc26317c01c015d5947daa60a474e11f9c7f`](https://github.com/EdmundLimBoEn/tdigi/commit/8f90fc26317c01c015d5947daa60a474e11f9c7f) | 686² | 90 | Five Python tests and five local curl cases passed. Both recovered mirrors resumed and three invalid responses stayed out of the cache. The same trials passed with #290. |
 | [#99](https://github.com/EdmundLimBoEn/tdigi/pull/99) | [`fbcbe694443560d5b35b691baf30df686852e1d1`](https://github.com/EdmundLimBoEn/tdigi/commit/fbcbe694443560d5b35b691baf30df686852e1d1) | 700¹ | 90 | All 14 plan preview tests passed. rigctld, flrig, native CI-V and TCI report a dynamic dial without opening the radio or printing a placeholder frequency. |
-| [#226](https://github.com/EdmundLimBoEn/tdigi/pull/226) | [`5c7f6f580df1207fac1a5959a53671c2632c190a`](https://github.com/EdmundLimBoEn/tdigi/commit/5c7f6f580df1207fac1a5959a53671c2632c190a) | 686² | 90 | The pinned Qt pack restored offline with the AUR archive digest and tag. Truncation and a missing tag were rejected. An empty cache still needs a successful KDE fetch. |
+| [#226](https://github.com/EdmundLimBoEn/tdigi/pull/226) | [`0e1b2bc53d8e9159f93abdd7e1506abc20804238`](https://github.com/EdmundLimBoEn/tdigi/commit/0e1b2bc53d8e9159f93abdd7e1506abc20804238) | 686¹ | 90 | Arch makepkg 7.1.0 recovered from a missing first Qt clone. Cold success fetched once, warm restore needed no network, a second outage failed, and digest or build failures stopped immediately. Verified the pinned source SHA-256 and invalid packs offline. |
 | [#244](https://github.com/EdmundLimBoEn/tdigi/pull/244) | [`fa2fbc182789961af442439f5ab49afaf568705c`](https://github.com/EdmundLimBoEn/tdigi/commit/fa2fbc182789961af442439f5ab49afaf568705c) | 689¹ | 90 | Checked radio discovery with and without SoapySDR, including empty plugin directories, virtual device scan and explicit probing. |
 | [#212](https://github.com/EdmundLimBoEn/tdigi/pull/212) | [`1cdd0fcb2c8a8e8dcef4970afd5d64479dadff07`](https://github.com/EdmundLimBoEn/tdigi/commit/1cdd0fcb2c8a8e8dcef4970afd5d64479dadff07) | 689¹ | 90 | Nine CLI unit checks and seven replay tests passed, including jt9 confidence, JS8 speed, assembly and rejection of invalid checksums. |
 | [#298](https://github.com/EdmundLimBoEn/tdigi/pull/298) | [`7c9b884e357899a52f9cd1c980dffbd729ad9d4d`](https://github.com/EdmundLimBoEn/tdigi/commit/7c9b884e357899a52f9cd1c980dffbd729ad9d4d) | 686¹ | 90 | The PowerShell report check passed 11 scenarios plus real Linux desktop reports from a successful and a failed replay. The Windows root cause is still unconfirmed. |
@@ -109,6 +109,11 @@ are recorded per change. GitHub checks can have different results.
 | [#242](https://github.com/EdmundLimBoEn/tdigi/pull/242) | [`541f67161080b8ffd3d106ebc9ddf0aea02027bd`](https://github.com/EdmundLimBoEn/tdigi/commit/541f67161080b8ffd3d106ebc9ddf0aea02027bd) | 703¹ | 90 | 19 CLI unit tests and six integrations covered receiver readback, loss of a Kiwi session, private input and unchanged replay output. |
 | [#301](https://github.com/EdmundLimBoEn/tdigi/pull/301) | [`74de524fb5bbcf5e46e692044c9dfc1e3e01a9ca`](https://github.com/EdmundLimBoEn/tdigi/commit/74de524fb5bbcf5e46e692044c9dfc1e3e01a9ca) | 688¹ | 90 | 14 TCI driver tests, one CLI test and 100 loopback checks covering active PTT, changes between writes and healthy controls. |
 | [#302](https://github.com/EdmundLimBoEn/tdigi/pull/302) | [`b9ac3f09af078a93b5b5bcbe124d1711d355ee1b`](https://github.com/EdmundLimBoEn/tdigi/commit/b9ac3f09af078a93b5b5bcbe124d1711d355ee1b) | 687¹ | 91 | 37 picker tests and 15 focused UI checks covered TCI and SmartSDR audio, JS8 slice planning and unchanged IQ offset controls. |
+| [#233](https://github.com/EdmundLimBoEn/tdigi/pull/233) | [`45817836dd0f364c9584b255eb8b6fc52bb37de1`](https://github.com/EdmundLimBoEn/tdigi/commit/45817836dd0f364c9584b255eb8b6fc52bb37de1) | 694² | 90 | Eight CLI unit tests and eight spectrum integrations checked zoom resolution, alias rejection, truncated input, interruption and closed output pipes. |
+| [#304](https://github.com/EdmundLimBoEn/tdigi/pull/304) | [`f2ea97814af7906f608d0807b2cc057c075924bb`](https://github.com/EdmundLimBoEn/tdigi/commit/f2ea97814af7906f608d0807b2cc057c075924bb) | 687¹ | 90 | 12 TCI driver tests, two CLI tests and 50 loopback checks. Invalid modulation made no connection and left the VFO alone. |
+| [#80](https://github.com/EdmundLimBoEn/tdigi/pull/80) | [`c9d8715f803534418b6e4f022c7c6af70bd50ae0`](https://github.com/EdmundLimBoEn/tdigi/commit/c9d8715f803534418b6e4f022c7c6af70bd50ae0) | 692¹ | 90 | The receiver now matches the timestamped continuous decoder. Six focused tests covered completed slots before a hard read failure, unverified tuning, RTTY tails, retaining both errors and retry behavior. |
+| [#164](https://github.com/EdmundLimBoEn/tdigi/pull/164) | [`cee4f982a51b7f756310a56589e0c84eeb916423`](https://github.com/EdmundLimBoEn/tdigi/commit/cee4f982a51b7f756310a56589e0c84eeb916423) | 690¹ | 90 | Six focused tests checked Olivia submodes in ADIF and logged QSOs, confirmation across imported sources, invalid separators and mode mismatches, UTC handling and the award index. |
+| [#272](https://github.com/EdmundLimBoEn/tdigi/pull/272) | [`f7d578810511974bbf17f9a74f2144da6d6db54c`](https://github.com/EdmundLimBoEn/tdigi/commit/f7d578810511974bbf17f9a74f2144da6d6db54c) | 695² | 90 | Eight CLI unit and nine lookup tests passed. The offline lookup uses the updated shared mode parser for JS8 speeds and Olivia16, respects exact and portable CTY matches, and leaves ADIF and QRZ records unchanged. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -131,13 +136,14 @@ If review time is short, these groups have the clearest interactions.
 
 - **Stopping receive.** [#293](https://github.com/EdmundLimBoEn/tdigi/pull/293)
   ends a running TCI read on operator cancellation. [#292](https://github.com/EdmundLimBoEn/tdigi/pull/292)
-  interrupts rigctld startup and stops background polling before closing
+  interrupts rigctld and flrig startup and stops background polling before closing
   USB capture. Keep both the stop signal and #282’s latest dial handling
   when combining the USB changes.
 - **Radio audio and tuning.** [#302](https://github.com/EdmundLimBoEn/tdigi/pull/302)
   keeps the desktop planner on the dial for TCI and SmartSDR audio.
   [#301](https://github.com/EdmundLimBoEn/tdigi/pull/301) checks TCI transmit state before
-  each receiver change. [#299](https://github.com/EdmundLimBoEn/tdigi/pull/299) handles a stop
+  each receiver change. [#304](https://github.com/EdmundLimBoEn/tdigi/pull/304)
+  rejects an invalid TCI mode before moving the dial. [#299](https://github.com/EdmundLimBoEn/tdigi/pull/299) handles a stop
   during SmartSDR setup and [#300](https://github.com/EdmundLimBoEn/tdigi/pull/300) checks
   selected receiver status before accepting queued samples.
 - **Captured time and frequency.** [#296](https://github.com/EdmundLimBoEn/tdigi/pull/296)
@@ -207,10 +213,38 @@ independent packaging change in #226 covers that source path. The
 [Arch job for #264](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52214071686/job/161464472574)
 [#190](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52215157097/job/161467952300)
 [#119](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52218379922/job/161478257116)
-and [#99](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52219486723/job/161481785804)
-also hit the KDE 403. With #226 the restore test verified the pinned archive digest. A cold build still needs KDE. The [AppImage job for #154](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52213883625/job/161463864758)
-and [#101](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52217642214/job/161475889368)
+[#99](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52219486723/job/161481785804)
+[#55](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52221172370/job/161487200505)
+[#57](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52223904280/job/161495967907)
+and [#163](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52226699116/job/161504864532)
+also hit the KDE 403. The verified cache restore in #226 at
+`5c7f6f580df1207fac1a5959a53671c2632c190a` covered repeat builds.
+At `0e1b2bc53d8e9159f93abdd7e1506abc20804238` the first build retries
+a missing checkout once. Offline tests used Arch makepkg 7.1.0 with
+the actual pinned source objects and archive digest. An initial clone
+failure recovered. A damaged checksum or failed build stopped immediately.
+A persistent outage still prevents a cold build.
+
+The AppImage jobs for [#154](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52213883625/job/161463864758),
+[#101](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52217642214/job/161475889368)
+and [#251](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52222109951/job/161490228724)
 hit HTTP 503 in the runtime package downloader. #230 covers that step.
+The [Arch job for #187](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52223242800/job/161493848429)
+timed out connecting to the Rust distribution server for the 1.100.1
+channel manifest.
+
+On [#253](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52224941390/job/161499271516)
+Arch reported a failure in `private_writable_workdir_and_cleanup`.
+The available log tail names the test but omits the assertion. #181
+changes how that test creates its decoder executable. The earlier
+executable fixture race is a hypothesis for this run.
+
+The [Windows test on #168](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52225913812/job/161502358957)
+timed out waiting for the first OpenHPSDR discovery packet. On Linux,
+main refused every Protocol 1 request above port 65524 in 15 trials.
+The same test reached the corrupt IQ packet and stopped correctly
+in three trials at 65524. The hosted log omits the port and the
+child's stderr, so the cause on Windows is still unknown.
 
 The [Windows job for #220](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52211580828/job/161456517398)
 passed the standalone decoder checks. The installed desktop smoke then
@@ -879,7 +913,7 @@ standalone status change. The simulator supplied both control and data.
 
 The TCI Stop and clock changes (#293 and #296) applied with
 #301 at `74de524fb5bbcf5e46e692044c9dfc1e3e01a9ca`
-and mode validation at `f2ea97814af7906f608d0807b2cc057c075924bb`.
+and [#304](https://github.com/EdmundLimBoEn/tdigi/pull/304) mode validation at `f2ea97814af7906f608d0807b2cc057c075924bb`.
 The local combined build at `78ab9399305888da6d224cbff6f713d2d8ac3827`
 passed 17 driver and slot tests, two CLI tests, formatting and strict
 Clippy for core and CLI. The loopback peer observed all 100 CAT checks,
@@ -3833,7 +3867,7 @@ An earlier pass does not cover later changes to main.
 - **28 Dec, TCI stop.** On main, interrupting the CLI during reception produced an error exit in 12 of 12 trials. The loopback peer saw the correct stop command. The checks covered idle reception, a stream that had delivered data and a half-duplex pause in both IQ and audio modes. Disconnects and malformed frames were separate failure controls.
 
 - **28 Dec, USB capture loss.** [#180](https://github.com/EdmundLimBoEn/tdigi/pull/180) at `ce5b4d1d5e35ef3900c3fa832cd235e7d46b660f` passed 75 virtual ALSA trials while a consumer was blocked. All 54 faults affecting selected samples revoked the queued request. All 21 healthy and unused-channel controls retained it. The trials covered left, right, mixed, IQ and swapped IQ capture. All 696 workspace tests selected on Linux passed.
-- **28 Dec, receiver stops.** #292 passed four blocked audio shutdown trials and eight startup interruptions. #293 passed 60 operator stops and 40 error controls. The [current table](#current-checks) identifies the exact tested revisions.
+- **28 Dec, receiver stops.** #292 at `18be6503aa28455ca6effb8c778a92aadc6890c8` passed four blocked audio shutdown trials and eight rigctld startup interruptions. With flrig on main, nine interrupted XML-RPC requests returned an error. At `44e4f93cfe33f447af093fd8a2eee885c10049c6`, 45 flrig and eight rigctld stops exited cleanly. Six controls per backend preserved timeout and bad reply errors. The Hamlib dummy rig also passed. #293 passed 60 operator stops and 40 error controls. The [current table](#current-checks) identifies the exact tested revisions.
 
 - **28 Dec, retune boundaries.** With #294, the last completed 7.5-second FT4 slot survived a CAT change while the next read was blocked. The 12 replay cases put the change just before, on and after the 90,000-sample boundary. They used 120, 1,024 and 2,048-sample reads. Main reported an incorrect set of decodes five times. The scripted source used real `jt9`. The monitor regression also checks the capture count, discarded samples and RF epoch.
 - **28 Dec, stereo IQ.** Main rejected a +22 kHz LSB slice at 48 ksps before consulting the receiver. #295 recovered the expected signal at 14,078,500 Hz on a 14,080,000 Hz dial and at 7,046,000 Hz on a 7,047,500 Hz dial. Both decodes retained a positive 1,500 Hz audio offset. The RF calculation subtracts it on LSB. Fixed USB, a plan requiring two opposing sidebands and an out-of-band offset stayed invalid.
@@ -3852,10 +3886,12 @@ An earlier pass does not cover later changes to main.
 - **28 Dec, SmartSDR status.** With a control update arriving during a blocked UDP read, main returned a block for all 21 changes affecting the selected receiver. [#300](https://github.com/EdmundLimBoEn/tdigi/pull/300) at `7ba585151ff2297e093faccdc67757ecfdcb1fc0` stopped on all 70 changes to the selected tuning or routing and delivered all 60 controls, including changes to a different receiver. The loopback fixture covered both DAX audio and IQ. Four seconds of audio at 48 kHz delivered 192,000 samples and four seconds of IQ at 192 ksps delivered 768,000 samples with no gaps.
 
 - **28 Dec, terminal shutdown.** #160 at `04158d5002bdab4c938c410732144375d9222624` handled a closed output pipe, a stopped reader and a real write error from `/dev/full`. With both pipes held full, one Ctrl+C stopped the process before either pipe drained. #191 at `7a3648b3b2fb6fa56711f6e2fbfaab290294df85` returned the failure status when a loopback receiver rejected the connection with stderr full. The tests sent no public reports.
-- **28 Dec, TCI CAT.** Main changed the dial while the simulated transceiver was keyed. A separate case changed the dial before rejecting a mistyped mode. [#301](https://github.com/EdmundLimBoEn/tdigi/pull/301) at `74de524fb5bbcf5e46e692044c9dfc1e3e01a9ca` passed 100 trials including a transition to transmit between writes, missing or malformed replies, healthy changes and active read-only queries. With `f2ea97814af7906f608d0807b2cc057c075924bb` the invalid frequency and mode combination made no connection. The 50 mode trials also accepted mixed case.
+- **28 Dec, TCI CAT.** Main changed the dial while the simulated transceiver was keyed. A separate case changed the dial before rejecting a mistyped mode. [#301](https://github.com/EdmundLimBoEn/tdigi/pull/301) at `74de524fb5bbcf5e46e692044c9dfc1e3e01a9ca` passed 100 trials including a transition to transmit between writes, missing or malformed replies, healthy changes and active read-only queries. With [#304](https://github.com/EdmundLimBoEn/tdigi/pull/304) at `f2ea97814af7906f608d0807b2cc057c075924bb` a request combining a frequency change with an invalid mode made no connection. The 50 mode trials also accepted mixed case.
 - **28 Dec, helper cancellation.** The refresh of #70 initially failed when two CLI tests both registered the process-wide interrupt handler. Exercising the receive path with an independent cancellation token for each test fixed that collision at `b86e4aeafbf23e7d2ada4e4e82cdc1e87c521eb0`. Eighteen real CLI interruptions during helper probes and startup left no helper or temporary recording behind.
 
 - **28 Dec, CLI plans.** #81 rejected band presets that the direct TCI, OpenHPSDR and SmartSDR paths would ignore. #179 verified the negotiated KiwiSDR passband with manual edits and separately tuned receivers. #167 and #253 exercised hidden modes and one-run overrides. #187 verified the empty bearing at identical coordinates. #227 applied the temporary replay offset only to the first enabled slice.
+- **28 Dec, capture gaps.** The first refresh of #80 at `0c0eef1e5aef49a3f6f8a2a37dbd0665ae55294d` failed to compile because the receiver still matched the old continuous decoder variant. At `c9d8715f803534418b6e4f022c7c6af70bd50ae0` it accepts the timestamp. Six targeted tests passed, including keeping a completed slot before a read error and preserving captured RTTY stop bits.
+- **28 Dec, award lookups.** #164 passed six checks of Olivia import, logged submodes, confirmation and validity. #272 passed the eight CLI unit tests and nine offline lookup tests against the shared mode parser.
 - **28 Dec, audio integration.** The ten-change [combined receiver build](#when-combining-changes) stopped without further CAT queries during all four blocked audio shutdowns. At the 90,000-sample boundary the expected number of completed FT4 decodes changed from one to two. Both +22 kHz LSB test signals retained their correct absolute frequencies.
 
 - **28 Dec, desktop radio audio.** Main offered a 4 kHz JS8 slice above a 14.074 MHz dial in TCI audio mode. The offset control stayed editable even though core validation rejected nonzero offsets. On [#302](https://github.com/EdmundLimBoEn/tdigi/pull/302) at `b9ac3f09af078a93b5b5bcbe124d1711d355ee1b`, TCI and SmartSDR audio keep the dial fixed and IQ still permits the same slice. All 37 picker tests and 15 focused UI checks passed.
