@@ -280,7 +280,7 @@ fn wrong_dial_never_keys() {
     worker.join().unwrap()
 }
 #[test]
-fn missing_ready_times_out_and_cancel_interrupts_stream() {
+fn missing_ready_times_out() {
     let (settings, worker) = server(|mut ws| {
         text(&mut ws, "PROTOCOL:Thetis,1.9;");
         let _ = ws.read();
@@ -294,25 +294,40 @@ fn missing_ready_times_out_and_cancel_interrupts_stream() {
         .is_err()
     );
     worker.join().unwrap();
-    let cancel = Cancel::new();
-    let stop = cancel.clone();
-    let (settings, worker) = server(move |mut ws| {
-        init(&mut ws);
-        expect(&mut ws, "IQ_SAMPLERATE:48000;");
-        expect(&mut ws, "IQ_START:1;");
-        stop.cancel();
-        expect(&mut ws, "IQ_STOP:1;");
-    });
-    let mut input = Input::open(&settings.source(48000, 1), &cancel).unwrap();
-    assert!(
-        input
-            .read_block(&cancel)
-            .unwrap_err()
-            .is::<crate::Cancelled>()
-    );
-    drop(input);
-    worker.join().unwrap()
 }
+
+#[test]
+fn operator_stop_ends_iq_and_audio_reads() {
+    for (stream, rate, stop_command) in [
+        (Stream::Iq, 48000, "IQ_STOP:1;"),
+        (Stream::Audio, 12000, "AUDIO_STOP:1;"),
+    ] {
+        let cancel = Cancel::new();
+        let stop = cancel.clone();
+        let (mut settings, worker) = server(move |mut ws| {
+            init(&mut ws);
+            match stream {
+                Stream::Iq => {
+                    expect(&mut ws, "IQ_SAMPLERATE:48000;");
+                    expect(&mut ws, "IQ_START:1;");
+                }
+                Stream::Audio => audio_start(&mut ws),
+            }
+            stop.cancel();
+            expect(&mut ws, stop_command);
+        });
+        settings.stream = stream;
+        let mut input = Input::open(&settings.source(rate, 1), &cancel).unwrap();
+        assert!(matches!(
+            input.read_next(&cancel).unwrap(),
+            ReadOutcome::End
+        ));
+        assert!(input.read_block(&cancel).unwrap().is_none());
+        drop(input);
+        worker.join().unwrap();
+    }
+}
+
 #[test]
 fn disconnect_and_invalid_receiver_fail() {
     for msg in ["TRX_COUNT:1;READY;", "DEVICE:MB1;", "READY"] {
