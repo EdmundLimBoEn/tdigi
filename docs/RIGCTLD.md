@@ -4,7 +4,11 @@
 
 The adapter uses the current VFO and expects the default rigctld protocol without `--vfo`. Frequency, mode, split, power, and PTT reads are separate operations, not an atomic snapshot. A radio or another client can change the state between reads. Unsupported PTT and power reads return `None`; a transport failure returns an error instead of implying that PTT is off.
 
-The configured timeout covers the whole operation, including connection setup and every command in a state read or a split change. After a timeout the next operation opens a new connection so a late reply cannot satisfy a new request. A timed-out write may already have reached the radio. Read back the state before deciding whether to retry. `set_mode` uses Hamlib's default passband value `0`. The adapter does not infer Icom DATA1, DATA2, DATA3, or filter settings from a mode token.
+The configured timeout covers the whole operation, including connection setup and every command in a state read, a mode change or a split change. After a timeout the next operation opens a new connection so a late reply cannot satisfy a new request. A timed-out write may already have reached the radio. Read back the state before deciding whether to retry.
+
+`set_mode` requests Hamlib's default passband (`M <mode> 0`). After `RPRT 0`, it reads the mode and width once with `m` on the same connection, within the original timeout. The daemon may return a cached value, so success confirms only what rigctld reports.
+
+Mode names must match exactly, including case. The adapter treats each of these Hamlib pairs as equivalent in either direction — `CW-R` and `CWR`, `RTTY-R` and `RTTYR`, `USB-D` and `PKTUSB`, `LSB-D` and `PKTLSB`, `FM-D` and `PKTFM`, and `AM-D` and `PKTAM`. It checks that the reported width is in range (`-1` through `1000000`) without requiring a particular passband. The adapter does not infer Icom DATA1, DATA2, DATA3, or filter settings from a mode token.
 
 The USB audio source uses the adapter for read-only dial and mode tracking. Desktop transmit uses a separate rigctld PTT connection. It has been exercised against a stateful mock server and Hamlib 4.5.5's dummy rig. No real radio has been tested.
 

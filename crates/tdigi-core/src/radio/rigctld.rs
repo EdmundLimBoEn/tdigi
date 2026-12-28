@@ -36,6 +36,7 @@ enum ProtocolError {
     Timeout,
     Transport,
     Invalid,
+    ModeMismatch,
     Rejected(i32),
 }
 
@@ -47,6 +48,9 @@ impl std::fmt::Display for ProtocolError {
                 f.write_str("Connection failed. Check the rigctld address and port.")
             }
             Self::Invalid => f.write_str("Invalid rigctld response. Check the daemon version."),
+            Self::ModeMismatch => {
+                f.write_str("rigctld reported a different mode. Check the radio settings.")
+            }
             Self::Rejected(code) => {
                 write!(f, "Radio rejected the command. Check Hamlib error {code}")
             }
@@ -150,7 +154,7 @@ impl Rigctld {
     }
 }
 
-// A state read or split change spans multiple commands. Only the public
+// State reads and mode or split changes span multiple commands. Only the public
 // operation starts a clock, including any reconnect.
 struct Operation<'a> {
     address: SocketAddr,
@@ -296,6 +300,19 @@ fn valid_mode(mode: &str) -> bool {
     mode.len() <= MAX_TOKEN_BYTES && mode.split('-').all(valid_token)
 }
 
+fn canonical_mode(mode: &str) -> &str {
+    // Hamlib 4.5.5 pairs these spellings in the mode table in src/misc.c.
+    match mode {
+        "CW-R" => "CWR",
+        "RTTY-R" => "RTTYR",
+        "USB-D" => "PKTUSB",
+        "LSB-D" => "PKTLSB",
+        "FM-D" => "PKTFM",
+        "AM-D" => "PKTAM",
+        _ => mode,
+    }
+}
+
 fn current(receiver: &ReceiverId) -> Result<()> {
     if receiver.0 == "current" {
         Ok(())
@@ -354,8 +371,14 @@ impl RigControl for Rigctld {
         if !valid_mode(mode) {
             return Err("Unsupported mode or filter. Check the radio settings.".into());
         }
-        self.operation().request(&format!("M {mode} 0\n"), 0)?;
-        Ok(())
+        let mut operation = self.operation();
+        operation.request(&format!("M {mode} 0\n"), 0)?;
+        let verified = match operation.mode() {
+            Ok((reported, _)) if canonical_mode(&reported) == canonical_mode(mode) => Ok(()),
+            Ok(_) => Err(ProtocolError::ModeMismatch.into()),
+            Err(error) => Err(error),
+        };
+        verified.inspect_err(|_| *operation.socket = None)
     }
 
     fn set_split(&mut self, enabled: bool) -> Result<()> {
@@ -428,6 +451,47 @@ mod tests {
         "FM–D",
     ];
 
+    const PEER_TIMEOUT: Duration = Duration::from_secs(3);
+
+    fn accept_peer(listener: &TcpListener) -> TcpStream {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + PEER_TIMEOUT;
+        loop {
+            match listener.accept() {
+                Ok((socket, _)) => {
+                    socket.set_nonblocking(false).unwrap();
+                    socket.set_read_timeout(Some(PEER_TIMEOUT)).unwrap();
+                    socket.set_write_timeout(Some(PEER_TIMEOUT)).unwrap();
+                    return socket;
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "missing rigctld connection");
+                    thread::yield_now();
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+
+    fn scripted_rig(connections: &[&[(&str, &str)]], check: impl FnOnce(&mut Rigctld)) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut rig = Rigctld::new(listener.local_addr().unwrap(), PEER_TIMEOUT).unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                for &commands in connections {
+                    let mut socket = accept_peer(&listener);
+                    for &(expected, reply) in commands {
+                        let mut command = vec![0; expected.len()];
+                        socket.read_exact(&mut command).unwrap();
+                        assert_eq!(command, expected.as_bytes());
+                        socket.write_all(reply.as_bytes()).unwrap();
+                    }
+                }
+            });
+            check(&mut rig);
+        });
+    }
+
     #[test]
     fn cat_operations_round_trip_against_a_stateful_server() {
         const MODES: [&str; 9] = [
@@ -440,14 +504,10 @@ mod tests {
             let mut mode = String::from("USB");
             let mut split = false;
             let mut power = 0.25_f64;
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
-            let mut reader = BufReader::new(socket.try_clone().unwrap());
-            for _ in 0..17 + 2 * MODES.len() {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
+            let mut socket = accept_peer(&listener);
+            let reader = BufReader::new(socket.try_clone().unwrap());
+            for line in reader.lines() {
+                let line = line.unwrap();
                 let parts: Vec<_> = line.split_whitespace().collect();
                 let reply = match parts.as_slice() {
                     ["f"] => format!("{frequency}\n"),
@@ -522,7 +582,97 @@ mod tests {
             rig.set_mode(mode).unwrap();
             assert_eq!(rig.mode().unwrap(), (mode.to_owned(), 2400));
         }
+        drop(rig);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn acknowledged_mode_changes_must_match_the_readback() {
+        for (mode, reply) in [
+            ("CW", "USB\n2400\n"),
+            ("UNKNOWN", "CW\n500\n"),
+            ("USB", "usb\n2400\n"),
+            ("usb", "USB\n2400\n"),
+            ("USB", "USB-D\n2400\n"),
+        ] {
+            let command = format!("M {mode} 0\n");
+            scripted_rig(&[&[(&command, "RPRT 0\n"), ("m\n", reply)]], |rig| {
+                let error = rig.set_mode(mode).unwrap_err();
+                assert!(
+                    matches!(
+                        error.downcast_ref::<ProtocolError>(),
+                        Some(ProtocolError::ModeMismatch)
+                    ),
+                    "{mode} with {reply:?}: {error}"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn mode_readback_accepts_hamlib_aliases_and_consumes_the_width() {
+        for (mode, reply) in [
+            ("USB", "USB\r\n2400\r\n"),
+            ("CWR", "CW-R\n-1\n"),
+            ("RTTYR", "RTTY-R\n0\n"),
+            ("PKTUSB", "USB-D\n1000000\n"),
+            ("PKTLSB", "LSB-D\n2400\n"),
+            ("PKTFM", "FM-D\n12000\n"),
+            ("PKTAM", "AM-D\n6000\n"),
+            ("USB-D", "PKTUSB\n2400\n"),
+        ] {
+            let command = format!("M {mode} 0\n");
+            scripted_rig(
+                &[&[(&command, "RPRT 0\n"), ("m\n", reply), ("f\n", "7074000\n")]],
+                |rig| {
+                    rig.set_mode(mode).unwrap();
+                    assert_eq!(rig.frequency().unwrap(), 7_074_000);
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_or_rejected_mode_requests_skip_verification() {
+        scripted_rig(
+            &[&[("M CW 0\n", "RPRT -9\n"), ("f\n", "7074000\n")]],
+            |rig| {
+                assert!(rig.set_mode("CW--R").is_err());
+                let error = rig.set_mode("CW").unwrap_err();
+                assert!(matches!(
+                    error.downcast_ref::<ProtocolError>(),
+                    Some(ProtocolError::Rejected(-9))
+                ));
+                assert_eq!(rig.frequency().unwrap(), 7_074_000);
+            },
+        );
+    }
+
+    #[test]
+    fn bad_mode_readbacks_cannot_supply_the_next_frequency() {
+        for reply in [
+            "C-W\n2400\n99999999\n",
+            "CW--R\n2400\n99999999\n",
+            "RPRT -9\n2400\n",
+            "CW\ninvalid\n99999999\n",
+            "CW\n-2\n99999999\n",
+            "CW\n1000001\n99999999\n",
+            "CW\nRPRT -9\n2400\n",
+            "CW\n240",
+            "CW\n",
+        ] {
+            scripted_rig(
+                &[
+                    &[("M CW 0\n", "RPRT 0\n"), ("m\n", reply)],
+                    &[("f\n", "7074000\n")],
+                ],
+                |rig| {
+                    assert!(rig.set_mode("CW").is_err(), "{reply:?}");
+                    assert!(rig.socket.is_none(), "{reply:?}");
+                    assert_eq!(rig.frequency().unwrap(), 7_074_000);
+                },
+            );
+        }
     }
 
     #[test]
@@ -716,6 +866,7 @@ mod tests {
             &["14074000\n", "USB\n2400\n"],
         );
         assert_total_timeout(|rig| rig.set_split(true), &["0\nVFOB\n", "RPRT 0\n"]);
+        assert_total_timeout(|rig| rig.set_mode("CW"), &["RPRT 0\n", "CW\n500\n"]);
     }
 
     #[test]
