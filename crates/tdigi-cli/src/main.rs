@@ -16,7 +16,7 @@ use tdigi_core::{
     dx_info,
     dxcc::CountryFile,
     reporter::ParsedMessage,
-    source::{Gain, ReceiverProfile, RtlConfig},
+    source::{Gain, IqSource, ReceiverProfile, RtlConfig},
 };
 
 mod listen_wav;
@@ -654,6 +654,25 @@ fn describe_audio_inputs(json: bool, info: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+fn log_slices(slices: &[Slice]) {
+    for slice in slices {
+        eprintln!(
+            "slice: {} {} offset={:+} Hz",
+            slice.name, slice.mode, slice.offset_hz
+        );
+    }
+}
+
+fn open_receiver(config: &mut Config, jt9: &Path, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+    let mut source = open_source(config.source.clone(), cancel)?;
+    if config.apply_kiwi_rate(&mut *source, jt9, cancel)? {
+        let (rate, center) = config.source.rate_and_center();
+        eprintln!("KiwiSDR negotiated {rate} Hz. Using RF center {center} Hz.");
+        log_slices(&config.slices);
+    }
+    Ok(source)
+}
+
 fn run(cli: Cli) -> Result<()> {
     let command = match cli.command {
         Command::OpenhpsdrTx {
@@ -720,7 +739,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
-    let (config, jt9, live) = match command {
+    let (mut config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
             let jt9 = common.jt9.clone();
@@ -916,16 +935,11 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     let jt9 = jt9.unwrap_or_else(|| PathBuf::from("jt9"));
     log_source(&config.source, config.slices[0].offset_hz)?;
     if config.slices.len() > 1 {
-        for slice in &config.slices {
-            eprintln!(
-                "slice: {} {} offset={:+} Hz",
-                slice.name, slice.mode, slice.offset_hz
-            );
-        }
+        log_slices(&config.slices);
     }
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
-        let source = MultiKiwiSource::from_config(&config.source, &config.slices)?;
+        let source = MultiKiwiSource::from_runtime(&config)?;
         let output = wsjtx::start(udp, live);
         let result = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
             MultiKiwiEvent::Status(status) => eprintln!(
@@ -956,7 +970,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     } else {
         tdigi_core::radio::registry::usb_audio::cat_name(&config.source).unwrap_or("CAT")
     };
-    let session = open_source(config.source, &cancel).and_then(|source| {
+    let session = open_receiver(&mut config, &jt9, &cancel).and_then(|source| {
         if source.tracks_dial() {
             eprintln!(
                 "{cat}: {} Hz {}",

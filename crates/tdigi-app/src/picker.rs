@@ -150,7 +150,35 @@ pub struct Requested {
     pub station_call: Option<String>,
     pub decoder_fallback: Option<PathBuf>,
 }
+impl RequestedSlice {
+    fn new(slice: &Slice, center_hz: i64) -> Self {
+        Self {
+            name: slice.name.clone(),
+            mode: slice.mode.to_string(),
+            offset_hz: slice.offset_hz,
+            dial_hz: center_hz + slice.offset_hz,
+            decoder: slice.decoder.clone(),
+            decoder_available: false,
+            profile: slice.mode.profile(),
+        }
+    }
+}
+
 impl Requested {
+    pub(crate) fn replace_kiwi_slices(&mut self, prefix: &str, center_hz: i64, slices: &[Slice]) {
+        let Some(start) = self.slices.iter().position(|s| s.name.starts_with(prefix)) else {
+            return;
+        };
+        let count = self.slices[start..]
+            .iter()
+            .take_while(|s| s.name.starts_with(prefix))
+            .count();
+        self.slices.splice(
+            start..start + count,
+            slices.iter().map(|s| RequestedSlice::new(s, center_hz)),
+        );
+    }
+
     pub fn follow_dial(&mut self, center: i64) {
         self.center_hz = center;
         self.dial_hz = center + self.offset_hz;
@@ -881,15 +909,7 @@ impl Applied {
             .config
             .slices
             .iter()
-            .map(|slice| RequestedSlice {
-                name: slice.name.clone(),
-                mode: slice.mode.to_string(),
-                offset_hz: slice.offset_hz,
-                dial_hz: center_hz + slice.offset_hz,
-                decoder: slice.decoder.clone(),
-                decoder_available: false,
-                profile: slice.mode.profile(),
-            })
+            .map(|slice| RequestedSlice::new(slice, center_hz))
             .collect();
         let mut slices = slices;
         if let Source::WebSdr { extra_slices, .. } = &self.config.source
@@ -899,14 +919,10 @@ impl Applied {
                 slice.name = format!("kiwi1-{}", slice.name);
             }
             for (id, extra) in extra_slices.iter().enumerate() {
-                slices.extend(extra.slices.iter().map(|slice| RequestedSlice {
-                    name: format!("kiwi{}-{}", id + 2, slice.name),
-                    mode: slice.mode.to_string(),
-                    offset_hz: slice.offset_hz,
-                    dial_hz: extra.center_hz + slice.offset_hz,
-                    decoder: slice.decoder.clone(),
-                    decoder_available: false,
-                    profile: slice.mode.profile(),
+                slices.extend(extra.slices.iter().map(|slice| {
+                    let mut requested = RequestedSlice::new(slice, extra.center_hz);
+                    requested.name = format!("kiwi{}-{}", id + 2, slice.name);
+                    requested
                 }));
             }
         }

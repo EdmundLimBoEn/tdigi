@@ -367,7 +367,7 @@ impl Status {
         self.sequence += 1;
     }
 
-    fn update_kiwi_slice(&mut self, status: KiwiSliceStatus) {
+    fn update_kiwi_slice(&mut self, mut status: KiwiSliceStatus) {
         use ConnectionPhase::{Connected, Connecting, Reconnecting};
 
         let (Some(plan), Some(effective)) = (&mut self.session_requested, &mut self.effective)
@@ -389,13 +389,23 @@ impl Status {
                 return;
             }
         }
-        // A failed open can already carry a new rate. Only a successful
-        // primary connection describes the live readout for this fixed plan.
+        let prefix = format!("kiwi{}-", status.id + 1);
+        if connected && !status.negotiated_slices.is_empty() {
+            plan.replace_kiwi_slices(&prefix, status.center_hz, &status.negotiated_slices);
+            status.negotiated_slices.clear();
+        }
+        // A failed open can already carry a new rate. Only the connected
+        // primary receiver determines the live tuning readout.
         if status.id == 0 && connected {
             plan.rate_hz = status.rate_hz;
-            effective.rate_hz = status.rate_hz;
+            plan.center_hz = status.center_hz;
+            plan.offset_hz = plan.slices[0].offset_hz;
+            plan.dial_hz = plan.slices[0].dial_hz;
+            effective.rate_hz = plan.rate_hz;
+            effective.center_hz = plan.center_hz;
+            effective.offset_hz = plan.offset_hz;
+            effective.dial_hz = plan.dial_hz;
         }
-        let prefix = format!("kiwi{}-", status.id + 1);
         for slice in &mut plan.slices {
             if slice.name.starts_with(&prefix) {
                 slice.decoder_available = connected;
@@ -529,12 +539,25 @@ impl Default for Status {
 }
 
 fn decoder_for_slices(
+    source: &tdigi_core::config::Source,
     slices: &[tdigi_core::config::Slice],
     resource: &Path,
     fallback: Option<&Path>,
     cancel: &Cancel,
 ) -> Result<PathBuf, CommandError> {
     if slices.iter().all(|slice| !slice.mode.is_jt9()) {
+        // An expanded Kiwi passband can add FT8 or FT4. Find a candidate
+        // without launching a probe or blocking JS8-only reception on jt9.
+        if matches!(source, tdigi_core::config::Source::WebSdr { .. })
+            && slices.iter().any(|slice| slice.mode.js8_speed().is_some())
+        {
+            let bundled = resource.join("decoders/ws").join(discovery::BASENAME);
+            return Ok([bundled.as_path(), Path::new(discovery::BASENAME)]
+                .into_iter()
+                .chain(fallback.filter(|path| path.is_absolute()))
+                .find_map(|path| tdigi_core::decoder::resolve_executable(path).ok())
+                .unwrap_or_default());
+        }
         return Ok(PathBuf::new());
     }
     discover_jt9(resource, fallback, cancel)
@@ -2100,28 +2123,26 @@ impl Controller {
             return self.run_multi_kiwi(generation, plan, fallback, resource, cancel);
         }
         let fallback = fallback.or(plan.decoder_fallback.as_deref());
-        let decoder_path = decoder_for_slices(&plan.config.slices, resource, fallback, cancel)?;
+        let decoder_path = decoder_for_slices(
+            &plan.config.source,
+            &plan.config.slices,
+            resource,
+            fallback,
+            cancel,
+        )?;
         if cancel.is_cancelled() {
             return Ok(SessionStats::default());
         }
         let mut source = plan
             .open(cancel)
             .map_err(|e| CommandError::new("Open", e, None))?;
-        if let tdigi_core::config::Source::WebSdr { rate, .. } = &mut plan.config.source {
+        if !plan
+            .config
+            .apply_kiwi_rate(&mut *source, &decoder_path, cancel)
+            .map_err(|e| CommandError::new("Open", e, None))?
+            && let tdigi_core::config::Source::WebSdr { rate, .. } = &mut plan.config.source
+        {
             *rate = source.info().rate_hz;
-            let mut settings = self.0.lock().unwrap().settings.clone();
-            if matches!(settings.receive_plan, Some(ReceivePlan::Kiwi { .. })) {
-                settings.source = Some(plan.config.source.clone());
-                plan.config = settings
-                    .runtime_cancellable(cancel)
-                    .map_err(settings_error)?;
-                let center = plan.config.source.rate_and_center().1;
-                if center != source.info().rf_center_hz {
-                    source
-                        .set_rx_center(center, cancel)
-                        .map_err(|e| CommandError::new("Open", e, None))?;
-                }
-            }
         }
         let native_model =
             tdigi_core::radio::registry::usb_audio::native_model(&plan.config.source);
@@ -2477,20 +2498,21 @@ impl Controller {
     fn run_multi_kiwi(
         &self,
         generation: u64,
-        plan: Applied,
+        mut plan: Applied,
         fallback: Option<&Path>,
         resource: &Path,
         cancel: &Cancel,
     ) -> Result<SessionStats, CommandError> {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
-        let source = MultiKiwiSource::from_config(&plan.connection_source(), &plan.config.slices)
-            .map_err(settings_error)?;
+        plan.config.source = plan.connection_source();
+        let source = MultiKiwiSource::from_runtime(&plan.config).map_err(settings_error)?;
         let slices: Vec<_> = source
             .plans()
             .iter()
             .flat_map(|plan| plan.slices.clone())
             .collect();
         let decoder = decoder_for_slices(
+            &plan.config.source,
             &slices,
             resource,
             fallback.or(plan.decoder_fallback.as_deref()),
@@ -3547,6 +3569,7 @@ mod tests {
                             attempt: 1,
                             retry_in_ms: None,
                             error: None,
+                            negotiated_slices: Vec::new(),
                         },
                     );
                 }

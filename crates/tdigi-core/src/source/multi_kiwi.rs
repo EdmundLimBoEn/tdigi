@@ -4,9 +4,10 @@
 use super::kiwi::{KiwiIqConfig, KiwiIqSource, KiwiKick, receiver_url};
 use crate::{
     Cancel, Result, Session, SessionStats,
-    config::{Slice, Source, validate_slices},
+    config::{Config, Slice, Source, validate_slices},
     decoder::{Depth, Mode},
     session::{CaptureWatch, ReceiveRecord, RfContext, SessionEvent, SlicePhase},
+    settings::KiwiPreset,
     source::{IqSource, SourceInfo},
     spectrum::BINS,
 };
@@ -41,6 +42,7 @@ pub struct SlicePlan {
 pub struct MultiKiwiSource {
     plans: Vec<SlicePlan>,
     primary_capture: CaptureWatch,
+    preset: Option<Box<KiwiPreset>>,
     retry: RetryPolicy,
 }
 
@@ -82,6 +84,9 @@ pub struct KiwiSliceStatus {
     pub attempt: u64,
     pub retry_in_ms: Option<u64>,
     pub error: Option<String>,
+    /// Slices confirmed for this connection, with their receiver prefixes.
+    #[serde(skip)]
+    pub negotiated_slices: Vec<Slice>,
 }
 
 #[derive(Default)]
@@ -159,6 +164,12 @@ fn legacy_ipv4(host: &str) -> Option<std::net::Ipv4Addr> {
     (u64::from(tail) < 1u64 << bits).then(|| (prefix | tail).into())
 }
 
+fn prefix_slices(id: usize, slices: &mut [Slice]) {
+    for slice in slices {
+        slice.name = format!("kiwi{}-{}", id + 1, slice.name);
+    }
+}
+
 impl MultiKiwiSource {
     pub fn new(plans: Vec<SlicePlan>, allow_shared_receiver: bool) -> Result<Self> {
         Self::with_primary_rate(plans, allow_shared_receiver, DEFAULT_RATE_HZ)
@@ -195,13 +206,12 @@ impl MultiKiwiSource {
                 DEFAULT_RATE_HZ
             };
             validate_slices(&plan.slices, rate, plan.receiver.dial_hz)?;
-            for slice in &mut plan.slices {
-                slice.name = format!("kiwi{}-{}", id + 1, slice.name);
-            }
+            prefix_slices(id, &mut plan.slices);
         }
         Ok(Self {
             plans,
             primary_capture: CaptureWatch::default(),
+            preset: None,
             retry: RetryPolicy::default(),
         })
     }
@@ -235,6 +245,13 @@ impl MultiKiwiSource {
             });
         }
         Self::with_primary_rate(plans, *allow_shared_receiver, *rate)
+    }
+
+    /// Preserve automatic tuning on each handshake, including reconnects.
+    pub fn from_runtime(config: &Config) -> Result<Self> {
+        let mut source = Self::from_config(&config.source, &config.slices)?;
+        source.preset = config.kiwi_preset.clone();
+        Ok(source)
     }
 
     pub fn plans(&self) -> &[SlicePlan] {
@@ -288,6 +305,7 @@ impl MultiKiwiSource {
         thread::scope(|scope| {
             let _cancel_on_panic = crate::CancelOnPanic(cancel);
             let mut workers = Vec::new();
+            let preset = self.preset.as_deref();
             for (id, plan) in self.plans.into_iter().enumerate() {
                 let tx = tx.clone();
                 let latest = latest.clone();
@@ -317,6 +335,7 @@ impl MultiKiwiSource {
                         attempt: 0,
                         retry_in_ms: None,
                         error: None,
+                        negotiated_slices: Vec::new(),
                     };
                     let receiver_id = format!("kiwi{}", id + 1);
                     let mut epoch = 0;
@@ -335,12 +354,27 @@ impl MultiKiwiSource {
                         let attempt = cancel.child();
                         let mut connected_for = None;
                         let result = (|| -> Result<()> {
-                            let source = KiwiIqSource::connect(plan.receiver.clone(), &attempt)?;
+                            let mut source =
+                                KiwiIqSource::connect(plan.receiver.clone(), &attempt)?;
+                            let mut resolved;
+                            let slices = if let Some(preset) = preset {
+                                resolved = preset.apply(
+                                    id,
+                                    &mut source,
+                                    &plan.slices,
+                                    decoder,
+                                    &attempt,
+                                )?;
+                                prefix_slices(id, &mut resolved);
+                                &resolved
+                            } else {
+                                &plan.slices
+                            };
                             status.center_hz = source.info().rf_center_hz;
                             status.rate_hz = source.info().rate_hz;
                             let mut session = Session::new_multi_cancellable(
                                 Box::new(source),
-                                &plan.slices,
+                                slices,
                                 decoder,
                                 depth,
                                 &attempt,
@@ -352,7 +386,11 @@ impl MultiKiwiSource {
                             }
                             status.phase = ConnectionPhase::Connected;
                             status.error = None;
-                            latest.lock().unwrap().status(status.clone());
+                            let mut connected = status.clone();
+                            if preset.is_some() {
+                                connected.negotiated_slices.clone_from(slices);
+                            }
+                            latest.lock().unwrap().status(connected);
                             let progress = session.progress();
                             let mut observer = |info, bins| {
                                 if let Some(bins) = bins {

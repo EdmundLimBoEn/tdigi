@@ -41,6 +41,8 @@ pub struct Config {
     pub slices: Vec<Slice>,
     #[serde(skip)]
     pub depth: Depth,
+    #[serde(skip)]
+    pub(crate) kiwi_preset: Option<Box<crate::settings::KiwiPreset>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -436,12 +438,27 @@ impl Config {
         self._station.as_ref().map(|station| station._call.as_str())
     }
 
-    /// Filter a session after tuning, dropping extra receivers with no remaining slices.
+    /// Construct a receive-only configuration from already parsed command-line fields.
+    pub fn new(source: Source, slices: Vec<Slice>) -> Self {
+        Self {
+            _station: None,
+            swl: true,
+            source,
+            slices,
+            depth: Depth::Normal,
+            kiwi_preset: None,
+        }
+    }
+
+    /// Apply a session-only mode filter to the current and negotiated receive plans.
     pub fn retain_modes(&mut self, enabled: impl Fn(Mode) -> bool) -> Result<()> {
         self.slices.retain(|slice| enabled(slice.mode));
         if let Source::WebSdr { extra_slices, .. } = &mut self.source {
             for extra in extra_slices.iter_mut() {
                 extra.slices.retain(|slice| enabled(slice.mode));
+            }
+            if let Some(preset) = &mut self.kiwi_preset {
+                preset.retain_modes(extra_slices, enabled);
             }
             extra_slices.retain(|extra| !extra.slices.is_empty());
         }
@@ -451,15 +468,32 @@ impl Config {
         Ok(())
     }
 
-    /// Construct a receive-only configuration from already parsed command-line fields.
-    pub fn new(source: Source, slices: Vec<Slice>) -> Self {
-        Self {
-            _station: None,
-            swl: true,
-            source,
-            slices,
-            depth: Depth::Normal,
+    /// Replan a single Kiwi preset at the connected rate before starting a session.
+    pub fn apply_kiwi_rate(
+        &mut self,
+        source: &mut dyn IqSource,
+        jt9: &Path,
+        cancel: &Cancel,
+    ) -> Result<bool> {
+        let Some(preset) = &self.kiwi_preset else {
+            return Ok(false);
+        };
+        let Source::WebSdr {
+            rate,
+            freq_hz,
+            extra_slices,
+            ..
+        } = &mut self.source
+        else {
+            return Ok(false);
+        };
+        if *rate == source.info().rate_hz || !extra_slices.is_empty() {
+            return Ok(false);
         }
+        self.slices = preset.apply(0, source, &self.slices, jt9, cancel)?;
+        *rate = source.info().rate_hz;
+        *freq_hz = source.info().rf_center_hz;
+        Ok(true)
     }
 
     /// Replace the desktop receiver settings only after the whole new plan validates.
@@ -543,6 +577,7 @@ impl Config {
             }
         }
         validate_desktop(&next)?;
+        next.kiwi_preset = None;
         *self = next;
         Ok(())
     }
