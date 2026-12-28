@@ -22,12 +22,14 @@ use tdigi_core::{
     dx_info,
     dxcc::CountryFile,
     reporter::ParsedMessage,
+    session::ReceiveRecord,
     settings::Settings,
     source::{Gain, IqSource, ReceiverProfile, RtlConfig},
 };
 
 mod awards;
 mod band;
+mod jsonl;
 mod listen_wav;
 mod lookup_awards;
 mod plan;
@@ -135,6 +137,9 @@ struct DecoderOptions {
     /// Append the slice name, dial frequency and signal frequency to digital decodes
     #[arg(long)]
     slice_info: bool,
+    /// Write one JSON object per digital decode, CW character or text fragment to stdout
+    #[arg(long)]
+    jsonl: bool,
     /// Show only digital decodes from a new grid or DXCC entity this session
     #[arg(long, value_enum)]
     first_heard: Option<FirstHeard>,
@@ -592,11 +597,20 @@ fn decode_suffix(decode: &Decode) -> String {
     )
 }
 
-fn dx_suffix(decode: &tdigi_core::Decode, own_grid: &str, countries: &CountryFile) -> String {
+fn lookup_dx(
+    decode: &Decode,
+    own_grid: &str,
+    countries: &CountryFile,
+) -> (Option<ParsedMessage>, Option<dx_info::DxInfo>) {
     let parsed = ParsedMessage::from_decode(decode);
     let info = parsed
         .as_ref()
         .and_then(|p| dx_info::for_call(countries, &p.sender, p.grid.as_deref(), own_grid));
+    (parsed, info)
+}
+
+fn dx_suffix(decode: &Decode, own_grid: &str, countries: &CountryFile) -> String {
+    let (parsed, info) = lookup_dx(decode, own_grid, countries);
     match info {
         Some(info) => format!(
             " call={} dxcc={} prefix={} distance_km={} bearing_deg={} approx={}",
@@ -611,6 +625,61 @@ fn dx_suffix(decode: &tdigi_core::Decode, own_grid: &str, countries: &CountryFil
             " call={} dxcc= prefix= distance_km= bearing_deg= approx=false",
             parsed.map(|p| p.sender).unwrap_or_default()
         ),
+    }
+}
+
+#[derive(Default)]
+struct RecordFormat {
+    jsonl: bool,
+    decode_info: bool,
+    slice_info: bool,
+    dx_enabled: bool,
+    own_grid: String,
+    countries: Option<CountryFile>,
+    awards: Option<awards::Awards>,
+}
+
+impl RecordFormat {
+    fn render(
+        &self,
+        record: &ReceiveRecord,
+        rf_epoch: Option<u64>,
+        multi_kiwi: bool,
+    ) -> std::io::Result<String> {
+        let digital = match record {
+            ReceiveRecord::Digital(decode) => Some(decode),
+            _ => None,
+        };
+        let station = digital.zip(self.countries.as_ref());
+        let awards = station
+            .zip(self.awards.as_ref())
+            .map(|((decode, countries), index)| index.status(countries, decode));
+        let dx = station.filter(|_| self.dx_enabled);
+        if self.jsonl {
+            let info =
+                dx.and_then(|(decode, countries)| lookup_dx(decode, &self.own_grid, countries).1);
+            return jsonl::encode(record, rf_epoch, info.as_ref(), awards, self.decode_info);
+        }
+        let mut text = if multi_kiwi {
+            format!("{record:?}")
+        } else {
+            text_lines::Line(record).to_string()
+        };
+        if let Some(decode) = digital {
+            if self.decode_info {
+                text.push_str(&decode_suffix(decode));
+            }
+            if let Some((_, countries)) = dx {
+                text.push_str(&dx_suffix(decode, &self.own_grid, countries));
+            }
+            if let Some(status) = awards {
+                text.push_str(&status.to_string());
+            }
+            if self.slice_info {
+                append_slice_info(&mut text, decode);
+            }
+        }
+        Ok(text)
     }
 }
 
@@ -1214,27 +1283,14 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         .map(|(path, countries)| awards::load(path, countries))
         .transpose()
         .map_err(|error| format!("--awards-adif: {error}"))?;
-    let mut suffix = |decode: &Decode| {
-        if !filter.accepts(decode, countries.as_ref()) {
-            return None;
-        }
-        let mut text = if decode_info {
-            decode_suffix(decode)
-        } else {
-            String::new()
-        };
-        if let Some(countries) = &countries {
-            if dx_enabled {
-                text.push_str(&dx_suffix(decode, &own_grid, countries));
-            }
-            if let Some(index) = &awards {
-                index.append(&mut text, countries, decode);
-            }
-        }
-        if slice_info {
-            append_slice_info(&mut text, decode);
-        }
-        Some(text)
+    let format = RecordFormat {
+        jsonl: decoder.jsonl,
+        decode_info,
+        slice_info,
+        dx_enabled,
+        own_grid,
+        countries,
+        awards,
     };
     let mut receiver = None;
     let group_text = matches!(&command, M1::Replay(args) if args.text_lines);
@@ -1252,13 +1308,14 @@ fn receive(command: M1, console: &Console) -> Result<()> {
                     console,
                     udp,
                     group_text,
+                    filter,
+                    format,
                     live: false,
                     show_spectrum,
                     show_status,
                     labels,
                     reporting: None,
                 },
-                suffix,
             );
         }
         M1::Replay(args) => {
@@ -1550,16 +1607,15 @@ fn receive(command: M1, console: &Console) -> Result<()> {
             MultiKiwiEvent::ReceiverEnded { id } => output.end_receiver(id),
             MultiKiwiEvent::Session(event) => {
                 output.on_event(&event);
-                if let Some(record) = console.diagnostics(|out| {
+                if let Some((record, epoch)) = console.diagnostics(|out| {
                     slice_status::handle(&event, show_status, true, &labels, out)
                 }) {
-                    if let tdigi_core::session::ReceiveRecord::Digital(decode) = record {
-                        if let Some(fields) = suffix(decode) {
-                            decoded.line(format_args!("{record:?}{fields}"));
-                        }
-                    } else {
-                        decoded.line(format_args!("{record:?}"));
+                    if let ReceiveRecord::Digital(decode) = record
+                        && !filter.accepts(decode, format.countries.as_ref())
+                    {
+                        return;
                     }
+                    decoded.line(format.render(record, epoch, true));
                 }
             }
             MultiKiwiEvent::Spectrum { id, info, bins } => spectrum.observe(id, info, Some(&bins)),
@@ -1626,12 +1682,13 @@ fn receive(command: M1, console: &Console) -> Result<()> {
             udp,
             live,
             group_text,
+            filter,
+            format,
             labels: receiver_status::Labels::new(&config.slices, show_receiver),
             show_spectrum,
             show_status,
             reporting,
         },
-        suffix,
     )
 }
 
@@ -1642,6 +1699,8 @@ struct SessionOutput<'a> {
     show_spectrum: bool,
     show_status: bool,
     group_text: bool,
+    filter: DigitalFilter,
+    format: RecordFormat,
     labels: receiver_status::Labels,
     reporting: Option<psk_reporter::Reporting>,
 }
@@ -1651,7 +1710,6 @@ fn run_session(
     cancel: &Cancel,
     cat: &str,
     output: SessionOutput<'_>,
-    mut suffix: impl FnMut(&Decode) -> Option<String>,
 ) -> Result<()> {
     let SessionOutput {
         console,
@@ -1660,6 +1718,8 @@ fn run_session(
         show_spectrum,
         show_status,
         group_text,
+        mut filter,
+        format,
         labels,
         reporting,
     } = output;
@@ -1671,7 +1731,9 @@ fn run_session(
             let progress = session.progress();
             use tdigi_core::session::SessionEvent;
             let output = wsjtx::start(udp, live);
-            let mut lines = text_lines::Output::new(group_text, |line| decoded.line(line));
+            let mut lines = text_lines::Output::new(group_text, |record, epoch| {
+                decoded.line(format.render(record, epoch, false));
+            });
             let mut spectrum = SpectrumSummary::new(show_spectrum, 1);
             let mut observe = |info, bins: Option<_>| spectrum.observe(0, info, bins.as_ref());
             let result = psk_reporter::run(
@@ -1688,36 +1750,30 @@ fn run_session(
                     if let SessionEvent::BandRetuned(outcome) = event {
                         diagnostic!(console, "{cat}: {} Hz", outcome.info.rf_center_hz);
                     }
-                    if let Some(record) = console.diagnostics(|out| {
+                    if let Some((record, epoch)) = console.diagnostics(|out| {
                         slice_status::handle(event, show_status, false, &labels, out)
                     }) {
-                        match record {
-                            tdigi_core::session::ReceiveRecord::Digital(decode) => {
-                                if decode.js8.as_ref().is_some_and(|message| !message.complete) {
-                                    diagnostic!(
-                                        console,
-                                        "Incomplete JS8 message on {} at {} ({} Hz).",
-                                        if show_status {
-                                            slice_status::field(labels.name(&decode.slice))
-                                        } else {
-                                            labels.name(&decode.slice).escape_debug().to_string()
-                                        },
-                                        decode.slot_utc,
-                                        decode.df_hz
-                                    );
-                                }
-                                if let Some(fields) = suffix(decode) {
-                                    lines.digital(format_args!("{decode}{fields}"));
-                                    return Ok(psk_reporter::Delivery::Written);
-                                }
+                        if let ReceiveRecord::Digital(decode) = record {
+                            if decode.js8.as_ref().is_some_and(|message| !message.complete) {
+                                diagnostic!(
+                                    console,
+                                    "Incomplete JS8 message on {} at {} ({} Hz).",
+                                    if show_status {
+                                        slice_status::field(labels.name(&decode.slice))
+                                    } else {
+                                        labels.name(&decode.slice).escape_debug().to_string()
+                                    },
+                                    decode.slot_utc,
+                                    decode.df_hz
+                                );
                             }
-                            tdigi_core::session::ReceiveRecord::Text(record) => {
-                                lines.text(record.clone())
+                            if !filter.accepts(decode, format.countries.as_ref()) {
+                                return Ok(psk_reporter::Delivery::Skipped);
                             }
-                            tdigi_core::session::ReceiveRecord::Cw(record) => {
-                                lines.cw(record.clone())
-                            }
+                            lines.receive(record, epoch);
+                            return Ok(psk_reporter::Delivery::Written);
                         }
+                        lines.receive(record, epoch);
                     }
                     Ok(psk_reporter::Delivery::Skipped)
                 },
@@ -1896,6 +1952,122 @@ receive_plan:
 mod tests {
     use super::*;
     use tdigi_core::config::parse_config;
+
+    use serde_json::{Value, json};
+    use tdigi_core::decoder::parse_jt9_mode;
+
+    #[test]
+    fn jsonl_is_opt_in_for_both_commands() {
+        for command in ["live", "replay"] {
+            for enabled in [false, true] {
+                let mut args = vec!["tdigi", "m1", command, "--config", "test.yaml", "--dx-info"];
+                if enabled {
+                    args.push("--jsonl");
+                }
+                let Command::M1 { command } = Cli::try_parse_from(args).unwrap().command else {
+                    panic!("expected m1")
+                };
+                let common = match command {
+                    M1::Live(args) => args.common,
+                    M1::Replay(args) => args.common,
+                    _ => panic!("expected live or replay"),
+                };
+                assert_eq!(common.decoder.jsonl, enabled);
+                assert!(common.decoder.dx_info);
+            }
+        }
+    }
+
+    fn kiwi_decode() -> ReceiveRecord {
+        let mut decode = parse_jt9_mode(
+            "120007 -12 -0.2 1500 +  CQ K2ABC FN31\n<DecodeFinished> 0 1 0",
+            time::macros::datetime!(2026-12-04 12:00:07.5 UTC),
+            "kiwi2-RX \"B\"",
+            14_080_000,
+            Mode::Ft4,
+        )
+        .unwrap()
+        .remove(0);
+        decode.provenance = Provenance::Live;
+        decode.low_confidence = true;
+        ReceiveRecord::Digital(decode)
+    }
+
+    #[test]
+    fn jsonl_multi_kiwi_keeps_the_slice_and_epoch_without_receiver_details() {
+        use tdigi_core::session::{RfContext, SessionEvent};
+        let render = |jsonl| {
+            let format = RecordFormat {
+                jsonl,
+                ..Default::default()
+            };
+            let labels = receiver_status::Labels::default();
+            assert!(
+                slice_status::handle(
+                    &SessionEvent::BandRetuneRejected("unrelated status".into()),
+                    false,
+                    true,
+                    &labels,
+                    std::io::sink()
+                )
+                .is_none()
+            );
+            let event = SessionEvent::DecodeInEpoch {
+                context: RfContext {
+                    receiver_id: "https://receiver.invalid".into(),
+                    session_id: 1,
+                    rf_epoch: 2,
+                    slice_id: "internal".into(),
+                },
+                record: kiwi_decode(),
+            };
+            let (record, epoch) =
+                slice_status::handle(&event, false, true, &labels, std::io::sink()).unwrap();
+            format.render(record, epoch, true).unwrap()
+        };
+        assert_eq!(render(false), format!("{:?}", kiwi_decode()));
+        assert_eq!(
+            serde_json::from_str::<Value>(&render(true)).unwrap(),
+            json!({
+                "kind": "digital", "utc": "2026-12-04T12:00:07.5Z", "mode": "FT4",
+                "slice": "kiwi2-RX \"B\"", "rf_epoch": 2, "dial_hz": 14080000, "df_hz": 1500,
+                "rf_hz": 14081500, "provenance": "live", "message": "CQ K2ABC FN31",
+                "snr_db": -12, "dt_s": -0.2, "low_confidence": true
+            })
+        );
+    }
+
+    #[test]
+    fn jsonl_subtracts_the_audio_offset_on_lower_sideband() {
+        let ReceiveRecord::Digital(mut decode) = kiwi_decode() else {
+            unreachable!()
+        };
+        decode.lower_sideband = true;
+        let line = jsonl::encode(&ReceiveRecord::Digital(decode), None, None, None, false).unwrap();
+        let row: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(row["df_hz"], -1500);
+        assert_eq!(row["rf_hz"], 14_078_500);
+    }
+
+    #[test]
+    fn jsonl_handles_unrepresentable_frequency_and_time_without_wrapping() {
+        let ReceiveRecord::Digital(mut decode) = kiwi_decode() else {
+            unreachable!()
+        };
+        decode.dial_hz = i64::MAX;
+        let line = jsonl::encode(
+            &ReceiveRecord::Digital(decode.clone()),
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        let row: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(row.get("rf_hz"), Some(&Value::Null));
+        decode.slot_utc = time::Date::MIN.midnight().assume_utc();
+        assert!(jsonl::encode(&ReceiveRecord::Digital(decode), None, None, None, false).is_err());
+    }
 
     #[test]
     fn flrig_defaults_to_loopback_and_conflicts_with_rigctld() {

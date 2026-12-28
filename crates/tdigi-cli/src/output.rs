@@ -125,15 +125,15 @@ impl Console {
     }
 
     pub(super) fn diagnostic(&self, line: fmt::Arguments<'_>) {
-        let _ = self.write(Stream::Diagnostic, line);
+        let _ = self.write(Stream::Diagnostic, line.to_string());
     }
 
-    fn write(&self, stream: Stream, line: fmt::Arguments<'_>) -> io::Result<()> {
+    fn write(&self, stream: Stream, line: String) -> io::Result<()> {
         if self.abandoned.get() {
             return Ok(());
         }
         self.lines
-            .try_send((stream, line.to_string()))
+            .try_send((stream, line))
             .map_err(io::Error::other)?;
         // Keep backpressure until cancellation. A blocked OS write cannot be
         // joined or followed by another write, even for a final diagnostic.
@@ -164,10 +164,10 @@ impl<'a> DecodeOutput<'a> {
         }
     }
 
-    pub(super) fn line(&mut self, line: fmt::Arguments<'_>) {
+    pub(super) fn line(&mut self, line: io::Result<String>) {
         // A session can deliver queued records after cancellation.
         if self.error.is_none()
-            && let Err(error) = self.console.write(Stream::Decoded, line)
+            && let Err(error) = line.and_then(|line| self.console.write(Stream::Decoded, line))
         {
             self.error = Some(error);
             self.console.cancel.cancel();
@@ -199,11 +199,61 @@ mod tests {
         .unwrap();
         let session = console.session_cancel();
         let mut decoded = DecodeOutput::new(&console);
-        decoded.line(format_args!("record"));
+        decoded.line(Ok("record".into()));
         assert!(session.is_cancelled());
-        decoded.line(format_args!("queued record"));
+        decoded.line(Ok("queued record".into()));
         decoded.finish(Ok(())).unwrap();
         assert_eq!(writes.try_iter().collect::<Vec<_>>(), [Stream::Decoded]);
+    }
+
+    #[test]
+    fn jsonl_stops_after_a_partial_write_even_with_queued_records() {
+        use tdigi_core::{decoder::parse_jt9, session::ReceiveRecord};
+        struct ShortWrite(mpsc::Sender<usize>, bool);
+        impl Write for ShortWrite {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.send(bytes.len()).unwrap();
+                if std::mem::take(&mut self.1) {
+                    Ok(1)
+                } else {
+                    Err(io::Error::other("disk full"))
+                }
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (sent, writes) = mpsc::channel();
+        let mut writer = ShortWrite(sent, true);
+        let console =
+            Console::with_writer(move |_, line| writer.write_all(line.as_bytes())).unwrap();
+        let session = console.session_cancel();
+        let mut decoded = DecodeOutput::new(&console);
+        let decode = parse_jt9(
+            "000000 -12 -0.2 1500 ~  CQ W1AW FN31\n<DecodeFinished> 0 1 0",
+            time::OffsetDateTime::UNIX_EPOCH,
+            "ft8",
+            14_074_000,
+        )
+        .unwrap()
+        .remove(0);
+        let record = ReceiveRecord::Digital(decode);
+        let format = crate::RecordFormat {
+            jsonl: true,
+            ..Default::default()
+        };
+        let first = format.render(&record, None, false).unwrap();
+        let length = first.len();
+        decoded.line(Ok(first));
+        assert!(session.is_cancelled());
+        decoded.line(format.render(&record, None, false));
+        let error = decoded.finish(Ok(())).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Could not write decoded output: disk full"
+        );
+        assert_eq!(writes.try_iter().collect::<Vec<_>>(), [length, length - 1]);
     }
 
     #[test]
@@ -225,9 +275,9 @@ mod tests {
                 let mut decoded = DecodeOutput::new(&console);
                 match stream {
                     Stream::Diagnostic => diagnostic!(console, "startup"),
-                    Stream::Decoded => decoded.line(format_args!("record")),
+                    Stream::Decoded => decoded.line(Ok("record".into())),
                 }
-                decoded.line(format_args!("queued record"));
+                decoded.line(Ok("queued record".into()));
                 diagnostic!(console, "shutdown");
                 finished.send(decoded.finish(Ok(()))).unwrap();
             });
@@ -261,7 +311,7 @@ mod tests {
         .unwrap();
         let session = console.session_cancel();
         let mut decoded = DecodeOutput::new(&console);
-        decoded.line(format_args!("record"));
+        decoded.line(Ok("record".into()));
         assert!(session.is_cancelled());
         let error = decoded.finish(Ok(())).unwrap_err();
         diagnostic!(console, "tdigi: {error}");

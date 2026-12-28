@@ -34,12 +34,30 @@ fn band(dial_hz: i64, df_hz: i64) -> Option<&'static str> {
     adif::band_from_hz(hz.try_into().ok()?)
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct Status {
+    award: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vucc: Option<&'static str>,
+}
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, " award={}", self.award)?;
+        if let Some(vucc) = self.vucc {
+            write!(out, " vucc={vucc}")?;
+        }
+        Ok(())
+    }
+}
+
 impl Awards {
-    pub(super) fn append(&self, text: &mut String, countries: &CountryFile, decode: &Decode) {
-        text.push_str(" award=");
+    pub(super) fn status(&self, countries: &CountryFile, decode: &Decode) -> Status {
         let Some(band) = band(decode.dial_hz, decode.rf_offset_hz()) else {
-            text.push_str("unknown");
-            return;
+            return Status {
+                award: "unknown",
+                vucc: None,
+            };
         };
         let parsed = ParsedMessage::from_decode(decode);
         let sender = parsed.as_ref().map(|message| message.sender.as_str());
@@ -53,16 +71,16 @@ impl Awards {
             let code = countries.lookup(call)?.dxcc_code?;
             Some(label(self.dxcc.status(code, band, mode)))
         });
-        text.push_str(award.unwrap_or("unknown"));
         let grid = parsed.as_ref().and_then(|message| message.grid.as_deref());
-        if let Some(status) = self.vucc.status(band, grid) {
-            text.push_str(" vucc=");
-            text.push_str(match status {
-                VuccStatus::New => "new",
-                VuccStatus::Unconfirmed => "unconfirmed",
-                VuccStatus::Confirmed => "confirmed",
-                VuccStatus::Unknown => "unknown",
-            });
+        let vucc = self.vucc.status(band, grid).map(|status| match status {
+            VuccStatus::New => "new",
+            VuccStatus::Unconfirmed => "unconfirmed",
+            VuccStatus::Confirmed => "confirmed",
+            VuccStatus::Unknown => "unknown",
+        });
+        Status {
+            award: award.unwrap_or("unknown"),
+            vucc,
         }
     }
 }
@@ -119,11 +137,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), log).unwrap();
         let awards = load(file.path(), &countries).unwrap();
-        let suffix = |decode: &Decode| {
-            let mut text = String::new();
-            awards.append(&mut text, &countries, decode);
-            text
-        };
+        let suffix = |decode: &Decode| awards.status(&countries, decode).to_string();
         let mut decode = tdigi_core::decoder::parse_jt9(
             "120000 -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0",
             time::macros::datetime!(2026-12-04 12:00 UTC),

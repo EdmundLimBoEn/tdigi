@@ -9,10 +9,11 @@ pub(super) fn handle<'a>(
     multi_kiwi: bool,
     labels: &Labels,
     mut stderr: impl Write,
-) -> Option<&'a ReceiveRecord> {
+) -> Option<(&'a ReceiveRecord, Option<u64>)> {
     match event {
-        SessionEvent::Decode(record) | SessionEvent::DecodeInEpoch { record, .. } => {
-            return Some(record);
+        SessionEvent::Decode(record) => return Some((record, None)),
+        SessionEvent::DecodeInEpoch { record, context } => {
+            return Some((record, Some(context.rf_epoch)));
         }
         SessionEvent::SliceState(state) if show_status => {
             let phase = match state.phase {
