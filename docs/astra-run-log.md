@@ -56,6 +56,13 @@ are recorded per change. GitHub checks can have different results.
 | [#282](https://github.com/EdmundLimBoEn/tdigi/pull/282) | [`982ec8a0e6a523f69dce47a3300b460533a9d572`](https://github.com/EdmundLimBoEn/tdigi/commit/982ec8a0e6a523f69dce47a3300b460533a9d572) | 690¹ | 90 | All 11 capture tests and 100 delayed CAT trials passed. Main lost a sideband change, a return to the original dial and a terminal mode error. |
 | [#295](https://github.com/EdmundLimBoEn/tdigi/pull/295) | [`19b9f47fd90c4091d9ec4c33aaeb0f304681c132`](https://github.com/EdmundLimBoEn/tdigi/commit/19b9f47fd90c4091d9ec4c33aaeb0f304681c132) | 689¹ | 90 | The 17 CLI and YAML checks passed. Real `jt9` recovered both +22 kHz LSB signals at the expected RF. Fixed USB and mixed-sideband plans kept their limits. |
 | [#220](https://github.com/EdmundLimBoEn/tdigi/pull/220) | [`0a068757aca754586cae216c886dd598f3568978`](https://github.com/EdmundLimBoEn/tdigi/commit/0a068757aca754586cae216c886dd598f3568978) | 687¹ | 90 | All 702 simulated XIT trials passed. Main requested PTT on 683 invalid reports. The updated code refused all 683 and allowed the 17 valid requests. |
+| [#150](https://github.com/EdmundLimBoEn/tdigi/pull/150) | [`5e858fe16022f626cf710b7f9945aed5faabc835`](https://github.com/EdmundLimBoEn/tdigi/commit/5e858fe16022f626cf710b7f9945aed5faabc835) | 686¹ | 119 | The 119 Node tests covered failed, reordered and overlapping scans. USB retained its saved CAT controller and channel. A missing or ambiguous receiver required a fresh choice. |
+| [#222](https://github.com/EdmundLimBoEn/tdigi/pull/222) | [`dc5ba6b8d1a9def98f3c2cd280680357e08f1b30`](https://github.com/EdmundLimBoEn/tdigi/commit/dc5ba6b8d1a9def98f3c2cd280680357e08f1b30) | 690¹ | 90 | All 264 IC-7760 simulations exercised key and release behavior through public APIs, with a serial pseudo-terminal and emulated RTS and DTR lines. |
+| [#147](https://github.com/EdmundLimBoEn/tdigi/pull/147) | [`c61356353ab96c4b29b0a3d20ec2c6c30714c2de`](https://github.com/EdmundLimBoEn/tdigi/commit/c61356353ab96c4b29b0a3d20ec2c6c30714c2de) | 702¹ | 90 | All 16 new audio startup regressions passed, covering delayed device opens, stopped streams, retries, serial reservations and interrupted IC-7760 setup. |
+| [#153](https://github.com/EdmundLimBoEn/tdigi/pull/153) | [`49bde75f596f9093ba0383593c2bae46e75d9dec`](https://github.com/EdmundLimBoEn/tdigi/commit/49bde75f596f9093ba0383593c2bae46e75d9dec) | 686¹ | 100 | All 100 Node tests passed, including both Arm and poll reply orders, recovery after a failed refresh and delayed Send replies after Stop. |
+| [#154](https://github.com/EdmundLimBoEn/tdigi/pull/154) | [`83542ae5e17a50311bbdf7883b13453992ef5aa7`](https://github.com/EdmundLimBoEn/tdigi/commit/83542ae5e17a50311bbdf7883b13453992ef5aa7) | 687¹ | 95 | All 95 desktop tests passed. A failed Stop keeps Arm and both radio Send buttons disabled until release is confirmed. |
+| [#177](https://github.com/EdmundLimBoEn/tdigi/pull/177) | [`f9bfcf37f460f7a12c9cf340f4b020f2639c951d`](https://github.com/EdmundLimBoEn/tdigi/commit/f9bfcf37f460f7a12c9cf340f4b020f2639c951d) | 694¹ | 90 | Eight additional Rust checks passed for live capture, mode, primary dial, sideband changes and one-use authorization. |
+| [#264](https://github.com/EdmundLimBoEn/tdigi/pull/264) | [`875e1ad5c3b74e58a8a6bdf4584f94984d7c449c`](https://github.com/EdmundLimBoEn/tdigi/commit/875e1ad5c3b74e58a8a6bdf4584f94984d7c449c) | 689¹ | 90 | Three focused tests cover all six parameterless PTT variants in saved YAML and desktop JSON, plus legacy slice layout validation. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -133,6 +140,10 @@ gated that launcher in `1b4768fb`. The [AppImage job on #245](https://github.com
 failed downloading WS source after HTTP 503 responses. Reproducing the
 actual SoapySDR defect separately on this base required only naming the
 fixture directory with a trailing `so`.
+
+The refreshed [Arch job for #146](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52208709220/job/161447218970)
+failed as KDE returned HTTP 403 for the Qt WebSockets repository. The
+independent packaging change in #226 covers that source path.
 
 At 07:47 UTC on 27 December, 72 of the 133 open code PRs from this run
 through #282 had passed their hosted checks. The other 61 showed at
@@ -3694,6 +3705,9 @@ An earlier pass does not cover later changes to main.
 - **28 Dec, retune boundaries.** With #294, the last completed 7.5-second FT4 slot survived a CAT change while the next read was blocked. The 12 replay cases put the change just before, on and after the 90,000-sample boundary. They used 120, 1,024 and 2,048-sample reads. Main reported an incorrect set of decodes five times. The scripted source used real `jt9`. The monitor regression also checks the capture count, discarded samples and RF epoch.
 - **28 Dec, stereo IQ.** Main rejected a +22 kHz LSB slice at 48 ksps before consulting the receiver. #295 recovered the expected signal at 14,078,500 Hz on a 14,080,000 Hz dial and at 7,046,000 Hz on a 7,047,500 Hz dial. Both decodes retained a positive 1,500 Hz audio offset. The RF calculation subtracts it on LSB. Fixed USB, a plan requiring two opposing sidebands and an out-of-band offset stayed invalid.
 - **28 Dec, guarded starts.** #209 tested the start deadline with both a simulated controller and loopback rigctld. #220 tested 702 simulated XIT replies and associated release behavior. Main sent 700 key requests to the fake peer, including 683 where effective zero offset was unconfirmed. The candidate allowed only the 17 valid requests. These tests exercise independent branches and never key a physical transmitter.
+
+- **28 Dec, desktop controls.** #150 and #153 exercised the order of status, Arm, Stop and Send replies. #154 keeps the release warning and disables the new TCI and OpenHPSDR Send controls while Stop remains unconfirmed. #177 checked mode, dial and capture state, including a sideband change on the same dial. #264 tested all six PTT choices that take no additional parameters in YAML and desktop JSON.
+- **28 Dec, receiver startup.** #147 passed the delayed-open and interrupted-setup tests on the radio backend base. The IC-7760 cases include serial reservations and retry after cancellation. The [verification table](#current-checks) links each result to the commit that ran.
 
 ## Next
 
