@@ -145,14 +145,12 @@ fn standard_call(value: &str) -> Option<u8> {
     {
         (5..=7).contains(&b.len()) && b[4..].iter().all(u8::is_ascii_uppercase)
     } else {
-        let digit = if b.len() >= 3 && b[1].is_ascii_digit() {
-            1
-        } else if b.len() >= 4 && b[2].is_ascii_digit() {
-            2
-        } else {
-            return None;
-        };
-        (1..=3).contains(&(b.len() - digit - 1))
+        // A61AA and E51M have a digit in the prefix. The bundled codec
+        // uses the rightmost digit as the area and reserves Q prefixes.
+        let digit = b.iter().rposition(u8::is_ascii_digit)?;
+        matches!(digit, 1 | 2)
+            && !base.starts_with('Q')
+            && (1..=3).contains(&(b.len() - digit - 1))
             && b[..digit].iter().all(u8::is_ascii_alphanumeric)
             && b[..digit].iter().any(u8::is_ascii_uppercase)
             && b[digit + 1..].iter().all(u8::is_ascii_uppercase)
@@ -371,6 +369,36 @@ mod tests {
     }
 
     #[test]
+    fn area_digit_can_follow_a_numeric_prefix_character() {
+        // Round-tripped with ft8code and ft4code, including portable forms.
+        for (input, expected) in [
+            ("cq a61aa ll75", "CQ A61AA LL75"),
+            ("CQ DX E51PDX BG08", "CQ DX E51PDX BG08"),
+            ("E51M E51PDX R-09", "E51M E51PDX R-09"),
+            ("E51PT/R D88S/R 73", "E51PT/R D88S/R 73"),
+            ("CQ R73EPC/P FN42", "CQ R73EPC/P FN42"),
+            ("3X1ABC A61AA R-12", "3X1ABC A61AA R-12"),
+        ] {
+            assert_eq!(StandardMessage::parse(input).unwrap().as_str(), expected);
+        }
+        for input in [
+            "CQ A61 LL75",
+            "CQ A61AAAA LL75",
+            "CQ A612A LL75",
+            "CQ AA12A LL75",
+            "CQ 123AA LL75",
+            "CQ 12AA LL75",
+            "CQ K1A2B FN42",
+            "CQ Q11Z FN42",
+            "CQ Q1Z FN42",
+            "CQ QU1RK FN42",
+            "E51M/P E51PDX/R -09",
+        ] {
+            assert!(StandardMessage::parse(input).is_err(), "{input:?}");
+        }
+    }
+
+    #[test]
     fn rejects_messages_that_could_be_truncated_or_changed() {
         for input in [
             "",
@@ -414,9 +442,14 @@ mod tests {
         let executable = std::env::var_os("TDIGI_TEST_TX_JT9").unwrap();
         let path = Path::new(&executable);
         let encoder = WaveEncoder::new(path).unwrap();
-        let message = StandardMessage::parse("CQ K0EDL OJ11").unwrap();
         let cancel = Cancel::new();
-        for mode in [Mode::Ft8, Mode::Ft4] {
+        for (mode, call, text) in [
+            (Mode::Ft8, "K0EDL", "CQ K0EDL OJ11"),
+            (Mode::Ft4, "K0EDL", "CQ K0EDL OJ11"),
+            (Mode::Ft8, "A61AA", "CQ A61AA LL75"),
+            (Mode::Ft4, "E51PDX", "E51M E51PDX R-09"),
+        ] {
+            let message = StandardMessage::parse(text).unwrap();
             let radio = LoopbackTx::default();
             let controller = controller::Controller::new(
                 std::sync::Arc::new(radio.ptt()),
@@ -425,7 +458,7 @@ mod tests {
             .unwrap();
             let mut settings = crate::settings::Settings::default();
             settings.transmit.enabled = true;
-            settings.station.call = "K0EDL".into();
+            settings.station.call = call.into();
             controller.enable(&settings).unwrap();
             let mut sink = radio.audio_sink(12_000).unwrap();
             let samples = encoder
