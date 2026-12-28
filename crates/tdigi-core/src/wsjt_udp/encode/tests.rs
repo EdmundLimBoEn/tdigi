@@ -114,21 +114,87 @@ fn sample_decode() -> Decode {
     }
 }
 
-#[test]
-fn decode_exact_bytes() {
+// Schema 2 Decode verified against Qt 6.4.2 QDataStream (Qt_5_2).
+fn decode_packet(dt: [u8; 8]) -> Vec<u8> {
     let mut expected = header(2, "TDIGI");
     expected.push(1);
     expected.extend([0x02, 0xAE, 0xDF, 0xD8]); // 12:30:15.000
     expected.extend([0xFF, 0xFF, 0xFF, 0xEF]); // -17
-    expected.extend([0x3F, 0xD3, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33]); // 0.3 as double
+    expected.extend(dt);
     be32(&mut expected, 1234);
     qstr(&mut expected, "~");
     qstr(&mut expected, "CQ JA1ABC PM95");
     expected.extend([0, 0]);
+    expected
+}
+
+#[test]
+fn decode_exact_bytes() {
+    let expected = decode_packet([0x3F, 0xD3, 0x33, 0x33, 0x33, 0x33, 0x33, 0x33]); // 0.3 as double
     assert_eq!(
         encode("TDIGI", &Message::Decode(sample_decode())).unwrap(),
         expected
     );
+}
+
+// First positive double read as infinity by Qt 6.4.2 QDataStream >> float.
+// The preceding double still rounds to f32::MAX.
+const QT_FLOAT_OVERFLOW: f64 = f64::from_bits(0x47ef_ffff_f000_0000);
+
+fn decode_dt_cases() -> impl Iterator<Item = f64> {
+    let limits = [
+        1e99,
+        0.3,
+        f64::from_bits(1),
+        f64::from(f32::MAX),
+        QT_FLOAT_OVERFLOW.next_down(),
+        QT_FLOAT_OVERFLOW,
+        f64::MAX,
+        f64::NAN,
+    ];
+    // Exercise every binary64 exponent, including zero and infinity, with both signs.
+    let exponents = (0..=2047).map(|e| f64::from_bits(e << 52));
+    limits.into_iter().chain(exponents).flat_map(|d| [d, -d])
+}
+
+#[test]
+fn decode_dt_encode_checks_float_range_without_rounding() {
+    for dt_s in decode_dt_cases() {
+        let message = Message::Decode(Decode {
+            dt_s,
+            ..sample_decode()
+        });
+        let encoded = encode("TDIGI", &message);
+        if dt_s.abs() < QT_FLOAT_OVERFLOW {
+            let expected = decode_packet(dt_s.to_be_bytes());
+            assert_eq!(encoded.unwrap(), expected, "{dt_s:e}");
+        } else {
+            assert_eq!(encoded, Err(EncodeError::InvalidField("dt")), "{dt_s:e}");
+        }
+    }
+}
+
+#[test]
+fn decode_dt_parse_checks_float_range_without_rounding() {
+    use crate::wsjt_udp::{ParseError, parse_decode};
+
+    for dt_s in decode_dt_cases() {
+        let mut packet = decode_packet(dt_s.to_be_bytes());
+        for schema in [2_u32, 3] {
+            packet[4..8].copy_from_slice(&schema.to_be_bytes());
+            let parsed = parse_decode(&packet);
+            if dt_s.abs() < QT_FLOAT_OVERFLOW {
+                let dt = parsed.unwrap().unwrap().dt_s;
+                assert_eq!(dt.to_bits(), dt_s.to_bits(), "schema {schema}, {dt_s:e}");
+            } else {
+                assert_eq!(
+                    parsed,
+                    Err(ParseError::InvalidField("dt")),
+                    "schema {schema}, {dt_s:e}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -162,6 +228,61 @@ fn decode_round_trips_through_the_independent_parser() {
             assert_eq!(parsed.off_air, Some(off));
         }
     }
+}
+
+#[test]
+fn ft4_decode_matches_qt_for_every_slot_in_a_utc_day() {
+    use crate::{decoder::Mode, wsjt_udp::parse_decode};
+
+    // Qt 6.4.2 QDataStream (Qt_5_2 and Qt_5_4), with float(-0.2) streamed as a double.
+    let mut qt = [
+        0xAD, 0xBC, 0xCB, 0xDA, 0, 0, 0, 2, 0, 0, 0, 2, // magic, schema, Decode
+        0, 0, 0, 6, 0xF0, 0x9F, 0x93, 0xBB, b'-', b'2', 1, // id, new
+        0, 0, 0x1D, 0x4C, 0xFF, 0xFF, 0xFF, 0xEF, // 00:00:07.500, -17
+        0xBF, 0xC9, 0x99, 0x99, 0xA0, 0, 0, 0, // delta time
+        0, 0, 4, 0xD2, 0, 0, 0, 1, b'+', // 1234 Hz, FT4
+        0, 0, 0, 13, b'C', b'Q', b' ', b'K', b'1', b'A', b'B', b'C', b' ', b'F', b'N', b'4', b'2',
+        0, 0, // low confidence, off air
+    ];
+    let mut instant = datetime!(2026-12-13 08:00 +08:00);
+    let period = time::Duration::nanoseconds(Mode::Ft4.period_nanos().try_into().unwrap());
+    for slot in 0..11_520_u32 {
+        let time_ms = slot * 7_500;
+        let low = slot & 2 != 0;
+        let off = slot & 4 != 0;
+        qt[23..27].copy_from_slice(&time_ms.to_be_bytes());
+        qt[65..].copy_from_slice(&[u8::from(low), u8::from(off)]);
+
+        let decode = Decode {
+            time_ms: ms_since_midnight(instant),
+            dt_s: f64::from(-0.2_f32),
+            mode: decode_symbol(Mode::Ft4).unwrap().into(),
+            message: "CQ K1ABC FN42".into(),
+            low_confidence: low,
+            off_air: off,
+            ..sample_decode()
+        };
+        let bytes = encode("📻-2", &Message::Decode(decode)).unwrap();
+        assert_eq!(bytes, qt, "slot {slot}");
+        for schema in [2_u32, 3] {
+            let mut packet = qt;
+            packet[4..8].copy_from_slice(&schema.to_be_bytes());
+            let parsed = parse_decode(&packet).unwrap().unwrap();
+            assert_eq!(parsed.schema, schema);
+            assert_eq!(parsed.id, "📻-2");
+            assert!(parsed.new);
+            assert_eq!(parsed.snr_db, -17);
+            assert_eq!(parsed.dt_s, f64::from(-0.2_f32));
+            assert_eq!(parsed.df_hz, 1234);
+            assert_eq!(parsed.message, "CQ K1ABC FN42");
+            assert_eq!(parsed.mode, Mode::Ft4);
+            assert_eq!(parsed.time_ms, time_ms, "slot {slot}, schema {schema}");
+            assert_eq!(parsed.low_confidence, Some(low));
+            assert_eq!(parsed.off_air, Some(off));
+        }
+        instant += period;
+    }
+    assert_eq!(ms_since_midnight(instant), 0);
 }
 
 #[test]
@@ -210,11 +331,14 @@ fn decode_rejects_empty_and_control_text_in_each_field() {
             packet.extend([0; 21]); // new, time, SNR, DT, DF
             qstr(&mut packet, mode);
             qstr(&mut packet, message);
-            assert_eq!(
-                parse_decode(&packet),
-                Err(ParseError::InvalidField(field)),
-                "{field} = {bad:?}"
-            );
+            for schema in [2_u32, 3] {
+                packet[4..8].copy_from_slice(&schema.to_be_bytes());
+                assert_eq!(
+                    parse_decode(&packet),
+                    Err(ParseError::InvalidField(field)),
+                    "schema {schema}, {field} = {bad:?}"
+                );
+            }
         }
     };
     check("");
@@ -248,6 +372,27 @@ fn datetime_bytes(value: OffsetDateTime) -> Vec<u8> {
     let mut out = Writer::default();
     out.qdatetime_utc(value).unwrap();
     out.into_bytes()
+}
+
+#[test]
+fn utc_bounds_fail_without_writing_a_partial_datetime() {
+    let mut out = Writer::default();
+    out.u8(42);
+    let time = datetime!(9999-12-31 23:59:59.999_999 -08:00);
+    assert!(out.qdatetime_utc(time).is_err());
+    assert_eq!(out.into_bytes(), [42]);
+}
+
+#[test]
+fn utc_bounds_still_have_a_time_of_day() {
+    assert_eq!(
+        ms_since_midnight(datetime!(9999-12-31 23:59:59.999_999 -08:00)),
+        28_799_999
+    );
+    assert_eq!(
+        ms_since_midnight(datetime!(1969-12-31 23:59:59.999_999 UTC)),
+        86_399_999
+    );
 }
 
 #[test]

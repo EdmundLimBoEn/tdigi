@@ -1,7 +1,7 @@
 //! Encoders for the WSJT-X UDP message protocol (NetworkMessage.hpp).
 //!
 //! Every datagram is a big-endian Qt QDataStream: magic, schema, type, client
-//! id, then the type's fields. Schema 2 (Qt 5.0 stream) and schema 3 (Qt 5.4
+//! id, then the type's fields. Schema 2 (Qt 5.2 stream) and schema 3 (Qt 5.4
 //! stream) serialise these types identically; TDIGI sends schema 2 like an
 //! unnegotiated WSJT-X client and advertises schema 3 in its heartbeat.
 //! No socket is created here.
@@ -9,7 +9,7 @@
 use std::{error::Error, fmt};
 use time::{OffsetDateTime, UtcOffset};
 
-use super::MAGIC;
+use super::{MAGIC, valid_decode_dt, valid_decode_text};
 
 /// Schema number written in every header.
 pub const SCHEMA: u32 = 2;
@@ -214,7 +214,9 @@ impl Writer {
     /// QDateTime in UTC: QDate as qint64 Julian day, QTime as quint32
     /// milliseconds since midnight, then the qint8 time spec (Qt::UTC).
     pub fn qdatetime_utc(&mut self, value: OffsetDateTime) -> Encoded<()> {
-        let utc = value.to_offset(UtcOffset::UTC);
+        let utc = value
+            .checked_to_offset(UtcOffset::UTC)
+            .ok_or(EncodeError::InvalidField("time"))?;
         self.i64(i64::from(utc.date().to_julian_day()));
         self.qtime(ms_since_midnight(utc))?;
         self.u8(QT_UTC);
@@ -224,9 +226,10 @@ impl Writer {
 
 /// Milliseconds since UTC midnight, truncating sub-millisecond precision.
 pub fn ms_since_midnight(value: OffsetDateTime) -> u32 {
-    let utc = value.to_offset(UtcOffset::UTC);
-    let (h, m, s, ms) = utc.time().as_hms_milli();
-    ((u32::from(h) * 60 + u32::from(m)) * 60 + u32::from(s)) * 1000 + u32::from(ms)
+    // QTime has no date. It stays representable even when converting the
+    // calendar date to UTC would overflow. Keep pre-epoch fractions positive.
+    let seconds = value.unix_timestamp().rem_euclid(86_400) as u32;
+    seconds * 1_000 + u32::from(value.millisecond())
 }
 
 fn required(name: &'static str, value: &str) -> Encoded<()> {
@@ -238,6 +241,7 @@ fn required(name: &'static str, value: &str) -> Encoded<()> {
 }
 
 /// Encode one complete datagram for client id.
+/// Decode requires a nonempty id, mode and message without control characters.
 pub fn encode(id: &str, message: &Message) -> Encoded<Vec<u8>> {
     if let Message::Decode(decode) = message {
         for (name, value) in [
@@ -245,7 +249,7 @@ pub fn encode(id: &str, message: &Message) -> Encoded<Vec<u8>> {
             ("mode", &decode.mode),
             ("message", &decode.message),
         ] {
-            if !super::valid_decode_text(value) {
+            if !valid_decode_text(value) {
                 return Err(EncodeError::InvalidField(name));
             }
         }
@@ -287,7 +291,7 @@ pub fn encode(id: &str, message: &Message) -> Encoded<Vec<u8>> {
             out.text(&status.tx_message)?;
         }
         Message::Decode(decode) => {
-            if !decode.dt_s.is_finite() {
+            if !valid_decode_dt(decode.dt_s) {
                 return Err(EncodeError::InvalidField("dt"));
             }
             out.bool(decode.new);
