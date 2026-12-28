@@ -22,6 +22,7 @@ test("switching from rigctld to native CAT sends only the selected controller", 
     picker.preferences.refresh = async () => {};
     element("kind").value = "usbAudio";
     element("usb-cat").value = "127.0.0.1:4532";
+    picker.audioInputs["usb-device"] = new Set(["codec"]);
     element("usb-device").value = "codec";
     element("usb-channel").value = "iq";
     element("usb-radio").value = "ic705";

@@ -19,6 +19,7 @@ test("USB audio selects one CAT endpoint and restores manual tuning", async () =
     }, () => state, () => {}, () => {}, () => {});
     settings.preferences.refresh = async () => {};
     element("kind").value = "usbAudio";
+    settings.audioInputs["usb-device"] = new Set(["radio"]);
     element("usb-device").value = "radio";
     element("usb-channel").value = "left";
     element("usb-rate").valueAsNumber = 48000;

@@ -179,6 +179,8 @@ pub struct ScannedDevice {
     id: String,
     driver: String,
     serial: String,
+    #[cfg(feature = "soapy")]
+    model: soapy::ReceiverModel,
     label: String,
 }
 
@@ -218,6 +220,7 @@ impl Catalog {
                     id: format!("{}/{i}", self.generation),
                     driver: d.driver.clone(),
                     serial: d.serial.clone(),
+                    model: d.profile().model,
                     label: d.receiver_label(),
                 })
                 .collect();
@@ -309,6 +312,11 @@ pub struct Applied {
 }
 
 impl Applied {
+    #[cfg(feature = "soapy")]
+    pub fn soapy_model(&self) -> Option<soapy::ReceiverModel> {
+        self.device.as_ref().map(|d| d.profile().model)
+    }
+
     fn new(config: Config, path: Option<PathBuf>) -> Self {
         Self {
             config,
