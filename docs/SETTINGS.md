@@ -78,6 +78,15 @@ Each client starts with a Heartbeat. If the first one fails locally,
 TDIGI skips that client's dependent packets and tries the Heartbeat again
 on the next event for that client or the next periodic refresh. The skipped
 packets count as drops and are never replayed. Other clients keep working.
+
+Changing the listener address or client ID discards queued decodes and
+logged contacts for the previous listener. The new listener gets the current
+receivers in session order, including quiet receivers. Turning output off
+also clears queued receiver state. A socket write already in progress can
+still complete. At the same listener, queued decodes keep the station
+callsign and grid in effect when TDIGI accepted them. When the queue is
+full, logging a contact returns an error so you can retry.
+
 Counters show local socket acceptance, drops and the last error. UDP cannot
 confirm delivery to a listener.
 
