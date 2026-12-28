@@ -26,7 +26,7 @@ export const TX_TEXT = Object.freeze({
   complete: "Transmission complete",
   bandUnavailable: "Transmit is not allowed on this frequency.",
   invalidSettings: "Invalid transmit settings. Check level, offset, watchdog and device.",
-  invalidPttAddress: "Invalid rigctld address. Use a numeric IP and port.",
+  invalidPttAddress: "Invalid CAT address. Use a numeric IP and port.",
   invalidPttPort: "Invalid PTT serial port.",
 });
 
@@ -42,6 +42,8 @@ export class TransmitControls {
   }
 
   render(status) {
+    this.requestEpoch = status.requestEpoch;
+    this.armed = status.armed && !status.active;
     this.pollFast = Boolean(status.armed || status.active || status.watchdogArmed);
     const key = JSON.stringify([status, this.stopError]);
     if (key === this.renderKey) return;
@@ -51,13 +53,51 @@ export class TransmitControls {
         const banner = document.getElementById(id);
         if (banner) banner.hidden = Boolean(status.armed || status.active);
       }
+      const openhpsdrSend = document.getElementById("openhpsdr-submit");
+      if (openhpsdrSend) openhpsdrSend.disabled = !status.armed || !status.hotkeyReady || status.active || this.stopError || this.stopping;
+      const send = document.getElementById("tci-send");
+      if (send) send.disabled = !status.armed || !status.hotkeyReady || status.active;
       const arm = document.getElementById("tx-arm");
-      if (arm) arm.disabled = !status.hotkeyReady || status.active || status.armed;
+      if (arm) arm.disabled = typeof status.requestEpoch !== "string" || !status.hotkeyReady
+        || status.active || status.armed;
     }
     this.state.textContent = this.stopError ? TX_TEXT.releaseUnconfirmed
       : !status.hotkeyReady && !status.active ? TX_TEXT.hotkeyUnavailable : status.armed ? TX_TEXT.armed : status.state;
     this.watchdog.textContent = status.watchdogArmed
       ? TX_TEXT.watchdogArmed : TX_TEXT.watchdogIdle;
+  }
+
+  async arm(expectedRevision, expectedSessionId, mode, confirm) {
+    const expectedEpoch = this.requestEpoch;
+    const current = () => expectedEpoch === this.requestEpoch && !this.stopping && !this.stopError;
+    if (typeof expectedEpoch !== "string" || this.stopping || this.stopError) return;
+    if (!Number.isSafeInteger(expectedSessionId) || expectedSessionId <= 0 || !confirm() || !current()) return;
+    try {
+      const status = await this.invoke("tx_arm", {expectedRevision, expectedSessionId, expectedEpoch, mode, licensed: true});
+      if (current()) this.render(status);
+    } catch (_) {
+      // A lost response can trigger a second delivery after the first succeeded.
+      if (current()) await this.refresh();
+      if (current()) this.state.textContent = TX_TEXT.armRequired;
+    }
+  }
+
+  async send(expectedRevision, expectedSessionId, mode, message) {
+    if (!this.armed || !message || this.stopping || this.stopError || this.sending) return;
+    this.sending = true;
+    const sequence = ++this.sequence;
+    try {
+      const status = await this.invoke("tx_send", { expectedRevision, expectedSessionId,
+        expectedEpoch: this.requestEpoch, mode, message });
+      if (sequence === this.sequence) this.render(status);
+    } catch (_) {
+      if (sequence === this.sequence) {
+        await this.refresh();
+        if (sequence + 1 === this.sequence && this.armed) this.state.textContent = TX_TEXT.failed;
+      }
+    } finally {
+      this.sending = false;
+    }
   }
 
   async refresh() {
@@ -68,6 +108,18 @@ export class TransmitControls {
       if (sequence === this.sequence && !this.stopping) this.render(status);
     } catch (_) {
       if (sequence === this.sequence) this.state.textContent = TX_TEXT.statusUnavailable;
+    }
+  }
+
+  async sendRequest(request, message) {
+    if (!this.armed || this.stopping || this.stopError || request.expectedEpoch !== this.requestEpoch) return;
+    const sequence = ++this.sequence;
+    this.armed = false;
+    try {
+      const status = await this.invoke("tx_send", {...request, message});
+      if (sequence === this.sequence) this.render(status);
+    } catch (error) {
+      if (sequence === this.sequence) this.state.textContent = String(error);
     }
   }
 
