@@ -494,7 +494,7 @@ impl Reporter {
             | SessionEvent::DecodeInEpoch {
                 record: ReceiveRecord::Digital(decode),
                 ..
-            } => parse_message(&decode.message),
+            } => ParsedMessage::from_decode(decode),
             _ => None,
         };
         self.on_event_parsed(event, parsed.as_ref());

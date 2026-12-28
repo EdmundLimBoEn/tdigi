@@ -186,7 +186,7 @@ export class Feed {
           } else if (key === "dt") {
             cell = element("td", key, record.dtS == null ? "—" : record.dtS.toFixed(1));
           } else if (key === "call") {
-            cell = element("td", key, record.dxInfo?.call ?? record.parsedMessage?.sender ?? record.call ?? record.js8?.sender ?? "—");
+            cell = element("td", key, record.dxInfo?.call ?? record.parsedMessage?.sender ?? record.call ?? "—");
           } else if (key === "entity" || key === "prefix") {
             cell = element("td", key, record.dxInfo?.[key] ?? "—");
             if (record.dxInfo?.[key]) cell.title = record.dxInfo[key];

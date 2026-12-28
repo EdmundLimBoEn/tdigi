@@ -1,4 +1,4 @@
-//! Conservative token grammar for decoded FT8/FT4 messages.
+//! Sender identity from FT8/FT4 tokens or JS8 frame metadata.
 use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -8,6 +8,31 @@ pub struct ParsedMessage {
     pub addressee: Option<String>,
     pub grid: Option<String>,
     pub cq: bool,
+}
+
+impl ParsedMessage {
+    /// JS8 free text can look like an FT exchange without identifying its sender.
+    pub fn from_decode(decode: &crate::Decode) -> Option<Self> {
+        use crate::decoder::Mode;
+
+        match decode.mode {
+            Mode::Ft8 | Mode::Ft4 => parse_message(&decode.message),
+            mode if mode.js8_speed().is_some() => {
+                let meta = decode.js8.as_ref()?;
+                let sender = meta.sender.as_deref()?;
+                if !meta.complete || decode.low_confidence || !valid_call(sender) {
+                    return None;
+                }
+                Some(Self {
+                    sender: sender.trim().to_ascii_uppercase(),
+                    addressee: None,
+                    grid: None,
+                    cq: meta.cq,
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 pub fn normalize_grid(grid: &str) -> Option<String> {
