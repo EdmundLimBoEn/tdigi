@@ -274,6 +274,9 @@ The primary digital slice reuses smart centering (20 m: 14.078500 MHz for FT8,
 FT4 and, when helpers are installed, JS8Call). Extra CW/Olivia/RTTY/PSK31 slices
 reuse the selected band's working frequencies. Up to three separate waterfalls
 show receiver, centre, connection state and retry delay, above one decode view.
+A dropped receiver's waterfall dims until it reconnects. Its new connection
+starts with a blank waterfall, even at the same sample rate. Other receivers
+keep their history.
 Stop receiving before changing the multi-slice band/layout. Audio monitoring and
 interactive retuning remain available in single-socket mode only.
 
@@ -294,9 +297,12 @@ as **Dropped**, preserving the reason. A retry never follows a server redirect.
 Twenty seconds without IQ also times out. Stop cancels all sockets and waits,
 including retry waits.
 
-Decode delivery has a bounded shared queue; spectrum and connection status are
-latest-wins per socket. Existing bounded per-session decoder queues isolate
-capture from a slow consumer. Cross-socket duplicate detection stores at most
+Decode delivery uses a bounded shared queue. Each socket keeps only its newest
+pending spectrum row. The runner delivers each connection status change in
+order, so the row reaches the consumer before any later disconnect or retry.
+Bounded per-session decoder queues isolate capture from a slow consumer.
+
+Cross-socket duplicate detection stores at most
 4096 records and compares mode, decoded text, absolute RF (25 Hz tolerance), and
 UTC (1 second for digital slots, 150 ms for streaming characters). A match is
 suppressed once per contributing socket. If the first digital decode had low

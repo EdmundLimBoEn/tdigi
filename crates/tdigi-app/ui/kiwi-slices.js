@@ -18,17 +18,23 @@ export class KiwiSlices {
     const slices = superseded ? [] : Object.values(state.kiwiSlices ?? {});
     this.root.hidden = !slices.length;
     for (const slice of slices) {
+      const connection = slice.phase === "connected" ? `${slice.attempt}:${slice.rateHz}` : null;
       let row = this.rows.get(slice.id);
       if (!row) {
         const container = document.createElement("div"), label = document.createElement("p"), canvas = document.createElement("canvas");
         canvas.width = 512; canvas.height = 64;
         container.append(label, canvas); this.root.append(container);
-        row = { label, canvas, bins: null }; this.rows.set(slice.id, row);
+        row = { label, canvas, bins: null, connection }; this.rows.set(slice.id, row);
       }
+      if (connection !== null && connection !== row.connection) {
+        row.canvas.getContext("2d").clearRect(0, 0, row.canvas.width, row.canvas.height);
+        row.bins = null;
+      }
+      row.connection = connection;
       row.label.textContent = sliceLabel(slice);
       row.canvas.setAttribute("aria-label", `Slice ${slice.id + 1} waterfall`);
       const bins = state.kiwiSpectra?.[slice.id];
-      if (!bins || slice.phase !== "connected" || state.phase !== "running") {
+      if (!bins || connection === null || state.phase !== "running") {
         row.canvas.style.opacity = "0.35";
         row.bins = null;
         continue;
