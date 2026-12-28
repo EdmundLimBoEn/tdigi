@@ -31,6 +31,7 @@ mod listen_wav;
 mod lookup_awards;
 mod plan;
 mod replay_wav;
+mod slice_status;
 mod spectrum;
 mod waterfall;
 
@@ -126,6 +127,9 @@ enum M1 {
 struct DecoderOptions {
     #[command(flatten)]
     wsjtx: wsjtx::Options,
+    /// Show slice state changes on stderr
+    #[arg(long)]
+    slice_status: bool,
     /// Skip a mode for this session. Repeat as needed. Use js8call for all speeds or olivia for both profiles
     #[arg(long = "disable-mode", value_enum, value_name = "MODE")]
     disable_modes: Vec<ModeArg>,
@@ -545,6 +549,17 @@ fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
     value.ok_or_else(|| format!("missing --{flag}").into())
 }
 
+impl M1 {
+    fn decoder_options(&self) -> Option<&DecoderOptions> {
+        match self {
+            Self::Replay(args) => Some(&args.common.decoder),
+            Self::Live(args) => Some(&args.common.decoder),
+            Self::ReplayWav(args) => Some(&args.decoder),
+            _ => None,
+        }
+    }
+}
+
 impl Common {
     fn load_profile(
         &self,
@@ -668,7 +683,7 @@ fn describe_audio_outputs(_: Option<&str>) -> Result<()> {
     Err("Build tdigi-cli with --features audio-output to inspect audio outputs.".into())
 }
 
-fn log_source(console: &Console, source: &Source, offset: i64) -> Result<()> {
+fn log_source(console: &Console, source: &Source, offset: i64, show_status: bool) -> Result<()> {
     match source {
         Source::File { rate, freq_hz, .. } => {
             diagnostic!(
@@ -687,6 +702,8 @@ fn log_source(console: &Console, source: &Source, offset: i64) -> Result<()> {
             freq_hz,
             gain,
         } => {
+            let driver = slice_status::label(driver, show_status);
+            let serial = slice_status::label(serial, show_status);
             diagnostic!(
                 console,
                 "SoapySDR requested: {driver} serial={serial} RX channel={channel} gain={gain:?} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
@@ -712,6 +729,7 @@ fn log_source(console: &Console, source: &Source, offset: i64) -> Result<()> {
             } else if let Some(cat) = tdigi_core::radio::registry::usb_audio::cat_name(source) {
                 diagnostic!(console, "USB audio {rate} Hz, {cat}, offset={offset:+} Hz");
             } else {
+                let driver = slice_status::label(driver, show_status);
                 diagnostic!(
                     console,
                     "Receiver driver {driver} {rate} {freq_hz} {offset}"
@@ -725,6 +743,8 @@ fn log_source(console: &Console, source: &Source, offset: i64) -> Result<()> {
             freq_hz,
             ..
         } => {
+            let port = slice_status::label(port, show_status);
+            let receiver = slice_status::label(receiver, show_status);
             diagnostic!(
                 console,
                 "IC-7760 receiver {port} {receiver} {rate} {freq_hz}"
@@ -925,12 +945,12 @@ fn describe_audio_inputs(json: bool, info: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn log_slices(console: &Console, slices: &[Slice]) {
+fn log_slices(console: &Console, slices: &[Slice], show_status: bool) {
     for slice in slices {
         diagnostic!(
             console,
             "slice: {} {} offset={:+} Hz",
-            slice.name,
+            slice_status::label(&slice.name, show_status),
             slice.mode,
             slice.offset_hz
         );
@@ -942,6 +962,7 @@ fn open_receiver(
     config: &mut Config,
     jt9: &Path,
     cancel: &Cancel,
+    show_status: bool,
 ) -> Result<Box<dyn IqSource>> {
     let mut source = open_source(config.source.clone(), cancel)?;
     if config.apply_kiwi_rate(&mut *source, jt9, cancel)? {
@@ -950,7 +971,7 @@ fn open_receiver(
             console,
             "KiwiSDR negotiated {rate} Hz. Using RF center {center} Hz."
         );
-        log_slices(console, &config.slices);
+        log_slices(console, &config.slices, show_status);
     }
     Ok(source)
 }
@@ -1040,6 +1061,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
+    let show_status = decoder.slice_status;
     let dx_enabled = decoder.dx_info;
     let countries = match (&decoder.cty_dat, &decoder.cty_csv) {
         (Some(dat), Some(csv)) => Some(CountryFile::load_big_cty(dat, csv)?),
@@ -1078,6 +1100,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
                     console,
                     udp,
                     live: false,
+                    show_status,
                     reporting: None,
                 },
                 suffix,
@@ -1333,9 +1356,14 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     if let Some(reporting) = &reporting {
         console.defer_summary(reporting.summary());
     }
-    log_source(console, &config.source, config.slices[0].offset_hz)?;
+    log_source(
+        console,
+        &config.source,
+        config.slices[0].offset_hz,
+        show_status,
+    )?;
     if config.slices.len() > 1 {
-        log_slices(console, &config.slices);
+        log_slices(console, &config.slices, show_status);
     }
     if cancel.is_cancelled() {
         return Err(Cancelled.into());
@@ -1346,12 +1374,19 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         let output = wsjtx::start(udp, live);
         let mut decoded = DecodeOutput::new(console);
         let result = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
-            MultiKiwiEvent::Status(status) => diagnostic!(console, "{}", kiwi_status_log(&status)),
+            MultiKiwiEvent::Status(mut status) => {
+                if show_status {
+                    status.error = status.error.as_deref().map(slice_status::field);
+                }
+                diagnostic!(console, "{}", kiwi_status_log(&status));
+            }
             MultiKiwiEvent::ReceiverEnded { id } => output.end_receiver(id),
             MultiKiwiEvent::Session(event) => {
                 output.on_event(&event);
-                if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
-                    if let tdigi_core::session::ReceiveRecord::Digital(decode) = &record {
+                if let Some(record) =
+                    console.diagnostics(|out| slice_status::handle(&event, show_status, true, out))
+                {
+                    if let tdigi_core::session::ReceiveRecord::Digital(decode) = record {
                         decoded.line(format_args!("{record:?}{}", suffix(decode)));
                     } else {
                         decoded.line(format_args!("{record:?}"));
@@ -1361,7 +1396,14 @@ fn receive(command: M1, console: &Console) -> Result<()> {
             _ => {}
         });
         let stats = decoded.finish(wsjtx::finish(output, result))?;
-        diagnostic!(console, "{stats:?}");
+        if show_status {
+            console.final_lines(|out| {
+                slice_status::delivery_warnings(&stats, true, &mut *out);
+                slice_status::summary(&stats, true, out);
+            });
+        } else {
+            diagnostic!(console, "{stats:?}");
+        }
         return Ok(());
     }
     let cat = if matches!(&config.source, Source::Driver{driver,..} if driver=="tci") {
@@ -1370,27 +1412,28 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         tdigi_core::radio::registry::usb_audio::cat_name(&config.source).unwrap_or("CAT")
     };
     let requested_center = config.source.rate_and_center().1;
-    let session = open_receiver(console, &mut config, &jt9, &cancel).and_then(|source| {
-        if source.tracks_dial() {
-            diagnostic!(
-                console,
-                "{cat}: {} Hz {}",
-                source.info().rf_center_hz,
-                if source.lower_sideband() {
-                    "LSB"
-                } else {
-                    "USB"
-                }
-            );
-        }
-        if cancel.is_cancelled() {
-            return Err(Cancelled.into());
-        }
-        if let Some(reporting) = &reporting {
-            reporting.start(source.as_ref(), requested_center, &cancel)?;
-        }
-        Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)
-    });
+    let session =
+        open_receiver(console, &mut config, &jt9, &cancel, show_status).and_then(|source| {
+            if source.tracks_dial() {
+                diagnostic!(
+                    console,
+                    "{cat}: {} Hz {}",
+                    source.info().rf_center_hz,
+                    if source.lower_sideband() {
+                        "LSB"
+                    } else {
+                        "USB"
+                    }
+                );
+            }
+            if cancel.is_cancelled() {
+                return Err(Cancelled.into());
+            }
+            if let Some(reporting) = &reporting {
+                reporting.start(source.as_ref(), requested_center, &cancel)?;
+            }
+            Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)
+        });
     run_session(
         session,
         &cancel,
@@ -1399,6 +1442,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
             console,
             udp,
             live,
+            show_status,
             reporting,
         },
         suffix,
@@ -1409,6 +1453,7 @@ struct SessionOutput<'a> {
     console: &'a Console,
     udp: Option<tdigi_core::wsjt_udp::broadcast::Config>,
     live: bool,
+    show_status: bool,
     reporting: Option<psk_reporter::Reporting>,
 }
 
@@ -1423,6 +1468,7 @@ fn run_session(
         console,
         udp,
         live,
+        show_status,
         reporting,
     } = output;
     let stats = match session {
@@ -1435,95 +1481,79 @@ fn run_session(
             let output = wsjtx::start(udp, live);
             let result = psk_reporter::run(session, reporting, cancel, |event| {
                 output.on_event(event);
-                match event {
-                    SessionEvent::BandRetuned(outcome) => {
-                        diagnostic!(console, "{cat}: {} Hz", outcome.info.rf_center_hz)
-                    }
-                    SessionEvent::Diagnostic(diagnostic) => {
-                        diagnostic!(console, "warning: {diagnostic}")
-                    }
-                    SessionEvent::Decode(record) | SessionEvent::DecodeInEpoch { record, .. } => {
-                        match record {
-                            tdigi_core::session::ReceiveRecord::Digital(decode) => {
-                                if decode.js8.as_ref().is_some_and(|message| !message.complete) {
-                                    diagnostic!(
-                                        console,
-                                        "Incomplete JS8 message on {} at {} ({} Hz).",
-                                        decode.slice.escape_debug(),
-                                        decode.slot_utc,
-                                        decode.df_hz
-                                    );
-                                }
-                                decoded.line(format_args!("{decode}{}", suffix(decode)));
-                            }
-                            tdigi_core::session::ReceiveRecord::Text(record) => {
-                                decoded.line(format_args!(
-                                    "{} {} {} {} {} Hz {}",
-                                    record.event.utc,
-                                    record.mode,
-                                    record.slice,
-                                    record.dial_hz,
-                                    i64::from(record.event.audio_hz)
-                                        * if record.lower_sideband { -1 } else { 1 },
-                                    record.event.text
-                                ))
-                            }
-                            tdigi_core::session::ReceiveRecord::Cw(record) => {
-                                decoded.line(format_args!(
-                                    "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
-                                    record.event.utc,
-                                    record.slice,
-                                    record.dial_hz,
-                                    if record.lower_sideband {
-                                        -record.event.tone_hz
+                if let SessionEvent::BandRetuned(outcome) = event {
+                    diagnostic!(console, "{cat}: {} Hz", outcome.info.rf_center_hz);
+                }
+                if let Some(record) =
+                    console.diagnostics(|out| slice_status::handle(event, show_status, false, out))
+                {
+                    match record {
+                        tdigi_core::session::ReceiveRecord::Digital(decode) => {
+                            if decode.js8.as_ref().is_some_and(|message| !message.complete) {
+                                diagnostic!(
+                                    console,
+                                    "Incomplete JS8 message on {} at {} ({} Hz).",
+                                    if show_status {
+                                        slice_status::field(&decode.slice)
                                     } else {
-                                        record.event.tone_hz
+                                        decode.slice.escape_debug().to_string()
                                     },
-                                    record.event.wpm,
-                                    record.event.confidence,
-                                    record.event.text
-                                ))
+                                    decode.slot_utc,
+                                    decode.df_hz
+                                );
                             }
+                            decoded.line(format_args!("{decode}{}", suffix(decode)));
+                        }
+                        tdigi_core::session::ReceiveRecord::Text(record) => {
+                            decoded.line(format_args!(
+                                "{} {} {} {} {} Hz {}",
+                                record.event.utc,
+                                record.mode,
+                                record.slice,
+                                record.dial_hz,
+                                i64::from(record.event.audio_hz)
+                                    * if record.lower_sideband { -1 } else { 1 },
+                                record.event.text
+                            ))
+                        }
+                        tdigi_core::session::ReceiveRecord::Cw(record) => {
+                            decoded.line(format_args!(
+                                "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
+                                record.event.utc,
+                                record.slice,
+                                record.dial_hz,
+                                if record.lower_sideband {
+                                    -record.event.tone_hz
+                                } else {
+                                    record.event.tone_hz
+                                },
+                                record.event.wpm,
+                                record.event.confidence,
+                                record.event.text
+                            ))
                         }
                     }
-                    _ => {}
                 }
                 Ok(())
             });
-            let delivery_stats = progress.snapshot();
-            for (kind, drops) in [
-                ("CW", delivery_stats.cw_events_dropped),
-                ("audio block", delivery_stats.audio_blocks_dropped_by_slice),
-                ("text", delivery_stats.text_events_dropped),
-                ("digital", delivery_stats.digital_events_dropped),
-            ] {
-                for (slice, count) in drops {
-                    if count > 0 {
-                        console.final_message(format_args!("warning: dropped {count} overloaded live {kind} events on slice {slice}"
-                        ));
-                    }
+            let observed = progress.snapshot();
+            let result = decoded.finish(wsjtx::finish(output, result));
+            console.final_lines(|out| {
+                slice_status::delivery_warnings(&observed, show_status, &mut *out);
+                if show_status && result.is_err() {
+                    slice_status::summary(&observed, true, out);
                 }
-            }
-            decoded.finish(wsjtx::finish(output, result))?
+            });
+            result?
         }
     };
-    console.final_message(format_args!(
-        "SWL: decoded {} slots, dropped {}, clipped {} samples",
-        stats.slots_decoded, stats.slots_dropped, stats.clipped_samples
-    ));
-    for (slice, dropped) in &stats.slots_dropped_by_slice {
-        let failed = stats.slots_failed_by_slice[slice];
-        if *dropped > 0 || failed > 0 {
-            console.final_message(format_args!(
-                "SWL: slice {slice}: dropped {dropped} queued slots, {failed} decoder failures"
-            ));
-        }
-    }
+    console.final_lines(|out| slice_status::summary(&stats, show_status, out));
     Ok(())
 }
 
 fn main() -> std::io::Result<ExitCode> {
     let cli = Cli::parse();
+    let show_status = matches!(&cli.command, Command::M1 {command} if command.decoder_options().is_some_and(|options| options.slice_status));
     let receiving = matches!(
         cli.command,
         Command::M1 {
@@ -1535,7 +1565,10 @@ fn main() -> std::io::Result<ExitCode> {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if receiving && error.is::<Cancelled>() => ExitCode::SUCCESS,
         Err(error) => {
-            console.final_message(format_args!("tdigi: {error}"));
+            console.final_message(format_args!(
+                "tdigi: {}",
+                slice_status::label(&error.to_string(), show_status)
+            ));
             ExitCode::FAILURE
         }
     };

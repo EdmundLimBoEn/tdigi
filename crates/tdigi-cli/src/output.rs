@@ -86,6 +86,24 @@ impl Console {
         }));
     }
 
+    pub(super) fn diagnostics<T>(&self, render: impl FnOnce(&mut Vec<u8>) -> T) -> T {
+        let mut lines = Vec::new();
+        let result = render(&mut lines);
+        if !lines.is_empty() {
+            let text = String::from_utf8_lossy(&lines);
+            self.diagnostic(format_args!("{}", text.strip_suffix('\n').unwrap_or(&text)));
+        }
+        result
+    }
+
+    pub(super) fn final_lines(&self, render: impl FnOnce(&mut Vec<u8>)) {
+        if let Some(output) = self.closing.borrow_mut().as_mut() {
+            render(&mut output.session);
+        } else {
+            self.diagnostics(render);
+        }
+    }
+
     pub(super) fn final_message(&self, line: fmt::Arguments<'_>) {
         if let Some(output) = self.closing.borrow_mut().as_mut() {
             let _ = writeln!(output.session, "{line}");
