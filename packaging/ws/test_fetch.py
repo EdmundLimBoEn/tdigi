@@ -219,6 +219,52 @@ class RangeDownloadTest(unittest.TestCase):
                     self.assertFalse(any(p.is_file() for p in cache.rglob("*")))
                 self.assertEqual(requests, [(first, 0), (first, 311)] + others + [(first, 622)])
 
+    def test_retry_can_resume_after_a_mirror_outage(self):
+        data = bytes(range(100)) * 100
+        item = {"file": "input", "path": "fixture", "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest()}
+
+        def wait(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        def transfer(command, **_kwargs):
+            if elapsed < 30:
+                headers = Path(command[command.index("--dump-header") + 1])
+                headers.write_bytes(b"HTTP/1.1 503 Service Unavailable\r\n\r\n")
+                return subprocess.CompletedProcess(command, 22)
+            path = Path(command[command.index("--output") + 1])
+            budget = int(command[command.index("--max-time") + 1])
+            if not path.exists():
+                path.write_bytes(data[:prefix])
+                wait(budget)
+                return subprocess.CompletedProcess(command, 28)
+            self.assertEqual(path.read_bytes(), data[:prefix])
+            self.assertIn("--continue-at", command)
+            self.assertLessEqual(elapsed + budget, 300)
+            with path.open("ab") as out:
+                out.write(tail[prefix:])
+            return subprocess.CompletedProcess(command, 0)
+
+        for prefix, tail in [(4150, data), (6900, data), (6900, bytes(len(data))), (1000, data)]:
+            elapsed = 0
+            with (
+                self.subTest(prefix=prefix, corrupt=tail != data),
+                tempfile.TemporaryDirectory() as tmp,
+                patch.object(fetch, "LOCK", {"fixture": item}),
+                patch.object(fetch, "range_download", return_value=False),
+                patch.object(fetch, "monotonic", lambda: elapsed),
+                patch.object(fetch, "sleep", wait),
+                patch.object(subprocess, "run", transfer),
+            ):
+                cache = Path(tmp)
+                if tail == data and prefix >= 4150:
+                    self.assertEqual(fetch.fetch(cache, "fixture").read_bytes(), data)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "Unable to download verified"):
+                        fetch.fetch(cache, "fixture")
+                    self.assertFalse(any(p.is_file() for p in cache.rglob("*")))
+
     def test_single_stream_mirror_recovery(self):
         data = b"verified input"
         now = 0.0
