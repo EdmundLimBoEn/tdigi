@@ -145,6 +145,26 @@ feed.render([], { ...state, sessionRequested: { ...state.sessionRequested, slice
 assert.equal(ft4.pane.dataset.slices, "");
 assert.equal(ft4.pane.dataset.active, "false");
 
+for (const [mode, key] of [["RTTY", "rtty"], ["PSK31", "psk"], ["Olivia", "oli"]]) {
+  const slices = ["left", "right"].map(name => ({name, mode, dialHz: record.dialHz, decoderAvailable: true}));
+  const receiving = { ...state, sessionRequested: { slices }, sliceStates: {
+    left: { phase: "capturing" }, right: { phase: "capturing" }
+  } };
+  const fragments = [
+    ["left", 0, "ONE"], ["right", 0, "O"], ["left", 1, "\r"], ["left", 2, "\n"],
+    ["left", 3, "TW"], ["right", 1, "K"], ["left", 4, "O\r\r\nTHREE\nFO"], ["left", 5, "UR\r"]
+  ].map(([slice, fragmentIndex, message], i) =>
+    Object.freeze({ ...record, sequence: i + 1, mode, slice, fragmentIndex, message }));
+  const panel = feed.panels.get(key);
+  feed.render(fragments, receiving);
+  assert.deepEqual(panel.body.children.map(row => row.children.at(-1).textContent),
+    ["FOUR", "THREE", "TWO", "OK", "ONE"]);
+  assert.match(panel.meta.textContent, /5 lines/);
+  feed.render(fragments.slice(2, 4), receiving);
+  assert.equal(panel.body.children.length, 0);
+  assert.equal(panel.empty.textContent, "No decoded messages yet.");
+}
+
 const cwState = {
   phase: "running", sessionId: 2, sessionRequested: { centerHz: 14050000, slices: [
     { name: "cw", mode: "CW", offsetHz: 9300, dialHz: 14059300, decoder: "cw", decoderAvailable: true }

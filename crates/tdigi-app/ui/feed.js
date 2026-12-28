@@ -11,8 +11,7 @@ const cq = record => record.js8?.cq ?? /^CQ(?:\s|$)/.test(record.message);
 const sameRfContext = (a, b) => a?.receiverId === b?.receiverId && a?.sessionId === b?.sessionId
   && a?.rfEpoch === b?.rfEpoch && a?.sliceId === b?.sliceId;
 
-// CW events are characters/prosigns; keep them as raw records but present
-// contiguous text by slice. A long silent interval starts a new line.
+// One decoder fragment can end a line and start the next. Keep raw records intact.
 function textLines(records) {
   const lines = [], latest = new Map(), pendingSpaces = new Set();
   for (const record of records) {
@@ -22,25 +21,29 @@ function textLines(records) {
     }
     const stamp = Date.parse(record.slotUtc);
     const start = Date.parse(record.markStartUtc ?? record.slotUtc);
-    let line = latest.get(record.slice);
     const gap = Math.max(3000, 16800 / (record.wpm || 20));
-    if (!line || !sameRfContext(record.rfContext, line.rfContext)
-        || start - line.lastStamp > gap || record.segment !== line.segment
-        || (record.fragmentIndex != null && record.fragmentIndex !== line.lastFragment + 1)
-        || record.dialHz !== line.dialHz || Math.abs(record.dfHz - line.dfHz) > 100) {
-      line = { ...record, message: "", lastStamp: stamp };
-      lines.push(line);
-      latest.set(record.slice, line);
-    } else if (pendingSpaces.has(record.slice)) {
-      line.message += " ";
+    for (const [i, text] of record.message.split(/[\r\n]+/).entries()) {
+      if (i > 0) latest.delete(record.slice);
+      if (!text) continue;
+      let line = latest.get(record.slice);
+      if (!line || !sameRfContext(record.rfContext, line.rfContext)
+          || start - line.lastStamp > gap || record.segment !== line.segment
+          || (record.fragmentIndex != null && record.fragmentIndex !== line.lastFragment + 1)
+          || record.dialHz !== line.dialHz || Math.abs(record.dfHz - line.dfHz) > 100) {
+        line = { ...record, message: "" };
+        lines.push(line);
+        latest.set(record.slice, line);
+      } else if (pendingSpaces.has(record.slice)) {
+        line.message += " ";
+      }
+      line.message += text;
+      if (record.mode === "CW" && record.confidence != null) {
+        line.confidence = Math.min(line.confidence ?? record.confidence, record.confidence);
+      }
+      line.lastStamp = stamp;
+      line.lastFragment = record.fragmentIndex;
     }
     pendingSpaces.delete(record.slice);
-    line.message += record.message;
-    if (record.mode === "CW" && record.confidence != null) {
-      line.confidence = Math.min(line.confidence ?? record.confidence, record.confidence);
-    }
-    line.lastStamp = stamp;
-    line.lastFragment = record.fragmentIndex;
   }
   return lines;
 }
@@ -224,7 +227,7 @@ export class Feed {
         fragment.append(row);
       }
       panel.empty.hidden = visible.length > 0 || !configured.length;
-      if (!panel.empty.hidden) panel.empty.textContent = retained.length ? "No CQ messages in retained activity" : "No decoded messages yet.";
+      if (!panel.empty.hidden) panel.empty.textContent = lines.length ? "No CQ messages in retained activity" : "No decoded messages yet.";
       panel.body.replaceChildren(fragment);
     }
     const shown = modes.filter(mode => !hidden(mode.key) && (mode.key !== "psk" || this.panels.get("psk")?.pane.dataset.active === "true"));
