@@ -29,6 +29,10 @@ const FRAME: &str = "Invalid TCI stream. Check the sample rate and format.";
 const SETTINGS: &str = "Check the TCI IP address, port, stream and sample rate.";
 const DISCONNECTED: &str = "TCI disconnected. Check the radio and reconnect.";
 
+pub const MODES: [&str; 13] = [
+    "USB", "LSB", "DIGU", "DIGL", "CW", "AM", "SAM", "NFM", "WFM", "DSB", "FM", "DRM", "SPEC",
+];
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Stream {
@@ -310,22 +314,7 @@ impl RigControl for Client {
     }
     fn set_mode(&mut self, mode: &str) -> Result<()> {
         let mode = mode.to_ascii_uppercase();
-        if !matches!(
-            mode.as_str(),
-            "USB"
-                | "LSB"
-                | "DIGU"
-                | "DIGL"
-                | "CW"
-                | "AM"
-                | "SAM"
-                | "NFM"
-                | "WFM"
-                | "DSB"
-                | "FM"
-                | "DRM"
-                | "SPEC"
-        ) {
+        if !MODES.contains(&mode.as_str()) {
             return Err("Unsupported TCI mode.".into());
         }
         self.require_receive()?;

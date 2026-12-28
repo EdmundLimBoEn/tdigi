@@ -98,3 +98,27 @@ fn cat_cli_reads_state_and_live_cli_opens_iq() {
         }
     }
 }
+
+#[test]
+fn unsupported_modulation_cannot_apply_a_frequency_change() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
+        .args([
+            "tci-cat",
+            "--endpoint",
+            &listener.local_addr().unwrap().to_string(),
+            "--frequency",
+            "7074000",
+            "--modulation",
+            "USBB",
+        ])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("USBB"));
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
