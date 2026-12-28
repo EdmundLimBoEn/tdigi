@@ -105,6 +105,25 @@ fn mock(tx: bool, wrong_dial: bool) -> (SocketAddr, thread::JoinHandle<Vec<Strin
 fn mock_with(
     tx: bool,
     wrong_dial: bool,
+    respond: impl FnMut(&str) -> bool + Send + 'static,
+) -> (SocketAddr, thread::JoinHandle<Vec<String>>) {
+    mock_radio(tx, wrong_dial, Some("READY"), None, respond)
+}
+
+fn mock_interlock(
+    tx: bool,
+    wrong_dial: bool,
+    initial: Option<&'static str>,
+    key_after: Option<&'static str>,
+) -> (SocketAddr, thread::JoinHandle<Vec<String>>) {
+    mock_radio(tx, wrong_dial, initial, key_after, |_| true)
+}
+
+fn mock_radio(
+    tx: bool,
+    wrong_dial: bool,
+    initial: Option<&'static str>,
+    key_after: Option<&'static str>,
     mut respond: impl FnMut(&str) -> bool + Send + 'static,
 ) -> (SocketAddr, thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -147,6 +166,12 @@ fn mock_with(
                     write!(tcp, "S0|slice 2 RF_fre").unwrap();
                     writeln!(tcp,"quency={freq} mode=USB tx=1 dax=1 xit_on=0\r\nS0|slice 0 RF_frequency=3.573000 mode=LSB").unwrap();
                 }
+                "sub radio all" => {
+                    if let Some(state) = initial {
+                        writeln!(tcp, "S0|interlock state={state}").unwrap();
+                    }
+                }
+                "slice set 2 dax=2" => writeln!(tcp, "S0|slice 2 dax=2").unwrap(),
                 "slice set 2 mode=DIGU" => writeln!(tcp, "SABCD|slice 2 mode=DIGU").unwrap(),
                 "slice tune 2 14.074000 autopan=0" => {
                     writeln!(tcp, "S0|slice 2 RF_frequency=14.074000").unwrap()
@@ -197,7 +222,8 @@ fn mock_with(
                     tcp.write_all(pair.as_bytes()).unwrap();
                     continue;
                 }
-                "stream create type=dax_rx dax_channel=1" => {
+                "stream create type=dax_rx dax_channel=1"
+                | "stream create type=dax_rx dax_channel=2" => {
                     reply = "04000002";
                     udp.send_to(
                         &words(&[
@@ -210,7 +236,7 @@ fn mock_with(
                 }
                 "sub tx all" => {
                     let f = if wrong_dial { "7.074000" } else { "14.074000" };
-                    writeln!(tcp, "S0|transmit freq={f} dax=1\nS0|interlock state=READY").unwrap();
+                    writeln!(tcp, "S0|transmit freq={f} dax=1").unwrap();
                 }
                 "stream create type=dax_tx" => reply = "0x0400000A",
                 "stream set 0x0400000A tx=1" => writeln!(tcp, "S0|stream 0x0400000A tx=1").unwrap(),
@@ -235,7 +261,15 @@ fn mock_with(
                 "close" => break,
                 _ => {}
             }
-            if respond(cmd) && writeln!(tcp, "R{seq}|0|{reply}").is_err() {
+            if !respond(cmd) {
+                continue;
+            }
+            let status = if key_after == Some(cmd) {
+                "\nS0|interlock state=PTT_REQUESTED"
+            } else {
+                ""
+            };
+            if writeln!(tcp, "R{seq}|0|{reply}{status}").is_err() {
                 break;
             }
         }
@@ -286,7 +320,9 @@ fn check_pending_pan_changes_before_returning_iq() {
 fn audio_tunes_selected_slice_and_downmixes() {
     let (addr, worker) = mock(false, false);
     let cancel = Cancel::new();
-    let mut rx = open(settings(addr, true).source(48000, 14074000), &cancel).unwrap();
+    let mut request = settings(addr, true);
+    request.channel = 2;
+    let mut rx = open(request.source(48000, 14074000), &cancel).unwrap();
     assert!(rx.is_audio() && rx.ptt_provider().is_some());
     assert_eq!(
         rx.read_block(&cancel).unwrap().unwrap().samples,
@@ -297,7 +333,7 @@ fn audio_tunes_selected_slice_and_downmixes() {
     for cmd in [
         "slice tune 2 14.074000 autopan=0",
         "slice set 2 mode=DIGU",
-        "slice set 2 dax=1",
+        "slice set 2 dax=2",
         "stream remove 0x04000002",
     ] {
         assert!(log.iter().any(|c| c == cmd));
@@ -345,6 +381,47 @@ fn stop_interrupts_a_stalled_setup_reply() {
     let result = open(settings(addr, false).source(48000, 14074000), &stop);
     assert!(matches!(result, Err(ref err) if err.is::<Cancelled>()));
     worker.join().unwrap();
+}
+
+#[test]
+fn audio_checks_the_interlock_before_each_slice_change() {
+    let mode = "slice set 2 mode=DIGU";
+    let dial = "slice tune 2 14.074000 autopan=0";
+    for (initial, key_after, expected) in [
+        (None, None, vec![]),
+        (Some("TRANSMITTING"), None, vec![]),
+        (Some("READY"), Some(mode), vec![mode]),
+        (Some("NOT_READY"), Some(dial), vec![mode, dial]),
+    ] {
+        let (addr, worker) = mock_interlock(false, false, initial, key_after);
+        let mut request = settings(addr, true);
+        request.channel = 2;
+        let error = open(request.source(48000, 14074000), &Cancel::new())
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("interlock"), "{error}");
+        let log = worker.join().unwrap();
+        let changes: Vec<_> = log
+            .iter()
+            .map(String::as_str)
+            .filter(|cmd| cmd.starts_with("slice "))
+            .collect();
+        assert_eq!(changes, expected);
+        assert!(
+            !log.iter()
+                .any(|cmd| cmd.starts_with("stream create") || cmd.starts_with("xmit"))
+        );
+    }
+}
+
+#[test]
+fn audio_leaves_an_already_matching_slice_alone() {
+    let (addr, worker) = mock_interlock(false, false, None, None);
+    let mut request = settings(addr, true);
+    request.mode = Some("USB".into());
+    drop(open(request.source(48000, 7074000), &Cancel::new()).unwrap());
+    let log = worker.join().unwrap();
+    assert!(!log.iter().any(|cmd| cmd.starts_with("slice ")));
 }
 
 #[test]

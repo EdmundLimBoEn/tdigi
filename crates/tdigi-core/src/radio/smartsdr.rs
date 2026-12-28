@@ -195,19 +195,23 @@ pub(super) fn open(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>>
         let id = ReceiverId(settings.slice.to_string());
         let mut state = c.receiver_state(&id)?;
         if let Some(mode) = &settings.mode {
-            state.mode.clone_from(mode);
-            c.set_receiver_mode(&id, &state)?;
+            if state.mode != *mode {
+                state.mode.clone_from(mode);
+                c.set_receiver_mode(&id, &state)?;
+            }
         } else if !matches!(state.mode.as_str(), "DIGU" | "USB") {
             return Err(SETTINGS.into());
         }
         settings.mode = Some(state.mode);
-        if state.frequency_hz != hz {
+        if c.status.frequency != Some(hz) {
             c.set_receiver_frequency(&id, hz)?;
         }
-        c.command(&format!(
-            "slice set {} dax={}",
-            settings.slice, settings.channel
-        ))?;
+        if c.status.dax != Some(settings.channel) {
+            c.change_slice(&format!(
+                "slice set {} dax={}",
+                settings.slice, settings.channel
+            ))?;
+        }
     } else {
         c.command("sub pan all")?;
     }

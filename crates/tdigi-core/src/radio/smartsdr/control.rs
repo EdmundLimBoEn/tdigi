@@ -49,6 +49,12 @@ pub(super) struct Status {
     pub pan_hz: Option<u64>,
 }
 
+impl Status {
+    pub(super) fn receiving(&self) -> bool {
+        matches!(self.interlock.as_str(), "READY" | "RECEIVE" | "NOT_READY")
+    }
+}
+
 /// One TCP client owns one selected slice and at most one DAX stream.
 pub struct Control {
     tcp: TcpStream,
@@ -60,6 +66,7 @@ pub struct Control {
     pub(super) slice: u8,
     channel: u8,
     kind: &'static str,
+    radio_subscribed: bool,
 }
 
 impl Control {
@@ -88,6 +95,7 @@ impl Control {
             slice,
             channel: 0,
             kind: "",
+            radio_subscribed: false,
         };
         c.command("client program TDIGI")?;
         if let Some(id) = client_id {
@@ -322,6 +330,26 @@ impl Control {
         }
         self.status.stream.filter(|id| *id != 0).ok_or(BAD.into())
     }
+
+    pub(super) fn subscribe_radio(&mut self) -> Result<()> {
+        if !self.radio_subscribed {
+            self.command("sub radio all")?;
+            self.radio_subscribed = true;
+        }
+        Ok(())
+    }
+
+    pub(super) fn change_slice(&mut self, command: &str) -> Result<()> {
+        self.subscribe_radio()?;
+        // An interlock transition can follow the previous command's reply in the same read.
+        self.command("ping")?;
+        if !self.status.receiving() {
+            return Err("SmartSDR interlock did not confirm receive. Check the radio before changing the slice.".into());
+        }
+        self.command(command)?;
+        Ok(())
+    }
+
     fn check(&self, id: &ReceiverId) -> Result<()> {
         if id.0 != self.slice.to_string() {
             return Err(SETTINGS.into());
@@ -346,13 +374,12 @@ impl ReceiverControl for Control {
         if !(1..=100_000_000_000).contains(&hz) {
             return Err(SETTINGS.into());
         }
-        self.command(&format!(
+        self.change_slice(&format!(
             "slice tune {} {}.{:06} autopan=0",
             self.slice,
             hz / 1000000,
             hz % 1000000
-        ))?;
-        Ok(())
+        ))
     }
     fn set_receiver_mode(&mut self, id: &ReceiverId, state: &ReceiverState) -> Result<()> {
         self.check(id)?;
@@ -365,8 +392,7 @@ impl ReceiverControl for Control {
         {
             return Err(SETTINGS.into());
         }
-        self.command(&format!("slice set {} mode={}", self.slice, state.mode))?;
-        Ok(())
+        self.change_slice(&format!("slice set {} mode={}", self.slice, state.mode))
     }
 }
 impl Drop for Control {

@@ -978,6 +978,7 @@ Working English for the desktop picker, CLI and radio errors.
 - Choose only SmartSDR options for this source.
 - Check the SmartSDR address, slice, DAX channel, mode and rate.
 - SmartSDR tuning or DAX routing changed. Check the radio and restart capture.
+- SmartSDR interlock did not confirm receive. Check the radio before changing the slice.
 - SmartSDR packet loss. Restart capture.
 - Invalid SmartSDR packet. Check the DAX stream and sample rate.
 - Invalid SmartSDR reply. Reconnect to the radio.

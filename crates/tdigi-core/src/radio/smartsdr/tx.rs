@@ -45,6 +45,7 @@ impl Provider {
             settings.client_id.as_deref(),
         )?;
         c.setup(&udp, "dax_tx", settings.channel)?;
+        c.subscribe_radio()?;
         c.command("sub tx all")?;
         let id = c.create()?;
         c.command(&format!("stream set 0x{id:08X} tx=1"))?;
@@ -114,7 +115,7 @@ impl Key {
             let reached = if on {
                 state == "TRANSMITTING"
             } else {
-                matches!(state, "READY" | "RECEIVE" | "NOT_READY")
+                c.status.receiving()
             };
             if reached {
                 return Ok(());
