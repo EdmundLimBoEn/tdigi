@@ -515,6 +515,8 @@ Palette follows mockup 1 exactly (Edmund t612u). The permanent SWL banner wordin
 | `scripts/smoke-cleanup.sh` | Document portal still mounted at {path} | The desktop smoke test could not remove its temporary directory safely. |
 | `crates/tdigi-app/ui/ipc.js:349,379` | Gesture timeout: {description}; Screenshot timeout: {stage} | Smoke-only Xvfb diagnostics. |
 | `crates/tdigi-app/src/audio.rs` | The audio device did not confirm shutdown. | Report missing or late confirmation that the Listen output closed. |
+| `scripts/smoke-ui.sh` | Expected one tdigi-desktop executable from Cargo. | Desktop smoke test could not identify the built program. |
+| `scripts/smoke-ui.sh` | Cannot run desktop executable {path} | Missing or non-executable smoke test program. |
 | `crates/tdigi-app/src/audio.rs:385` | Audio output unavailable; disable and enable Listen to retry | Device error and retry action. |
 | `crates/tdigi-app/src/audio.rs:473–524` | No audio output device; No supported mono or stereo PCM audio output configuration; Unsupported PCM audio output format; {CPAL backend error} | Honest error states for missing, incompatible or failed audio output. |
 | `crates/tdigi-app/ui/feed.js:78–88` | Outside usable span; Centre unverified; ~{measured WPM} WPM | Measured CW speed and honest paused decoder state. |
