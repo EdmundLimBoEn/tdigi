@@ -99,6 +99,16 @@ pub struct AwardIndex {
     band_modes: HashMap<(u16, usize, usize), bool>,
 }
 
+mod lookup;
+
+fn valid_source_name(source: &str) -> bool {
+    !source.is_empty()
+        && source.len() <= 32
+        && source
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VuccStatus {
     New,
@@ -246,13 +256,7 @@ impl AwardStore {
         source: &str,
         incoming: impl IntoIterator<Item = Qso>,
     ) -> crate::Result<usize> {
-        if source.is_empty()
-            || source == "adif"
-            || source.len() > 32
-            || !source
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-        {
+        if source == "adif" || !valid_source_name(source) {
             return Err("invalid award source".into());
         }
         let mut staged = self.clone();
@@ -379,16 +383,6 @@ impl Qso {
         self.dxcc.filter(|&code| code != 0)
     }
 
-    fn key(&self) -> (String, String, String, String, String) {
-        (
-            self.call.clone(),
-            self.date.clone(),
-            self.time.clone(),
-            self.band.clone(),
-            self.mode.clone(),
-        )
-    }
-
     /// ADIF 3.1.6 Date and Time types, https://www.adif.org/316/ADIF_316.htm
     pub(crate) fn validate_timestamp(&self) -> crate::Result<()> {
         use time::{Date, Time, macros::format_description};
@@ -482,6 +476,14 @@ impl Qso {
             return Err("invalid QSO".into());
         }
         Ok(())
+    }
+
+    fn key_parts(&self) -> [&str; 5] {
+        [&self.call, &self.date, &self.time, &self.band, &self.mode]
+    }
+
+    fn key(&self) -> [String; 5] {
+        self.key_parts().map(str::to_owned)
     }
 }
 

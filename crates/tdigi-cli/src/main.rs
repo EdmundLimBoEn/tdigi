@@ -21,6 +21,7 @@ use tdigi_core::{
 
 mod awards;
 mod listen_wav;
+mod lookup_awards;
 mod spectrum;
 
 #[derive(Parser)]
@@ -76,6 +77,8 @@ enum Command {
 
 #[derive(Subcommand)]
 enum M1 {
+    /// Check DXCC worked and confirmed status in a saved award store
+    LookupAwards(lookup_awards::LookupAwards),
     Replay(Box<Replay>),
     Live(Box<Live>),
     /// Export peak levels for each spectrum bin in an IQ recording as CSV
@@ -766,6 +769,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     let common = match &command {
         M1::Spectrum(args) => return args.run(),
         M1::ListenWav(args) => return args.run(),
+        M1::LookupAwards(args) => return args.run(),
         M1::Replay(args) => &args.common,
         M1::Live(args) => &args.common,
     };
@@ -987,7 +991,9 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
             };
             (common.with_depth(config), jt9, true)
         }
-        M1::Spectrum(_) | M1::ListenWav(_) => unreachable!("exports return before receiver setup"),
+        M1::Spectrum(_) | M1::ListenWav(_) | M1::LookupAwards(_) => {
+            unreachable!("offline commands return before receiver setup")
+        }
     };
 
     validate(&config, live)?;
