@@ -2620,6 +2620,54 @@ fn native_cat_picker_roundtrips_model_and_config_without_opening_a_port() {
 }
 
 #[test]
+fn idle_band_changes_keep_the_selected_iq_driver_rate() {
+    let driver = |name: &str, settings| Selection::Driver {
+        driver: name.into(),
+        settings,
+        rate_hz: 192_000,
+        center_hz: 14_074_000,
+    };
+    for selection in [
+        driver(
+            "openhpsdr",
+            serde_json::json!({"endpoint":"127.0.0.1:1024","protocol":2}),
+        ),
+        driver(
+            "tci",
+            serde_json::json!({"endpoint":"127.0.0.1:50001","stream":"iq"}),
+        ),
+        driver(
+            "smartsdr",
+            serde_json::json!({"address":"127.0.0.1:4992","slice":2}),
+        ),
+        #[cfg(feature = "audio-output")]
+        Selection::UsbAudio {
+            settings: serde_json::from_value(serde_json::json!({"device":"usb-in","channel":"iq"}))
+                .unwrap(),
+            rate_hz: 192_000,
+            center_hz: 14_074_000,
+        },
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let controller = Controller::default();
+        controller.configure_startup(path.clone());
+        let initial = controller.select_source(0, selection).unwrap();
+        let selected = controller.select_band(initial.config_revision, 40).unwrap();
+        let plan = selected.requested.unwrap();
+        assert_eq!(plan.rate_hz, 192_000);
+        assert_eq!(plan.dial_hz, 7_074_000);
+        let restored = Applied::restore(&path, &Cancel::new())
+            .unwrap()
+            .unwrap()
+            .requested();
+        assert_eq!(restored.source, plan.source);
+        assert_eq!(restored.rate_hz, plan.rate_hz);
+        assert_eq!(restored.dial_hz, plan.dial_hz);
+    }
+}
+
+#[test]
 fn openhpsdr_selection_is_live_and_checks_protocol_before_connecting() {
     let selection = |protocol| Selection::Driver {
         driver: "openhpsdr".into(),
