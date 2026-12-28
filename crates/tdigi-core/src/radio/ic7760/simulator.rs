@@ -248,3 +248,238 @@ pub fn serve_pty() -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod invalid_replies {
+    use super::super::{ADDRESS, Ic7760, MAIN, PttHandle, ReceiverId, SUB, SharedRadio};
+    use super::*;
+    use crate::radio::interfaces::{MeterControl, PttControl, RigControl};
+    use std::time::Duration;
+
+    // Like a slow radio, this scripted peer exposes no bytes during idle
+    // checks. The genuine reply can arrive after the next request is sent.
+    #[derive(Default)]
+    struct Peer {
+        sim: Simulator,
+        fault: Option<(Vec<u8>, Vec<u8>)>,
+        writes: usize,
+    }
+
+    impl Peer {
+        fn inject(&mut self, query: &[u8], payload: &[u8]) {
+            self.fault = Some((query.to_vec(), payload.to_vec()));
+        }
+    }
+
+    impl Transport for Peer {
+        fn idle_clock(start: Instant) -> impl FnMut() -> Instant {
+            Simulator::idle_clock(start)
+        }
+
+        fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+            self.writes += 1;
+            let command = &bytes[4..bytes.len() - 1];
+            if let Some((query, payload)) = &self.fault
+                && command == query.as_slice()
+            {
+                self.sim.output.extend([0xfe, 0xfe, 0xe0, ADDRESS]);
+                self.sim.output.extend(command);
+                self.sim.output.extend(payload);
+                self.sim.output.push_back(0xfd);
+                self.fault = None;
+            }
+            self.sim.write_frame(bytes, deadline)
+        }
+
+        fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+            self.sim.read_byte(deadline)
+        }
+    }
+
+    impl PttTransport for Peer {
+        fn set_line(&mut self, kind: PttKind, enabled: bool) -> Result<()> {
+            self.sim.set_line(kind, enabled)
+        }
+    }
+
+    fn deadline() -> Instant {
+        Instant::now() + Duration::from_secs(1)
+    }
+
+    fn transmitting(shared: &SharedRadio<Peer>) -> bool {
+        shared
+            .with_radio(|rig| Ok(rig.bus.transport.sim.tx()))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_malformed_dial_reply_cannot_shift_the_following_read() {
+        for (index, name) in [(0, MAIN), (1, SUB)] {
+            for malformed in [
+                &[][..],
+                &[1, 2, 3, 4],
+                &[0, 0x0a, 0, 0, 0],
+                &[0; 5],
+                &[0x99, 0x99, 2, 0, 0],
+                &[1, 0, 0, 0x60, 0],
+                &[0, 0, 0, 0x70, 0],
+                &[0, 0x40, 7, 0x14, 1],
+                &[0; 6],
+            ] {
+                let mut peer = Peer::default();
+                peer.sim.frequencies[index] = 7_074_000;
+                peer.inject(&[0x25, index as u8], malformed);
+                let mut rig = Ic7760::new(peer, ADDRESS);
+                let receiver = ReceiverId(name.into());
+                assert!(rig.frequency(&receiver).is_err());
+                let queued = rig.bus.transport.sim.output.clone();
+                assert!(!queued.is_empty());
+                rig.bus.transport.sim.frequencies[index] = 14_074_000;
+                let next = rig.frequency(&receiver);
+                assert!(next.is_err(), "accepted the old dial {next:?}");
+                assert!(rig.poll_broadcast(deadline()).is_err());
+                assert!(rig.set_frequency_for(&receiver, 21_074_000).is_err());
+                assert_eq!(rig.bus.transport.writes, 1);
+                assert_eq!(rig.bus.transport.sim.output, queued);
+            }
+        }
+    }
+
+    #[test]
+    fn local_frequency_errors_do_not_disturb_either_receiver() {
+        let mut rig = Ic7760::new(Peer::default(), ADDRESS);
+        let sub = ReceiverId(SUB.into());
+        rig.set_frequency(30_000).unwrap();
+        rig.set_frequency_for(&sub, 60_000_000).unwrap();
+        for hz in [0, 29_999, 60_000_001, 114_074_000, 9_999_999_999] {
+            assert!(rig.set_frequency(hz).is_err());
+            assert!(rig.set_frequency_for(&sub, hz).is_err());
+        }
+        assert_eq!(rig.bus.transport.writes, 2);
+        assert_eq!(rig.frequency(&ReceiverId(MAIN.into())).unwrap(), 30_000);
+        assert_eq!(rig.frequency(&sub).unwrap(), 60_000_000);
+    }
+
+    #[test]
+    fn a_bad_mode_stops_before_the_follow_up_frequency_query() {
+        for payload in [&[0x7f, 0, 1][..], &[1, 4, 2], &[1, 1, 0], &[1, 1]] {
+            let mut peer = Peer::default();
+            peer.inject(&[0x26, 0], payload);
+            let mut rig = Ic7760::new(peer, ADDRESS);
+            assert!(rig.read_mode(&ReceiverId(MAIN.into())).is_err());
+            assert!(rig.frequency(&ReceiverId(SUB.into())).is_err());
+            assert_eq!(rig.bus.transport.writes, 1);
+        }
+    }
+
+    #[test]
+    fn malformed_indicators_and_levels_do_not_leave_usable_replies() {
+        for (command, payload) in [
+            (&[0x07, 0xc2][..], &[2][..]),
+            (&[0x07, 0xd2], &[2]),
+            (&[0x0f], &[0, 1]),
+            (&[0x1c, 0], &[2]),
+            (&[0x14, 0x0a], &[0x02, 0x56]),
+            (&[0x29, 1, 0x15, 2], &[0x00, 0x0a]),
+            (&[0x15, 0x11], &[0]),
+            (&[0x15, 0x12], &[0x03, 0]),
+            (&[0x15, 0x13], &[0, 0x1a]),
+        ] {
+            let mut peer = Peer::default();
+            peer.inject(command, payload);
+            let mut rig = Ic7760::new(peer, ADDRESS);
+            match command {
+                [0x07, 0xc2] => assert!(rig.dual_watch().is_err()),
+                [0x1c, 0] => assert!(rig.tx_active().is_err()),
+                [0x14, _] => assert!(rig.power().is_err()),
+                [0x15 | 0x29, ..] => assert!(rig.meters(&ReceiverId(SUB.into())).is_err()),
+                _ => assert!(rig.state().is_err()),
+            }
+            assert!(rig.bus.transport.fault.is_none());
+            assert!(rig.set_power_raw(200).is_err());
+            assert_eq!(rig.bus.transport.sim.power, 0);
+        }
+    }
+
+    #[test]
+    fn only_malformed_timeout_readback_requires_reconnection() {
+        for payload in [&[0][..], &[2], &[5], &[6], &[], &[1, 0]] {
+            let mut peer = Peer::default();
+            peer.inject(&[0x1a, 5, 0, 0x56], payload);
+            let shared = SharedRadio::new(Ic7760::new(peer, ADDRESS));
+            assert!(PttHandle::enable_shared(shared.clone(), PttKind::Cat).is_err());
+            let result = shared.with_radio(|rig| rig.tx_active());
+            assert_eq!(result.ok(), matches!(payload, [0..=5]).then_some(false));
+        }
+    }
+
+    #[test]
+    fn a_malformed_dial_guard_cannot_authorize_a_later_key() {
+        for (command, payload) in [
+            (&[0x0f][..], &[2][..]),
+            (&[0x03], &[0x0a, 0, 0, 0, 0]),
+            (&[0x03], &[0; 5]),
+            (&[0x03], &[1, 0, 0, 0x60, 0]),
+            (&[0x03], &[0, 0, 0, 0x70, 0]),
+            (&[0x03], &[0, 0x40, 7, 0x14, 1]),
+        ] {
+            let mut peer = Peer::default();
+            peer.inject(command, payload);
+            let shared = SharedRadio::new(Ic7760::new(peer, ADDRESS));
+            let ptt =
+                PttHandle::enable_shared_at_dial(shared.clone(), PttKind::Cat, Some(14_074_000))
+                    .unwrap();
+            let before = shared
+                .with_radio(|rig| Ok(rig.bus.transport.writes))
+                .unwrap();
+            for _ in 0..2 {
+                assert!(ptt.key(ptt.prepare_key().unwrap(), deadline()).is_err());
+                assert!(!transmitting(&shared));
+                let writes = shared
+                    .with_radio(|rig| Ok(rig.bus.transport.writes))
+                    .unwrap();
+                assert_eq!(writes - before, if command == [0x0f] { 1 } else { 2 });
+            }
+        }
+    }
+
+    #[test]
+    fn a_bad_release_readback_blocks_the_next_key() {
+        let shared = SharedRadio::new(Ic7760::new(Peer::default(), ADDRESS));
+        let ptt = PttHandle::enable_shared(shared.clone(), PttKind::SerialRts).unwrap();
+        ptt.key(ptt.prepare_key().unwrap(), deadline()).unwrap();
+        shared
+            .with_radio(|rig| {
+                assert!(rig.bus.transport.sim.tx());
+                rig.bus.transport.inject(&[0x1c, 0], &[2]);
+                Ok(())
+            })
+            .unwrap();
+        assert!(ptt.release(deadline()).is_err());
+        assert!(!transmitting(&shared));
+        assert!(ptt.key(ptt.prepare_key().unwrap(), deadline()).is_err());
+        assert!(!transmitting(&shared));
+    }
+
+    #[test]
+    fn invalid_data_blocks_another_key_but_still_attempts_release() {
+        for kind in [PttKind::Cat, PttKind::SerialRts, PttKind::SerialDtr] {
+            let mut peer = Peer::default();
+            peer.inject(&[0x25, 0], &[]);
+            let shared = SharedRadio::new(Ic7760::new(peer, ADDRESS));
+            let ptt = PttHandle::enable_shared(shared.clone(), kind).unwrap();
+            ptt.key(ptt.prepare_key().unwrap(), deadline()).unwrap();
+            shared
+                .with_radio(|rig| {
+                    assert!(rig.bus.transport.sim.tx());
+                    assert!(rig.frequency(&ReceiverId(MAIN.into())).is_err());
+                    Ok(())
+                })
+                .unwrap();
+            assert!(ptt.release(deadline()).is_err());
+            assert!(!transmitting(&shared));
+            assert!(ptt.key(ptt.prepare_key().unwrap(), deadline()).is_err());
+            assert!(!transmitting(&shared));
+        }
+    }
+}

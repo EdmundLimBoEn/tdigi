@@ -464,13 +464,9 @@ impl<T: Transport> Bus<T> {
         Err("CI-V response timeout; reconnect before another command".into())
     }
 
-    pub(super) fn read(&mut self, command: &[u8]) -> Result<Vec<u8>> {
-        let frame = self.exchange(
-            command,
-            ExpectedReply::Data(command.to_vec()),
-            Instant::now() + Duration::from_secs(2),
-        )?;
-        Ok(frame.body[command.len()..].to_vec())
+    #[cfg(test)]
+    fn read(&mut self, command: &[u8]) -> Result<Vec<u8>> {
+        self.read_checked(command, |bytes| Ok(bytes.to_vec()))
     }
 
     pub(super) fn read_checked<V>(
@@ -478,10 +474,19 @@ impl<T: Transport> Bus<T> {
         command: &[u8],
         decode: impl FnOnce(&[u8]) -> Result<V>,
     ) -> Result<V> {
-        let payload = self.read(command)?;
+        self.read_checked_before(command, Instant::now() + Duration::from_secs(2), decode)
+    }
+
+    pub(super) fn read_checked_before<V>(
+        &mut self,
+        command: &[u8],
+        deadline: Instant,
+        decode: impl FnOnce(&[u8]) -> Result<V>,
+    ) -> Result<V> {
+        let frame = self.exchange(command, ExpectedReply::Data(command.to_vec()), deadline)?;
         // CI-V has no transaction ID. After a malformed matching frame,
         // the actual answer could otherwise satisfy the next request.
-        decode(&payload).inspect_err(|_| self.session.invalidate())
+        decode(&frame.body[command.len()..]).inspect_err(|_| self.session.invalidate())
     }
 
     pub(super) fn set(&mut self, command: &[u8]) -> Result<()> {
