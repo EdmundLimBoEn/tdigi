@@ -115,6 +115,7 @@ fn mock_with(
         tcp.set_nodelay(true).unwrap();
         let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
         let mut port = 0u16;
+        let mut iq_started = false;
         let mut log = Vec::new();
         writeln!(tcp, "V1.4.0.0\r\nH0000ABCD\nR999|50000001|stale").unwrap();
         for line in BufReader::new(tcp.try_clone().unwrap()).lines() {
@@ -163,6 +164,7 @@ fn mock_with(
                     continue;
                 }
                 "stream set 0x20000001 daxiq_rate=48" => {
+                    iq_started = true;
                     for (id, seq) in [
                         (2, 5),
                         (0x20000001, 15),
@@ -186,6 +188,14 @@ fn mock_with(
                         )
                         .unwrap();
                     }
+                }
+                "ping" if iq_started => {
+                    // Queue the change behind the last setup reply in the same read.
+                    let pan = if wrong_dial { 1 } else { 2 };
+                    let pair =
+                        format!("R{seq}|0|\nS0|display pan 0x4000000{pan} center=7.074000\n");
+                    tcp.write_all(pair.as_bytes()).unwrap();
+                    continue;
                 }
                 "stream create type=dax_rx dax_channel=1" => {
                     reply = "04000002";
@@ -260,6 +270,18 @@ fn iq_filters_foreign_streams_and_resets_after_loss() {
         "stream remove 0x20000001"
     );
 }
+#[test]
+fn check_pending_pan_changes_before_returning_iq() {
+    let (addr, worker) = mock(false, true);
+    let cancel = Cancel::new();
+    let mut rx = open(settings(addr, false).source(48000, 14074000), &cancel).unwrap();
+    let block = rx.read_block(&cancel);
+    drop(rx);
+    let log = worker.join().unwrap();
+    assert!(log.iter().any(|c| c == "stream remove 0x20000001"));
+    assert!(matches!(block, Err(err) if err.to_string() == DIAL));
+}
+
 #[test]
 fn audio_tunes_selected_slice_and_downmixes() {
     let (addr, worker) = mock(false, false);

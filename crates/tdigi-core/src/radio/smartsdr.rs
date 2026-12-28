@@ -169,7 +169,6 @@ struct Receiver {
     info: SourceInfo,
     count: Option<u8>,
     index: u64,
-    last_poll: Instant,
     buffer: Vec<u8>,
 }
 pub(super) fn open(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
@@ -233,7 +232,6 @@ pub(super) fn open(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>>
         },
         count: None,
         index: 0,
-        last_poll: Instant::now(),
         buffer: vec![0; 65536],
     };
     rx.verify()?;
@@ -262,12 +260,14 @@ impl Receiver {
             if Instant::now() >= deadline {
                 return Err(control::TIMEOUT.into());
             }
-            if self.last_poll.elapsed() >= Duration::from_millis(25) {
-                self.control.poll()?;
-                self.verify()?;
-                self.last_poll = Instant::now();
+            let received = self.udp.recv_from(&mut self.buffer);
+            if cancel.is_cancelled() {
+                return Ok(ReadOutcome::End);
             }
-            let (n, peer) = match self.udp.recv_from(&mut self.buffer) {
+            // A tuning or routing change can arrive while UDP is blocked.
+            self.control.poll()?;
+            self.verify()?;
+            let (n, peer) = match received {
                 Ok(value) => value,
                 Err(e)
                     if matches!(
