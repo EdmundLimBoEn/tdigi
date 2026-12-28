@@ -203,7 +203,7 @@ impl PttControl for RigctldPtt {
 mod tests {
     use super::*;
     use std::{
-        io::{BufRead, BufReader},
+        io::{BufRead, BufReader, ErrorKind},
         net::TcpListener,
         sync::{Arc, mpsc},
     };
@@ -211,6 +211,34 @@ mod tests {
     const SPLIT_OFF: &[u8] = b"get_split_vfo:\nSplit: 0\nTX VFO: VFOB\nRPRT 0\n";
     const ON_DIAL: &[u8] = b"get_freq:\nFrequency: 14074000\nRPRT 0\n";
     const KEYED: &[u8] = b"set_ptt: 1\nRPRT 0\n";
+
+    fn accept_connection(listener: &TcpListener) -> TcpStream {
+        const GUARD: Duration = Duration::from_secs(4);
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + GUARD;
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "missing rigctld connection");
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("rigctld accept failed: {error}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket.set_read_timeout(Some(GUARD)).unwrap();
+        socket.set_write_timeout(Some(GUARD)).unwrap();
+        socket
+    }
+
+    fn receive_command(listener: &TcpListener) -> (TcpStream, String) {
+        let socket = accept_connection(listener);
+        let mut line = String::new();
+        BufReader::new(&socket).read_line(&mut line).unwrap();
+        assert!(line.ends_with('\n'), "incomplete rigctld command: {line:?}");
+        (socket, line)
+    }
 
     fn check_dial(
         split: impl Fn(&mut TcpStream) + Send + 'static,
@@ -222,18 +250,15 @@ mod tests {
         let ptt = RigctldPtt::for_dial(listener.local_addr().unwrap(), 14_074_000).unwrap();
         let server = thread::spawn(move || {
             let mut commands = Vec::new();
-            for (index, socket) in listener.incoming().take(2).enumerate() {
-                let mut socket = socket.unwrap();
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(4)))
-                    .unwrap();
+            for index in 0..2 {
+                let mut socket = accept_connection(&listener);
                 let mut reader = BufReader::new(socket.try_clone().unwrap());
                 loop {
                     let mut line = String::new();
                     match reader.read_line(&mut line) {
                         Ok(0) => break,
                         // An early rejection can leave the rest of the reply unread.
-                        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => break,
+                        Err(e) if e.kind() == ErrorKind::ConnectionReset => break,
                         Ok(_) => {}
                         Err(e) => panic!("could not read command: {e}"),
                     }
@@ -401,7 +426,7 @@ mod tests {
         let error = result.unwrap_err().downcast::<io::Error>().unwrap();
         assert!(matches!(
             error.kind(),
-            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ErrorKind::TimedOut | ErrorKind::WouldBlock
         ));
     }
 
@@ -412,9 +437,7 @@ mod tests {
         let server = thread::spawn(move || {
             let mut commands = Vec::new();
             for _ in 0..2 {
-                let (mut socket, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                BufReader::new(&socket).read_line(&mut line).unwrap();
+                let (mut socket, line) = receive_command(&listener);
                 commands.push(line);
                 socket.write_all(b"RPRT 0\n").unwrap();
             }
@@ -439,15 +462,11 @@ mod tests {
         let (arrived, recv) = mpsc::channel();
         let (proceed, wait) = mpsc::channel();
         let server = thread::spawn(move || {
-            let (mut first, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(&first).read_line(&mut line).unwrap();
+            let (mut first, line) = receive_command(&listener);
             arrived.send(line).unwrap();
             wait.recv_timeout(Duration::from_secs(2)).unwrap();
             first.write_all(b"RPRT 0\n").unwrap();
-            let (mut second, _) = listener.accept().unwrap();
-            let mut release = String::new();
-            BufReader::new(&second).read_line(&mut release).unwrap();
+            let (mut second, release) = receive_command(&listener);
             second.write_all(b"RPRT 0\n").unwrap();
             release
         });
@@ -477,9 +496,8 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let ptt = RigctldPtt::new(listener.local_addr().unwrap()).unwrap();
         let server = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(&socket).read_line(&mut line).unwrap();
+            let (mut socket, line) = receive_command(&listener);
+            assert_eq!(line, "T 0\n");
             socket.write_all(b"RPRT -1\n").unwrap();
         });
         assert!(
@@ -502,26 +520,50 @@ mod tests {
         );
     }
 
+    fn assert_superseded(ptt: &RigctldPtt, permit: PttPermit, listener: &TcpListener) {
+        let error = ptt
+            .key(permit, Instant::now() + Duration::from_secs(1))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "PTT key superseded");
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn expired_release_invalidates_prior_key_without_connecting() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ptt = RigctldPtt::new(listener.local_addr().unwrap()).unwrap();
+        let permit = ptt.prepare_key().unwrap();
+        let error = ptt.release(Instant::now()).unwrap_err();
+        assert_eq!(error.to_string(), "PTT control timed out");
+        assert_superseded(&ptt, permit, &listener);
+    }
+
     #[test]
     fn stalled_server_respects_deadline_and_invalidates_prior_key() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let ptt = RigctldPtt::new(listener.local_addr().unwrap()).unwrap();
         let permit = ptt.prepare_key().unwrap();
         let server = thread::spawn(move || {
-            let (socket, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(&socket).read_line(&mut line).unwrap();
+            let (mut socket, line) = receive_command(&listener);
             assert_eq!(line, "T 0\n");
-            thread::sleep(Duration::from_millis(150));
+            expect_disconnect(&mut socket);
+            listener
         });
         let start = Instant::now();
-        assert!(ptt.release(start + Duration::from_millis(50)).is_err());
-        assert!(start.elapsed() < Duration::from_secs(1));
+        let error = ptt.release(start + Duration::from_millis(50)).unwrap_err();
+        let elapsed = start.elapsed();
+        let listener = server.join().unwrap();
         assert!(
-            ptt.key(permit, Instant::now() + Duration::from_secs(1))
-                .is_err()
+            error.to_string() == "PTT control timed out"
+                || error.downcast_ref::<io::Error>().is_some_and(|e| matches!(
+                    e.kind(),
+                    ErrorKind::TimedOut | ErrorKind::WouldBlock
+                )),
+            "unexpected release error: {error}"
         );
-        server.join().unwrap();
+        assert!(elapsed < Duration::from_secs(1), "release took {elapsed:?}");
+        assert_superseded(&ptt, permit, &listener);
     }
 
     #[test]
@@ -535,9 +577,7 @@ mod tests {
         })
         .join();
         let server = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(&socket).read_line(&mut line).unwrap();
+            let (mut socket, line) = receive_command(&listener);
             socket.write_all(b"RPRT 0\n").unwrap();
             line
         });
