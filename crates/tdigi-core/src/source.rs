@@ -218,6 +218,7 @@ impl FileFormat {
 pub struct FileSource {
     reader: BufReader<File>,
     info: SourceInfo,
+    clock_limit: u64,
     format: FileFormat,
     samples_at_open: u64,
     next_index: u64,
@@ -225,9 +226,31 @@ pub struct FileSource {
     raw: Vec<u8>,
 }
 
+pub(crate) const REPLAY_CLOCK_ERROR: &str =
+    "The recording exceeds the UTC date range. Check the start time and sample rate.";
+
+pub(crate) fn replay_utc(start: OffsetDateTime) -> Result<OffsetDateTime> {
+    // Decode output uses RFC 3339, which needs a four-digit UTC year.
+    start
+        .checked_to_offset(time::UtcOffset::UTC)
+        .filter(|utc| (0..=9999).contains(&utc.year()))
+        .ok_or_else(|| REPLAY_CLOCK_ERROR.into())
+}
+
+pub(crate) fn replay_clock(mut info: SourceInfo) -> Result<(SourceInfo, u64)> {
+    info.start_utc = replay_utc(info.start_utc)?;
+    let end =
+        time::macros::datetime!(9999-12-31 23:59:59 UTC).unix_timestamp_nanos() + 1_000_000_000;
+    let remaining = u128::try_from(end - info.start_utc.unix_timestamp_nanos())?;
+    // Sample zero starts at the anchor. Count every sample starting before the exclusive end.
+    let samples = (remaining * u128::from(info.rate_hz)).div_ceil(1_000_000_000);
+    Ok((info, u64::try_from(samples)?))
+}
+
 impl FileSource {
     pub fn open(path: &Path, format: FileFormat, info: SourceInfo) -> Result<Self> {
         validate_rate(info.rate_hz)?;
+        let (info, clock_limit) = replay_clock(info)?;
         if info.rf_center_hz <= 0 {
             return Err("RF center must be positive".into());
         }
@@ -245,11 +268,16 @@ impl FileSource {
         {
             return Err("trailing partial IQ sample".into());
         }
+        let samples_at_open = metadata.len() / format.bytes_per_sample() as u64;
+        if samples_at_open > clock_limit {
+            return Err(REPLAY_CLOCK_ERROR.into());
+        }
         Ok(Self {
             reader: BufReader::new(file),
             info,
+            clock_limit,
             format,
-            samples_at_open: metadata.len() / format.bytes_per_sample() as u64,
+            samples_at_open,
             next_index: 0,
             failure: None,
             raw: vec![0; BLOCK_SAMPLES * format.bytes_per_sample()],
@@ -280,8 +308,12 @@ impl IqSource for FileSource {
                 return Ok(None);
             };
             let width = self.format.bytes_per_sample();
-            let mut samples = Vec::with_capacity(count / width);
-            for bytes in self.raw[..count].chunks_exact(width) {
+            // A file can grow across the UTC boundary after open. Validate the
+            // in-range pairs first so an earlier sample fault still wins.
+            let complete = count / width;
+            let allowed = (self.clock_limit - self.next_index).min(complete as u64) as usize;
+            let mut samples = Vec::with_capacity(allowed);
+            for bytes in self.raw[..count].chunks_exact(width).take(allowed) {
                 match self.format.decode(bytes) {
                     Ok(value) => samples.push(value),
                     Err(error) => {
@@ -289,6 +321,9 @@ impl IqSource for FileSource {
                         break;
                     }
                 }
+            }
+            if self.failure.is_none() && allowed < complete {
+                self.failure = Some(REPLAY_CLOCK_ERROR.into());
             }
             if self.failure.is_none() && count < self.raw.len() {
                 // A short fill reached EOF. Growth since open is allowed.
@@ -845,6 +880,112 @@ mod tests {
         }
         assert!(validate_rate(240_000).is_ok());
         assert!(validate_rate(2_048_000).is_ok());
+    }
+
+    #[test]
+    fn replay_clock_checks_the_last_sample_and_files_that_grow() {
+        let info = SourceInfo {
+            rate_hz: 12_000,
+            start_utc: datetime!(9999-12-31 23:59:59 UTC),
+            ..info()
+        };
+        for (format, bytes) in [(FileFormat::S16le, 4), (FileFormat::Cf32le, 8)] {
+            let file = write_file(&vec![0; 12_000 * bytes]);
+            let mut source = FileSource::open(file.path(), format, info).unwrap();
+            let block = source.read_block(&Cancel::default()).unwrap().unwrap();
+            assert_eq!(block.samples.len(), 12_000);
+            assert!(source.read_block(&Cancel::default()).unwrap().is_none());
+            file.as_file().set_len((12_001 * bytes) as u64).unwrap();
+            assert!(FileSource::open(file.path(), format, info).is_err());
+            assert!(source.read_block(&Cancel::default()).is_err());
+        }
+    }
+
+    #[test]
+    fn replay_clock_growth_keeps_the_last_in_range_samples_before_the_error() {
+        for (format, width) in [(FileFormat::S16le, 4), (FileFormat::Cf32le, 8)] {
+            for (rate_hz, start_utc, length) in [
+                (12_000, datetime!(9999-12-31 23:59:45 UTC), 180_000),
+                (12_050, datetime!(9999-12-31 23:59:59.5 UTC), 6_025),
+                (3_200_000, datetime!(9999-12-31 23:59:59.999999687 UTC), 2),
+                (3_200_000, datetime!(9999-12-31 23:59:59.999999688 UTC), 1),
+            ] {
+                let info = SourceInfo {
+                    rate_hz,
+                    start_utc,
+                    ..info()
+                };
+                let file = write_file(&vec![0; length * width]);
+                let mut source = FileSource::open(file.path(), format, info).unwrap();
+                let cancel = Cancel::new();
+                let mut received = 0;
+                if length > BLOCK_SAMPLES {
+                    let first = source.read_block(&cancel).unwrap().unwrap();
+                    assert_eq!(first.first_index, 0);
+                    received += first.samples.len();
+                    source.set_interactive(true);
+                }
+                file.as_file()
+                    .set_len(((length + 1) * width) as u64)
+                    .unwrap();
+                assert!(FileSource::open(file.path(), format, info).is_err());
+                while received < length {
+                    let block = source.read_block(&cancel).unwrap().unwrap();
+                    assert_eq!(block.first_index, received as u64);
+                    assert!(!block.samples.is_empty());
+                    received += block.samples.len();
+                }
+                assert_eq!(received, length);
+                for interactive in [false, true] {
+                    source.set_interactive(interactive);
+                    let err = source.read_block(&cancel).unwrap_err();
+                    assert_eq!(err.to_string(), REPLAY_CLOCK_ERROR);
+                }
+                cancel.cancel();
+                assert!(source.read_block(&cancel).unwrap().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn replay_clock_preserves_earlier_sample_and_partial_pair_errors() {
+        let info = SourceInfo {
+            rate_hz: 12_000,
+            start_utc: datetime!(9999-12-31 23:59:59.9999 UTC),
+            ..info()
+        };
+        let cancel = Cancel::new();
+        for (second, length, expected) in [
+            (f32::NAN, 24, "nonfinite IQ sample"),
+            (0.0, 17, "trailing partial IQ sample"),
+        ] {
+            let file = write_file(&[0.0, 0.0, second, 0.0].map(f32::to_le_bytes).concat());
+            let mut source = FileSource::open(file.path(), FileFormat::Cf32le, info).unwrap();
+            file.as_file().set_len(length).unwrap();
+            let block = source.read_block(&cancel).unwrap().unwrap();
+            assert_eq!(block.samples.len(), if second.is_nan() { 1 } else { 2 });
+            let error = source.read_block(&cancel).unwrap_err();
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn replay_clock_uses_utc_before_advancing_the_recording() {
+        let file = write_file(&vec![0; 24_000 * 4]);
+        let mut info = SourceInfo {
+            rate_hz: 12_000,
+            start_utc: datetime!(9999-12-31 23:59:59 +08:00),
+            ..info()
+        };
+        let source = FileSource::open(file.path(), FileFormat::S16le, info).unwrap();
+        assert_eq!(source.info().start_utc.offset(), time::UtcOffset::UTC);
+        assert_eq!(source.info().start_utc, datetime!(9999-12-31 15:59:59 UTC));
+        info.start_utc = datetime!(9999-12-31 23:59:59 -08:00);
+        assert!(FileSource::open(file.path(), FileFormat::S16le, info).is_err());
+        info.start_utc = datetime!(0000-01-01 00:00 +01:00);
+        assert!(FileSource::open(file.path(), FileFormat::S16le, info).is_err());
+        info.start_utc = datetime!(0000-01-01 01:00 +01:00);
+        assert!(FileSource::open(file.path(), FileFormat::S16le, info).is_ok());
     }
 
     #[test]

@@ -295,7 +295,7 @@ impl Source {
                 if path.as_os_str().is_empty() {
                     return Err("IQ file path must be nonempty".into());
                 }
-                OffsetDateTime::parse(start_utc, &Rfc3339)?;
+                crate::source::replay_utc(OffsetDateTime::parse(start_utc, &Rfc3339)?)?;
             }
             Self::WebSdr { extra_slices, .. } => {
                 self.kiwi_config()?;
@@ -867,6 +867,40 @@ mod tests {
                 .to_string()
                 .contains("not a regular config file")
         );
+    }
+
+    #[test]
+    fn replay_clock_checks_utc_year_during_plan_validation() {
+        let example = include_str!("../../../examples/m1-file.yaml");
+        for (start, valid) in [
+            ("0000-01-01T00:59:59.999999999+01:00", false),
+            ("0000-01-01T01:00:00+01:00", true),
+            ("9999-12-31T22:59:59.999999999-01:00", true),
+            ("9999-12-31T23:00:00-01:00", false),
+        ] {
+            let yaml = example.replace("2026-12-04T12:00:00Z", start);
+            let config: Config = serde_saphyr::from_str(&yaml).unwrap();
+            assert_eq!(parse_config(&yaml).is_ok(), valid, "{start}");
+            assert_eq!(validate(&config, false).is_ok(), valid, "{start}");
+            assert_eq!(validate_desktop(&config).is_ok(), valid, "{start}");
+        }
+    }
+
+    #[test]
+    fn replay_clock_checks_the_configured_loopback_sample_count() {
+        let mut config = parse_config(include_str!("../../../examples/m1-file.yaml")).unwrap();
+        for samples in [1, 2] {
+            config.source = Source::Driver {
+                driver: "loopback".into(),
+                rate: 240_000,
+                freq_hz: 14_050_000,
+                settings: DriverSettings(serde_json::json!({
+                    "samples": samples, "i": 0.0, "q": 0.0,
+                    "start_utc": "9999-12-31T23:59:59.999999999Z",
+                })),
+            };
+            assert_eq!(validate(&config, false).is_ok(), samples == 1);
+        }
     }
 
     #[test]
