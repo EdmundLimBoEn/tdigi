@@ -108,16 +108,33 @@ pub enum TransmitPtt {
         #[serde(default = "default_flrig_address")]
         address: String,
     },
+    #[serde(deserialize_with = "deserialize_empty_variant")]
     Ic7760,
+    #[serde(deserialize_with = "deserialize_empty_variant")]
     Ic705,
+    #[serde(deserialize_with = "deserialize_empty_variant")]
     Openhpsdr,
+    #[serde(deserialize_with = "deserialize_empty_variant")]
     Tci,
+    #[serde(deserialize_with = "deserialize_empty_variant")]
     Smartsdr,
     Serial {
         port: String,
         line: SerialPttLine,
     },
+    #[serde(deserialize_with = "deserialize_empty_variant")]
     Vox,
+}
+
+// Serde discards extra fields on internally tagged unit variants even with deny_unknown_fields.
+fn deserialize_empty_variant<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+
+    Empty::deserialize(deserializer).map(|_| ())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -546,8 +563,12 @@ impl Settings {
         #[derive(Deserialize)]
         #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
         enum SliceLayout {
-            BandPreset { meters: u16 },
+            BandPreset {
+                meters: u16,
+            },
+            #[serde(deserialize_with = "deserialize_empty_variant")]
             YamlImport,
+            #[serde(deserialize_with = "deserialize_empty_variant")]
             UserEdit,
         }
         #[derive(Deserialize)]
@@ -1502,6 +1523,61 @@ mod tests {
         assert!(settings.normalize_validate().is_err());
     }
 
+    fn unit_ptt_kinds() -> [(&'static str, TransmitPtt); 6] {
+        [
+            ("ic7760", TransmitPtt::Ic7760),
+            ("ic705", TransmitPtt::Ic705),
+            ("openhpsdr", TransmitPtt::Openhpsdr),
+            ("tci", TransmitPtt::Tci),
+            ("smartsdr", TransmitPtt::Smartsdr),
+            ("vox", TransmitPtt::Vox),
+        ]
+    }
+
+    #[test]
+    fn ptt_unit_variants_reject_stray_fields() {
+        for (kind, ptt) in unit_ptt_kinds() {
+            let yaml = format!("version: 1\nswl: true\ntransmit:\n  ptt:\n    kind: {kind}\n");
+            let settings = Settings::parse(&yaml).unwrap();
+            assert_eq!(settings.transmit.ptt, Some(ptt));
+            assert_eq!(
+                Settings::parse(&encoded(&settings)).unwrap().transmit,
+                settings.transmit
+            );
+            assert!(
+                Settings::parse(&format!("{yaml}    port: fixture\n")).is_err(),
+                "{kind} accepted a stray port"
+            );
+        }
+    }
+
+    #[test]
+    fn ptt_unit_variants_remain_strict_in_desktop_json() {
+        use serde_json::json;
+        for (kind, expected) in unit_ptt_kinds() {
+            let payload = json!({
+                "version": 1,
+                "swl": true,
+                "transmit": { "ptt": { "kind": kind } }
+            });
+            let settings = serde_json::from_value::<Settings>(payload).unwrap();
+            assert_eq!(settings.transmit.ptt, Some(expected));
+            let mut draft = serde_json::to_value(&settings).unwrap();
+            assert_eq!(draft["transmit"]["ptt"], json!({ "kind": kind }));
+            assert_eq!(
+                serde_json::from_value::<Settings>(draft.clone())
+                    .unwrap()
+                    .transmit,
+                settings.transmit
+            );
+            draft["transmit"]["ptt"]["port"] = json!("fixture");
+            assert!(
+                serde_json::from_value::<Settings>(draft).is_err(),
+                "{kind} accepted an unused port"
+            );
+        }
+    }
+
     #[test]
     fn version_probe_is_strict_and_bad_documents_do_not_load() {
         let valid = "version: 1\nswl: true\n";
@@ -1724,6 +1800,28 @@ slices: [{name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}]
                 .as_ref(),
             Some(&fallback)
         );
+    }
+
+    #[test]
+    fn legacy_slice_layout_unit_variants_reject_stray_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("last-receiver.json");
+        let config = config::parse_config(REPLAY_YAML).unwrap();
+        for version in [1, 2] {
+            for kind in ["yaml_import", "user_edit"] {
+                let mut saved = serde_json::json!({
+                    "version": version, "slice_layout": {"kind": kind}, "config": config
+                });
+                fs::write(&path, saved.to_string()).unwrap();
+                Settings::load_legacy_desktop(&path).unwrap();
+                saved["slice_layout"]["meters"] = serde_json::json!(40);
+                fs::write(&path, saved.to_string()).unwrap();
+                assert!(
+                    Settings::load_legacy_desktop(&path).is_err(),
+                    "v{version} {kind} accepted stray meters"
+                );
+            }
+        }
     }
 
     #[test]
