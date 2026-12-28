@@ -82,6 +82,15 @@ are recorded per change. GitHub checks can have different results.
 | [#244](https://github.com/EdmundLimBoEn/tdigi/pull/244) | [`fa2fbc182789961af442439f5ab49afaf568705c`](https://github.com/EdmundLimBoEn/tdigi/commit/fa2fbc182789961af442439f5ab49afaf568705c) | 689¹ | 90 | Checked radio discovery with and without SoapySDR, including empty plugin directories, virtual device scan and explicit probing. |
 | [#212](https://github.com/EdmundLimBoEn/tdigi/pull/212) | [`1cdd0fcb2c8a8e8dcef4970afd5d64479dadff07`](https://github.com/EdmundLimBoEn/tdigi/commit/1cdd0fcb2c8a8e8dcef4970afd5d64479dadff07) | 689¹ | 90 | Nine CLI unit checks and seven replay tests passed, including jt9 confidence, JS8 speed, assembly and rejection of invalid checksums. |
 | [#298](https://github.com/EdmundLimBoEn/tdigi/pull/298) | [`7c9b884e357899a52f9cd1c980dffbd729ad9d4d`](https://github.com/EdmundLimBoEn/tdigi/commit/7c9b884e357899a52f9cd1c980dffbd729ad9d4d) | 686¹ | 90 | The PowerShell report check passed 11 scenarios plus real Linux desktop reports from a successful and a failed replay. The Windows root cause is still unconfirmed. |
+| [#230](https://github.com/EdmundLimBoEn/tdigi/pull/230) | [`c0c9437427380de5d04a765fb4303d24afc01089`](https://github.com/EdmundLimBoEn/tdigi/commit/c0c9437427380de5d04a765fb4303d24afc01089) | 686² | 90 | All eight offline AppImage source tests passed, including transient 503s, API throttling, pinned metadata, incomplete inputs and stale output. |
+| [#243](https://github.com/EdmundLimBoEn/tdigi/pull/243) | [`e4dfb11c1c17bba497189c66a1d5f62acb916bff`](https://github.com/EdmundLimBoEn/tdigi/commit/e4dfb11c1c17bba497189c66a1d5f62acb916bff) | 688¹ | 90 | Nine CLI checks and six replays passed, including two copies of one FT4 message on different slices and the signed RF offset cases. |
+| [#55](https://github.com/EdmundLimBoEn/tdigi/pull/55) | [`15e6341ae5582e36b0e1f5d73a63b5ec23ff27e7`](https://github.com/EdmundLimBoEn/tdigi/commit/15e6341ae5582e36b0e1f5d73a63b5ec23ff27e7) | 690¹ | 90 | Verified the optional WSJT-X output with a loopback listener, including a combined FT4 and FT8 replay through jt9. |
+| [#299](https://github.com/EdmundLimBoEn/tdigi/pull/299) | [`2498704e8b1fd128d701509e43ebce6e16975676`](https://github.com/EdmundLimBoEn/tdigi/commit/2498704e8b1fd128d701509e43ebce6e16975676) | 688¹ | 90 | Fifty repetitions of both startup regressions and 80 CLI trials passed. Stop prevented later tuning, released known streams and preserved errors on genuine rejections. |
+| [#249](https://github.com/EdmundLimBoEn/tdigi/pull/249) | [`d303c175edf2b0d9c34b784a33432ebe87850ed5`](https://github.com/EdmundLimBoEn/tdigi/commit/d303c175edf2b0d9c34b784a33432ebe87850ed5) | 687¹ | 90 | Nine CLI and five replay tests passed. CQ matching follows JS8 classification and checks the leading token for FT8 and FT4. |
+| [#160](https://github.com/EdmundLimBoEn/tdigi/pull/160) | [`04158d5002bdab4c938c410732144375d9222624`](https://github.com/EdmundLimBoEn/tdigi/commit/04158d5002bdab4c938c410732144375d9222624) | 691² | 90 | Live loopback and long CW replays stopped on closed pipes. All nine pause, drain, close and stop cases passed. One Ctrl+C freed full stdout and stderr without a reader drain. |
+| [#251](https://github.com/EdmundLimBoEn/tdigi/pull/251) | [`cfd497293679a3e0e7cab6057e52d8dd607deb89`](https://github.com/EdmundLimBoEn/tdigi/commit/cfd497293679a3e0e7cab6057e52d8dd607deb89) | 690¹ | 90 | Eleven CLI checks and six replay tests passed, including first-heard state across slices, portable calls, complete JS8 senders and text that looks like a grid. |
+| [#300](https://github.com/EdmundLimBoEn/tdigi/pull/300) | [`7ba585151ff2297e093faccdc67757ecfdcb1fc0`](https://github.com/EdmundLimBoEn/tdigi/commit/7ba585151ff2297e093faccdc67757ecfdcb1fc0) | 687¹ | 90 | 12 driver tests, 70 changed blocks rejected and 60 controls delivered. Live-rate loopback delivered 192,000 audio samples and 768,000 IQ samples. |
+| [#191](https://github.com/EdmundLimBoEn/tdigi/pull/191) | [`7a3648b3b2fb6fa56711f6e2fbfaab290294df85`](https://github.com/EdmundLimBoEn/tdigi/commit/7a3648b3b2fb6fa56711f6e2fbfaab290294df85) | 701² | 90 | 22 CLI unit tests and a loopback receiver failure with the reporting terminal blocked. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -166,9 +175,11 @@ The refreshed [Arch job for #146](https://github.com/EdmundLimBoEn/tdigi/actions
 failed as KDE returned HTTP 403 for the Qt WebSockets repository. The
 independent packaging change in #226 covers that source path. The
 [Arch job for #264](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52214071686/job/161464472574)
-and [#190](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52215157097/job/161467952300)
+[#190](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52215157097/job/161467952300)
+and [#119](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52218379922/job/161478257116)
 also hit the KDE 403. With #226 the restore test verified the pinned archive digest. A cold build still needs KDE. The [AppImage job for #154](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52213883625/job/161463864758)
-hit an HTTP 503 in the runtime package downloader. #230 covers that step.
+and [#101](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52217642214/job/161475889368)
+hit HTTP 503 in the runtime package downloader. #230 covers that step.
 
 The [Windows job for #220](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52211580828/job/161456517398)
 passed the standalone decoder checks. The installed desktop smoke then
@@ -808,13 +819,23 @@ cases, two LSB frequencies decoded by `jt9` and all 75 ALSA loss trials.
   the slices after a read crosses a retune. Check for the absence of a
   segment when dating the first USB packet after the #180 change.
 
-The SmartSDR changes at `2498704e8b1fd128d701509e43ebce6e16975676`
+The SmartSDR changes in #299 and #300 at `2498704e8b1fd128d701509e43ebce6e16975676`
 and `7ba585151ff2297e093faccdc67757ecfdcb1fc0` applied cleanly together.
 The local combined build at `c3417bdc57a2dbff8fba6d032900d4cdd3b92e68`
 passed all 14 SmartSDR tests, 50 pairs of startup cancellation checks,
 60 queued tuning checks, 80 CLI stop and error cases, 130 packet timing
 cases and the same 7,500 packets of uninterrupted audio and IQ as the
 standalone status change. The simulator supplied both control and data.
+
+The TCI Stop and clock changes (#293 and #296) applied with the local
+CAT receive check at `74de524fb5bbcf5e46e692044c9dfc1e3e01a9ca`
+and mode validation at `f2ea97814af7906f608d0807b2cc057c075924bb`.
+The local combined build at `78ab9399305888da6d224cbff6f713d2d8ac3827`
+passed 17 driver and slot tests, two CLI tests, formatting and strict
+Clippy for core and CLI. The loopback peer observed all 100 CAT checks,
+50 modulation cases, 60 clean stops and 40 expected failures. Keep the
+mode validation before opening the socket and the receive check before
+each write. State can still change between a reply and a command.
 
 Each PR starts on main. The combined tests above overlap and pin specific
 revisions. The [per-PR table](#review-queue) records the independent
@@ -3777,8 +3798,12 @@ An earlier pass does not cover later changes to main.
 
 - **28 Dec, CLI and desktop.** #64 and #202 exercised virtual ALSA input and output IDs. #99 checked offline plan previews, including the dynamic dial for TCI and native CI-V. #281 now recognizes a TCI session even when the desktop identifies the source as a generic driver. #119 tested 18 WAV export cases, including a recording shorter than the filter tail. #101 checked startup with a FIFO and no writer. The [table](#current-checks) links the exact tested heads.
 - **28 Dec, WS recovery.** [#297](https://github.com/EdmundLimBoEn/tdigi/pull/297) restored both interrupted downloads after a simulated mirror outage. On main the delayed retry discarded prefixes of 41.5% and 69%. Three invalid responses stayed out of the cache. Its five Python tests and five real curl trials passed. The combined tree `1b0b9a5dc66276324e861e06082e2acaea341d94` with #290 at `6f7f17eee0d40b1da8c3b9699643b8224673cfee` passed six Python tests and the same curl trials.
-- **28 Dec, SmartSDR startup.** Cancelling the receiver during a mode change on main still let it retune, reassign DAX and request a new stream. A stalled reply took the full three seconds. On Linux, Ctrl+C during any of four setup cases instead returned an interrupted system call. Local candidate `2498704e8b1fd128d701509e43ebce6e16975676` passed 50 repetitions of both driver regressions, 40 CLI interruptions during setup, 20 stops after setup and 20 command rejection controls. The simulated radio saw removal of allocated streams and no further tuning after Stop.
-- **28 Dec, SmartSDR status.** With a control update arriving during a blocked UDP read, main returned a block for all 21 changes affecting the selected receiver. Candidate `7ba585151ff2297e093faccdc67757ecfdcb1fc0` stopped on all 70 changes to the selected tuning or routing and delivered all 60 controls, including changes to a different receiver. The loopback fixture covered both DAX audio and IQ. Four seconds of audio at 48 kHz delivered 192,000 samples and four seconds of IQ at 192 ksps delivered 768,000 samples with no gaps.
+- **28 Dec, SmartSDR startup.** Cancelling the receiver during a mode change on main still let it retune, reassign DAX and request a new stream. A stalled reply took the full three seconds. On Linux, Ctrl+C during any of four setup cases instead returned an interrupted system call. [#299](https://github.com/EdmundLimBoEn/tdigi/pull/299) at `2498704e8b1fd128d701509e43ebce6e16975676` passed 50 repetitions of both driver regressions, 40 CLI interruptions during setup, 20 stops after setup and 20 command rejection controls. The simulated radio saw removal of allocated streams and no further tuning after Stop.
+- **28 Dec, SmartSDR status.** With a control update arriving during a blocked UDP read, main returned a block for all 21 changes affecting the selected receiver. [#300](https://github.com/EdmundLimBoEn/tdigi/pull/300) at `7ba585151ff2297e093faccdc67757ecfdcb1fc0` stopped on all 70 changes to the selected tuning or routing and delivered all 60 controls, including changes to a different receiver. The loopback fixture covered both DAX audio and IQ. Four seconds of audio at 48 kHz delivered 192,000 samples and four seconds of IQ at 192 ksps delivered 768,000 samples with no gaps.
+
+- **28 Dec, terminal shutdown.** #160 at `04158d5002bdab4c938c410732144375d9222624` handled a closed output pipe, a stopped reader and a real write error from `/dev/full`. With both pipes held full, one Ctrl+C stopped the process before either pipe drained. #191 at `7a3648b3b2fb6fa56711f6e2fbfaab290294df85` returned the failure status when a loopback receiver rejected the connection with stderr full. The tests sent no public reports.
+- **28 Dec, TCI CAT.** Main changed the dial while the simulated transceiver was keyed. A separate case changed the dial before rejecting a mistyped mode. The local receive check at `74de524fb5bbcf5e46e692044c9dfc1e3e01a9ca` passed 100 trials including a transition to transmit between writes, missing or malformed replies, healthy changes and active read-only queries. With `f2ea97814af7906f608d0807b2cc057c075924bb` the invalid frequency and mode combination made no connection. The 50 mode trials also accepted mixed case.
+- **28 Dec, helper cancellation.** The refresh of #70 initially failed when two CLI tests both registered the process-wide interrupt handler. Exercising the receive path with an independent cancellation token for each test fixed that collision at `b86e4aeafbf23e7d2ada4e4e82cdc1e87c521eb0`. Eighteen real CLI interruptions during helper probes and startup left no helper or temporary recording behind.
 
 ## Next
 
