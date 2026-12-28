@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { waterfallStep } from "../ui/spectrum.js";
 import { Feed } from "../ui/feed.js";
-import { bandFor, configuredSlices, displayPlan } from "../ui/modes.js";
+import { bandFor, canSelectBand, configuredSlices, displayPlan } from "../ui/modes.js";
 
 const read = path => readFileSync(new URL(path, import.meta.url), "utf8");
 const paletteTokens = source => Object.fromEntries(
@@ -129,6 +129,18 @@ feed.render([{ ...record, sequence: 4, message: "K1ABC <W9XYZ> RR73; CQ TEST" }]
 assert(ft8.body.children[0].classList.has("own"));
 assert.deepEqual(configuredSlices(state).map(slice => slice.dialHz), [14074000, 14080000]);
 assert.equal(bandFor([{ meters: 20, lowHz: 14000000, highHz: 14350000 }], 14074000).meters, 20);
+
+const fixedRadio = { phase: "running", requested: { source: "usbIq", live: true }, listen: { tuningCapability: "fixed" } };
+assert.equal(canSelectBand(fixedRadio), false);
+for (const phase of ["idle", "failed", "starting", "stopping"]) {
+  assert.equal(canSelectBand({ ...fixedRadio, phase }), true);
+}
+for (const tuningCapability of ["verified", "requestedOnly"]) {
+  assert.equal(canSelectBand({ ...fixedRadio, listen: { tuningCapability } }), true);
+}
+assert.equal(canSelectBand({ phase: "running", requested: { source: "webSdr" }, kiwiSlices: { 0: {} } }), false);
+assert.equal(canSelectBand({ phase: "idle", requested: { source: "file" } }), false);
+assert.equal(canSelectBand(null), false);
 feed.render([], { ...state, sessionRequested: { ...state.sessionRequested, slices: state.sessionRequested.slices.slice(0, 1) } });
 assert.equal(ft4.pane.dataset.slices, "");
 assert.equal(ft4.pane.dataset.active, "false");

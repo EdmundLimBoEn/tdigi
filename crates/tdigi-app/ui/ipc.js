@@ -1,6 +1,6 @@
 import { KiwiSlices } from "./kiwi-slices.js";
 import { LOCATION_CONFLICT } from "./qrz.js";
-import { awardQuery, bandFor, sessionPlan, displayPlan, groupedFreq } from "./modes.js";
+import { active, awardQuery, bandFor, canSelectBand, sessionPlan, displayPlan, groupedFreq } from "./modes.js";
 import { Feed } from "./feed.js";
 import { Scope } from "./spectrum.js";
 import { ListenControls } from "./listen.js";
@@ -14,7 +14,6 @@ const text = (id, value) => {
   const node = el(id);
   if (node.textContent !== String(value)) node.textContent = value;
 };
-const active = state => ["starting", "running", "stopping"].includes(state.phase);
 let state = null, commandPending = false, pending = [], smoke = false, smokeReplay = false, smokeCloseActive = false, smokeSent = false;
 let heartbeats = [], records = [], recordWatermark = 0;
 let smokeBand = false;
@@ -183,7 +182,10 @@ async function flushBand() {
   if (queuedBand == null || commandPending || state?.retuning || drawer.busy || ["starting", "stopping"].includes(state?.phase)) return;
   const meters = queuedBand;
   queuedBand = null;
-  if (state?.requested?.source === "file" || state?.requested?.live === false || !state?.requested) return;
+  if (!canSelectBand(state)) {
+    updateControls();
+    return;
+  }
   inFlightBand = meters;
   await runCommand("select_band", { meters, expectedRevision: state.configRevision });
   if (!state.retuning && inFlightBand === meters) inFlightBand = null;
@@ -195,8 +197,9 @@ function updateControls() {
   el("start").disabled = !state?.requested || receiving || commandPending || drawer.busy;
   el("stop").disabled = !receiving || state.phase === "stopping" || commandPending;
   drawer.updateControls(Boolean(receiving), commandPending);
+  const bandsDisabled = drawer.busy || !canSelectBand(state);
   for (const button of el("bands").children) {
-    button.disabled = !state?.requested || state.requested.source === "file" || state.requested.live === false || drawer.busy || (active(state) && Object.keys(state.kiwiSlices ?? {}).length > 0);
+    button.disabled = bandsDisabled;
     const pending = Number(button.dataset.meters) === (queuedBand ?? inFlightBand);
     button.classList.toggle("pending", pending);
     button.setAttribute("aria-busy", String(pending));
