@@ -8,7 +8,7 @@ use std::{
 };
 use tdigi_core::{
     adif,
-    awards::{AwardStatus, AwardStore, Qso},
+    awards::{AwardStatus, AwardStore},
     dxcc::{CountryFile, Entity},
 };
 
@@ -111,12 +111,6 @@ impl AwardService {
             .map_err(|_| STORE_ERROR)?
             .update_store(|store, path| store.remove_source_and_save(path, "qrz"))
             .map_err(|_| STORE_ERROR)
-    }
-
-    #[allow(dead_code)]
-    pub fn parse_records(&self, input: &str) -> Result<Vec<adif::AdifRecord>, &'static str> {
-        let data = self.inner.lock().map_err(|_| STORE_ERROR)?;
-        adif::parse_records(input, &data.countries).map_err(|_| ADIF_ERROR)
     }
 }
 
@@ -429,7 +423,7 @@ mod extra_tests {
     fn extras_require_evidence_and_stop_claiming_novelty_for_incomplete_logs() {
         let countries = CountryFile::bundled();
         let mut store = AwardStore::default();
-        let mut qso = Qso {
+        let mut qso = tdigi_core::awards::Qso {
             call: "W1AW".into(),
             date: "20261209".into(),
             time: "1234".into(),

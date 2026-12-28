@@ -1,3 +1,4 @@
+#[path = "support/replay.rs"]
 mod support;
 
 use std::{
@@ -208,7 +209,7 @@ fn replay_expected_messages() {
         .unwrap();
     let fixture_dir = temp.path().join("demo-iq");
     fs::create_dir(&fixture_dir).unwrap();
-    let iq = support::fixture(&fixture_dir);
+    let iq = support::fixture(&fixture_dir, false);
     let jt9 = support::executable("TDIGI_JT9", "jt9");
     support::export_fixture(&iq);
 
@@ -286,7 +287,7 @@ fn listening_preserves_combined_replay_and_isolates_a_stalled_monitor() {
         spectrum::ScopeView,
     };
     let temp = tempfile::tempdir().unwrap();
-    let iq = support::combined_fixture(temp.path());
+    let iq = support::fixture(temp.path(), true);
     let jt9 = support::executable("TDIGI_JT9", "jt9");
     let info = SourceInfo {
         rate_hz: RATE,
@@ -425,7 +426,7 @@ fn combined_replay_exact_messages() {
     let temp = tempfile::tempdir().unwrap();
     let fixture_dir = temp.path().join("demo-iq");
     fs::create_dir(&fixture_dir).unwrap();
-    let iq = support::combined_fixture(&fixture_dir);
+    let iq = support::fixture(&fixture_dir, true);
     support::export_combined_fixture(&iq);
     let jt9 = support::executable("TDIGI_JT9", "jt9");
     let config_dir = temp.path().join("examples");
@@ -610,7 +611,7 @@ fn listen_cpu_budget() {
     .parse()
     .unwrap();
     let temp = tempfile::tempdir().unwrap();
-    let file = support::combined_fixture(temp.path());
+    let file = support::fixture(temp.path(), true);
     let jt9 = support::executable("TDIGI_JT9", "jt9");
     let rate_hz = std::env::var("TDIGI_BUDGET_RATE")
         .ok()

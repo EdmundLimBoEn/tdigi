@@ -1,4 +1,4 @@
-#[allow(dead_code)]
+#[path = "support/tool.rs"]
 mod support;
 
 use std::io::Cursor;
