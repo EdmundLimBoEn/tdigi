@@ -119,6 +119,14 @@ pub fn native_model(source: &Source) -> Option<crate::radio::native::Model> {
     Some(settings(source).ok()?.native?.model)
 }
 
+pub(crate) fn tracks_iq_dial(source: &Source) -> bool {
+    matches!(source, Source::Driver { driver, .. } if driver == DRIVER.manifest.id)
+        && settings(source).is_ok_and(|s| {
+            s.channel == Channel::Iq
+                && (s.rigctld.is_some() || s.flrig.is_some() || s.native.is_some())
+        })
+}
+
 pub fn is_af(source: &Source) -> bool {
     matches!(source, Source::Driver { driver, .. } if driver == DRIVER.manifest.id)
         && settings(source).is_ok_and(|s| s.channel != Channel::Iq)
@@ -626,8 +634,7 @@ mod capture {
                 });
                 assert_eq!(peak, Some(if swap { 14072500.0 } else { 14075500.0 }));
                 for lower in [false, true] {
-                    let mut slice = UsbSlice::new(48000, 0).unwrap();
-                    slice.select_sideband(lower, 0).unwrap();
+                    let mut slice = UsbSlice::for_sideband(48000, 0, lower).unwrap();
                     let audio = slice.push(&block).unwrap().unwrap();
                     let measured = &audio.mono[500..];
                     let power = measured.iter().map(|x| x * x).sum::<f32>() / measured.len() as f32;

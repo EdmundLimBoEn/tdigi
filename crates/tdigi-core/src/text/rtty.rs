@@ -134,25 +134,33 @@ mod tests {
     const RATE: u32 = 24000;
     const OFFSET: i64 = 7000;
 
-    struct Fixture(Vec<Complex32>, usize, u32);
+    struct Fixture {
+        samples: Vec<Complex32>,
+        index: usize,
+        rate: u32,
+        lower: bool,
+    }
     impl IqSource for Fixture {
         fn info(&self) -> SourceInfo {
             SourceInfo {
-                rate_hz: self.2,
+                rate_hz: self.rate,
                 rf_center_hz: 14_076_000,
                 start_utc: datetime!(2026-12-04 12:00 UTC),
             }
         }
+        fn lower_sideband(&self) -> bool {
+            self.lower
+        }
         fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
-            if self.1 == self.0.len() {
+            if self.index == self.samples.len() {
                 return Ok(None);
             }
-            let end = (self.1 + 1637).min(self.0.len());
+            let end = (self.index + 1637).min(self.samples.len());
             let block = IqBlock {
-                first_index: self.1 as u64,
-                samples: self.0[self.1..end].to_vec(),
+                first_index: self.index as u64,
+                samples: self.samples[self.index..end].to_vec(),
             };
-            self.1 = end;
+            self.index = end;
             Ok(Some(block))
         }
     }
@@ -221,6 +229,15 @@ mod tests {
     }
 
     fn replay_at(rate: u32, offset: i64, samples: Vec<Complex32>) -> String {
+        replay_sideband(rate, offset, samples, false).unwrap()
+    }
+
+    fn replay_sideband(
+        rate: u32,
+        offset: i64,
+        samples: Vec<Complex32>,
+        lower: bool,
+    ) -> Result<String> {
         let slice = Slice {
             name: "rtty".into(),
             mode: Mode::Rtty,
@@ -228,30 +245,49 @@ mod tests {
             decoder: "rtty".into(),
         };
         let session = Session::new_multi(
-            Box::new(Fixture(samples, 0, rate)),
+            Box::new(Fixture {
+                samples,
+                index: 0,
+                rate,
+                lower,
+            }),
             &[slice],
             Path::new("unused"),
-        )
-        .unwrap();
+        )?;
         let start = std::time::Instant::now();
         let mut text = String::new();
-        session
-            .run_received(
-                &Cancel::new(),
-                |record| {
-                    let ReceiveRecord::Text(record) = record else {
-                        panic!("not text")
-                    };
-                    assert_eq!(record.slice, "rtty");
-                    assert_eq!(record.event.audio_hz, 1500);
-                    text.push_str(&record.event.text);
-                },
-                |_| {},
-                None,
-            )
-            .unwrap();
+        session.run_received(
+            &Cancel::new(),
+            |record| {
+                let ReceiveRecord::Text(record) = record else {
+                    panic!("not text")
+                };
+                assert_eq!(record.slice, "rtty");
+                assert_eq!(record.lower_sideband, lower);
+                assert_eq!(record.dial_hz, 14_076_000 + offset);
+                assert_eq!(record.event.audio_hz, 1500);
+                text.push_str(&record.event.text);
+            },
+            |_| {},
+            None,
+        )?;
         eprintln!("RTTY replay: {:.2?} {text:?}", start.elapsed());
-        text
+        Ok(text)
+    }
+
+    #[test]
+    fn stereo_iq_recovers_lower_sideband_near_the_positive_nyquist_edge() {
+        // Mirror an upper-sideband signal at -22 kHz to obtain LSB at +22 kHz.
+        let iq = signal_at(48_000, -22_000, "CQ TEST 73", 45.45, 170.0, false);
+        let mirrored = iq.iter().map(|z| z.conj()).collect();
+        assert_eq!(
+            replay_sideband(48_000, 22_000, mirrored, true).unwrap(),
+            "CQ TEST 73"
+        );
+        assert_eq!(replay_at(48_000, -22_000, iq), "CQ TEST 73");
+        for (offset, lower) in [(22_000, false), (-22_000, true), (i64::MIN, true)] {
+            assert!(replay_sideband(48_000, offset, Vec::new(), lower).is_err());
+        }
     }
 
     #[test]
