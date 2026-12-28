@@ -6,13 +6,14 @@ use crate::{
     Cancel, Result, Session, SessionStats,
     config::{Slice, Source, validate_slices},
     decoder::{Depth, Mode},
-    session::{ReceiveRecord, RfContext, SessionEvent},
+    session::{ReceiveRecord, RfContext, SessionEvent, SlicePhase},
     source::{IqSource, SourceInfo},
     spectrum::BINS,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
+    net::IpAddr,
     path::Path,
     sync::{Arc, Mutex, mpsc},
     thread,
@@ -109,6 +110,38 @@ pub enum MultiKiwiEvent {
     },
 }
 
+// System resolvers also accept the legacy one- to four-part IPv4 notation.
+// Only the sharing check needs these aliases. Never rewrite a connection URL.
+fn legacy_ipv4(host: &str) -> Option<std::net::Ipv4Addr> {
+    fn number(field: &str) -> Option<u32> {
+        if let Some(hex) = field
+            .strip_prefix("0x")
+            .or_else(|| field.strip_prefix("0X"))
+        {
+            u32::from_str_radix(hex, 16).ok()
+        } else if field.starts_with('0') {
+            u32::from_str_radix(field, 8).ok()
+        } else {
+            field.parse().ok()
+        }
+    }
+
+    // Every leading field is one octet. The last fills the remaining bits.
+    let mut fields = host.split('.');
+    let tail = number(fields.next_back()?)?;
+    let mut prefix = 0u32;
+    let mut bits = 32;
+    for field in fields {
+        if bits == 8 {
+            return None;
+        }
+        bits -= 8;
+        let byte = u8::try_from(number(field)?).ok()?;
+        prefix |= u32::from(byte) << bits;
+    }
+    (u64::from(tail) < 1u64 << bits).then(|| (prefix | tail).into())
+}
+
 impl MultiKiwiSource {
     pub fn new(plans: Vec<SlicePlan>, allow_shared_receiver: bool) -> Result<Self> {
         Self::with_primary_rate(plans, allow_shared_receiver, DEFAULT_RATE_HZ)
@@ -127,11 +160,13 @@ impl MultiKiwiSource {
             plan.receiver.url = receiver_url(&plan.receiver.url)?;
             plan.receiver.validate()?;
             let uri: tungstenite::http::Uri = plan.receiver.url.parse()?;
-            let host = uri
-                .host()
-                .unwrap_or_default()
-                .trim_end_matches('.')
-                .to_ascii_lowercase();
+            let host = uri.host().unwrap_or_default().trim_end_matches('.');
+            let host = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+                Ok(ip) => ip.to_canonical().to_string(),
+                Err(_) => {
+                    legacy_ipv4(host).map_or_else(|| host.to_ascii_lowercase(), |ip| ip.to_string())
+                }
+            };
             if hosts.contains(&host) && !allow_shared_receiver {
                 return Err("Allow multiple slots on the same receiver, or choose a different receiver address.".into());
             }
@@ -197,6 +232,18 @@ impl MultiKiwiSource {
         session_id: u64,
         decoder: &Path,
         depth: Depth,
+        consume: impl FnMut(MultiKiwiEvent),
+    ) -> Result<SessionStats> {
+        self.run_with_stability_clock(cancel, session_id, decoder, depth, Instant::now, consume)
+    }
+
+    fn run_with_stability_clock(
+        self,
+        cancel: &Cancel,
+        session_id: u64,
+        decoder: &Path,
+        depth: Depth,
+        now: impl Fn() -> Instant + Copy + Send,
         mut consume: impl FnMut(MultiKiwiEvent),
     ) -> Result<SessionStats> {
         let (tx, rx) = mpsc::sync_channel(128);
@@ -205,12 +252,14 @@ impl MultiKiwiSource {
             spectra: (0..self.plans.len()).map(|_| None).collect(),
         }));
         thread::scope(|scope| {
+            let _cancel_on_panic = crate::CancelOnPanic(cancel);
             let mut workers = Vec::new();
             for (id, plan) in self.plans.into_iter().enumerate() {
                 let tx = tx.clone();
                 let latest = latest.clone();
                 let retry = self.retry;
                 workers.push(scope.spawn(move || {
+                    let _cancel_on_panic = crate::CancelOnPanic(cancel);
                     let mut status = KiwiSliceStatus {
                         id,
                         receiver: plan.receiver.url.clone(),
@@ -233,7 +282,7 @@ impl MultiKiwiSource {
                         status.retry_in_ms = None;
                         latest.lock().unwrap().statuses.push(status.clone());
                         let attempt = cancel.child();
-                        let started = Instant::now();
+                        let mut connected_for = None;
                         let result = (|| -> Result<()> {
                             let source = KiwiIqSource::connect(plan.receiver.clone(), &attempt)?;
                             status.center_hz = source.info().rf_center_hz;
@@ -244,6 +293,7 @@ impl MultiKiwiSource {
                                 decoder,
                                 depth,
                             )?;
+                            let connected_at = now();
                             status.phase = ConnectionPhase::Connected;
                             status.error = None;
                             latest.lock().unwrap().statuses.push(status.clone());
@@ -277,6 +327,13 @@ impl MultiKiwiSource {
                                             }
                                         }
                                         SessionEvent::SliceState(mut state) => {
+                                            // Decoder workers can still be draining after
+                                            // capture stops. Count the connection only once.
+                                            if state.phase == SlicePhase::CaptureEnded {
+                                                connected_for.get_or_insert_with(|| {
+                                                    now().duration_since(connected_at)
+                                                });
+                                            }
                                             state.receiver_id = format!("kiwi{}", id + 1);
                                             state.session_id = session_id;
                                             state.rf_epoch = status.attempt;
@@ -305,21 +362,19 @@ impl MultiKiwiSource {
                         if cancel.is_cancelled() {
                             break;
                         }
-                        if started.elapsed() >= retry.stable {
+                        if connected_for.is_some_and(|elapsed| elapsed >= retry.stable) {
                             delay = retry.initial;
                         }
-                        status.phase = if result
-                            .as_ref()
-                            .err()
-                            .and_then(|e| e.downcast_ref::<KiwiKick>())
-                            .is_some_and(|kick| {
-                                matches!(kick, KiwiKick::TooBusy(_) | KiwiKick::Backoff(_))
-                            }) {
-                            ConnectionPhase::TooBusy
-                        } else {
-                            ConnectionPhase::Dropped
-                        };
-                        status.error = result.err().map(|error| error.to_string());
+                        let error = result.err();
+                        status.error = error.as_ref().map(ToString::to_string);
+                        status.phase =
+                            match error.as_ref().and_then(|e| e.downcast_ref::<KiwiKick>()) {
+                                Some(KiwiKick::IpLimit | KiwiKick::OperatorKick) => break,
+                                Some(KiwiKick::TooBusy(_) | KiwiKick::Backoff(_)) => {
+                                    ConnectionPhase::TooBusy
+                                }
+                                _ => ConnectionPhase::Dropped,
+                            };
                         status.retry_in_ms = Some(delay.as_millis() as u64);
                         latest.lock().unwrap().statuses.push(status.clone());
                         let until = Instant::now() + delay;
@@ -384,6 +439,12 @@ impl MultiKiwiSource {
             for status in statuses {
                 consume(MultiKiwiEvent::Status(status));
             }
+            // A worker only exits on cancellation or a terminal refusal.
+            if !cancel.is_cancelled() {
+                return Err(
+                    "All receivers refused access. Choose another receiver or try later.".into(),
+                );
+            }
             Ok(total)
         })
     }
@@ -427,6 +488,7 @@ fn add_stats(total: &mut SessionStats, stats: SessionStats) {
 struct Dedup(VecDeque<Seen>);
 struct Seen {
     origins: u8,
+    low_confidence: bool,
     mode: Mode,
     hz: i64,
     utc: i128,
@@ -458,6 +520,7 @@ impl Dedup {
             ),
         };
         let utc = utc.unix_timestamp_nanos();
+        let low_confidence = matches!(record, ReceiveRecord::Digital(d) if d.low_confidence);
         if let Some(old) = self.0.iter_mut().find(|old| {
             old.origins & (1 << id) == 0
                 && old.mode == mode
@@ -466,6 +529,14 @@ impl Dedup {
                 && (old.utc - utc).abs() <= tolerance
         }) {
             old.origins |= 1 << id;
+            // An incomplete JS8 message can have the same text as the
+            // completed message. Keep the confident copy as the reference.
+            if old.low_confidence && !low_confidence {
+                old.low_confidence = false;
+                old.hz = hz;
+                old.utc = utc;
+                return true;
+            }
             return false;
         }
         if self.0.len() == 4096 {
@@ -473,6 +544,7 @@ impl Dedup {
         }
         self.0.push_back(Seen {
             origins: 1 << id,
+            low_confidence,
             mode,
             hz,
             utc,
