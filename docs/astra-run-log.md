@@ -197,6 +197,9 @@ are recorded per change. GitHub checks can have different results.
 | [#108](https://github.com/EdmundLimBoEn/tdigi/pull/108) | [`16031ef5d88524e920a15bab67e8462226b6515f`](https://github.com/EdmundLimBoEn/tdigi/commit/16031ef5d88524e920a15bab67e8462226b6515f) | 686² | 90 | Both native Stop tests passed six times each with SoapySDR. They covered decoder discovery at startup and while already receiving. |
 | [#157](https://github.com/EdmundLimBoEn/tdigi/pull/157) | [`7858a418471a5f003f80b24fd5166e3dcd046b64`](https://github.com/EdmundLimBoEn/tdigi/commit/7858a418471a5f003f80b24fd5166e3dcd046b64) | 687² | 90 | Four RTL-TCP trials and the native SoapySDR contract passed. The tests distinguish a requested center from a verified retune. |
 | [#240](https://github.com/EdmundLimBoEn/tdigi/pull/240) | [`bb594d75b7e075f7800f757ed1b72d41e436b666`](https://github.com/EdmundLimBoEn/tdigi/commit/bb594d75b7e075f7800f757ed1b72d41e436b666) | 688² | 90 | Three retune runs with real JS8 helpers handled all four speeds without jt9. Plans with FT8 or FT4 still rejected a failed jt9 probe. |
+| [#255](https://github.com/EdmundLimBoEn/tdigi/pull/255) | [`cf187a8eff1e9177e0134a6e3eb6e9c8f1a18697`](https://github.com/EdmundLimBoEn/tdigi/commit/cf187a8eff1e9177e0134a6e3eb6e9c8f1a18697) | 687² | 90 | The real jt9 decoded six exact-length FT4 slots that main missed, from 12,050 to 240,000 samples/s. All six one-sample-short recordings stayed excluded. |
+| [#262](https://github.com/EdmundLimBoEn/tdigi/pull/262) | [`75656b300ccc83e40b92ab09a703d9ef8da55e56`](https://github.com/EdmundLimBoEn/tdigi/commit/75656b300ccc83e40b92ab09a703d9ef8da55e56) | 687² | 90 | Two loopback receivers showed a false CQ on main. The fix kept C, X and QR separate. With a 100 Hz offset both copies of X survived. |
+| [#217](https://github.com/EdmundLimBoEn/tdigi/pull/217) | [`00c0657b0b080040b74a367c56b38355299f1979`](https://github.com/EdmundLimBoEn/tdigi/commit/00c0657b0b080040b74a367c56b38355299f1979) | 688² | 90 | Three loopback sessions separated a 3,000-sample gap from a reconnect. All kept the delayed FT4 call local and admitted only the two current calls. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -1394,6 +1397,36 @@ I checked both changes with the #108, #130, #139, #157, #186, #270,
 At `10069d0e6f2b07fe86cddec3ac9d9b8491ef4c13` all 93 Node tests and both
 WebKitGTK checks passed. The Rust code was unchanged from the earlier
 radio band combination.
+
+**Quiet FT4 and sideband labels.** #129 recovered two FT4 messages
+at 1/48 level with `jt9`, but the offline path still reported USB for
+a simulated LSB source. The same LSB input in a live session carried
+the correct sideband. #295 fixes that distinction. Retain both the audio
+input flag and the sideband when constructing slices and resetting the
+sample clock.
+
+At `14c65da2961e7c95cb0f153e1520c3120fbc1d90`, five focused tests passed.
+The quiet mono runs decoded both messages with the expected timestamps,
+audio frequencies and sideband in all three offline and all three live
+cases. Full-level audio and IQ both decoded. Quiet IQ kept its original
+gain and returned no messages. All six quiet audio cases used the same
+two FT4 WAV fixtures with block sizes of 120, 1,024 or 4,093 samples.
+
+**FT4 at an interrupted rtl_tcp read.** With unchanged receiver code
+at `075fe1a9401160f74ed82280fd58ff032d4f4eb3`, a five-second socket timeout
+lost 4,091 complete IQ pairs. The next read returned later data without
+a gap. #130 at `cb3f2783a33a8e74e2756783297a7c2bce6ccd21` delivered every pair
+once, withheld the trailing byte and kept the timeout on three more
+reads, even with new samples waiting.
+
+I sent synthetic IQ at 240 ksps through a loopback TCP socket and
+decoded it with the installed `jt9`. At 1,800,000 samples, #130 alone
+recovered `CQ K2ABC FN31` on a clean close. An extra unmatched byte
+kept the filter from finishing the slot. With #80 and #130 together at
+`7bc26ff7aebd9f3d8e9dcbcf694fb579be0f0425`, both endings delivered that message
+at the correct UTC time and 1,500 Hz, then reported the original
+disconnect or incomplete pair. At 1,799,999 samples neither ending
+produced a decode. Five focused tests also passed.
 
 Each PR starts on main. The combined tests above overlap and pin specific
 revisions. The [current table](#current-checks) records the independent
