@@ -87,7 +87,7 @@ const makeNode = () => ({
   children: [], dataset: {}, classList: Object.assign(new Set(), { toggle() {} }),
   append(...nodes) { this.children.push(...nodes); },
   replaceChildren(node) { this.children = node.children; },
-  setAttribute() {}
+  setAttribute(name, value) { this[name] = value; }
 });
 const nodes = { filter: { value: "cq" }, panels: makeNode() };
 globalThis.document = {
@@ -265,6 +265,22 @@ nodes.filter.value = "all";
 nodes.filter.onchange();
 assert.equal(js8.body.children.length, 2);
 assert(js8.body.children[1].classList.has("cq"));
+
+for (const [mode, panel, plan] of [["FT8", ft8, state], ["FT4", ft4, state], ["JS8Call", js8, js8State]]) {
+  const partial = mode === "JS8Call";
+  const weak = { ...record, mode, sequence: 103, lowConfidence: true,
+    js8: partial ? { cq: false, complete: false } : null,
+    message: partial ? "PARTIAL" : record.message };
+  feed.render([{ ...record, mode, sequence: 102, lowConfidence: false }, weak], plan, true);
+  const [uncertain, normal] = panel.body.children.map(row => row.children.at(-1));
+  assert.equal(uncertain.dataset.lowConfidence, "true");
+  assert.equal(uncertain.textContent, weak.message);
+  assert.match(uncertain.title, /^Low confidence · /);
+  assert.match(uncertain.title, partial ? /Incomplete frame sequence/ : /CQ in message/);
+  assert.equal(uncertain["aria-label"], uncertain.title);
+  assert.equal(normal.dataset.lowConfidence, undefined);
+  assert.doesNotMatch(normal.title, /Low confidence/);
+}
 
 assert.equal(waterfallStep(1), 1);
 assert.equal(waterfallStep(1.5), 2);

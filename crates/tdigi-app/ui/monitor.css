@@ -111,6 +111,16 @@ button:not(.seg button):not(:disabled):hover { border-color:var(--focus); }
 .h-cw .decode-table th.fr,.h-rtty .decode-table th.fr,.h-oli .decode-table th.fr,.h-js8 .decode-table th.fr { width:98px; }
 .decode-table th.call { width:58px; }
 .decode-table td { border-bottom:1px solid rgba(44,51,66,.45); }
+.message[data-low-confidence]::before {
+  content:"?";
+  display:inline-block;
+  font-weight:700;
+  line-height:1;
+  padding:0 .2em;
+  margin-inline-end:.45em;
+  border:1px solid currentColor;
+  border-radius:3px;
+}
 .row:hover { background:rgba(255,255,255,.03); }
 .row .db { text-align:right;color:#cbd5e1; }
 .row .dt,.row .fr { color:var(--dim); }
