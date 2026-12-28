@@ -75,6 +75,152 @@ fn setup(source: impl IqSource + 'static, control: MonitorControl) -> (Session, 
 }
 
 #[test]
+fn cat_update_during_read_discards_the_in_flight_period_once() {
+    use crate::radio::{CentreProvenance, RetuneOutcome};
+    use time::OffsetDateTime;
+
+    const PERIOD: usize = RATE as usize / 100;
+    const QUEUED: u64 = 60;
+
+    struct Tracking {
+        info: SourceInfo,
+        lower: bool,
+        reads: u8,
+        update: Option<(i64, bool)>,
+        stop_during_read: bool,
+    }
+
+    impl IqSource for Tracking {
+        fn info(&self) -> SourceInfo {
+            self.info
+        }
+        fn is_live(&self) -> bool {
+            true
+        }
+        fn tracks_dial(&self) -> bool {
+            true
+        }
+        fn lower_sideband(&self) -> bool {
+            self.lower
+        }
+        fn poll_dial(&mut self) -> Result<Option<RetuneOutcome>> {
+            if self.reads != 2 {
+                return Ok(None);
+            }
+            let Some((hz, lower)) = self.update.take() else {
+                return Ok(None);
+            };
+            if self.stop_during_read {
+                return Err("polled CAT after Stop".into());
+            }
+            self.info.rf_center_hz = hz;
+            self.lower = lower;
+            // The source clock already includes both reads and the queued 5 ms.
+            self.info.start_utc += time::Duration::milliseconds(25);
+            Ok(Some(RetuneOutcome {
+                info: self.info,
+                provenance: CentreProvenance::Verified,
+                discarded_samples: QUEUED,
+            }))
+        }
+        fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>> {
+            self.reads += 1;
+            let first_index = match self.reads {
+                1 => 0,
+                2 => {
+                    // Make the update visible between the pre-read poll and this return.
+                    if self.stop_during_read {
+                        cancel.cancel();
+                    }
+                    PERIOD as u64
+                }
+                3 if self.update.is_none() => 0,
+                3 => return Err("read past the pending dial change".into()),
+                _ => {
+                    cancel.cancel();
+                    return Ok(None);
+                }
+            };
+            Ok(Some(IqBlock {
+                first_index,
+                samples: vec![num_complex::Complex32::default(); PERIOD],
+            }))
+        }
+    }
+
+    let source = |hz, lower, stop| Tracking {
+        info: SourceInfo {
+            rate_hz: RATE,
+            rf_center_hz: CENTER,
+            start_utc: OffsetDateTime::UNIX_EPOCH,
+        },
+        reads: 0,
+        lower: false,
+        update: Some((hz, lower)),
+        stop_during_read: stop,
+    };
+
+    for (hz, lower, stop) in [
+        (CENTER + 75_000, false, false),
+        (CENTER, true, false),
+        (CENTER, true, true),
+    ] {
+        let (session, monitor) = setup(source(hz, lower, stop), MonitorControl::default());
+        let mut retunes = Vec::new();
+        let mut latest = None;
+        let stats = session
+            .run_monitored(
+                &Cancel::new(),
+                |event| match event {
+                    SessionEvent::BandRetuned(outcome) => retunes.push(outcome),
+                    SessionEvent::VfoState(state) => latest = Some(state),
+                    _ => {}
+                },
+                monitor,
+            )
+            .unwrap();
+        assert_eq!(
+            (stats.dropped_samples, stats.overflows, stats.unknown_gaps),
+            (0, 0, 0)
+        );
+        if stop {
+            assert!(retunes.is_empty());
+            assert_eq!(stats.captured_samples, PERIOD as u64);
+            continue;
+        }
+
+        assert_eq!(stats.captured_samples, 2 * PERIOD as u64);
+        assert_eq!(retunes.len(), 1);
+        let outcome = retunes[0];
+        assert_eq!(outcome.discarded_samples, PERIOD as u64 + QUEUED);
+        assert_eq!(outcome.info.rf_center_hz, hz);
+        assert_eq!(
+            outcome.info.start_utc,
+            OffsetDateTime::UNIX_EPOCH + time::Duration::milliseconds(25)
+        );
+        let state = latest.unwrap();
+        assert_eq!(state.rf_epoch, 1);
+        assert_eq!(state.intentional_discard_samples, outcome.discarded_samples);
+        assert_eq!(state.plan.dial_hz, hz);
+        assert_eq!(
+            state.plan.mode,
+            if lower {
+                ListenMode::Lsb
+            } else {
+                ListenMode::Usb
+            }
+        );
+    }
+
+    let (session, mut monitor) = setup(source(CENTER, true, false), MonitorControl::default());
+    monitor.state.intentional_discard_samples = u64::MAX - QUEUED;
+    let err = session
+        .run_monitored(&Cancel::new(), |_| {}, monitor)
+        .unwrap_err();
+    assert_eq!(err.to_string(), "The retune sample count is too large.");
+}
+
+#[test]
 fn live_capture_reads_through_vfo_changes_with_subscriber_held() {
     let control = MonitorControl::default();
     let commands = control.clone();

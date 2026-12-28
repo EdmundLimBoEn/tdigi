@@ -819,6 +819,27 @@ impl SliceCapture {
         }
     }
 
+    // The filter can hold the end of a full slot at the old dial. A retune
+    // does not terminate a continuous text stream like EOF does.
+    fn finish_slot(
+        &mut self,
+        queue: &Queue,
+        live: bool,
+        cancel: &Cancel,
+        progress: &SessionProgress,
+        tx: &EventSender<'_>,
+    ) -> Result<()> {
+        if self.paused.is_none()
+            && matches!(self.capture_decoder, CaptureDecoder::Slotted(_))
+            && !cancel.is_cancelled()
+            && let Some(audio) = self.slice.finish()?
+        {
+            let slots = self.audio(audio, queue, live, cancel, progress)?;
+            self.enqueue(slots, queue, live, cancel, progress, tx);
+        }
+        Ok(())
+    }
+
     fn enqueue(
         &mut self,
         slots: Vec<Slot>,
@@ -877,6 +898,13 @@ pub struct CentreRetune {
 }
 
 type DecoderSlices = Vec<(SliceCapture, Option<SlotBackend>)>;
+
+fn record_retune_discard(total: &mut u64, samples: u64) -> Result<()> {
+    *total = total
+        .checked_add(samples)
+        .ok_or("The retune sample count is too large.")?;
+    Ok(())
+}
 
 struct PreparedBand {
     external: Option<crate::radio::RetuneOutcome>,
@@ -1398,32 +1426,12 @@ impl Session {
                 let mut reanchor = false;
                 let mut capturing = false;
                 let mut segment_first = 0;
-                while !cancel.is_cancelled() {
+                let external = loop {
+                    if cancel.is_cancelled() {
+                        return Ok(None);
+                    }
                     if let Some(outcome) = source.poll_dial()? {
-                        let center_hz = outcome.info.rf_center_hz;
-                        let prepared = Self::build_slices(
-                            outcome.info,
-                            source.lower_sideband(),
-                            configs,
-                            jt9,
-                            depth,
-                            cancel,
-                        );
-                        if cancel.is_cancelled() {
-                            return Ok(None);
-                        }
-                        let prepared = prepared?;
-                        if let Some(runtime) = monitor.as_mut() {
-                            runtime.begin_band(center_hz, capture_tx)?;
-                        }
-                        return Ok(Some(PreparedBand {
-                            external: Some(outcome),
-                            request: CentreRetune {
-                                center_hz,
-                                slices: configs.to_vec(),
-                            },
-                            slices: prepared,
-                        }));
+                        break Some(outcome);
                     }
                     if let Some(runtime) = monitor.as_mut()
                         && let Some((request, decoder)) = runtime.take_band()
@@ -1499,20 +1507,10 @@ impl Session {
                                 for (slice, queue) in slices.iter_mut().zip(&queues) {
                                     // Queue the last complete slot under the old RF epoch before
                                     // notify_gap lets JS8 flush the segment, even if tuning fails.
-                                    if finish_slots
-                                        && slice.paused.is_none()
-                                        && matches!(
-                                            slice.capture_decoder,
-                                            CaptureDecoder::Slotted(_)
-                                        )
-                                        && !cancel.is_cancelled()
-                                        && let Some(audio) = slice.slice.finish()?
-                                    {
-                                        let slots =
-                                            slice.audio(audio, queue, live, cancel, progress)?;
-                                        slice.enqueue(
-                                            slots, queue, live, cancel, progress, capture_tx,
-                                        );
+                                    if finish_slots {
+                                        slice.finish_slot(
+                                            queue, live, cancel, progress, capture_tx,
+                                        )?;
                                     }
                                     slice.rf_epoch = epoch;
                                     slice.notify_gap(queue, capture_tx)?;
@@ -1578,6 +1576,20 @@ impl Session {
                     }
                     match outcome {
                         ReadOutcome::Block(mut block) => {
+                            if source.tracks_dial() {
+                                if cancel.is_cancelled() {
+                                    return Ok(None);
+                                }
+                                if let Some(mut outcome) = source.poll_dial()? {
+                                    // This read straddled an observed dial change. Its
+                                    // samples already advanced the source clock.
+                                    record_retune_discard(
+                                        &mut outcome.discarded_samples,
+                                        block.samples.len() as u64,
+                                    )?;
+                                    break Some(outcome);
+                                }
+                            }
                             if reanchor || (!capturing && source.info().start_utc != initial_start)
                             {
                                 let info = source.info();
@@ -1660,8 +1672,42 @@ impl Session {
                                 progress.unknown_gaps.fetch_add(1, Relaxed);
                             }
                         }
-                        ReadOutcome::End => break,
+                        ReadOutcome::End => break None,
                     }
+                };
+                if let Some(outcome) = external {
+                    if capturing && monitor.as_ref().is_none_or(|m| m.state.centre_verified) {
+                        for (slice, queue) in slices.iter_mut().zip(&queues) {
+                            slice.finish_slot(queue, live, cancel, progress, capture_tx)?;
+                        }
+                    }
+                    if cancel.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let center_hz = outcome.info.rf_center_hz;
+                    let prepared = Self::build_slices(
+                        outcome.info,
+                        source.lower_sideband(),
+                        configs,
+                        jt9,
+                        depth,
+                        cancel,
+                    );
+                    if cancel.is_cancelled() {
+                        return Ok(None);
+                    }
+                    let prepared = prepared?;
+                    if let Some(runtime) = monitor.as_mut() {
+                        runtime.begin_band(center_hz, capture_tx)?;
+                    }
+                    return Ok(Some(PreparedBand {
+                        external: Some(outcome),
+                        request: CentreRetune {
+                            center_hz,
+                            slices: configs.to_vec(),
+                        },
+                        slices: prepared,
+                    }));
                 }
                 if live && read_error.is_none() && !cancel.is_cancelled() {
                     return Err("live IQ source disconnected".into());
