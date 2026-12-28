@@ -1,0 +1,7 @@
+TDIGI statically links the Vail CW decoder core (GPL-3.0-or-later).
+Copyright (C) 2026 TheRealKamisama
+https://github.com/TheRealKamisama/vail-decoder/tree/25cadbae0fcfae5ecbde5172b5342c24a9fceaf2
+
+The matching TDIGI source archive contains the unmodified upstream src/
+and LICENSE plus TDIGI's receiver.c adapter in crates/tdigi-core/vendor/vail/.
+The TDIGI package LICENSE contains the GNU General Public License version 3.

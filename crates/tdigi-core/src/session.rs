@@ -4,7 +4,7 @@ mod monitor_tests;
 use crate::{
     Cancel, Decode, Result,
     config::{Slice, validate_slices},
-    cw::{CwDecoder, CwEvent},
+    cw::{CwEvent, CwReceiver},
     decoder::{Depth, Jt9Backend, Mode, Provenance, probe_executable_cancellable},
     slice::{AudioBlock, UsbSlice},
     slot::{Slot, SlotFramer},
@@ -566,14 +566,14 @@ struct AudioWork {
 const AUDIO_QUEUE_CAPACITY: usize = 8;
 
 enum ContinuousReceiver {
-    Cw(Box<CwDecoder>),
+    Cw(CwReceiver),
     Text(Box<TextDecoder>),
 }
 
 impl ContinuousReceiver {
-    fn new(mode: Mode, anchor: time::OffsetDateTime) -> Result<Self> {
+    fn new(mode: Mode, anchor: time::OffsetDateTime, decoder: &str) -> Result<Self> {
         if mode == Mode::Cw {
-            Ok(Self::Cw(Box::new(CwDecoder::new(anchor))))
+            Ok(Self::Cw(CwReceiver::new(anchor, decoder)?))
         } else {
             Ok(Self::Text(Box::new(TextDecoder::new(mode, anchor)?)))
         }
@@ -584,10 +584,12 @@ fn continuous_worker(
     queue: &Queue,
     cancel: &Cancel,
     tx: &EventSender<'_>,
-    identity: (String, Mode, i64),
+    identity: (&Slice, i64),
     live: bool,
 ) -> Result<()> {
-    let (slice, mode, dial_hz) = identity;
+    let (config, dial_hz) = identity;
+    let slice = &config.name;
+    let mode = config.mode;
     let provenance = if live {
         Provenance::Live
     } else {
@@ -631,7 +633,7 @@ fn continuous_worker(
                     + time::Duration::nanoseconds(
                         (i128::from(origin) * 1_000_000_000 / i128::from(block.rate_hz)) as i64,
                     );
-                receiver = Some(ContinuousReceiver::new(mode, utc)?);
+                receiver = Some(ContinuousReceiver::new(mode, utc, &config.decoder)?);
             }
             previous = Some((source_segment, block.first_index + block.mono.len() as u64));
             block.first_index -= origin;
@@ -1225,9 +1227,9 @@ impl Session {
         for slice in &mut slices {
             slice.slice.select_sideband(lower, slice.offset_hz)?;
         }
-        let identities: Vec<_> = slices
+        let identities: Vec<_> = configs
             .iter()
-            .map(|slice| (slice.name.clone(), slice.mode, slice.dial_hz))
+            .zip(slices.iter().map(|s| s.dial_hz))
             .collect();
         let footprints: Vec<_> = slices
             .iter()
@@ -1245,7 +1247,7 @@ impl Session {
                 .into_iter()
                 .zip(&queues)
                 .zip(identities)
-                .map(|((decoder, queue), (slice, mode, dial_hz))| {
+                .map(|((decoder, queue), identity)| {
                     let tx = capture_tx.clone();
                     #[cfg(test)]
                     let gate = decoder.is_none().then(|| continuous_gate.take()).flatten();
@@ -1254,8 +1256,10 @@ impl Session {
                         let Some(mut decoder) = decoder else {
                             #[cfg(test)]
                             if let Some(gate) = gate { gate.wait()?; }
-                            return continuous_worker(queue, cancel, &tx, (slice, mode, dial_hz), live);
+                            return continuous_worker(queue, cancel, &tx, identity, live);
                         };
+                        let slice = identity.0.name.clone();
+                        let mode = identity.0.mode;
                         let result = (|| {
                             let mut last_segment = None;
                             let mut context: Option<RfContext> = None;
