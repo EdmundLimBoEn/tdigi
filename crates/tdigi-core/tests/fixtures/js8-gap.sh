@@ -16,5 +16,10 @@ case "$1" in
       *) exit 1 ;;
     esac
     echo '<DecodeFinished> 1' ;;
-  *) printf '{"kind":4,"message":"%s","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}\n' "$3" ;;
+  *)
+    message=$3
+    if [ "$*" = "1 0 tYuMzodwMXfN" ]; then
+      message='HELLO WORLD THIS IS A '
+    fi
+    printf '{"kind":4,"message":"%s","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}\n' "$message" ;;
 esac

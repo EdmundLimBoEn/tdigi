@@ -16,8 +16,15 @@ export TDIGI_JS8=/usr/bin/js8
 export TDIGI_JS8_TEXT=/absolute/path/tdigi-js8-text
 ```
 
-Alternatively put both executables on PATH. JS8 is activated on supported
-band presets after text-adapter version and WAV-decoder reference-frame qualification succeed (cached for the process); explicit file slices require both. The headless js8 2.2 binary has no version switch. Set `mode: JS8Call` (Normal), `JS8Fast`, `JS8Turbo`, or `JS8Slow` and
+Alternatively put both executables on PATH. TDIGI checks the adapter version
+and the WAV decoder's help, then decodes a known Normal frame with both
+helpers. The adapter must return the expected data frame and exact text,
+including the final space used to join frames. TDIGI caches the result for
+the process. Supported band presets enable JS8 after these checks pass.
+Explicit JS8 file slices require both helpers.
+
+The headless js8 2.2 binary has no version switch. Set `mode: JS8Call`
+(Normal), `JS8Fast`, `JS8Turbo`, or `JS8Slow` and
 `decoder: js8call` in the slice YAML. Each slice has one configured speed and
 independent UTC framing; no arbitrary mixed-speed detector is claimed.
 
