@@ -254,6 +254,11 @@ impl FileSource {
             raw: vec![0; BLOCK_SAMPLES * format.bytes_per_sample()],
         })
     }
+
+    /// Number of complete IQ samples when this file was opened.
+    pub fn sample_count(&self) -> u64 {
+        self.samples_at_open
+    }
 }
 
 impl IqSource for FileSource {

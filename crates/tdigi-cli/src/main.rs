@@ -1,6 +1,6 @@
 mod tci;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{path::PathBuf, process::ExitCode};
+use std::{io::Write, path::PathBuf, process::ExitCode};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{
@@ -12,6 +12,8 @@ use tdigi_core::{
     reporter::ParsedMessage,
     source::{Gain, ReceiverProfile, RtlConfig},
 };
+
+mod spectrum;
 
 #[derive(Parser)]
 #[command(
@@ -68,6 +70,8 @@ enum Command {
 enum M1 {
     Replay(Box<Replay>),
     Live(Box<Live>),
+    /// Export peak levels for each spectrum bin in an IQ recording as CSV
+    Spectrum(spectrum::Options),
 }
 
 #[derive(Args)]
@@ -651,6 +655,7 @@ fn run(cli: Cli) -> Result<()> {
 
 fn receive(command: M1, cancel: Cancel) -> Result<()> {
     let (disabled, dx_enabled, own_grid) = match &command {
+        M1::Spectrum(args) => return args.run(),
         M1::Replay(args) => (
             &args.common.disable_modes,
             args.common.dx_info,
@@ -854,6 +859,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
             };
             (config, jt9, true)
         }
+        M1::Spectrum(_) => unreachable!("spectrum returns before receiver setup"),
     };
     filter_modes(&mut config, &disabled)?;
     validate(&config, live)?;
@@ -1004,7 +1010,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.is::<Cancelled>() => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("tdigi: {error}");
+            let _ = writeln!(std::io::stderr().lock(), "tdigi: {error}");
             ExitCode::FAILURE
         }
     }
