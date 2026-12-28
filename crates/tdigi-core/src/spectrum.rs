@@ -179,10 +179,13 @@ pub struct SpectrumMapping {
     pub view_high_hz: f64,
 }
 
+const HALF_BAND_TAPS: usize = 63;
+const HALF_BAND_HISTORY: usize = HALF_BAND_TAPS.next_power_of_two();
+
 /// Half-band Blackman FIR. Evaluate only nonzero coefficients, and only on
 /// retained samples. This leaves the central 80% of each output band usable.
 struct HalfBand {
-    history: [Complex32; 63],
+    history: [Complex32; HALF_BAND_HISTORY],
     taps: Vec<(usize, f32)>,
     at: usize,
     odd: bool,
@@ -191,9 +194,9 @@ struct HalfBand {
 
 impl HalfBand {
     fn new() -> Self {
-        let taps: Vec<_> = (0..63)
+        let taps: Vec<_> = (0..HALF_BAND_TAPS)
             .filter_map(|n| {
-                let x = n as i32 - 31;
+                let x = n as i32 - (HALF_BAND_TAPS / 2) as i32;
                 let impulse = if x == 0 {
                     0.5
                 } else if x % 2 == 0 {
@@ -202,7 +205,7 @@ impl HalfBand {
                     (std::f32::consts::FRAC_PI_2 * x as f32).sin()
                         / (std::f32::consts::PI * x as f32)
                 };
-                let phase = TAU * n as f32 / 62.0;
+                let phase = TAU * n as f32 / (HALF_BAND_TAPS - 1) as f32;
                 Some((
                     n,
                     impulse * (0.42 - 0.5 * phase.cos() + 0.08 * (2.0 * phase).cos()),
@@ -211,7 +214,7 @@ impl HalfBand {
             .collect();
         let sum = taps.iter().map(|(_, tap)| tap).sum::<f32>();
         Self {
-            history: [Complex32::default(); 63],
+            history: [Complex32::default(); HALF_BAND_HISTORY],
             taps: taps.into_iter().map(|(n, h)| (n, h / sum)).collect(),
             at: 0,
             odd: false,
@@ -221,23 +224,19 @@ impl HalfBand {
 
     fn push(&mut self, sample: Complex32) -> Option<Complex32> {
         self.history[self.at] = sample;
-        self.filled = (self.filled + 1).min(63);
+        self.filled = (self.filled + 1).min(HALF_BAND_TAPS);
         self.odd = !self.odd;
-        let output = if self.odd && self.filled == 63 {
+        let output = if self.odd && self.filled == HALF_BAND_TAPS {
             let mut sum = Complex32::default();
             for &(n, h) in &self.taps {
-                let index = if n <= self.at {
-                    self.at - n
-                } else {
-                    self.at + 63 - n
-                };
+                let index = self.at.wrapping_sub(n) % HALF_BAND_HISTORY;
                 sum += self.history[index] * h;
             }
             Some(sum)
         } else {
             None
         };
-        self.at = (self.at + 1) % 63;
+        self.at = (self.at + 1) % HALF_BAND_HISTORY;
         output
     }
 }
@@ -254,7 +253,8 @@ struct NarrowSpectrum {
     scratch: Vec<Complex32>,
     power: Vec<f32>,
     filled: usize,
-    skip: usize,
+    skip_input: usize,
+    warmup: usize,
     stride: usize,
     initialized: bool,
 }
@@ -281,7 +281,8 @@ impl NarrowSpectrum {
             buffer: vec![Complex32::default(); bins],
             power: vec![0.0; bins],
             filled: 0,
-            skip: 0,
+            skip_input: 0,
+            warmup: 0,
             stride: bins.max((channel_rate / 8.0).ceil() as usize),
             initialized: false,
         }
@@ -297,14 +298,18 @@ impl NarrowSpectrum {
                 self.oscillator /= self.oscillator.norm();
                 self.since_normalized = 0;
             }
+            if self.skip_input != 0 {
+                self.skip_input -= 1;
+                continue;
+            }
             for stage in &mut self.stages {
                 let Some(next) = stage.push(sample) else {
                     continue 'input;
                 };
                 sample = next;
             }
-            if self.skip != 0 {
-                self.skip -= 1;
+            if self.warmup != 0 {
+                self.warmup -= 1;
                 continue;
             }
             self.buffer[self.filled] = sample * self.window[self.filled];
@@ -328,7 +333,13 @@ impl NarrowSpectrum {
                 .collect();
             self.initialized = true;
             self.filled = 0;
-            self.skip = self.stride - bins;
+            // For decimation D, the filters need (taps - 1) * (D - 1)
+            // previous inputs. Keep that much history by running the last
+            // taps - 1 outputs in the gap. Skip only whole groups of D
+            // so the decimator phase and the oscillator stay aligned.
+            let gap = self.stride - bins;
+            self.warmup = gap.min(HALF_BAND_TAPS - 1);
+            self.skip_input = (gap - self.warmup) << self.stages.len();
             emit(row);
         }
     }
@@ -493,6 +504,78 @@ mod zoom_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn zoom_keeps_row_timing_and_rejects_tones_between_windows() {
+        let rate = 512_064;
+        let center = 83_000.0;
+        let mut zoom = ZoomSpectrum::new(
+            0,
+            rate,
+            ScopeView {
+                center_hz: center,
+                span_hz: 40_000.0,
+                revision: 1,
+            },
+        );
+        let map = zoom.mapping();
+        let period = rate / 8;
+        let mut rows = Vec::new();
+        let mut delivered = Vec::new();
+        // Alternate sides of the tuned frequency. A stronger carrier at
+        // the centre is present only between the acquisition windows.
+        for n in 0..3 * period {
+            let (amplitude, offset) = if (35_000..62_000).contains(&(n % period)) {
+                (1.0, 0.0)
+            } else if n / period == 1 {
+                (0.5, 64.0 * map.bin_hz)
+            } else {
+                (0.5, -64.0 * map.bin_hz)
+            };
+            let phase = std::f64::consts::TAU * (center + offset) * f64::from(n) / f64::from(rate);
+            let iq =
+                Complex32::from_polar(amplitude, phase.rem_euclid(std::f64::consts::TAU) as f32);
+            zoom.push(&[iq], |row| {
+                rows.push(row);
+                delivered.push(n);
+            });
+        }
+        assert_eq!(delivered.len(), 3);
+        assert!(delivered.windows(2).all(|w| w[1] - w[0] == period));
+        let bin = ((center - map.first_bin_hz) / map.bin_hz).round() as usize;
+        for (i, row) in rows.iter().enumerate() {
+            assert!(row[bin] < 50, "unexpected carrier in row {i}");
+            let signal = if i == 1 { bin + 64 } else { bin - 64 };
+            assert!(row[signal] > 220, "missing signal in row {i}");
+        }
+    }
+
+    #[test]
+    fn zoom_filter_history_matches_a_fresh_window_after_a_gap() {
+        let rate = 512_064;
+        let mut continuing = NarrowSpectrum::new(rate, 0.0, 3, 64_008.0, 4096);
+        let mut fresh = NarrowSpectrum::new(rate, 0.0, 3, 64_008.0, 4096);
+        let mut rows = 0;
+        continuing.push(&vec![Complex32::new(0.5, -0.5); rate as usize / 8], |_| {
+            rows += 1
+        });
+        assert_eq!(rows, 1);
+
+        // With the oscillator at DC, the first windowed samples must be
+        // identical even before the FFT, averaging and byte rounding.
+        let start: Vec<_> = (0..512)
+            .map(|i| Complex32::from_polar(0.25, i as f32 * 0.04))
+            .collect();
+        for chunk in start.chunks(37) {
+            continuing.push(chunk, |_| panic!("early row"));
+        }
+        fresh.push(&start, |_| panic!("early row"));
+        assert!(fresh.filled > 1);
+        assert_eq!(
+            &continuing.buffer[..continuing.filled],
+            &fresh.buffer[..fresh.filled]
+        );
     }
 
     #[test]
