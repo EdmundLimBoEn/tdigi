@@ -655,6 +655,13 @@ messages in the terminal.
 - `{ref} repeats an earlier revision`
 - `Applying {commit} to the snapshot`
 
+## Arch package build
+
+The package builder prints `Discarding invalid Qt source cache. Fetching from KDE.`
+when a saved Qt source pack fails validation. If the first attempt to fetch
+the source leaves no checkout, it prints
+`Qt source download failed. Retrying in 10 seconds.`
+
 ## Bundled decoder diagnostics (bundle/jt9, PR #8)
 
 Bundle/jt9 adds no application UI, installer-page, or marketing strings. The

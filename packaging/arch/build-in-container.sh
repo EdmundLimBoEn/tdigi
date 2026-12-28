@@ -30,7 +30,32 @@ build_aur() {
     [[ $(as_builder git -C "$work/$name" rev-parse HEAD) == "$revision" ]]
     (
         cd "$work/$name"
-        as_builder env MAKEFLAGS=-j2 makepkg --cleanbuild --noconfirm
+        local hold=() cache=
+        if [[ $name == qt5-websockets ]]; then
+            cache=${TDIGI_ARCH_QT_PACK:-}
+            if [[ -f $cache && ! -L $cache && -s $cache ]]; then
+                if as_builder bash /repo/packaging/arch/qt-source.sh restore < "$cache"; then
+                    cache=
+                else
+                    echo 'Discarding invalid Qt source cache. Fetching from KDE.' >&2
+                fi
+            fi
+            # A clean builder can lose the first clone to a temporary KDE error.
+            # Only retry a missing checkout. A bad digest or build must fail.
+            if [[ ! -d kde-qtwebsockets ]] && ! as_builder makepkg --verifysource --noconfirm; then
+                [[ ! -e kde-qtwebsockets ]] || exit 1
+                echo 'Qt source download failed. Retrying in 10 seconds.' >&2
+                sleep 10
+            fi
+            # --holdver skips refresh but still clones a missing checkout
+            # and checks the source archive against the AUR SHA-256.
+            hold=(--holdver)
+        fi
+        as_builder env MAKEFLAGS=-j2 makepkg --cleanbuild --noconfirm "${hold[@]}"
+        if [[ -n $cache ]]; then
+            as_builder bash /repo/packaging/arch/qt-source.sh save > "$cache.tmp"
+            mv -- "$cache.tmp" "$cache"
+        fi
         mapfile -t packages < <(as_builder makepkg --packagelist)
         # Exclude debug subpackages; install the exact runtime package.
         local package
