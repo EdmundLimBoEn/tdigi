@@ -667,7 +667,12 @@ mod capture {
                 reply(&mut radio, final_hz, final_mode);
             }
             drop(tracker);
-            assert!(radio.fill_buf().unwrap().is_empty());
+            // Stopping before the final reply is read can reset the connection.
+            match radio.fill_buf() {
+                Ok([]) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => panic!("expected CAT disconnect, got {other:?}"),
+            }
             update
         }
 
