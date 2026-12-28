@@ -26,7 +26,7 @@ export const TX_TEXT = Object.freeze({
   complete: "Transmission complete",
   bandUnavailable: "Transmit is not allowed on this frequency.",
   invalidSettings: "Invalid transmit settings. Check level, offset, watchdog and device.",
-  invalidPttAddress: "Invalid rigctld address. Use a numeric IP and port.",
+  invalidPttAddress: "Invalid CAT address. Use a numeric IP and port.",
   invalidPttPort: "Invalid PTT serial port.",
 });
 
@@ -49,19 +49,32 @@ export class TransmitControls {
     if (arm) arm.disabled = !this.canArm;
   }
 
+  suspendArm() {
+    this.setArmEnabled(false);
+    this.renderKey = null;
+  }
+
   render(status, error = null) {
-    this.lastStatus = status;
-    this.pollFast = Boolean(status.armed || status.active || status.watchdogArmed);
+    // Session snapshots can arrive in a different order than the requests.
     const {sequence, ...display} = status;
+    if ((sequence ?? 0) < (this.lastStatus?.sequence ?? 0)) return;
+    this.lastStatus = status;
+    this.requestEpoch = status.requestEpoch;
+    this.armed = status.armed && !status.active && !status.releaseUnconfirmed && !this.stopError && !error;
+    this.pollFast = Boolean(status.armed || status.active || status.watchdogArmed);
     const key = JSON.stringify([display, this.stopError, error]);
     if (key === this.renderKey) return;
     this.renderKey = key;
     const busy = Boolean(status.armed || status.active || this.stopError || status.releaseUnconfirmed);
-    this.setArmEnabled(!busy && !error && status.hotkeyReady);
+    this.setArmEnabled(!busy && !error && status.hotkeyReady && typeof status.requestEpoch === "string");
     if (typeof document !== "undefined") {
       for (const id of ["swl", "swl-dialog"]) {
         const banner = document.getElementById(id);
         if (banner) banner.hidden = busy;
+      }
+      for (const id of ["openhpsdr-submit", "tci-send"]) {
+        const send = document.getElementById(id);
+        if (send) send.disabled = !this.armed || !status.hotkeyReady || this.stopping;
       }
     }
     const warning = this.stopError ? TX_TEXT.releaseUnconfirmed : status.releaseUnconfirmed ? status.state : error;
@@ -71,27 +84,64 @@ export class TransmitControls {
       ? TX_TEXT.watchdogArmed : TX_TEXT.watchdogIdle;
   }
 
-  refresh() {
-    return this.update("tx_status", undefined, TX_TEXT.statusUnavailable);
+  async arm(expectedRevision, expectedSessionId, mode, confirm) {
+    if (!this.canArm || !Number.isSafeInteger(expectedSessionId) || expectedSessionId <= 0) return;
+    const expectedEpoch = this.lastStatus.requestEpoch;
+    if (!confirm() || !this.canArm || expectedEpoch !== this.lastStatus.requestEpoch) return;
+    const request = ++this.request;
+    try {
+      const status = await this.invoke("tx_arm", {expectedRevision, expectedSessionId, expectedEpoch, mode, licensed: true});
+      if (request > this.lastStop) this.render(status);
+    } catch (_) {
+      // A lost reply can leave the session armed. Check before reporting failure.
+      if (request > this.lastStop && expectedEpoch === this.lastStatus.requestEpoch) {
+        this.suspendArm();
+        await this.refresh(expectedEpoch);
+      }
+    }
   }
 
-  arm(request) {
-    if (!this.canArm) return;
-    return this.update("tx_arm", request, TX_TEXT.armRequired);
+  async send(expectedRevision, expectedSessionId, mode, message) {
+    if (!this.armed || !message || this.stopping || this.stopError || this.sending) return;
+    this.sending = true;
+    const pending = ++this.request;
+    try {
+      const status = await this.invoke("tx_send", { expectedRevision, expectedSessionId,
+        expectedEpoch: this.requestEpoch, mode, message });
+      if (pending > this.lastStop) this.render(status);
+    } catch (_) {
+      if (pending === this.request) {
+        await this.refresh();
+        if (pending + 1 === this.request && this.armed) this.state.textContent = TX_TEXT.failed;
+      }
+    } finally {
+      this.sending = false;
+    }
   }
 
-  async update(command, args, error) {
+  async refresh(failedArmEpoch) {
     if (this.stopping) return;
     const request = ++this.request;
     try {
-      const status = await this.invoke(command, args);
-      // Stop invalidates older requests even if its reply was lost. Otherwise
-      // the session lock determines which snapshot is newer.
+      const status = await this.invoke("tx_status");
       if (request <= this.lastStop) return;
-      if ((status.sequence ?? 0) < (this.lastStatus?.sequence ?? 0)) return;
-      this.render(status);
+      const armFailed = failedArmEpoch !== undefined && failedArmEpoch === status.requestEpoch
+        && !status.active && !status.armed && status.hotkeyReady;
+      this.render(status, armFailed ? TX_TEXT.armRequired : null);
     } catch (_) {
-      if (request === this.request) this.render(this.lastStatus ?? {}, error);
+      if (request === this.request) this.render(this.lastStatus ?? {}, TX_TEXT.statusUnavailable);
+    }
+  }
+
+  async sendRequest(request, message) {
+    if (!this.armed || this.stopping || this.stopError || request.expectedEpoch !== this.requestEpoch) return;
+    const pending = ++this.request;
+    this.armed = false;
+    try {
+      const status = await this.invoke("tx_send", {...request, message});
+      if (pending > this.lastStop) this.render(status);
+    } catch (error) {
+      if (pending === this.request) this.state.textContent = String(error);
     }
   }
 
@@ -99,8 +149,7 @@ export class TransmitControls {
     if (this.stopping) return;
     this.stopping = true;
     this.lastStop = ++this.request;
-    this.setArmEnabled(false);
-    this.renderKey = null;
+    this.suspendArm();
     try {
       const status = await this.invoke("tx_stop");
       this.stopError = false;

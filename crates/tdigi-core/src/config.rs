@@ -616,7 +616,10 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
         return Err("source type does not match replay/live command".into());
     }
     config.source.validate_settings()?;
-    if matches!(config.source, Source::Ic7760 { .. })
+    if (matches!(config.source, Source::Ic7760 { .. })
+        || crate::radio::tci::is_audio(&config.source)
+        || crate::radio::smartsdr::is_audio(&config.source)
+        || crate::radio::registry::usb_audio::is_af(&config.source))
         && config.slices.iter().any(|slice| slice.offset_hz != 0)
     {
         return Err("Audio input requires zero offset. Tune on the radio.".into());
@@ -631,19 +634,7 @@ pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Resul
     }
     let mut names = HashSet::new();
     for slice in slices {
-        let expected = if slice.mode == Mode::Cw {
-            "cw"
-        } else if slice.mode == Mode::Rtty {
-            "rtty"
-        } else if slice.mode == Mode::Psk31 {
-            "psk31"
-        } else if matches!(slice.mode, Mode::Olivia | Mode::Olivia16) {
-            "olivia"
-        } else if slice.mode.js8_speed().is_some() {
-            "js8call"
-        } else {
-            "jt9"
-        };
+        let expected = slice.mode.decoder_name();
         if slice.decoder != expected || slice.name.trim().is_empty() || !names.insert(&slice.name) {
             return Err(
                 "receive slices require unique nonempty names and a matching decoder".into(),

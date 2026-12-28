@@ -27,6 +27,17 @@ test("status displays the watchdog and stop works from both locations", async ()
   assert.equal(transmitting, false);
 });
 
+function controlsDocument(t) {
+  const elements = {swl: {}, "swl-dialog": {}, "tx-arm": {}};
+  const prior = globalThis.document;
+  globalThis.document = {getElementById: id => elements[id]};
+  t.after(() => {
+    if (prior === undefined) delete globalThis.document;
+    else globalThis.document = prior;
+  });
+  return elements;
+}
+
 test("an identical status restores the display after a failed refresh", async () => {
   const state = {}, watchdog = {};
   let fail = false;
@@ -48,15 +59,10 @@ test("an identical status restores the display after a failed refresh", async ()
 });
 
 test("Arm needs a current status and stays disabled until Stop returns", async t => {
-  const arm = {}, state = {};
-  const prior = globalThis.document;
-  globalThis.document = {getElementById: id => id === "tx-arm" ? arm : null};
-  t.after(() => {
-    if (prior === undefined) delete globalThis.document;
-    else globalThis.document = prior;
-  });
-  const stopped = {active: false, armed: false, hotkeyReady: true, state: TX_TEXT.stopped};
-  let finishStop, unavailable = false, attempts = 0;
+  const arm = controlsDocument(t)["tx-arm"], state = {};
+  const stopped = {active: false, armed: false, hotkeyReady: true, state: TX_TEXT.stopped, requestEpoch: "1"};
+  let finishStop, unavailable = false, attempts = 0, confirmations = 0;
+  const confirm = () => { ++confirmations; return true; };
   const controls = new TransmitControls(async command => {
     if (command === "tx_arm") ++attempts;
     if (command === "tx_stop") return new Promise(resolve => { finishStop = resolve; });
@@ -64,25 +70,27 @@ test("Arm needs a current status and stays disabled until Stop returns", async t
     return stopped;
   }, state, {}, []);
   assert.equal(arm.disabled, true);
-  await controls.arm({});
+  await controls.arm(7, 41, "FT8", confirm);
   await controls.refresh();
   assert.equal(arm.disabled, false);
   unavailable = true;
   await controls.refresh();
   assert.equal(state.textContent, TX_TEXT.statusUnavailable);
   assert.equal(arm.disabled, true);
-  await controls.arm({});
+  await controls.arm(7, 41, "FT8", confirm);
   unavailable = false;
   await controls.refresh();
   assert.equal(arm.disabled, false);
   const stopping = controls.stop();
   assert.equal(arm.disabled, true);
-  await controls.arm({});
+  await controls.arm(7, 41, "FT8", confirm);
   finishStop(stopped);
   await stopping;
   assert.equal(arm.disabled, false);
+  assert.equal(confirmations, 0);
   assert.equal(attempts, 0);
-  await controls.arm({});
+  await controls.arm(7, 41, "FT8", confirm);
+  assert.equal(confirmations, 1);
   assert.equal(attempts, 1);
 });
 
@@ -103,12 +111,12 @@ test("a successful stop retry clears the warning even with the same stopped stat
   assert.equal(attempts, 3);
 });
 
-test("failed and successful refreshes preserve an unconfirmed stop until stop succeeds", async () => {
-  const state = {}, watchdog = {};
+test("failed and successful refreshes preserve an unconfirmed stop until stop succeeds", async t => {
+  const state = {}, watchdog = {}, elements = controlsDocument(t);
   let fail = true;
   const invoke = async () => {
     if (fail) throw new Error("transport failed");
-    return {active: false, hotkeyReady: true, watchdogArmed: false, state: TX_TEXT.idle};
+    return {active: false, hotkeyReady: true, watchdogArmed: false, state: TX_TEXT.idle, requestEpoch: "1"};
   };
   const controls = new TransmitControls(invoke, state, watchdog, []);
   await controls.stop();
@@ -118,46 +126,98 @@ test("failed and successful refreshes preserve an unconfirmed stop until stop su
   fail = false;
   await controls.refresh();
   assert.equal(state.textContent, TX_TEXT.releaseUnconfirmed);
+  assert.equal(elements["tx-arm"].disabled, true);
+  assert.equal(elements.swl.hidden, true);
   await controls.stop();
   assert.equal(state.textContent, TX_TEXT.idle);
+  assert.equal(elements["tx-arm"].disabled, false);
+  assert.equal(elements.swl.hidden, false);
 });
 
-test("a session release warning survives a failed poll and clears after an external stop", async () => {
-  const state = {}, arm = {};
-  const prior = globalThis.document;
-  globalThis.document = {getElementById: id => id === "tx-arm" ? arm : null};
+test("a session release warning survives a failed poll and clears after an external stop", async t => {
+  const state = {}, arm = controlsDocument(t)["tx-arm"];
   const warning = "Release needs confirmation";
   let status = {active: true, hotkeyReady: true, watchdogArmed: false, state: warning, releaseUnconfirmed: true};
   const invoke = async () => {
     if (!status) throw new Error("transport failed");
     return status;
   };
-  try {
-    const controls = new TransmitControls(invoke, state, {}, []);
+  const controls = new TransmitControls(invoke, state, {}, []);
+  await controls.refresh();
+  assert.equal(state.textContent, warning);
+  assert.equal(arm.disabled, true);
+  status = null;
+  await controls.refresh();
+  assert.equal(state.textContent, warning);
+  status = {active: false, hotkeyReady: true, watchdogArmed: false, state: TX_TEXT.stopped, releaseUnconfirmed: false, requestEpoch: "3"};
+  await controls.refresh();
+  assert.equal(state.textContent, TX_TEXT.stopped);
+  assert.equal(arm.disabled, false);
+  assert.equal(controls.pollFast, false);
+});
+
+test("an Arm reply lost after Stop cannot restore the armed display", async () => {
+  const state = {};
+  const idle = {active:false, armed:false, hotkeyReady:true, state:TX_TEXT.idle, requestEpoch:"1"};
+  const stopped = {...idle, state:TX_TEXT.stopped, requestEpoch:"3"};
+  let failArm;
+  let latest = idle;
+  const controls = new TransmitControls(async (command, request) => {
+    if (command === "tx_arm" && request.expectedSessionId === 41 && request.expectedEpoch === "1") {
+      latest = {...idle, armed:true, requestEpoch:"2"};
+      return new Promise((_, reject) => { failArm = reject; });
+    }
+    if (command === "tx_stop") latest = stopped;
+    return latest;
+  }, state, {}, []);
+  await controls.refresh();
+  const pending = controls.arm(7, 41, "FT8", () => true);
+  assert.equal(latest.armed, true);
+  await controls.stop();
+  failArm(new Error("lost response"));
+  await pending;
+  assert.equal(state.textContent, TX_TEXT.stopped);
+  assert.equal(controls.pollFast, false);
+});
+
+test("Arm respects Stop during confirmation and refreshes after a lost reply", async () => {
+  for (const stop of [false, true]) {
+    const initial = "9007199254740993";
+    let applied = false, epoch = BigInt(initial);
+    const state = {};
+    const controls = new TransmitControls(async (command, request) => {
+      if (command === "tx_arm") {
+        if (request?.licensed && request.expectedRevision === 7 &&
+            request.expectedSessionId === 41 && request.expectedEpoch === String(epoch)) {
+          applied = true;
+          epoch++;
+        }
+        throw new Error("lost response");
+      }
+      return {active:false, armed:applied, requestEpoch:String(epoch), hotkeyReady:true, state:TX_TEXT.stopped};
+    }, state, {}, []);
     await controls.refresh();
-    assert.equal(state.textContent, warning);
-    assert.equal(arm.disabled, true);
-    status = null;
-    await controls.refresh();
-    assert.equal(state.textContent, warning);
-    status = {active: false, hotkeyReady: true, watchdogArmed: false, state: TX_TEXT.stopped, releaseUnconfirmed: false};
-    await controls.refresh();
-    assert.equal(state.textContent, TX_TEXT.stopped);
-    assert.equal(arm.disabled, false);
-    assert.equal(controls.pollFast, false);
-  } finally {
-    if (prior === undefined) delete globalThis.document;
-    else globalThis.document = prior;
+    await controls.arm(7, 41, "FT8", () => false);
+    assert.equal(applied, false);
+    await controls.arm(7, 41, "FT8", () => {
+      if (stop) {
+        epoch++;
+        controls.render({active:false, armed:false, requestEpoch:String(epoch), hotkeyReady:true, state:TX_TEXT.stopped});
+      }
+      return true;
+    });
+    assert.equal(applied, !stop);
+    assert.equal(state.textContent, stop ? TX_TEXT.stopped : TX_TEXT.armed);
   }
 });
 
 test("a failed arm clears on the next identical status and stale arm results cannot undo Stop", async () => {
-  const idle = {active: false, armed: false, hotkeyReady: true, state: TX_TEXT.idle};
-  const state = {}, args = {expectedRevision: 7, mode: "FT4", licensed: true};
-  let respond;
+  const idle = {active: false, armed: false, hotkeyReady: true, state: TX_TEXT.idle, requestEpoch: "1"};
+  const state = {}, args = {expectedRevision: 7, expectedSessionId: 41, expectedEpoch: "1", mode: "FT4", licensed: true};
+  let respond, received;
   const invoke = (command, request) => {
     if (command === "tx_arm") {
-      assert.deepEqual(request, args);
+      received = request;
       return new Promise((resolve, reject) => {
         respond = success => success ? resolve({...idle, armed: true}) : reject(new Error("busy"));
       });
@@ -166,14 +226,15 @@ test("a failed arm clears on the next identical status and stale arm results can
   };
   const controls = new TransmitControls(invoke, state, {}, []);
   await controls.refresh();
-  const attempt = controls.arm(args);
+  const attempt = controls.arm(7, 41, "FT4", () => true);
+  assert.deepEqual(received, args);
   respond(false);
   await attempt;
   assert.equal(state.textContent, TX_TEXT.armRequired);
   await controls.refresh();
   assert.equal(state.textContent, TX_TEXT.idle);
   for (const success of [true, false]) {
-    const delayed = controls.arm(args);
+    const delayed = controls.arm(7, 41, "FT4", () => true);
     await controls.stop();
     respond(success);
     await delayed;
@@ -181,66 +242,78 @@ test("a failed arm clears on the next identical status and stale arm results can
   }
 });
 
-test("a failed overlapping request cannot hide an armed or unconfirmed session", async () => {
-  const elements = {swl: {}, "tx-arm": {}};
-  const prior = globalThis.document;
-  globalThis.document = {getElementById: id => elements[id]};
-  try {
-    const idle = {active: false, armed: false, hotkeyReady: true, state: TX_TEXT.idle};
-    for (const command of ["tx_arm", "tx_status"]) {
-      const accepted = command === "tx_arm"
-        ? {...idle, armed: true}
-        : {...idle, active: true, releaseUnconfirmed: true, state: TX_TEXT.releaseUnconfirmed};
-      for (const olderFirst of [true, false]) {
-        const state = {}, replies = [];
-        const invoke = name => new Promise((resolve, reject) => {
+test("a failed Arm recovery poll keeps Arm disabled until status is known", async t => {
+  const state = {}, arm = controlsDocument(t)["tx-arm"];
+  const idle = {active: false, armed: false, hotkeyReady: true, state: TX_TEXT.idle, requestEpoch: "1"};
+  let failRecovery;
+  const controls = new TransmitControls(async command => {
+    if (command === "tx_arm") throw new Error("lost reply");
+    if (!failRecovery) return new Promise((_, reject) => { failRecovery = reject; });
+    return idle;
+  }, state, {}, []);
+  controls.render(idle);
+  const attempt = controls.arm(7, 41, "FT8", () => true);
+  await Promise.resolve();
+  assert.equal(arm.disabled, true);
+  failRecovery(new Error("transport failed"));
+  await attempt;
+  assert.equal(state.textContent, TX_TEXT.statusUnavailable);
+  assert.equal(arm.disabled, true);
+  await controls.refresh();
+  assert.equal(state.textContent, TX_TEXT.idle);
+  assert.equal(arm.disabled, false);
+});
+
+test("a failed overlapping request cannot hide an armed or unconfirmed session", async t => {
+  const elements = controlsDocument(t);
+  const idle = {active: false, armed: false, hotkeyReady: true, state: TX_TEXT.idle, requestEpoch: "1"};
+  for (const command of ["tx_arm", "tx_status"]) {
+    const accepted = command === "tx_arm"
+      ? {...idle, armed: true}
+      : {...idle, active: true, releaseUnconfirmed: true, state: TX_TEXT.releaseUnconfirmed};
+    for (const olderFirst of [true, false]) {
+      const state = {}, replies = [];
+      const invoke = name => {
+        if (replies.length === 2) return Promise.reject(new Error("recovery unavailable"));
+        return new Promise((resolve, reject) => {
           replies.push(() => name === command ? resolve(accepted) : reject(new Error("unavailable")));
         });
-        const controls = new TransmitControls(invoke, state, {}, []);
-        controls.render(idle);
-        const first = command === "tx_arm" ? controls.arm({}) : controls.refresh();
-        const second = command === "tx_arm" ? controls.refresh() : controls.arm({});
-        if (olderFirst) {
-          replies[0]();
-          await first;
-          replies[1]();
-        } else {
-          replies[1]();
-          await second;
-          replies[0]();
-        }
-        await Promise.all([first, second]);
-        assert.equal(elements.swl.hidden, true);
-        assert.equal(elements["tx-arm"].disabled, true);
-        assert.equal(controls.pollFast, true);
-        assert.equal(state.textContent, !accepted.armed ? accepted.state
-          : olderFirst ? TX_TEXT.statusUnavailable : TX_TEXT.armed);
+      };
+      const controls = new TransmitControls(invoke, state, {}, []);
+      controls.render(idle);
+      const first = command === "tx_arm" ? controls.arm(7, 41, "FT8", () => true) : controls.refresh();
+      const second = command === "tx_arm" ? controls.refresh() : controls.arm(7, 41, "FT8", () => true);
+      if (olderFirst) {
+        replies[0]();
+        await first;
+        replies[1]();
+      } else {
+        replies[1]();
+        await second;
+        replies[0]();
       }
+      await Promise.all([first, second]);
+      assert.equal(elements.swl.hidden, true);
+      assert.equal(elements["tx-arm"].disabled, true);
+      assert.equal(controls.pollFast, true);
+      assert.equal(state.textContent, !accepted.armed ? accepted.state
+        : olderFirst ? TX_TEXT.statusUnavailable : TX_TEXT.armed);
     }
-  } finally {
-    if (prior === undefined) delete globalThis.document;
-    else globalThis.document = prior;
   }
 });
 
 test("Arm and a concurrent poll use the session observation order in both reply orders", async t => {
-  const elements = {swl: {}, "swl-dialog": {}, "tx-arm": {}};
-  const prior = globalThis.document;
-  globalThis.document = {getElementById: id => elements[id]};
-  t.after(() => {
-    if (prior === undefined) delete globalThis.document;
-    else globalThis.document = prior;
-  });
-  const idle = {active: false, armed: false, hotkeyReady: true, state: TX_TEXT.idle};
-  const armed = {...idle, armed: true, sequence: 2};
-  const stopped = {...idle, state: TX_TEXT.stopped, sequence: 3};
+  const elements = controlsDocument(t);
+  const idle = {active: false, armed: false, hotkeyReady: true, state: TX_TEXT.idle, requestEpoch: "1"};
+  const armed = {...idle, armed: true, sequence: 2, requestEpoch: "2"};
+  const stopped = {...idle, state: TX_TEXT.stopped, sequence: 3, requestEpoch: "3"};
   for (const snapshot of [{...idle, sequence: 1}, stopped]) {
     for (const armFirst of [true, false]) {
       const state = {}, replies = {};
       const invoke = command => new Promise(resolve => { replies[command] = resolve; });
       const controls = new TransmitControls(invoke, state, {}, []);
       controls.render(idle);
-      const arm = controls.arm({});
+      const arm = controls.arm(7, 41, "FT8", () => true);
       const poll = controls.refresh();
       if (armFirst) {
         replies.tx_arm(armed);
@@ -273,9 +346,10 @@ test("a failed Stop invalidates all earlier command and poll results", async () 
     ? Promise.reject(new Error("timeout"))
     : new Promise(resolve => deferred.push(resolve));
   const controls = new TransmitControls(invoke, state, watchdog, []);
-  controls.render({active: false, armed: false, hotkeyReady: true, state: TX_TEXT.idle});
+  controls.render({active: false, armed: false, hotkeyReady: true, state: TX_TEXT.idle, requestEpoch: "1"});
   const poll = controls.refresh();
-  const arm = controls.arm({});
+  const arm = controls.arm(7, 41, "FT8", () => true);
+  assert.equal(deferred.length, 2);
   await controls.stop();
   for (const reply of deferred) reply({active: true, armed: true, watchdogArmed: true});
   await Promise.all([poll, arm]);
@@ -307,7 +381,7 @@ test("unchanged idle TX status skips DOM writes while active status stays curren
   controls.render({...idle, sequence: 6});
   assert.equal(writes, 1);
   assert.equal(controls.pollFast, false);
-  controls.render({...idle, active:true, state:TX_TEXT.transmitting});
+  controls.render({...idle, active:true, state:TX_TEXT.transmitting, sequence: 7});
   assert.equal(writes, 2);
   assert.equal(controls.pollFast, true);
 });
@@ -319,7 +393,9 @@ test("SWL banner reflects the session rather than persisted configuration", () =
   try {
     const state = {}, watchdog = {};
     const controls = new TransmitControls(async () => {}, state, watchdog, []);
-    const idle = {active: false, armed: false, hotkeyReady: true, watchdogArmed: false, state: TX_TEXT.idle};
+    const idle = {active: false, armed: false, hotkeyReady: true, watchdogArmed: false, state: TX_TEXT.idle, requestEpoch: "0"};
+    controls.render({...idle, requestEpoch: undefined});
+    assert.equal(elements["tx-arm"].disabled, true);
     controls.render(idle);
     assert.equal(elements.swl.hidden, false);
     assert.equal(elements["swl-dialog"].hidden, false);
@@ -357,4 +433,56 @@ test("transmit controls ship readable text instead of untranslated keys", () => 
   }
   assert.match(html, new RegExp(">" + TX_TEXT.arm + "<"));
   assert.equal(new Set(Object.values(TX_TEXT)).size, Object.keys(TX_TEXT).length);
+});
+
+test("OpenHPSDR Send consumes the observed arm and ignores repeat clicks", async () => {
+  const sent = [];
+  const controls = new TransmitControls(async (command, args) => {
+    sent.push([command, args]);
+    return { active: true, armed: false, requestEpoch: "9" };
+  }, {}, {}, []);
+  const send = () => controls.send(8, 12, "FT8", "CQ K0EDL");
+  await send();
+  controls.render({ active: false, armed: true, hotkeyReady: true, requestEpoch: "8" });
+  await Promise.all([send(), send()]);
+  await send();
+  assert.deepEqual(sent, [["tx_send", { expectedRevision: 8, expectedSessionId: 12, expectedEpoch: "8", mode: "FT8", message: "CQ K0EDL" }]]);
+});
+
+test("TCI send requires an arm and uses the current session and one-shot epoch", async () => {
+  const calls = [];
+  const controls = new TransmitControls(async (command, request) => {
+    calls.push([command, request]);
+    return { active: true, armed: false, requestEpoch: "13" };
+  }, {}, {}, []);
+  const send = () => controls.send(2, 8, "FT8", "CQ K0EDL EM12");
+  await send();
+  controls.render({ armed: true, requestEpoch: "12" });
+  await send();
+  await send();
+  assert.deepEqual(calls, [["tx_send", { expectedRevision: 2, expectedSessionId: 8,
+    expectedEpoch: "12", mode: "FT8", message: "CQ K0EDL EM12" }]]);
+});
+
+test("a delayed Send reply cannot rearm the previous session after Stop", async () => {
+  for (const dialog of [false, true]) {
+    let reply;
+    const stopped = { sequence: 3, active: false, armed: false, requestEpoch: "9", hotkeyReady: true, state: TX_TEXT.stopped };
+    const controls = new TransmitControls(command => {
+      if (command === "tx_stop") return stopped;
+      assert.equal(command, "tx_send");
+      return new Promise(resolve => { reply = resolve; });
+    }, {}, {}, []);
+    const armed = { sequence: 1, active: false, armed: true, requestEpoch: "8", hotkeyReady: true };
+    controls.render(armed);
+    const pending = dialog
+      ? controls.sendRequest({ expectedEpoch: "8" }, "CQ K0EDL")
+      : controls.send(3, 9, "FT8", "CQ K0EDL");
+    await controls.stop();
+    reply({ ...armed, sequence: 2 });
+    await pending;
+    assert.equal(controls.armed, false);
+    assert.equal(controls.requestEpoch, "9");
+    assert.equal(controls.state.textContent, TX_TEXT.stopped);
+  }
 });

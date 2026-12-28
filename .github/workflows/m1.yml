@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wsjtx
+          sudo apt-get install -y --no-install-recommends wsjtx libasound2-dev
           dpkg-query -W wsjtx
           echo "TDIGI_JT9=$(command -v jt9)" >> "$GITHUB_ENV"
           echo "TDIGI_FT8SIM=$(command -v ft8sim)" >> "$GITHUB_ENV"
