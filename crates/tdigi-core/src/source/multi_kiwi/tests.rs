@@ -12,7 +12,7 @@ type Accepts = Arc<Mutex<Vec<(i64, Instant, String)>>>;
 type Records = Vec<(RfContext, ReceiveRecord)>;
 
 /// Every scenario ends when its condition holds, which takes about a second on
-/// an idle machine. The mock streams IQ ten times faster than real time and
+/// an idle machine. The mock streams IQ up to ten times faster than real time and
 /// each slice runs a CW decoder, so how long that takes is set by the CPU the
 /// runner can spare (a busy three-core macOS runner needs several times
 /// longer). This bound is only there to turn a genuine hang into a failure.
@@ -31,7 +31,10 @@ enum Behavior {
     Healthy,
     Busy(i64),
     BackoffWithInvalidTuning { streaming: bool },
+    DropAfterFirstFrame,
     DropOnce(i64),
+    Limit,
+    Kick,
 }
 
 impl Mock {
@@ -109,10 +112,8 @@ impl Drop for Mock {
         }
     }
 }
-/// One mock Kiwi connection. A client that is cancelled (or retires an attempt)
-/// while this script is still talking closes its socket without a WebSocket
-/// close frame, which is how a real client leaves; that ends the script quietly
-/// instead of failing the test.
+/// Cancellation can end the script at any step, either with a WebSocket
+/// Close or by dropping the connection before the handshake completes.
 #[allow(clippy::too_many_arguments)]
 fn serve_peer(
     tcp: TcpStream,
@@ -170,6 +171,9 @@ fn serve_peer(
         send(&mut socket, Message::text("MSG too_busy=4"))?;
         return Some(());
     }
+    if matches!(behavior, Behavior::Limit) {
+        return send(&mut socket, Message::text("MSG ip_limit=60,192.0.2.1"));
+    }
     if let Behavior::BackoffWithInvalidTuning { streaming } = behavior {
         if streaming {
             let mut packet = b"SND\x8c\x01\x00\x00\x00".to_vec();
@@ -193,9 +197,27 @@ fn serve_peer(
                 return Some(());
             }
             seq += 1;
+            if matches!(behavior, Behavior::Kick) && seq == 10 {
+                return send(&mut socket, Message::text("MSG kiwi_kick=1,private%20note"));
+            }
             if matches!(behavior, Behavior::DropOnce(hz) if hz == center && attempt == 0)
                 && seq == 100
             {
+                disconnected.lock().unwrap().push(Instant::now());
+                return Some(());
+            }
+            if matches!(behavior, Behavior::DropAfterFirstFrame) && seq == 2 {
+                // Only the running session reads past the first IQ frame.
+                send(&mut socket, Message::Ping(Default::default()))?;
+                loop {
+                    match socket.read() {
+                        Ok(Message::Pong(_)) => break,
+                        Ok(Message::Text(text)) if text == "SET keepalive" => {}
+                        Ok(Message::Close(_)) => return None,
+                        Err(error) if client_gone(&error) => return None,
+                        other => panic!("expected pong, got {other:?}"),
+                    }
+                }
                 disconnected.lock().unwrap().push(Instant::now());
                 return Some(());
             }
@@ -208,6 +230,19 @@ fn serve_peer(
                 bytes.extend(q.to_le_bytes());
             }
             send(&mut socket, Message::binary(bytes))?;
+            // An accelerated sender can fill even the healthy sibling's TCP
+            // buffer while debug DSP is running. Limit unread IQ to two frames.
+            if seq.is_multiple_of(2) {
+                let token = seq.to_le_bytes();
+                send(&mut socket, Message::Ping(token.to_vec().into()))?;
+                loop {
+                    match receive(&mut socket)? {
+                        Message::Pong(data) if data[..] == token => break,
+                        Message::Text(text) if text == "SET keepalive" => {}
+                        other => panic!("expected pong for frame {seq}, got {other:?}"),
+                    }
+                }
+            }
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -240,11 +275,34 @@ fn send(socket: &mut WebSocket<TcpStream>, message: Message) -> Option<()> {
 }
 
 fn read(socket: &mut WebSocket<TcpStream>) -> Option<String> {
+    Some(receive(socket)?.into_text().unwrap().to_string())
+}
+
+fn receive(socket: &mut WebSocket<TcpStream>) -> Option<Message> {
     match socket.read() {
-        Ok(message) => Some(message.into_text().unwrap().to_string()),
+        Ok(Message::Close(_)) => None,
+        Ok(message) => Some(message),
         Err(error) if client_gone(&error) => None,
         Err(error) => panic!("mock read failed: {error}"),
     }
+}
+
+#[test]
+fn a_websocket_close_is_not_an_empty_setup_command() {
+    use tungstenite::protocol::Role;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut client = WebSocket::from_raw_socket(tcp, Role::Client, None);
+    let (tcp, _) = listener.accept().unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut peer = WebSocket::from_raw_socket(tcp, Role::Server, None);
+
+    // Keep the TCP connection open so EOF cannot stand in for the Close frame.
+    client.send(Message::text("")).unwrap();
+    client.close(None).unwrap();
+    assert_eq!(read(&mut peer).as_deref(), Some(""));
+    assert_eq!(read(&mut peer), None);
 }
 
 // Independent Morse encoder: SOS at 20 WPM, with a complex 700 Hz tone.
@@ -298,6 +356,15 @@ fn plan(url: String, center: i64, offset: i64) -> SlicePlan {
 fn run(
     plans: Vec<SlicePlan>,
     shared: bool,
+    done: impl FnMut(&[KiwiSliceStatus], &[(RfContext, ReceiveRecord)]) -> bool,
+) -> (Vec<KiwiSliceStatus>, Records, SessionStats) {
+    run_with_clock(plans, shared, Instant::now, done)
+}
+
+fn run_with_clock(
+    plans: Vec<SlicePlan>,
+    shared: bool,
+    now: impl Fn() -> Instant + Copy + Send,
     mut done: impl FnMut(&[KiwiSliceStatus], &[(RfContext, ReceiveRecord)]) -> bool,
 ) -> (Vec<KiwiSliceStatus>, Records, SessionStats) {
     let mut source = MultiKiwiSource::new(plans, shared).unwrap();
@@ -326,11 +393,12 @@ fn run(
         })
     };
     let stats = source
-        .run(
+        .run_with_stability_clock(
             &cancel,
             42,
             Path::new("unused-for-cw"),
             Depth::Normal,
+            now,
             |event| {
                 match event {
                     MultiKiwiEvent::Status(status) => statuses.push(status),
@@ -411,6 +479,35 @@ fn simultaneous_sockets_decode_into_one_band_with_absolute_frequencies() {
 }
 
 #[test]
+fn retry_delay_resets_only_after_thirty_seconds_connected() {
+    let mock = Mock::new(Behavior::DropAfterFirstFrame, None, 0);
+    let start = Instant::now();
+    let now = || {
+        // Each setup costs five seconds. The streams last 0, 29 and 30 seconds.
+        let setup = mock.accepts.lock().unwrap().len() as u64 * 5;
+        let drops = mock.drops.lock().unwrap().len();
+        let connected: u64 = [0, 29, 30].into_iter().take(drops).sum();
+        start + Duration::from_secs(setup + connected)
+    };
+    let (statuses, _, _) = run_with_clock(
+        vec![plan(mock.url(), 14_030_000, 0)],
+        false,
+        now,
+        |states, _| {
+            states
+                .iter()
+                .any(|s| s.attempt == 3 && s.phase == ConnectionPhase::Dropped)
+        },
+    );
+    let retries: Vec<_> = statuses
+        .iter()
+        .filter(|s| s.phase == ConnectionPhase::Dropped && s.attempt <= 3)
+        .map(|s| s.retry_in_ms)
+        .collect();
+    assert_eq!(retries, [Some(150), Some(300), Some(150)]);
+}
+
+#[test]
 fn extra_slot_too_busy_keeps_primary_decoding_and_caps_retry_delay() {
     let mock = Mock::new(Behavior::Busy(14_090_000), None, 0);
     let mut records_at_fourth_refusal = None;
@@ -458,6 +555,79 @@ fn extra_slot_too_busy_keeps_primary_decoding_and_caps_retry_delay() {
         .collect();
     for pair in attempts.windows(2) {
         assert!(pair[1].1.duration_since(pair[0].1) >= Duration::from_millis(145));
+    }
+}
+
+#[test]
+fn a_listening_limit_stops_one_receiver_while_its_sibling_decodes() {
+    let limited = Mock::new(Behavior::Limit, None, 0);
+    let healthy = Mock::new(Behavior::Healthy, None, 0);
+    let mut count_at_limit = None;
+    let (states, records, _) = run(
+        vec![
+            plan(limited.url(), 14_030_000, 0),
+            plan(healthy.url(), 14_090_000, 0),
+        ],
+        true,
+        |states, records| {
+            if states.iter().any(|s| s.id == 0 && s.retry_in_ms.is_some()) {
+                return true;
+            }
+            states
+                .iter()
+                .any(|s| s.id == 0 && s.phase == ConnectionPhase::Stopped)
+                && records.len() >= *count_at_limit.get_or_insert(records.len()) + 3
+        },
+    );
+    assert!(count_at_limit.is_some(), "{states:?}");
+    assert!(records.iter().all(|(ctx, _)| ctx.receiver_id == "kiwi2"));
+    assert_eq!(limited.accepts.lock().unwrap().len(), 1);
+    assert_eq!(healthy.accepts.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn terminal_notices_end_the_session_when_no_receiver_remains() {
+    let limited = Mock::new(Behavior::Limit, None, 0);
+    let kicked = Mock::new(Behavior::Kick, None, 0);
+    let source = MultiKiwiSource::new(
+        vec![
+            plan(limited.url(), 14_030_000, 0),
+            plan(kicked.url(), 14_090_000, 0),
+        ],
+        true,
+    )
+    .unwrap();
+    let cancel = Cancel::new();
+    let mut states = Vec::new();
+    let result = source.run(
+        &cancel,
+        42,
+        Path::new("unused-for-cw"),
+        Depth::Normal,
+        |event| {
+            if let MultiKiwiEvent::Status(status) = event {
+                if status.retry_in_ms.is_some() {
+                    cancel.cancel();
+                }
+                states.push(status);
+            }
+        },
+    );
+    assert!(!cancel.is_cancelled(), "unexpected retry: {states:?}");
+    assert!(result.unwrap_err().to_string().contains("All receivers"));
+    assert!(
+        states
+            .iter()
+            .any(|s| s.id == 1 && s.phase == ConnectionPhase::Connected)
+    );
+    for (id, expected) in [(0, "listening limit"), (1, "operator")] {
+        let last = states.iter().rev().find(|s| s.id == id).unwrap();
+        assert_eq!(last.phase, ConnectionPhase::Stopped);
+        assert_eq!(last.attempt, 1);
+        assert!(last.retry_in_ms.is_none());
+        let reason = last.error.as_ref().unwrap();
+        assert!(reason.contains(expected), "{reason}");
+        assert!(!reason.contains("192.0.2.1") && !reason.contains("private"));
     }
 }
 
@@ -524,11 +694,15 @@ fn retry_countdown_reaches_a_consumer_that_was_busy_during_the_drop() {
         vec![plan(mock.url(), 14_090_000, 0)],
         true,
         |states, records| {
-            // Hold the fan-in loop across the drop (about 1 s of IQ after
-            // connecting) and the whole 150 ms retry delay.
+            // Hold the fan-in across the actual drop and backoff, even when
+            // processing the first stream takes longer than real time.
             if !stalled && states.iter().any(|s| s.phase == ConnectionPhase::Connected) {
                 stalled = true;
-                thread::sleep(Duration::from_millis(1_800));
+                let start = Instant::now();
+                while mock.accepts.lock().unwrap().len() < 2 {
+                    assert!(start.elapsed() < HANG_GUARD, "missing retry");
+                    thread::sleep(Duration::from_millis(5));
+                }
             }
             records.iter().any(|(ctx, _)| ctx.rf_epoch == 2)
         },
@@ -607,6 +781,57 @@ fn mixed_receiver_addresses_normalize_and_overlap_decodes_are_deduplicated() {
 }
 
 #[test]
+fn distinct_receiver_hosts_do_not_require_shared_slots() {
+    for hosts in [
+        ["127.0.0.1", "[::ffff:127.0.0.2]", "[::1]"],
+        ["192.0.2.1", "[::192.0.2.1]", "[::1]"],
+        ["127.1", "127.0.0.2", "128.1"],
+        ["127.0.0.1", "127.0.0.1.example", "127.1.local"],
+        ["0.0.0.0", "0x", "4294967296"],
+        ["255.255.255.255", "255.255.65536", "255.256.255.255"],
+        ["localhost", "127.0.0.1", "other.example"],
+        ["[2001:db8::1]", "[2001:db8::2]", "[::2]"],
+    ] {
+        let plans = hosts.map(|host| plan(host.into(), 14_030_000, 0));
+        MultiKiwiSource::new(plans.into(), false).unwrap();
+    }
+}
+
+#[test]
+fn shared_slot_consent_does_not_share_passwords_with_ip_aliases() {
+    let mut config = crate::config::parse_config(
+        r#"swl: true
+source:
+  type: web_sdr
+  url: "https://[::1]/"
+  rate: 12000
+  freq_hz: 14030000
+  opted_in: true
+  allow_shared_receiver: true
+  extra_slices:
+    - url: "wss://[0:0:0:0:0:0:0:1]"
+      center_hz: 14090000
+      slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]
+    - url: "wss://[::1]"
+      center_hz: 14050000
+      slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]
+slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]"#,
+    )
+    .unwrap();
+    let Source::WebSdr { password, .. } = &mut config.source else {
+        unreachable!()
+    };
+    *password = Some(String::from("test").into());
+    let source = MultiKiwiSource::from_config(&config.source, &config.slices).unwrap();
+    let plans = source.plans();
+    assert_eq!(plans[0].receiver.url, "wss://[::1]");
+    assert_eq!(plans[1].receiver.url, "wss://[0:0:0:0:0:0:0:1]");
+    assert!(plans[0].receiver.password.is_some());
+    assert!(plans[1].receiver.password.is_none());
+    assert_eq!(plans[2].receiver.password, plans[0].receiver.password);
+}
+
+#[test]
 fn every_slice_uses_smart_parser_and_duplicate_receivers_require_opt_in() {
     for (raw, normalized) in [
         ("host:8073", "ws://host:8073"),
@@ -624,16 +849,38 @@ fn every_slice_uses_smart_parser_and_duplicate_receivers_require_opt_in() {
             assert_eq!(source.plans()[index].receiver.url, normalized);
         }
     }
-    assert!(
-        MultiKiwiSource::new(
-            vec![
-                plan("http://HOST:8073".into(), 14_030_000, 0),
-                plan("ws://host:8073/".into(), 14_090_000, 0)
-            ],
-            false
-        )
-        .is_err()
-    );
+    for (first, second) in [
+        ("http://HOST:8073", "ws://host:8073/"),
+        ("https://kiwi.example.", "ws://kiwi.example:8073"),
+        ("[::1]", "[0:0:0:0:0:0:0:1]"),
+        ("127.0.0.1", "[::ffff:127.0.0.1]"),
+        ("[::FFFF:7F00:1]:8073", "127.0.0.1.:8074"),
+        ("127.0.0.1", "127.1"),
+        ("127.0.0.1", "0177.0.0.1"),
+        ("[::ffff:127.0.0.1]", "2130706433"),
+        ("ws://127.0.0.1:8073", "0X7F.0x1:8074"),
+        ("192.0.2.1", "0300.0.513"),
+        ("192.0.2.1", "0xc0000201"),
+        ("255.255.255.255", "4294967295"),
+        ("255.255.255.255", "255.16777215"),
+        ("255.255.255.255", "255.255.65535"),
+    ] {
+        let mut plans = vec![
+            plan(first.into(), 14_030_000, 0),
+            plan(second.into(), 14_090_000, 0),
+        ];
+        let Err(error) = MultiKiwiSource::new(plans.clone(), false) else {
+            panic!("accepted duplicate receivers {first} and {second}");
+        };
+        assert_eq!(
+            error.to_string(),
+            "Allow multiple slots on the same receiver, or choose a different receiver address.",
+            "{first} and {second}"
+        );
+        plans.insert(0, plan("other.example".into(), 14_050_000, 0));
+        assert!(MultiKiwiSource::new(plans.clone(), false).is_err());
+        MultiKiwiSource::new(plans, true).unwrap();
+    }
     for bad in ["ftp://host", "https://host/wb/", "host:8073/?camp=1"] {
         assert!(
             MultiKiwiSource::new(
@@ -649,9 +896,54 @@ fn every_slice_uses_smart_parser_and_duplicate_receivers_require_opt_in() {
 }
 
 #[test]
+fn a_questionable_decode_cannot_hide_a_confident_copy_from_another_receiver() {
+    let delivered = |markers: [char; 3], frequencies: [u32; 3]| {
+        let mut dedup = Dedup::default();
+        let mut copies = Vec::new();
+        for (id, (marker, hz)) in markers.into_iter().zip(frequencies).enumerate() {
+            let output = format!(
+                "000000 -12 -0.2 {hz:4} ~  {:<36}{marker}\n<DecodeFinished> 0 1 0",
+                "CQ K1ABC FN42"
+            );
+            let mut decode = crate::decoder::parse_jt9(
+                &output,
+                time::OffsetDateTime::UNIX_EPOCH,
+                "ft8",
+                14_074_000,
+            )
+            .unwrap()
+            .pop()
+            .unwrap();
+            decode.provenance = crate::decoder::Provenance::Live;
+            let copy = (id, decode.low_confidence);
+            if dedup.accept(id, &ReceiveRecord::Digital(decode)) {
+                copies.push(copy);
+            }
+        }
+        copies
+    };
+    let same = [1200; 3];
+    assert_eq!(delivered(['?', ' ', ' '], same), [(0, true), (1, false)]);
+    assert_eq!(delivered(['?', '?', ' '], same), [(0, true), (2, false)]);
+    assert_eq!(delivered([' ', '?', ' '], same), [(0, false)]);
+    assert_eq!(delivered(['?', '?', '?'], same), [(0, true)]);
+
+    // The confident copy is at 1225 Hz. Only 1250 is within 25 Hz of it.
+    assert_eq!(
+        delivered(['?', ' ', ' '], [1200, 1225, 1250]),
+        [(0, true), (1, false)]
+    );
+    assert_eq!(
+        delivered(['?', ' ', ' '], [1200, 1225, 1175]),
+        [(0, true), (1, false), (2, false)]
+    );
+}
+
+#[test]
 fn digital_dedup_matches_absolute_frequency_and_slot_not_slice_offset() {
     let make = |dial_hz, df_hz, seconds, message: &str| {
         ReceiveRecord::Digital(crate::Decode {
+            lower_sideband: false,
             slot_utc: time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(seconds),
             snr_db: -10,
             dt_s: 0.0,
@@ -742,4 +1034,33 @@ fn mock_ends_quietly_when_a_client_leaves_mid_script() {
     client.send(Message::text("SET auth t=kiwi p=#")).unwrap();
     drop(client);
     drop(mock);
+}
+
+#[test]
+fn subscriber_panic_stops_reconnecting_receivers() {
+    crate::cancel_tests::without_rescue(|cancel| {
+        let mock = Mock::new(Behavior::Busy(14_030_000), None, 0);
+        let source = MultiKiwiSource::new(vec![plan(mock.url(), 14_030_000, 0)], false).unwrap();
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            source.run(
+                cancel,
+                42,
+                Path::new("unused-for-cw"),
+                Depth::Normal,
+                |event| {
+                    if let MultiKiwiEvent::Status(status) = event
+                        && status.phase == ConnectionPhase::TooBusy
+                    {
+                        panic!("status subscriber fault");
+                    }
+                },
+            )
+        }))
+        .expect_err("subscriber panic was swallowed");
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"status subscriber fault")
+        );
+        assert!(cancel.is_cancelled());
+    });
 }

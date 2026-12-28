@@ -6,8 +6,8 @@
 use std::{
     collections::VecDeque,
     io::{self, ErrorKind},
-    net::{Shutdown, TcpStream, ToSocketAddrs},
-    sync::{Arc, mpsc},
+    net::{Shutdown, TcpStream},
+    sync::Arc,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -17,7 +17,6 @@ const RATE_ERROR: &str = "Unsupported receiver sample rate. Try another receiver
 const DIAL_ERROR: &str =
     "Frequency outside the receiver range. Check the band and receiver offset.";
 const FRAME_ERROR: &str = "Invalid IQ frame. Reconnect to the receiver.";
-const TIMEOUT_ERROR: &str = "Receiver timed out. Check the address and try again.";
 
 use num_complex::Complex32;
 use time::OffsetDateTime;
@@ -35,7 +34,9 @@ use crate::{
 
 use super::{
     CaptureInvalidated, GapKind, IqBlock, IqSource, ReadOutcome, SourceInfo, block_samples,
-    make_block, validate_rate,
+    make_block,
+    tcp::{self, POLL_WAIT, TIMEOUT_ERROR, check_budget},
+    validate_rate,
 };
 
 const AGC: &str = "SET agc=1 hang=0 thresh=-100 slope=6 decay=1000 manGain=50";
@@ -43,7 +44,6 @@ const SQUELCH: &str = "SET squelch=0 param=0";
 const COMPRESSION: &str = "SET compression=0";
 const LITTLE_ENDIAN: &str = "SET little-endian";
 const KEEPALIVE: &str = "SET keepalive";
-const POLL_WAIT: Duration = Duration::from_millis(5);
 const WRITE_BUDGET: Duration = Duration::from_secs(5);
 const SETUP_BUDGET: Duration = Duration::from_secs(10);
 const CLOSE_BUDGET: Duration = Duration::from_millis(200);
@@ -74,6 +74,8 @@ pub enum KiwiKick {
     Badp(String),
     Backoff(String),
     Inactivity(String),
+    IpLimit,
+    OperatorKick,
 }
 
 impl std::fmt::Display for KiwiKick {
@@ -99,6 +101,12 @@ impl std::fmt::Display for KiwiKick {
                 f,
                 "Receiver disconnected after inactivity. Reconnect. Code {value}"
             ),
+            Self::IpLimit => f.write_str(
+                "Receiver listening limit reached. Choose another receiver or try again later.",
+            ),
+            Self::OperatorKick => {
+                f.write_str("The receiver operator ended this connection. Choose another receiver.")
+            }
         }
     }
 }
@@ -189,17 +197,17 @@ pub struct KiwiIqSource {
 
 struct Clock {
     input_hz: f64,
-    output_hz: f64,
+    output_hz: u32,
     pos: f64,
     origin: f64,
     held: VecDeque<Complex32>,
 }
 
 impl Clock {
-    fn new(input_hz: f64, output_hz: u32) -> Self {
+    fn new(output_hz: u32) -> Self {
         Self {
-            input_hz,
-            output_hz: f64::from(output_hz),
+            input_hz: f64::from(output_hz),
+            output_hz,
             pos: 0.0,
             origin: 0.0,
             held: VecDeque::new(),
@@ -207,7 +215,11 @@ impl Clock {
     }
 
     fn set_input(&mut self, hz: f64) -> std::result::Result<(), CaptureInvalidated> {
-        if !(0.5..=2.0).contains(&(hz / self.output_hz)) {
+        // Interpolation cannot recover RF outside the input Nyquist interval.
+        // Otherwise a mirrored carrier can decode on a second, unrelated dial.
+        let usable_span = 2.0 * crate::radio::usable_half_width(self.output_hz) as f64;
+        let output = f64::from(self.output_hz);
+        if !(usable_span.max(output / 2.0)..=2.0 * output).contains(&hz) {
             return Err(CaptureInvalidated::new(RATE_ERROR));
         }
         self.input_hz = hz;
@@ -215,7 +227,7 @@ impl Clock {
     }
 
     fn output_count(&self, wire_samples: u64) -> u64 {
-        (wire_samples as f64 * self.output_hz / self.input_hz).round() as u64
+        (wire_samples as f64 * f64::from(self.output_hz) / self.input_hz).round() as u64
     }
 
     fn reset(&mut self) {
@@ -230,7 +242,7 @@ impl Clock {
 
     fn push(&mut self, samples: &[Complex32]) -> Vec<Complex32> {
         self.held.extend(samples.iter().copied());
-        let step = self.input_hz / self.output_hz;
+        let step = self.input_hz / f64::from(self.output_hz);
         let mut out = Vec::new();
         // At a minimum step of 0.5, one held sample can straddle frame boundaries.
         for _ in 0..2 * (samples.len() + 1) {
@@ -319,7 +331,7 @@ impl KiwiIqSource {
             ready: Vec::new(),
             after_gap: Vec::new(),
             missing: None,
-            clock: Clock::new(12_000.0, 12_000),
+            clock: Clock::new(12_000),
             last_frame: None,
             kick: None,
             last_keepalive: Instant::now(),
@@ -467,7 +479,7 @@ impl KiwiIqSource {
             && !self.tuned
         {
             validate_rate(audio).map_err(|_| RATE_ERROR)?;
-            self.clock = Clock::new(f64::from(audio), audio);
+            self.clock = Clock::new(audio);
             if let Some(sample) = self.measured_rate {
                 self.clock.set_input(sample)?;
             }
@@ -504,19 +516,26 @@ impl KiwiIqSource {
             return Ok(());
         }
         let frame = decode_snd(bytes)?;
-        self.last_iq = Instant::now();
-        if self.awaiting_boundary {
-            if frame.flags & NEW_FREQ == 0 {
-                self.discarded += self.clock.output_count(frame.samples.len() as u64);
-                return Ok(());
-            }
-            self.awaiting_boundary = false;
-            self.provenance = CentreProvenance::Verified;
-        }
         let count = frame.samples.len();
         if count == 0 {
             return Ok(());
         }
+        if self.awaiting_boundary {
+            if frame.flags & NEW_FREQ == 0 {
+                self.discarded += self.clock.output_count(count as u64);
+                return Ok(());
+            }
+            self.awaiting_boundary = false;
+            self.provenance = CentreProvenance::Verified;
+        } else if self
+            .last_frame
+            .is_some_and(|(seq, ..)| frame.seq.wrapping_sub(seq) as i32 <= 0)
+        {
+            // WebSocket delivers frames in order. Compare modulo 2^32 so
+            // MAX → 0 advances, but replayed packets never refresh the timer.
+            return Ok(());
+        }
+        self.last_iq = Instant::now();
         let previous = self
             .last_frame
             .replace((frame.seq, count, self.clock.input_hz));
@@ -674,50 +693,6 @@ impl IqSource for KiwiIqSource {
     }
 }
 
-fn check_budget(cancel: &Cancel, deadline: Instant) -> Result<()> {
-    if cancel.is_cancelled() {
-        return Err(Cancelled.into());
-    }
-    if Instant::now() >= deadline {
-        return Err(TIMEOUT_ERROR.into());
-    }
-    Ok(())
-}
-
-fn connect_tcp(host: String, port: u16, cancel: &Cancel, deadline: Instant) -> Result<TcpStream> {
-    // The system resolver can block beyond our deadline. The worker owns only
-    // the address; dropping the channel abandons any pending result or socket.
-    let (tx, rx) = mpsc::sync_channel(1);
-    let worker_cancel = cancel.clone();
-    thread::Builder::new().spawn(move || {
-        let connect = || -> Result<TcpStream> {
-            let addresses: Vec<_> = (host.as_str(), port).to_socket_addrs()?.collect();
-            let mut last_error = io::Error::from(ErrorKind::AddrNotAvailable);
-            for (i, addr) in addresses.iter().enumerate() {
-                check_budget(&worker_cancel, deadline)?;
-                let budget = deadline.saturating_duration_since(Instant::now())
-                    / u32::try_from(addresses.len() - i).unwrap_or(u32::MAX);
-                if budget.is_zero() {
-                    return Err(TIMEOUT_ERROR.into());
-                }
-                match TcpStream::connect_timeout(addr, budget) {
-                    Ok(tcp) => return Ok(tcp),
-                    Err(error) => last_error = error,
-                }
-            }
-            Err(last_error.into())
-        };
-        let _ = tx.send(connect());
-    })?;
-    loop {
-        check_budget(cancel, deadline)?;
-        match rx.recv_timeout(POLL_WAIT) {
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            result => return result?,
-        }
-    }
-}
-
 fn dial(
     url: &str,
     cancel: &Cancel,
@@ -729,7 +704,7 @@ fn dial(
     let host = uri.host().ok_or(ADDRESS_ERROR)?.trim_matches(['[', ']']);
     let secure = uri.scheme_str() == Some("wss");
     let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
-    let tcp = connect_tcp(host.to_owned(), port, cancel, deadline)?;
+    let tcp = tcp::connect((host.to_owned(), port), cancel, deadline)?;
     check_budget(cancel, deadline)?;
     tcp.set_nodelay(true)?;
     // SO_RCVTIMEO / SO_SNDTIMEO can leave a Windows socket indeterminate.
@@ -1059,7 +1034,24 @@ fn rates(text: &str) -> std::result::Result<(Option<u32>, Option<f64>), CaptureI
 }
 
 fn kick_from(text: &str) -> Option<KiwiKick> {
-    let pairs: Vec<_> = pairs(text).collect();
+    // These refusals occupy the whole MSG body. Only text frames can still have the tag.
+    let body = text.strip_prefix("MSG ").unwrap_or(text).trim();
+    match body {
+        "exclusive_use" => return Some(KiwiKick::TooBusy(body.into())),
+        "wb_only" => return Some(KiwiKick::Down(body.into())),
+        "password_timeout" => return Some(KiwiKick::Badp(body.into())),
+        _ => {}
+    }
+    let pairs: Vec<_> = pairs(body).collect();
+    // These messages override retryable notices and may contain the client's
+    // address or a private note from the operator. Keep only the reason.
+    for (key, _) in &pairs {
+        match *key {
+            "ip_limit" => return Some(KiwiKick::IpLimit),
+            "kiwi_kick" => return Some(KiwiKick::OperatorKick),
+            _ => {}
+        }
+    }
     let value = |key: &str| {
         pairs
             .iter()
@@ -1651,6 +1643,72 @@ mod tests {
     }
 
     #[test]
+    fn websdr_refuses_an_input_clock_too_narrow_for_the_usable_band() {
+        for messages in [
+            &["audio_rate=12000 sample_rate=6000"][..],
+            &["sample_rate=6000", "audio_rate=12000"],
+            &["audio_rate=12000 sample_rate=10799.99"],
+            &["audio_rate=20250 sample_rate=18223.99"],
+            &["audio_rate=24000 sample_rate=12000"],
+        ] {
+            let mock = serve(move |socket| {
+                read_text(socket)?;
+                read_text(socket)?;
+                for message in messages {
+                    send_msg(socket, message)?;
+                }
+                let deadline = Instant::now() + Duration::from_secs(2);
+                loop {
+                    match socket.read() {
+                        Ok(Message::Close(_)) => return Ok(()),
+                        Err(error) if peer_closed(&error) => return Ok(()),
+                        Err(error) if mock_waiting(&error) && Instant::now() < deadline => {
+                            thread::sleep(POLL_WAIT);
+                        }
+                        Err(error) => return Err(error.to_string()),
+                        Ok(frame) => return Err(format!("unexpected command: {frame:?}")),
+                    }
+                }
+            });
+            let Err(error) = KiwiIqSource::connect(config(mock.port), &Cancel::new()) else {
+                panic!("accepted {messages:?}");
+            };
+            assert_eq!(error.to_string(), RATE_ERROR, "{messages:?}");
+            assert_eq!(finish(mock), 1);
+        }
+    }
+
+    #[test]
+    fn websdr_keeps_the_full_usable_band_at_the_clock_boundary() {
+        let mock = serve(|socket| {
+            read_text(socket)?;
+            read_text(socket)?;
+            send_msg(socket, "sample_rate=10800 audio_rate=12000")?;
+            for _ in 0..7 {
+                read_text(socket)?;
+            }
+            let ramp: Vec<_> = (0..=9).map(|i| (100 * i, 0)).collect();
+            push(socket, Message::binary(snd(0x8c, 1, &ramp)))?;
+            send_msg(socket, "sample_rate=6000")
+        });
+        let cancel = Cancel::new();
+        let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+        let block = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(block.first_index, 0);
+        assert_eq!(block.samples.len(), 11);
+        for (n, sample) in block.samples.iter().enumerate() {
+            assert!((sample.re * 32768.0 - 90.0 * n as f32).abs() < 0.001);
+            assert_eq!(sample.im, 0.0);
+        }
+        assert_eq!(
+            source.read_next(&cancel).unwrap_err().to_string(),
+            RATE_ERROR
+        );
+        drop(source);
+        assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
     fn websdr_resamples_measured_clock_to_pipeline_rate() {
         let mock = serve(|socket| {
             expect_handshake(
@@ -1698,6 +1756,91 @@ mod tests {
     }
 
     #[test]
+    fn websdr_empty_snd_cannot_postpone_inactivity_timeout() {
+        let mock = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "14074.000",
+            )?;
+            push(socket, Message::binary(snd(0x8c, 1, &[(100, -100)])))
+        });
+        let cancel = Cancel::default();
+        let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+        source.read_block(&cancel).unwrap().unwrap();
+        let expired = source.last_iq - Duration::from_secs(21);
+        source.last_iq = expired;
+        for (flags, seq) in [(0x88, 2), (0x08, u32::MAX), (0x8c, 0)] {
+            source.ingest_snd(&snd(flags, seq, &[])).unwrap();
+        }
+        for flags in [0x80, 0x98] {
+            assert!(source.ingest_snd(&snd(flags, 1, &[])).is_err());
+        }
+        for seq in [1, 0, 1, u32::MAX, 1, 1 + (1 << 31)] {
+            source.ingest_snd(&snd(0x8c, seq, &[(100, -100)])).unwrap();
+        }
+        assert_eq!(source.last_iq, expired);
+        assert_eq!(
+            source.read_next(&cancel).unwrap_err().to_string(),
+            TIMEOUT_ERROR
+        );
+        drop(source);
+        assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
+    fn websdr_duplicate_snd_preserves_the_stream_across_wrap_and_calibration() {
+        let mock = serve(|socket| {
+            expect_handshake(
+                socket,
+                "SET auth t=kiwi p=",
+                "SET ident_user=N0CALL",
+                "14074.000",
+            )?;
+            push(
+                socket,
+                Message::binary(snd(0x8c, u32::MAX, &[(100, -100); 8])),
+            )?;
+            push(socket, Message::binary(snd(0x88, u32::MAX, &[(800, -800)])))?;
+            push(socket, Message::binary(snd(0x88, 0, &[(200, -200); 8])))?;
+            // Neither half of a replayed pair may reset the clock or add a gap.
+            for seq in [u32::MAX, 0] {
+                push(socket, Message::binary(snd(0x8c, seq, &[(800, -800); 8])))?;
+            }
+            send_msg(socket, "sample_rate=12300")?;
+            push(socket, Message::binary(snd(0x8c, 0, &[(800, -800); 8])))?;
+            push(socket, Message::binary(snd(0x88, 2, &[(300, -300); 8])))
+        });
+        let cancel = Cancel::default();
+        let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
+        let first = source.read_block(&cancel).unwrap().unwrap();
+        let origin = source.info().start_utc;
+        let next = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(next.first_index, first.samples.len() as u64);
+        assert_eq!(source.info().start_utc, origin);
+        // The fractional input clock leaves the last sample of frame MAX
+        // waiting for its neighbour in frame zero.
+        let (boundary, rest) = next.samples.split_first().unwrap();
+        assert!((100.0..101.0).contains(&(boundary.re * 32768.0)));
+        assert_eq!(rest.len(), 7);
+        assert!(rest.iter().all(|&sample| near(sample, 200, -200)));
+        // The two accepted frames around the hole have different rates.
+        assert!(matches!(
+            source.read_next(&cancel).unwrap(),
+            ReadOutcome::Gap {
+                missing_samples: None,
+                ..
+            }
+        ));
+        let after_gap = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(after_gap.first_index, 0);
+        assert!(near(after_gap.samples[0], 300, -300));
+        drop(source);
+        assert_eq!(finish(mock), 1);
+    }
+
+    #[test]
     fn websdr_handshake_decodes_le_iq_reports_gap_and_confirms_freq() {
         let mock = serve(|socket| {
             expect_handshake(
@@ -1706,7 +1849,10 @@ mod tests {
                 "SET ident_user=N0CALL",
                 "14074.000",
             )?;
+            push(socket, Message::binary(snd(0x0c, u32::MAX, &[])))?;
+            push(socket, Message::binary(snd(0x88, 0, &[(99, -99)])))?;
             push(socket, Message::binary(snd(0x8c, 1, &[(100, -100)])))?;
+            push(socket, Message::binary(snd(0x88, 2, &[])))?;
             push(socket, Message::binary(snd(0x88, 3, &[(100, -100)])))?;
             Ok(())
         });
@@ -1753,7 +1899,9 @@ mod tests {
             push(socket, Message::binary(snd(0x88, 2, &[(99, -99)])))?;
             let line = read_text(socket)?;
             *record.lock().unwrap() = line;
-            push(socket, Message::binary(snd(0x8c, 3, &[(50, -50)])))?;
+            push(socket, Message::binary(snd(0x8c, 3, &[])))?;
+            push(socket, Message::binary(snd(0x88, 4, &[(98, -98)])))?;
+            push(socket, Message::binary(snd(0x8c, 5, &[(50, -50)])))?;
             Ok(())
         });
         let cancel = Cancel::default();
@@ -1848,6 +1996,8 @@ mod tests {
             "backoff=5 freq_offset=0.001",
             "audio_rate=20250 down=1",
             "sample_rate=bad too_busy=2",
+            "sample_rate=10799.99 ip_limit=60,192.0.2.1",
+            "freq_offset=0.001 kiwi_kick=1,private%20note",
             "audio_rate=20250 audio_rate=12000",
             "sample_rate=0 sample_rate=12001.188",
         ] {
@@ -1871,11 +2021,15 @@ mod tests {
             } else {
                 "rate"
             };
-            assert!(error.to_string().contains(field), "{update}");
+            let reason = error.to_string();
+            assert!(reason.contains(field), "{update}");
+            assert!(!reason.contains("192.0.2.1") && !reason.contains("private"));
             let expected = match update {
                 "backoff=5 freq_offset=0.001" => Some(KiwiKick::Backoff("5".into())),
                 "audio_rate=20250 down=1" => Some(KiwiKick::Down("1".into())),
                 "sample_rate=bad too_busy=2" => Some(KiwiKick::TooBusy("2".into())),
+                "sample_rate=10799.99 ip_limit=60,192.0.2.1" => Some(KiwiKick::IpLimit),
+                "freq_offset=0.001 kiwi_kick=1,private%20note" => Some(KiwiKick::OperatorKick),
                 _ => None,
             };
             assert_eq!(
@@ -2097,6 +2251,62 @@ mod tests {
     }
 
     #[test]
+    fn websdr_kicks_during_setup_stop_before_iq() {
+        for (body, reason) in [
+            ("ip_limit=60,192.0.2.1", KiwiKick::IpLimit),
+            ("exclusive_use", KiwiKick::TooBusy("exclusive_use".into())),
+            ("wb_only", KiwiKick::Down("wb_only".into())),
+            (
+                "password_timeout",
+                KiwiKick::Badp("password_timeout".into()),
+            ),
+        ] {
+            let mock = serve(move |socket| {
+                assert_eq!(read_text(socket)?, "SET auth t=kiwi p=");
+                assert_eq!(read_text(socket)?, "SET ident_user=N0CALL");
+                send_msg(socket, body)
+            });
+            let Err(error) = KiwiIqSource::connect(config(mock.port), &Cancel::default()) else {
+                panic!("accepted {body}");
+            };
+            assert_eq!(finish(mock), 1);
+            assert_eq!(
+                error.downcast_ref::<KiwiKick>(),
+                Some(&reason),
+                "{body}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn websdr_kicks_match_only_terminal_messages() {
+        assert_eq!(
+            kick_from("MSG exclusive_use"),
+            Some(KiwiKick::TooBusy("exclusive_use".into()))
+        );
+        assert_eq!(
+            kick_from("MSG too_busy=4 badp=0 ip_limit=60,2001%3adb8%3a%3a1"),
+            Some(KiwiKick::IpLimit)
+        );
+        assert_eq!(
+            kick_from("MSG badp=1 kiwi_kick=0,private%20note"),
+            Some(KiwiKick::OperatorKick)
+        );
+        for text in [
+            "MSG keepalive",
+            "MSG cfg_loaded",
+            "MSG badp=0 request_dx_update is_multi_core",
+            "MSG ip_limit_mins=60 inactivity_timeout_mins=5 kiwi_kick_count=1",
+            "MSG notify_msg=ip_limit=60,192.0.2.1 status_msg_html=kiwi_kick=1",
+            "MSG reason_disabled=exclusive_use notify_msg=password_timeout wb_only_hint",
+            "MSG notify_msg=about exclusive_use",
+            "MSG password_timeout=0 exclusive_use=0 wb_only=0",
+        ] {
+            assert_eq!(kick_from(text), None, "{text}");
+        }
+    }
+
+    #[test]
     fn websdr_kicks_stop_without_reconnect() {
         let side = TcpListener::bind("127.0.0.1:0").unwrap();
         side.set_nonblocking(true).unwrap();
@@ -2118,6 +2328,19 @@ mod tests {
                 "inactivity_timeout=5".into(),
                 KiwiKick::Inactivity("5".into()),
             ),
+            ("ip_limit=60,192.0.2.1".into(), KiwiKick::IpLimit),
+            (
+                "kiwi_kick=1,You%20were%20kicked%21".into(),
+                KiwiKick::OperatorKick,
+            ),
+            (
+                "kiwi_kick=0,User%20connections%20disabled.".into(),
+                KiwiKick::OperatorKick,
+            ),
+            (
+                "kiwi_kick=You%20were%20kicked%21".into(),
+                KiwiKick::OperatorKick,
+            ),
         ] {
             let mock = serve({
                 let body = body.to_owned();
@@ -2136,7 +2359,7 @@ mod tests {
             let cancel = Cancel::default();
             let mut source = KiwiIqSource::connect(config(mock.port), &cancel).unwrap();
             assert!(source.read_block(&cancel).unwrap().is_some());
-            let error = source.read_next(&cancel).unwrap_err();
+            let error = source.read_next(&cancel).expect_err(&body);
             assert_eq!(error.downcast_ref::<KiwiKick>(), Some(&reason), "{body}");
             let again = source.read_next(&cancel).unwrap_err();
             assert_eq!(again.downcast_ref::<KiwiKick>(), Some(&reason), "{body}");

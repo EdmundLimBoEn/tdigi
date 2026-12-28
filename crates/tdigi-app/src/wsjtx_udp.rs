@@ -4,13 +4,14 @@
 //! a worker thread over a bounded queue so socket I/O never blocks decoding.
 //! Each FT8/FT4 slice gets its own WSJT-X client id so a listener can keep
 //! per-band state: the first slice seen in a session uses the configured id,
-//! later ones append "-2", "-3" and so on. Every id gets a Status before its
-//! first Decode and whenever its dial or mode changes, and a Heartbeat plus
-//! Status every heartbeat interval. Requests from listeners (Reply, Halt Tx,
-//! Free Text...) are not accepted: TDIGI never acts on inbound datagrams.
+//! later ones append "-2", "-3" and so on. Each id starts with a Heartbeat
+//! and gets a Status before its first Decode and on dial or mode changes.
+//! Heartbeat and Status repeat every heartbeat interval. TDIGI never acts on
+//! inbound datagrams such as Reply, Halt Tx or Free Text.
 
 use serde::Serialize;
 use std::{
+    collections::HashMap,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     sync::{
         Arc, Mutex,
@@ -91,12 +92,19 @@ struct Identity {
     announced: Option<(u64, Mode)>,
 }
 
-/// Pure ordering and identity logic; returns the datagrams to send.
+#[derive(Debug, PartialEq, Eq)]
+enum FirstHeartbeat {
+    Planned,
+    Sent,
+}
+
+/// The worker sends each batch before planning the next one.
 #[derive(Debug, Default)]
 pub struct Planner {
     config: Option<Config>,
     live: bool,
     identities: Vec<Identity>,
+    heartbeats: HashMap<String, FirstHeartbeat>,
 }
 
 impl Planner {
@@ -117,6 +125,9 @@ impl Planner {
     fn close_all(&mut self, out: &mut Vec<Outgoing>) {
         if let Some(config) = &self.config {
             for id in self.clients() {
+                if !self.heartbeats.contains_key(&id) {
+                    continue;
+                }
                 out.push(Outgoing {
                     target: config.target,
                     id,
@@ -125,6 +136,7 @@ impl Planner {
             }
         }
         self.identities.clear();
+        self.heartbeats.clear();
     }
 
     pub fn configure(&mut self, config: Option<Config>) -> Vec<Outgoing> {
@@ -159,10 +171,7 @@ impl Planner {
     }
 
     pub fn begin_session(&mut self, live: bool) -> Vec<Outgoing> {
-        let mut out = Vec::new();
-        if !self.identities.is_empty() {
-            self.close_all(&mut out);
-        }
+        let out = self.end_session();
         self.live = live;
         out
     }
@@ -171,14 +180,8 @@ impl Planner {
         let mut out = Vec::new();
         if !self.identities.is_empty() {
             self.close_all(&mut out);
-            if let Some(config) = &self.config {
-                // The base id stays announced while output is enabled.
-                out.push(Outgoing {
-                    target: config.target,
-                    id: config.client_id.clone(),
-                    message: self.heartbeat_message(),
-                });
-            }
+            // The base id stays announced while output is enabled.
+            out.extend(self.heartbeat());
         }
         out
     }
@@ -234,17 +237,19 @@ impl Planner {
         })
     }
 
-    fn announce(&mut self, index: usize, force: bool, out: &mut Vec<Outgoing>) {
+    fn announce(&mut self, index: usize, after_heartbeat: bool, out: &mut Vec<Outgoing>) {
         let identity = &self.identities[index];
         let current = (identity.dial_hz, identity.mode);
-        if !force && identity.announced == Some(current) {
+        if !after_heartbeat && identity.announced == Some(current) {
             return;
         }
-        let target = self.config.as_ref().expect("configured").target;
+        let id = identity.id.clone();
+        let message = self.status_message(identity);
+        self.queue_heartbeat(&id, false, out);
         out.push(Outgoing {
-            target,
-            id: identity.id.clone(),
-            message: self.status_message(identity),
+            target: self.config.as_ref().expect("configured").target,
+            id,
+            message,
         });
         self.identities[index].announced = Some(current);
     }
@@ -261,6 +266,10 @@ impl Planner {
     }
 
     pub fn decode(&mut self, decode: &Decode) -> Vec<Outgoing> {
+        // WSJT-X Decode carries an unsigned offset above the dial.
+        if decode.lower_sideband {
+            return Vec::new();
+        }
         let mut out = Vec::new();
         let (Ok(dial), Some(symbol)) = (
             u64::try_from(decode.dial_hz),
@@ -292,26 +301,42 @@ impl Planner {
         out
     }
 
-    fn heartbeat_message(&self) -> Message {
-        Message::Heartbeat(Heartbeat {
-            max_schema: encode::MAX_SCHEMA,
-            version: env!("CARGO_PKG_VERSION").into(),
-            revision: option_env!("TDIGI_REVISION").unwrap_or("").into(),
-        })
+    fn queue_heartbeat(&mut self, id: &str, refresh: bool, out: &mut Vec<Outgoing>) {
+        if !refresh && self.heartbeats.contains_key(id) {
+            return;
+        }
+        self.heartbeats
+            .entry(id.to_owned())
+            .or_insert(FirstHeartbeat::Planned);
+        out.push(Outgoing {
+            target: self.config.as_ref().expect("configured").target,
+            id: id.to_owned(),
+            message: Message::Heartbeat(Heartbeat {
+                max_schema: encode::MAX_SCHEMA,
+                version: env!("CARGO_PKG_VERSION").into(),
+                revision: option_env!("TDIGI_REVISION").unwrap_or("").into(),
+            }),
+        });
+    }
+
+    fn heartbeat_result(&mut self, id: &str, sent: bool) {
+        let Some(first) = self.heartbeats.get_mut(id) else {
+            return;
+        };
+        if sent {
+            *first = FirstHeartbeat::Sent;
+        } else if *first == FirstHeartbeat::Planned {
+            self.heartbeats.remove(id);
+            if let Some(identity) = self.identities.iter_mut().find(|i| i.id == id) {
+                identity.announced = None;
+            }
+        }
     }
 
     pub fn heartbeat(&mut self) -> Vec<Outgoing> {
         let mut out = Vec::new();
-        let Some(config) = &self.config else {
-            return out;
-        };
-        let target = config.target;
         for id in self.clients() {
-            out.push(Outgoing {
-                target,
-                id,
-                message: self.heartbeat_message(),
-            });
+            self.queue_heartbeat(&id, true, &mut out);
         }
         for index in 0..self.identities.len() {
             self.announce(index, true, &mut out);
@@ -320,26 +345,36 @@ impl Planner {
     }
 
     pub fn logged(&mut self, qso: &LoggedQso) -> Vec<Outgoing> {
+        use tdigi_core::adif::band_from_hz;
+
         let Some(config) = &self.config else {
             return Vec::new();
         };
-        let id = self
-            .identities
-            .iter()
-            .find(|i| i.mode == qso.mode)
+        let mut same_mode = self.identities.iter().filter(|i| i.mode == qso.mode);
+        let unique_on_band = band_from_hz(qso.tx_frequency_hz).and_then(|band| {
+            let mut matches = same_mode
+                .clone()
+                .filter(|i| band_from_hz(i.dial_hz) == Some(band));
+            let candidate = matches.next()?;
+            matches.next().is_none().then_some(candidate)
+        });
+        let id = unique_on_band
+            .or_else(|| same_mode.next())
             .map_or_else(|| config.client_id.clone(), |i| i.id.clone());
-        vec![
-            Outgoing {
-                target: config.target,
-                id: id.clone(),
-                message: qso.message(),
-            },
-            Outgoing {
-                target: config.target,
-                id,
-                message: Message::LoggedAdif(qso.adif(env!("CARGO_PKG_VERSION"))),
-            },
-        ]
+        let target = config.target;
+        let mut out = Vec::new();
+        self.queue_heartbeat(&id, false, &mut out);
+        out.push(Outgoing {
+            target,
+            id: id.clone(),
+            message: qso.message(),
+        });
+        out.push(Outgoing {
+            target,
+            id,
+            message: Message::LoggedAdif(qso.adif(env!("CARGO_PKG_VERSION"))),
+        });
+        out
     }
 }
 
@@ -445,13 +480,19 @@ impl Broadcaster {
         self.submit(Command::End);
     }
 
-    /// Feed one session event; only slice state and digital decodes matter.
+    /// Feed one session event to the output worker.
     pub fn on_event(&self, event: &tdigi_core::session::SessionEvent) {
         use tdigi_core::session::{ReceiveRecord, SessionEvent};
         if !self.status.lock().unwrap().enabled {
             return;
         }
         match event {
+            // Live decoders can still emit after CaptureEnded. Only a
+            // successful retune starts a new plan after the old one drains.
+            SessionEvent::BandRetuned(_) => {
+                self.end_session();
+                self.begin_session(true);
+            }
             SessionEvent::SliceState(slice) if encode::status_mode(slice.mode).is_some() => {
                 self.submit(Command::Slice(
                     slice.slice.clone(),
@@ -501,10 +542,9 @@ fn run(commands: Receiver<Command>, status: Arc<Mutex<WsjtxStatus>>, interval: D
             }
             Err(RecvTimeoutError::Disconnected) => (planner.configure(None), true),
         };
-        let desired = planner.config().map(|c| (c.target, c.multicast_ttl));
-        send_all(&mut socket, outgoing, desired, &status);
+        send_all(&mut socket, outgoing, &mut planner, &status);
         status.lock().unwrap().clients = planner.clients();
-        if desired.is_none() {
+        if planner.config().is_none() {
             socket = None;
         }
         if stop {
@@ -518,10 +558,19 @@ type OpenSocket = (SocketAddr, u8, UdpSocket);
 fn send_all(
     socket: &mut Option<OpenSocket>,
     outgoing: Vec<Outgoing>,
-    desired: Option<(SocketAddr, u8)>,
+    planner: &mut Planner,
     status: &Mutex<WsjtxStatus>,
 ) {
+    let desired = planner.config().map(|c| (c.target, c.multicast_ttl));
     for datagram in outgoing {
+        // The reference listener reads the version only from the first packet.
+        // Close belongs to the previous client even if its ID is reused.
+        if !matches!(datagram.message, Message::Heartbeat(_) | Message::Close)
+            && planner.heartbeats.get(&datagram.id) != Some(&FirstHeartbeat::Sent)
+        {
+            status.lock().unwrap().dropped += 1;
+            continue;
+        }
         // Close datagrams for a previous target keep that socket's TTL.
         let ttl = match desired {
             Some((target, ttl)) if target == datagram.target => ttl,
@@ -539,9 +588,17 @@ fn send_all(
                     *socket = Some((datagram.target, ttl, opened));
                 }
                 let (_, _, udp) = socket.as_ref().expect("socket open");
-                udp.send_to(&bytes, datagram.target)
-                    .map_err(|e| e.to_string())
+                let sent = udp
+                    .send_to(&bytes, datagram.target)
+                    .map_err(|e| e.to_string())?;
+                if sent != bytes.len() {
+                    return Err(format!("WSJT-X UDP sent {sent} of {} bytes", bytes.len()));
+                }
+                Ok(())
             });
+        if matches!(datagram.message, Message::Heartbeat(_)) {
+            planner.heartbeat_result(&datagram.id, result.is_ok());
+        }
         let mut status = status.lock().unwrap();
         match result {
             Ok(_) => {

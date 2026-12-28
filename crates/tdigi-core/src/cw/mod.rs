@@ -19,6 +19,8 @@ const HOP_MS: f32 = 5.0;
 const BIN_HZ: f32 = AUDIO_RATE_HZ as f32 / FFT as f32;
 const MIN_DIT: f32 = 24.0;
 const MAX_DIT: f32 = 240.0;
+const CHAR_GAP_DITS: f32 = 2.0;
+const TRAILING_GAP_DITS: f32 = 2.2;
 const MIN_RATIO: f32 = 13.0;
 // Peak-bin power / mean out-of-lobe noise-bin power (a tone SNR proxy).
 const SQUELCH_OPEN_RATIO: f32 = 40.0;
@@ -120,6 +122,19 @@ impl CwDecoder {
             }
         }
         Ok(events)
+    }
+
+    pub(crate) fn finish_replay(&mut self, events: &mut Vec<CwEvent>) {
+        if self.stable || self.candidate {
+            return;
+        }
+        // Each quiet frame covers one hop. Even the last hop is fully
+        // captured, since the window extends two hops past its centre.
+        let quiet_ms = self.candidate_frames as f32 * HOP_MS;
+        if let Some(dit) = self.clock.short_replay_dit(quiet_ms) {
+            self.clock.acquire(dit, self.anchor, events);
+            self.clock.emit(self.anchor, events);
+        }
     }
 
     fn frame(&mut self, index: u64, events: &mut Vec<CwEvent>) {
@@ -263,6 +278,7 @@ struct Timing {
     bypass_gate: bool,
     observations: VecDeque<Pulse>,
     pending: Vec<Pulse>,
+    lead_ms: f32,
     dit: Option<f32>,
     pattern: String,
     word_pending: bool,
@@ -295,6 +311,7 @@ impl Timing {
             return;
         }
         if !pulse.mark && self.observations.is_empty() {
+            self.lead_ms = pulse.ms;
             return;
         }
         if pulse.mark || pulse.ms < 1700.0 {
@@ -306,7 +323,7 @@ impl Timing {
         if self.dit.is_none() {
             self.pending.push(pulse);
             if self.observations.iter().filter(|p| p.mark).count() >= 4 {
-                self.acquire(anchor, out);
+                self.acquire(self.estimate(), anchor, out);
             }
         } else {
             self.dit = Some(self.estimate());
@@ -348,8 +365,41 @@ impl Timing {
             .unwrap()
     }
 
-    fn acquire(&mut self, anchor: OffsetDateTime, out: &mut Vec<CwEvent>) {
-        self.dit = Some(self.estimate());
+    fn short_replay_dit(&self, quiet_ms: f32) -> Option<f32> {
+        // A lone mark cannot establish speed. Require a mark, a gap and a mark.
+        if self.pending.len() < 3 {
+            return None;
+        }
+        let dit = self.estimate();
+        // Both ends must be delimited. Starting in the first gap of K looks like A.
+        if self.lead_ms < CHAR_GAP_DITS * dit || quiet_ms < TRAILING_GAP_DITS * dit {
+            return None;
+        }
+        // With fewer than four marks, require confirmed tones and both timing
+        // lengths. Equal runs alone could be dits or dahs at a different speed.
+        let mut short = false;
+        let mut long = false;
+        // Allow a quarter dit, with room for a frame hop at each edge.
+        let tolerance = (0.25 * dit).max(2.0 * HOP_MS);
+        for p in &self.pending {
+            let units = (p.ms / dit).round();
+            // The timing search rounds each dit to a whole millisecond.
+            let rounding_ms = 0.5 * units;
+            if (p.mark && !p.confirmed) || (p.ms - units * dit).abs() > tolerance + rounding_ms {
+                return None;
+            }
+            match units as u32 {
+                1 => short = true,
+                3 => long = true,
+                7 if !p.mark => {}
+                _ => return None,
+            }
+        }
+        (short && long).then_some(dit)
+    }
+
+    fn acquire(&mut self, dit: f32, anchor: OffsetDateTime, out: &mut Vec<CwEvent>) {
+        self.dit = Some(dit);
         for p in std::mem::take(&mut self.pending) {
             self.consume(p, anchor, out);
         }
@@ -357,10 +407,10 @@ impl Timing {
 
     fn silence(&mut self, ms: f32, anchor: OffsetDateTime, out: &mut Vec<CwEvent>) {
         if self.dit.is_none() && !self.pending.is_empty() && ms >= 3.0 * MAX_DIT {
-            self.acquire(anchor, out);
+            self.acquire(self.estimate(), anchor, out);
         }
         if let Some(dit) = self.dit {
-            if ms >= 2.2 * dit {
+            if ms >= TRAILING_GAP_DITS * dit {
                 self.emit(anchor, out);
             }
             if ms >= 5.0 * dit && self.has_text {
@@ -387,7 +437,7 @@ impl Timing {
                 self.pattern.push(if target == 1.0 { '.' } else { '-' });
             }
             self.last = Some(p);
-        } else if n >= 2.0 {
+        } else if n >= CHAR_GAP_DITS {
             self.emit(anchor, out);
             self.word_pending |= n >= 5.0 && self.has_text;
         }

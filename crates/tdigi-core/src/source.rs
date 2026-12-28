@@ -6,7 +6,7 @@ use num_complex::Complex32;
 use std::{
     fs::File,
     io::{self, BufReader, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::TcpStream,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -17,10 +17,11 @@ pub mod kiwi;
 pub mod multi_kiwi;
 #[cfg(feature = "soapy")]
 pub mod soapy;
+pub(crate) mod tcp;
 
 const BLOCK_SAMPLES: usize = 16_384;
 const SOCKET_POLL: Duration = Duration::from_millis(200);
-const SOCKET_IDLE: Duration = Duration::from_secs(5);
+const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceInfo {
@@ -33,6 +34,20 @@ pub struct SourceInfo {
 pub struct IqBlock {
     pub first_index: u64,
     pub samples: Vec<Complex32>,
+}
+
+pub(crate) fn validate_iq_sample(sample: &Complex32) -> std::result::Result<(), &'static str> {
+    // The zoom spectrum uses up to 11 half-band stages (gain < 2 each)
+    // and a 4096-point FFT before squaring. Even finite inputs can overflow
+    // the resampler's FFT before we can check its output.
+    const LIMIT: f32 = (1_u64 << 40) as f32;
+    if sample.re.abs() <= LIMIT && sample.im.abs() <= LIMIT {
+        Ok(())
+    } else if sample.re.is_finite() && sample.im.is_finite() {
+        Err("IQ sample is out of range")
+    } else {
+        Err("nonfinite IQ sample")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +123,19 @@ pub trait IqSource: Send {
     fn is_audio(&self) -> bool {
         false
     }
+    fn has_spectrum(&self) -> bool {
+        !self.is_audio()
+    }
+    fn lower_sideband(&self) -> bool {
+        false
+    }
+    fn tracks_dial(&self) -> bool {
+        false
+    }
+    /// External dial changes start a new sample epoch without writing to the radio.
+    fn poll_dial(&mut self) -> Result<Option<RetuneOutcome>> {
+        Ok(None)
+    }
     fn ptt_provider(&self) -> Option<Arc<dyn crate::radio::interfaces::PttProvider>> {
         None
     }
@@ -181,9 +209,7 @@ impl FileFormat {
                 f32::from(i16::from_le_bytes(bytes[2..].try_into()?)) / 32768.0,
             ),
         };
-        if !sample.re.is_finite() || !sample.im.is_finite() {
-            return Err("nonfinite IQ sample".into());
-        }
+        validate_iq_sample(&sample)?;
         Ok(sample)
     }
 }
@@ -192,7 +218,9 @@ pub struct FileSource {
     reader: BufReader<File>,
     info: SourceInfo,
     format: FileFormat,
+    samples_at_open: u64,
     next_index: u64,
+    failure: Option<String>,
     raw: Vec<u8>,
 }
 
@@ -220,7 +248,9 @@ impl FileSource {
             reader: BufReader::new(file),
             info,
             format,
+            samples_at_open: metadata.len() / format.bytes_per_sample() as u64,
             next_index: 0,
+            failure: None,
             raw: vec![0; BLOCK_SAMPLES * format.bytes_per_sample()],
         })
     }
@@ -239,21 +269,41 @@ impl IqSource for FileSource {
     }
 
     fn read_block(&mut self, cancel: &Cancel) -> Result<Option<IqBlock>> {
-        let Some(count) = fill_block(&mut self.reader, &mut self.raw, cancel, None)? else {
-            return Ok(None);
-        };
-        if count == 0 {
-            return Ok(None);
+        if self.failure.is_none() {
+            let Some(count) = fill_block(&mut self.reader, &mut self.raw, cancel, None)? else {
+                return Ok(None);
+            };
+            let width = self.format.bytes_per_sample();
+            let mut samples = Vec::with_capacity(count / width);
+            for bytes in self.raw[..count].chunks_exact(width) {
+                match self.format.decode(bytes) {
+                    Ok(value) => samples.push(value),
+                    Err(error) => {
+                        self.failure = Some(error.to_string());
+                        break;
+                    }
+                }
+            }
+            if self.failure.is_none() && count < self.raw.len() {
+                // A short fill reached EOF. Growth since open is allowed.
+                if !count.is_multiple_of(width) {
+                    self.failure = Some("trailing partial IQ sample".into());
+                } else if self.samples_at_open.saturating_sub(self.next_index)
+                    > samples.len() as u64
+                {
+                    self.failure = Some("IQ file ended earlier than expected".into());
+                }
+            }
+            // Deliver every complete pair before the fault, regardless of block size.
+            // The reader may already be past the bad pair, so never resume after it.
+            if !samples.is_empty() && !cancel.is_cancelled() {
+                return make_block(&mut self.next_index, samples).map(Some);
+            }
         }
-        let bytes_per_sample = self.format.bytes_per_sample();
-        if !count.is_multiple_of(bytes_per_sample) {
-            return Err("trailing partial IQ sample".into());
+        match self.failure.as_deref() {
+            Some(error) if !cancel.is_cancelled() => Err(error.into()),
+            _ => Ok(None),
         }
-        let samples = self.raw[..count]
-            .chunks_exact(bytes_per_sample)
-            .map(|bytes| self.format.decode(bytes))
-            .collect::<Result<Vec<_>>>()?;
-        make_block(&mut self.next_index, samples).map(Some)
     }
 }
 
@@ -329,6 +379,58 @@ impl RtlConfig {
             .ok_or("tuner frequency overflow")?;
         u32::try_from(hz).map_err(|_| "tuner frequency outside rtl_tcp u32 range".into())
     }
+
+    fn configure(&self, stream: &mut impl Write, cancel: &Cancel, deadline: Instant) -> Result<()> {
+        let mut command = |id: u8, value: u32| -> Result<()> {
+            let mut bytes = [0; 5];
+            bytes[0] = id;
+            bytes[1..].copy_from_slice(&value.to_be_bytes());
+            let mut pending = bytes.as_slice();
+            while !pending.is_empty() {
+                tcp::check_budget(cancel, deadline)?;
+                let written = stream.write(pending);
+                tcp::check_budget(cancel, deadline)?;
+                match written {
+                    Ok(0) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::WriteZero,
+                            "Receiver connection closed while applying settings.",
+                        )
+                        .into());
+                    }
+                    Ok(n) => pending = &pending[n..],
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::Interrupted
+                                | io::ErrorKind::TimedOut
+                                | io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            Ok(())
+        };
+        let direct_q = self.profile == ReceiverProfile::DirectQ;
+        command(0x09, if direct_q { 2 } else { 0 })?;
+        command(0x02, self.rate_hz)?;
+        command(0x01, self.tuner_hz()?)?;
+        if !direct_q {
+            match self.gain {
+                Gain::Auto => command(0x03, 0)?,
+                Gain::Manual(tenths_db) => {
+                    command(0x03, 1)?;
+                    command(0x04, tenths_db as u32)?;
+                }
+            }
+        }
+
+        command(0x05, self.ppm as u32)?;
+        command(0x0e, u32::from(self.bias_tee))
+    }
 }
 
 pub struct RtlSource {
@@ -359,38 +461,37 @@ impl RtlSource {
         }
         let mut stream = connect_endpoint(&config.endpoint, cancel)?;
         stream.set_read_timeout(Some(SOCKET_POLL))?;
-        stream.set_write_timeout(Some(SOCKET_IDLE))?;
+        stream.set_write_timeout(Some(SOCKET_POLL))?;
 
         let mut header = [0; 12];
-        require_block(&mut stream, &mut header, cancel, "rtl_tcp header")?;
+        require_block(
+            &mut stream,
+            &mut header,
+            cancel,
+            Instant::now() + SOCKET_TIMEOUT,
+            "rtl_tcp header",
+        )?;
         if &header[..4] != b"RTL0" {
             return Err("bad rtl_tcp header magic (expected RTL0)".into());
         }
         // Tuner type and gain count are advisory only; neither identifies the HF hardware path.
 
-        let direct_q = config.profile == ReceiverProfile::DirectQ;
-        receiver_command(&mut stream, 0x09, if direct_q { 2 } else { 0 })?;
-        receiver_command(&mut stream, 0x02, config.rate_hz)?;
-        receiver_command(&mut stream, 0x01, config.tuner_hz()?)?;
-        if !direct_q {
-            match config.gain {
-                Gain::Auto => receiver_command(&mut stream, 0x03, 0)?,
-                Gain::Manual(tenths_db) => {
-                    receiver_command(&mut stream, 0x03, 1)?;
-                    receiver_command(&mut stream, 0x04, tenths_db as u32)?;
-                }
-            }
-        }
-
-        receiver_command(&mut stream, 0x05, config.ppm as u32)?;
-        receiver_command(&mut stream, 0x0e, u32::from(config.bias_tee))?;
+        config.configure(&mut stream, cancel, Instant::now() + SOCKET_TIMEOUT)?;
 
         // Discard one second of configured-rate samples as a settling heuristic.
         let mut raw = vec![0; block_samples(config.rate_hz, interactive) * 2];
         let mut remaining = config.rate_hz as usize * 2;
+        // All settling chunks belong to one second of IQ, regardless of block size.
+        let settle_by = Instant::now() + SOCKET_TIMEOUT;
         while remaining > 0 {
             let count = remaining.min(raw.len());
-            require_block(&mut stream, &mut raw[..count], cancel, "startup IQ")?;
+            require_block(
+                &mut stream,
+                &mut raw[..count],
+                cancel,
+                settle_by,
+                "startup IQ",
+            )?;
             remaining -= count;
         }
 
@@ -504,33 +605,13 @@ impl IqSource for RtlSource {
 }
 
 fn connect_endpoint(endpoint: &str, cancel: &Cancel) -> Result<TcpStream> {
-    let mut last_error = None;
-    for address in endpoint.to_socket_addrs()? {
-        if cancel.is_cancelled() {
-            return Err(Cancelled.into());
+    tcp::connect(endpoint.to_owned(), cancel, Instant::now() + SOCKET_TIMEOUT).map_err(|error| {
+        if error.is::<Cancelled>() {
+            error
+        } else {
+            format!("could not connect to rtl_tcp {endpoint}: {error}").into()
         }
-        match TcpStream::connect_timeout(&address, SOCKET_IDLE) {
-            Ok(stream) => return Ok(stream),
-            Err(error) => last_error = Some(error),
-        }
-    }
-    if cancel.is_cancelled() {
-        return Err(Cancelled.into());
-    }
-    Err(format!(
-        "could not connect to rtl_tcp {endpoint}: {}",
-        last_error.map_or("no resolved address".to_string(), |error| error.to_string())
-    )
-    .into())
-}
-
-// This is private and only called with the enumerated receive configuration commands above.
-fn receiver_command(stream: &mut TcpStream, command: u8, value: u32) -> Result<()> {
-    let mut bytes = [0; 5];
-    bytes[0] = command;
-    bytes[1..].copy_from_slice(&value.to_be_bytes());
-    stream.write_all(&bytes)?;
-    Ok(())
+    })
 }
 
 fn read_tcp_block(
@@ -540,7 +621,8 @@ fn read_tcp_block(
     invert: bool,
     cancel: &Cancel,
 ) -> Result<Option<IqBlock>> {
-    let Some(count) = fill_block(stream, raw, cancel, Some(SOCKET_IDLE))? else {
+    let Some(count) = fill_block(stream, raw, cancel, Some(Instant::now() + SOCKET_TIMEOUT))?
+    else {
         return Ok(None);
     };
     if count == 0 {
@@ -579,9 +661,10 @@ fn require_block(
     stream: &mut TcpStream,
     buffer: &mut [u8],
     cancel: &Cancel,
+    deadline: Instant,
     label: &str,
 ) -> Result<()> {
-    match fill_block(stream, buffer, cancel, Some(SOCKET_IDLE))? {
+    match fill_block(stream, buffer, cancel, Some(deadline))? {
         Some(count) if count == buffer.len() => Ok(()),
         Some(_) => Err(format!("rtl_tcp closed during {label}").into()),
         None => Err(Cancelled.into()),
@@ -594,38 +677,35 @@ fn fill_block(
     reader: &mut impl Read,
     buffer: &mut [u8],
     cancel: &Cancel,
-    idle_timeout: Option<Duration>,
+    deadline: Option<Instant>,
 ) -> Result<Option<usize>> {
     let mut filled = 0;
-    let mut last_progress = Instant::now();
     while filled < buffer.len() {
         if cancel.is_cancelled() {
             return Ok(None);
         }
         let read = reader.read(&mut buffer[filled..]);
-        // An operator stop that raced a receiver EOF or error is still a stop.
-        if !matches!(read, Ok(count) if count > 0) && cancel.is_cancelled() {
+        // An operator stop that raced a receiver EOF, error or timeout is still a stop.
+        if cancel.is_cancelled() {
             return Ok(None);
+        }
+        // A trickle of bytes can keep every socket read below its poll timeout.
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            return Err(
+                "rtl_tcp read timed out. Check the receiver and network connection.".into(),
+            );
         }
         match read {
             Ok(0) => break,
-            Ok(count) => {
-                filled += count;
-                last_progress = Instant::now();
-            }
+            Ok(count) => filled += count,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                ) && idle_timeout.is_some() =>
+                ) && deadline.is_some() =>
             {
-                if cancel.is_cancelled() {
-                    return Ok(None);
-                }
-                if idle_timeout.is_some_and(|timeout| last_progress.elapsed() >= timeout) {
-                    return Err("rtl_tcp read timed out without sample progress".into());
-                }
+                continue;
             }
             Err(error) => return Err(error.into()),
         }
@@ -652,6 +732,36 @@ mod tests {
         file.write_all(bytes).unwrap();
         file.flush().unwrap();
         file
+    }
+
+    #[test]
+    fn cf32_rejects_extreme_finite_components_before_resampling() {
+        let limit = 2.0_f32.powi(40);
+        for sample in [
+            [f32::MAX, 0.0],
+            [0.0, f32::MIN],
+            [limit.next_up(), 0.0],
+            [0.0, -limit.next_up()],
+        ] {
+            let pair = sample.map(f32::to_le_bytes).concat().repeat(2);
+            let file = write_file(&pair);
+            let mut source = FileSource::open(file.path(), FileFormat::Cf32le, info()).unwrap();
+            let error = source.read_block(&Cancel::new()).unwrap_err();
+            assert_eq!(error.to_string(), "IQ sample is out of range");
+        }
+        let bytes = [32768.0, -32768.0, limit, -limit]
+            .map(f32::to_le_bytes)
+            .concat();
+        let file = write_file(&bytes);
+        let mut source = FileSource::open(file.path(), FileFormat::Cf32le, info()).unwrap();
+        let block = source.read_block(&Cancel::new()).unwrap().unwrap();
+        assert_eq!(
+            block.samples,
+            [
+                Complex32::new(32768.0, -32768.0),
+                Complex32::new(limit, -limit)
+            ]
+        );
     }
 
     #[test]
@@ -708,7 +818,39 @@ mod tests {
     }
 
     #[test]
-    fn idle_timeout_and_cancellation() {
+    fn partial_bytes_and_interruptions_cannot_prolong_a_live_read() {
+        struct Slow(usize);
+        impl Read for Slow {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                self.0 += 1;
+                if self.0.is_multiple_of(2) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                thread::sleep(Duration::from_millis(2));
+                buffer[0] = 42;
+                Ok(1)
+            }
+        }
+
+        let cancel = Cancel::default();
+        let mut buffer = [0; 8];
+        let timeout = Duration::from_millis(5);
+        let result = fill_block(
+            &mut Slow(0),
+            &mut buffer,
+            &cancel,
+            Some(Instant::now() + timeout),
+        );
+        assert!(result.unwrap_err().to_string().contains("timed out"));
+        assert_eq!(
+            fill_block(&mut Slow(0), &mut buffer, &cancel, None).unwrap(),
+            Some(8)
+        );
+        assert_eq!(buffer, [42; 8]);
+    }
+
+    #[test]
+    fn read_timeout_and_cancellation() {
         struct Idle(Option<Cancel>);
         impl Read for Idle {
             fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
@@ -719,12 +861,12 @@ mod tests {
             }
         }
         let cancel = Cancel::default();
-        assert!(fill_block(&mut Idle(None), &mut [0; 2], &cancel, Some(Duration::ZERO)).is_err());
+        assert!(fill_block(&mut Idle(None), &mut [0; 2], &cancel, Some(Instant::now())).is_err());
         let cancelled = fill_block(
             &mut Idle(Some(cancel.clone())),
             &mut [0; 2],
             &cancel,
-            Some(SOCKET_IDLE),
+            Some(Instant::now() + SOCKET_TIMEOUT),
         )
         .unwrap();
         assert!(cancelled.is_none());
@@ -745,7 +887,12 @@ mod tests {
         for outcome in [None, Some(io::ErrorKind::ConnectionReset)] {
             let cancel = Cancel::default();
             let mut reader = CancelThen(cancel.clone(), outcome);
-            let result = fill_block(&mut reader, &mut [0; 2], &cancel, Some(SOCKET_IDLE));
+            let result = fill_block(
+                &mut reader,
+                &mut [0; 2],
+                &cancel,
+                Some(Instant::now() + SOCKET_TIMEOUT),
+            );
             assert!(result.unwrap().is_none(), "{outcome:?}");
         }
         let mut eof: &[u8] = &[];
@@ -767,6 +914,119 @@ mod tests {
             ppm: 0,
             origin_override: Some(info().start_utc),
         }
+    }
+
+    #[test]
+    fn rtl_tcp_stop_during_configuration_sends_no_more_bytes() {
+        struct Wire<'a> {
+            bytes: Vec<u8>,
+            stop_after: usize,
+            cancel: &'a Cancel,
+        }
+        impl Write for Wire<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.bytes.push(bytes[0]);
+                if self.bytes.len() == self.stop_after {
+                    self.cancel.cancel();
+                }
+                Ok(1)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut setup = config(&listener, ReceiverProfile::Converter);
+        setup.converter_offset_hz = 125_000_000;
+        setup.gain = Gain::Manual(197);
+        setup.bias_tee = true;
+        setup.ppm = -13;
+        let complete = [
+            [9, 0, 0, 0, 0],
+            [2, 0, 3, 0xa9, 0x80],
+            [1, 8, 0x49, 0xbc, 0x10],
+            [3, 0, 0, 0, 1],
+            [4, 0, 0, 0, 197],
+            [5, 0xff, 0xff, 0xff, 0xf3],
+            [14, 0, 0, 0, 1],
+        ];
+        let complete = complete.as_flattened();
+        for stop_after in 0..=complete.len() {
+            let cancel = Cancel::new();
+            if stop_after == 0 {
+                cancel.cancel();
+            }
+            let mut wire = Wire {
+                bytes: Vec::new(),
+                stop_after,
+                cancel: &cancel,
+            };
+            let result = setup.configure(&mut wire, &cancel, Instant::now() + SOCKET_TIMEOUT);
+            assert_eq!(
+                wire.bytes,
+                complete[..stop_after],
+                "Stop after {stop_after} bytes"
+            );
+            assert!(result.unwrap_err().is::<Cancelled>());
+        }
+    }
+
+    #[test]
+    fn rtl_tcp_configuration_distinguishes_interruptions_from_a_broken_socket() {
+        struct Writer {
+            bytes: Vec<u8>,
+            attempts: usize,
+            terminal: Option<io::ErrorKind>,
+        }
+        impl Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                use io::ErrorKind;
+                self.attempts += 1;
+                match self.attempts {
+                    1 => Err(ErrorKind::Interrupted.into()),
+                    3 => Err(ErrorKind::WouldBlock.into()),
+                    4 => Err(ErrorKind::TimedOut.into()),
+                    _ if self.bytes.len() == 5 => {
+                        self.terminal.map_or(Ok(0), |kind| Err(kind.into()))
+                    }
+                    _ => {
+                        let take = bytes.len().min(2);
+                        self.bytes.extend_from_slice(&bytes[..take]);
+                        Ok(take)
+                    }
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let setup = config(&listener, ReceiverProfile::DirectQ);
+        for terminal in [None, Some(io::ErrorKind::BrokenPipe)] {
+            let mut wire = Writer {
+                bytes: Vec::new(),
+                attempts: 0,
+                terminal,
+            };
+            let error = setup
+                .configure(&mut wire, &Cancel::new(), Instant::now() + SOCKET_TIMEOUT)
+                .unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<io::Error>().unwrap().kind(),
+                terminal.unwrap_or(io::ErrorKind::WriteZero)
+            );
+            assert_eq!(wire.bytes, [9, 0, 0, 0, 2]);
+        }
+    }
+
+    #[test]
+    fn rtl_tcp_expired_configuration_does_not_change_the_receiver() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let setup = config(&listener, ReceiverProfile::DirectQ);
+        let mut wire = Vec::new();
+        let result = setup.configure(&mut wire, &Cancel::new(), Instant::now());
+        assert!(wire.is_empty());
+        assert_eq!(result.unwrap_err().to_string(), tcp::TIMEOUT_ERROR);
     }
 
     #[test]
@@ -799,7 +1059,7 @@ mod tests {
             ]);
             let server = thread::spawn(move || {
                 let (mut socket, _) = listener.accept().unwrap();
-                socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+                socket.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
                 for fragment in [b"RT".as_slice(), b"L0\0\0\0", b"\x05\0\0\0\x1d"] {
                     socket.write_all(fragment).unwrap();
                 }
@@ -871,6 +1131,140 @@ mod tests {
     }
 
     #[test]
+    fn replay_delivers_only_complete_pairs_before_a_truncation_after_open() {
+        let cancel = Cancel::default();
+        let stopped = Cancel::default();
+        stopped.cancel();
+        for format in [FileFormat::Cf32le, FileFormat::S16le] {
+            let width = format.bytes_per_sample();
+            let original = (BLOCK_SAMPLES + 9) * width;
+            for remaining in [0, 1, 8] {
+                for fragment in 0..width {
+                    let file = write_file(&vec![0; original]);
+                    let mut source = FileSource::open(file.path(), format, info()).unwrap();
+                    let first = source.read_block(&cancel).unwrap().unwrap();
+                    assert_eq!(first.samples.len(), BLOCK_SAMPLES);
+
+                    let shortened = (BLOCK_SAMPLES + remaining) * width + fragment;
+                    file.as_file().set_len(shortened as u64).unwrap();
+                    assert!(source.read_block(&stopped).unwrap().is_none());
+                    if remaining != 0 {
+                        let tail = source.read_block(&cancel).unwrap().unwrap();
+                        assert_eq!(tail.first_index, BLOCK_SAMPLES as u64);
+                        assert_eq!(tail.samples, vec![Complex32::default(); remaining]);
+                    }
+                    let expected = if fragment == 0 {
+                        "IQ file ended earlier than expected"
+                    } else {
+                        "trailing partial IQ sample"
+                    };
+                    let error = source.read_block(&cancel).unwrap_err();
+                    assert_eq!(error.to_string(), expected);
+                    // Bytes added after a known gap cannot restore continuity.
+                    file.as_file().set_len(original as u64).unwrap();
+                    assert!(source.read_block(&stopped).unwrap().is_none());
+                    assert_eq!(
+                        source.read_block(&cancel).unwrap_err().to_string(),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn replay_reports_the_first_bad_pair_before_a_short_tail() {
+        let mut bytes = vec![0; 8];
+        bytes.extend_from_slice(&f32::NAN.to_le_bytes());
+        bytes.resize(24, 0);
+        let file = write_file(&bytes);
+        let mut source = FileSource::open(file.path(), FileFormat::Cf32le, info()).unwrap();
+        file.as_file().set_len(23).unwrap();
+        let cancel = Cancel::default();
+        let good = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(good.samples, [Complex32::default()]);
+        assert_eq!(
+            source.read_block(&cancel).unwrap_err().to_string(),
+            "nonfinite IQ sample"
+        );
+    }
+
+    #[test]
+    fn file_accepts_empty_and_growing_recordings() {
+        let cancel = Cancel::default();
+        for format in [FileFormat::Cf32le, FileFormat::S16le] {
+            let mut file = write_file(&[]);
+            let mut source = FileSource::open(file.path(), format, info()).unwrap();
+            assert!(source.read_block(&cancel).unwrap().is_none());
+            file.write_all(&[0; 8]).unwrap();
+            file.flush().unwrap();
+            let block = source.read_block(&cancel).unwrap().unwrap();
+            assert_eq!(block.first_index, 0);
+            assert_eq!(block.samples.len(), 8 / format.bytes_per_sample());
+            assert!(source.read_block(&cancel).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn replay_keeps_the_same_valid_prefix_across_block_sizes() {
+        let info = SourceInfo {
+            rate_hz: 12_600,
+            ..info()
+        };
+        // The bad pair falls inside a short final read, or exactly on an interactive boundary.
+        let expected: Vec<_> = (0..191_000)
+            .map(|i| Complex32::new(i as f32, -(i as f32) - 0.5))
+            .collect();
+        let bytes: Vec<_> = expected
+            .iter()
+            .flat_map(|sample| [sample.re, sample.im])
+            .chain([f32::NAN, 0.25])
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let file = write_file(&bytes);
+        let cancel = Cancel::default();
+        for (interactive, size) in [(false, BLOCK_SAMPLES), (true, 100)] {
+            let mut source = FileSource::open(file.path(), FileFormat::Cf32le, info).unwrap();
+            source.set_interactive(interactive);
+            for (i, chunk) in expected.chunks(size).enumerate() {
+                let block = source.read_block(&cancel).unwrap().unwrap();
+                assert_eq!(block.first_index, (i * size) as u64);
+                assert_eq!(block.samples, chunk);
+            }
+            let error = source.read_block(&cancel).unwrap_err();
+            assert_eq!(error.to_string(), "nonfinite IQ sample");
+            assert_eq!(source.next_index, expected.len() as u64);
+        }
+    }
+
+    #[test]
+    fn replay_cannot_resume_past_a_bad_pair() {
+        let mut bytes = [0.25, -0.5, 0.0, f32::INFINITY]
+            .map(f32::to_le_bytes)
+            .concat();
+        bytes.resize((BLOCK_SAMPLES + 2) * 8, 0);
+        let cancel = Cancel::default();
+        let stopped = Cancel::default();
+        stopped.cancel();
+        for (offset, interactive) in [(0, false), (0, true), (8, false), (8, true)] {
+            let file = write_file(&bytes[offset..]);
+            let mut source = FileSource::open(file.path(), FileFormat::Cf32le, info()).unwrap();
+            source.set_interactive(interactive);
+            if offset == 0 {
+                let block = source.read_block(&cancel).unwrap().unwrap();
+                assert_eq!(block.samples, [Complex32::new(0.25, -0.5)]);
+            }
+            assert!(source.read_block(&stopped).unwrap().is_none());
+            let error = source.read_block(&cancel).unwrap_err();
+            assert_eq!(error.to_string(), "nonfinite IQ sample");
+            source.set_interactive(!interactive);
+            assert!(source.read_block(&stopped).unwrap().is_none());
+            let retry = source.read_next(&cancel).unwrap_err();
+            assert_eq!(retry.to_string(), "nonfinite IQ sample");
+        }
+    }
+
+    #[test]
     fn rtl_retune_reconnects_preserves_profile_but_does_not_confirm_centre() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut config = config(&listener, ReceiverProfile::Converter);
@@ -879,7 +1273,7 @@ mod tests {
         let server = thread::spawn(move || {
             for (rf, retained) in [(14_050_000, BLOCK_SAMPLES), (14_170_000, 1920)] {
                 let (mut socket, _) = listener.accept().unwrap();
-                socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+                socket.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
                 socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
                 for (id, value) in [
                     (9, 0),
@@ -950,7 +1344,7 @@ mod tests {
         let config = config(&listener, ReceiverProfile::Tuner);
         let server = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+            socket.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
             socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
             socket.read_exact(&mut [0; 30]).unwrap();
             socket.write_all(&vec![128; 480_000 + 1]).unwrap();
@@ -982,7 +1376,7 @@ mod tests {
         let signal = cancel.clone();
         let server = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+            socket.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
             socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
             socket.read_exact(&mut [0; 30]).unwrap();
             signal.cancel();
@@ -999,7 +1393,7 @@ mod tests {
         let config = config(&listener, ReceiverProfile::Tuner);
         let server = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            socket.set_read_timeout(Some(SOCKET_IDLE)).unwrap();
+            socket.set_read_timeout(Some(SOCKET_TIMEOUT)).unwrap();
             socket.write_all(b"RTL0\0\0\0\0\0\0\0\0").unwrap();
             socket.read_exact(&mut [0; 30]).unwrap();
             socket
@@ -1016,15 +1410,24 @@ mod tests {
             &std::env::current_exe().unwrap(),
         )
         .unwrap();
-        let signal = cancel.clone();
-        let trigger = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(50));
-            signal.cancel();
-        });
-        session
-            .run(&cancel, |_| panic!("no complete slot"))
+        use crate::session::{SessionEvent, SlicePhase};
+        let stats = session
+            .run_events(
+                &cancel,
+                |event| match event {
+                    SessionEvent::SliceState(state) if state.phase == SlicePhase::Capturing => {
+                        cancel.cancel()
+                    }
+                    SessionEvent::Decode(_) | SessionEvent::DecodeInEpoch { .. } => {
+                        panic!("no complete slot")
+                    }
+                    _ => {}
+                },
+                None,
+            )
             .unwrap();
-        trigger.join().unwrap();
+        assert!(cancel.is_cancelled(), "cancel only after capture starts");
+        assert!(stats.captured_samples > 0);
         server.join().unwrap();
     }
 
