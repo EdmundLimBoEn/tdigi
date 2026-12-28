@@ -37,6 +37,8 @@ struct Cli {
     command: Command,
 }
 
+mod radio;
+
 #[derive(Subcommand)]
 enum Command {
     /// Report the native SoapySDR runtime, plugins and receivers.
@@ -76,6 +78,9 @@ enum Command {
         #[command(subcommand)]
         command: M1,
     },
+    /// List receive drivers and inspect local SoapySDR receivers
+    #[command(subcommand)]
+    Radio(radio::Command),
 }
 
 #[derive(Subcommand)]
@@ -859,6 +864,7 @@ fn run(cli: Cli) -> Result<()> {
                 Err("SoapySDR diagnostics failed".into())
             };
         }
+        Command::Radio(command) => return radio::run(command),
         Command::TciCat(args) => return args.run(),
         Command::TciSend(args) => return args.run(),
         Command::AudioInputs { json, info } => return describe_audio_inputs(json, info.as_deref()),
