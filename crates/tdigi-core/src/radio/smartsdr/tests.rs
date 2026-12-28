@@ -1,0 +1,363 @@
+use super::*;
+use num_complex::Complex32;
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
+    thread,
+};
+
+fn words(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|n| n.to_be_bytes()).collect()
+}
+
+#[test]
+fn discovery_uses_source_address_and_validates_class() {
+    let mut data = words(&[0x38d00000, 0x800, 0x1c2d, 0x534cffff, 0, 0, 0]);
+    data.extend(b"model=FLEX-8600 ip=10.0.0.1 port=4992\0");
+    data.resize(data.len().next_multiple_of(4), 0);
+    data[3] = (data.len() / 4) as u8;
+    let addr = "127.0.0.1:1234".parse().unwrap();
+    assert_eq!(
+        advertisement(&data, addr),
+        Some(("FLEX-8600".into(), "127.0.0.1:4992".parse().unwrap()))
+    );
+    data[15] = 0;
+    assert!(advertisement(&data, addr).is_none());
+}
+#[test]
+fn iq_little_endian_with_optional_timestamps_and_trailer() {
+    for (header, extra) in [
+        (0x180f0006, vec![]),
+        (0x185f0009, vec![11, 22, 33]),
+        (0x18cf0007, vec![12]),
+    ] {
+        let mut data = words(&[header, 0x20000002, 0x1c2d, 0x534c02e5]);
+        data.extend(words(&extra));
+        data.extend([0, 0, 0x80, 0x46, 0, 0, 0, 0xc6]);
+        let p = vita::Packet::parse(&data).unwrap();
+        assert_eq!((p.count, p.id), (15, 0x20000002));
+        assert_eq!(
+            p.samples(false, 96000).unwrap(),
+            [Complex32::new(0.5, -0.25)]
+        );
+        assert!(p.samples(false, 48000).is_err());
+        data[0] |= 4;
+        data[3] += 1;
+        data.extend([0xff; 4]);
+        assert_eq!(vita::Packet::parse(&data).unwrap().payload.len(), 8);
+    }
+}
+#[test]
+fn rejects_bad_lengths_classes_and_nonfinite_samples() {
+    let bytes = words(&[0x18d00009, 1, 0x1c2d, 0x534c03e3, 0, 0, 0, 0x7fc00000, 0]);
+    for n in 0..bytes.len() {
+        assert!(vita::Packet::parse(&bytes[..n]).is_err());
+    }
+    for index in [0, 10, 12] {
+        let mut corrupt = bytes.clone();
+        corrupt[index] ^= 0x10;
+        assert!(vita::Packet::parse(&corrupt).is_err());
+    }
+    assert!(
+        vita::Packet::parse(&bytes)
+            .unwrap()
+            .samples(true, 48000)
+            .is_err()
+    );
+    let odd = words(&[0x18000005, 1, 0x1c2d, 0x534c03e3, 0]);
+    assert!(
+        vita::Packet::parse(&odd)
+            .unwrap()
+            .samples(true, 48000)
+            .is_err()
+    );
+}
+#[test]
+fn tx_network_order_stereo_and_sequence_wrap() {
+    let data = vita::encode(0x0400000a, 17, &[-0.5, 0.25]).unwrap();
+    assert_eq!(
+        data,
+        words(&[
+            0x18d1000b, 0x0400000a, 0x1c2d, 0x534c03e3, 0, 0, 0, 0xbf000000, 0xbf000000,
+            0x3e800000, 0x3e800000
+        ])
+    );
+    for v in [f32::NAN, 1.01, -1.1] {
+        assert!(vita::encode(1, 0, &[v]).is_err());
+    }
+}
+
+fn settings(address: SocketAddr, audio: bool) -> Settings {
+    Settings {
+        address,
+        slice: 2,
+        channel: 1,
+        audio,
+        mode: audio.then(|| "DIGU".into()),
+        client_id: None,
+    }
+}
+
+fn mock(tx: bool, wrong_dial: bool) -> (SocketAddr, thread::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let (mut tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        tcp.set_nodelay(true).unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut port = 0u16;
+        let mut log = Vec::new();
+        writeln!(tcp, "V1.4.0.0\r\nH0000ABCD\nR999|50000001|stale").unwrap();
+        for line in BufReader::new(tcp.try_clone().unwrap()).lines() {
+            let line = line.unwrap();
+            let (seq, cmd) = line.strip_prefix('C').unwrap().split_once('|').unwrap();
+            log.push(cmd.to_owned());
+            let mut reply = "";
+            if let Some(p) = cmd.strip_prefix("client udpport ") {
+                port = p.parse().unwrap();
+            }
+            match cmd {
+                "client program TDIGI" => {
+                    writeln!(tcp, "R{seq}|10000002|unknown").unwrap();
+                    continue;
+                }
+                "sub slice all" => {
+                    let freq = if tx { "14.074000" } else { "7.074000" };
+                    write!(tcp, "S0|slice 2 RF_fre").unwrap();
+                    writeln!(tcp,"quency={freq} mode=USB tx=1 dax=1 xit_on=0\r\nS0|slice 0 RF_frequency=3.573000 mode=LSB").unwrap();
+                }
+                "slice set 2 mode=DIGU" => writeln!(tcp, "SABCD|slice 2 mode=DIGU").unwrap(),
+                "slice tune 2 14.074000 autopan=0" => {
+                    writeln!(tcp, "S0|slice 2 RF_frequency=14.074000").unwrap()
+                }
+                "sub pan all" => {
+                    writeln!(tcp, "S0|display pan 0x40000001 center=14.074000 daxiq=1").unwrap()
+                }
+                "stream create type=dax_iq daxiq_channel=1" => {
+                    writeln!(
+                        tcp,
+                        "S0|stream 0x20000009 type=dax_iq client_handle=0x1111 daxiq_channel=1"
+                    )
+                    .unwrap();
+                    writeln!(tcp,"R{seq}|0|\nS0|stream 0x20000001 type=dax_iq client_handle=0xABCD daxiq_channel=1").unwrap();
+                    continue;
+                }
+                "stream set 0x20000001 daxiq_rate=48" => {
+                    for (id, seq) in [
+                        (2, 5),
+                        (0x20000001, 15),
+                        (0x20000001, 0),
+                        (0x20000001, 2),
+                        (0x20000001, 3),
+                    ] {
+                        udp.send_to(
+                            &words(&[
+                                0x18d00009 | (seq << 16),
+                                id,
+                                0x1c2d,
+                                0x534c02e4,
+                                0,
+                                0,
+                                0,
+                                0x00008046,
+                                0x000000c6,
+                            ]),
+                            ("127.0.0.1", port),
+                        )
+                        .unwrap();
+                    }
+                }
+                "stream create type=dax_rx dax_channel=1" => {
+                    reply = "04000002";
+                    udp.send_to(
+                        &words(&[
+                            0x18d00009, 0x04000002, 0x1c2d, 0x534c03e3, 0, 0, 0, 0x3f000000,
+                            0xbe800000,
+                        ]),
+                        ("127.0.0.1", port),
+                    )
+                    .unwrap();
+                }
+                "sub tx all" => {
+                    let f = if wrong_dial { "7.074000" } else { "14.074000" };
+                    writeln!(tcp, "S0|transmit freq={f} dax=1\nS0|interlock state=READY").unwrap();
+                }
+                "stream create type=dax_tx" => reply = "0x0400000A",
+                "stream set 0x0400000A tx=1" => writeln!(tcp, "S0|stream 0x0400000A tx=1").unwrap(),
+                "xmit 1" => writeln!(
+                    tcp,
+                    "S0|interlock state=PTT_REQUESTED\nS0|interlock state=TRANSMITTING"
+                )
+                .unwrap(),
+                "xmit 0" => writeln!(tcp, "S0|interlock state=READY").unwrap(),
+                "reject" => {
+                    writeln!(tcp, "R{seq}|50000025|secret").unwrap();
+                    continue;
+                }
+                "bad" => {
+                    writeln!(tcp, "R{seq}|oops|").unwrap();
+                    continue;
+                }
+                "stall" => {
+                    thread::sleep(Duration::from_millis(120));
+                    break;
+                }
+                "close" => break,
+                _ => {}
+            }
+            writeln!(tcp, "R{seq}|0|{reply}").unwrap();
+        }
+        log
+    });
+    (addr, worker)
+}
+#[test]
+fn iq_filters_foreign_streams_and_resets_after_loss() {
+    let (addr, worker) = mock(false, false);
+    let cancel = Cancel::new();
+    let mut rx = open(settings(addr, false).source(48000, 14074000), &cancel).unwrap();
+    assert!(rx.ptt_provider().is_none());
+    for index in 0..2 {
+        let b = rx.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(b.first_index, index);
+        assert_eq!(b.samples, [Complex32::new(0.5, -0.25)]);
+    }
+    assert!(matches!(
+        rx.read_next(&cancel).unwrap(),
+        ReadOutcome::Gap {
+            missing_samples: None,
+            ..
+        }
+    ));
+    assert_eq!(rx.read_block(&cancel).unwrap().unwrap().first_index, 0);
+    cancel.cancel();
+    assert!(rx.read_block(&cancel).unwrap().is_none());
+    drop(rx);
+    assert_eq!(
+        worker.join().unwrap().last().unwrap(),
+        "stream remove 0x20000001"
+    );
+}
+#[test]
+fn audio_tunes_selected_slice_and_downmixes() {
+    let (addr, worker) = mock(false, false);
+    let cancel = Cancel::new();
+    let mut rx = open(settings(addr, true).source(48000, 14074000), &cancel).unwrap();
+    assert!(rx.is_audio() && rx.ptt_provider().is_some());
+    assert_eq!(
+        rx.read_block(&cancel).unwrap().unwrap().samples,
+        [Complex32::new(0.125, 0.0)]
+    );
+    drop(rx);
+    let log = worker.join().unwrap();
+    for cmd in [
+        "slice tune 2 14.074000 autopan=0",
+        "slice set 2 mode=DIGU",
+        "slice set 2 dax=1",
+        "stream remove 0x04000002",
+    ] {
+        assert!(log.iter().any(|c| c == cmd));
+    }
+    assert!(!log.iter().any(|c| c.starts_with("xmit")));
+}
+#[test]
+fn rejects_mismatched_pan_and_cleans_up() {
+    let (addr, worker) = mock(false, false);
+    assert!(open(settings(addr, false).source(48000, 7074000), &Cancel::new()).is_err());
+    assert_eq!(
+        worker.join().unwrap().last().unwrap(),
+        "stream remove 0x20000001"
+    );
+}
+#[test]
+fn cat_handles_rejection_malformed_response_timeout_and_disconnect() {
+    for cmd in ["reject", "bad", "stall", "close"] {
+        let (addr, worker) = mock(false, false);
+        let mut c = Control::connect(addr, 2, None).unwrap();
+        let id = ReceiverId("2".into());
+        assert_eq!(c.receiver_state(&id).unwrap().frequency_hz, 7074000);
+        assert!(
+            c.set_receiver_frequency(&ReceiverId("1".into()), 14074000)
+                .is_err()
+        );
+        let err = c
+            .until(cmd, Instant::now() + Duration::from_millis(60))
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("secret"));
+        if cmd == "reject" {
+            assert!(err.contains("50000025"));
+        }
+        if cmd == "stall" {
+            assert!(err.contains("timed out"));
+        }
+        drop(c);
+        worker.join().unwrap();
+    }
+}
+#[test]
+fn keyed_audio_reaches_udp_and_release_invalidates_permit() {
+    let udp = UdpSocket::bind("127.0.0.1:4991").unwrap();
+    udp.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    let (addr, worker) = mock(true, false);
+    let samples = [0.25; 64];
+    let mut radio = tx::Provider(settings(addr, true), 14074000)
+        .acquire_audio(14074000, &samples)
+        .unwrap();
+    let permit = radio.ptt.prepare_key().unwrap();
+    let end = Instant::now() + Duration::from_secs(1);
+    assert!(
+        radio
+            .audio
+            .write_audio(&samples, &Cancel::new(), end)
+            .is_err()
+    );
+    radio.ptt.key(permit, end).unwrap();
+    let cancel = Cancel::new();
+    radio.audio.write_audio(&samples, &cancel, end).unwrap();
+    radio.audio.finish(&cancel, end).unwrap();
+    let mut data = [0; 1500];
+    for i in 0..2 {
+        assert_eq!(udp.recv(&mut data).unwrap(), 1052);
+        assert_eq!(&data[..8], &[0x18, 0xd0 + i, 1, 7, 4, 0, 0, 10]);
+        assert_eq!(&data[28..32], &data[32..36]);
+        assert!(f32::from_be_bytes(data[540..544].try_into().unwrap()) > 0.2);
+    }
+    radio.ptt.release(end).unwrap();
+    assert!(radio.ptt.key(permit, end).is_err());
+    radio.audio.abort(end).unwrap();
+    drop(radio);
+    let log = worker.join().unwrap();
+    assert_eq!(
+        log.iter()
+            .filter(|s| s.starts_with("xmit"))
+            .collect::<Vec<_>>(),
+        ["xmit 1", "xmit 0"]
+    );
+}
+#[test]
+fn wrong_tx_frequency_cannot_key() {
+    let (addr, worker) = mock(true, true);
+    let radio = tx::Provider(settings(addr, true), 14074000)
+        .acquire_audio(14074000, &[0.0; 32])
+        .unwrap();
+    assert!(
+        radio
+            .ptt
+            .key(
+                radio.ptt.prepare_key().unwrap(),
+                Instant::now() + Duration::from_secs(1)
+            )
+            .is_err()
+    );
+    drop(radio);
+    assert!(!worker.join().unwrap().iter().any(|s| s.starts_with("xmit")));
+}
+#[test]
+fn invalid_settings_fail_before_connect() {
+    let mut s = settings("127.0.0.1:4992".parse().unwrap(), true);
+    assert!(validate(&s.clone().source(24000, 14074000)).is_err());
+    s.client_id = Some("abc\nxmit 1".into());
+    assert!(validate(&s.source(48000, 14074000)).is_err());
+}
