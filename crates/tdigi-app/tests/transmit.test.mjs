@@ -614,3 +614,27 @@ test("a delayed Send reply cannot rearm the previous session after Stop", async 
     assert.equal(controls.state.textContent, TX_TEXT.stopped);
   }
 });
+
+test("TCI and OpenHPSDR show a sender mismatch only while the request is still armed", async () => {
+  const state = {};
+  const mismatch = "The sending callsign must match My Call in Station Details.";
+  const status = { armed: true, active: false, hotkeyReady: true, requestEpoch: "12" };
+  let rejection = mismatch;
+  const controls = new TransmitControls(async command => {
+    if (command === "tx_send") throw rejection;
+    return status;
+  }, state, {}, []);
+  controls.render(status);
+  const send = () => controls.send(2, 8, "FT8", "CQ K1ABC FN42");
+  await send();
+  assert.equal(state.textContent, mismatch);
+  await controls.refresh();
+  assert.equal(state.textContent, mismatch);
+  rejection = "unexpected transport detail";
+  await send();
+  assert.equal(state.textContent, TX_TEXT.failed);
+  rejection = mismatch;
+  Object.assign(status, {armed: false, state: TX_TEXT.stopped, requestEpoch: "13"});
+  await send();
+  assert.equal(state.textContent, TX_TEXT.stopped);
+});

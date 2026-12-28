@@ -402,7 +402,8 @@ parity, level, offset and watchdog. Use Ctrl+C to stop.
 tdigi tci-send --settings config.yaml --frequency 14074000 --mode ft8 --message 'CQ K1ABC FN42' --licensed
 ```
 
-Supply your own callsign and an encoder-capable `jt9` (optional `--jt9 PATH`).
+The sending callsign must match `station.call`, including any `/P` or `/R`
+suffix. Supply an encoder-capable `jt9` (optional `--jt9 PATH`).
 The frequency is an expected dial, never an automatic retune. TX requires a
 separate TCI connection with matching VFO A, USB or DIGU, split and XIT off,
 a transceiver reporting TX permission, and confirmed 12 kHz mono float audio.

@@ -21,6 +21,7 @@ export const TX_TEXT = Object.freeze({
   pttUnavailable: "PTT unavailable. Check the PTT settings.",
   unsupportedMode: "This mode cannot transmit.",
   invalidMessage: "This message cannot be sent in this mode.",
+  senderMismatch: "The sending callsign must match My Call in Station Details.",
   preparing: "Preparing transmission",
   failed: "Transmission failed.",
   scheduled: "Waiting for the next slot",
@@ -125,10 +126,12 @@ export class TransmitControls {
       const status = await this.invoke("tx_send", { expectedRevision, expectedSessionId,
         expectedEpoch: this.requestEpoch, mode, message });
       if (pending > this.lastStop) this.render(status);
-    } catch (_) {
+    } catch (error) {
       if (pending === this.request) {
         await this.refresh();
-        if (pending + 1 === this.request && this.armed) this.state.textContent = TX_TEXT.failed;
+        if (pending + 1 === this.request && this.armed) {
+          this.state.textContent = error === TX_TEXT.senderMismatch ? TX_TEXT.senderMismatch : TX_TEXT.failed;
+        }
       }
     } finally {
       this.sending = false;
