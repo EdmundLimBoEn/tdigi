@@ -24,7 +24,7 @@ const CONTROL_ERROR: &str = "Radio control failed. Check the CI-V port and addre
 #[cfg(any(feature = "audio-input", test))]
 const FREQUENCY_CHANGED: &str = "Radio frequency changed. Select the receiver again.";
 
-pub use super::icom::{SerialTransport, TcpTransport, Transport};
+pub use super::icom::{SerialTransport, TcpTransport, Transport, valid_address};
 
 pub mod scope;
 pub mod simulator;
@@ -32,6 +32,7 @@ pub mod simulator;
 pub const ADDRESS: u8 = 0xb2;
 pub const MAIN: &str = "main";
 pub const SUB: &str = "sub";
+const PTT_OFF: [u8; 3] = [0x1c, 0x00, 0x00];
 
 pub trait PttTransport: Transport {
     fn set_line(&mut self, kind: PttKind, enabled: bool) -> Result<()>;
@@ -165,6 +166,22 @@ impl<T: Transport> Ic7760<T> {
     /// the deadline, keep it for the next poll and return `None`.
     pub fn poll_broadcast(&mut self, deadline: Instant) -> Result<Option<Frame>> {
         self.bus.poll_broadcast(deadline)
+    }
+
+    // A shared radio can be replaced while a handle exists. This fallback
+    // bypasses Session::begin, so validate the current address here too.
+    fn best_effort_off(&mut self, deadline: Instant) {
+        if !valid_address(self.bus.address) {
+            return;
+        }
+        let frame = Frame {
+            to: self.bus.address,
+            from: civ::DEFAULT_CONTROLLER,
+            body: PTT_OFF.to_vec(),
+        };
+        if let Ok(bytes) = frame.encode() {
+            let _ = self.bus.transport.write_frame(&bytes, deadline);
+        }
     }
 
     fn tx_active_before(&mut self, deadline: Instant) -> Result<bool> {
@@ -429,17 +446,7 @@ impl<T: PttTransport> Drop for PttInner<T> {
         if !known_released && let Ok(mut radio) = self.shared.radio.try_lock() {
             match self.kind {
                 PttKind::Cat => {
-                    let frame = Frame {
-                        to: radio.bus.address,
-                        from: civ::DEFAULT_CONTROLLER,
-                        body: vec![0x1c, 0x00, 0x00],
-                    };
-                    if let Ok(bytes) = frame.encode() {
-                        let _ = radio
-                            .bus
-                            .transport
-                            .write_frame(&bytes, Instant::now() + Duration::from_millis(100));
-                    }
+                    radio.best_effort_off(Instant::now() + Duration::from_millis(100));
                 }
                 kind => {
                     let _ = radio.bus.transport.set_line(kind, false);
@@ -522,14 +529,8 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
         let mut radio = self.lock_before(deadline)?;
         match self.inner.kind {
             PttKind::Cat => {
-                if radio.bus.set_before(&[0x1c, 0x00, 0x00], deadline).is_err() {
-                    // A poisoned exchange must not prevent a best-effort OFF.
-                    let frame = Frame {
-                        to: radio.bus.address,
-                        from: civ::DEFAULT_CONTROLLER,
-                        body: vec![0x1c, 0x00, 0x00],
-                    };
-                    let _ = radio.bus.transport.write_frame(&frame.encode()?, deadline);
+                if radio.bus.set_before(&PTT_OFF, deadline).is_err() {
+                    radio.best_effort_off(deadline);
                     return Err("PTT release unverified; physical state unknown".into());
                 }
             }
@@ -920,15 +921,88 @@ mod tests {
     }
 
     #[test]
+    fn invalid_addresses_never_send_commands_but_serial_release_still_runs() {
+        #[derive(Default)]
+        struct Port {
+            sim: Simulator,
+            block_frames: bool,
+        }
+        impl Transport for Port {
+            fn idle_clock(start: Instant) -> impl FnMut() -> Instant {
+                crate::radio::icom::simulated_idle_clock(start)
+            }
+            fn buffered_bytes(&self) -> Result<usize> {
+                assert!(!self.block_frames, "probed input using an invalid address");
+                self.sim.buffered_bytes()
+            }
+            fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+                assert!(!self.block_frames, "invalid CI-V write {bytes:x?}");
+                self.sim.write_frame(bytes, deadline)
+            }
+            fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+                assert!(!self.block_frames, "read using an invalid address");
+                self.sim.read_byte(deadline)
+            }
+        }
+        impl PttTransport for Port {
+            fn set_line(&mut self, kind: PttKind, enabled: bool) -> Result<()> {
+                assert!(!self.block_frames || !enabled);
+                self.sim.set_line(kind, enabled)
+            }
+        }
+
+        let deadline = || Instant::now() + Duration::from_secs(1);
+        let main = ReceiverId(MAIN.into());
+        for address in [0, 0xe0, 0xfc, 0xfd, 0xfe, 0xff] {
+            let mut radio = Ic7760::new(
+                Port {
+                    block_frames: true,
+                    ..Default::default()
+                },
+                address,
+            );
+            assert!(radio.frequency(&main).is_err());
+            assert!(radio.set_frequency_for(&main, 14_074_000).is_err());
+            assert!(radio.poll_broadcast(deadline()).is_err());
+            assert!(PttHandle::enable(radio, PttKind::Cat).is_err());
+
+            for kind in [PttKind::Cat, PttKind::SerialRts, PttKind::SerialDtr] {
+                let shared = SharedRadio::new(Ic7760::new(Port::default(), ADDRESS));
+                let ptt = PttHandle::enable_shared(shared.clone(), kind).unwrap();
+                ptt.key(ptt.prepare_key().unwrap(), deadline()).unwrap();
+                shared
+                    .with_radio(|radio| {
+                        let mut port = std::mem::take(&mut radio.bus.transport);
+                        assert!(port.sim.tx());
+                        port.block_frames = true;
+                        *radio = Ic7760::new(port, address);
+                        Ok(())
+                    })
+                    .unwrap();
+                assert!(ptt.key(ptt.prepare_key().unwrap(), deadline()).is_err());
+                assert!(ptt.release(deadline()).is_err());
+                assert!(!ptt.inner.known_released.load(Ordering::Acquire));
+                drop(ptt);
+                let active = shared.with_radio(|r| Ok(r.bus.transport.sim.tx())).unwrap();
+                assert_eq!(active, kind == PttKind::Cat);
+                assert!(PttHandle::enable_shared(shared, kind).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn lost_transport_reports_unknown_ptt_release() {
         use std::sync::atomic::AtomicBool;
         struct Disconnecting {
             inner: Simulator,
             lost: Arc<AtomicBool>,
+            off_attempts: Arc<AtomicU64>,
         }
         impl Transport for Disconnecting {
             fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
                 if self.lost.load(Ordering::SeqCst) {
+                    assert_eq!(bytes, [0xfe, 0xfe, 0xb2, 0xe0, 0x1c, 0, 0, 0xfd]);
+                    self.off_attempts.fetch_add(1, Ordering::SeqCst);
                     return Err("disconnected".into());
                 }
                 self.inner.write_frame(bytes, deadline)
@@ -943,9 +1017,11 @@ mod tests {
             }
         }
         let lost = Arc::new(AtomicBool::new(false));
+        let off_attempts = Arc::new(AtomicU64::new(0));
         let transport = Disconnecting {
             inner: Simulator::default(),
             lost: lost.clone(),
+            off_attempts: off_attempts.clone(),
         };
         let shared = SharedRadio::new(Ic7760::new(transport, ADDRESS));
         let ptt = PttHandle::enable_shared(shared.clone(), PttKind::Cat).unwrap();
@@ -958,7 +1034,9 @@ mod tests {
                 .to_string()
                 .contains("unknown")
         );
+        assert_eq!(off_attempts.load(Ordering::SeqCst), 2);
         drop(ptt);
+        assert_eq!(off_attempts.load(Ordering::SeqCst), 3);
         assert!(PttHandle::enable_shared(shared, PttKind::Cat).is_err());
     }
 

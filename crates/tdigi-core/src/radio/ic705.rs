@@ -102,7 +102,7 @@ fn frequency_command(prefix: &[u8], hz: u64) -> Result<Vec<u8>> {
 
 /// Check the configured CI-V address before opening a serial port or network connection.
 pub fn validate_address(address: u8) -> Result<()> {
-    if address == civ::BROADCAST || address == civ::DEFAULT_CONTROLLER || address >= 0xfc {
+    if !super::icom::valid_address(address) {
         return Err("Choose a valid IC-705 CI-V address.".into());
     }
     Ok(())

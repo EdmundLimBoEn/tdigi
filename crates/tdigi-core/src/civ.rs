@@ -22,6 +22,15 @@ const END: u8 = 0xfd;
 const JAM: u8 = 0xfc;
 const MAX_FRAME_BODY: usize = 4096;
 
+// Replies reverse the addresses (IC-7760 CI-V guide, p. 2). With equal IDs
+// a 25 dial write is indistinguishable from a read reply.
+pub(crate) fn valid_endpoints(controller: u8, radio: u8) -> bool {
+    controller != radio
+        && [controller, radio]
+            .into_iter()
+            .all(|id| id != BROADCAST && id < JAM)
+}
+
 /// Addresses for models whose defaults have been checked against a manual.
 /// Other models require an explicitly configured address (UNVERIFIED defaults).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,6 +281,9 @@ impl Session {
     }
 
     pub(crate) fn ensure_ready(&self) -> Result<(), &'static str> {
+        if !valid_endpoints(self.controller, self.radio) {
+            return Err("invalid CI-V transaction");
+        }
         if self.pending.is_some() || self.needs_resync {
             return Err("CI-V session busy or requires resynchronization");
         }
@@ -427,6 +439,48 @@ mod tests {
     }
 
     #[test]
+    fn dial_reads_require_distinct_unicast_endpoints() {
+        let now = Instant::now();
+        let delay = Duration::from_secs(1);
+        let read = |session: &mut Session| {
+            let command = vec![0x25, 0];
+            session.begin(command.clone(), ExpectedReply::Data(command), delay, 1, now)
+        };
+        for (controller, radio) in [
+            (0, 0xb2),
+            (0xe0, 0),
+            (0xe0, 0xe0),
+            (0xb2, 0xb2),
+            (0xff, 0xb2),
+            (0xe0, 0xff),
+        ] {
+            let mut session = Session::new(controller, radio);
+            assert_eq!(read(&mut session), Err("invalid CI-V transaction"));
+            assert_eq!(session.tick(now + delay), None);
+        }
+
+        let dial = |to, from| Frame {
+            to,
+            from,
+            body: vec![0x25, 0, 0, 0x40, 0x07, 0x14, 0],
+        };
+        for (controller, radio) in [(0xe1, 0xe0), (0xe0, 0xfa), (0xe0, 0xfb)] {
+            let mut session = Session::new(controller, radio);
+            let Event::Send(request) = read(&mut session).unwrap() else {
+                panic!()
+            };
+            assert_eq!(
+                request.encode().unwrap(),
+                [0xfe, 0xfe, radio, controller, 0x25, 0, 0xfd]
+            );
+            let write = dial(radio, controller);
+            let reply = dial(controller, radio);
+            assert_eq!(session.receive(write.clone()), Some(Event::Other(write)));
+            assert_eq!(session.receive(reply.clone()), Some(Event::Reply(reply)));
+        }
+    }
+
+    #[test]
     fn broadcast_and_echo_do_not_complete_a_command() {
         let now = Instant::now();
         let mut session = Session::new(DEFAULT_CONTROLLER, 0xb2);
@@ -448,6 +502,12 @@ mod tests {
             from: 0xb2,
             body: vec![0x00, 0x00, 0x40, 0x07, 0x14, 0x00],
         };
+        assert_eq!(
+            broadcast.encode().unwrap(),
+            [
+                0xfe, 0xfe, 0x00, 0xb2, 0x00, 0x00, 0x40, 0x07, 0x14, 0x00, 0xfd
+            ]
+        );
         assert_eq!(
             session.receive(broadcast.clone()),
             Some(Event::Broadcast(broadcast))

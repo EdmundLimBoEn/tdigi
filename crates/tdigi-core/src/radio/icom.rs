@@ -10,6 +10,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Check a native radio's CI-V address against the controller before opening the port.
+pub fn valid_address(address: u8) -> bool {
+    civ::valid_endpoints(civ::DEFAULT_CONTROLLER, address)
+}
+
 /// A transport must bound every read and write to the provided deadline.
 pub trait Transport: Send {
     fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()>;
