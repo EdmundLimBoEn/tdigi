@@ -114,6 +114,11 @@ export class Scope {
     }
     this.schedule();
   }
+  paintedCounts() {
+    if (!this.frame?.bins.length || this.drawn !== this.frame.sequence) return null;
+    // Status can arrive before or after its frame. Only nonempty frames count as produced.
+    return { produced: this.frame.produced, delivered: this.delivered, drawn: this.totalDrawn };
+  }
   needsRecovery(state) {
     return state.spectrumSequence > (this.processedSequence ?? 0);
   }

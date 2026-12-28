@@ -364,13 +364,14 @@ function receiveSpectrum(frame) {
 }
 
 function observe() {
-  if (perfEndpoint && state?.phase === "running" && scope.delivered > 0 && scope.drawn === scope.frame?.sequence) {
+  const sample = perfEndpoint && !perfResult && state?.phase === "running" && scope.paintedCounts();
+  if (sample) {
     const now = performance.now();
-    if (!perfStart) perfStart = { now, produced: state.spectrumProduced, delivered: scope.delivered, drawn: scope.totalDrawn, counts: perfCounts() };
+    if (!perfStart) perfStart = { now, ...sample, counts: perfCounts() };
     const seconds = (now - perfStart.now) / 1000;
-    if (seconds >= perfSeconds && !perfResult) {
-      perfResult = { seconds, produced: state.spectrumProduced - perfStart.produced,
-        delivered: scope.delivered - perfStart.delivered, drawn: scope.totalDrawn - perfStart.drawn,
+    if (seconds >= perfSeconds) {
+      perfResult = { seconds, produced: sample.produced - perfStart.produced,
+        delivered: sample.delivered - perfStart.delivered, drawn: sample.drawn - perfStart.drawn,
         events: Object.fromEntries(Object.entries(perfCounts()).map(([key, value]) => [key, value - perfStart.counts[key]])) };
     }
   }
