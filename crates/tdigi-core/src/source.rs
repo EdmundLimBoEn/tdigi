@@ -69,6 +69,7 @@ pub enum ReadOutcome {
 }
 
 pub trait IqSource: Send {
+    /// A live receiver can refine start_utc when its first packet arrives.
     /// After a gap, the first good read updates start_utc to that block's origin.
     fn info(&self) -> SourceInfo;
     fn gain_db(&self) -> Option<f64> {

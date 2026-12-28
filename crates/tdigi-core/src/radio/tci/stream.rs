@@ -234,6 +234,9 @@ impl IqSource for Input {
             check_counter(&mut self.count, frame.count)?;
             let samples = frame.samples()?;
             let first_index = self.next;
+            if first_index == 0 {
+                self.info.start_utc = OffsetDateTime::now_utc();
+            }
             self.next += samples.len() as u64;
             return Ok(ReadOutcome::Block(IqBlock {
                 first_index,
