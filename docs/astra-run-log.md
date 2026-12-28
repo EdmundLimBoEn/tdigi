@@ -124,6 +124,11 @@ are recorded per change. GitHub checks can have different results.
 | [#254](https://github.com/EdmundLimBoEn/tdigi/pull/254) | [`2bff32a917401594d87f68243a911b12cce8893e`](https://github.com/EdmundLimBoEn/tdigi/commit/2bff32a917401594d87f68243a911b12cce8893e) | 701² | 90 | All 15 WAV checks passed, including streaming and cancellation, chunk padding, partial frames, unsupported formats, truncation and invalid samples during a skip. |
 | [#165](https://github.com/EdmundLimBoEn/tdigi/pull/165) | [`38afb8ef95660c35fc0c017a274de21a17c5ec2b`](https://github.com/EdmundLimBoEn/tdigi/commit/38afb8ef95660c35fc0c017a274de21a17c5ec2b) | 692² | 90 | Nine core tests and the desktop picker check passed for saved Kiwi filter cuts, mode changes, constrained companion slices and changing receiver. |
 | [#189](https://github.com/EdmundLimBoEn/tdigi/pull/189) | [`a36cd56785a3a7c8065b88ff95bea892758cad48`](https://github.com/EdmundLimBoEn/tdigi/commit/a36cd56785a3a7c8065b88ff95bea892758cad48) | 687² | 95 | The desktop connection test and 14 Kiwi UI tests passed. Only a new reading from the current primary receiver can change the displayed sample rate. |
+| [#201](https://github.com/EdmundLimBoEn/tdigi/pull/201) | [`51516ef7ae7100de47add1812d13ab2dd804a4c3`](https://github.com/EdmundLimBoEn/tdigi/commit/51516ef7ae7100de47add1812d13ab2dd804a4c3) | 686² | 90 | The Cargo, Tauri, Arch package and desktop entry descriptions agree. Checked the command metadata, executable, PKGBUILD syntax and 11 local links and anchors. |
+| [#181](https://github.com/EdmundLimBoEn/tdigi/pull/181) | [`52a07c15250aaeb626c24c26bd0d52efad3fdd8a`](https://github.com/EdmundLimBoEn/tdigi/commit/52a07c15250aaeb626c24c26bd0d52efad3fdd8a) | 689² | 90 | The real test writer passed 50 trials with a concurrent fork. All 50 old-writer controls hit ETXTBSY while the child held the open file and all 50 ran when it exited. Core, desktop and replay checks passed. |
+| [#237](https://github.com/EdmundLimBoEn/tdigi/pull/237) | [`78b0121e8cc8210e30c56028185c6f82112e3e81`](https://github.com/EdmundLimBoEn/tdigi/commit/78b0121e8cc8210e30c56028185c6f82112e3e81) | 687² | 90 | The stalled daemon and immediate disconnect tests passed. Ten repetitions of each also passed in the combined radio build at `2bd9fe612b738116093ee362b4034816085b274b`. |
+| [#219](https://github.com/EdmundLimBoEn/tdigi/pull/219) | [`09affef45b947d88651c92d99ae30ff2a9006c5b`](https://github.com/EdmundLimBoEn/tdigi/commit/09affef45b947d88651c92d99ae30ff2a9006c5b) | 687² | 90 | The two release deadline cases also passed ten times each with the four related Hamlib changes. |
+| [#225](https://github.com/EdmundLimBoEn/tdigi/pull/225) | [`9ffac96d55a38233e62030346d477c67f728b78d`](https://github.com/EdmundLimBoEn/tdigi/commit/9ffac96d55a38233e62030346d477c67f728b78d) | 690¹ | 90 | Four readback tests passed ten times each, both alone and with #219, #220, #237 and #292. The mock now reads its own lines. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -948,6 +953,22 @@ becomes available. The flrig, rigctld, ASCII and CI-V fixtures passed
 the radio in four blocked audio shutdowns. The replay and virtual-device
 checks passed the FT4 boundaries, stereo LSB decodes and 75 capture-loss
 cases (54 affected and 21 unaffected).
+
+The five Hamlib changes (#219, #220, #225, #237 and #292) applied
+cleanly together, but the initial build at
+`b95fb6aaf2272fb5817e65c8a79c90741ca68375` failed to compile a test.
+The #225 mock at `dad573da2365203ec6b4f2566b9e69923af6abc9` passed an
+`Instant` to the production reader. #292 changed it to a deadline with
+a cancellation token. The mock now reads lines through its own buffered
+reader and keeps its socket timeout.
+
+With the listed revisions, local build
+`2bd9fe612b738116093ee362b4034816085b274b` passed formatting, strict
+workspace Clippy and 42 focused tests. Both extra tests with the
+installed Hamlib dummy rig passed on loopback. Ten repetitions of eight
+tests each checked mode readback, stale replies, a stalled connection,
+an immediate disconnect and release deadlines. No physical radio was
+connected.
 
 The OpenHPSDR retune and port changes (#305 and #307) applied cleanly
 together at `6c495d3128b89f05fb34e9c8daee633353ca65f8` in a local checkout.
