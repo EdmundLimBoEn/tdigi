@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 tdigi-core = { path = "../tdigi-core", features = ["audio-input"] }
 clap = { version = "4.6", features = ["derive"] }
+hound.workspace = true
 time.workspace = true
 ctrlc = "3"
 serde_json = "1"
@@ -24,7 +25,6 @@ soapy = ["tdigi-core/soapy"]
 [dev-dependencies]
 tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 num-complex.workspace = true
-hound.workspace = true
 rustfft = "=6.4.1"
 rand = "=0.8.5"
 rand_chacha = "=0.3.1"

@@ -4,7 +4,8 @@ use std::{
     path::Path,
 };
 
-pub(crate) fn open(path: &Path, description: &str) -> io::Result<(File, Metadata)> {
+/// Open and check a regular file, returning metadata from the same handle.
+pub fn open(path: &Path, description: &str) -> io::Result<(File, Metadata)> {
     let not_regular = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
