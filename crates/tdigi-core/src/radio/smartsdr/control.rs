@@ -1,5 +1,6 @@
 use super::*;
 use crate::radio::interfaces::{ReceiverControl, ReceiverId, ReceiverState};
+use crate::source::tcp;
 use std::{
     io::{self, Read, Write},
     net::TcpStream,
@@ -25,11 +26,11 @@ fn hz(s: &str) -> Result<u64> {
     }
     Ok((mhz * 1e6).round() as u64)
 }
-fn remaining(deadline: Instant) -> Result<Duration> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|d| !d.is_zero())
-        .ok_or(TIMEOUT.into())
+fn retryable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+    )
 }
 
 #[derive(Default)]
@@ -51,6 +52,7 @@ pub(super) struct Status {
 /// One TCP client owns one selected slice and at most one DAX stream.
 pub struct Control {
     tcp: TcpStream,
+    pub(super) setup_cancel: Option<Cancel>,
     pending: Vec<u8>,
     seq: u32,
     handle: Option<u32>,
@@ -62,10 +64,23 @@ pub struct Control {
 
 impl Control {
     pub fn connect(address: SocketAddr, slice: u8, client_id: Option<&str>) -> Result<Self> {
-        let tcp = TcpStream::connect_timeout(&address, TIMEOUT_DURATION)?;
+        Self::connect_for_setup(address, slice, client_id, None)
+    }
+
+    pub(super) fn connect_for_setup(
+        address: SocketAddr,
+        slice: u8,
+        client_id: Option<&str>,
+        cancel: Option<&Cancel>,
+    ) -> Result<Self> {
+        let tcp = match cancel {
+            Some(stop) => tcp::connect(address, stop, Instant::now() + TIMEOUT_DURATION)?,
+            None => TcpStream::connect_timeout(&address, TIMEOUT_DURATION)?,
+        };
         tcp.set_nodelay(true)?;
         let mut c = Self {
             tcp,
+            setup_cancel: cancel.cloned(),
             pending: Vec::new(),
             seq: 0,
             handle: None,
@@ -203,11 +218,26 @@ impl Control {
         Ok(None)
     }
 
+    fn remaining(&self, deadline: Instant) -> Result<Duration> {
+        if self.setup_cancel.as_ref().is_some_and(Cancel::is_cancelled) {
+            return Err(Cancelled.into());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(TIMEOUT.into());
+        }
+        Ok(if self.setup_cancel.is_some() {
+            left.min(Duration::from_millis(50))
+        } else {
+            left
+        })
+    }
+
     fn read(&mut self, deadline: Option<Instant>) -> Result<Option<String>> {
         let mut buf = [0; 4096];
         let limit = deadline.unwrap_or_else(|| Instant::now() + Duration::from_millis(20));
         loop {
-            remaining(limit)?;
+            let wait = self.remaining(limit)?;
             if let Some(end) = self.pending.iter().position(|&b| b == b'\n') {
                 let line: Vec<_> = self.pending.drain(..=end).collect();
                 let reply = self.line(std::str::from_utf8(&line).map_err(|_| BAD)?.trim_end())?;
@@ -219,22 +249,17 @@ impl Control {
             if self.pending.len() >= 65536 {
                 return Err(BAD.into());
             }
-            if let Some(d) = deadline {
-                self.tcp.set_read_timeout(Some(remaining(d)?))?;
+            if deadline.is_some() {
+                self.tcp.set_read_timeout(Some(wait))?;
             }
             match self.tcp.read(&mut buf) {
                 Ok(0) => return Err(LOST.into()),
                 Ok(n) => self.pending.extend_from_slice(&buf[..n]),
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) =>
-                {
+                Err(e) if retryable(&e) => {
                     if deadline.is_none() {
                         return Ok(None);
                     }
-                    return Err(TIMEOUT.into());
+                    continue;
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -255,8 +280,14 @@ impl Control {
         let line = format!("C{}|{cmd}\n", self.seq);
         let mut bytes = line.as_bytes();
         while !bytes.is_empty() {
-            self.tcp.set_write_timeout(Some(remaining(deadline)?))?;
-            let n = self.tcp.write(bytes)?;
+            self.tcp
+                .set_write_timeout(Some(self.remaining(deadline)?))?;
+            let n = match self.tcp.write(bytes) {
+                Err(e) if retryable(&e) => {
+                    continue;
+                }
+                result => result?,
+            };
             if n == 0 {
                 return Err(LOST.into());
             }
@@ -341,6 +372,8 @@ impl ReceiverControl for Control {
 impl Drop for Control {
     fn drop(&mut self) {
         if let Some(id) = self.status.stream.take() {
+            // A stopped setup still owns its stream until the bounded removal attempt.
+            self.setup_cancel = None;
             let _ = self.until(
                 &format!("stream remove 0x{id:08X}"),
                 Instant::now() + Duration::from_millis(100),

@@ -99,6 +99,14 @@ fn settings(address: SocketAddr, audio: bool) -> Settings {
 }
 
 fn mock(tx: bool, wrong_dial: bool) -> (SocketAddr, thread::JoinHandle<Vec<String>>) {
+    mock_with(tx, wrong_dial, |_| true)
+}
+
+fn mock_with(
+    tx: bool,
+    wrong_dial: bool,
+    mut respond: impl FnMut(&str) -> bool + Send + 'static,
+) -> (SocketAddr, thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let worker = thread::spawn(move || {
@@ -110,7 +118,18 @@ fn mock(tx: bool, wrong_dial: bool) -> (SocketAddr, thread::JoinHandle<Vec<Strin
         let mut log = Vec::new();
         writeln!(tcp, "V1.4.0.0\r\nH0000ABCD\nR999|50000001|stale").unwrap();
         for line in BufReader::new(tcp.try_clone().unwrap()).lines() {
-            let line = line.unwrap();
+            let line = match line {
+                // Cancellation can close a socket with part of the reply still unread.
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    break;
+                }
+                line => line.unwrap(),
+            };
             let (seq, cmd) = line.strip_prefix('C').unwrap().split_once('|').unwrap();
             log.push(cmd.to_owned());
             let mut reply = "";
@@ -206,7 +225,9 @@ fn mock(tx: bool, wrong_dial: bool) -> (SocketAddr, thread::JoinHandle<Vec<Strin
                 "close" => break,
                 _ => {}
             }
-            writeln!(tcp, "R{seq}|0|{reply}").unwrap();
+            if respond(cmd) && writeln!(tcp, "R{seq}|0|{reply}").is_err() {
+                break;
+            }
         }
         log
     });
@@ -261,6 +282,49 @@ fn audio_tunes_selected_slice_and_downmixes() {
     }
     assert!(!log.iter().any(|c| c.starts_with("xmit")));
 }
+#[test]
+fn stop_during_setup_skips_later_tuning_and_removes_allocated_streams() {
+    for (audio, command) in [
+        (true, "slice set 2 mode=DIGU"),
+        (false, "stream set 0x20000001 daxiq_rate=48"),
+    ] {
+        let stop = Cancel::new();
+        let peer = stop.clone();
+        let (addr, worker) = mock_with(false, false, move |cmd| {
+            if cmd == command {
+                peer.cancel();
+            }
+            true
+        });
+        let error = open(settings(addr, audio).source(48000, 14074000), &stop).err();
+        let log = worker.join().unwrap();
+        let index = log.iter().position(|cmd| cmd == command).unwrap();
+        let later = &log[index + 1..];
+        if audio {
+            assert!(later.is_empty(), "{log:?}");
+        } else {
+            assert_eq!(later, ["stream remove 0x20000001"]);
+        }
+        assert!(error.is_some_and(|err| err.is::<Cancelled>()));
+    }
+}
+
+#[test]
+fn stop_interrupts_a_stalled_setup_reply() {
+    let stop = Cancel::new();
+    let peer = stop.clone();
+    let (addr, worker) = mock_with(false, false, move |cmd| {
+        if cmd.starts_with("client udpport ") {
+            peer.cancel();
+            return false;
+        }
+        true
+    });
+    let result = open(settings(addr, false).source(48000, 14074000), &stop);
+    assert!(matches!(result, Err(ref err) if err.is::<Cancelled>()));
+    worker.join().unwrap();
+}
+
 #[test]
 fn rejects_mismatched_pan_and_cleans_up() {
     let (addr, worker) = mock(false, false);

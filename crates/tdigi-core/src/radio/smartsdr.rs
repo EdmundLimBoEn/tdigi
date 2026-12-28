@@ -177,10 +177,11 @@ pub(super) fn open(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>>
     if cancel.is_cancelled() {
         return Err(Cancelled.into());
     }
-    let mut c = Control::connect(
+    let mut c = Control::connect_for_setup(
         settings.address,
         settings.slice,
         settings.client_id.as_deref(),
+        Some(cancel),
     )?;
     let udp = settings.udp()?;
     c.setup(
@@ -216,6 +217,10 @@ pub(super) fn open(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>>
         c.command(&format!("stream set 0x{id:08X} daxiq_rate={}", rate / 1000))?;
     }
     c.command("ping")?;
+    c.setup_cancel = None;
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
+    }
     let rx = Receiver {
         control: c,
         udp,
