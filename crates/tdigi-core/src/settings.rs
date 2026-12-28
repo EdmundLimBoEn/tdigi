@@ -194,6 +194,13 @@ pub struct WorkingFrequency {
     pub enabled: bool,
 }
 
+#[derive(Debug)]
+pub struct EffectiveWorkingFrequency {
+    pub row: WorkingFrequency,
+    pub visible: bool,
+    pub overridden: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DecodeSettings {
@@ -823,6 +830,26 @@ impl Settings {
         Ok(config)
     }
 
+    /// Inspect a desktop profile without resolving a receive plan, which can probe JS8 helpers.
+    pub fn load_working_frequencies(path: &Path) -> Result<Vec<EffectiveWorkingFrequency>> {
+        let mut document = Self::parse_versioned(&config::read_file(path)?)?
+            .ok_or("unsupported settings version")?;
+        document.normalize_validate_document()?;
+        document.validate_rows()?;
+        let region = document.station.iaru_region;
+        let mut rows = Vec::new();
+        for band in bands::PRESETS {
+            for row in document.effective_rows(region, band.meters) {
+                rows.push(EffectiveWorkingFrequency {
+                    visible: document.decode.visible(row.mode),
+                    overridden: document.working_frequencies.contains(&row),
+                    row,
+                });
+            }
+        }
+        Ok(rows)
+    }
+
     pub fn load(path: &Path, owned: bool) -> Result<Self> {
         Self::load_cancellable(path, owned, &Cancel::new())
     }
@@ -1341,6 +1368,16 @@ impl Settings {
         cancel: &Cancel,
         enabled: &dyn Fn(Mode) -> bool,
     ) -> Result<Option<Config>> {
+        self.normalize_validate_document()?;
+        if self.source.is_none() {
+            self.validate_rows()?;
+            return Ok(None);
+        }
+        self.resolve_plan(cancel, enabled, &|mode| self.decode.visible(mode), None)
+            .map(Some)
+    }
+
+    fn normalize_validate_document(&mut self) -> Result<()> {
         if self.version != VERSION || !self.swl {
             return Err("unsupported settings version or non-SWL configuration".into());
         }
@@ -1434,16 +1471,10 @@ impl Settings {
         } else {
             consent.revoke();
         }
-        match (&self.source, &self.receive_plan) {
-            (None, None) => {
-                self.validate_rows()?;
-                Ok(None)
-            }
-            (Some(_), Some(_)) => self
-                .resolve_plan(cancel, enabled, &|mode| self.decode.visible(mode), None)
-                .map(Some),
-            _ => Err("receive source and plan must both be present or absent".into()),
+        if self.source.is_some() != self.receive_plan.is_some() {
+            return Err("receive source and plan must both be present or absent".into());
         }
+        Ok(())
     }
 
     fn validate_rows(&self) -> Result<()> {

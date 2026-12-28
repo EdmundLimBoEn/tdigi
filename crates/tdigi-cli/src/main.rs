@@ -84,6 +84,11 @@ enum M1 {
     LookupAwards(lookup_awards::LookupAwards),
     Replay(Box<Replay>),
     Live(Box<Live>),
+    /// List working frequencies for the saved IARU region without starting a receiver
+    WorkingFrequencies {
+        #[arg(long, value_name = "PROFILE")]
+        config: PathBuf,
+    },
     /// Export peak levels for each spectrum bin in an IQ recording as CSV
     Spectrum(spectrum::Options),
     /// Demodulate an IQ file to a 48 kHz mono float WAV
@@ -695,6 +700,41 @@ fn openhpsdr_tx(
     })
 }
 
+fn working_frequencies(path: &Path) -> Result<()> {
+    let mut rows = Settings::load_working_frequencies(path)
+        .map_err(|_| "Could not read or validate the desktop profile. Check --config.")?;
+    rows.sort_by_cached_key(|entry| {
+        let row = &entry.row;
+        (row.dial_hz, row.mode.to_string(), row.mode.profile())
+    });
+    let mut out = std::io::stdout().lock();
+    writeln!(
+        out,
+        "region\tmeters\tmode\tprofile\tdial_hz\tenabled\tvisible\torigin"
+    )?;
+    for entry in rows {
+        let row = entry.row;
+        let origin = if entry.overridden {
+            "override"
+        } else {
+            "default"
+        };
+        writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{origin}",
+            row.region,
+            row.meters,
+            row.mode,
+            row.mode.profile().unwrap_or("-"),
+            row.dial_hz,
+            row.enabled,
+            entry.visible,
+        )?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
 fn describe_audio_inputs(json: bool, info: Option<&str>) -> Result<()> {
     use serde_json::json;
     use std::io::Write;
@@ -801,6 +841,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     let common = match &command {
         M1::Spectrum(args) => return args.run(),
         M1::ListenWav(args) => return args.run(),
+        M1::WorkingFrequencies { config } => return working_frequencies(config),
         M1::LookupAwards(args) => return args.run(),
         M1::Replay(args) => &args.common,
         M1::Live(args) => &args.common,
@@ -1055,7 +1096,10 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
             };
             (common.with_depth(config), jt9, true)
         }
-        M1::Spectrum(_) | M1::ListenWav(_) | M1::LookupAwards(_) => {
+        M1::Spectrum(_)
+        | M1::ListenWav(_)
+        | M1::LookupAwards(_)
+        | M1::WorkingFrequencies { .. } => {
             unreachable!("offline commands return before receiver setup")
         }
     };

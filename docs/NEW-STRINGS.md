@@ -701,6 +701,25 @@ outputs and uses the real listening PCM path; neither changes RX decode inputs.
 | `crates/tdigi-core/src/settings.rs` | Unknown field · Missing required field '{field}' · Duplicate field · Expected one settings document · Expected true or false · Invalid setting value · Invalid settings YAML | Shared CLI and desktop profile errors. Only missing fields name a schema key. |
 | `crates/tdigi-core/src/settings.rs` | {reason} at line {line}, column {column} | YAML diagnostics with a known location, including existing SWL and gain hints. |
 
+### CLI working frequencies
+
+| Key | Exact text / format | Context |
+| --- | --- | --- |
+| `cli.working_frequencies` | `tdigi m1 working-frequencies --config <PROFILE>` | Command and required desktop profile argument. |
+| `cli.working_frequencies_help` | List working frequencies for the saved IARU region without starting a receiver | Subcommand help. |
+| `cli.working_frequencies_error` | Could not read or validate the desktop profile. Check --config. | Printed with the usual `tdigi: ` prefix. Omits paths and YAML values. |
+| `cli.working_frequencies_mode` | `FT8`, `FT4`, `CW`, `JS8Call`, `Olivia`, `RTTY`, `PSK31` | Existing mode names. |
+| `cli.working_frequencies_profile` | `-`, `Normal`, `Fast`, `Turbo`, `Slow`, `8/500`, `16/500`, `45.45 baud`, `31.25 baud` | A dash for modes without a profile, otherwise the existing decoder profile. |
+| `cli.working_frequencies_flags` | `true`, `false` | Row enablement and decoder visibility. |
+| `cli.working_frequencies_origin` | `default`, `override` | Origin of the effective row. |
+
+The header and row format use literal tabs.
+
+```text
+region	meters	mode	profile	dial_hz	enabled	visible	origin
+{region}	{meters}	{mode}	{profile}	{dial_hz}	{enabled}	{visible}	{origin}
+```
+
 ## Web SDR input — pending Edmund
 
 Placeholder tokens only. Do not treat them as final copy.
