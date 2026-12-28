@@ -1,5 +1,9 @@
 # New or changed user-facing strings
 
+## Windows receiver scan
+
+When the native runtime is missing or incompatible, show “TDIGI could not load SoapySDR 0.8. Repair the Windows installation or set SOAPY_SDR_ROOT to a compatible 64-bit installation and restart TDIGI.”
+
 ## Transmit controls
 
 Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core/src/transmit/text.rs` and `TX_TEXT` in `crates/tdigi-app/ui/transmit.js`.
@@ -33,7 +37,7 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core
 | `tx.complete` | Transmission complete | The transmission completed and PTT was released. |
 | `tx.band_unavailable` | Transmit is not allowed on this frequency. | Dial or offset is outside the allowed transmit band, or the IC-7760 dial moved. |
 | `tx.invalid_settings` | Invalid transmit settings. Check level, offset, watchdog and device. | Transmit audio level, offset, watchdog, or device identifier is invalid. |
-| `tx.invalid_ptt_address` | Invalid rigctld address. Use a numeric IP and port. | The rigctld PTT address is not a numeric socket address. |
+| `tx.invalid_ptt_address` | Invalid CAT address. Use a numeric IP and port. | The CAT PTT address is not a numeric socket address. |
 | `tx.invalid_ptt_port` | Invalid PTT serial port. | The serial PTT port is empty or contains invalid text. |
 
 ## WSJT-X UDP output
@@ -53,9 +57,10 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-app/
 | `wsjtx.off` | Off | Status value when output is disabled. |
 | `wsjtx.clients` | Client IDs | Status row listing active client IDs. |
 | `wsjtx.sent` | Sent (UDP) | Datagrams accepted by the socket. |
-| `wsjtx.dropped` | Dropped | Datagrams dropped because the send queue was full. |
+| `wsjtx.dropped` | Dropped | Packets skipped because the queue was full or an earlier required packet could not be sent. |
 | `wsjtx.last_send` | Last send (UTC) | Timestamp of the last datagram. |
 | `wsjtx.last_error` | Last error | Last socket or encoding error. |
+| `wsjtx.short_send` | WSJT-X UDP sent {sent} of {expected} bytes | The socket accepted only part of a datagram. |
 | `wsjtx.form_host` | Enter a numeric IP address | Client-side check: empty host. |
 | `wsjtx.form_port` | Port must be 1 to 65535 | Client-side port check. |
 | `wsjtx.form_client_id` | Client ID must be 1 to 32 characters | Client-side client ID check. |
@@ -72,6 +77,7 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-app/
 | `wsjtx.qso_invalid_grid` | Logged QSO: invalid grid | DX or My grid is not a Maidenhead locator. |
 | `wsjtx.qso_invalid_frequency` | Logged QSO: invalid frequency | TX frequency is zero. |
 | `wsjtx.qso_time_order` | Logged QSO: time off is before time on | Time off precedes time on. |
+| `wsjtx.qso_utc_range` | Use UTC dates from 1930 through 9999 for logged contacts. | One or both contact times fall outside ADIF's date range after UTC conversion. |
 
 ## macOS
 
@@ -90,6 +96,45 @@ Working placeholders; Edmund will rewrite them.
 | `soapy.no_modules` | `NO_MODULES`: a scan found nothing and no receiver plugins are installed. Currently: SoapySDR has no receiver modules installed. Install the module for your receiver (for example soapyrtlsdr for an RTL-SDR), then scan again. |
 | `soapy.modules_rejected` | `no_receivers_message`: a scan found nothing and some plugins could not load. Currently: SoapySDR found no receivers, and it could not load: {file} ({loader error}). |
 | `soapy.diagnostics` | Hidden `--soapy-diagnostics` command-line report (library version, search paths, plugin load results, devices). Developer output, not shown in the UI. |
+
+## IC-705 CAT adapter
+
+Working wording for review. The control adapter is available to core callers.
+
+| Key | Placeholder |
+| --- | --- |
+| `ic705.option` | Icom IC-705 |
+| `ic705.example.usage` | Usage: ic705-read PORT BAUD [RADIO_HEX]. Check USB SEND and keying in docs/RADIOS.md first. |
+| `ic705.example.reading` | IC-705 selected VFO: {frequency} Hz {mode} DATA {on/off} FIL{filter} |
+| `ic705.example.incomplete` | Incomplete IC-705 VFO settings. |
+| `ic705.identity` | The radio did not identify itself as an IC-705. Check the CI-V address. |
+| `ic705.address` | Choose a valid IC-705 CI-V address. |
+| `ic705.frequency` | Choose a frequency within the IC-705 receive bands. |
+| `ic705.vfo` | Choose the selected or unselected IC-705 VFO. |
+| `ic705.mode` | Check the IC-705 mode, data setting and filter. |
+| `ic705.reply` | Invalid IC-705 response. Reconnect before sending another command. |
+| `ic705.duplex` | The IC-705 is in duplex mode. Split status is unavailable. |
+| `ic705.changed` | The IC-705 settings may have changed. Read the radio again. |
+| `ic705.power` | Choose an IC-705 power setting from 0 to 255. |
+| `ic705.meters` | IC-705 meters are available only for the selected VFO. |
+| `civ.level` | Invalid CI-V level. Check the radio response. |
+| `civ.write` | CI-V could not send the complete command. Reconnect and try again. |
+| `civ.busy` | CI-V input is still busy. Reconnect and try again. |
+| `civ.ambiguous` | Ambiguous CI-V response. Reconnect before sending another command. |
+
+## flrig CAT and PTT
+
+| Context | Working English |
+| --- | --- |
+| Desktop tracking | Following flrig dial and mode |
+| CLI option | Follow the flrig dial and sideband (default 127.0.0.1:12345) |
+| CLI tracking | USB audio {rate} Hz, flrig, offset={offset:+} Hz · flrig: {dial} Hz {sideband} · flrig: {dial} Hz |
+| Settings | Choose either rigctld or flrig for dial tracking. · Invalid flrig settings. Check the address, port and timeout. |
+| Probe | No radio connected. Check flrig and enable XML-RPC. |
+| Transport | Connection failed. Check the flrig address and port. · flrig timed out. Check the connection. |
+| Protocol | Invalid flrig response. Check the XML-RPC server. · flrig HTTP request failed. Check the XML-RPC port. · flrig rejected the XML-RPC command. |
+| Readback | flrig did not confirm the requested frequency. · flrig did not confirm split mode. · flrig did not confirm PTT. |
+| Capability | Power control is unavailable through flrig. |
 
 ## rigctld CAT adapter
 
@@ -151,7 +196,7 @@ These keys need Edmund's wording before the adapter is exposed in the UI.
 | `qrz.service_error` | QRZ returned a failure. STATUS and FETCH require a subscription. |
 | `qrz.invalid_response` | The server response or ADIF cannot safely be imported. |
 | `qrz.keychain_unavailable` | The operating system credential store could not be accessed. |
-| `qrz.invalid_key` | The entered key is empty, too long or invalid. |
+| `qrz.invalid_key` | The key must contain 1 to 256 printable ASCII characters without spaces. Also shown when a paste would remove line breaks or truncate a key. |
 | `qrz.cache_error` | The local award store or sync timestamp could not be saved. |
 | `qrz.busy` | Another QRZ operation is in progress. |
 | `qrz.rate_limited` | Wait before starting another sync. |
@@ -200,6 +245,8 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 
 ## IC-7760 receiver settings
 
+CLI help for `tdigi m1 live --list-serial-ports` reads “List local serial port names without opening them, then exit”.
+
 | Key | Context |
 | --- | --- |
 | `ic7760.option` | Radio source label in the source picker. |
@@ -213,7 +260,13 @@ These keys need Edmund's wording before audio receive is exposed in the UI.
 | `ic7760.audio_device` | Receive audio input device. |
 | `ic7760.audio_default` | System default input device. |
 | `ic7760.audio_scan` | Refresh input devices. |
+| `ic7760.audio_scan_failed` | The input scan worker could not start or exited without a result. |
+| `ic7760.audio_scan_timeout` | Listing audio inputs exceeded the five-second deadline. |
 | `ic7760.audio_channel` | Explicit input channel index. |
+| `ic7760.probe_busy` | A previous audio input scan or source selection is still waiting on a native driver. |
+| `ic7760.probe_cancelled` | The picker received the existing cancellation signal during source selection. |
+| `ic7760.probe_failed` | The picker could not start its worker or the worker exited without a result. |
+| `ic7760.probe_timeout` | The audio input and radio dial check exceeded the shared five-second deadline. |
 | `ic7760.receiver` | Main or Sub receiver selection. |
 | `ic7760.main` | Main receiver option. |
 | `ic7760.sub` | Sub receiver option. |
@@ -239,6 +292,7 @@ FT8/FT4 multi-slice increment. No new UI copy; mode labels appear in the existin
 | crates/tdigi-core/src/config.rs:385 | receive slices require unique nonempty names and jt9 decoder | Reject ambiguous names and unsupported decoder settings. |
 | crates/tdigi-core/src/decoder.rs:147 | jt9 requires exactly one complete {mode} audio slot | Reject wrong-length PCM. |
 | crates/tdigi-core/src/decoder.rs:410 | unexpected jt9 {mode} candidate: {line} | Reject wrong-mode or malformed decoder output. |
+| crates/tdigi-core/src/decoder.rs | The decoder returned a record with invalid characters. | A jt9 or JS8 candidate or completion line contains a control or non-ASCII character. |
 | crates/tdigi-cli/src/main.rs:11 | TDIGI — receive-only FT8/FT4 monitoring | CLI description. |
 | crates/tdigi-cli/src/main.rs:196 | warning: FT8/FT4 need the PC clock synchronized to UTC within ~1 s (enable NTP) | Live receive timing reminder. |
 | crates/tdigi-cli/src/main.rs:275 | slice: {name} {mode} offset={signed offset} Hz | Report each slice when more than one is configured. |
@@ -333,6 +387,7 @@ denote live values, not placeholder text displayed in the app.
 | ui/index.html:36; spectrum.js:100–102, :188–195, :221 | — dBFS; Relative dBFS / FFT bin; Relative dBFS / {Hz} Hz bin · MHz; Waiting for IQ; Waiting for contiguous IQ; {floor} dBFS; {ceiling} dBFS; {count} drawn rows · ≤ 8 Hz | Actual FFT units, adaptive range and history. |
 | ui/index.html:41; ipc.js:22–27, :84 | RF center; Sample rate; Gain; —; {frequency} MHz; {rate} S/s; Auto; Driver default; {gain} dB; Auto · {gain} dB | Receiver metadata and unknown values. |
 | ui/index.html:46–47; ipc.js:92–94, :106, :225–226 | SGT —; UTC —; IQ; Lost samples; Overflows; Unknown gaps; Slots; Dropped slots; Clipped PCM; No source; — S/s; Center {frequency} MHz; Center —; Dial {frequency} MHz; Dial —; Live · host UTC offset unmeasured; check NTP.; UTC {date/time}; SGT {date/time} | Actual receiver status, clock and counters. |
+| ui/ipc.js:229–232 | Failed slots: {slice} {count}; {slice} {count} | Receiver status and tooltip list each slice with decoder failures in this session. Dropped slots are counted separately. |
 | ui/ipc.js:97–102 | Device readback shown above. Requested {frequency} MHz center · {rate} S/s · {gain} gain.; File capture metadata; Requested settings · rtl_tcp has no readback.; Requested settings | Differentiate requested settings from readback. |
 | ui/feed.js:74–75, :95–99 | {dial} · {count} decodes; {dial} · Inactive; Inactive; engine: {decoder}; —; No CQ messages in retained activity; No decoded messages yet. | State-driven panel details, missing slot metrics and empty states. |
 | ui/index.html:50–55 | Receive settings; Close settings; ×; Source; Source type | Existing Settings drawer heading, dismiss and picker. |
@@ -345,7 +400,7 @@ denote live values, not placeholder text displayed in the app.
 | ui/settings.js:142; :166; :174–176 | Stop receiving to apply changes or scan for devices.; Scanning…; {count} device found.; {count} devices found.; No local devices found. Check the connection and device permissions, then scan again. | Scan progress, result and edit lock. |
 | src/controller.rs:307, :435; src/picker.rs:427 | Choose a receive source in Settings; Unknown band preset; Band presets require a live source | Backend validation text shown in error region. |
 | ui/index.html:7, :18 | TDIGI — Contest; Source | Window/document title and source tooltip before selection. |
-| ui/spectrum.js | {mode} {dial MHz} | Bandmap label (trim trailing zeros, keep at least three fractional digits). |
+| ui/spectrum.js | {mode} {dial MHz} or {mode} {profile} {dial MHz} | Band map labels include the profile only when different profiles share a mode and dial, as in `JS8Call Fast 14.078` and `Olivia 8/500 14.107`. Trim trailing zeros and keep at least three fractional digits. |
 | ui/settings.js | {label} · {driver} · {serial}; {label} · {driver}; {label} · {serial}; {label} | Device selector options, omitting missing driver/serial details. |
 | src/picker.rs | {driver} {serial} · RX {channel} | Selected native RX device label in toolbar, settings and receiver status. For RTL-SDR the driver field is the receiver label below. |
 | tdigi-core/src/source/soapy.rs | {model} — {mode}, bias tee {power}; RTL-SDR Blog V4; RTL-SDR Blog V4 Lite; direct sampling; tuner mode; on; off | Scan results and RTL-SDR receiver label; all values reflect the receiver profile. |
@@ -361,12 +416,19 @@ denote live values, not placeholder text displayed in the app.
 | ui/feed.js | {grouped Hz} · {count} decodes; {grouped Hz} · Inactive; No decoded messages yet.; No CQ messages in retained activity | Per-mode activity headers and empty-state copy. |
 | src/picker.rs; src/controller.rs | Invalid config path; missing pending receive plan | Saved receiver and retune diagnostics. |
 | tdigi-core/src/settings.rs | Missing saved slice layout; Unsupported saved receiver version | Invalid saved receiver layout metadata. |
+| tdigi-core/src/source.rs | IQ file ended earlier than expected | Replay reached EOF before reading the number of complete IQ samples present when the file was opened. |
 | tdigi-core/src/session.rs | receiver settings differ from retune request | Failed hardware readback diagnostic. |
+| tdigi-core/src/source.rs | IQ sample is out of range | A finite I or Q value is too large for filtering and power calculations. |
+| tdigi-core/src/source.rs | nonfinite IQ sample | Shared input check for file replay, USB decoding and listening. |
 | tdigi-core/src/config.rs:341 | the YAML boolean true | YAML SWL field type diagnostic. |
+| tdigi-core/src/settings.rs | a YAML boolean (true or false) | A settings switch contains text or another non-boolean value. |
 | src/audio.rs:54 | Unsupported audio output period | Audio output validation diagnostic. |
 | tdigi-core/src/config.rs | gain must be auto, driver_default or {manual_db: <finite dB>}; SoapySDR is unavailable in this build. Select an IQ file or rtl_tcp. | Imported YAML gain and native-source availability validation. |
 | tdigi-core/src/source.rs | unsupported IQ rate {rate_hz}; use a multiple of 50 Hz between 12000 and 3200000; rtl_tcp rate must be in 225001..=300000 or 900001..=3200000 Hz; RF center must be positive | Sample rate and frequency validation. |
 | tdigi-core/src/source.rs | converter profile requires a known positive LO; converter offset requires converter profile; IQ inversion requires converter profile; direct-Q bypasses tuner gain; specify auto gain; rtl_tcp endpoint must contain a host and nonzero port; tuner frequency overflow; tuner frequency outside rtl_tcp u32 range | RTL receiver settings validation. |
+| tdigi-core/src/source.rs | rtl_tcp read timed out. Check the receiver and network connection. | A header, settling interval or sample block missed its deadline. |
+| tdigi-core/src/source.rs | Receiver connection closed while applying settings. | The rtl_tcp receiver accepted no bytes during configuration. |
+| tdigi-core/src/source/tcp.rs | Receiver timed out. Check the address and try again. | Connection or receiver setup exceeded its time budget. |
 | tdigi-core/src/slice.rs | USB slice must fit within source Nyquist limits | Reject a slice outside the supported capture bandwidth. |
 | tdigi-core/src/source/soapy.rs | selected RTL-SDR is no longer available; scan again; unsupported Soapy driver or invalid serial; no Soapy RX device matches driver {driver:?}, serial {serial:?}; Ambiguous RTL-SDR serial {serial:?}. Dongles need distinct serials; set each one separately with rtl_eeprom -s.; ambiguous Soapy selector for driver {driver:?}, serial {serial:?} | Native device resolution and probing. |
 | tdigi-core/src/source/soapy.rs | Soapy device does not advertise requested rate {rate} Hz; Soapy device does not advertise requested frequency {freq_hz} Hz; Soapy device does not support automatic gain; manual gain {db} dB is outside the Soapy device's supported gain range; RX channel {channel} unavailable ({channels} RX channels); RX channel does not advertise CF32 or CS16; no documented CS16 full scale for this receiver | Native receiver capability checks surfaced in Settings. |
@@ -397,10 +459,12 @@ has no sender field; its Call cell remains empty.
 | Location | Text / format | Purpose |
 | --- | --- | --- |
 | JS8 helper configuration | JS8 frame helper must be version 2.2.0 | Reject a mismatched codec. |
+| Shared WAV decoder diagnostics | {mode} decoder reported an audio offset of {df_hz} Hz (must be below {nyquist_hz} Hz) | Reject the entire FT8, FT4 or JS8Call slot if any offset reaches or exceeds the WAV Nyquist frequency. |
 | JS8 backend | not a JS8 mode; JS8 requires a complete aligned slot | Reject unsupported mode and incomplete UTC slots. |
 | JS8 text helper qualification | JS8 text helper failed v2.2 reference-frame qualification | Reject a helper that returns no text or the wrong frame type or message for the known Normal frame. |
 | JS8 decoder diagnostics | unexpected JS8 frame; invalid JS8 frame; invalid JS8 flag; duplicate JS8 completion; JS8 completion count mismatch; malformed JS8 text helper response | Report malformed backend output rather than displaying packed tokens. |
 | Shared decoder diagnostics | decoder executable {path} was not found; decoder timed out; decoder exited; decoder output pipes did not close; decoder stdout exceeded its limit | Use mode-independent process errors for JT9 and JS8. |
+| `crates/tdigi-core/src/decoder.rs` | `invalid decoder SNR field`, `invalid decoder DT field`, `invalid decoder DF field` | Reject a jt9 or JS8 candidate with a malformed signal report, time offset or audio frequency. |
 
 ## Continuous text receivers
 
@@ -438,13 +502,15 @@ Palette follows mockup 1 exactly (Edmund t612u). The permanent SWL banner wordin
 | `crates/tdigi-app/ui/listen.js:158` | Enter MHz with up to six decimal places | Invalid frequency entry message. |
 | `crates/tdigi-app/ui/listen.js:255–261` | Tuning; Listening; Settling; Audio unavailable; Centre unverified; {backend error}; {mode} · {dial MHz} ▾ | Actual listener state and compact settings summary. |
 | `crates/tdigi-app/ui/listen.js:264` | {min MHz}–{max MHz} MHz | Fixed-source tuning bound tooltip. |
+| `scripts/smoke-cleanup.sh` | Document portal still mounted at {path} | The desktop smoke test could not remove its temporary directory safely. |
 | `crates/tdigi-app/ui/ipc.js:349,379` | Gesture timeout: {description}; Screenshot timeout: {stage} | Smoke-only Xvfb diagnostics. |
+| `crates/tdigi-app/src/audio.rs` | The audio device did not confirm shutdown. | Report missing or late confirmation that the Listen output closed. |
 | `crates/tdigi-app/src/audio.rs:385` | Audio output unavailable; disable and enable Listen to retry | Device error and retry action. |
 | `crates/tdigi-app/src/audio.rs:473–524` | No audio output device; No supported mono or stereo PCM audio output configuration; Unsupported PCM audio output format; {CPAL backend error} | Honest error states for missing, incompatible or failed audio output. |
 | `crates/tdigi-app/ui/feed.js:78–88` | Outside usable span; Centre unverified; ~{measured WPM} WPM | Measured CW speed and honest paused decoder state. |
 | `crates/tdigi-app/src/controller.rs` (set_listen / set_scope_view) | Receive session changed; Scope viewport changed; Receiver not running; Listening plan changed; Fixed source: frequency outside usable RF span; Invalid scope viewport; Audio output unavailable in this build | Session, coordinate and revision validation and capability errors. |
 | `crates/tdigi-core/src/listen/mod.rs:105–140` | invalid listening passband; invalid listening controls; WFM requires at least 240 kS/s; listening passband exceeds available IQ bandwidth; listening frequency overflow | Validate software demodulator parameters. |
-| `crates/tdigi-core/src/listen/dsp.rs` | listening passband outside usable IQ span; unsupported audio output rate; listening offset overflow; unexpected listen rate conversion count; cannot feed a finished listener; nonfinite listen IQ; listen timeline overflow | Listen DSP and conversion errors. |
+| `crates/tdigi-core/src/listen/dsp.rs` | listening passband outside usable IQ span; unsupported audio output rate; listening offset overflow; unexpected listen rate conversion count; cannot feed a finished listener; listen timeline overflow | Listen DSP and conversion errors. |
 | `crates/tdigi-core/src/listen/audio.rs` | WAV sink closed | CI sink error. |
 | `crates/tdigi-core/src/radio.rs`, `source.rs`, `source/soapy.rs` | fixed source: hardware retune unavailable; fixed source: frequency outside usable RF span; VFO passband outside usable RF span; no supported RX centre fits VFO passband; RTL RX centre transition failed; reopen receiver; Soapy RX stream unavailable after failed centre transition | RX centre transition and source capability errors. |
 | `crates/tdigi-core/src/session.rs:777` | fixed or unsupported receiver centre | Reject a band retune before invalidating the current RF epoch. |
@@ -480,12 +546,10 @@ record fits packet”, “no collector address”, “partial UDP datagram”, a
 system resolver/socket error text. See `tdigi-core/src/reporter/` and
 `tdigi-core/src/settings.rs` for validation details.
 
-Country data: `ui/cty-data.js` derived from WS 3.2.0's original `cty.dat`
-(SHA-256 `9035018118c2402537d989583feb8d3f724203bd7da96b21804329c0270e95e7`);
-copyright/permission notice `ui/cty.dat_copyright.txt` is reproduced in the
-packaged THIRD-PARTY-NOTICES. Exact calls, longest matching prefixes and portable
-prefixes identify entity novelty; WAE-only and unknown entities do not claim
-DXCC novelty.
+The DX columns and New DXCC highlights use the same Big CTY data in
+`tdigi-core/src/cty.dat`. WAE-only and unknown entities do not claim
+DXCC novelty. The packaged third-party notices include the original
+permission notice from `ui/cty.dat_copyright.txt`.
 
 Backend settings errors (pending Edmund): "PSK Reporter disabled locally; settings not saved because the profile changed or is busy", "My Call: invalid amateur callsign", and the strict validation/persistence diagnostics in `tdigi-core/src/settings.rs`; all are surfaced verbatim.
 
@@ -505,6 +569,7 @@ outputs and uses the real listening PCM path; neither changes RX decode inputs.
 | `crates/tdigi-core/src/settings.rs:669–672` | config is locked by another writer: {error}; config changed on disk; reload settings before applying |
 | `crates/tdigi-core/src/settings.rs:196–202,465–524` | My Grid: invalid station text; My Grid: expected a four- or six-character Maidenhead locator; unsupported settings version or non-SWL configuration; My Call: invalid station text; IARU Region: expected 1, 2 or 3; Station Details: invalid antenna or time zone text; decoder fallback must be an absolute path; imported config path must be absolute; Output: expected a device identifier; PSK Reporter: valid My Call and My Grid and explicit confirmation required; receive source and plan must both be present or absent |
 | `crates/tdigi-core/src/settings.rs:533–542` | Working Frequencies: duplicate region/band/mode; Working Frequencies: {meters} m {mode} dial is outside the supported band |
+| `crates/tdigi-core/src/settings.rs` | js8, js8-fast, js8-turbo, js8-slow, rtty, psk31, olivia, olivia16 | Slice IDs for JS8 speeds and continuous text profiles in a wideband plan. |
 | `crates/tdigi-app/src/controller.rs:768,776,915,1082` | No settings file to reload; Window is closing; PSK Reporter disabled locally; settings not saved: {error}; Requested dial is not the primary frequency of this band plan |
 | `crates/tdigi-core/src/settings.rs:308,348,413–446,581,593,676,698–699` | unsupported settings version; invalid desktop config: {wrapper_error}; legacy config: {legacy_error}; Band presets require a live source; expected a receive source; expected a receive plan; dial frequency overflow; config file exceeds size limit; config was replaced but directory sync failed; durability uncertain: {detail}; {error}; profile changed after replacement; {error}; could not reread profile: {reread} |
 
@@ -552,6 +617,16 @@ Placeholder tokens only. Do not treat them as final copy.
 | `crates/tdigi-core` | websdr.backoff {value} | Busy backoff. Stop. Do not loop. |
 | `crates/tdigi-core` | websdr.inactivity {value} | Inactivity kick. Stop. |
 | `crates/tdigi-core` | web SDR discontinuity: {kind:?} | `read_block` saw a sequence gap. `read_next` reports the gap instead. |
+
+## Local branch check
+
+The contributor script `scripts/check-branches.sh` prints the following
+messages in the terminal.
+
+- `Usage: {script} BASE TIP TIP [TIP ...]`
+- `{ref} must be ahead of {base}`
+- `{ref} repeats an earlier revision`
+- `Applying {commit} to the snapshot`
 
 ## Bundled decoder diagnostics (bundle/jt9, PR #8)
 
@@ -603,6 +678,8 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `ic7760.audio_device` | Audio input |
 | `ic7760.audio_rate_changed` | Audio rate changed. Select the input again. |
 | `ic7760.audio_scan` | Refresh inputs |
+| `ic7760.audio_scan_failed` | Could not list audio inputs. Try again. |
+| `ic7760.audio_scan_timeout` | Audio input scan timed out. Check your audio devices and try again. |
 | `ic7760.audio_unavailable` | Audio input unavailable. Use a build with audio support. |
 | `ic7760.baud` | Baud rate |
 | `ic7760.cli` | IC-7760 receiver |
@@ -616,6 +693,10 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `ic7760.no_iq_controls` | IQ controls unavailable. Tune on the radio. |
 | `ic7760.option` | Icom IC-7760 |
 | `ic7760.port` | Serial port |
+| `ic7760.probe_busy` | An audio input scan or IC-7760 check is still running. Try again shortly. |
+| `ic7760.probe_cancelled` | cancelled by operator |
+| `ic7760.probe_failed` | Could not check the IC-7760. Try again. |
+| `ic7760.probe_timeout` | IC-7760 check timed out. Check the audio input and CI-V port. |
 | `ic7760.receiver` | Receiver |
 | `ic7760.sub` | Sub |
 | `ic7760.usb_a` | USB A |
@@ -625,6 +706,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `ic7760.virtual_port` | Virtual port |
 | `qrz.auth_error` | QRZ denied access. Check your API key. |
 | `qrz.busy` | Sync in progress. Try again shortly. |
+| `qrz.changed` | QRZ key changed during sync. Check the key and sync again. |
 | `qrz.cache_error` | QRZ cache unavailable. Check storage permissions. |
 | `qrz.delete_key` | Delete key |
 | `qrz.heading` | QRZ Logbook |
@@ -691,11 +773,14 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `websdr.frame` | Invalid IQ frame. Reconnect to the receiver. |
 | `websdr.http_redirect` | Receiver redirected the connection. Enter the final address directly. |
 | `websdr.inactivity` | Receiver disconnected after inactivity. Reconnect. Code |
+| `websdr.ip_limit` | Receiver listening limit reached. Choose another receiver or try again later. |
+| `websdr.operator_kick` | The receiver operator ended this connection. Choose another receiver. |
 | `websdr.name` | KiwiSDR / Web-888 |
 | `websdr.not_iq` | Expected IQ samples. Choose a regular KiwiSDR channel. |
 | `websdr.one_slice` | One connection can decode several modes. Choose Listen on an inactive mode to move the receiver. |
 | `websdr.opt_in` | Confirm permission to connect to this receiver. |
 | `websdr.opt_in_label` | Connect to this receiver and share my station callsign if set |
+| `websdr.station_call` | KiwiSDR accepts up to 16 characters in My Call (A–Z, 0–9 and /). |
 | `websdr.option` | KiwiSDR / Web-888 |
 | `websdr.password` | Invalid receiver password. Check for spaces or control characters. |
 | `websdr.password_label` | Password (optional, HTTPS or WSS only) |
@@ -740,6 +825,7 @@ These replace the earlier raw keys. One connection supports multiple decoder mod
 | `source/multi_kiwi.rs` | Choose one to three receiver slices. |
 | `source/multi_kiwi.rs` | Allow multiple slots on the same receiver, or choose a different receiver address. |
 | `source/multi_kiwi.rs` | Receiver disconnected. Retrying this slice. |
+| `source/multi_kiwi.rs` | All receivers refused access. Choose another receiver or try later. |
 | `source/multi_kiwi.rs` | Receiver worker failed. |
 | `settings.rs` | Choose a mode for each receiver slice. |
 | `radio/registry.rs` | Use the multi-slice session for this receiver plan. |
@@ -768,9 +854,121 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `feed.approximate` | Approximate: DXCC country centre | Tooltip on estimated distance and bearing. |
 | `settings.mode_required` | Keep at least one decoder mode visible | Validation when every mode is hidden. |
 | `settings.plan_mode_required` | Enable at least one decoder mode used by this receive plan | Validation when the plan has no remaining decoder slices. |
+| `cli.disable_mode_help` | Skip a mode for this session. Repeat as needed. Use js8call for all speeds or olivia for both profiles | Help for `--disable-mode <MODE>` on live and replay. |
+| `cli.disable_mode_values` | ft8, ft4, js8call, js8fast, js8turbo, js8slow, olivia, olivia16, rtty, cw, psk31 | Choices in help and invalid-value errors. |
+| `cli.disable_mode_invalid` | `invalid value '{value}' for '--disable-mode <MODE>'` | Unknown mode. |
+| `cli.disable_mode_missing` | `a value is required for '--disable-mode <MODE>' but none was supplied` | Missing mode name. |
 | `cli.no_slices` | No enabled decoder slices remain | CLI error after `--disable-mode` removes all slices. |
 | `cli.own_grid_invalid` | --own-grid must be a four or six character Maidenhead locator | CLI grid validation. |
 | `cli.disable_mode` | --disable-mode | CLI option to skip configured decoder slices. |
+| `cli.mode` | `--mode <MODE>` | Select one mode for IQ replay or live rtl_tcp. |
+| `cli.mode_help` | Decode one mode at --offset (default ft8). Use js8 or js8call for normal speed | Help for both commands. |
+| `cli.mode_values` | ft8, ft4, cw, rtty, psk31, olivia, olivia16, js8call, js8fast, js8turbo, js8slow | Choices shown by clap in help and invalid-value errors. |
+| `cli.mode_invalid` | `invalid value '{value}' for '--mode <MODE>'` | Unknown mode. |
+| `cli.mode_missing` | `a value is required for '--mode <MODE>' but none was supplied` | Missing mode name. |
+| `cli.mode_config` | `the argument '--mode <MODE>' cannot be used with '--config <CONFIG>'` | YAML already defines the slices. |
+| `cli.mode_repeat` | `the argument '--mode <MODE>' cannot be used multiple times` | Direct commands accept one mode. |
+| `cli.mode_offset` | `the following required arguments were not provided:` `--offset <OFFSET>` | Missing dial offset for an explicit mode. |
 | `cli.dx_info` | --dx-info | CLI option to append DX information to digital records. |
 | `cli.own_grid` | --own-grid | CLI option for the operator's Maidenhead locator. |
 | `cli.dx_fields` | call; dxcc; prefix; distance_km; bearing_deg; approx | Field names appended with `--dx-info`. |
+
+## USB receive input
+
+| Context | English text |
+| --- | --- |
+| Picker | USB audio / stereo IQ · Audio input · System default · Refresh inputs |
+| Channels | Input channels · Mono · Left · Right · Mix left and right · Stereo IQ (I left, Q right) · Swap I and Q |
+| Tuning | Sample rate (Hz) · Radio dial (Hz) · Follow dial and mode · Manual · Hamlib rigctld · flrig XML-RPC · CAT address (IP:port) · 127.0.0.1:4532 · 127.0.0.1:12345 |
+| Status | USB audio · Stereo IQ · Following rigctld dial and mode |
+| Validation | Check the audio input, channel and CAT address (IP:port). |
+| Validation | Choose an input, a positive dial frequency and a valid CAT port. |
+| Validation | Swap requires stereo IQ. |
+| Device | Input needs {needed} channel(s) at {rate} Hz. Choose another rate or device. |
+| Capture | Stereo channels lost synchronization. |
+| CAT | Unsupported CAT mode {mode}. Select USB or LSB. |
+| CAT | Invalid radio frequency. |
+| CLI | List CPAL capture device IDs and names. · CPAL input ID from tdigi audio-inputs (default: system input) · Follow the rigctld dial and sideband |
+| CLI | rtl_tcp options cannot be combined with USB audio · Audio input options require --source usb_audio |
+
+## FlexRadio SmartSDR
+
+Working English for the desktop picker, CLI and radio errors.
+
+- FlexRadio SmartSDR (experimental)
+- Driver settings example `{"address":"192.168.1.20:4992","channel":1}`
+- Listen for SmartSDR LAN broadcasts for five seconds
+- SmartSDR slice index (default 0)
+- SmartSDR DAX channel (default 1)
+- Receive DAX audio instead of panadapter IQ
+- Set the SmartSDR slice mode when opening DAX audio
+- Bind to a SmartSDR GUI client ID
+- FlexRadio options require `--source smartsdr`
+- Choose only SmartSDR options for this source.
+- Check the SmartSDR address, slice, DAX channel, mode and rate.
+- SmartSDR tuning or DAX routing changed. Check the radio and restart capture.
+- SmartSDR packet loss. Restart capture.
+- Invalid SmartSDR packet. Check the DAX stream and sample rate.
+- Invalid SmartSDR reply. Reconnect to the radio.
+- SmartSDR disconnected. Check the radio and network.
+- SmartSDR timed out. Check the radio and network.
+- SmartSDR rejected the command ({code}). Check radio settings.
+- SmartSDR transmit unavailable. Check the TX slice, dial, DAX and interlock.
+- SmartSDR audio stopped or late. Check the radio.
+- Radio audio output unavailable.
+
+## TCI radio
+
+| Context | English text |
+| --- | --- |
+| Picker and readback | TCI (ExpertSDR / Thetis) · Following TCI receiver |
+| Desktop manual transmission | TCI message · Send once |
+| Driver settings | Check the TCI IP address, port, stream and sample rate. |
+| Initialization | Invalid TCI response. Check the server and receiver number. |
+| Stream | Invalid TCI stream. Check the sample rate and format. |
+| Disconnect | TCI disconnected. Check the radio and reconnect. |
+| Packet counter | TCI packet lost. Restart the stream. |
+| Audio | Select USB, LSB, DIGU, DIGL or CW for TCI audio. |
+| CAT | Unsupported TCI mode. · TCI power control is unavailable. |
+| TX | TCI transmit unavailable. Check the dial, USB or DIGU mode, split, XIT and TX permission. |
+| Stop | TCI transmission stopped. · TCI release not confirmed. Check PTT on the radio. |
+| CLI options | TCI options require `--source tci` · TCI cannot use USB or rtl_tcp options |
+| CLI transmission | Confirm authorization with `--licensed`. · Check the TCI transmit profile, station call and band. · Select a TCI source. · Check PTT on the radio. · TCI transmission scheduled. Press Ctrl+C to stop. |
+| CLI commands | Read TCI state or change VFO A and modulation. · Send one scheduled FT8 or FT4 message with an enabled TCI profile. |
+| CLI help | Zero-based TCI receiver (default 0). · Your local TDIGI settings with TCI PTT enabled. · Expected VFO A in Hz. The radio must already be tuned. · Confirm your licence covers this transmission and arm one message. |
+| Desktop CAT | TCI radio control · VFO A (Hz) · Radio mode · Keep current mode · Apply to radio · Read radio |
+| CLI summary | TDIGI — FT8/FT4/CW monitoring and manual TCI transmit |
+
+## OpenHPSDR
+
+| Area | English copy |
+| --- | --- |
+| Picker | OpenHPSDR / Hermes-Lite 2 / ANAN · OpenHPSDR |
+| Settings | Enter the radio address and protocol. Use 1 for Hermes-Lite 2 or 2 for ANAN-G2. Example `{"endpoint":"192.168.1.20:1024","protocol":1,"attenuation_db":0}` |
+| Manual TX | OpenHPSDR message · Send once · Send FT8 once · Send FT4 once |
+| Discovery | OpenHPSDR timed out. Check the address and protocol. · Invalid OpenHPSDR discovery reply. · OpenHPSDR is already in use. |
+| Stream | Invalid OpenHPSDR IQ packet. · OpenHPSDR lost IQ samples. · Hermes-Lite transmit FIFO error. · OpenHPSDR transmit underrun. |
+| CLI | TDIGI — FT8/FT4/CW monitoring and manual OpenHPSDR transmission · OpenHPSDR protocol (1 for Hermes-Lite 2, 2 for ANAN-G2) · OpenHPSDR input attenuation in dB (0 to 31) |
+| CLI | Radio protocol and attenuation require --source openhpsdr. · Select only OpenHPSDR options. |
+| CLI | Send one scheduled FT8 or FT4 message using a trusted OpenHPSDR station profile · Confirm operating privileges and arm this transmission once · Confirm operating privileges with --arm. |
+
+## Native serial CAT and audio presets
+
+Working English for the USB audio picker, Audio settings, live status and single-message dialog.
+
+| Context | Text |
+| --- | --- |
+| Picker | Radio preset · Manual dial or rigctld · CAT serial port · Baud rate · CI-V address |
+| Model choices | Icom IC-705 · Icom IC-7300 · Icom IC-7610 · Icom IC-9700 · Icom IC-905 · Yaesu FTDX10 · Yaesu FTDX101D / MP · Yaesu FT-710 · Kenwood TS-890S · Kenwood TS-990S · Elecraft K4 · Elecraft KX3 |
+| Before opening | Disable serial keying and USB SEND before connecting. Use VFO A or Main and turn off automatic CAT updates. |
+| USB route | Select the radio’s USB audio input and match the CAT baud rate. |
+| KX3 route | ACC1 for CAT. Use PHONES for audio or RX I/Q into a 48000 Hz stereo line input. |
+| Tracking | Following the radio dial and mode |
+| TX settings | IC-705 transmit · Transmit audio output · Choose the radio output · Enable IC-705 CAT PTT |
+| TX setup | Use USB-D, USB modulation, simplex and a 3-minute timeout. Verify the output on a dummy load. |
+| TX message | Send message · Standard message · {mode} standard message · {dial} · Cancel · Send once |
+| Audio validation | Check the audio input, channel and CAT settings. · Choose either native CAT or rigctld. |
+| Serial validation | Check the CAT port, baud rate and radio preset. · Choose a CI-V address from 02 to DF. · Native stereo IQ requires a KX3 and a 48000 Hz stereo input. |
+| CAT errors | CI-V model mismatch. Check the radio preset. · Invalid CAT reply. Check the port, baud rate and radio preset. · Select USB, LSB or a supported data sideband on the radio. · Unexpected CAT traffic. Disable automatic updates on the radio. · CAT response timed out. |
+| Keying guard | Check IC-705 dial, simplex, USB-D, USB modulation and 3-minute timeout. |
+| CLI | Native CAT preset: ic705, ic7300, ic7610, ic9700, ic905, ftdx10, ftdx101, ft710, ts890s, ts990s, k4, kx3 · Serial port for native CAT. Disable RTS/DTR keying before connecting · Two hexadecimal digits, overriding the Icom preset address · Use two hexadecimal digits. · Unknown radio preset. · USB audio {rate} Hz, native CAT, offset={offset} Hz · CAT: {dial} Hz {sideband} · CAT: {dial} Hz |

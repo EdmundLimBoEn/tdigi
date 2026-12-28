@@ -148,13 +148,25 @@ impl Controller {
         samples: &[f32],
         start_at: Instant,
     ) -> Result<()> {
+        self.transmit_with_start_clock(sink, samples, start_at, Instant::now)
+    }
+
+    // Only scheduling uses this clock. Transport deadlines, the watchdog
+    // and emergency release always use elapsed real time.
+    fn transmit_with_start_clock(
+        &self,
+        sink: &mut dyn TxAudioSink,
+        samples: &[f32],
+        start_at: Instant,
+        now: impl Fn() -> Instant,
+    ) -> Result<()> {
         if sink.rate_hz() != 12_000
             || samples.is_empty()
             || samples
                 .iter()
                 .any(|sample| !sample.is_finite() || sample.abs() > 1.0)
             || Duration::from_secs_f64(samples.len() as f64 / 12_000.0) + KEY_LEAD >= self.watchdog
-            || start_at > Instant::now() + Duration::from_secs(60)
+            || start_at > now() + Duration::from_secs(60)
         {
             return Err("invalid transmit waveform or timing".into());
         }
@@ -186,7 +198,7 @@ impl Controller {
             reason: Fault::Transport,
         };
         let key_at = start_at.checked_sub(KEY_LEAD).unwrap_or(start_at);
-        if !wait_until(key_at, &cancel) || Instant::now() > start_at + MAX_LATENESS {
+        if !wait_until(key_at, &cancel, &now) || now() > start_at + MAX_LATENESS {
             self.shared.fail(id, Fault::Watchdog);
             return Err("transmit start missed or cancelled".into());
         }
@@ -222,7 +234,7 @@ impl Controller {
                     .map_err(|_| "invalid keyed transition")?;
             }
             guard.reason = Fault::Audio;
-            if !wait_until(start_at, &cancel) || Instant::now() > start_at + MAX_LATENESS {
+            if !wait_until(start_at, &cancel, &now) || now() > start_at + MAX_LATENESS {
                 return Err("transmit start missed or cancelled".into());
             }
             guard.sink.write_audio(samples, &cancel, deadline)?;
@@ -269,14 +281,15 @@ impl Drop for TxGuard<'_> {
     }
 }
 
-fn wait_until(target: Instant, cancel: &Cancel) -> bool {
+fn wait_until(target: Instant, cancel: &Cancel, now: &impl Fn() -> Instant) -> bool {
     loop {
         if cancel.is_cancelled() {
             return false;
         }
-        let Some(remaining) = target.checked_duration_since(Instant::now()) else {
+        let remaining = target.saturating_duration_since(now());
+        if remaining.is_zero() {
             return true;
-        };
+        }
         thread::sleep(remaining.min(Duration::from_millis(5)));
     }
 }
@@ -289,6 +302,13 @@ mod tests {
         loopback::{LoopbackPtt, LoopbackTx},
     };
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    impl Controller {
+        fn transmit_on_time(&self, sink: &mut dyn TxAudioSink, samples: &[f32]) -> Result<()> {
+            let start = Instant::now();
+            self.transmit_with_start_clock(sink, samples, start, || start)
+        }
+    }
 
     fn enabled_settings() -> crate::settings::Settings {
         let mut settings = crate::settings::Settings::default();
@@ -341,13 +361,7 @@ mod tests {
             aborted: Arc::new(AtomicBool::new(false)),
         };
         let worker = controller.clone();
-        let handle = thread::spawn(move || {
-            worker.transmit(
-                &mut sink,
-                &[0.2; 120],
-                Instant::now() + Duration::from_millis(20),
-            )
-        });
+        let handle = thread::spawn(move || worker.transmit_on_time(&mut sink, &[0.2; 120]));
         entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(radio.with_radio(|radio| radio.tx_active()).unwrap());
         controller.stop().unwrap();
@@ -365,15 +379,7 @@ mod tests {
             entered,
             aborted: Arc::new(AtomicBool::new(false)),
         };
-        assert!(
-            controller
-                .transmit(
-                    &mut sink,
-                    &[0.2; 120],
-                    Instant::now() + Duration::from_millis(20)
-                )
-                .is_err()
-        );
+        assert!(controller.transmit_on_time(&mut sink, &[0.2; 120]).is_err());
         assert!(!radio.with_radio(|radio| radio.tx_active()).unwrap());
         assert_eq!(
             controller.state(),
@@ -431,15 +437,7 @@ mod tests {
         controller.enable(&enabled_settings()).unwrap();
         let loopback = LoopbackTx::default();
         let mut sink = loopback.audio_sink(12_000).unwrap();
-        assert!(
-            controller
-                .transmit(
-                    &mut sink,
-                    &[0.2; 120],
-                    Instant::now() + Duration::from_millis(20)
-                )
-                .is_err()
-        );
+        assert!(controller.transmit_on_time(&mut sink, &[0.2; 120]).is_err());
         assert!(!simulator.lock().unwrap().tx());
         assert!(loopback.captured_audio().unwrap().is_empty());
         assert!(matches!(
@@ -594,7 +592,11 @@ mod tests {
         }
     }
 
-    struct PanicSink(Arc<AtomicBool>);
+    struct PanicSink {
+        radio: LoopbackTx,
+        stopped: Arc<AtomicBool>,
+        aborted: bool,
+    }
 
     struct DelayedKey {
         ptt: LoopbackPtt,
@@ -627,16 +629,17 @@ mod tests {
             12_000
         }
         fn stop_handle(&self) -> Arc<dyn TxAudioStop> {
-            Arc::new(TestAudioStop(self.0.clone()))
+            Arc::new(TestAudioStop(self.stopped.clone()))
         }
         fn write_audio(&mut self, _: &[f32], _: &Cancel, _: Instant) -> Result<()> {
+            assert!(self.radio.is_keyed());
             panic!("sink panic")
         }
         fn finish(&mut self, _: &Cancel, _: Instant) -> Result<()> {
             Ok(())
         }
         fn abort(&mut self, _: Instant) -> Result<()> {
-            self.0.store(true, Ordering::SeqCst);
+            self.aborted = true;
             Ok(())
         }
     }
@@ -680,13 +683,7 @@ mod tests {
         missing_call.station.call.clear();
         assert!(controller.enable(&missing_call).is_err());
         controller.enable(&enabled_settings()).unwrap();
-        controller
-            .transmit(
-                &mut sink,
-                &audio,
-                Instant::now() + Duration::from_millis(20),
-            )
-            .unwrap();
+        controller.transmit_on_time(&mut sink, &audio).unwrap();
         assert_eq!(radio.captured_audio().unwrap(), audio);
         assert!(!radio.is_keyed());
         assert_eq!(controller.state(), State::Ready);
@@ -705,13 +702,7 @@ mod tests {
             aborted: aborted.clone(),
         };
         let worker = controller.clone();
-        let handle = thread::spawn(move || {
-            worker.transmit(
-                &mut sink,
-                &[0.2; 120],
-                Instant::now() + Duration::from_millis(20),
-            )
-        });
+        let handle = thread::spawn(move || worker.transmit_on_time(&mut sink, &[0.2; 120]));
         entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(radio.is_keyed());
         controller.stop().unwrap();
@@ -736,13 +727,7 @@ mod tests {
             stopped: stopped.clone(),
         };
         let worker = controller.clone();
-        let handle = thread::spawn(move || {
-            worker.transmit(
-                &mut sink,
-                &[0.2; 120],
-                Instant::now() + Duration::from_millis(20),
-            )
-        });
+        let handle = thread::spawn(move || worker.transmit_on_time(&mut sink, &[0.2; 120]));
         ready.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(radio.is_keyed());
         controller.stop().unwrap();
@@ -765,15 +750,7 @@ mod tests {
             entered,
             aborted: aborted.clone(),
         };
-        assert!(
-            controller
-                .transmit(
-                    &mut sink,
-                    &[0.1; 120],
-                    Instant::now() + Duration::from_millis(20)
-                )
-                .is_err()
-        );
+        assert!(controller.transmit_on_time(&mut sink, &[0.1; 120]).is_err());
         assert!(!radio.is_keyed());
         assert!(aborted.load(Ordering::SeqCst));
         assert_eq!(
@@ -826,13 +803,7 @@ mod tests {
             stop: stop.clone(),
         };
         let worker = controller.clone();
-        let handle = thread::spawn(move || {
-            worker.transmit(
-                &mut sink,
-                &[0.2; 120],
-                Instant::now() + Duration::from_millis(20),
-            )
-        });
+        let handle = thread::spawn(move || worker.transmit_on_time(&mut sink, &[0.2; 120]));
         ready.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(controller.stop().is_err());
         assert!(!radio.is_keyed());
@@ -858,15 +829,7 @@ mod tests {
             Controller::new(Arc::new(FailingKey(radio.ptt())), Duration::from_secs(1)).unwrap();
         controller.enable(&enabled_settings()).unwrap();
         let mut sink = radio.audio_sink(12_000).unwrap();
-        assert!(
-            controller
-                .transmit(
-                    &mut sink,
-                    &[0.2; 120],
-                    Instant::now() + Duration::from_millis(20)
-                )
-                .is_err()
-        );
+        assert!(controller.transmit_on_time(&mut sink, &[0.2; 120]).is_err());
         assert!(!radio.is_keyed());
         assert!(radio.captured_audio().unwrap().is_empty());
         assert_eq!(
@@ -879,22 +842,49 @@ mod tests {
     }
 
     #[test]
+    fn missing_the_start_after_keying_releases_without_audio() {
+        let radio = LoopbackTx::default();
+        let controller = Controller::new(Arc::new(radio.ptt()), Duration::from_secs(1)).unwrap();
+        controller.enable(&enabled_settings()).unwrap();
+        let mut sink = radio.audio_sink(12_000).unwrap();
+        let start = Instant::now();
+        let result = controller.transmit_with_start_clock(&mut sink, &[0.2; 120], start, || {
+            if radio.is_keyed() {
+                start + MAX_LATENESS + Duration::from_nanos(1)
+            } else {
+                start
+            }
+        });
+        assert!(result.unwrap_err().to_string().contains("start missed"));
+        assert!(!radio.is_keyed());
+        assert!(radio.captured_audio().unwrap().is_empty());
+        assert!(matches!(
+            controller.state(),
+            State::Fault {
+                output_stopped: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn panic_releases_ptt_and_aborts_audio() {
         let radio = LoopbackTx::default();
         let controller = Controller::new(Arc::new(radio.ptt()), Duration::from_secs(1)).unwrap();
         controller.enable(&enabled_settings()).unwrap();
-        let aborted = Arc::new(AtomicBool::new(false));
-        let mut sink = PanicSink(aborted.clone());
+        let mut sink = PanicSink {
+            radio: radio.clone(),
+            stopped: Arc::default(),
+            aborted: false,
+        };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            controller.transmit(
-                &mut sink,
-                &[0.2; 120],
-                Instant::now() + Duration::from_millis(20),
-            )
+            controller.transmit_on_time(&mut sink, &[0.2; 120])
         }));
-        assert!(result.is_err());
+        let panic = result.expect_err("audio sink did not panic");
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"sink panic"));
         assert!(!radio.is_keyed());
-        assert!(aborted.load(Ordering::SeqCst));
+        assert!(sink.stopped.load(Ordering::SeqCst));
+        assert!(sink.aborted);
         assert!(matches!(
             controller.state(),
             State::Fault {
@@ -918,13 +908,7 @@ mod tests {
         controller.enable(&enabled_settings()).unwrap();
         let worker = controller.clone();
         let mut sink = radio.audio_sink(12_000).unwrap();
-        let handle = thread::spawn(move || {
-            worker.transmit(
-                &mut sink,
-                &[0.2; 120],
-                Instant::now() + Duration::from_millis(20),
-            )
-        });
+        let handle = thread::spawn(move || worker.transmit_on_time(&mut sink, &[0.2; 120]));
         entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         controller.stop().unwrap();
         proceed_tx.send(()).unwrap();
