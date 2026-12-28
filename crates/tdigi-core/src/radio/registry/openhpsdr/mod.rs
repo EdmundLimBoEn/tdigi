@@ -23,6 +23,8 @@ pub use tx::Waveform;
 #[cfg(test)]
 mod tests;
 
+const DDC0_PORT_OFFSET: u16 = 11;
+
 pub(super) const DRIVER: Driver = Driver {
     manifest: Manifest {
         id: "openhpsdr",
@@ -81,7 +83,8 @@ fn settings(source: &Source) -> Result<(Settings, SourceInfo)> {
         || ip.is_unspecified()
         || ip.is_multicast()
         || ip.is_broadcast()
-        || !(1..=65524).contains(&s.endpoint.port())
+        || s.endpoint.port() == 0
+        || (s.protocol == 2 && s.endpoint.port() > u16::MAX - DDC0_PORT_OFFSET)
         || s.attenuation_db > 31
         || !matches!(rate, 48000 | 96000 | 192000 | 384000)
         || !(1..=60_000_000).contains(freq_hz)
@@ -151,7 +154,11 @@ fn open(source: Source, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
     socket.set_read_timeout(Some(Duration::from_millis(40)))?;
     socket.set_write_timeout(Some(Duration::from_millis(10)))?;
     let mut link = wire::Link::discover(socket.try_clone()?, settings, info, cancel)?;
-    let peer = link.destination(if settings.protocol == 1 { 0 } else { 11 });
+    let peer = link.destination(if settings.protocol == 1 {
+        0
+    } else {
+        DDC0_PORT_OFFSET
+    });
     link.start()?;
     let mut rx = Receiver {
         socket,

@@ -234,15 +234,46 @@ fn hl2_requires_permit_and_encodes_stereo_tx_after_silent_audio() {
     radio.join().unwrap();
 }
 #[test]
+fn only_protocol_two_needs_room_for_the_ddc_port() {
+    for (protocol, port, valid) in [
+        (1, 0, false),
+        (1, 65535, true),
+        (2, 0, false),
+        (2, 65524, true),
+        (2, 65525, false),
+        (2, 65535, false),
+    ] {
+        let source = Settings {
+            endpoint: SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, port),
+            protocol,
+            attenuation_db: 0,
+            drive: 0,
+        }
+        .source(48000, 14074000);
+        assert_eq!(
+            registry::validate_driver(&source).is_ok(),
+            valid,
+            "protocol {protocol}, port {port}"
+        );
+    }
+}
+
+fn protocol_two_socket() -> UdpSocket {
+    (0..16)
+        .map(|_| bind(0).unwrap())
+        .find(|socket| address(socket).port() <= u16::MAX - DDC0_PORT_OFFSET)
+        .expect("loopback port with room for DDC0")
+}
+
+#[test]
 fn saturn_ddc_duc_phase_and_mox() {
     let sockets = loop {
-        let base = bind(0).unwrap();
+        let base = protocol_two_socket();
         let port = address(&base).port();
-        if port <= 65524
-            && let Ok(others) = [1, 2, 3, 5, 11]
-                .map(|i| bind(port + i))
-                .into_iter()
-                .collect::<std::io::Result<Vec<_>>>()
+        if let Ok(others) = [1, 2, 3, 5, 11]
+            .map(|i| bind(port + i))
+            .into_iter()
+            .collect::<std::io::Result<Vec<_>>>()
         {
             break (base, others);
         }
@@ -296,7 +327,7 @@ fn saturn_ddc_duc_phase_and_mox() {
 #[test]
 fn busy_radio_and_bad_configuration_fail_closed() {
     for protocol in [1, 2] {
-        let socket = bind(0).unwrap();
+        let socket = protocol_two_socket();
         let s = profile(&socket, protocol);
         let responder = thread::spawn(move || mock(&socket, 3, protocol));
         assert!(
@@ -336,7 +367,7 @@ fn malformed_discovery_is_rejected_and_silent_radio_is_cancellable() {
     assert!(err.to_string().contains("discovery"));
     worker.join().unwrap();
 
-    let silent = bind(0).unwrap();
+    let silent = protocol_two_socket();
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
     let source = profile(&silent, 2).source(96000, 14074000);
