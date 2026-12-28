@@ -82,6 +82,96 @@ fn two_audio_receivers_decode_independent_bands() {
         && record.message == "CQ K2ABC FN31"));
 }
 
+#[test]
+fn cat_change_preserves_only_ft4_slots_finished_before_the_read() {
+    use tdigi_core::{
+        radio::RetuneOutcome,
+        source::{IqBlock, IqSource, SourceInfo},
+    };
+
+    struct Tracked {
+        info: SourceInfo,
+        first: Option<IqBlock>,
+        crossing: Option<IqBlock>,
+    }
+
+    impl IqSource for Tracked {
+        fn info(&self) -> SourceInfo {
+            self.info
+        }
+        fn is_audio(&self) -> bool {
+            true
+        }
+        fn tracks_dial(&self) -> bool {
+            true
+        }
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            Ok(self.first.take().or_else(|| self.crossing.take()))
+        }
+        fn poll_dial(&mut self) -> Result<Option<RetuneOutcome>> {
+            if self.crossing.is_some() || self.info.rf_center_hz == 7_047_500 {
+                return Ok(None);
+            }
+            self.info.rf_center_hz = 7_047_500;
+            self.info.start_utc += time::Duration::seconds(15);
+            Ok(Some(RetuneOutcome {
+                info: self.info,
+                provenance: CentreProvenance::Verified,
+                discarded_samples: 0,
+            }))
+        }
+    }
+
+    let start = datetime!(2026-12-04 12:00 UTC);
+    let slice = Slice {
+        name: "ft4".into(),
+        mode: Mode::Ft4,
+        decoder: "jt9".into(),
+        offset_hz: 0,
+    };
+    let jt9 = support::executable("TDIGI_JT9", "jt9");
+    for count in [90_000, 89_999] {
+        let mut wav =
+            hound::WavReader::new(Cursor::new(include_bytes!("data/ft4-first.wav"))).unwrap();
+        let mut first = IqBlock {
+            first_index: 0,
+            samples: wav
+                .samples::<i16>()
+                .map(|s| (f32::from(s.unwrap()) / 32768.0).into())
+                .collect(),
+        };
+        first.samples.resize(count, Default::default());
+        let source = Tracked {
+            info: SourceInfo {
+                rate_hz: 12_000,
+                rf_center_hz: 14_080_000,
+                start_utc: start,
+            },
+            first: Some(first),
+            crossing: Some(IqBlock {
+                first_index: count as u64,
+                samples: vec![Default::default(); 1024],
+            }),
+        };
+        let session =
+            Session::new_multi(Box::new(source), std::slice::from_ref(&slice), &jt9).unwrap();
+        let mut messages = Vec::new();
+        let stats = session
+            .run(&Cancel::new(), |d| {
+                messages.push((d.slot_utc, d.dial_hz, d.message))
+            })
+            .unwrap();
+        if count == 90_000 {
+            assert_eq!(messages, [(start, 14_080_000, "CQ K2ABC FN31".to_owned())]);
+        } else {
+            assert!(messages.is_empty());
+        }
+        assert_eq!(stats.captured_samples, count as u64);
+        assert_eq!(stats.slots_dropped, 0);
+        assert_eq!(stats.slots_failed_by_slice["ft4"], 0);
+    }
+}
+
 impl AudioSource for FixtureAudio {
     fn rate_hz(&self) -> u32 {
         12_000

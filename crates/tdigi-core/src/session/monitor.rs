@@ -536,7 +536,10 @@ impl Runtime {
         } else {
             "disabled"
         };
-        self.state.intentional_discard_samples += outcome.discarded_samples;
+        super::record_retune_discard(
+            &mut self.state.intentional_discard_samples,
+            outcome.discarded_samples,
+        )?;
         self.state.center_hz = info.rf_center_hz;
         self.state.rate_hz = info.rate_hz;
         self.state.centre_verified = outcome.provenance == CentreProvenance::Verified;
@@ -634,7 +637,10 @@ impl Runtime {
         before_retune(self.state.rf_epoch)?;
         let outcome = crate::radio::RadioControl::set_rx_center(source, center, cancel)?;
         self.state.phase = "tuning";
-        self.state.intentional_discard_samples += outcome.discarded_samples;
+        super::record_retune_discard(
+            &mut self.state.intentional_discard_samples,
+            outcome.discarded_samples,
+        )?;
         self.state.center_hz = outcome.info.rf_center_hz;
         self.state.rate_hz = outcome.info.rate_hz;
         self.state.centre_verified = outcome.provenance == CentreProvenance::Verified;
