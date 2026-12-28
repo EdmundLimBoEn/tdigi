@@ -53,7 +53,7 @@ are recorded per change. GitHub checks can have different results.
 | [#142](https://github.com/EdmundLimBoEn/tdigi/pull/142) | [`9caba020b76beedcb0c6fef4bc217b97e860812e`](https://github.com/EdmundLimBoEn/tdigi/commit/9caba020b76beedcb0c6fef4bc217b97e860812e) | 690 | 90 | All 96 simulated drop and fallback cases, four failed idle probes and 56 split arrivals passed. On main four delayed OFF replies changed the outcome of the next mode command. |
 | [#294](https://github.com/EdmundLimBoEn/tdigi/pull/294) | [`359e9fa23be7c09aa4355e101ebf26fe733a627c`](https://github.com/EdmundLimBoEn/tdigi/commit/359e9fa23be7c09aa4355e101ebf26fe733a627c) | 688¹ | 90 | Real `jt9` recovered the expected FT4 messages at all 12 read boundaries. Main lost a completed slot or admitted a partial one in five cases. |
 | [#209](https://github.com/EdmundLimBoEn/tdigi/pull/209) | [`834d1b13c28dc67b859af71c4adea1a5012a42b1`](https://github.com/EdmundLimBoEn/tdigi/commit/834d1b13c28dc67b859af71c4adea1a5012a42b1) | 689¹ | 90 | All 132 simulated late-start checks passed, including 72 local rigctld trials. A missed keying deadline kept audio from starting. |
-| [#282](https://github.com/EdmundLimBoEn/tdigi/pull/282) | [`982ec8a0e6a523f69dce47a3300b460533a9d572`](https://github.com/EdmundLimBoEn/tdigi/commit/982ec8a0e6a523f69dce47a3300b460533a9d572) | 690¹ | 90 | All 11 capture tests and 100 delayed CAT trials passed. Main lost a sideband change, a return to the original dial and a terminal mode error. |
+| [#282](https://github.com/EdmundLimBoEn/tdigi/pull/282) | [`d3aba73991d3690eeaf76dc5e9a6fc03bbe02a3b`](https://github.com/EdmundLimBoEn/tdigi/commit/d3aba73991d3690eeaf76dc5e9a6fc03bbe02a3b) | 690¹ | 90 | All 11 capture tests and 100 repeated CAT checks passed. The final reply may be interrupted by Stop. The test accepts EOF or reset and still rejects an extra command. |
 | [#295](https://github.com/EdmundLimBoEn/tdigi/pull/295) | [`19b9f47fd90c4091d9ec4c33aaeb0f304681c132`](https://github.com/EdmundLimBoEn/tdigi/commit/19b9f47fd90c4091d9ec4c33aaeb0f304681c132) | 689¹ | 90 | The 17 CLI and YAML checks passed. Real `jt9` recovered both +22 kHz LSB signals at the expected RF. Fixed USB and mixed-sideband plans kept their limits. |
 | [#220](https://github.com/EdmundLimBoEn/tdigi/pull/220) | [`0a068757aca754586cae216c886dd598f3568978`](https://github.com/EdmundLimBoEn/tdigi/commit/0a068757aca754586cae216c886dd598f3568978) | 687¹ | 90 | All 702 simulated XIT trials passed. Main requested PTT on 683 invalid reports. The updated code refused all 683 and allowed the 17 valid requests. |
 | [#150](https://github.com/EdmundLimBoEn/tdigi/pull/150) | [`5e858fe16022f626cf710b7f9945aed5faabc835`](https://github.com/EdmundLimBoEn/tdigi/commit/5e858fe16022f626cf710b7f9945aed5faabc835) | 686¹ | 119 | The 119 Node tests covered failed, reordered and overlapping scans. USB retained its saved CAT controller and channel. A missing or ambiguous receiver required a fresh choice. |
@@ -120,6 +120,10 @@ are recorded per change. GitHub checks can have different results.
 | [#306](https://github.com/EdmundLimBoEn/tdigi/pull/306) | [`0fe3d42ad0099d8a02c7455b37b0696d140959f2`](https://github.com/EdmundLimBoEn/tdigi/commit/0fe3d42ad0099d8a02c7455b37b0696d140959f2) | 687¹ | 90 | Five pseudo-terminal radio models passed 195 interrupted starts with zero extra commands. The 31 controls retained real timeouts, rejected malformed replies and reached audio setup after good replies. Main had 26 timeout exits and 11 extra requests. |
 | [#204](https://github.com/EdmundLimBoEn/tdigi/pull/204) | [`566d1070b59633a0c817bbac96e62368c9c45f7b`](https://github.com/EdmundLimBoEn/tdigi/commit/566d1070b59633a0c817bbac96e62368c9c45f7b) | 691² | 90 | Eight CLI unit, five command and four hidden-Kiwi tests passed. The compiled command returned 29 data rows for each version-1 TCI and OpenHPSDR example and rejected the six legacy examples without modifying any input. |
 | [#307](https://github.com/EdmundLimBoEn/tdigi/pull/307) | [`14464e4f139085ea07bad513ce806ccec60ed093`](https://github.com/EdmundLimBoEn/tdigi/commit/14464e4f139085ea07bad513ce806ccec60ed093) | 687¹ | 90 | 140 CLI trials passed across both protocols. All 60 valid Protocol 1 cases reached the expected stop, 10 Protocol 2 cases saw the busy reply, and 70 invalid endpoints were rejected. Nine core and two CLI tests also passed. |
+| [#247](https://github.com/EdmundLimBoEn/tdigi/pull/247) | [`450a6a8b5fe3f6d4028588c5157ed0316ec8ba7e`](https://github.com/EdmundLimBoEn/tdigi/commit/450a6a8b5fe3f6d4028588c5157ed0316ec8ba7e) | 691² | 90 | Ten CLI units, three awards integration checks and five desktop cases passed. Invalid ADIF stops before receiver setup. Entity labels remain opt-in and JS8 uses the complete frame sender. |
+| [#254](https://github.com/EdmundLimBoEn/tdigi/pull/254) | [`2bff32a917401594d87f68243a911b12cce8893e`](https://github.com/EdmundLimBoEn/tdigi/commit/2bff32a917401594d87f68243a911b12cce8893e) | 701² | 90 | All 15 WAV checks passed, including streaming and cancellation, chunk padding, partial frames, unsupported formats, truncation and invalid samples during a skip. |
+| [#165](https://github.com/EdmundLimBoEn/tdigi/pull/165) | [`38afb8ef95660c35fc0c017a274de21a17c5ec2b`](https://github.com/EdmundLimBoEn/tdigi/commit/38afb8ef95660c35fc0c017a274de21a17c5ec2b) | 692² | 90 | Nine core tests and the desktop picker check passed for saved Kiwi filter cuts, mode changes, constrained companion slices and changing receiver. |
+| [#189](https://github.com/EdmundLimBoEn/tdigi/pull/189) | [`a36cd56785a3a7c8065b88ff95bea892758cad48`](https://github.com/EdmundLimBoEn/tdigi/commit/a36cd56785a3a7c8065b88ff95bea892758cad48) | 687² | 95 | The desktop connection test and 14 Kiwi UI tests passed. Only a new reading from the current primary receiver can change the displayed sample rate. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -228,7 +232,8 @@ independent packaging change in #226 covers that source path. The
 [#55](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52221172370/job/161487200505)
 [#57](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52223904280/job/161495967907)
 [#163](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52226699116/job/161504864532)
-and [#72](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52226758803/job/161505056844)
+[#72](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52226758803/job/161505056844)
+and [#306](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52235151656/job/161531667748)
 also hit the KDE 403. The verified cache restore in #226 at
 `5c7f6f580df1207fac1a5959a53671c2632c190a` covered repeat builds.
 At `0e1b2bc53d8e9159f93abdd7e1506abc20804238` the first build retries
@@ -890,7 +895,8 @@ connected. The release results in the table are for each PR individually.
 On the radio backend base, three separate decisions affect audio captured during tuning. [#282](https://github.com/EdmundLimBoEn/tdigi/pull/282) keeps a radio update available while the audio consumer is busy. [#294](https://github.com/EdmundLimBoEn/tdigi/pull/294) checks for that update when a read finishes and counts the uncertain period once. [#295](https://github.com/EdmundLimBoEn/tdigi/pull/295) checks that all slices fit on the observed sideband. The [current table](#current-checks) records each independent run.
 
 A local combined build at `61146b7cf30c119e43c0a18cbbc6568e3066e051`
-used the listed #282, #294, #295 and #180 revisions with #292 at
+used #282 at `982ec8a0e6a523f69dce47a3300b460533a9d572`, the listed
+#294, #295 and #180 revisions and #292 at
 `18be6503aa28455ca6effb8c778a92aadc6890c8` and the first-packet
 change in #296 at `0d4a3e9135eaffae298cc24ea929bdf8a996653c`.
 It passed formatting, the non-desktop workspace build, strict workspace
@@ -924,6 +930,24 @@ and two real LSB decodes also passed.
 - Use the bounded close acknowledgement in the simulated shutdown as
   well as real device shutdown. Keep the startup reservation until the
   live stream has been accepted or the cancelled stream has been dropped.
+
+The 11-change check added #306, used the flrig revision of #292 and
+retested #57, #86, #143, #147, #180, #282, #294, #295 and #296 together.
+At `5b0d6c5256a88a9051d820a2dcf8d9cdfbe4a5da`, four #282 tests got a
+connection reset on the simulated radio after Stop interrupted the final
+reply. That socket can close with EOF or reset. The updated assertion
+in #282 accepts either closure and still rejects another query. It
+passed 100 repeated dial tests on its own.
+
+Local build `2f962c8c714910032ef7820b6a4b99a1e38c442a` passed strict
+workspace Clippy, formatting, 100 focused Rust tests and the FT4 CLI
+case. The working combination keeps polling independent of the startup
+token. The serial startup signal must expire before shared control
+becomes available. The flrig, rigctld, ASCII and CI-V fixtures passed
+45, 8, 42 and 36 interruptions respectively. No extra query reached
+the radio in four blocked audio shutdowns. The replay and virtual-device
+checks passed the FT4 boundaries, stereo LSB decodes and 75 capture-loss
+cases (54 affected and 21 unaffected).
 
 The OpenHPSDR retune and port changes (#305 and #307) applied cleanly
 together at `6c495d3128b89f05fb34e9c8daee633353ca65f8` in a local checkout.
