@@ -2938,6 +2938,7 @@ mod tests {
                 source: "ic7760",
                 live: true,
                 direct_sampling: false,
+                zero_offset_only: true,
                 label: "test".into(),
                 rate_hz: 12_000,
                 center_hz: 14_074_000,

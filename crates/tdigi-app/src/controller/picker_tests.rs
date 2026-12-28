@@ -2573,6 +2573,7 @@ fn usb_audio_picker_preserves_dial_mapping_and_independent_tx_output() {
         );
         let restored = Applied::restore(&path, &Cancel::new()).unwrap().unwrap();
         let requested = restored.requested();
+        assert_eq!(requested.zero_offset_only, channel != "iq");
         assert_eq!(
             (requested.center_hz, requested.offset_hz, requested.rate_hz),
             (14075000, 0, 48000)
@@ -2661,6 +2662,40 @@ fn tci_audio_picker_keeps_a_single_zero_offset_slice() {
     assert!(requested.live);
     assert_eq!(requested.slices.len(), 1);
     assert_eq!(requested.offset_hz, 0);
+    assert!(requested.planned_slices.is_empty());
+    assert_eq!(
+        serde_json::to_value(&requested).unwrap()["zeroOffsetOnly"],
+        true
+    );
+}
+
+#[test]
+fn network_iq_streams_keep_the_offset_control_and_planned_slice() {
+    for (driver, settings) in [
+        (
+            "tci",
+            serde_json::json!({"endpoint":"127.0.0.1:50001","stream":"iq"}),
+        ),
+        (
+            "smartsdr",
+            serde_json::json!({"address":"127.0.0.1:4992","audio":false}),
+        ),
+    ] {
+        let selection = Selection::Driver {
+            driver: driver.into(),
+            rate_hz: 48_000,
+            center_hz: 14_074_000,
+            settings,
+        };
+        let plan = Controller::default()
+            .select_source(0, selection)
+            .unwrap()
+            .requested
+            .unwrap();
+        assert_eq!(plan.planned_slices.len(), 1);
+        assert_eq!(plan.planned_slices[0].offset_hz, 4_000);
+        assert!(!plan.zero_offset_only);
+    }
 }
 
 #[test]
@@ -2678,6 +2713,7 @@ fn smartsdr_picker_preserves_dax_audio_and_rejects_invalid_rates() {
     assert!(plan.live && plan.label.contains("SmartSDR"));
     assert_eq!(plan.dial_hz, 14_074_000);
     assert!(plan.planned_slices.is_empty());
+    assert!(plan.zero_offset_only);
     let inner = controller.0.lock().unwrap();
     let source = inner.applied.as_ref().unwrap().connection_source();
     assert!(tdigi_core::radio::smartsdr::is_audio(&source));

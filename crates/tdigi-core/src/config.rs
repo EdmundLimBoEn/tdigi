@@ -248,6 +248,13 @@ impl Source {
         }
     }
 
+    pub fn requires_zero_offset(&self) -> bool {
+        matches!(self, Self::Ic7760 { .. })
+            || crate::radio::tci::is_audio(self)
+            || crate::radio::smartsdr::is_audio(self)
+            || crate::radio::registry::usb_audio::is_af(self)
+    }
+
     pub fn rate_and_center(&self) -> (u32, i64) {
         match self {
             Self::File { rate, freq_hz, .. }
@@ -624,10 +631,7 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
         return Err("source type does not match replay/live command".into());
     }
     config.source.validate_settings()?;
-    if (matches!(config.source, Source::Ic7760 { .. })
-        || crate::radio::tci::is_audio(&config.source)
-        || crate::radio::smartsdr::is_audio(&config.source)
-        || crate::radio::registry::usb_audio::is_af(&config.source))
+    if config.source.requires_zero_offset()
         && config.slices.iter().any(|slice| slice.offset_hz != 0)
     {
         return Err("Audio input requires zero offset. Tune on the radio.".into());
