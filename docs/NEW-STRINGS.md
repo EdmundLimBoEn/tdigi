@@ -927,6 +927,7 @@ Working English for the desktop picker, CLI and radio errors.
 | Stream | Invalid TCI stream. Check the sample rate and format. |
 | Disconnect | TCI disconnected. Check the radio and reconnect. |
 | Packet counter | TCI packet lost. Restart the stream. |
+| Manual CAT | TCI reports PTT is active. Return to receive before changing radio settings. |
 | Audio | Select USB, LSB, DIGU, DIGL or CW for TCI audio. |
 | CAT | Unsupported TCI mode. · TCI power control is unavailable. |
 | TX | TCI transmit unavailable. Check the dial, USB or DIGU mode, split, XIT and TX permission. |

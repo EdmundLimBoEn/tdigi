@@ -142,12 +142,64 @@ fn audio_tracks_vfo_sideband_and_rejects_counter_gap() {
     worker.join().unwrap();
 }
 #[test]
-fn cat_changes_and_reads_back_only_selected_receiver() {
+fn cat_rechecks_ptt_before_each_change() {
     let (settings, worker) = server(|mut ws| {
         init(&mut ws);
+        expect(&mut ws, "TRX:1;");
+        text(&mut ws, "TRX:1,false;");
         expect(&mut ws, "VFO:1,0,7074000;");
         expect(&mut ws, "VFO:1,0;");
         text(&mut ws, "VFO:1,0,7074000;");
+        for _ in 0..3 {
+            expect(&mut ws, "TRX:1;");
+            text(&mut ws, "TRX:0,false;TRX:1,true;");
+        }
+        assert!(matches!(ws.read(), Ok(Message::Close(_))));
+    });
+    let mut cat = Client::connect(settings, &Cancel::new()).unwrap();
+    cat.set_frequency(7074000).unwrap();
+    for error in [
+        cat.set_mode("USB").unwrap_err(),
+        cat.set_frequency(14074000).unwrap_err(),
+        cat.set_split(true).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("PTT"), "{error}");
+    }
+    drop(cat);
+    worker.join().unwrap();
+}
+
+#[test]
+fn cancelled_cat_check_cannot_proceed_to_a_write() {
+    let cancel = Cancel::new();
+    let stop = cancel.clone();
+    let (settings, worker) = server(move |mut ws| {
+        init(&mut ws);
+        expect(&mut ws, "TRX:1;");
+        stop.cancel();
+        assert!(matches!(ws.read(), Ok(Message::Close(_))));
+    });
+    let mut cat = Client::connect(settings, &cancel).unwrap();
+    assert!(
+        cat.set_frequency(7074000)
+            .unwrap_err()
+            .is::<crate::Cancelled>()
+    );
+    drop(cat);
+    worker.join().unwrap();
+}
+
+#[test]
+fn cat_changes_and_reads_back_only_selected_receiver() {
+    let (settings, worker) = server(|mut ws| {
+        init(&mut ws);
+        expect(&mut ws, "TRX:1;");
+        text(&mut ws, "TRX:1,false;");
+        expect(&mut ws, "VFO:1,0,7074000;");
+        expect(&mut ws, "VFO:1,0;");
+        text(&mut ws, "VFO:1,0,7074000;");
+        expect(&mut ws, "TRX:1;");
+        text(&mut ws, "TRX:1,false;");
         expect(&mut ws, "MODULATION:1,LSB;");
         expect(&mut ws, "MODULATION:1;");
         text(&mut ws, "MODULATION:1,LSB;");
