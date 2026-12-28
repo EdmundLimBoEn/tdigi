@@ -194,6 +194,33 @@ assert(cw.meta.textContent.includes("Outside usable span"));
 assert.equal(cw.body.children[0].children[8].textContent, "C");
 assert.equal(configuredSlices({...cwState, effective:{centerHz:10000000}})[0].dialHz,14059300);
 
+// A Kiwi retry can restart segment 1 before the CW silence timeout.
+{
+  const slice = "kiwi2-cw";
+  const kiwi = { ...cwState, sessionRequested: { source: "webSdr", slices: [
+    { ...cwState.sessionRequested.slices[0], name: slice, offsetHz: 0 }
+  ] }, sliceStates: { [slice]: { phase: "capturing" } } };
+  const first = { receiverId: "kiwi2", sessionId: 2, rfEpoch: 1, sliceId: slice };
+  const retry = { ...first, rfEpoch: 2 };
+  const records = [];
+  const append = (message, rfContext, dfHz = 700) => {
+    const i = records.length;
+    const start = Date.parse(record.slotUtc) + (i ? 2000 : 0) + i * 1000;
+    records.push({ ...cwRecords[0], slice, segment: 1, sequence: 30 + i, message, rfContext, dfHz, toneHz: dfHz,
+      markStartUtc: new Date(start).toISOString(), slotUtc: new Date(start + 500).toISOString() });
+    feed.render([...records], kiwi);
+    return cw.body.children.map(row => row.children.at(-1).textContent);
+  };
+  assert.deepEqual(append("C", first), ["C"]);
+  assert.deepEqual(append("Q", retry), ["Q", "C"]);
+  assert(!cw.body.children.some(row => row.classList.has("cq")));
+  assert.deepEqual(append(" ", { ...retry }), ["Q", "C"]);
+  assert.deepEqual(append("T", { ...retry }), ["Q T", "C"]);
+  assert.deepEqual(append("E", { ...retry }, 801), ["E", "Q T", "C"]);
+  assert.deepEqual(append("S", undefined, 801), ["S", "E", "Q T", "C"]);
+  assert.deepEqual(append("T", undefined, 801), ["ST", "E", "Q T", "C"]);
+}
+
 for (const [phase, slicePhase] of [["running", "gap"], ["running", "captureEnded"], ["failed", "capturing"], ["stopping", "capturing"], ["finished", "captureEnded"]]) {
   feed.render([record], {...state, phase, sliceStates: {ft8: {phase: slicePhase}}});
   assert.equal(ft8.pane.dataset.active, "false");
