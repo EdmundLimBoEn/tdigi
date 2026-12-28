@@ -143,6 +143,79 @@ fn band_presets_decode_three_modes_on_the_same_receiver() {
 }
 
 #[test]
+fn ic7760_selection_keeps_only_working_frequencies_on_the_radio_dial() {
+    use tdigi_core::{
+        config::{Config, Slice, Source},
+        decoder::{Depth, Mode},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let mut settings = Settings::default();
+    settings.decode.depth = Depth::Deep;
+    for (dial, mode) in [
+        (14_074_000, Mode::Ft8),
+        (14_080_000, Mode::Ft4),
+        (14_059_300, Mode::Cw),
+        (7_047_500, Mode::Ft4),
+        (7_074_001, Mode::Ft8),
+    ] {
+        let source = Source::Ic7760 {
+            port: "fixture".into(),
+            virtual_port: "a".into(),
+            baud: 19200,
+            address: 0xb2,
+            ptt_method: "cat".into(),
+            audio_device: "stereo".into(),
+            audio_channel: 1,
+            receiver: "sub".into(),
+            rate: 48_000,
+            freq_hz: dial,
+            secondary: None,
+        };
+        let initial = Config::new(
+            source,
+            vec![Slice {
+                name: "ft8".into(),
+                mode: Mode::Ft8,
+                offset_hz: 0,
+                decoder: "jt9".into(),
+            }],
+        );
+        let plan = Applied::from_config(initial, None, &Cancel::new()).unwrap();
+        let (selected, candidate) = select_runtime(&settings, plan).unwrap();
+        assert_eq!(selected.requested().dial_hz, dial);
+        SettingsFile::load(&path).unwrap().save(candidate).unwrap();
+        settings = Settings::load(&path, true).unwrap();
+        let restored = settings.runtime().unwrap();
+        assert_eq!(restored.depth, Depth::Deep);
+        assert!(matches!(&restored.source,
+            Source::Ic7760 { freq_hz, receiver, audio_channel: 1, .. }
+            if *freq_hz == dial && receiver == "sub"));
+        assert_eq!(restored.slices.len(), 1);
+        assert_eq!(restored.slices[0].mode, mode);
+        assert_eq!(restored.slices[0].offset_hz, 0);
+        if dial == 14_080_000 {
+            let mut edited = settings.clone();
+            edited.decode.hidden_modes.push(Mode::Ft4);
+            assert!(edited.runtime().is_err());
+            edited.decode.hidden_modes.clear();
+            edited.working_frequencies.push(WorkingFrequency {
+                region: 3,
+                meters: 20,
+                mode: Mode::Ft4,
+                dial_hz: dial,
+                enabled: false,
+            });
+            assert!(edited.runtime().is_err());
+            edited.working_frequencies[0].enabled = true;
+            edited.working_frequencies[0].dial_hz += 500;
+            assert!(edited.runtime().is_err());
+        }
+    }
+}
+
+#[test]
 fn loaded_multi_slice_plan_preserves_secondary_offsets() {
     let controller = Controller::default();
     let root = tempfile::tempdir().unwrap();
