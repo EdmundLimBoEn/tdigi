@@ -23,6 +23,9 @@ use std::{
 const CONTROL_ERROR: &str = "Radio control failed. Check the CI-V port and address.";
 #[cfg(any(feature = "audio-input", test))]
 const FREQUENCY_CHANGED: &str = "Radio frequency changed. Select the receiver again.";
+#[cfg(any(feature = "audio-input", test))]
+const USB_REQUIRED: &str =
+    "IC-7760 audio requires USB mode. Select USB on the receiver and start again.";
 
 pub use super::icom::{SerialTransport, TcpTransport, Transport, valid_address};
 
@@ -44,14 +47,14 @@ impl PttTransport for TcpTransport {
     }
 }
 
-/// Live AF is labelled only while the receiver still reports its initial dial.
+/// Live AF needs upper sideband and the original dial on its mapped receiver.
 #[cfg(feature = "audio-input")]
 pub struct RadioAudioSource {
     audio: crate::radio::audio::AudioDecodeSource,
     radio: SharedRadio<SerialTransport>,
     receiver: ReceiverId,
     frequency_hz: u64,
-    next_check: Instant,
+    next_check: Option<Instant>,
     ptt_kind: PttKind,
 }
 
@@ -69,7 +72,7 @@ impl RadioAudioSource {
             radio,
             receiver,
             frequency_hz,
-            next_check: Instant::now() + Duration::from_secs(1),
+            next_check: None,
             ptt_kind,
         }
     }
@@ -97,23 +100,48 @@ impl crate::source::IqSource for RadioAudioSource {
         crate::radio::CentreProvenance::Verified
     }
     fn read_block(&mut self, cancel: &crate::Cancel) -> Result<Option<crate::source::IqBlock>> {
-        if cancel.is_cancelled() {
-            return Ok(None);
-        }
-        if Instant::now() >= self.next_check {
-            use crate::source::CaptureInvalidated;
-            if self
-                .radio
-                .with_radio(|radio| radio.frequency(&self.receiver))
-                .map_err(|_| CaptureInvalidated::new(CONTROL_ERROR))?
-                != self.frequency_hz
-            {
-                return Err(CaptureInvalidated::new(FREQUENCY_CHANGED).into());
-            }
-            self.next_check = Instant::now() + Duration::from_secs(1);
-        }
-        self.audio.read_block(cancel)
+        read_verified_audio(
+            &mut self.next_check,
+            cancel,
+            || self.audio.read_block(cancel),
+            || verify_live_receiver(&self.radio, &self.receiver, self.frequency_hz, cancel),
+            Instant::now,
+        )
     }
+}
+
+#[cfg(any(feature = "audio-input", test))]
+fn read_verified_audio(
+    next_check: &mut Option<Instant>,
+    cancel: &crate::Cancel,
+    read: impl FnOnce() -> Result<Option<crate::source::IqBlock>>,
+    verify: impl Fn() -> Result<()>,
+    now: impl Fn() -> Instant,
+) -> Result<Option<crate::source::IqBlock>> {
+    let check = |next: &mut Option<Instant>| -> Result<bool> {
+        // A slow dial reply must not extend the lifetime of the earlier mode reading.
+        let started = now();
+        if next.is_some_and(|due| started < due) {
+            return Ok(true);
+        }
+        match verify() {
+            Err(error) if error.is::<crate::Cancelled>() => return Ok(false),
+            result => result?,
+        }
+        *next = Some(started + Duration::from_secs(1));
+        Ok(true)
+    };
+
+    // Setup verified the radio before opening the audio device. Verify again
+    // with the first block in hand, and when a read crosses the next deadline.
+    if cancel.is_cancelled() || (next_check.is_some() && !check(next_check)?) {
+        return Ok(None);
+    }
+    let block = read()?;
+    if cancel.is_cancelled() || (block.is_some() && !check(next_check)?) {
+        return Ok(None);
+    }
+    Ok(block)
 }
 
 impl PttTransport for SerialTransport {
@@ -130,7 +158,41 @@ pub struct Ic7760<T: Transport> {
     bus: Bus<T>,
 }
 
-/// Enable dual watch when needed and verify each configured dial before capture.
+#[cfg(any(feature = "audio-input", test))]
+fn verify_audio_receiver(state: &ReceiverState, frequency_hz: u64) -> Result<()> {
+    if state.frequency_hz != frequency_hz {
+        return Err(crate::source::CaptureInvalidated::new(FREQUENCY_CHANGED).into());
+    }
+    // AF detections are placed above the dial by their positive audio frequency.
+    if state.mode != "USB" {
+        return Err(crate::source::CaptureInvalidated::new(USB_REQUIRED).into());
+    }
+    Ok(())
+}
+
+#[cfg(any(feature = "audio-input", test))]
+fn verify_live_receiver<T: Transport>(
+    radio: &SharedRadio<T>,
+    receiver: &ReceiverId,
+    frequency_hz: u64,
+    cancel: &crate::Cancel,
+) -> Result<()> {
+    let check = || -> Result<()> {
+        if cancel.is_cancelled() {
+            Err(crate::Cancelled.into())
+        } else {
+            Ok(())
+        }
+    };
+    let state = radio.with_radio(|radio| radio.read_mode_checked(receiver, check));
+    check()?;
+    verify_audio_receiver(
+        &state.map_err(|_| crate::source::CaptureInvalidated::new(CONTROL_ERROR))?,
+        frequency_hz,
+    )
+}
+
+/// Enable dual watch when needed and verify each dial and sideband before capture.
 #[cfg(any(feature = "audio-input", test))]
 pub(crate) fn prepare_audio_receivers<T: Transport>(
     radio: &mut Ic7760<T>,
@@ -143,10 +205,11 @@ pub(crate) fn prepare_audio_receivers<T: Transport>(
         }
     }
     for (receiver, _, freq_hz) in mappings {
-        let observed = radio.frequency(receiver).map_err(|_| CONTROL_ERROR)?;
-        if i64::try_from(observed).ok() != Some(*freq_hz) {
-            return Err(FREQUENCY_CHANGED.into());
-        }
+        let state = radio.read_mode(receiver).map_err(|_| CONTROL_ERROR)?;
+        verify_audio_receiver(
+            &state,
+            u64::try_from(*freq_hz).map_err(|_| FREQUENCY_CHANGED)?,
+        )?;
     }
     Ok(())
 }
@@ -190,8 +253,21 @@ impl<T: Transport> Ic7760<T> {
     }
 
     pub fn frequency(&mut self, receiver: &ReceiverId) -> Result<u64> {
-        self.bus
-            .read_checked(&[0x25, receiver_byte(receiver)?], decode_frequency)
+        self.frequency_before(receiver, Instant::now() + Duration::from_secs(2), || Ok(()))
+    }
+
+    fn frequency_before(
+        &mut self,
+        receiver: &ReceiverId,
+        deadline: Instant,
+        before_send: impl FnOnce() -> Result<()>,
+    ) -> Result<u64> {
+        self.bus.read_checked_if(
+            &[0x25, receiver_byte(receiver)?],
+            deadline,
+            before_send,
+            decode_frequency,
+        )
     }
 
     pub fn set_frequency_for(&mut self, receiver: &ReceiverId, hz: u64) -> Result<()> {
@@ -201,23 +277,39 @@ impl<T: Transport> Ic7760<T> {
     }
 
     pub fn read_mode(&mut self, receiver: &ReceiverId) -> Result<ReceiverState> {
-        let (mode, data, filter) =
-            self.bus
-                .read_checked(&[0x26, receiver_byte(receiver)?], |bytes| {
-                    let &[mode, data, filter @ 1..=3] = bytes else {
-                        return Err("invalid IC-7760 mode response".into());
-                    };
-                    let data = match data {
-                        0 => DataMode::Off,
-                        1 => DataMode::Data1,
-                        2 => DataMode::Data2,
-                        3 => DataMode::Data3,
-                        _ => return Err("invalid IC-7760 mode response".into()),
-                    };
-                    Ok((mode_name(mode)?, data, filter))
-                })?;
+        self.read_mode_checked(receiver, || Ok(()))
+    }
+
+    fn read_mode_checked(
+        &mut self,
+        receiver: &ReceiverId,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<ReceiverState> {
+        check()?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let (mode, data, filter) = self.bus.read_checked_if(
+            &[0x26, receiver_byte(receiver)?],
+            deadline,
+            &check,
+            |bytes| {
+                let &[mode, data, filter @ 1..=3] = bytes else {
+                    return Err("invalid IC-7760 mode response".into());
+                };
+                let data = match data {
+                    0 => DataMode::Off,
+                    1 => DataMode::Data1,
+                    2 => DataMode::Data2,
+                    3 => DataMode::Data3,
+                    _ => return Err("invalid IC-7760 mode response".into()),
+                };
+                Ok((mode_name(mode)?, data, filter))
+            },
+        )?;
+        // Finish each reply before honoring Stop. The bus checks again after
+        // draining idle input, just before it sends the next command.
+        check()?;
         Ok(ReceiverState {
-            frequency_hz: self.frequency(receiver)?,
+            frequency_hz: self.frequency_before(receiver, deadline, check)?,
             mode: mode.into(),
             data_mode: Some(data),
             filter: Some(filter),
@@ -739,6 +831,350 @@ mod tests {
                 .to_string(),
             "Radio frequency changed. Select the receiver again."
         );
+    }
+
+    #[test]
+    fn live_audio_rechecks_the_first_block_and_slow_reads_before_publication() {
+        use crate::source::IqBlock;
+        use std::cell::Cell;
+
+        for (name, dial) in [(MAIN, 14_074_000), (SUB, 7_074_000)] {
+            let id = ReceiverId(name.into());
+            let radio = SharedRadio::new(Ic7760::new(Simulator::default(), ADDRESS));
+            let cancel = crate::Cancel::new();
+            let verify = || verify_live_receiver(&radio, &id, dial, &cancel);
+            let start = Instant::now();
+            let clock = Cell::new(start);
+            let block = |index| {
+                Ok(Some(IqBlock {
+                    first_index: index,
+                    samples: vec![num_complex::Complex32::new(0.5, 0.0)],
+                }))
+            };
+            let mut next = None;
+            verify().unwrap();
+            radio
+                .with_radio(|r| r.set_mode_for(&id, "LSB", 0, 1))
+                .unwrap();
+            let err = read_verified_audio(&mut next, &cancel, || block(0), verify, || clock.get())
+                .unwrap_err();
+            assert!(err.is::<crate::source::CaptureInvalidated>());
+            assert_eq!(err.to_string(), USB_REQUIRED);
+
+            radio
+                .with_radio(|r| r.set_mode_for(&id, "USB", 1, 2))
+                .unwrap();
+            let first =
+                read_verified_audio(&mut next, &cancel, || block(0), verify, || clock.get())
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(first.first_index, 0);
+            clock.set(start + Duration::from_millis(999));
+            let fast = read_verified_audio(
+                &mut next,
+                &cancel,
+                || block(1),
+                || panic!("rechecked before the one-second interval"),
+                || clock.get(),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(fast.first_index, 1);
+            let err = read_verified_audio(
+                &mut next,
+                &cancel,
+                || {
+                    radio.with_radio(|r| r.set_frequency_for(&id, dial + 1))?;
+                    clock.set(start + Duration::from_secs(1));
+                    block(2)
+                },
+                verify,
+                || clock.get(),
+            )
+            .unwrap_err();
+            assert!(err.is::<crate::source::CaptureInvalidated>());
+            assert_eq!(err.to_string(), FREQUENCY_CHANGED);
+            let err = read_verified_audio(
+                &mut next,
+                &cancel,
+                || panic!("read after a known dial change"),
+                verify,
+                || clock.get(),
+            )
+            .unwrap_err();
+            assert!(err.is::<crate::source::CaptureInvalidated>());
+            assert_eq!(err.to_string(), FREQUENCY_CHANGED);
+        }
+    }
+
+    #[test]
+    fn slow_dial_reply_does_not_extend_the_mode_check_for_queued_audio() {
+        use crate::source::IqBlock;
+        use std::cell::Cell;
+
+        for (name, dial) in [(MAIN, 14_074_000), (SUB, 7_074_000)] {
+            let id = ReceiverId(name.into());
+            let radio = SharedRadio::new(Ic7760::new(Simulator::default(), ADDRESS));
+            let cancel = crate::Cancel::new();
+            let start = Instant::now();
+            let clock = Cell::new(start);
+            let mut next = None;
+            let block = |first_index| {
+                Ok(Some(IqBlock {
+                    first_index,
+                    samples: vec![num_complex::Complex32::new(0.25, 0.0)],
+                }))
+            };
+            let verify = || verify_live_receiver(&radio, &id, dial, &cancel);
+            let first = read_verified_audio(
+                &mut next,
+                &cancel,
+                || block(0),
+                || {
+                    verify()?;
+                    // The radio answered USB, then changed while the dial reply was in flight.
+                    radio.with_radio(|r| r.set_mode_for(&id, "LSB", 0, 1))?;
+                    clock.set(start + Duration::from_millis(1_150));
+                    Ok(())
+                },
+                || clock.get(),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(first.first_index, 0);
+            let err = read_verified_audio(&mut next, &cancel, || block(1), verify, || clock.get())
+                .unwrap_err();
+            assert!(err.is::<crate::source::CaptureInvalidated>());
+            assert_eq!(err.to_string(), USB_REQUIRED);
+        }
+    }
+
+    #[test]
+    fn live_audio_stop_eof_and_input_fault_do_not_start_another_exchange() {
+        let cancel = crate::Cancel::new();
+        let mut next = None;
+        let verify = || panic!("checked a block that cannot be published");
+        assert!(
+            read_verified_audio(&mut next, &cancel, || Ok(None), verify, Instant::now)
+                .unwrap()
+                .is_none()
+        );
+        let err = read_verified_audio(
+            &mut next,
+            &cancel,
+            || Err("audio fault".into()),
+            verify,
+            Instant::now,
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "audio fault");
+        let block = read_verified_audio(
+            &mut next,
+            &cancel,
+            || {
+                cancel.cancel();
+                Ok(Some(crate::source::IqBlock {
+                    first_index: 0,
+                    samples: vec![num_complex::Complex32::new(0.5, 0.0)],
+                }))
+            },
+            verify,
+            Instant::now,
+        )
+        .unwrap();
+        assert!(block.is_none());
+    }
+
+    #[test]
+    fn audio_requires_upper_sideband_on_each_selected_receiver() {
+        let mut radio = Ic7760::new(Simulator::default(), ADDRESS);
+        let receivers = [
+            (ReceiverId(MAIN.into()), 0, 14_074_000),
+            (ReceiverId(SUB.into()), 1, 7_074_000),
+        ];
+        for (index, (id, _, dial)) in receivers.iter().enumerate() {
+            for mode in [
+                "LSB", "AM", "CW", "CW-R", "RTTY", "RTTY-R", "FM", "PSK", "PSK-R",
+            ] {
+                radio.set_mode_for(id, mode, 0, 2).unwrap();
+                let other = &receivers[1 - index];
+                prepare_audio_receivers(&mut radio, std::slice::from_ref(other)).unwrap();
+                let error = prepare_audio_receivers(&mut radio, &receivers).unwrap_err();
+                assert!(error.to_string().contains("USB"), "{mode}: {error}");
+                let state = radio.read_mode(id).unwrap();
+                assert_eq!(state.frequency_hz, *dial as u64);
+                assert_eq!(state.mode, mode, "capture must not switch modes");
+            }
+            for data in 0..=3 {
+                for filter in 1..=3 {
+                    radio.set_mode_for(id, "USB", data, filter).unwrap();
+                    prepare_audio_receivers(&mut radio, &receivers).unwrap();
+                }
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct AudioPeer {
+        radio: Simulator,
+        cancel: crate::Cancel,
+        stop_on_write: Option<u8>,
+        stop_on_probe: Option<usize>,
+        sent: Vec<(u8, Instant)>,
+        close_on_read: Option<u8>,
+        malformed: Option<Vec<u8>>,
+        prefix: std::collections::VecDeque<u8>,
+    }
+
+    impl Transport for AudioPeer {
+        fn idle_clock(start: Instant) -> impl FnMut() -> Instant {
+            crate::radio::icom::simulated_idle_clock(start)
+        }
+
+        fn buffered_bytes(&self) -> Result<usize> {
+            if self.stop_on_probe == Some(self.sent.len()) {
+                self.cancel.cancel();
+            }
+            self.radio.buffered_bytes()
+        }
+
+        fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+            let command = bytes[4];
+            self.sent.push((command, deadline));
+            if let Some(body) = self.malformed.take_if(|body| body[0] == command) {
+                self.prefix.extend(
+                    Frame {
+                        to: civ::DEFAULT_CONTROLLER,
+                        from: ADDRESS,
+                        body,
+                    }
+                    .encode()?,
+                );
+            }
+            self.radio.write_frame(bytes, deadline)?;
+            if self.stop_on_write == Some(command) {
+                self.cancel.cancel();
+            }
+            Ok(())
+        }
+
+        fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+            if let Some(command) = self.close_on_read
+                && self.sent.last().is_some_and(|&(last, _)| last == command)
+            {
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+            }
+            match self.prefix.pop_front() {
+                Some(byte) => Ok(Some(byte)),
+                None => self.radio.read_byte(deadline),
+            }
+        }
+    }
+
+    #[test]
+    fn stop_during_live_verification_drains_only_the_current_reply() {
+        for (stop_on_write, stop_on_probe, expected) in [
+            (None, None, &[][..]),
+            (None, Some(0), &[]),
+            (Some(0x26), None, &[0x26]),
+            (None, Some(1), &[0x26]),
+            (Some(0x25), None, &[0x26, 0x25]),
+        ] {
+            let cancel = crate::Cancel::new();
+            let peer = AudioPeer {
+                cancel: cancel.clone(),
+                stop_on_write,
+                stop_on_probe,
+                ..AudioPeer::default()
+            };
+            let radio = SharedRadio::new(Ic7760::new(peer, ADDRESS));
+            if stop_on_write.is_none() && stop_on_probe.is_none() {
+                cancel.cancel();
+            }
+            // A stale dial must not replace Stop with a frequency error.
+            let error = verify_live_receiver(
+                &radio,
+                &ReceiverId(MAIN.into()),
+                14_075_000,
+                &cancel.child(),
+            )
+            .unwrap_err();
+            assert!(error.is::<crate::Cancelled>());
+            radio
+                .with_radio(|rig| {
+                    let peer = &mut rig.bus.transport;
+                    assert!(
+                        peer.sent
+                            .iter()
+                            .map(|&(cmd, _)| cmd)
+                            .eq(expected.iter().copied())
+                    );
+                    if let [(_, mode), (_, dial)] = peer.sent.as_slice() {
+                        assert_eq!(mode, dial);
+                    }
+                    assert_eq!(peer.read_byte(Instant::now())?, None);
+                    assert_eq!(rig.frequency(&ReceiverId(SUB.into()))?, 7_074_000);
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn stop_takes_precedence_if_the_peer_closes_during_live_verification() {
+        for command in [0x26, 0x25] {
+            for stopping in [false, true] {
+                let peer = AudioPeer {
+                    stop_on_write: stopping.then_some(command),
+                    close_on_read: Some(command),
+                    ..AudioPeer::default()
+                };
+                let cancel = peer.cancel.child();
+                let radio = SharedRadio::new(Ic7760::new(peer, ADDRESS));
+                let receiver = ReceiverId(MAIN.into());
+                let due = Instant::now();
+                let mut next = Some(due);
+                let result = read_verified_audio(
+                    &mut next,
+                    &cancel,
+                    || panic!("read audio without a working control link"),
+                    || verify_live_receiver(&radio, &receiver, 14_074_000, &cancel),
+                    || due,
+                );
+                assert_eq!(next, Some(due));
+                if stopping {
+                    assert!(result.unwrap().is_none());
+                } else {
+                    let error = result.unwrap_err();
+                    assert!(error.is::<crate::source::CaptureInvalidated>());
+                    assert_eq!(error.to_string(), CONTROL_ERROR);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_audio_reply_blocks_reuse_of_the_late_valid_reply() {
+        for body in [
+            vec![0x26, 0, 1, 0],
+            vec![0x26, 0, 1, 4, 1],
+            vec![0x26, 0, 1, 1, 0],
+            vec![0x26, 0, 0x55, 1, 1],
+            vec![0x25, 0, 0x0a, 0x40, 0x07, 0x14, 0],
+        ] {
+            let expected_queries = if body[0] == 0x26 { 1 } else { 2 };
+            let peer = AudioPeer {
+                malformed: Some(body),
+                ..AudioPeer::default()
+            };
+            let mut radio = Ic7760::new(peer, ADDRESS);
+            let mappings = [(ReceiverId(MAIN.into()), 0, 14_074_000)];
+            for _ in 0..2 {
+                let error = prepare_audio_receivers(&mut radio, &mappings).unwrap_err();
+                assert_eq!(error.to_string(), CONTROL_ERROR);
+                assert_eq!(radio.bus.transport.sent.len(), expected_queries);
+            }
+        }
     }
 
     #[test]

@@ -488,7 +488,22 @@ impl<T: Transport> Bus<T> {
         deadline: Instant,
         decode: impl FnOnce(&[u8]) -> Result<V>,
     ) -> Result<V> {
-        let frame = self.exchange(command, ExpectedReply::Data(command.to_vec()), deadline)?;
+        self.read_checked_if(command, deadline, || Ok(()), decode)
+    }
+
+    pub(super) fn read_checked_if<V>(
+        &mut self,
+        command: &[u8],
+        deadline: Instant,
+        before_send: impl FnOnce() -> Result<()>,
+        decode: impl FnOnce(&[u8]) -> Result<V>,
+    ) -> Result<V> {
+        let frame = self.exchange_if(
+            command,
+            ExpectedReply::Data(command.to_vec()),
+            deadline,
+            before_send,
+        )?;
         // CI-V has no transaction ID. After a malformed matching frame,
         // the actual answer could otherwise satisfy the next request.
         decode(&frame.body[command.len()..]).inspect_err(|_| self.session.invalidate())
