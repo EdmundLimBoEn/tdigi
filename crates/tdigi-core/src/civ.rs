@@ -32,16 +32,20 @@ pub struct Model {
 
 pub const MODELS: &[Model] = &[
     Model {
+        name: "IC-905",
+        default_address: Some(0xac),
+    },
+    Model {
         name: "IC-7760",
         default_address: Some(0xb2),
     },
     Model {
         name: "IC-7300",
-        default_address: None,
+        default_address: Some(0x94),
     },
     Model {
         name: "IC-7610",
-        default_address: None,
+        default_address: Some(0x98),
     },
     Model {
         name: "IC-705",
@@ -49,7 +53,7 @@ pub const MODELS: &[Model] = &[
     },
     Model {
         name: "IC-9700",
-        default_address: None,
+        default_address: Some(0xa2),
     },
 ];
 

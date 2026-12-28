@@ -38,13 +38,45 @@ const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("
 el("tx-arm").disabled = true;
 el("tx-arm").onclick = async () => {
   if (!state) return;
-  const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
+  const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode)
+    && (state.sessionRequested.source !== "openhpsdr" || slice.offsetHz === 0))?.mode;
   if (mode) await tx.arm(state.configRevision, state.sessionId, mode, () => window.confirm(TX_TEXT.licenceConfirmation));
+};
+
+const messageDialog = el("ic705-message");
+el("ic705-cancel").onclick = () => messageDialog.close("cancel");
+el("tx-send").onclick = () => {
+  const mode = state?.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
+  if (state?.effective?.readback !== "ic705" || !mode || !tx.armed) return;
+  const request = {expectedRevision:state.configRevision, expectedSessionId:state.sessionId,
+    expectedEpoch:tx.requestEpoch, expectedDialHz:state.effective.dialHz, mode};
+  el("ic705-prompt").textContent = mode + " standard message · " + mhz(state.effective.dialHz);
+  el("ic705-text").value = "";
+  messageDialog.returnValue = "";
+  messageDialog.onclose = () => {
+    if (messageDialog.returnValue === "send") void tx.sendRequest(request, el("ic705-text").value.trim());
+  };
+  messageDialog.showModal();
+  };
+
+el("openhpsdr-send").onsubmit = async event => {
+  event.preventDefault();
+  const plan = state?.sessionRequested;
+  const mode = plan?.slices.find(slice => ["FT8", "FT4"].includes(slice.mode) && slice.offsetHz === 0)?.mode;
+  if (plan?.source !== "openhpsdr" || !mode) return;
+  await tx.send(state.configRevision, state.sessionId, mode, el("openhpsdr-message").value.trim());
+  };
+
+el("tci-send").onclick = async () => {
+  if (!state?.effective?.tciTransmit || state.phase !== "running") return;
+  const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode))?.mode;
+  if (mode) await tx.send(state.configRevision, state.sessionId, mode, el("tci-message").value.trim());
 };
 
 async function pollTx() {
   if (perfEndpoint) perfEvents.txStatus++;
   await tx.refresh();
+  el("tx-send").hidden = !tx.armed || state?.effective?.readback !== "ic705";
   setTimeout(pollTx, tx.pollFast ? 500 : 2000);
 }
 void pollTx();
@@ -209,13 +241,17 @@ function render(snapshot) {
     button.setAttribute("aria-pressed", String(on));
   }
   updateStation();
+  const radio = state.sessionRequested;
+  const txMode = radio?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode) && slice.offsetHz === 0)?.mode;
+  el("openhpsdr-send").hidden = state.phase !== "running" || radio?.source !== "openhpsdr" || !txMode;
+  if (txMode) text("openhpsdr-submit", "Send " + txMode + " once");
   text("center", plan ? mhz(plan.centerHz) : "—");
   text("rate", plan ? formatRate(plan.rateHz) : "—");
   const gain = formatGain(selectedPlan?.gain);
   text("gain", effective?.gainDb == null ? gain : (selectedPlan?.gain === "auto" ? "Auto · " : "") + effective.gainDb + " dB");
-  const sourceNames = { usbIq: "Stereo IQ", usbAudio: "USB audio", file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760" };
+  const sourceNames = { openhpsdr: "OpenHPSDR", usbIq: "Stereo IQ", usbAudio: "USB audio", file: "File replay", rtlTcp: "rtl_tcp", soapy: "SoapySDR", webSdr: "KiwiSDR / Web-888", ic7760: "Icom IC-7760" };
   const sourceName = plan => plan?.source === "driver" ? plan.label : sourceNames[plan?.source];
-  const label = selectedPlan ? sourceName(selectedPlan) + (selectedPlan.source === "driver" ? "" : " · " + selectedPlan.label) : "Choose a source in Settings.";
+  const label = selectedPlan ? sourceName(selectedPlan) + (["driver", "openhpsdr"].includes(selectedPlan.source) ? "" : " · " + selectedPlan.label) : "Choose a source in Settings.";
   const next = state.phase !== "idle" && state.sessionId && requested && state.sessionRevision !== (state.planRevision ?? state.configRevision)
     ? " · Next: " + sourceName(requested) + " · " + mhz(requested.dialHz) : "";
   const shortDevice = selectedPlan?.label.split(" — ")[0].split(" · RX")[0];
@@ -230,7 +266,14 @@ function render(snapshot) {
   text("receiver-status", status.join(" · "));
   el("receiver-status").title = el("receiver-status").textContent;
   const isLive = plan && plan.source !== "file" && plan.live !== false;
-  if (effective?.readback === "rigctld") {
+  el("tci-tx").hidden = !effective?.tciTransmit || state.phase !== "running";
+  if (effective?.readback === "tci") {
+    text("config-label", "Following TCI receiver");
+  } else if (effective?.readback === "flrig") {
+    text("config-label", "Following flrig dial and mode");
+  } else if (["nativeCat","ic705"].includes(effective?.readback)) {
+    text("config-label", "Following the radio dial and mode");
+  } else if (effective?.readback === "rigctld") {
     text("config-label", "Following rigctld dial and mode");
   } else if (effective?.readback === "driver" && selectedPlan) {
     text("config-label", "Device readback shown above. Requested " + mhz(selectedPlan.centerHz) +

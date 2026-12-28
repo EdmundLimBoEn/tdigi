@@ -224,12 +224,14 @@ fn tx_arm(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 fn tx_send(
     app: AppHandle,
     controller: State<'_, Controller>,
     expected_revision: u64,
     expected_session_id: u64,
     expected_epoch: String,
+    expected_dial_hz: Option<u64>,
     mode: tdigi_core::decoder::Mode,
     message: String,
 ) -> Result<serde_json::Value, String> {
@@ -239,6 +241,13 @@ fn tx_send(
         let context = controller
             .transmit_context(expected_revision, expected_session_id, mode)
             .map_err(|error| error.message)?;
+        if matches!(
+            context.settings.transmit.ptt,
+            Some(tdigi_core::settings::TransmitPtt::Ic705)
+        ) && expected_dial_hz != Some(context.dial_hz)
+        {
+            return Err(tdigi_core::transmit::text::BAND_UNAVAILABLE.into());
+        }
         tx.queue(context, mode, &message, epoch).map_err(|error| {
             let text = error.to_string();
             if tdigi_core::transmit::text::is_transmit_message(&text) {
@@ -255,6 +264,7 @@ fn tx_send(
         expected_revision,
         expected_session_id,
         expected_epoch,
+        expected_dial_hz,
         mode,
         message,
     );
@@ -457,6 +467,36 @@ async fn select_source(
         with_tx_quiesced(&app, || {
             controller.select_source(expected_revision, selection)
         })
+    })
+    .await
+    .map_err(|e| CommandError::new("Worker", e, None))?
+}
+
+#[tauri::command]
+async fn tci_cat(
+    app: AppHandle,
+    controller: State<'_, Controller>,
+    session_id: u64,
+    frequency: Option<u64>,
+    modulation: Option<String>,
+) -> Result<(u64, String), CommandError> {
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "audio-output")]
+        let tx = app.try_state::<transmit_session::TxSession>();
+        #[cfg(feature = "audio-output")]
+        let _guard = tx.as_deref().map(receiver_start_guard).transpose()?;
+        #[cfg(feature = "audio-output")]
+        if tx.as_ref().is_some_and(|session| session.status().armed) {
+            return Err(CommandError::new(
+                "Transmit",
+                tdigi_core::transmit::text::BUSY,
+                None,
+            ));
+        }
+        #[cfg(not(feature = "audio-output"))]
+        let _ = app;
+        controller.tci_cat(session_id, frequency, modulation)
     })
     .await
     .map_err(|e| CommandError::new("Worker", e, None))?
@@ -1131,6 +1171,7 @@ fn main() {
             list_serial_ports,
             list_audio_inputs,
             select_source,
+            tci_cat,
             set_receiver,
             set_listen,
             set_scope_view,
