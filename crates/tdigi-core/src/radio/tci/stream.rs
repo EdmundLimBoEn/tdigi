@@ -204,7 +204,10 @@ impl IqSource for Input {
             };
         loop {
             let keyed = self.client.state.ptt == Some(true);
-            let data = self.client.event(cancel, end)?;
+            let data = match self.client.event(cancel, end) {
+                Err(error) if error.is::<crate::Cancelled>() => return Ok(ReadOutcome::End),
+                result => result?,
+            };
             let (hz, lower) = self.client.state.dial(self.stream)?;
             let changed = hz != self.info.rf_center_hz || lower != self.lower;
             if changed || keyed != (self.client.state.ptt == Some(true)) {
