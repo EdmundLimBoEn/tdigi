@@ -15,6 +15,7 @@ export const modes = [
 export const modeKey = mode => modes.find(item => item.name.toLowerCase() === mode.toLowerCase())?.key ?? "other";
 export const freq = hz => (hz / 1e6).toFixed(6);
 export const groupedFreq = hz => Math.round(hz).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+export const active = state => ["starting", "running", "stopping"].includes(state.phase);
 const editable = state => state.phase === "idle" || state.phase === "failed";
 export const sessionPlan = state => editable(state) || !state.sessionId ? state.requested : state.sessionRequested;
 export const displayPlan = state => editable(state) ? state.requested : state.effective ?? sessionPlan(state);
@@ -46,6 +47,13 @@ export const configuredSlices = state => slicesOf(state, "slices");
 export const plannedSlices = state => slicesOf(state, "plannedSlices");
 
 export const bandFor = (bands, hz) => bands.find(band => hz >= band.lowHz && hz <= band.highHz);
+
+export function canSelectBand(state) {
+  const plan = state?.requested;
+  if (!plan || plan.source === "file" || plan.live === false) return false;
+  if (state.phase === "running" && state.listen?.tuningCapability === "fixed") return false;
+  return !active(state) || Object.keys(state.kiwiSlices ?? {}).length === 0;
+}
 
 export function awardQuery(record, bands) {
   const ownBand = record.band;
