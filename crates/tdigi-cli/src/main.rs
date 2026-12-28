@@ -34,6 +34,7 @@ mod receiver_status;
 mod replay_wav;
 mod slice_status;
 mod spectrum;
+mod text_lines;
 mod waterfall;
 
 #[derive(Parser)]
@@ -212,6 +213,9 @@ struct Common {
 
 #[derive(Args)]
 struct Replay {
+    /// Group CW, RTTY, PSK31 and Olivia text into lines per slice
+    #[arg(long)]
+    text_lines: bool,
     #[command(flatten)]
     common: Common,
     #[arg(long)]
@@ -1093,6 +1097,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         text
     };
     let mut receiver = None;
+    let group_text = matches!(&command, M1::Replay(args) if args.text_lines);
     let mut replay_offset = None;
     let jt9 = decoder.jt9().to_owned();
     let (mut config, live, show_plan) = match command {
@@ -1106,6 +1111,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
                 SessionOutput {
                     console,
                     udp,
+                    group_text,
                     live: false,
                     show_status,
                     labels,
@@ -1474,6 +1480,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
             console,
             udp,
             live,
+            group_text,
             labels: receiver_status::Labels::new(&config.slices, show_receiver),
             show_status,
             reporting,
@@ -1487,6 +1494,7 @@ struct SessionOutput<'a> {
     udp: Option<tdigi_core::wsjt_udp::broadcast::Config>,
     live: bool,
     show_status: bool,
+    group_text: bool,
     labels: receiver_status::Labels,
     reporting: Option<psk_reporter::Reporting>,
 }
@@ -1503,6 +1511,7 @@ fn run_session(
         udp,
         live,
         show_status,
+        group_text,
         labels,
         reporting,
     } = output;
@@ -1514,6 +1523,7 @@ fn run_session(
             let progress = session.progress();
             use tdigi_core::session::SessionEvent;
             let output = wsjtx::start(udp, live);
+            let mut lines = text_lines::Output::new(group_text, |line| decoded.line(line));
             let result = psk_reporter::run(session, reporting, cancel, |event| {
                 output.on_event(event);
                 if let SessionEvent::BandRetuned(outcome) = event {
@@ -1537,40 +1547,17 @@ fn run_session(
                                     decode.df_hz
                                 );
                             }
-                            decoded.line(format_args!("{decode}{}", suffix(decode)));
+                            lines.digital(format_args!("{decode}{}", suffix(decode)));
                         }
                         tdigi_core::session::ReceiveRecord::Text(record) => {
-                            decoded.line(format_args!(
-                                "{} {} {} {} {} Hz {}",
-                                record.event.utc,
-                                record.mode,
-                                record.slice,
-                                record.dial_hz,
-                                i64::from(record.event.audio_hz)
-                                    * if record.lower_sideband { -1 } else { 1 },
-                                record.event.text
-                            ))
+                            lines.text(record.clone())
                         }
-                        tdigi_core::session::ReceiveRecord::Cw(record) => {
-                            decoded.line(format_args!(
-                                "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
-                                record.event.utc,
-                                record.slice,
-                                record.dial_hz,
-                                if record.lower_sideband {
-                                    -record.event.tone_hz
-                                } else {
-                                    record.event.tone_hz
-                                },
-                                record.event.wpm,
-                                record.event.confidence,
-                                record.event.text
-                            ))
-                        }
+                        tdigi_core::session::ReceiveRecord::Cw(record) => lines.cw(record.clone()),
                     }
                 }
                 Ok(())
             });
+            lines.finish();
             let observed = progress.snapshot();
             let result = decoded.finish(wsjtx::finish(output, result));
             console.final_lines(|out| {
@@ -1914,6 +1901,24 @@ mod tests {
             kiwi_status_log(&status),
             "kiwi2 14030000 Hz: Reconnecting None"
         );
+    }
+
+    #[test]
+    fn text_lines_is_opt_in_and_replay_only() {
+        for enabled in [false, true] {
+            let mut args = vec!["tdigi", "m1", "replay", "--config", "test.yaml"];
+            if enabled {
+                args.push("--text-lines");
+            }
+            let Command::M1 {
+                command: M1::Replay(replay),
+            } = Cli::try_parse_from(args).unwrap().command
+            else {
+                panic!("expected replay")
+            };
+            assert_eq!(replay.text_lines, enabled);
+        }
+        assert!(Cli::try_parse_from(["tdigi", "m1", "live", "--text-lines"]).is_err());
     }
 
     #[test]
