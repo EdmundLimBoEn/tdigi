@@ -230,7 +230,8 @@ function render(snapshot) {
   text("dial", plan ? mhz(plan.dialHz) : "—");
   const preferences = drawer.preferences.snapshot;
   const bandPlan = preferences?.settings.receive_plan;
-  const selectedBand = bandPlan?.kind === "band" && preferences.revision === state.configRevision &&
+  const showingSavedDial = !effective || effective.dialHz === requested?.dialHz;
+  const selectedBand = showingSavedDial && bandPlan?.kind === "band" && preferences.revision === state.configRevision &&
       (!state.sessionId || state.sessionRevision === (state.planRevision ?? state.configRevision) || state.phase === "idle")
     ? bands.find(band=>band.meters===bandPlan.meters) : bandFor(bands, plan?.dialHz);
   if (!state.retuning && !commandPending) inFlightBand = null;
