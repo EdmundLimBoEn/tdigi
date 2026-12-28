@@ -106,12 +106,19 @@ export class Feed {
   render(records, state, force = false) {
     if (!state) return;
     this.renderCalls = (this.renderCalls ?? 0) + 1;
-    const slices = configuredSlices(state);
-    const planned = plannedSlices(state);
+    const ended = ["idle", "failed"].includes(state.phase);
+    const superseded = ended && state.sessionRevision !== (state.planRevision ?? state.configRevision);
+    // Dial tracking updates only the session plan. Keep its last band with the retained rows.
+    const last = state.sessionRequested;
+    const keepDial = ended && !superseded && state.sessionId && records.length && last?.live &&
+      last.source === state.requested?.source && last.centerHz !== state.requested?.centerHz;
+    const feedState = keepDial ? { ...state, requested: last } : state;
+    const slices = configuredSlices(feedState);
+    const planned = plannedSlices(feedState);
     const call = this.preferences && this.preferences.revision === state.configRevision ? this.preferences.settings.station.call : sessionPlan(state)?.stationCall;
     const rules = this.preferences?.settings.highlights;
     this.highlights.ingest(records, state.sessionId);
-    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.sliceStates, state.effective?.decoderPath, state.decodingPaused, state.retuning, state.sessionId, state.phase, state.configRevision, state.sessionRevision, this.preferences?.revision]);
+    const key = JSON.stringify([records.length, records.at(-1)?.sequence, slices, planned, call, state.sliceStates, state.effective?.decoderPath, state.decodingPaused, state.retuning, state.sessionId, state.phase, state.configRevision, state.sessionRevision, superseded, this.preferences?.revision]);
     if (!force && key === this.key) return;
     this.domRenders = (this.domRenders ?? 0) + 1;
     this.key = key;
@@ -126,7 +133,6 @@ export class Feed {
       for (const cell of panel.head.children ?? []) if (cell.className in columns) cell.hidden = !columns[cell.className];
       if (panel.pane.hidden) { panel.body.replaceChildren(document.createDocumentFragment()); continue; }
       const configured = slices.filter(slice => slice.key === mode);
-      const superseded = ["idle", "failed"].includes(state.phase) && state.sessionRevision !== (state.planRevision ?? state.configRevision);
       const retained = superseded ? [] : records.filter(record => modeKey(record.mode) === mode &&
         (sessionPlan(state)?.source === "file" || sessionPlan(state)?.live === false || !sessionPlan(state)?.source || configured.some(slice => slice.dialHz === record.dialHz)));
       const lines = continuous(mode) ? textLines(retained) : retained;
