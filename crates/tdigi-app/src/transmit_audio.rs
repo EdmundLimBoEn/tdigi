@@ -22,7 +22,6 @@ use tdigi_core::{
 struct Shared {
     playback: Playback,
     stopped: AtomicBool,
-    started: AtomicBool,
     drained: AtomicBool,
     failed: AtomicBool,
     drain_nanos: AtomicU64,
@@ -36,7 +35,6 @@ impl Shared {
         Ok(Self {
             playback: Playback::new(samples)?,
             stopped: AtomicBool::new(false),
-            started: AtomicBool::new(false),
             drained: AtomicBool::new(false),
             failed: AtomicBool::new(false),
             drain_nanos: AtomicU64::new(0),
@@ -77,7 +75,7 @@ impl TxAudioStop for Shared {
                 return Err("audio stop timed out".into());
             }
         }
-        if self.started.load(Ordering::Acquire) && !self.drained.load(Ordering::Acquire) {
+        if !self.playback.stopped_before_output() && !self.drained.load(Ordering::Acquire) {
             return Err("audio device buffer state is unknown".into());
         }
         Ok(())
@@ -147,7 +145,6 @@ impl TxAudioSink for CpalTxSink {
         {
             return Err("transmit audio is unavailable".into());
         }
-        self.shared.started.store(true, Ordering::Release);
         self.shared.playback.start()?;
         Ok(())
     }
@@ -308,6 +305,54 @@ mod playback_tests {
         settings.station.call = "K0EDL".into();
         controller.enable(&settings).unwrap();
         (radio, controller)
+    }
+
+    #[test]
+    fn retry_after_close_requires_drain_only_if_the_callback_took_waveform_audio() {
+        for frames in 0..=2 {
+            let (stop, _worker) = mpsc::channel();
+            let samples = vec![0.0, -0.5];
+            let shared = Arc::new(Shared::new(samples.clone(), stop).unwrap());
+            let mut sink = CpalTxSink {
+                original: samples.clone(),
+                shared: shared.clone(),
+            };
+            let mut buffer = [1.0; 4];
+            shared.playback.render(&mut buffer, 2).unwrap();
+            assert_eq!(buffer, [0.0; 4]);
+            let cancel = Cancel::new();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            sink.write_audio(&samples, &cancel, deadline).unwrap();
+            shared
+                .playback
+                .render(&mut buffer[..2 * frames], 2)
+                .unwrap();
+            if frames == 2 {
+                assert_eq!(buffer, [0.0, 0.0, -0.5, -0.5]);
+            }
+
+            let handle = sink.stop_handle();
+            assert_eq!(
+                handle.stop(Instant::now()).unwrap_err().to_string(),
+                "audio stop timed out"
+            );
+            shared.mark_closed();
+            for _ in 0..2 {
+                let result = handle.stop(deadline);
+                if frames == 0 {
+                    result.unwrap();
+                } else {
+                    assert_eq!(
+                        result.unwrap_err().to_string(),
+                        "audio device buffer state is unknown"
+                    );
+                }
+                assert!(sink.write_audio(&samples, &cancel, deadline).is_err());
+                buffer.fill(1.0);
+                shared.playback.render(&mut buffer, 2).unwrap();
+                assert_eq!(buffer, [0.0; 4]);
+            }
+        }
     }
 
     #[test]
@@ -507,7 +552,19 @@ mod tests {
         let cancel = Cancel::new();
         let deadline = Instant::now() + Duration::from_secs(3);
         sink.write_audio(&samples, &cancel, deadline).unwrap();
-        assert!(sink.stop_handle().stop(deadline).is_err());
+        while !sink.shared.playback.submitted() {
+            assert!(
+                Instant::now() < deadline,
+                "ALSA did not request the waveform"
+            );
+            thread::yield_now();
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                sink.stop_handle().stop(deadline).unwrap_err().to_string(),
+                "audio device buffer state is unknown"
+            );
+        }
         assert!(sink.write_audio(&samples, &cancel, deadline).is_err());
     }
 

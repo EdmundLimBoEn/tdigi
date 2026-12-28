@@ -6,9 +6,10 @@ use std::sync::{
 };
 
 const PREPARED: u8 = 0;
-const PLAYING: u8 = 1;
-const DRAINING: u8 = 2;
-const STOPPED: u8 = 3;
+const ARMED: u8 = 1;
+const PLAYING: u8 = 2;
+const DRAINING: u8 = 3;
+const STOPPED: u8 = 4;
 
 /// One audio callback consumes frames; control and stop may run on other threads.
 pub struct Playback {
@@ -35,14 +36,20 @@ impl Playback {
 
     pub fn start(&self) -> Result<()> {
         self.state
-            .compare_exchange(PREPARED, PLAYING, Ordering::AcqRel, Ordering::Acquire)
+            .compare_exchange(PREPARED, ARMED, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| "prepared audio cannot be started")?;
         Ok(())
     }
 
     /// Stop future callback output. Device-buffered frames still need a backend flush.
     pub fn stop(&self) {
-        self.state.store(STOPPED, Ordering::Release);
+        self.state.fetch_or(STOPPED, Ordering::AcqRel);
+    }
+
+    /// True only if Stop prevented the callback from taking even the first frame.
+    pub fn stopped_before_output(&self) -> bool {
+        let state = self.state.load(Ordering::Acquire);
+        state & STOPPED != 0 && matches!(state & !STOPPED, PREPARED | ARMED)
     }
 
     pub fn submitted(&self) -> bool {
@@ -57,14 +64,23 @@ impl Playback {
         }
         let mut position = self.position.load(Ordering::Relaxed);
         for frame in output.chunks_exact_mut(channels) {
-            let value =
-                if self.state.load(Ordering::Acquire) == PLAYING && position < self.samples.len() {
-                    let value = self.samples[position];
-                    position += 1;
-                    value
-                } else {
-                    0.0
-                };
+            // Claim the first frame before copying it. The position is published
+            // only at the end of the callback and cannot settle a race with Stop.
+            let playing = match self.state.load(Ordering::Acquire) {
+                PLAYING => true,
+                ARMED => self
+                    .state
+                    .compare_exchange(ARMED, PLAYING, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok(),
+                _ => false,
+            };
+            let value = if playing && position < self.samples.len() {
+                let value = self.samples[position];
+                position += 1;
+                value
+            } else {
+                0.0
+            };
             frame.fill(value);
         }
         self.position.store(position, Ordering::Release);
@@ -97,6 +113,30 @@ mod tests {
         assert_eq!(last, [0.75, 0.75, 0.0, 0.0]);
         assert!(playback.submitted());
         assert!(playback.start().is_err());
+    }
+
+    #[test]
+    fn stopping_before_the_first_frame_survives_late_callbacks_and_retries() {
+        for start in [false, true] {
+            let playback = Playback::new(vec![0.75]).unwrap();
+            let mut data = [1.0; 2];
+            playback.render(&mut data, 2).unwrap();
+            assert_eq!(data, [0.0; 2]);
+            if start {
+                playback.start().unwrap();
+                playback.render(&mut [], 2).unwrap();
+                assert!(playback.render(&mut [0.0], 2).is_err());
+            }
+            assert!(!playback.stopped_before_output());
+            for _ in 0..2 {
+                playback.stop();
+                assert!(playback.stopped_before_output());
+                assert!(playback.start().is_err());
+                data.fill(1.0);
+                playback.render(&mut data, 2).unwrap();
+                assert_eq!(data, [0.0; 2]);
+            }
+        }
     }
 
     #[test]
