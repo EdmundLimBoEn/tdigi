@@ -849,6 +849,52 @@ mod tests {
         assert!(write_before(&frame, deadline, "expired", |_, _| Ok(0)).is_err());
     }
 
+    // These two tests check reply ownership, not scheduler latency. Run the
+    // idle budget on the scripted clock, but keep all I/O on the real link.
+    struct Queued<T> {
+        wire: T,
+        drain_until: Option<Instant>,
+    }
+
+    impl<T: Transport> Queued<T> {
+        fn new(wire: T) -> Self {
+            Self {
+                wire,
+                drain_until: None,
+            }
+        }
+
+        fn wait_for(&mut self, bytes: usize) {
+            let until = Instant::now() + Duration::from_secs(3);
+            while self.wire.buffered_bytes().unwrap() < bytes {
+                assert!(Instant::now() < until, "pending CI-V frame did not arrive");
+                std::thread::yield_now();
+            }
+            // A simulated idle deadline cannot be used as a wall-clock I/O
+            // timeout. Bound the entire queued read by one command budget.
+            self.drain_until = Some(Instant::now() + Duration::from_secs(2));
+        }
+    }
+
+    impl<T: Transport> Transport for Queued<T> {
+        fn idle_clock(start: Instant) -> impl FnMut() -> Instant {
+            simulated_idle_clock(start)
+        }
+
+        fn buffered_bytes(&self) -> Result<usize> {
+            self.wire.buffered_bytes()
+        }
+
+        fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+            self.wire.read_byte(self.drain_until.unwrap_or(deadline))
+        }
+
+        fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+            self.drain_until = None;
+            self.wire.write_frame(bytes, deadline)
+        }
+    }
+
     #[test]
     fn queued_tcp_ack_cannot_confirm_the_next_command() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -856,7 +902,7 @@ mod tests {
         let tcp = TcpTransport::connect(listener.local_addr().unwrap(), timeout).unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         peer.set_read_timeout(Some(timeout)).unwrap();
-        let mut radio = Bus::new(tcp, 0xa4);
+        let mut radio = Bus::new(Queued::new(tcp), 0xa4);
         std::thread::scope(|scope| {
             let server = scope.spawn(|| {
                 let mut request = [0; 7];
@@ -873,9 +919,8 @@ mod tests {
                     .unwrap();
             });
             radio.set(&[6, 1]).unwrap();
-            // Observe the pending duplicate without consuming any of it.
-            radio.transport.0.set_read_timeout(Some(timeout)).unwrap();
-            assert_eq!(radio.transport.0.peek(&mut [0]).unwrap(), 1);
+            // Both the duplicate ACK and the following broadcast must be pending.
+            radio.transport.wait_for(6 + 7);
             let result = radio.set(&[0x0f, 1]);
             server.join().unwrap();
             assert_eq!(result.unwrap_err().to_string(), "CI-V command rejected");
@@ -892,14 +937,10 @@ mod tests {
         slave.set_exclusive(false).unwrap();
         peer.set_timeout(Duration::from_secs(3)).unwrap();
         let port = SerialTransport::open(&slave.name().unwrap(), 19_200).unwrap();
-        let mut radio = Bus::new(port, 0xb2);
+        let mut radio = Bus::new(Queued::new(port), 0xb2);
         peer.write_all(&[0xfe, 0xfe, 0xe0, 0xb2, 3, 0, 0x40, 7, 7, 0, 0xfd])
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while radio.transport.port.bytes_to_read().unwrap() == 0 {
-            assert!(Instant::now() < deadline);
-            std::thread::yield_now();
-        }
+        radio.transport.wait_for(11);
         std::thread::scope(|scope| {
             let server = scope.spawn(|| {
                 let mut request = [0; 6];
