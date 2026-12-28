@@ -2366,18 +2366,16 @@ receive_plan:
     #[test]
     #[cfg(unix)]
     fn hidden_kiwi_js8_keeps_the_dials_without_running_helpers() {
-        use std::{env, fs, os::unix::fs::PermissionsExt, process::Command};
+        use std::{env, process::Command};
         const MARKER: &str = "TDIGI_TEST_KIWI_JS8_PROBE";
         let Some(marker) = env::var_os(MARKER) else {
             // Helper qualification is cached for the lifetime of the process.
             let dir = tempfile::tempdir().unwrap();
             let helper = dir.path().join("unavailable");
-            fs::write(
+            crate::test_script::write(
                 &helper,
                 "#!/bin/sh\n: > \"$TDIGI_TEST_KIWI_JS8_PROBE\"\nexit 1\n",
-            )
-            .unwrap();
-            fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+            );
             let output = Command::new(env::current_exe().unwrap())
                 .args([
                     "--exact",
