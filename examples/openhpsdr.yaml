@@ -1,0 +1,19 @@
+version: 1
+swl: true
+source:
+  type: driver
+  driver: openhpsdr
+  rate: 48000
+  freq_hz: 14074000
+  settings:
+    endpoint: "192.168.1.20:1024"
+    protocol: 1
+    attenuation_db: 0
+    drive: 0
+receive_plan:
+  kind: explicit
+  slices:
+    - { name: ft8, mode: FT8, offset_hz: 0, decoder: jt9 }
+transmit:
+  enabled: false
+  ptt: { kind: openhpsdr }
