@@ -29,7 +29,13 @@ pub fn grid_position(grid: &str) -> Option<(f64, f64)> {
     Some((lat, lon))
 }
 
+/// Kilometres and initial course. The numeric API uses zero if the course is undefined.
 pub fn distance_bearing(from: (f64, f64), to: (f64, f64)) -> (u32, u16) {
+    let (km, bearing) = path_metrics(from, to);
+    (km, bearing.unwrap_or(0))
+}
+
+fn path_metrics(from: (f64, f64), to: (f64, f64)) -> (u32, Option<u16>) {
     let (lat1, lon1) = (from.0.to_radians(), from.1.to_radians());
     let (lat2, lon2) = (to.0.to_radians(), to.1.to_radians());
     let dlat = lat2 - lat1;
@@ -38,8 +44,11 @@ pub fn distance_bearing(from: (f64, f64), to: (f64, f64)) -> (u32, u16) {
     let distance = 6371.0088 * 2.0 * a.sqrt().atan2((1.0 - a).max(0.0).sqrt());
     let y = dlon.sin() * lat2.cos();
     let x = lat1.cos() * lat2.sin() - lat1.sin() * lat2.cos() * dlon.cos();
-    let bearing = y.atan2(x).to_degrees().rem_euclid(360.0);
-    (distance.round() as u32, bearing.round() as u16 % 360)
+    // At coincident or antipodal centres both tangent components vanish.
+    // Allow for trig roundoff here, well below even adjacent polar subsquares.
+    let bearing = (x.hypot(y) > 8.0 * f64::EPSILON)
+        .then(|| y.atan2(x).to_degrees().rem_euclid(360.0).round() as u16 % 360);
+    (distance.round() as u32, bearing)
 }
 
 pub fn for_call(
@@ -53,13 +62,13 @@ pub fn for_call(
     let destination = grid.and_then(grid_position);
     let approximate = destination.is_none();
     let destination = destination.or(Some((entity.latitude, entity.longitude)));
-    let metrics = own.zip(destination).map(|(a, b)| distance_bearing(a, b));
+    let metrics = own.zip(destination).map(|(a, b)| path_metrics(a, b));
     Some(DxInfo {
         call: call.to_ascii_uppercase(),
         entity: entity.name,
         prefix: entity.prefix,
         distance_km: metrics.map(|m| m.0),
-        bearing_deg: metrics.map(|m| m.1),
+        bearing_deg: metrics.and_then(|m| m.1),
         approximate,
     })
 }
@@ -104,6 +113,35 @@ mod tests {
         );
         assert!(actual.0.abs_diff(5393) <= 20, "{actual:?}");
         assert!(actual.1.abs_diff(52) <= 2, "{actual:?}");
+    }
+
+    #[test]
+    fn coincident_and_antipodal_centres_have_distance_but_no_unique_bearing() {
+        let c = CountryFile::bundled();
+        for (from, same, opposite) in [("FN31", "fn31", "OE38"), ("FN31pr", "fn31PR", "OE38pg")] {
+            let here = for_call(&c, "K1ABC", Some(same), from).unwrap();
+            assert_eq!((here.distance_km, here.bearing_deg), (Some(0), None));
+            assert!(!here.approximate);
+            let there = for_call(&c, "K1ABC", Some(opposite), from).unwrap();
+            assert_eq!((there.distance_km, there.bearing_deg), (Some(20_015), None));
+            assert!(!there.approximate);
+        }
+    }
+
+    #[test]
+    fn rounded_distance_cannot_decide_whether_a_bearing_exists() {
+        let c = CountryFile::bundled();
+        for (from, to, km, degrees) in [
+            ("FN31", "FN32", 111, 0),
+            ("AA00aa", "AA00ba", 0, 90),
+            ("AA00aa", "JR09bx", 20_015, 270),
+        ] {
+            let info = for_call(&c, "K1ABC", Some(to), from).unwrap();
+            assert_eq!(
+                (info.distance_km, info.bearing_deg),
+                (Some(km), Some(degrees))
+            );
+        }
     }
 
     #[test]
