@@ -119,19 +119,21 @@ pub fn parse_records(input: &str, countries: &CountryFile) -> crate::Result<Vec<
             continue;
         }
         let mut parts = tag.split(':');
-        let name = parts.next().unwrap_or("").trim().to_ascii_uppercase();
+        let raw_name = parts.next().unwrap_or("");
+        let name = raw_name.trim().to_ascii_uppercase();
         let length = parts.next().ok_or("invalid ADIF field")?.parse::<usize>()?;
+        let field_type = parts.next();
         if name.is_empty()
-            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            || parts.clone().count() > 1
+            || !valid_field_name(raw_name, &name)
+            || parts.next().is_some()
             || length > remaining.len()
             || !remaining.is_char_boundary(length)
         {
             return Err("invalid ADIF field".into());
         }
         let (value, rest) = remaining.split_at(length);
-        if name == "SWL"
-            && (fields.contains_key(&name) || !matches!(value, "" | "Y" | "y" | "N" | "n"))
+        if !valid_line_breaks(value, field_type)
+            || (name == "SWL" && !matches!(value, "" | "Y" | "y" | "N" | "n"))
         {
             return Err("invalid ADIF field".into());
         }
@@ -162,6 +164,32 @@ pub(crate) fn extended_submode_parent(mode: &str) -> Option<&'static str> {
         "VARA HF" | "VARA SATELLITE" | "VARA FM 1200" | "VARA FM 9600" => Some("DYNAMIC"),
         _ => None,
     }
+}
+
+fn valid_field_name(raw: &str, name: &str) -> bool {
+    // Keep accepting whitespace around ordinary tags.
+    if !name.starts_with("APP_") && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+        return true;
+    }
+    // ADIF IV.A.4–5 allow spaces and punctuation inside custom field names.
+    raw.trim() == raw
+        && raw.bytes().all(|c| {
+            matches!(c, b' '..=b'~') && !matches!(c, b',' | b':' | b'<' | b'>' | b'{' | b'}')
+        })
+}
+
+fn valid_line_breaks(value: &str, field_type: Option<&str>) -> bool {
+    // Even multiline fields can omit their type indicator.
+    let multiline = matches!(field_type, None | Some("M" | "m"));
+    // A lone newline after CRLF conversion can leave a stale byte length
+    // that consumes the '<' of the following field.
+    let mut bytes = value.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'\n' || (byte == b'\r' && (!multiline || bytes.next() != Some(b'\n'))) {
+            return false;
+        }
+    }
+    true
 }
 
 fn to_qso(fields: &HashMap<String, String>, countries: &CountryFile) -> crate::Result<Qso> {
@@ -403,6 +431,76 @@ mod tests {
         ] {
             let input = format!("{valid}{prefix}{invalid}<QSL_RCVD:1>Y<EOR>");
             assert!(parse_records(&input, &countries).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn multiline_values_cannot_consume_the_next_contact_field() {
+        let countries = CountryFile::bundled();
+        let contact = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8";
+        for tag in [
+            "APP_LOG_RX-NOTE:4:M",
+            "APP_LOG_RX-NOTE:4",
+            "APP_LOG_RXNOTE:4",
+            "My Notes:4:m",
+            "RXNOTE:4:M",
+            "RXNOTE:4",
+            "NOTES:4",
+        ] {
+            let input = format!(
+                "Log <USERDEF1:6:M>RXNOTE<EOH>{contact}<{tag}>A\r\nB<DXCC:3>381<QSL_RCVD:1>Y<EOR>"
+            );
+            let entries = parse(&input, &countries).unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].dxcc, Some(381));
+            assert!(entries[0].confirmed);
+            // Converting the file to Unix newlines leaves the length at four.
+            for shortened in ["\n", "\r"] {
+                let result = parse(&input.replace("\r\n", shortened), &countries);
+                assert!(result.is_err(), "{tag}: {result:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_single_line_custom_value_cannot_hide_an_award_field() {
+        let countries = CountryFile::bundled();
+        let contact = "<CALL:4>W1AW<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8";
+        let tail = "<APP_QRZLOG_LOGID:3>123<EOR>";
+        for kind in ["S", "s", "I", "N", "B"] {
+            let damaged = format!("{contact}<APP_LOG_RX-NOTE:16:{kind}>ABC\r\n<DXCC:3>381{tail}");
+            let result = parse_records(&damaged, &countries);
+            assert!(result.is_err(), "{kind}: {result:?}");
+        }
+        // The same bytes can legally contain a literal tag in a multiline value.
+        for kind in [":M", ":m", ""] {
+            let valid =
+                format!("{contact}<APP_LOG_RX-NOTE:16{kind}>ABC\r\n<DXCC:3>381<DXCC:3>339{tail}");
+            let rows = parse_records(&valid, &countries).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].qso.dxcc, Some(339));
+            assert_eq!(rows[0].qrz_log_id, Some(123));
+        }
+    }
+
+    #[test]
+    fn custom_fields_with_punctuation_do_not_break_record_boundaries() {
+        let countries = CountryFile::bundled();
+        let contact = "<QSO_DATE:8>20261209<TIME_ON:4>1234<BAND:3>20m<MODE:3>FT8";
+        let input = format!(
+            "Log <USERDEF1:9:S>My RX 2.0<EOH>\
+             <CALL:4>W1AW<APP_MONOLOG_RX-NOTE:5:S><EOR>{contact}<EOR>\
+             <CALL:6>9V1ABC<My RX 2.0:5:S><EOH>{contact}<APP_QRZLOG_LOGID:3>123<EOR>"
+        );
+        let rows = parse_records(&input, &countries).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].qso.call, "W1AW");
+        assert_eq!(rows[0].qrz_log_id, None);
+        assert_eq!(rows[1].qso.call, "9V1ABC");
+        assert_eq!(rows[1].qrz_log_id, Some(123));
+
+        for invalid in ["RX,NOTE", "RX{NOTE}", "RX<NOTE", "RX\nNOTE", "RX\0NOTE"] {
+            assert!(parse(&input.replace("RX-NOTE", invalid), &countries).is_err());
         }
     }
 
