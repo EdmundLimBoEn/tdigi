@@ -76,6 +76,24 @@ pub struct CaptureChannel {
 }
 
 impl CaptureChannel {
+    pub(crate) fn discard_pending(&self) -> u64 {
+        self.received
+            .try_iter()
+            .take(32)
+            .map(|b| b.samples.len() as u64)
+            .sum()
+    }
+
+    pub(crate) fn discard_samples(&self, mut count: u64) -> Result<()> {
+        while count > 0 {
+            let block = self.received.recv_timeout(Duration::from_millis(100))?;
+            count = count
+                .checked_sub(block.samples.len() as u64)
+                .ok_or(CAPTURE_ERROR)?;
+        }
+        Ok(())
+    }
+
     pub fn started_utc(&self) -> time::OffsetDateTime {
         self.started_utc
     }
@@ -163,6 +181,14 @@ impl AudioSource for CaptureChannel {
 
 /// The selected indices are explicit: no radio-specific L/R mapping is assumed.
 pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<CaptureChannel>> {
+    open_at_rate(device_id, channels, None)
+}
+
+pub(crate) fn open_at_rate(
+    device_id: String,
+    channels: Vec<usize>,
+    requested: Option<(u32, usize)>,
+) -> Result<Vec<CaptureChannel>> {
     if channels.is_empty()
         || channels.iter().copied().collect::<HashSet<_>>().len() != channels.len()
     {
@@ -181,8 +207,8 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
     let (stop_tx, stop_rx) = mpsc::channel();
     let worker = thread::Builder::new()
         .name("receiver-audio-input".into())
-        .spawn(
-            move || match start_input(&device_id, channels, senders, worker_failed) {
+        .spawn(move || {
+            match start_input(&device_id, channels, senders, worker_failed, requested) {
                 Ok((rate, started_utc, stream)) => {
                     if ready_tx.send(Ok((rate, started_utc))).is_ok() {
                         let _ = stop_rx.recv();
@@ -192,8 +218,8 @@ pub fn open_channels(device_id: String, channels: Vec<usize>) -> Result<Vec<Capt
                 Err(error) => {
                     let _ = ready_tx.send(Err(error));
                 }
-            },
-        )?;
+            }
+        })?;
     let (rate, started_utc) = ready_rx.recv_timeout(Duration::from_secs(5))??;
     let owner = Arc::new(CaptureOwner {
         stop: stop_tx,
@@ -216,19 +242,59 @@ fn start_input(
     channels: Vec<usize>,
     senders: Vec<mpsc::SyncSender<AudioBlock>>,
     failed: Arc<AtomicBool>,
+    requested: Option<(u32, usize)>,
 ) -> Result<(u32, time::OffsetDateTime, cpal::Stream)> {
     let device = input_device(device_id)?;
-    let config = device.default_input_config()?;
+    let config = if let Some((rate, needed)) = requested {
+        device
+            .supported_input_configs()?
+            .filter(|range| usize::from(range.channels()) >= needed)
+            .filter_map(|range| range.try_with_sample_rate(rate))
+            .max_by_key(|config| {
+                let format = config.sample_format();
+                (
+                    usize::from(config.channels()) == needed,
+                    format.bits_per_sample().min(32),
+                    format.is_float(),
+                )
+            })
+            .ok_or_else(|| {
+                format!(
+                    "Input needs {needed} channel(s) at {rate} Hz. Choose another rate or device."
+                )
+            })?
+    } else {
+        device.default_input_config()?
+    };
     let count = usize::from(config.channels());
     if channels.iter().any(|&channel| channel >= count) {
         return Err(CHANNEL_ERROR.into());
     }
     let rate = config.sample_rate();
-    let stream_config = config.config();
+    let mut stream_config = config.config();
+    if requested.is_some()
+        && let cpal::SupportedBufferSize::Range { min, max } = *config.buffer_size()
+    {
+        stream_config.buffer_size = cpal::BufferSize::Fixed((rate / 100).clamp(min, max));
+    }
+    macro_rules! build {
+        ($ty:ty) => {
+            build::<$ty>(&device, &stream_config, channels, senders, failed)?
+        };
+    }
     let stream = match config.sample_format() {
-        SampleFormat::F32 => build::<f32>(&device, &stream_config, channels, senders, failed)?,
-        SampleFormat::I16 => build::<i16>(&device, &stream_config, channels, senders, failed)?,
-        SampleFormat::U16 => build::<u16>(&device, &stream_config, channels, senders, failed)?,
+        SampleFormat::F32 => build!(f32),
+        SampleFormat::F64 => build!(f64),
+        SampleFormat::I8 => build!(i8),
+        SampleFormat::I16 => build!(i16),
+        SampleFormat::I24 => build!(cpal::I24),
+        SampleFormat::I32 => build!(i32),
+        SampleFormat::I64 => build!(i64),
+        SampleFormat::U8 => build!(u8),
+        SampleFormat::U16 => build!(u16),
+        SampleFormat::U24 => build!(cpal::U24),
+        SampleFormat::U32 => build!(u32),
+        SampleFormat::U64 => build!(u64),
         _ => return Err("Unsupported audio format. Choose another input.".into()),
     };
     let started_utc = time::OffsetDateTime::now_utc();
@@ -263,7 +329,7 @@ where
     )?)
 }
 
-fn dispatch<T: Copy>(
+pub(crate) fn dispatch<T: Copy>(
     data: &[T],
     count: usize,
     channels: &[usize],

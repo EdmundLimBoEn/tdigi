@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.15)
+project(TdigiSoapyFixture LANGUAGES CXX)
+find_package(SoapySDR CONFIG REQUIRED)
+add_library(fixtureSupport MODULE ../../crates/tdigi-cli/tests/soapy/fixture.cpp)
+target_compile_features(fixtureSupport PRIVATE cxx_std_17)
+target_link_libraries(fixtureSupport PRIVATE SoapySDR)
+install(TARGETS fixtureSupport LIBRARY DESTINATION modules)
