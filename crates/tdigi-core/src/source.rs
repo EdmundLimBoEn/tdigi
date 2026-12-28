@@ -137,6 +137,10 @@ pub trait IqSource: Send {
     fn poll_dial(&mut self) -> Result<Option<RetuneOutcome>> {
         Ok(None)
     }
+    /// Asynchronous producers can lose capture before the next read returns.
+    fn capture_losses(&self) -> Vec<crate::CaptureLoss> {
+        Vec::new()
+    }
     fn ptt_provider(&self) -> Option<Arc<dyn crate::radio::interfaces::PttProvider>> {
         None
     }

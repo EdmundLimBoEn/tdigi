@@ -948,9 +948,47 @@ impl CaptureGate {
     }
 }
 
+/// Tracks continuous capture with at least one active slice, independently of event delivery.
+#[derive(Clone, Default)]
+pub struct CaptureWatch(Arc<Mutex<Option<Cancel>>>);
+
+impl CaptureWatch {
+    /// A fresh child of the current segment. Recovery never revives an old child.
+    pub fn current(&self) -> Option<Cancel> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|cancel| !cancel.is_cancelled())
+            .map(Cancel::child)
+    }
+
+    fn begin(
+        &self,
+        parent: &Cancel,
+        decoding: bool,
+        losses: Vec<crate::CaptureLoss>,
+    ) -> CaptureSegment {
+        // A driver can fail while this thread is blocked in a read or a dial
+        // check. Revoke transmit permission without cancelling error delivery.
+        let cancel = parent.child_with_capture_losses(losses);
+        *self.0.lock().unwrap() = decoding.then(|| cancel.clone());
+        CaptureSegment(cancel)
+    }
+}
+
+struct CaptureSegment(Cancel);
+
+impl Drop for CaptureSegment {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
 /// A single-use decoding session. Running it consumes the source and DSP state.
 pub struct Session {
     progress: Arc<SessionProgress>,
+    pub(crate) capture: CaptureWatch,
     source: Box<dyn IqSource>,
     jt9: std::path::PathBuf,
     depth: Depth,
@@ -1023,6 +1061,7 @@ impl Session {
         Ok(Self {
             progress,
             configs,
+            capture: CaptureWatch::default(),
             source,
             jt9: jt9.into(),
             depth,
@@ -1095,6 +1134,10 @@ impl Session {
     /// May be polled while capture or decoding is in flight, and after failure.
     pub fn progress(&self) -> Arc<SessionProgress> {
         Arc::clone(&self.progress)
+    }
+
+    pub fn capture_watch(&self) -> CaptureWatch {
+        self.capture.clone()
     }
 
     pub fn run(self, cancel: &Cancel, consume: impl FnMut(Decode)) -> Result<SessionStats> {
@@ -1192,6 +1235,7 @@ impl Session {
         });
         let Self {
             progress,
+            capture: capture_watch,
             mut source,
             mut configs,
             jt9,
@@ -1231,6 +1275,7 @@ impl Session {
                         slices,
                         (&jt9, depth, &configs),
                         cancel,
+                        &capture_watch,
                         &capture_tx,
                         &mut observer,
                         &mut monitor,
@@ -1315,6 +1360,7 @@ impl Session {
         slices: Vec<(SliceCapture, Option<SlotBackend>)>,
         (jt9, depth, configs): (&Path, Depth, &[Slice]),
         cancel: &Cancel,
+        capture: &CaptureWatch,
         capture_tx: &EventSender<'_>,
         observer: &mut Option<&mut SpectrumObserver<'_>>,
         monitor: &mut Option<monitor::Runtime>,
@@ -1440,7 +1486,7 @@ impl Session {
                 };
                 let initial_start = source.info().start_utc;
                 let mut reanchor = false;
-                let mut capturing = false;
+                let mut segment = None;
                 let mut segment_first = 0;
                 let external = loop {
                     if cancel.is_cancelled() {
@@ -1496,6 +1542,7 @@ impl Session {
                                     .send(SessionEvent::BandRetuneRejected(error.to_string()))?;
                             }
                             Ok(prepared) => {
+                                drop(segment);
                                 runtime.begin_band(request.center_hz, capture_tx)?;
                                 for (slice, queue) in slices.iter_mut().zip(&queues) {
                                     slice.rf_epoch = runtime.state.rf_epoch;
@@ -1516,13 +1563,15 @@ impl Session {
                             }
                         }
                     }
-                    let finish_slots = capturing
+                    let finish_slots = segment.is_some()
                         && monitor
                             .as_ref()
                             .is_some_and(|monitor| monitor.state.centre_verified);
                     if let Some(monitor) = monitor.as_mut()
                         && let Some(provenance) =
-                            monitor.commands(source, &footprints, cancel, capture_tx, |epoch| {
+                            monitor.commands(source, &footprints, cancel, capture_tx, |vfo| {
+                                segment = None;
+                                vfo.gap(capture_tx)?;
                                 for (slice, queue) in slices.iter_mut().zip(&queues) {
                                     // Queue the last complete slot under the old RF epoch before
                                     // notify_gap lets JS8 flush the segment, even if tuning fails.
@@ -1531,7 +1580,7 @@ impl Session {
                                             queue, live, cancel, progress, capture_tx,
                                         )?;
                                     }
-                                    slice.rf_epoch = epoch;
+                                    slice.rf_epoch = vfo.state.rf_epoch;
                                     slice.notify_gap(queue, capture_tx)?;
                                 }
                                 Ok(())
@@ -1553,7 +1602,6 @@ impl Session {
                             };
                         }
                         reanchor = true;
-                        capturing = false;
                     }
                     let read = source.read_next(cancel);
                     if let Some(runtime) = monitor.as_ref()
@@ -1575,7 +1623,7 @@ impl Session {
                         }
                     };
                     if matches!(outcome, ReadOutcome::Gap { .. } | ReadOutcome::End)
-                        && capturing
+                        && segment.take().is_some()
                         && !cancel.is_cancelled()
                     {
                         // A slot or character can end inside the USB filter's delay.
@@ -1615,7 +1663,8 @@ impl Session {
                                     break Some(outcome);
                                 }
                             }
-                            if reanchor || (!capturing && source.info().start_utc != initial_start)
+                            if reanchor
+                                || (segment.is_none() && source.info().start_utc != initial_start)
                             {
                                 let info = source.info();
                                 for slice in &mut slices {
@@ -1627,11 +1676,13 @@ impl Session {
                                 segment_first = block.first_index;
                                 reanchor = false;
                             }
-                            if !capturing {
+                            if segment.is_none() && !block.samples.is_empty() {
+                                let decoding = slices.iter().any(|slice| slice.paused.is_none());
+                                segment =
+                                    Some(capture.begin(cancel, decoding, source.capture_losses()));
                                 for slice in &slices {
                                     capture_tx.send(slice.state(SlicePhase::Capturing))?;
                                 }
-                                capturing = true;
                             }
                             block.first_index = block
                                 .first_index
@@ -1668,7 +1719,6 @@ impl Session {
                             missing_samples,
                         } => {
                             reanchor = true;
-                            capturing = false;
                             if let Some(monitor) = monitor.as_mut() {
                                 monitor.gap(capture_tx)?;
                                 for slice in &mut slices {
@@ -1701,7 +1751,9 @@ impl Session {
                     }
                 };
                 if let Some(outcome) = external {
-                    if capturing && monitor.as_ref().is_none_or(|m| m.state.centre_verified) {
+                    if segment.take().is_some()
+                        && monitor.as_ref().is_none_or(|m| m.state.centre_verified)
+                    {
                         for (slice, queue) in slices.iter_mut().zip(&queues) {
                             slice.finish_slot(queue, live, cancel, progress, capture_tx)?;
                         }

@@ -2,7 +2,7 @@
 //! pp. 2–5, 14–16 and 22–25:
 //! <https://www.icomeurope.com/wp-content/uploads/2025/01/IC-7760_ENG_CI-V_0.pdf>.
 use crate::{
-    Result,
+    Cancel, Result,
     civ::{self, ExpectedReply, Frame},
     radio::icom::{Bus, decode_level, encode_level},
     radio::interfaces::{
@@ -88,6 +88,9 @@ impl crate::source::IqSource for RadioAudioSource {
     }
     fn is_audio(&self) -> bool {
         true
+    }
+    fn capture_losses(&self) -> Vec<crate::CaptureLoss> {
+        self.audio.capture_losses()
     }
     fn ptt_provider(&self) -> Option<Arc<dyn PttProvider>> {
         Some(Arc::new(Ic7760PttProvider {
@@ -667,8 +670,13 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
     }
 
     fn key(&self, permit: PttPermit, deadline: Instant) -> Result<()> {
+        self.key_with_cancel(permit, deadline, &Cancel::new())
+    }
+
+    fn key_with_cancel(&self, permit: PttPermit, deadline: Instant, cancel: &Cancel) -> Result<()> {
         let mut radio = self.lock_before(deadline)?;
-        if permit.controller_id != self.inner.id
+        if cancel.is_cancelled()
+            || permit.controller_id != self.inner.id
             || permit.generation != self.inner.generation.load(Ordering::SeqCst)
         {
             return Err("PTT permit invalidated".into());
@@ -691,9 +699,11 @@ impl<T: PttTransport> PttControl for PttHandle<T> {
         radio
             .bus
             .set_before(&[0x1a, 0x05, 0x00, 0x56, 0x01], deadline)?;
-        // Stop can invalidate the permit while the bus is draining input.
+        // Stop or capture loss can occur while the bus is draining input.
         let before_key = || -> Result<()> {
-            if permit.generation != self.inner.generation.load(Ordering::SeqCst) {
+            if cancel.is_cancelled()
+                || permit.generation != self.inner.generation.load(Ordering::SeqCst)
+            {
                 return Err("PTT permit invalidated".into());
             }
             self.inner.known_released.store(false, Ordering::Release);

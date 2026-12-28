@@ -124,6 +124,7 @@ impl Shared {
 pub struct Controller {
     shared: Arc<Shared>,
     watchdog: Duration,
+    parent_cancel: Option<Cancel>,
 }
 
 impl Controller {
@@ -141,7 +142,13 @@ impl Controller {
                 gate: Mutex::new(Gate::default()),
             }),
             watchdog,
+            parent_cancel: None,
         })
+    }
+
+    pub fn with_parent_cancel(mut self, cancel: Cancel) -> Self {
+        self.parent_cancel = Some(cancel);
+        self
     }
 
     pub fn state(&self) -> State {
@@ -233,22 +240,25 @@ impl Controller {
             return Err("invalid transmit waveform or timing".into());
         }
         let audio_stop = sink.stop_handle();
-        let (permit, cancel) = {
+        let cancel = self
+            .parent_cancel
+            .as_ref()
+            .map_or_else(Cancel::new, Cancel::child);
+        let permit = {
             let mut gate = self.shared.lock();
-            if gate.ready_generation() != Some(id) {
+            if gate.ready_generation() != Some(id) || cancel.is_cancelled() {
                 return Err("transmit cancelled".into());
             }
             let permit = self.shared.ptt.prepare_key()?;
             gate.machine
                 .transition(Event::Schedule)
                 .map_err(|_| "invalid transmit schedule")?;
-            let cancel = Cancel::new();
             gate.active = Some(Active {
                 id,
                 cancel: cancel.clone(),
             });
             gate.pending_audio = Some(audio_stop);
-            (permit, cancel)
+            permit
         };
         let mut guard = TxGuard {
             shared: self.shared.clone(),
@@ -281,9 +291,14 @@ impl Controller {
             }
         });
         let result = (|| -> Result<()> {
-            self.shared
-                .ptt
-                .key(permit, deadline.min(Instant::now() + RELEASE_TIMEOUT))?;
+            if cancel.is_cancelled() {
+                return Err("transmit cancelled".into());
+            }
+            self.shared.ptt.key_with_cancel(
+                permit,
+                deadline.min(Instant::now() + RELEASE_TIMEOUT),
+                &cancel,
+            )?;
             {
                 let mut gate = self.shared.lock();
                 if !gate.active.as_ref().is_some_and(|active| active.id == id) {
@@ -1153,6 +1168,236 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn capture_loss_during_the_ptt_timer_write_never_keys_the_radio() {
+        use crate::radio::ic7760::{
+            ADDRESS, Ic7760, PttHandle, PttTransport, Transport, simulator::Simulator,
+        };
+
+        struct LossDuringSetup {
+            simulator: Simulator,
+            capture: Cancel,
+            writes: mpsc::Sender<(PttKind, bool)>,
+            cancel_in_drain: bool,
+            timer_written: bool,
+        }
+
+        impl Transport for LossDuringSetup {
+            fn idle_clock(start: Instant) -> impl FnMut() -> Instant {
+                Simulator::idle_clock(start)
+            }
+
+            fn buffered_bytes(&self) -> Result<usize> {
+                if self.cancel_in_drain && self.timer_written {
+                    self.capture.cancel();
+                }
+                self.simulator.buffered_bytes()
+            }
+
+            fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
+                match bytes.get(4..) {
+                    // The first timer write enables PTT. The next one precedes TX.
+                    Some([0x1a, 5, 0, 0x56, 1, 0xfd]) if self.simulator.timeout_setting() == 1 => {
+                        self.timer_written = true;
+                        if !self.cancel_in_drain {
+                            self.capture.cancel();
+                        }
+                    }
+                    Some([0x1c, 0, on, 0xfd]) => self.writes.send((PttKind::Cat, *on != 0))?,
+                    _ => {}
+                }
+                self.simulator.write_frame(bytes, deadline)
+            }
+
+            fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+                self.simulator.read_byte(deadline)
+            }
+        }
+
+        impl PttTransport for LossDuringSetup {
+            fn set_line(&mut self, kind: PttKind, enabled: bool) -> Result<()> {
+                self.writes.send((kind, enabled))?;
+                self.simulator.set_line(kind, enabled)
+            }
+        }
+
+        for (kind, cancel_in_drain) in [
+            (PttKind::Cat, false),
+            (PttKind::SerialDtr, false),
+            (PttKind::SerialRts, false),
+            (PttKind::Cat, true),
+        ] {
+            let (writes, seen) = mpsc::channel();
+            let capture = Cancel::new();
+            let peer = LossDuringSetup {
+                simulator: Simulator::default(),
+                capture: capture.clone(),
+                writes,
+                cancel_in_drain,
+                timer_written: false,
+            };
+            let ptt = PttHandle::enable(Ic7760::new(peer, ADDRESS), kind).unwrap();
+            let controller = Controller::new(Arc::new(ptt), Duration::from_secs(2))
+                .unwrap()
+                .with_parent_cancel(capture.child());
+            controller.enable(&enabled_settings()).unwrap();
+            assert_eq!(seen.try_recv().unwrap(), (kind, false));
+            assert!(!capture.is_cancelled());
+
+            let audio = LoopbackTx::default();
+            let mut sink = audio.audio_sink(12_000).unwrap();
+            assert!(controller.transmit_on_time(&mut sink, &[0.2; 120]).is_err());
+            assert!(capture.is_cancelled());
+            assert_eq!(seen.try_iter().collect::<Vec<_>>(), [(kind, false)]);
+            assert!(audio.captured_audio().unwrap().is_empty());
+            controller.stop().unwrap();
+            assert_eq!(seen.try_iter().collect::<Vec<_>>(), [(kind, false)]);
+        }
+    }
+
+    #[test]
+    fn revoked_capture_during_rigctld_preflight_sends_only_off() {
+        use crate::transmit::rigctld::RigctldPtt;
+        use std::{
+            io::{self, BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+
+        let checks = ["+s\n", "+f\n", "+u XIT\n", "+z\n"];
+        for (last, stop_after) in checks.into_iter().enumerate() {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let address = listener.local_addr().unwrap();
+            let capture = Cancel::new();
+            let parent = capture.child();
+            let server = thread::spawn(move || {
+                let mut seen = Vec::new();
+                let until = Instant::now() + Duration::from_secs(5);
+                // Initial OFF, guarded key attempt, failure cleanup and controller drop.
+                for _ in 0..4 {
+                    let socket = loop {
+                        match listener.accept() {
+                            Ok((socket, _)) => break socket,
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                                assert!(Instant::now() < until, "missing command after {seen:?}");
+                                thread::sleep(Duration::from_millis(1));
+                            }
+                            Err(e) => panic!("accept failed: {e}"),
+                        }
+                    };
+                    socket.set_nonblocking(false).unwrap();
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .unwrap();
+                    let mut reader = BufReader::new(socket);
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap() == 0 {
+                            break;
+                        }
+                        let reply = match line.as_str() {
+                            "+s\n" => "get_split_vfo:\nSplit: 0\nTX VFO: VFOB\nRPRT 0\n",
+                            "+f\n" => "get_freq:\nFrequency: 14074000\nRPRT 0\n",
+                            "+u XIT\n" => "get_func: XIT\n1\nRPRT 0\n",
+                            "+z\n" => "get_xit:\nXIT: 0\nRPRT 0\n",
+                            "+T 1\n" => "set_ptt: 1\nRPRT 0\n",
+                            "T 1\n" | "T 0\n" => "RPRT 0\n",
+                            _ => panic!("unexpected command {line:?}"),
+                        };
+                        if line == stop_after {
+                            capture.cancel();
+                        }
+                        seen.push(line);
+                        reader.get_mut().write_all(reply.as_bytes()).unwrap();
+                    }
+                }
+                seen
+            });
+            let ptt = RigctldPtt::for_dial(address, 14_074_000).unwrap();
+            let controller = Controller::new(Arc::new(ptt), Duration::from_secs(2))
+                .unwrap()
+                .with_parent_cancel(parent);
+            controller.enable(&enabled_settings()).unwrap();
+            let tx = LoopbackTx::default();
+            let mut sink = tx.audio_sink(12_000).unwrap();
+            let result = controller.transmit_on_time(&mut sink, &[0.2; 120]);
+            let state = controller.state();
+            drop(controller);
+            let seen = server.join().unwrap();
+            assert_eq!(seen[0], "T 0\n");
+            assert_eq!(seen[1..last + 2], checks[..=last]);
+            assert_eq!(seen[last + 2..], ["T 0\n", "T 0\n"]);
+            assert!(result.is_err());
+            assert!(matches!(
+                state,
+                State::Fault {
+                    output_stopped: true,
+                    ..
+                }
+            ));
+            assert!(tx.captured_audio().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn revoked_capture_cancels_a_scheduled_slot_without_waiting_for_stop() {
+        struct ObservedPtt {
+            ptt: LoopbackPtt,
+            prepared: mpsc::Sender<()>,
+            key_attempted: AtomicBool,
+        }
+        impl PttControl for ObservedPtt {
+            fn kind(&self) -> PttKind {
+                self.ptt.kind()
+            }
+            fn prepare_key(&self) -> Result<PttPermit> {
+                let permit = self.ptt.prepare_key()?;
+                self.prepared.send(())?;
+                Ok(permit)
+            }
+            fn key(&self, _: PttPermit, _: Instant) -> Result<()> {
+                self.key_attempted.store(true, Ordering::SeqCst);
+                Err("transmit cancelled".into())
+            }
+            fn release(&self, deadline: Instant) -> Result<()> {
+                self.ptt.release(deadline)
+            }
+        }
+
+        let radio = LoopbackTx::default();
+        let (prepared, ready) = mpsc::channel();
+        let ptt = Arc::new(ObservedPtt {
+            ptt: radio.ptt(),
+            prepared,
+            key_attempted: AtomicBool::new(false),
+        });
+        let receiver = Cancel::new();
+        let capture = receiver.child();
+        let controller = Controller::new(ptt.clone(), Duration::from_secs(2))
+            .unwrap()
+            .with_parent_cancel(capture.child());
+        controller.enable(&enabled_settings()).unwrap();
+        let before = radio.ptt().prepare_key().unwrap();
+        let mut sink = radio.audio_sink(12_000).unwrap();
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                controller.transmit(
+                    &mut sink,
+                    &[0.2; 120],
+                    Instant::now() + Duration::from_secs(30),
+                )
+            });
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(controller.state(), State::Scheduled);
+            capture.cancel();
+            assert!(worker.join().unwrap().is_err());
+        });
+        assert!(!ptt.key_attempted.load(Ordering::SeqCst));
+        assert_ne!(radio.ptt().prepare_key().unwrap(), before);
+        assert!(radio.captured_audio().unwrap().is_empty());
+        assert!(!receiver.is_cancelled());
     }
 
     #[test]
