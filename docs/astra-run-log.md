@@ -47,6 +47,12 @@ are recorded per change. GitHub checks can have different results.
 | [#280](https://github.com/EdmundLimBoEn/tdigi/pull/280) | [`5bb1578ee02a7287857c860335e95abb95f64c1a`](https://github.com/EdmundLimBoEn/tdigi/commit/5bb1578ee02a7287857c860335e95abb95f64c1a) | 686 | 90 | Both Linux launchers and their child processes passed. Rust configuration checks kept seven Linux tests and only portable playback for Windows. No Windows executable was run. |
 | [#137](https://github.com/EdmundLimBoEn/tdigi/pull/137) | [`5776377063913e4ab92a3c412e498d1619af6c6d`](https://github.com/EdmundLimBoEn/tdigi/commit/5776377063913e4ab92a3c412e498d1619af6c6d) | 694 | 90 | With malformed IC-7760 dial replies, main sent a second request in 138 of 138 trials. The update sent none, and both clean retunes passed. |
 | [#291](https://github.com/EdmundLimBoEn/tdigi/pull/291) | [`e558b53492ca23b75f0f5baacdcaa64dfb0c72e2`](https://github.com/EdmundLimBoEn/tdigi/commit/e558b53492ca23b75f0f5baacdcaa64dfb0c72e2) | 686 | 90 | Both serial and TCP tests passed four delayed buffer checks that failed on main and 60 additional runs. Production timeouts are unchanged. |
+| [#146](https://github.com/EdmundLimBoEn/tdigi/pull/146) | [`b8c75dcd4506897b37b051b16f9c14e01767ae43`](https://github.com/EdmundLimBoEn/tdigi/commit/b8c75dcd4506897b37b051b16f9c14e01767ae43) | 688 | 90 | All 30,000 callback races respected the Stop result. They produced 19,465 silent buffers, 5,270 partial buffers and 5,265 complete buffers. |
+| [#292](https://github.com/EdmundLimBoEn/tdigi/pull/292) | [`18be6503aa28455ca6effb8c778a92aadc6890c8`](https://github.com/EdmundLimBoEn/tdigi/commit/18be6503aa28455ca6effb8c778a92aadc6890c8) | 687¹ | 90 | Eight clean startup stops, six error controls, and no extra queries in four blocked ALSA shutdowns. Main sent 22 extra queries. Hamlib’s dummy rig passed. |
+| [#293](https://github.com/EdmundLimBoEn/tdigi/pull/293) | [`579f02e1b8d1876266b77836bc9ede5be8a31f38`](https://github.com/EdmundLimBoEn/tdigi/commit/579f02e1b8d1876266b77836bc9ede5be8a31f38) | 687¹ | 90 | Sixty operator stops returned the receive summary and sent the right stop command. All 40 disconnect and malformed-frame controls retained their errors. Main failed all 12 stop trials. |
+| [#142](https://github.com/EdmundLimBoEn/tdigi/pull/142) | [`9caba020b76beedcb0c6fef4bc217b97e860812e`](https://github.com/EdmundLimBoEn/tdigi/commit/9caba020b76beedcb0c6fef4bc217b97e860812e) | 690 | 90 | All 96 simulated drop and fallback cases, four failed idle probes and 56 split arrivals passed. On main four delayed OFF replies changed the outcome of the next mode command. |
+
+¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
 ## Review guide
 
@@ -63,6 +69,15 @@ survive a clean Git diff. See [next](#next) for work in progress.
 
 If review time is short, these groups have the clearest interactions.
 
+- **Stopping receive.** [#293](https://github.com/EdmundLimBoEn/tdigi/pull/293)
+  ends a running TCI read on operator cancellation. [#292](https://github.com/EdmundLimBoEn/tdigi/pull/292)
+  interrupts rigctld startup and stops background polling before closing
+  USB capture. Keep both the stop signal and #282’s latest dial handling
+  when combining the USB changes.
+- **CI-V replies.** #137 checks the contents of a matched reply. #142
+  consumes a fallback OFF response or invalidates the session.
+  [#291](https://github.com/EdmundLimBoEn/tdigi/pull/291) makes the
+  serial and TCP reply ordering tests independent of scheduling delays.
 - **Repeatable tests.** Main now limits both ALSA launchers to Linux.
   #280 keeps the entire ALSA family together, including the last ignored
   Linux child. #245 keeps directory names ending in `so` from being
@@ -3665,6 +3680,9 @@ An earlier pass does not cover later changes to main.
 
 - **28 Dec, CI-V timing.** [#291](https://github.com/EdmundLimBoEn/tdigi/pull/291) uses a controlled idle clock while reading from a real serial pseudo-terminal and TCP socket. Delaying return from the empty and nonempty queue probes by 85 ms reproduced four failures on main. All four passed with the fixture change, followed by 30 ordinary runs of both tests. Production deadlines are unchanged.
 - **28 Dec, TCI stop.** On main, interrupting the CLI during reception produced an error exit in 12 of 12 trials. The loopback peer saw the correct stop command. The checks covered idle reception, a stream that had delivered data and a half-duplex pause in both IQ and audio modes. Disconnects and malformed frames were separate failure controls.
+
+- **28 Dec, USB capture loss.** The local #180 candidate `43636c6537217c047c422cd05a7f01506857c00d` passed 75 virtual ALSA trials while a consumer was blocked. All 54 faults affecting selected samples revoked the queued request. All 21 healthy and unused-channel controls retained it. The trials covered left, right, mixed, IQ and swapped IQ capture. Full workspace verification is pending.
+- **28 Dec, receiver stops.** #292 passed four blocked audio shutdown trials and eight startup interruptions. #293 passed 60 operator stops and 40 error controls. The [current table](#current-checks) identifies the exact tested revisions.
 
 ## Next
 
