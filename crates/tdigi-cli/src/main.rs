@@ -666,7 +666,9 @@ fn run(cli: Cli) -> Result<()> {
     };
     // A saved KiwiSDR preset can qualify the JS8 helpers during loading.
     let cancel = Cancel::new();
-    if !matches!(&command, M1::Live(args) if args.list_serial_ports) {
+    if matches!(&command, M1::Replay(_))
+        || matches!(&command, M1::Live(args) if !args.list_serial_ports)
+    {
         let interrupt = cancel.clone();
         ctrlc::set_handler(move || interrupt.cancel())?;
     }

@@ -102,7 +102,7 @@ fn qualify(decoder: PathBuf, text: PathBuf, cancel: &Cancel) -> Result<(PathBuf,
         .ok_or("JS8 WAV decoder failed v2.2 reference-frame qualification")?;
     // The trailing space separates this data frame from the next one.
     if !reference
-        .decode_text(&text, probe.path(), 0, &Cancel::new())?
+        .decode_text(&text, probe.path(), 0, cancel)?
         .is_some_and(|text| text.kind == 4 && text.message == "HELLO WORLD THIS IS A ")
     {
         return Err("JS8 text helper failed v2.2 reference-frame qualification".into());
@@ -896,6 +896,7 @@ else
 fi"#,
         );
         let reply = text.with_extension("reply");
+        let cancel = Cancel::new();
         let reference = r#"{"checksum":0,"command":"","compound":"","cq":false,"extra":"","from":"","kind":4,"message":"HELLO WORLD THIS IS A ","to":""}"#;
         for response in [
             String::new(),
@@ -909,7 +910,7 @@ fi"#,
             reference.replace("IS A ", "IS A  "),
         ] {
             std::fs::write(&reply, &response).unwrap();
-            let error = qualify(decoder.clone(), text.clone()).unwrap_err();
+            let error = qualify(decoder.clone(), text.clone(), &cancel).unwrap_err();
             assert!(
                 error.to_string().contains("JS8 text helper"),
                 "{response:?}: {error}"
@@ -917,7 +918,6 @@ fi"#,
         }
         std::fs::write(reply, format!("{reference}\r\n")).unwrap();
         let wrong = script("wrong", "echo incompatible");
-        let cancel = Cancel::new();
         assert!(qualify(decoder.clone(), text.clone(), &cancel).is_ok());
         assert!(qualify(wrong.clone(), text, &cancel).is_err());
         assert!(qualify(decoder, wrong, &cancel).is_err());
@@ -949,6 +949,9 @@ case "$1" in
     -h) echo 'Reads data from *.wav files. --js8 --sub-mode --syncStats' ;;
     -8) echo '120000  12  0.0 1500 A  tYuMzodwMXfN         1   '
         echo '<DecodeFinished>   1' ;;
+    1) test "$*" = "1 0 tYuMzodwMXfN"
+       echo '{"kind":4,"message":"HELLO WORLD THIS IS A ","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' ;;
+    *) exit 1 ;;
 esac
 "#,
             )
@@ -1005,6 +1008,8 @@ receive_plan: {kind: kiwi, meters: 20, focus: JS8Call}"#,
             ("-h", false),
             ("-8", false),
             ("-8", true),
+            ("1", false),
+            ("1", true),
         ] {
             fs::write("helper.block", stage).unwrap();
             let ready = PathBuf::from(format!("helper.{stage}.ready"));
