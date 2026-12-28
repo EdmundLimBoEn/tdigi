@@ -6,6 +6,9 @@
       "../../packaging/generated/windows/source-index.json": "source-index.json",
       "../../packaging/generated/windows/licenses/": "licenses/",
       "../../packaging/generated/windows/decoders/ws/": "decoders/ws/",
+      "../../packaging/generated/windows/SoapySDR.dll": "soapy/bin/SoapySDR.dll",
+      "../../packaging/generated/windows/tdigi.exe": "tdigi.exe",
+      "../../packaging/generated/windows/CLI-NOTICES.html": "CLI-NOTICES.html",
       "../../LICENSE": "LICENSE"
     },
     "windows": {
