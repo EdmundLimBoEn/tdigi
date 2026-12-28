@@ -65,6 +65,15 @@ impl Config {
             tx_df: u32::from(settings.transmit.offset_hz),
         })
     }
+
+    fn outgoing(&self, id: String, message: Message) -> Outgoing {
+        Outgoing {
+            target: self.target,
+            multicast_ttl: self.multicast_ttl,
+            id,
+            message,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -80,10 +89,11 @@ pub struct WsjtxStatus {
     pub last_error: Option<String>,
 }
 
-/// One datagram for a target.
+/// One batch can close old IDs and announce new ones at the same target with different TTLs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outgoing {
     pub target: SocketAddr,
+    multicast_ttl: u8,
     pub id: String,
     pub message: Message,
 }
@@ -133,11 +143,7 @@ impl Planner {
                 if !self.heartbeats.contains_key(&id) {
                     continue;
                 }
-                out.push(Outgoing {
-                    target: config.target,
-                    id,
-                    message: Message::Close,
-                });
+                out.push(config.outgoing(id, Message::Close));
             }
         }
         self.identities.clear();
@@ -258,11 +264,8 @@ impl Planner {
         let id = identity.id.clone();
         let message = self.status_message(identity);
         self.queue_heartbeat(&id, false, out);
-        out.push(Outgoing {
-            target: self.config.as_ref().expect("configured").target,
-            id,
-            message,
-        });
+        let config = self.config.as_ref().expect("configured");
+        out.push(config.outgoing(id, message));
         self.identities[index].announced = Some(current);
     }
 
@@ -293,10 +296,10 @@ impl Planner {
             return out;
         };
         self.announce(index, false, &mut out);
-        out.push(Outgoing {
-            target: self.config.as_ref().expect("configured").target,
-            id: self.identities[index].id.clone(),
-            message: Message::Decode(encode::Decode {
+        let config = self.config.as_ref().expect("configured");
+        out.push(config.outgoing(
+            self.identities[index].id.clone(),
+            Message::Decode(encode::Decode {
                 new: true,
                 time_ms: encode::ms_since_midnight(decode.slot_utc),
                 snr_db: decode.snr_db,
@@ -309,7 +312,7 @@ impl Planner {
                     || decode.provenance == tdigi_core::decoder::Provenance::Replay
                     || decode.off_air == Some(true),
             }),
-        });
+        ));
         out
     }
 
@@ -320,15 +323,15 @@ impl Planner {
         self.heartbeats
             .entry(id.to_owned())
             .or_insert(FirstHeartbeat::Planned);
-        out.push(Outgoing {
-            target: self.config.as_ref().expect("configured").target,
-            id: id.to_owned(),
-            message: Message::Heartbeat(Heartbeat {
+        let config = self.config.as_ref().expect("configured");
+        out.push(config.outgoing(
+            id.to_owned(),
+            Message::Heartbeat(Heartbeat {
                 max_schema: encode::MAX_SCHEMA,
                 version: env!("CARGO_PKG_VERSION").into(),
                 revision: option_env!("TDIGI_REVISION").unwrap_or("").into(),
             }),
-        });
+        ));
     }
 
     fn heartbeat_result(&mut self, id: &str, sent: bool) {
@@ -373,19 +376,11 @@ impl Planner {
         let id = unique_on_band
             .or_else(|| same_mode.next())
             .map_or_else(|| config.client_id.clone(), |i| i.id.clone());
-        let target = config.target;
         let mut out = Vec::new();
         self.queue_heartbeat(&id, false, &mut out);
-        out.push(Outgoing {
-            target,
-            id: id.clone(),
-            message: qso.message(),
-        });
-        out.push(Outgoing {
-            target,
-            id,
-            message: Message::LoggedAdif(qso.adif(env!("CARGO_PKG_VERSION"))),
-        });
+        let config = self.config.as_ref().expect("configured");
+        out.push(config.outgoing(id.clone(), qso.message()));
+        out.push(config.outgoing(id, Message::LoggedAdif(qso.adif(env!("CARGO_PKG_VERSION")))));
         out
     }
 }
@@ -762,7 +757,6 @@ fn send_all(
     generation: u64,
     outbox: &Mutex<Outbox>,
 ) {
-    let desired = planner.config().map(|c| (c.target, c.multicast_ttl));
     for datagram in outgoing {
         // The reference listener reads the version only from the first packet.
         // Close belongs to the previous client even if its ID is reused.
@@ -772,11 +766,7 @@ fn send_all(
             outbox.lock().unwrap().status.dropped += 1;
             continue;
         }
-        // Close datagrams for a previous target keep that socket's TTL.
-        let ttl = match desired {
-            Some((target, ttl)) if target == datagram.target => ttl,
-            _ => socket.as_ref().map_or(1, |s| s.1),
-        };
+        let ttl = datagram.multicast_ttl;
         let result = encode::encode(&datagram.id, &datagram.message)
             .map_err(|e| e.to_string())
             .and_then(|bytes| {
