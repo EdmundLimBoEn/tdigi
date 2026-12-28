@@ -2050,13 +2050,20 @@ fn multi_kiwi_picker_preserves_one_band_and_requires_shared_slot_opt_in() {
 #[test]
 fn usb_audio_picker_preserves_dial_mapping_and_independent_tx_output() {
     let dir = tempfile::tempdir().unwrap();
-    for channel in ["right", "iq"] {
+    for (channel, cat, address) in [
+        ("right", "rigctld", "127.0.0.1:4532"),
+        ("iq", "rigctld", "127.0.0.1:4532"),
+        ("left", "flrig", "127.0.0.1:12345"),
+    ] {
         let controller = Controller::default();
         let path = dir.path().join(format!("{channel}.json"));
         controller.configure_startup(path.clone());
         controller.0.lock().unwrap().settings.transmit.output_device = "usb-out".into();
-        let selection=serde_json::from_value(serde_json::json!({"type":"usbAudio","rateHz":48000,"centerHz":14075000,
-        "settings":{"device":"usb-in","channel":channel,"swap":channel=="iq","rigctld":"127.0.0.1:4532"}})).unwrap();
+        let selection = serde_json::from_value(
+            serde_json::json!({"type":"usbAudio","rateHz":48000,"centerHz":14075000,
+        "settings":{"device":"usb-in","channel":channel,"swap":channel=="iq",(cat):address}}),
+        )
+        .unwrap();
         controller.select_source(0, selection).unwrap();
         assert_eq!(
             Settings::load(&path, true).unwrap().transmit.output_device,
@@ -2073,6 +2080,103 @@ fn usb_audio_picker_preserves_dial_mapping_and_independent_tx_output() {
         };
         assert_eq!(settings.0["device"], "usb-in");
         assert_eq!(settings.0["swap"], channel == "iq");
-        assert_eq!(settings.0["rigctld"], "127.0.0.1:4532");
+        assert_eq!(settings.0[cat], address);
     }
+}
+
+#[cfg(feature = "audio-output")]
+#[test]
+fn native_cat_picker_roundtrips_model_and_config_without_opening_a_port() {
+    for (model, label, channel, kind) in [
+        ("ic705", "IC-705", "mono", "usbAudio"),
+        ("kx3", "KX3", "iq", "usbIq"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.yaml");
+        let controller = Controller::default();
+        controller.configure_startup(path.clone());
+        let selection=serde_json::from_value(serde_json::json!({
+            "type":"usbAudio","centerHz":14074000,"rateHz":48000,
+            "settings":{"device":"line","channel":channel,"native":{"port":"not-opened","model":model}}
+        })).unwrap();
+        let current = controller
+            .select_source(0, selection)
+            .unwrap()
+            .requested
+            .unwrap();
+        assert_eq!(current.source, kind);
+        assert!(current.label.starts_with(label));
+        let restored = Applied::restore(&path, &Cancel::new()).unwrap().unwrap();
+        assert_eq!(restored.requested().label, current.label);
+        let tdigi_core::config::Source::Driver { settings, .. } = restored.config.source else {
+            panic!()
+        };
+        assert_eq!(settings.0["native"]["port"], "not-opened");
+        assert_eq!(settings.0["native"]["model"], model);
+    }
+}
+
+#[test]
+fn openhpsdr_selection_is_live_and_checks_protocol_before_connecting() {
+    let selection = |protocol| Selection::Driver {
+        driver: "openhpsdr".into(),
+        rate_hz: 96000,
+        center_hz: 14074000,
+        settings: serde_json::json!({"endpoint":"127.0.0.1:1024","protocol":protocol,"attenuation_db":12}),
+    };
+    let controller = Controller::default();
+    assert!(controller.select_source(0, selection(3)).is_err());
+    let requested = controller
+        .select_source(0, selection(2))
+        .unwrap()
+        .requested
+        .unwrap();
+    assert_eq!(requested.source, "openhpsdr");
+    assert_eq!(requested.rate_hz, 96000);
+    assert_eq!(requested.dial_hz, 14074000);
+    assert!(requested.live);
+}
+
+#[test]
+fn tci_audio_picker_keeps_a_single_zero_offset_slice() {
+    let controller = Controller::default();
+    let select = |settings| Selection::Driver {
+        driver: "tci".into(),
+        rate_hz: 48000,
+        center_hz: 14074000,
+        settings,
+    };
+    let bad = select(
+        serde_json::json!({"endpoint":"127.0.0.1:50001","stream":"audio","secret":"redacted"}),
+    );
+    assert!(controller.select_source(0, bad).is_err());
+    let audio = select(serde_json::json!({"endpoint":"127.0.0.1:50001","stream":"audio"}));
+    let requested = controller
+        .select_source(0, audio)
+        .unwrap()
+        .requested
+        .unwrap();
+    assert!(requested.live);
+    assert_eq!(requested.slices.len(), 1);
+    assert_eq!(requested.offset_hz, 0);
+}
+
+#[test]
+fn smartsdr_picker_preserves_dax_audio_and_rejects_invalid_rates() {
+    let selection = |rate_hz| Selection::Driver {
+        driver: "smartsdr".into(),
+        rate_hz,
+        center_hz: 14_074_000,
+        settings: serde_json::json!({"address":"127.0.0.1:4992","audio":true,"slice":2,"mode":"DIGU"}),
+    };
+    let controller = Controller::default();
+    assert!(controller.select_source(0, selection(96_000)).is_err());
+    let state = controller.select_source(0, selection(48_000)).unwrap();
+    let plan = state.requested.unwrap();
+    assert!(plan.live && plan.label.contains("SmartSDR"));
+    assert_eq!(plan.dial_hz, 14_074_000);
+    assert!(plan.planned_slices.is_empty());
+    let inner = controller.0.lock().unwrap();
+    let source = inner.applied.as_ref().unwrap().connection_source();
+    assert!(tdigi_core::radio::smartsdr::is_audio(&source));
 }

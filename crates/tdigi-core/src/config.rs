@@ -616,6 +616,8 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
     }
     config.source.validate_settings()?;
     if (matches!(config.source, Source::Ic7760 { .. })
+        || crate::radio::tci::is_audio(&config.source)
+        || crate::radio::smartsdr::is_audio(&config.source)
         || crate::radio::registry::usb_audio::is_af(&config.source))
         && config.slices.iter().any(|slice| slice.offset_hz != 0)
     {

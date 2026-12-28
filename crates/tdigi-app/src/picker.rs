@@ -398,7 +398,7 @@ impl Applied {
         Self::from_settings(&settings, cancel).map(Some)
     }
 
-    #[cfg(all(test, feature = "soapy"))]
+    #[cfg(all(test, feature = "soapy", any(target_os = "linux", target_os = "macos")))]
     pub fn persist(&self, path: &std::path::Path) -> Result<(), CommandError> {
         let mut file = tdigi_core::settings::SettingsFile::load(path).map_err(config_error)?;
         let mut settings = file.settings.clone();
@@ -790,7 +790,10 @@ impl Applied {
                     "usbIq"
                 },
                 format!(
-                    "{} · {}",
+                    "{}{} · {}",
+                    tdigi_core::radio::registry::usb_audio::native_model(&self.config.source)
+                        .map(|m| format!("{} · ", m.label()))
+                        .unwrap_or_default(),
                     settings.0["device"].as_str().unwrap_or("default"),
                     settings.0["channel"].as_str().unwrap_or("mono")
                 ),
@@ -803,7 +806,23 @@ impl Applied {
                 rate,
                 freq_hz,
                 ..
-            } => ("driver", driver.clone(), *rate, *freq_hz, None),
+            } if driver == "openhpsdr" => ("openhpsdr", "OpenHPSDR".into(), *rate, *freq_hz, None),
+            Source::Driver {
+                driver,
+                rate,
+                freq_hz,
+                ..
+            } => (
+                "driver",
+                if driver == "smartsdr" {
+                    tdigi_core::radio::smartsdr::MANIFEST.label.into()
+                } else {
+                    driver.clone()
+                },
+                *rate,
+                *freq_hz,
+                None,
+            ),
             Source::Ic7760 {
                 port,
                 rate,
@@ -876,6 +895,7 @@ impl Applied {
             }
         }
         let planned_slices = if source != "usbAudio"
+            && !tdigi_core::radio::smartsdr::is_audio(&self.config.source)
             && self.config.source.is_live()
             && !matches!(
                 self.config.source,

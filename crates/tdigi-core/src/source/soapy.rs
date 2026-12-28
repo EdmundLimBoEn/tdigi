@@ -126,6 +126,13 @@ impl DeviceDescriptor {
     }
 }
 
+#[cfg(any(test, all(windows, target_env = "msvc")))]
+mod windows;
+
+#[cfg(windows)]
+pub const MISSING_RUNTIME: &str = "TDIGI could not load SoapySDR 0.8. Repair the Windows installation or set SOAPY_SDR_ROOT to a compatible 64-bit installation and restart TDIGI.";
+
+#[cfg(not(windows))]
 /// Shown on macOS when the TDIGI app was built with SoapySDR but the Mac has no
 /// SoapySDR library. The app links the library weakly, so it still launches.
 pub const MISSING_RUNTIME: &str = "SoapySDR isn't installed on this Mac. In Terminal, run \"brew install soapysdr soapyrtlsdr\" (use your receiver's own module if it isn't an RTL-SDR), then restart TDIGI.";
@@ -136,15 +143,18 @@ const NO_MODULES: &str = "SoapySDR has no receiver modules installed. Install th
 ///
 /// macOS builds link libSoapySDR weakly so TDIGI still starts on a Mac that
 /// has no Homebrew SoapySDR; every entry point checks this before it touches
-/// the library. Other platforms link the library strongly and cannot start
-/// without it.
+/// the library. Windows MSVC builds delay-load the DLL after checking its ABI.
 pub fn runtime_available() -> bool {
     #[cfg(target_os = "macos")]
     {
         // SAFETY: dlsym only reads the process's loaded-image table.
         unsafe { !libc::dlsym(libc::RTLD_DEFAULT, c"SoapySDR_getABIVersion".as_ptr()).is_null() }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(windows, target_env = "msvc"))]
+    {
+        windows::available()
+    }
+    #[cfg(not(any(target_os = "macos", all(windows, target_env = "msvc"))))]
     {
         true
     }
@@ -229,7 +239,7 @@ fn load_error(answer: &str) -> Option<String> {
 }
 
 fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 /// Explain an empty scan, or return None when the scan simply found no hardware.
