@@ -925,6 +925,7 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.disable_mode_invalid` | `invalid value '{value}' for '--disable-mode <MODE>'` | Unknown mode. |
 | `cli.disable_mode_missing` | `a value is required for '--disable-mode <MODE>' but none was supplied` | Missing mode name. |
 | `cli.no_slices` | No enabled decoder slices remain | CLI error after `--disable-mode` removes all slices. |
+| `cli.js8_partial` | Incomplete JS8 message on {slice} at {utc} ({audio_hz} Hz). | Single-receiver CLI warning on stderr. |
 | `cli.own_grid_invalid` | --own-grid must be a four or six character Maidenhead locator | CLI grid validation. |
 | `cli.disable_mode` | --disable-mode | CLI option to skip configured decoder slices. |
 | `cli.mode` | `--mode <MODE>` | Select one mode for IQ replay or live rtl_tcp. |

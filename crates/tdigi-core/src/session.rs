@@ -529,13 +529,11 @@ impl SlotBackend {
         &mut self,
         slot: Slot,
         cancel: &Cancel,
-    ) -> Result<(Vec<Decode>, Vec<crate::js8::Js8ChecksumRejection>)> {
+        rejections: &mut Vec<crate::js8::Js8ChecksumRejection>,
+    ) -> Result<Vec<Decode>> {
         match self {
-            Self::Jt9(decoder) => Ok((decoder.decode_slot(slot, cancel)?, Vec::new())),
-            Self::Js8(decoder) => {
-                let decoded = decoder.decode_slot(slot, cancel)?;
-                Ok((decoded.decodes, decoded.rejections))
-            }
+            Self::Jt9(decoder) => decoder.decode_slot(slot, cancel),
+            Self::Js8(decoder) => decoder.decode_with_rejections(slot, cancel, rejections),
         }
     }
 }
@@ -1315,25 +1313,11 @@ impl Session {
                                     slot
                                 };
                                 if last_segment.is_some_and(|previous| previous != segment) {
-                                    tx.digital(slice.clone(), context.clone(), decoder.finish_segment())?;
+                                    tx.digital(slice.clone(), context.take(), decoder.finish_segment())?;
                                 }
-                                last_segment = Some(segment);
-                                context = slot_context;
                                 let utc = slot.utc;
-                                let (records, rejections) = match decoder.decode_slot(slot, cancel) {
-                                    Ok(outcome) => outcome,
-                                    Err(_) if cancel.is_cancelled() => break,
-                                    Err(error) => {
-                                        SessionProgress::count(&progress.slots_failed_by_slice, &slice, 1);
-                                        if !live {
-                                            return Err(format!("slice {slice} ({mode}): decoder failed for replay slot {utc}: {error}").into());
-                                        }
-                                        capture_tx.send(SessionEvent::Diagnostic(Diagnostic::DecoderFailed {
-                                            slice: slice.clone(), mode, utc, error: error.to_string(),
-                                        }))?;
-                                        continue;
-                                    }
-                                };
+                                let mut rejections = Vec::new();
+                                let decoded = decoder.decode_slot(slot, cancel, &mut rejections);
                                 if cancel.is_cancelled() {
                                     break;
                                 }
@@ -1344,6 +1328,24 @@ impl Session {
                                         df_hz: rejection.df_hz,
                                     }))?;
                                 }
+                                let records = match decoded {
+                                    Ok(records) => records,
+                                    Err(error) => {
+                                        SessionProgress::count(&progress.slots_failed_by_slice, &slice, 1);
+                                        if !live {
+                                            return Err(format!("slice {slice} ({mode}): decoder failed for replay slot {utc}: {error}").into());
+                                        }
+                                        // Only earlier accepted slots contribute to this partial.
+                                        last_segment = None;
+                                        tx.digital(slice.clone(), context.take(), decoder.finish_segment())?;
+                                        capture_tx.send(SessionEvent::Diagnostic(Diagnostic::DecoderFailed {
+                                            slice: slice.clone(), mode, utc, error: error.to_string(),
+                                        }))?;
+                                        continue;
+                                    }
+                                };
+                                last_segment = Some(segment);
+                                context = slot_context;
                                 capture_tx.digital(slice.clone(), context.clone(), records)?;
                                 progress.slots_decoded.fetch_add(1, Relaxed);
                             }
@@ -2015,11 +2017,25 @@ mod tests {
             return;
         };
 
-        check_js8_gap(gate.clone(), false);
-        check_js8_gap(gate, true);
+        for boundary in [
+            Js8Boundary::Gap,
+            Js8Boundary::Retune,
+            Js8Boundary::HelperFailure,
+            Js8Boundary::Stop,
+        ] {
+            check_js8_gap(gate.clone(), boundary);
+        }
     }
 
-    fn check_js8_gap(gate: std::ffi::OsString, retune: bool) {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Js8Boundary {
+        Gap,
+        Retune,
+        HelperFailure,
+        Stop,
+    }
+
+    fn check_js8_gap(gate: std::ffi::OsString, boundary: Js8Boundary) {
         use crate::{
             listen::{ListenMode, NullSink, VfoPlan},
             radio::{CentreProvenance, RetuneOutcome, TuningCapability, TuningRange},
@@ -2032,7 +2048,8 @@ mod tests {
             step: u8,
             gate: std::ffi::OsString,
             delivered: mpsc::Receiver<()>,
-            retune: Option<MonitorControl>,
+            control: MonitorControl,
+            boundary: Js8Boundary,
         }
         impl IqSource for Source {
             fn info(&self) -> SourceInfo {
@@ -2094,18 +2111,29 @@ mod tests {
                     7 => {
                         // The orphan LAST confirms the next FIRST has been accepted.
                         wait().map_err(|_| "missing orphan after gap")?;
-                        if let Some(control) = &self.retune {
-                            control.listen(1, true, VfoPlan::new(NEW_DIAL, ListenMode::Usb));
-                            // The command runs between reads. Keep this final old-centre block contiguous.
-                            ReadOutcome::Block(IqBlock {
-                                first_index: 7 * 12_000,
-                                samples: vec![Complex32::default(); 12_000],
-                            })
-                        } else {
-                            gap
-                        }
+                        let seconds = match self.boundary {
+                            Js8Boundary::Gap => return Ok(gap),
+                            Js8Boundary::Stop => {
+                                cancel.cancel();
+                                return Ok(ReadOutcome::End);
+                            }
+                            Js8Boundary::Retune => {
+                                self.control.listen(
+                                    1,
+                                    true,
+                                    VfoPlan::new(NEW_DIAL, ListenMode::Usb),
+                                );
+                                1
+                            }
+                            // The fixture fails on the next complete slot at 12:00:24.
+                            Js8Boundary::HelperFailure => 6,
+                        };
+                        ReadOutcome::Block(IqBlock {
+                            first_index: 7 * 12_000,
+                            samples: vec![Complex32::default(); seconds * 12_000],
+                        })
                     }
-                    8 if self.retune.is_some() => {
+                    8 if self.boundary == Js8Boundary::Retune => {
                         if !VfoPlan::new(NEW_DIAL, ListenMode::Usb)
                             .fits(self.info.rf_center_hz, self.info.rate_hz)
                         {
@@ -2115,7 +2143,10 @@ mod tests {
                         block(1)
                     }
                     _ => {
-                        wait().map_err(|_| "idle JS8 partial stalled at gap or Listen retune")?;
+                        wait().map_err(|_| "idle JS8 partial stalled")?;
+                        if self.boundary == Js8Boundary::HelperFailure {
+                            wait().map_err(|_| "missing JS8 failure diagnostic")?;
+                        }
                         cancel.cancel();
                         ReadOutcome::End
                     }
@@ -2135,7 +2166,8 @@ mod tests {
             step: 0,
             gate,
             delivered: received,
-            retune: retune.then(|| control.clone()),
+            control: control.clone(),
+            boundary,
         };
         let state = VfoState::initial(&source, 42, source.info.rf_center_hz);
         let monitor = Monitor {
@@ -2166,18 +2198,38 @@ mod tests {
                         records.push((context, record));
                         let _ = delivered.send(());
                     }
-                    SessionEvent::Diagnostic(diagnostic) => diagnostics.push(diagnostic),
+                    SessionEvent::Diagnostic(diagnostic) => {
+                        if boundary == Js8Boundary::HelperFailure {
+                            assert_eq!(records.len(), 3, "missing partial before failure");
+                            let _ = delivered.send(());
+                        }
+                        diagnostics.push(diagnostic);
+                    }
                     _ => {}
                 },
                 monitor,
             )
             .unwrap();
-        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        if boundary == Js8Boundary::HelperFailure {
+            assert!(
+                matches!(
+                    diagnostics.as_slice(),
+                    [Diagnostic::DecoderFailed { slice, mode: Mode::Js8Turbo, utc, .. }]
+                        if slice == "js8" && *utc == start + time::Duration::seconds(18)
+                ),
+                "{diagnostics:?}"
+            );
+            assert_eq!(stats.slots_failed_by_slice["js8"], 1);
+        } else {
+            assert!(diagnostics.is_empty(), "{diagnostics:?}");
+            assert_eq!(stats.slots_failed_by_slice["js8"], 0);
+        }
         assert_eq!(
             (stats.slots_decoded, stats.slots_dropped, stats.overflows),
-            (3, 0, if retune { 3 } else { 4 })
+            (3, 0, if boundary == Js8Boundary::Gap { 4 } else { 3 })
         );
-        assert_eq!(records.len(), 3, "{records:?}");
+        let expected = if boundary == Js8Boundary::Stop { 2 } else { 3 };
+        assert_eq!(records.len(), expected, "{records:?}");
         for ((context, record), (epoch, seconds, message, frames)) in records.iter().zip([
             (0, 0, "FIRST0000001MIDDLE000001", 2),
             (3, 12, "LAST00000001", 1),
