@@ -14,6 +14,8 @@ use std::{
 
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 pub const VERSION: u32 = 1;
+pub const BAND_AUDIO_INPUT: &str =
+    "Band presets need a tunable IQ source. Tune audio receivers on the radio.";
 const NO_KIWI_DIAL: &str =
     "No enabled frequency for this mode. Check Working Frequencies or choose another band.";
 
@@ -533,6 +535,7 @@ pub(crate) struct KiwiPreset {
     cuts: (i32, i32),
     focus: Option<Mode>,
     extra_foci: Vec<Mode>,
+    active_dials_only: bool,
     rows: Vec<WorkingFrequency>,
     js8: bool,
     hidden_modes: Vec<Mode>,
@@ -560,9 +563,16 @@ impl KiwiPreset {
         let js8 = self.js8;
         crate::source::validate_rate(rate)?;
         let band = bands::preset(meters).ok_or("Unknown band preset")?;
-        let dial = |mode, fallback| match rows.iter().find(|row| row.mode == mode) {
-            Some(row) => row.enabled.then_some(row.dial_hz),
-            None => fallback,
+        let dial = |mode, fallback| {
+            // A one-session band change tunes active dials. A saved secondary
+            // still needs its original focus to anchor the required passband.
+            if self.active_dials_only && Some(mode) != focus && self.hidden_modes.contains(&mode) {
+                return None;
+            }
+            match rows.iter().find(|row| row.mode == mode) {
+                Some(row) => row.enabled.then_some(row.dial_hz),
+                None => fallback,
+            }
         };
         let ft8 = dial(Mode::Ft8, None);
         let ft4 = dial(Mode::Ft4, None);
@@ -785,12 +795,16 @@ impl Settings {
     }
 
     pub(crate) fn parse_cancellable(input: &str, cancel: &Cancel) -> Result<Self> {
-        let mut document = match Self::parse_versioned(input)? {
-            Some(document) => document,
-            None => Self::from_config(config::parse_legacy_config(input)?),
-        };
+        let mut document = Self::parse_document(input)?;
         document.normalize_validate_cancellable(cancel)?;
         Ok(document)
+    }
+
+    fn parse_document(input: &str) -> Result<Self> {
+        match Self::parse_versioned(input)? {
+            Some(document) => Ok(document),
+            None => Ok(Self::from_config(config::parse_legacy_config(input)?)),
+        }
     }
 
     pub(crate) fn parse_runtime(
@@ -1039,6 +1053,7 @@ impl Settings {
         KiwiPreset {
             meters,
             primary_rate,
+            active_dials_only: false,
             focus,
             extra_foci: Vec::new(),
             rows: self.effective_rows(self.station.iaru_region, meters),
@@ -1070,7 +1085,8 @@ impl Settings {
     }
 
     pub fn runtime_cancellable(&self, cancel: &Cancel) -> Result<Config> {
-        let mut config = self.resolve_plan(cancel, &|_| true, &|mode| self.decode.visible(mode))?;
+        let mut config =
+            self.resolve_plan(cancel, &|_| true, &|mode| self.decode.visible(mode), None)?;
         config.retain_modes(|mode| self.decode.visible(mode))?;
         Ok(config)
     }
@@ -1089,12 +1105,65 @@ impl Settings {
         };
         // Validate permission for the saved receivers before selecting a subset.
         document.normalize_and_resolve(cancel, &enabled)?;
-        let visible = |mode| visibility(mode).unwrap_or_else(|| document.decode.visible(mode));
-        let mut config = document.resolve_plan(cancel, &enabled, &visible)?;
+        document.session_runtime(cancel, visibility, None)
+    }
+
+    /// Validate the whole saved profile, including consent for receivers the
+    /// session will filter out. Keep the original secondary tuning references.
+    pub fn load_band_session(
+        path: &Path,
+        band: bands::BandPreset,
+        cancel: &Cancel,
+        visibility: impl Fn(Mode) -> Option<bool>,
+    ) -> Result<Config> {
+        let mut settings = Self::parse_document(&config::read_file(path)?)?;
+        settings.normalize_and_resolve(cancel, &|mode| visibility(mode) != Some(false))?;
+        settings.runtime_on_band(band, cancel, visibility)
+    }
+
+    /// Select a band for this session without updating the saved settings.
+    pub fn runtime_on_band(
+        &self,
+        band: bands::BandPreset,
+        cancel: &Cancel,
+        visibility: impl Fn(Mode) -> Option<bool>,
+    ) -> Result<Config> {
+        self.session_runtime(cancel, visibility, Some(band))
+    }
+
+    fn select_band(source: &mut Source, band: bands::BandPreset) -> Result<ReceivePlan> {
+        let meters = band.meters;
+        Ok(match source {
+            Source::File { .. } => return Err("Band presets require a live source".into()),
+            Source::Ic7760 { .. } => return Err(BAND_AUDIO_INPUT.into()),
+            Source::Driver { driver, .. } if matches!(driver.as_str(), "usbAudio" | "tci") => {
+                return Err(BAND_AUDIO_INPUT.into());
+            }
+            Source::RtlTcp { freq_hz, .. }
+            | Source::Soapy { freq_hz, .. }
+            | Source::Driver { freq_hz, .. } => {
+                *freq_hz = band.center_hz;
+                ReceivePlan::Band { meters }
+            }
+            Source::WebSdr { .. } => ReceivePlan::Kiwi {
+                meters,
+                focus: None,
+            },
+        })
+    }
+
+    fn session_runtime(
+        &self,
+        cancel: &Cancel,
+        visibility: impl Fn(Mode) -> Option<bool>,
+        band: Option<bands::BandPreset>,
+    ) -> Result<Config> {
+        let enabled = |mode| visibility(mode) != Some(false);
+        let visible = |mode| visibility(mode).unwrap_or_else(|| self.decode.visible(mode));
+        let mut config = self.resolve_plan(cancel, &enabled, &visible, band)?;
         config.retain_modes(visible)?;
-        let restored_js8 = |slice: &Slice| {
-            slice.mode.js8_speed().is_some() && !document.decode.visible(slice.mode)
-        };
+        let restored_js8 =
+            |slice: &Slice| slice.mode.js8_speed().is_some() && !self.decode.visible(slice.mode);
         if (config.slices.iter().any(restored_js8)
             || matches!(&config.source, Source::WebSdr { extra_slices, .. }
                 if extra_slices.iter().any(|extra| extra.slices.iter().any(restored_js8))))
@@ -1113,16 +1182,20 @@ impl Settings {
         cancel: &Cancel,
         enabled: &dyn Fn(Mode) -> bool,
         visible: &dyn Fn(Mode) -> bool,
+        band: Option<bands::BandPreset>,
     ) -> Result<Config> {
         let mut source = self.source.clone().ok_or("expected a receive source")?;
+        let selected = band
+            .map(|band| Self::select_band(&mut source, band))
+            .transpose()?;
+        let plan = selected
+            .as_ref()
+            .or(self.receive_plan.as_ref())
+            .ok_or("expected a receive plan")?;
         let (_, center) = source.rate_and_center();
         self.validate_rows()?;
         let mut kiwi_preset = None;
-        let slices = match self
-            .receive_plan
-            .as_ref()
-            .ok_or("expected a receive plan")?
-        {
+        let slices = match plan {
             ReceivePlan::Explicit { slices } => slices.clone(),
             ReceivePlan::Kiwi { meters, focus } => {
                 let Source::WebSdr {
@@ -1142,6 +1215,15 @@ impl Settings {
                     || !self.decode.visible(Mode::Js8)
                     || crate::js8::available_cancellable(cancel)?;
                 let mut preset = self.kiwi_preset(*meters, *focus, *rate, include_js8, active);
+                preset.active_dials_only = selected.is_some();
+                let explicit = selected.is_some()
+                    && matches!(self.receive_plan, Some(ReceivePlan::Explicit { .. }));
+                if explicit {
+                    // Only explicit lists opt out as a unit. A generated
+                    // receiver may gain a companion on the requested band.
+                    extra_slices
+                        .retain(|extra| extra.slices.iter().any(|slice| visible(slice.mode)));
+                }
                 let (center, slices) = preset.slices(0, *rate, &[])?.ok_or(NO_KIWI_DIAL)?;
                 *freq_hz = center;
                 for extra in extra_slices.iter_mut() {
@@ -1151,7 +1233,19 @@ impl Settings {
                         .ok_or("Choose a mode for each receiver slice.")?
                         .mode;
                     preset.extra_foci.push(focus);
-                    match preset.slices(preset.extra_foci.len(), 12_000, &[])? {
+                    let id = preset.extra_foci.len();
+                    let mut target = preset.slices(id, 12_000, &[])?;
+                    // An explicit list promotes a visible companion only if
+                    // it still fits alongside the old focus on the new band.
+                    if explicit
+                        && !visible(focus)
+                        && let Some((_, slices)) = &target
+                        && let Some(first) = slices.iter().find(|s| visible(s.mode))
+                    {
+                        preset.extra_foci[id - 1] = first.mode;
+                        target = preset.slices(id, 12_000, &[])?;
+                    }
+                    match target {
                         Some((center, slices)) => {
                             extra.center_hz = center;
                             extra.slices = slices;
@@ -1346,7 +1440,7 @@ impl Settings {
                 Ok(None)
             }
             (Some(_), Some(_)) => self
-                .resolve_plan(cancel, enabled, &|mode| self.decode.visible(mode))
+                .resolve_plan(cancel, enabled, &|mode| self.decode.visible(mode), None)
                 .map(Some),
             _ => Err("receive source and plan must both be present or absent".into()),
         }
@@ -2920,6 +3014,7 @@ decode: {hidden_modes: [JS8Call]}
         let mut preset = KiwiPreset {
             meters: 30,
             primary_rate: 12_000,
+            active_dials_only: false,
             focus: Some(Mode::Ft8),
             extra_foci: vec![],
             cuts: (-5_000, 5_000),
@@ -2955,6 +3050,7 @@ decode: {hidden_modes: [JS8Call]}
         let preset = KiwiPreset {
             meters: 30,
             primary_rate: 12_000,
+            active_dials_only: false,
             focus: Some(Mode::Js8),
             extra_foci: vec![],
             cuts: (-5_000, 5_000),
