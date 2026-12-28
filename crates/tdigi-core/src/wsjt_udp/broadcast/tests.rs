@@ -1169,29 +1169,6 @@ fn listener_changes_keep_only_current_slice_state_before_the_worker_starts() {
             HEARTBEAT_INTERVAL,
         );
 
-        listener.set_nonblocking(true).unwrap();
-        let mut statuses = Vec::new();
-        let mut decodes = Vec::new();
-        let mut packet = [0; 2048];
-        while let Ok(size) = listener.recv(&mut packet) {
-            let bytes = &packet[..size];
-            let (_, kind, id) = header(bytes);
-            match kind {
-                encode::HEARTBEAT | encode::CLOSE => {}
-                encode::STATUS => {
-                    let start = 16 + id.len();
-                    let dial = u64::from_be_bytes(bytes[start..start + 8].try_into().unwrap());
-                    statuses.push((id, dial));
-                }
-                encode::DECODE => {
-                    let row = parse_decode(bytes).unwrap().unwrap();
-                    assert_eq!(row.message, "CQ W1AW FN31");
-                    assert_eq!(row.off_air, Some(change == "restart"));
-                    decodes.push((id, statuses.clone()));
-                }
-                other => panic!("unexpected message {other} on {change}"),
-            }
-        }
         let expected = if matches!(change, "address" | "id" | "decode") {
             vec![
                 (base.clone(), 14_074_000),
@@ -1200,6 +1177,41 @@ fn listener_changes_keep_only_current_slice_state_before_the_worker_starts() {
         } else {
             vec![(base, 14_080_000)]
         };
+        // A successful UDP send can precede loopback delivery. Each client
+        // ends its stream with Close when the worker shuts down.
+        listener
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut statuses = Vec::new();
+        let mut decodes = Vec::new();
+        let mut active: std::collections::HashSet<_> =
+            expected.iter().map(|(client, _)| client.as_str()).collect();
+        while !active.is_empty() {
+            let bytes = receive(listener);
+            let (_, kind, id) = header(&bytes);
+            assert!(
+                active.contains(id.as_str()),
+                "unexpected or closed client {id} on {change}"
+            );
+            match kind {
+                encode::HEARTBEAT => {}
+                encode::CLOSE => {
+                    active.remove(id.as_str());
+                }
+                encode::STATUS => {
+                    let start = 16 + id.len();
+                    let dial = u64::from_be_bytes(bytes[start..start + 8].try_into().unwrap());
+                    statuses.push((id, dial));
+                }
+                encode::DECODE => {
+                    let row = parse_decode(&bytes).unwrap().unwrap();
+                    assert_eq!(row.message, "CQ W1AW FN31");
+                    assert_eq!(row.off_air, Some(change == "restart"));
+                    decodes.push((id, statuses.clone()));
+                }
+                other => panic!("unexpected message {other} on {change}"),
+            }
+        }
         assert_eq!(
             decodes,
             [(expected.last().unwrap().0.clone(), expected)],
@@ -1208,7 +1220,7 @@ fn listener_changes_keep_only_current_slice_state_before_the_worker_starts() {
         if change != "id" {
             old.set_nonblocking(true).unwrap();
             assert_eq!(
-                old.recv(&mut packet).unwrap_err().kind(),
+                old.recv(&mut [0; 64]).unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock
             );
         }
@@ -1261,7 +1273,9 @@ fn queued_changes_before_decode(
     let (tx, rx) = mpsc::sync_channel(1);
     drop(tx);
     run(planner, rx, Arc::new(Mutex::new(pending)), interval);
-    listener.set_nonblocking(true).unwrap();
+    listener
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     listener
 }
 
