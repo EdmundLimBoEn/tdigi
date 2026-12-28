@@ -94,6 +94,10 @@ fn replay_profile_prints_only_enabled_slices() {
         preview("replay").args(["--config", path, "--disable-mode", "ft4"]),
         "rate=240000 Hz center=14050000 Hz\n  \"ft8\" FT8 offset=+24000 Hz dial=14074000 Hz depth=normal\n",
     );
+    assert_plan(
+        preview("replay").args(["--config", path, "--disable-mode", "ft8", "--offset=-2500"]),
+        "rate=240000 Hz center=14050000 Hz\n  \"ft4\" FT4 offset=-2500 Hz dial=14047500 Hz depth=normal\n",
+    );
 }
 
 #[test]

@@ -88,6 +88,9 @@ enum Command {
 enum M1 {
     /// Check DXCC worked and confirmed status in a saved award store
     LookupAwards(lookup_awards::LookupAwards),
+    #[command(
+        after_help = "For IQ file replay with --config, --offset sets the first enabled slice's dial offset in Hz for this run only."
+    )]
     Replay(Box<Replay>),
     Live(Box<Live>),
     /// List working frequencies for the saved IARU region without starting a receiver
@@ -543,8 +546,8 @@ impl Common {
         })
     }
 
-    fn flags_present(&self) -> bool {
-        self.rate.is_some() || self.center.is_some() || self.offset.is_some()
+    fn source_flags_present(&self) -> bool {
+        self.rate.is_some() || self.center.is_some()
     }
     fn enabled(&self, mode: Mode) -> bool {
         !self.disable_modes.iter().any(|flag| flag.matches(mode))
@@ -981,18 +984,20 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
         }
         text
     };
+    let mut replay_offset = None;
     let (mut config, jt9, live) = match command {
         M1::Replay(args) => {
             let common = args.common;
             let jt9 = common.jt9.clone();
             let config = if let Some(path) = &common.config {
-                if common.flags_present()
+                if common.source_flags_present()
                     || args.iq.is_some()
                     || args.format.is_some()
                     || args.start_utc.is_some()
                 {
-                    return Err("--config cannot be combined with source or slice flags".into());
+                    return Err("--config cannot be combined with --iq, --format, --rate, --center or --start-utc".into());
                 }
+                replay_offset = common.offset;
                 common.load_profile(path, None, &cancel)?
             } else {
                 let source = Source::File {
@@ -1054,7 +1059,8 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 || args.ppm.is_some()
                 || args.gain.is_some();
             let config = if let Some(path) = &common.config {
-                if common.flags_present()
+                if common.source_flags_present()
+                    || common.offset.is_some()
                     || usb_flags
                     || rtl_flags
                     || args.endpoint.is_some()
@@ -1212,6 +1218,12 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     };
 
     validate(&config, live)?;
+    if let Some(offset) = replay_offset {
+        let Source::File { rate, freq_hz, .. } = config.source else {
+            return Err("--offset with --config requires an IQ file source".into());
+        };
+        config.apply_receiver(rate, freq_hz, offset, None)?;
+    }
     if show_plan {
         return plan::print(&config);
     }
