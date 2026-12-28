@@ -2,16 +2,15 @@
 
 ## Standing instruction from Edmund
 
-This is an open-ended persistent improvement run on Edmund’s own software,
-TDIGI, a tool for licensed radio amateurs. Work till you drop.
+Improve TDIGI, Edmund’s software for licensed radio amateurs, until you
+judge it a good time to stop. Work through several worthwhile, independent
+improvements in the same turn. Do not wrap up after a single PR.
 
-Do not end the turn after one fix or one batch. Finish the current fix,
-open its verified PR, update this log and [PR #51](https://github.com/EdmundLimBoEn/tdigi/pull/51),
-then immediately pick the next worthwhile independent item and continue
-in the same turn. Repeat continuously. Stop only when you actually hit
-the usage limit or Edmund tells you to stop. If an item is blocked,
-record why here and move on. Make sensible decisions without stopping to
-ask questions, record them and carry on.
+Use your own judgment. Stop after a solid stretch of genuinely useful
+work or when the remaining ideas are marginal, speculative or address
+only extremely rare edge cases. Do not run indefinitely or aim to exhaust
+the usage limit. Keep this log and [PR #51](https://github.com/EdmundLimBoEn/tdigi/pull/51)
+up to date, and explain briefly why you chose that stopping point.
 
 Prioritize real improvements to decoding, audio capture, rig control,
 error handling, CLI parity with the desktop app, test coverage, developer
