@@ -82,8 +82,13 @@ struct Request {
 }
 
 enum PttTarget {
+    Tci(tdigi_core::radio::tci::Settings, u64),
     Rigctld(std::net::SocketAddr, u64),
+    Flrig(std::net::SocketAddr, u64),
     Ic7760(Arc<dyn PttProvider>),
+    Ic705(Arc<dyn PttProvider>, u64),
+    Openhpsdr(Arc<dyn PttProvider>, u64),
+    Smartsdr(Arc<dyn PttProvider>, u64),
 }
 
 #[derive(Default)]
@@ -228,6 +233,7 @@ impl TxSession {
         let TransmitContext {
             mut settings,
             dial_hz,
+            tci,
             provider,
             receiver_cancel,
             encoder: executable,
@@ -239,14 +245,36 @@ impl TxSession {
         if !settings.transmit.enabled || settings.station.call.trim().is_empty() {
             return Err(tdigi_core::transmit::text::NOT_ENABLED_OR_NO_CALL.into());
         }
-        if settings.transmit.output_device.is_empty() {
+        if settings.transmit.output_device.is_empty()
+            && !matches!(
+                settings.transmit.ptt,
+                Some(TransmitPtt::Tci | TransmitPtt::Smartsdr | TransmitPtt::Openhpsdr)
+            )
+        {
             return Err(tdigi_core::transmit::text::NO_OUTPUT.into());
         }
         if receiver_cancel.is_cancelled() {
             return Err(tdigi_core::transmit::text::RECEIVER_UNAVAILABLE.into());
         }
         let ptt = match &settings.transmit.ptt {
+            Some(TransmitPtt::Tci) => PttTarget::Tci(
+                tci.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
+                dial_hz,
+            ),
             Some(TransmitPtt::Rigctld { address }) => PttTarget::Rigctld(address.parse()?, dial_hz),
+            Some(TransmitPtt::Flrig { address }) => PttTarget::Flrig(address.parse()?, dial_hz),
+            Some(TransmitPtt::Smartsdr) => PttTarget::Smartsdr(
+                provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
+                dial_hz,
+            ),
+            Some(TransmitPtt::Openhpsdr) => PttTarget::Openhpsdr(
+                provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
+                dial_hz,
+            ),
+            Some(TransmitPtt::Ic705) => PttTarget::Ic705(
+                provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
+                dial_hz,
+            ),
             Some(TransmitPtt::Ic7760) => {
                 PttTarget::Ic7760(provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?)
             }
@@ -343,17 +371,57 @@ impl TxSession {
         if cancel.is_cancelled() {
             return Err(tdigi_core::transmit::text::STOPPED.into());
         }
-        let mut sink = CpalTxSink::open(settings.transmit.output_device.clone(), samples.clone())?;
+        enum Output {
+            SoundCard(CpalTxSink),
+            Iq(tdigi_core::radio::registry::openhpsdr::Waveform),
+            Tci(Arc<tdigi_core::radio::tci::Transmitter>),
+            Dax(Box<dyn tdigi_core::radio::interfaces::TxAudioSink>),
+        }
+        let sound_card = || -> Result<Output> {
+            let sink = CpalTxSink::open(settings.transmit.output_device.clone(), samples.clone())?;
+            if cancel.is_cancelled() {
+                return Err(tdigi_core::transmit::text::STOPPED.into());
+            }
+            if receiver_cancel.is_cancelled() {
+                return Err(tdigi_core::transmit::text::RECEIVER_UNAVAILABLE.into());
+            }
+            Ok(Output::SoundCard(sink))
+        };
+        let (mut output, ptt): (Output, Arc<dyn PttControl>) = match ptt {
+            PttTarget::Tci(options, dial) => {
+                let radio = tdigi_core::radio::tci::Transmitter::new(options, dial)?;
+                (Output::Tci(radio.clone()), radio)
+            }
+            PttTarget::Smartsdr(provider, dial) => {
+                let radio = provider.acquire_audio(dial, &samples)?;
+                (Output::Dax(radio.audio), radio.ptt)
+            }
+            PttTarget::Rigctld(address, dial) => (
+                sound_card()?,
+                Arc::new(RigctldPtt::for_dial(address, dial)?),
+            ),
+            PttTarget::Flrig(address, dial) => (
+                sound_card()?,
+                Arc::new(tdigi_core::radio::flrig::FlrigPtt::for_dial(address, dial)?),
+            ),
+            PttTarget::Ic7760(provider) => (sound_card()?, provider.acquire()?),
+            PttTarget::Ic705(provider, dial) => (sound_card()?, provider.acquire_for_dial(dial)?),
+            PttTarget::Openhpsdr(provider, dial) => {
+                let (ptt, iq) = provider.acquire_iq(dial)?;
+                (
+                    Output::Iq(tdigi_core::radio::registry::openhpsdr::Waveform::prepare(
+                        iq, &samples,
+                    )?),
+                    ptt,
+                )
+            }
+        };
         if cancel.is_cancelled() {
             return Err(tdigi_core::transmit::text::STOPPED.into());
         }
         if receiver_cancel.is_cancelled() {
             return Err(tdigi_core::transmit::text::RECEIVER_UNAVAILABLE.into());
         }
-        let ptt: Arc<dyn PttControl> = match ptt {
-            PttTarget::Rigctld(address, dial) => Arc::new(RigctldPtt::for_dial(address, dial)?),
-            PttTarget::Ic7760(provider) => provider.acquire()?,
-        };
         {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
             let job = inner
@@ -395,7 +463,20 @@ impl TxSession {
         };
         let now = OffsetDateTime::now_utc();
         let schedule = schedule_slot(mode, parity, now, Instant::now())?;
-        sink.transmit(&controller, &samples, schedule.audio_start)?;
+        match output {
+            Output::Tci(radio) => {
+                controller.transmit(&mut radio.output(), &samples, schedule.audio_start)?
+            }
+            Output::Dax(mut audio) => {
+                controller.transmit(audio.as_mut(), &samples, schedule.audio_start)?
+            }
+            Output::SoundCard(mut sink) => {
+                sink.transmit(&controller, &samples, schedule.audio_start)?
+            }
+            Output::Iq(ref mut sink) => {
+                controller.transmit(sink, &samples, schedule.audio_start)?
+            }
+        }
         self.set_state(id, tdigi_core::transmit::text::COMPLETE);
         Ok(())
     }
@@ -644,6 +725,7 @@ mod tests {
         TransmitContext {
             settings,
             dial_hz: 14_074_000,
+            tci: None,
             provider: None,
             receiver_cancel: Cancel::new(),
             encoder: PathBuf::from("missing"),

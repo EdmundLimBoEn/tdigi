@@ -355,14 +355,14 @@ feed.render([record], stopped);
 assert.equal(ft8.body.children.length, 1);
 
 // CAT changes only the session dial. Stopping must keep the last received band.
-for (const source of ["usbAudio", "usbIq"]) {
-  const saved = { ...livePlan, source, centerHz: 14074000, slices: [{ ...livePlan.slices[0], dialHz: 14074000 }] };
+for (const [source, readback] of [["usbAudio", "rigctld"], ["usbIq", "flrig"], ["driver", "tci"]]) {
+  const saved = { ...livePlan, source, live: true, centerHz: 14074000, slices: [{ ...livePlan.slices[0], dialHz: 14074000 }] };
   const tracked = { ...saved, centerHz: 7074000, slices: [{ ...saved.slices[0], dialHz: 7074000 }] };
   const last = { ...record, dialHz: 7074000, dfHz: -1200, sequence: 7, message: "CQ W9XYZ EN51" };
   const records = [record, last];
   const current = { ...stopped, sessionId: 1, requested: saved, sessionRequested: tracked, decodedRecords: 2 };
   for (const phase of ["idle", "failed"]) {
-    const end = { ...current, phase, effective: phase === "failed" ? null : { readback: "rigctld", centerHz: 7074000 } };
+    const end = { ...current, phase, effective: phase === "failed" ? null : { readback, centerHz: 7074000 } };
     feed.render(records, { ...current, phase: "running" });
     assert.equal(ft8.body.children[0].children[4].title, "7.072800");
     feed.render([record], end);

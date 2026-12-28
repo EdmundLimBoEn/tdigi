@@ -26,12 +26,12 @@ pub const MANIFEST: Manifest = Manifest {
     live: true,
     generic_settings: false,
     rx_iq: false,
-    rx_audio: false,
+    rx_audio: cfg!(feature = "audio-input"),
     cat: true,
-    ptt_kinds: &[],
-    tx_audio: false,
+    ptt_kinds: &["cat"],
+    tx_audio: cfg!(feature = "audio-input"),
     tx_iq: false,
-    sample_rates: SampleRates::NotApplicable,
+    sample_rates: SampleRates::DeviceDependent,
     vendor_driver: VendorDriver::DeviceDependent,
 };
 
@@ -115,7 +115,7 @@ pub fn validate_address(address: u8) -> Result<()> {
 /// `filter` turns DATA off and selects the mode's default filter. To keep
 /// explicit settings, supply both fields.
 pub struct Ic705<T: Transport> {
-    bus: Bus<T>,
+    pub(super) bus: Bus<T>,
 }
 
 impl<T: Transport> Ic705<T> {

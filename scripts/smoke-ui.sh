@@ -158,8 +158,10 @@ def assert_layout(data, expected_slices, expected_band):
             assert panel["meta"] == "Inactive" and not panel["rows"], panel
     assert "UTC" in layout["status"] and "SGT" in layout["status"] and "Center" in layout["status"], layout
     controls = layout["txControls"]
-    assert len(controls) == 3 and all(any(f'id="{name}"' in control for control in controls)
-                                      for name in ("tx-arm", "tx-stop", "tx-stop-dialog")), controls
+    ids = [control.split('id="', 1)[1].split('"', 1)[0] if 'id="' in control else control for control in controls]
+    required = {"tx-arm", "tx-stop", "tx-stop-dialog"}
+    allowed = required | {"tx-send", "ic705-output", "ic705-enable"}
+    assert required <= set(ids) and set(ids) <= allowed and len(ids) == len(set(ids)), controls
 
 idle = run(None, "idle.json")
 assert idle["phase"] == "idle" and not idle["rows"], idle

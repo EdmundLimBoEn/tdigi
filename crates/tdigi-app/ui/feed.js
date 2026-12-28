@@ -104,10 +104,11 @@ export class Feed {
     this.renderCalls = (this.renderCalls ?? 0) + 1;
     const ended = ["idle", "failed"].includes(state.phase);
     const superseded = ended && state.sessionRevision !== (state.planRevision ?? state.configRevision);
-    // CAT follows the radio without changing the editable receiver profile.
-    const keepDial = ended && !superseded && state.sessionId && records.length &&
-      ["usbAudio", "usbIq"].includes(state.sessionRequested?.source);
-    const feedState = keepDial ? { ...state, requested: state.sessionRequested } : state;
+    // Dial tracking updates only the session plan. Keep its last band with the retained rows.
+    const last = state.sessionRequested;
+    const keepDial = ended && !superseded && state.sessionId && records.length && last?.live &&
+      last.source === state.requested?.source && last.centerHz !== state.requested?.centerHz;
+    const feedState = keepDial ? { ...state, requested: last } : state;
     const slices = configuredSlices(feedState);
     const planned = plannedSlices(feedState);
     const call = this.preferences && this.preferences.revision === state.configRevision ? this.preferences.settings.station.call : sessionPlan(state)?.stationCall;
