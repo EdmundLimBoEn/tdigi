@@ -558,7 +558,7 @@ impl Settings {
         let mut config = document
             .normalize_and_resolve(cancel, enabled)?
             .ok_or("expected a receive source")?;
-        document.filter_extra_modes(&mut config);
+        Self::filter_extra_modes(&mut config, &|mode| document.decode.visible(mode));
         Ok(config)
     }
 
@@ -799,7 +799,7 @@ impl Settings {
         js8: bool,
     ) -> Result<(i64, Vec<Slice>)> {
         self.validate_rows()?;
-        self.kiwi_slices_if_available(meters, focus, rate, js8, &|_| true)?
+        self.kiwi_slices_if_available(meters, focus, rate, js8, &|mode| self.decode.visible(mode))?
             .ok_or_else(|| NO_KIWI_DIAL.into())
     }
 
@@ -887,9 +887,7 @@ impl Settings {
         // The saved focus fixes the required passband. Give visible decoders
         // first choice of space, then keep inactive dials if they still fit.
         let mut candidates = digital.each_mut();
-        candidates.sort_by_key(|(mode, ..)| {
-            !self.decode.visible(*mode) || !enabled(*mode) || (*mode == Mode::Js8 && !js8)
-        });
+        candidates.sort_by_key(|(mode, ..)| !enabled(*mode) || (*mode == Mode::Js8 && !js8));
         for (mode, dial, ..) in candidates {
             let Some(freq) = *dial else { continue };
             let next_low = low.min(freq);
@@ -925,22 +923,60 @@ impl Settings {
     }
 
     pub fn runtime_cancellable(&self, cancel: &Cancel) -> Result<Config> {
-        let mut config = self.resolve_plan(cancel, &|_| true)?;
-        self.filter_extra_modes(&mut config);
+        let mut config = self.resolve_plan(cancel, &|_| true, &|mode| self.decode.visible(mode))?;
+        Self::filter_extra_modes(&mut config, &|mode| self.decode.visible(mode));
         Ok(config)
     }
 
-    fn filter_extra_modes(&self, config: &mut Config) {
+    pub(crate) fn runtime_with_mode_overrides(
+        input: &str,
+        cancel: &Cancel,
+        visibility: impl Fn(Mode) -> Option<bool>,
+    ) -> Result<Config> {
+        let enabled = |mode| visibility(mode) != Some(false);
+        let Some(mut document) = Self::parse_versioned(input)? else {
+            let mut config = config::parse_legacy_config(input)?;
+            config::validate(&config, config.source.is_live())?;
+            config.retain_modes(enabled)?;
+            return Ok(config);
+        };
+        // Validate permission for the saved receivers before selecting a subset.
+        document.normalize_and_resolve(cancel, &enabled)?;
+        let visible = |mode| visibility(mode).unwrap_or_else(|| document.decode.visible(mode));
+        let mut config = document.resolve_plan(cancel, &enabled, &visible)?;
+        Self::filter_extra_modes(&mut config, &visible);
+        let restored_js8 = |slice: &Slice| {
+            slice.mode.js8_speed().is_some() && !document.decode.visible(slice.mode)
+        };
+        if (config.slices.iter().any(restored_js8)
+            || matches!(&config.source, Source::WebSdr { extra_slices, .. }
+                if extra_slices.iter().any(|extra| extra.slices.iter().any(restored_js8))))
+            && !crate::js8::available_cancellable(cancel)?
+        {
+            return Err(
+                "JS8Call needs the js8 and tdigi-js8-text helpers. Install both and restart TDIGI."
+                    .into(),
+            );
+        }
+        Ok(config)
+    }
+
+    fn filter_extra_modes(config: &mut Config, visible: &dyn Fn(Mode) -> bool) {
         // Filter only the runtime copy. Each extra receiver's first slice sets its next tuning focus.
         if let Source::WebSdr { extra_slices, .. } = &mut config.source {
             for extra in extra_slices.iter_mut() {
-                extra.slices.retain(|slice| self.decode.visible(slice.mode));
+                extra.slices.retain(|slice| visible(slice.mode));
             }
             extra_slices.retain(|extra| !extra.slices.is_empty());
         }
     }
 
-    fn resolve_plan(&self, cancel: &Cancel, enabled: &dyn Fn(Mode) -> bool) -> Result<Config> {
+    fn resolve_plan(
+        &self,
+        cancel: &Cancel,
+        enabled: &dyn Fn(Mode) -> bool,
+        visible: &dyn Fn(Mode) -> bool,
+    ) -> Result<Config> {
         let mut source = self.source.clone().ok_or("expected a receive source")?;
         let (_, center) = source.rate_and_center();
         self.validate_rows()?;
@@ -961,11 +997,12 @@ impl Settings {
                     return Err("Choose a KiwiSDR source for this plan.".into());
                 };
                 // A hidden JS8 focus still anchors the tuning, but never starts a decoder.
+                let active = |mode| enabled(mode) && visible(mode);
                 let include_js8 = !enabled(Mode::Js8)
                     || !self.decode.visible(Mode::Js8)
                     || crate::js8::available_cancellable(cancel)?;
                 let (center, slices) = self
-                    .kiwi_slices_if_available(*meters, *focus, *rate, include_js8, enabled)?
+                    .kiwi_slices_if_available(*meters, *focus, *rate, include_js8, &active)?
                     .ok_or(NO_KIWI_DIAL)?;
                 *freq_hz = center;
                 for extra in extra_slices.iter_mut() {
@@ -979,14 +1016,14 @@ impl Settings {
                         Some(focus),
                         12_000,
                         include_js8,
-                        enabled,
+                        &active,
                     )? {
                         Some((center, slices)) => {
                             extra.center_hz = center;
                             extra.slices = slices;
                         }
                         // Keep the hidden focus without running companion slices from the old band.
-                        None if !self.decode.visible(focus) => extra.slices.truncate(1),
+                        None if !visible(focus) => extra.slices.truncate(1),
                         None => return Err(NO_KIWI_DIAL.into()),
                     }
                 }
@@ -1038,7 +1075,7 @@ impl Settings {
         };
         let slices: Vec<Slice> = slices
             .into_iter()
-            .filter(|slice| self.decode.visible(slice.mode))
+            .filter(|slice| visible(slice.mode))
             .collect();
         if slices.is_empty() {
             return Err("Enable at least one decoder mode used by this receive plan".into());
@@ -1169,7 +1206,9 @@ impl Settings {
                 self.validate_rows()?;
                 Ok(None)
             }
-            (Some(_), Some(_)) => self.resolve_plan(cancel, enabled).map(Some),
+            (Some(_), Some(_)) => self
+                .resolve_plan(cancel, enabled, &|mode| self.decode.visible(mode))
+                .map(Some),
             _ => Err("receive source and plan must both be present or absent".into()),
         }
     }

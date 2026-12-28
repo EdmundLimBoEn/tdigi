@@ -892,11 +892,12 @@ fn disabled_js8_skips_helper_probes_but_keeps_kiwi_consent_checks() {
             .success()
     );
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
-    let run = |command: &str, disabled: &str| {
+    let run = |command: &str, disabled: &str, extra: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_tdigi"))
             .args(["m1", command, "--config"])
             .arg(&path)
             .args(["--disable-mode", disabled])
+            .args(extra)
             .env("TDIGI_JS8", &helper)
             .env("TDIGI_JS8_TEXT", &helper)
             .env("PROBED", &marker)
@@ -906,9 +907,11 @@ fn disabled_js8_skips_helper_probes_but_keeps_kiwi_consent_checks() {
         String::from_utf8(output.stderr).unwrap()
     };
     for command in ["live", "replay"] {
-        let disabled = run(command, "js8call");
-        assert!(disabled.contains("Confirm permission"), "{disabled}");
-        assert!(!marker.exists());
+        for extra in [&[][..], &["--enable-mode", "cw"]] {
+            let disabled = run(command, "js8call", extra);
+            assert!(disabled.contains("Confirm permission"), "{disabled}");
+            assert!(!marker.exists());
+        }
     }
     fs::write(
         &path,
@@ -916,11 +919,11 @@ fn disabled_js8_skips_helper_probes_but_keeps_kiwi_consent_checks() {
             .replace("opted_in: true", "opted_in: false"),
     )
     .unwrap();
-    let hidden = run("live", "ft4");
+    let hidden = run("live", "ft4", &[]);
     assert!(hidden.contains("Confirm permission"), "{hidden}");
     assert!(!marker.exists());
     fs::write(&path, JS8_KIWI.replace("opted_in: true", "opted_in: false")).unwrap();
-    let visible = run("live", "ft4");
+    let visible = run("live", "ft4", &[]);
     assert!(visible.contains("JS8Call needs"), "{visible}");
     assert!(marker.exists());
 }

@@ -986,6 +986,9 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.depth_help` | Set FT8/FT4 decode depth for this run only (fast, normal, or deep) | CLI help on replay and live. |
 | `cli.depth_invalid` | `invalid value '{value}' for '--depth <DEPTH>': expected fast, normal, or deep` | CLI validation on replay and live. |
 | `cli.disable_mode` | --disable-mode | CLI option to skip configured decoder slices. |
+| `cli.enable_mode` | `--enable-mode <MODE>` | Repeatable replay and live option. Requires `--config` and reuses the `--disable-mode` mode choices. |
+| `cli.enable_mode_help` | Include a hidden decoder family from the profile for this session. Repeat as needed | CLI help for the visibility override. |
+| `cli.mode_conflict` | --enable-mode and --disable-mode cannot name the same family | Conflicting CLI mode choices. |
 | `cli.mode` | `--mode <MODE>` | Select one mode for IQ replay or live rtl_tcp. |
 | `cli.mode_help` | Decode one mode at --offset (default ft8). Use js8 or js8call for normal speed | Help for both commands. |
 | `cli.mode_values` | ft8, ft4, cw, rtty, psk31, olivia, olivia16, js8call, js8fast, js8turbo, js8slow | Choices shown by clap in help and invalid-value errors. |

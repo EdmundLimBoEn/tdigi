@@ -1,11 +1,16 @@
 mod tci;
 mod wsjtx;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use std::{io::Write, path::PathBuf, process::ExitCode};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 use tdigi_core::{
     Cancel, Cancelled, Result, Session, SessionStats,
     config::{
-        Config, Format, Profile, Slice, Source, load_config_for_session, open_source, validate,
+        Config, Format, Profile, Slice, Source, load_config_for_session,
+        load_config_with_mode_overrides_cancellable, open_source, validate,
     },
     decoder::Mode,
     dx_info,
@@ -82,6 +87,14 @@ enum M1 {
 struct Common {
     #[command(flatten)]
     wsjtx: wsjtx::Options,
+    /// Include a hidden decoder family from the profile for this session. Repeat as needed
+    #[arg(
+        long = "enable-mode",
+        value_enum,
+        value_name = "MODE",
+        requires = "config"
+    )]
+    enable_modes: Vec<ModeArg>,
     /// Skip a mode for this session. Repeat as needed. Use js8call for all speeds or olivia for both profiles
     #[arg(long = "disable-mode", value_enum, value_name = "MODE")]
     disable_modes: Vec<ModeArg>,
@@ -411,6 +424,28 @@ fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
 }
 
 impl Common {
+    fn load_profile(&self, path: &Path, cancel: &Cancel) -> Result<Config> {
+        if self.enable_modes.is_empty() {
+            return load_config_for_session(path, cancel, |mode| self.enabled(mode));
+        }
+        if self.enable_modes.iter().any(|include| {
+            self.disable_modes.iter().any(|exclude| {
+                include.matches((*exclude).into()) || exclude.matches((*include).into())
+            })
+        }) {
+            return Err("--enable-mode and --disable-mode cannot name the same family".into());
+        }
+        load_config_with_mode_overrides_cancellable(path, cancel, |mode| {
+            if self.enable_modes.iter().any(|family| family.matches(mode)) {
+                Some(true)
+            } else if self.disable_modes.iter().any(|family| family.matches(mode)) {
+                Some(false)
+            } else {
+                None
+            }
+        })
+    }
+
     fn flags_present(&self) -> bool {
         self.rate.is_some() || self.center.is_some() || self.offset.is_some()
     }
@@ -697,7 +732,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config_for_session(path, &cancel, |mode| common.enabled(mode))?
+                common.load_profile(path, &cancel)?
             } else {
                 let source = Source::File {
                     path: required(args.iq, "iq")?,
@@ -765,7 +800,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 {
                     return Err("--config cannot be combined with source or slice flags".into());
                 }
-                load_config_for_session(path, &cancel, |mode| common.enabled(mode))?
+                common.load_profile(path, &cancel)?
             } else if hpsdr {
                 if rtl_flags || usb_flags {
                     return Err("Select only OpenHPSDR options.".into());
