@@ -382,6 +382,12 @@ fn cat_handles_rejection_malformed_response_timeout_and_disconnect() {
         worker.join().unwrap();
     }
 }
+// Keep real loopback I/O without charging CI scheduling pauses to the 25 ms audio budget.
+fn audio_clock(step: Duration) -> impl Fn() -> Instant {
+    let now = std::cell::Cell::new(Instant::now());
+    move || now.replace(now.get() + step)
+}
+
 #[test]
 fn keyed_audio_reaches_udp_and_release_invalidates_permit() {
     let udp = UdpSocket::bind("127.0.0.1:4991").unwrap();
@@ -389,7 +395,7 @@ fn keyed_audio_reaches_udp_and_release_invalidates_permit() {
     let (addr, worker) = mock(true, false);
     let samples = [0.25; 64];
     let mut radio = tx::Provider(settings(addr, true), 14074000)
-        .acquire_audio(14074000, &samples)
+        .acquire_audio_with_clock(14074000, &samples, audio_clock(Duration::from_millis(3)))
         .unwrap();
     let permit = radio.ptt.prepare_key().unwrap();
     let end = Instant::now() + Duration::from_secs(1);
@@ -421,6 +427,27 @@ fn keyed_audio_reaches_udp_and_release_invalidates_permit() {
             .collect::<Vec<_>>(),
         ["xmit 1", "xmit 0"]
     );
+}
+#[test]
+fn late_audio_is_rejected_even_with_time_left_before_the_deadline() {
+    let (addr, worker) = mock(true, false);
+    let samples = [0.25; 32];
+    let mut radio = tx::Provider(settings(addr, true), 14074000)
+        .acquire_audio_with_clock(14074000, &samples, audio_clock(Duration::from_millis(26)))
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(1);
+    radio
+        .ptt
+        .key(radio.ptt.prepare_key().unwrap(), end)
+        .unwrap();
+    let error = radio
+        .audio
+        .write_audio(&samples, &Cancel::new(), end)
+        .unwrap_err();
+    assert!(error.to_string().contains("late"));
+    radio.audio.abort(end).unwrap();
+    drop(radio);
+    worker.join().unwrap();
 }
 #[test]
 fn wrong_tx_frequency_cannot_key() {
