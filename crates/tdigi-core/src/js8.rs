@@ -1,7 +1,7 @@
 //! JS8Call 2.2 WAV receive backend and conservative, per-slice frame assembly.
 use crate::{
     Cancel, Decode, Result,
-    decoder::{Mode, Provenance, resolve_executable, run_decoder},
+    decoder::{Mode, Provenance, check_decoder_record, resolve_executable, run_decoder},
     slice::AUDIO_RATE_HZ,
     slot::Slot,
 };
@@ -155,7 +155,26 @@ struct FrameText {
     cq: bool,
 }
 
+fn valid_payload(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c == '\n' || !c.is_control())
+}
+
 impl FrameText {
+    fn has_valid_text(&self) -> bool {
+        let fields = [
+            &self.compound,
+            &self.from,
+            &self.to,
+            &self.command,
+            &self.extra,
+        ];
+        valid_payload(&self.message)
+            && (self.kind == 4 || !self.message.contains('\n'))
+            && fields
+                .iter()
+                .all(|field| !field.chars().any(char::is_control))
+    }
+
     fn is_standalone_broadcast(&self, flags: u8) -> bool {
         // JS8Call's FrameHeartbeat kind (0) covers both HB and CQ.
         flags & 3 == 3 && self.kind == 0
@@ -190,25 +209,25 @@ fn parse(
     let mut finished = None;
     for line in stdout.lines() {
         if let Some(rest) = line.strip_prefix("<DecodeFinished>") {
+            check_decoder_record(rest)?;
             if finished.is_some() {
                 return Err("duplicate JS8 completion".into());
             }
             finished = Some(rest.trim().parse::<usize>()?);
         } else if line.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            check_decoder_record(line)?;
             if finished.is_some()
-                || !line.is_ascii()
                 || line.len() < 46
                 || line[..6] != stamp
                 || line.as_bytes()[21] != speed as u8
             {
                 return Err(format!("unexpected JS8 frame: {line:?}").into());
             }
-            let dt_s: f64 = line[10..15].trim().parse()?;
+            let (snr_db, dt_s, df_hz) = crate::decoder::parse_decoder_fields(line)?;
             let token = &line[24..36];
-            if !dt_s.is_finite()
-                || !token
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"+-/".contains(&b))
+            if !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+-/".contains(&b))
             {
                 return Err("invalid JS8 frame".into());
             }
@@ -225,10 +244,11 @@ fn parse(
                 token: token.into(),
                 flags,
                 decode: Decode {
+                    lower_sideband: false,
                     slot_utc: utc,
-                    snr_db: line[6..10].trim().parse()?,
+                    snr_db,
                     dt_s,
-                    df_hz: line[15..20].trim().parse()?,
+                    df_hz,
                     mode,
                     message: String::new(),
                     slice: slice.into(),
@@ -244,6 +264,7 @@ fn parse(
     if finished != Some(frames.len()) {
         return Err("JS8 completion count mismatch".into());
     }
+    crate::decoder::validate_wav_offsets(frames.iter().map(|frame| &frame.decode))?;
     Ok(frames)
 }
 
@@ -285,6 +306,14 @@ impl Pending {
 #[derive(Clone, Default)]
 struct Assembly {
     pending: Vec<Pending>,
+}
+
+// JS8Call dictionary entry 69 is LF. It participates in the checksum, so
+// flatten it only when handing a complete or partial decode to consumers.
+fn flatten_line_feeds(message: &mut String) {
+    if message.contains('\n') {
+        *message = message.replace('\n', " ");
+    }
 }
 
 fn partial(mut record: Decode) -> Decode {
@@ -536,7 +565,10 @@ impl Js8Backend {
         self.assembly
             .pending
             .drain(..)
-            .map(|pending| partial(pending.record))
+            .map(|mut pending| {
+                flatten_line_feeds(&mut pending.record.message);
+                partial(pending.record)
+            })
             .collect()
     }
 
@@ -609,8 +641,10 @@ impl Js8Backend {
                 &name,
             ]);
         let result = run_decoder(command, &self.decoder, TIMEOUT, cancel);
-        std::fs::remove_file(path)?;
+        // A wrapper may remove its own input. Keep the decoder or parse error in that case.
+        let cleanup = std::fs::remove_file(path);
         let mut frames = parse(&result?, utc, &self.slice, self.dial_hz, mode)?;
+        cleanup?;
         frames.sort_by(|a, b| {
             (a.decode.df_hz, &a.token, a.flags).cmp(&(b.decode.df_hz, &b.token, b.flags))
         });
@@ -634,7 +668,7 @@ impl Js8Backend {
                 continue;
             }
             let text: FrameText = serde_json::from_str(&text)?;
-            if text.message.is_empty() || text.message.chars().any(char::is_control) {
+            if !text.has_valid_text() {
                 continue;
             }
             signals[i].2 = text.is_standalone_broadcast(frame.flags);
@@ -695,7 +729,7 @@ impl Js8Backend {
                     &record.message[header_len..],
                 ]);
                 let verified = run_decoder(command, &self.text, Duration::from_secs(5), cancel)?;
-                if verified.is_empty() {
+                if !valid_payload(&verified) {
                     true
                 } else {
                     record.message.truncate(header_len);
@@ -718,6 +752,7 @@ impl Js8Backend {
                     df_hz: record.df_hz,
                 });
             } else {
+                flatten_line_feeds(&mut record.message);
                 decodes.push(record);
             }
         }
@@ -730,6 +765,43 @@ impl Js8Backend {
 mod tests {
     use super::*;
     use time::macros::datetime;
+
+    #[test]
+    fn js8_integer_fields_must_end_with_a_digit() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        for fields in [" -1  -0.2 1500", " -12 -0.2 150 "] {
+            let output =
+                format!("120000{fields} A  tYuMzodwMXfN         1   \n<DecodeFinished>   1");
+            assert!(
+                parse(&output, utc, "js8", 14_078_000, Mode::Js8).is_err(),
+                "{fields:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn js8_dt_field_requires_fixed_tenths() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let read = |dt: &str| {
+            let output =
+                format!("120000  12{dt} 1500 A  tYuMzodwMXfN         1   \n<DecodeFinished>   1");
+            parse(&output, utc, "js8", 14_078_000, Mode::Js8).map(|frames| frames[0].decode.dt_s)
+        };
+        for (field, expected) in [
+            ("   .1", 0.1),
+            ("  -.1", -0.1),
+            ("+12.3", 12.3),
+            ("999.9", 999.9),
+        ] {
+            assert_eq!(read(field).unwrap(), expected, "{field:?}");
+        }
+        for field in [
+            "1e100", "99999", " 0.10", " 0.1 ", "\t 0.1", "  NaN", "  inf",
+        ] {
+            assert!(read(field).is_err(), "{field:?}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn both_helper_interfaces_must_qualify() {
@@ -755,6 +827,23 @@ fi"#,
         assert!(qualify(decoder.clone(), text.clone()).is_ok());
         assert!(qualify(wrong.clone(), text).is_err());
         assert!(qualify(decoder, wrong).is_err());
+    }
+
+    #[test]
+    fn rejects_control_bytes_before_trimming_js8_records() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        let output =
+            "120000  12  0.0 1500 A  tYuMzodwMXfN         1   \r\n<DecodeFinished>   1\r\n";
+        let read = |s: &str| parse(s, utc, "js8", 14_078_000, Mode::Js8);
+        assert_eq!(read(output).unwrap()[0].token, "tYuMzodwMXfN");
+        for corrupted in [
+            output.replace("  12", "\t 12"),
+            output.replace(" A ", " A\x1b"),
+            output.replace("1   \r", "1 \0 \r"),
+            output.replace(">   1", ">\u{a0}  1"),
+        ] {
+            assert!(read(&corrupted).is_err(), "{corrupted:?}");
+        }
     }
 
     #[test]
@@ -807,8 +896,36 @@ fi"#,
             "HELLO WORLD THIS IS A RECEIVE ONLY RADIO TEST"
         );
     }
+
+    #[test]
+    fn js8_wav_offsets_are_checked_after_the_completion_count() {
+        let utc = datetime!(2026-12-04 12:00 UTC);
+        for mode in [Mode::Js8, Mode::Js8Fast, Mode::Js8Turbo, Mode::Js8Slow] {
+            let speed = mode.js8_speed().unwrap().0;
+            let wav = |df_hz: u32, count: usize| {
+                let stdout = format!(
+                    "120000  12  0.0 1500 {speed}  tYuMzodwMXfN         1   \n\
+                     120000  -5  0.0{df_hz:5} {speed}  DATA00000002         2   \n\
+                     <DecodeFinished>   {count}"
+                );
+                parse(&stdout, utc, "js8", 14_078_000, mode)
+            };
+            let frames = wav(5999, 2).unwrap();
+            assert_eq!(frames.len(), 2);
+            assert_eq!(frames[1].decode.df_hz, 5999);
+            for hz in [6000, 12345] {
+                let error = wav(hz, 2).unwrap_err().to_string();
+                assert!(error.contains(&format!("{hz} Hz")), "{error}");
+                assert!(error.contains("below 6000 Hz"), "{error}");
+            }
+            let error = wav(12345, 1).unwrap_err().to_string();
+            assert_eq!(error, "JS8 completion count mismatch");
+        }
+    }
+
     fn record(utc: OffsetDateTime, df_hz: u32) -> Decode {
         Decode {
+            lower_sideband: false,
             slot_utc: utc,
             snr_db: -5,
             dt_s: 0.0,
@@ -986,6 +1103,20 @@ fi"#,
     }
 
     #[test]
+    fn only_data_payloads_allow_lf_and_no_other_controls() {
+        assert!(!data("").has_valid_text());
+        for c in ('\0'..='\u{9f}').filter(|c| c.is_control()) {
+            let mut text = data(&format!("HELLO{c}WORLD"));
+            assert_eq!(text.has_valid_text(), c == '\n', "{c:?}");
+            text.kind = 3;
+            assert!(!text.has_valid_text(), "{c:?}");
+        }
+        let mut text = data("HELLO\nWORLD");
+        text.from = "K1ABC\x1b".into();
+        assert!(!text.has_valid_text());
+    }
+
+    #[test]
     fn continuation_frequency_tracks_the_last_accepted_frame() {
         let utc = datetime!(2026-12-04 12:00 UTC);
         let t1 = utc + time::Duration::seconds(15);
@@ -1084,6 +1215,91 @@ fi"#,
             out.iter().map(|r| r.df_hz).collect::<Vec<_>>(),
             [1500, 1600]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn line_feeds_survive_checksum_verification_but_render_as_spaces() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        // The 16-bit checksum is LV- for HELLO\nWORLD and 5GA for HELLO WORLD.
+        let helper = dir.path().join("js8");
+        std::fs::write(
+            &helper,
+            r#"#!/bin/sh
+case "$1" in
+  -8) ;;
+  --verify)
+    test "$2" = 16 && test "$3" = "$(printf 'HELLO\nWORLD LV-')" || exit 1
+    printf 'HELLO\nWORLD'
+    exit ;;
+  *)
+    case "$3" in
+      Vk64SUuXusa0)
+        printf '%s' '{"kind":3,"message":"K1ABC: K2ABC MSG ","compound":"","from":"K1ABC","to":"K2ABC","command":" MSG","extra":"","checksum":16,"cq":false}'
+        exit ;;
+      tYuLx7kKF+++) message='HELLO\nWORLD' ;;
+      tYuLxFOzoX++) message='HELLO\n\nWORLD' ;;
+      tYuKxaUvG+++) message='HELLO\u001aWORLD' ;;
+      +Gvf59d+++++) message=' LV-' ;;
+      *) exit 1 ;;
+    esac
+    printf '{"kind":4,"message":"%s","compound":"","from":"","to":"","command":"","extra":"","checksum":0,"cq":false}' "$message"
+    exit ;;
+esac
+for wav do :; done
+case "$wav" in
+  *120000.wav)
+    echo '120000  -5  0.0 1500 A  Vk64SUuXusa0         1   '
+    echo '120000  -5  0.0 1600 A  tYuLx7kKF+++         3   '
+    echo '120000  -5  0.0 1700 A  tYuKxaUvG+++         3   '
+    echo '<DecodeFinished>   3' ;;
+  *120015.wav)
+    echo '120015  -5  0.0 1500 A  tYuLx7kKF+++         0   '
+    echo '<DecodeFinished>   1' ;;
+  *120030.wav)
+    echo '120030  -5  0.0 1500 A  +Gvf59d+++++         2   '
+    echo '120030  -5  0.0 1600 A  tYuLxFOzoX++         1   '
+    echo '<DecodeFinished>   2' ;;
+  *) exit 1 ;;
+esac"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut backend = Js8Backend {
+            decoder: helper.clone(),
+            text: helper,
+            dir,
+            mode: Mode::Js8,
+            slice: "js8".into(),
+            dial_hz: 14_078_000,
+            assembly: Assembly::default(),
+        };
+        let mut decode = |second| {
+            let slot = Slot {
+                utc: datetime!(2026-12-04 12:00 UTC) + time::Duration::seconds(second),
+                pcm: vec![0; Mode::Js8.frames_per_slot()],
+                clipped: 0,
+            };
+            let result = backend.decode_slot(slot, &Cancel::new()).unwrap();
+            assert!(result.rejections.is_empty(), "{result:?}");
+            result.decodes
+        };
+        let standalone = decode(0);
+        assert!(decode(15).is_empty());
+        let directed = decode(30);
+        let partial = backend.finish_segment();
+        assert_eq!(standalone.len(), 1, "{standalone:?}");
+        assert_eq!(standalone[0].message, "HELLO WORLD");
+        assert!(standalone[0].js8.as_ref().unwrap().complete);
+        assert_eq!(directed.len(), 1, "{directed:?}");
+        assert_eq!(directed[0].message, "K1ABC: K2ABC MSG HELLO WORLD");
+        let meta = directed[0].js8.as_ref().unwrap();
+        assert!(meta.complete && !directed[0].low_confidence);
+        assert_eq!(meta.frames.len(), 3);
+        assert_eq!(partial.len(), 1, "{partial:?}");
+        assert_eq!(partial[0].message, "HELLO  WORLD");
+        assert!(partial[0].low_confidence);
     }
 
     #[cfg(unix)]
@@ -1453,6 +1669,74 @@ esac"#,
         assert_eq!(second.rejections[0].df_hz, 1500);
         assert!(!format!("{second:?}").contains("BADPAYLOAD"));
     }
+
+    #[cfg(unix)]
+    mod wav_cleanup {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        fn decode_error(body: &str) -> crate::Error {
+            let dir = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            let decoder = dir.path().join("js8");
+            // Keep the writable executable out of concurrent test forks.
+            let status = Command::new("/bin/sh")
+                .args(["-c", r#"printf '%s\n' "$1" > "$0" && chmod 700 "$0""#])
+                .arg(&decoder)
+                .arg(format!(
+                    "#!/bin/sh\nset -eu\nfor wav do :; done\ntest -s \"$wav\"\n{body}"
+                ))
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let mut backend = Js8Backend {
+                decoder,
+                text: PathBuf::new(),
+                dir: tempfile::tempdir_in(dir.path()).unwrap(),
+                mode: Mode::Js8,
+                slice: "js8".into(),
+                dial_hz: 14_078_000,
+                assembly: Assembly::default(),
+            };
+            let slot = Slot {
+                utc: datetime!(2026-12-04 12:00 UTC),
+                pcm: vec![0; Mode::Js8.frames_per_slot()],
+                clipped: 0,
+            };
+            let error = backend.decode_slot(slot, &Cancel::new()).unwrap_err();
+            assert!(backend.dir.path().read_dir().unwrap().next().is_none());
+            error
+        }
+
+        #[test]
+        fn preserves_exit_status_and_stderr_with_or_without_wav() {
+            for body in [
+                r#"rm "$wav"; echo 'wrapper failed' >&2; exit 23"#,
+                "echo 'wrapper failed' >&2; exit 23",
+            ] {
+                let error = decode_error(body).to_string();
+                assert!(error.contains("exit status: 23"), "{error}");
+                assert!(error.contains("wrapper failed"), "{error}");
+            }
+        }
+
+        #[test]
+        fn preserves_parse_error_after_wav_removal() {
+            let error = decode_error(r#"rm "$wav"; echo '120000 malformed'"#).to_string();
+            assert!(error.contains("unexpected JS8 frame"), "{error}");
+        }
+
+        #[test]
+        fn reports_missing_wav_after_valid_output() {
+            let error = decode_error(r#"rm "$wav"; echo '<DecodeFinished> 0'"#);
+            assert_eq!(
+                error.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::NotFound
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1633,6 +1917,13 @@ mod iq_tests {
         assert_eq!(meta.sender.as_deref(), Some("K1ABC"));
         assert!(meta.complete);
         assert_eq!(meta.frames.len(), 2);
+        // The encoded checksum covers "TEST\nTEST", with LF still present.
+        let multiline =
+            "4256130142605002667522254654221121154256130716447544722601024463777261244256130";
+        let records = replay_patterns(Mode::Js8, false, OFFSET, Some([directed, multiline]));
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert_eq!(records[0].message, "K1ABC: K2ABC MSG TEST TEST");
+        assert!(records[0].js8.as_ref().unwrap().complete);
         let records = replay_patterns(Mode::Js8, false, OFFSET, Some([compound, ack]));
         assert_eq!(records.len(), 1, "{records:?}");
         assert_eq!(records[0].message, "K1ABC/P: K2ABC/P ACK ");
