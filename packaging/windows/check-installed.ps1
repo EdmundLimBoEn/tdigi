@@ -71,6 +71,12 @@ try {
     for ($i = 1; $i -lt $observed.heartbeats.Count; $i++) {
         if ($observed.heartbeats[$i] -le $observed.heartbeats[$i - 1]) { throw 'Heartbeat sequence did not increase' }
     }
+    # The desktop clears effective settings when replay fails.
+    if ($observed.phase -ne 'finished') {
+        $reason = $observed.state.lastError.message ?? $observed.error
+        if ($reason) { throw "Installed replay $($observed.phase). $reason" }
+        throw "Unexpected final state $($observed.phase)"
+    }
     $observedPath = $observed.state.effective.decoderPath
     if (-not $observedPath) { throw 'Missing effective decoder path' }
     $observedPath = $observedPath -replace '^\\\\\?\\', ''
@@ -78,7 +84,6 @@ try {
     if (-not [String]::Equals([IO.Path]::GetFullPath($observedPath), [IO.Path]::GetFullPath($expectedPath), [StringComparison]::OrdinalIgnoreCase)) {
         throw "Expected bundled decoder $expectedPath but application selected $observedPath"
     }
-    if ($observed.phase -ne 'finished') { throw "Unexpected final state $($observed.phase)" }
     if ($observed.banner -ne 'SWL MODE — RX ONLY, TX DISABLED') { throw 'RX-only banner missing' }
     $expected = @(Import-Csv "$repo/crates/tdigi-cli/tests/data/expected.tsv" -Delimiter "`t" | Where-Object { $_.sideband -eq 'usb' })
     if ($observed.state.decodedRecords -ne 2 -or $observed.state.counters.slotsDecoded -ne 1) { throw "Incorrect final counters" }
