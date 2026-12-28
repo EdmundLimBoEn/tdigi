@@ -18,6 +18,8 @@ if ($LASTEXITCODE -ne 0) { throw 'External decoder preflight failed' }
 $process = Start-Process -FilePath $installer[0].FullName -ArgumentList "/S /D=$install" -Wait -PassThru
 if ($process.ExitCode -ne 0) { throw "NSIS exit $($process.ExitCode)" }
 $exe = (Get-Item -LiteralPath (Join-Path $install 'tdigi-desktop.exe')).FullName
+python "$PSScriptRoot/check-soapy.py" $install
+if ($LASTEXITCODE -ne 0) { throw 'Installed SoapySDR diagnostics failed' }
 # The installed manifest must be the independently generated stage manifest.
 $manifestHash = (Get-FileHash "$generated/source-index.json" -Algorithm SHA256).Hash
 if ((Get-FileHash "$install/source-index.json" -Algorithm SHA256).Hash -ne $manifestHash) {

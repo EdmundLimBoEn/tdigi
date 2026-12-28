@@ -7,7 +7,7 @@ fn phasor(hz: f64, rate: f64, index: usize) -> Complex32 {
 }
 
 fn convert_tone(input: f64, hz: f64) -> Vec<Complex32> {
-    let mut clock = Clock::new(12_000.0, 12_000);
+    let mut clock = Clock::new(12_000);
     clock.set_input(input).unwrap();
     let samples: Vec<_> = (0..input.ceil() as usize)
         .map(|i| phasor(hz, input, i))
@@ -47,7 +47,7 @@ fn downsampling_does_not_fold_a_carrier_back_into_the_band() {
 
 #[test]
 fn rate_changes_and_small_frames_keep_the_same_sample_times() {
-    let mut clock = Clock::new(12_000.0, 12_000);
+    let mut clock = Clock::new(12_000);
     let mut reference = Vec::new();
     let mut actual = Vec::new();
     let mut cursor = 0.0;
@@ -97,7 +97,8 @@ fn the_clock_reaches_the_last_captured_instant_before_a_gap() {
     {
         for chunk in [37, 512] {
             for short in [false, true] {
-                let mut clock = Clock::new(input, 12_000);
+                let mut clock = Clock::new(12_000);
+                clock.set_input(input).unwrap();
                 let count = last_wire + usize::from(!short);
                 let mut wire = vec![Complex32::default(); count];
                 let marker = Complex32::new(0.25, -0.75);
@@ -119,7 +120,7 @@ fn the_clock_reaches_the_last_captured_instant_before_a_gap() {
 
 #[test]
 fn nominal_rate_preserves_every_bit_and_does_not_wait_for_more_iq() {
-    let mut clock = Clock::new(12_000.0, 12_000);
+    let mut clock = Clock::new(12_000);
     for count in [1, 4096, 2, 37, 1] {
         let wire: Vec<_> = (0..count)
             .map(|i| Complex32::new(i as f32 / 4096.0, -0.0))

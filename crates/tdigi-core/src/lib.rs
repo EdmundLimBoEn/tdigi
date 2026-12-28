@@ -53,6 +53,18 @@ struct CancelState {
 #[derive(Clone, Default)]
 pub struct Cancel(Arc<CancelState>);
 
+// A scoped join cannot report a panic until every peer has exited. Cancel
+// while unwinding, before a producer or consumer can strand the other.
+struct CancelOnPanic<'a>(&'a Cancel);
+
+impl Drop for CancelOnPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.cancel();
+        }
+    }
+}
+
 impl Cancel {
     pub fn new() -> Self {
         Self::default()
@@ -85,6 +97,29 @@ impl Cancel {
 #[cfg(test)]
 mod cancel_tests {
     use super::*;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    // A regression can strand a scoped thread, so the timeout must be outside
+    // the scope that joins it. Only the failure path needs the rescue signal.
+    pub(super) fn without_rescue(run: impl FnOnce(&Cancel)) {
+        let cancel = Cancel::new();
+        thread::scope(|scope| {
+            let (done, wait) = mpsc::channel();
+            let rescue = cancel.clone();
+            let watchdog = scope.spawn(move || {
+                if matches!(
+                    wait.recv_timeout(Duration::from_secs(10)),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                ) {
+                    rescue.cancel();
+                    panic!("session required external cancellation");
+                }
+            });
+            run(&cancel);
+            let _ = done.send(());
+            watchdog.join().unwrap();
+        });
+    }
 
     #[test]
     fn child_cancellation_is_isolated_and_parent_cancellation_propagates() {
