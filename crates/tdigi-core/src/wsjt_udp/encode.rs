@@ -9,7 +9,7 @@
 use std::{error::Error, fmt};
 use time::{OffsetDateTime, UtcOffset};
 
-use super::{MAGIC, valid_decode_dt};
+use super::{MAGIC, valid_decode_dt, valid_decode_text};
 
 /// Schema number written in every header.
 pub const SCHEMA: u32 = 2;
@@ -241,8 +241,21 @@ fn required(name: &'static str, value: &str) -> Encoded<()> {
 }
 
 /// Encode one complete datagram for client id.
+/// Decode requires a nonempty id, mode and message without control characters.
 pub fn encode(id: &str, message: &Message) -> Encoded<Vec<u8>> {
-    required("id", id)?;
+    if let Message::Decode(decode) = message {
+        for (name, value) in [
+            ("id", id),
+            ("mode", &decode.mode),
+            ("message", &decode.message),
+        ] {
+            if !valid_decode_text(value) {
+                return Err(EncodeError::InvalidField(name));
+            }
+        }
+    } else {
+        required("id", id)?;
+    }
     let mut out = Writer::default();
     out.u32(MAGIC);
     out.u32(SCHEMA);
@@ -278,8 +291,6 @@ pub fn encode(id: &str, message: &Message) -> Encoded<Vec<u8>> {
             out.text(&status.tx_message)?;
         }
         Message::Decode(decode) => {
-            required("mode", &decode.mode)?;
-            required("message", &decode.message)?;
             if !valid_decode_dt(decode.dt_s) {
                 return Err(EncodeError::InvalidField("dt"));
             }
