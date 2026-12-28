@@ -96,6 +96,16 @@ fn fake_reporter_with_sender(
     (reporter, clock)
 }
 
+impl Reporter {
+    pub(crate) fn for_admission_test() -> (Self, time::OffsetDateTime) {
+        // The frozen clock keeps test spots in the queue without contacting a collector.
+        let (reporter, _) = fake_reporter(Box::new(|| unreachable!()), QUEUE_LIMIT);
+        reporter.configure(Some(receiver())).unwrap();
+        let utc = time::OffsetDateTime::from_unix_timestamp(BASE.into()).unwrap();
+        (reporter, utc)
+    }
+}
+
 fn advance(reporter: &Reporter, clock: &AtomicU64, ticks: u64) {
     let _state = reporter.shared().state.lock().unwrap();
     clock.store(ticks, Ordering::Relaxed);

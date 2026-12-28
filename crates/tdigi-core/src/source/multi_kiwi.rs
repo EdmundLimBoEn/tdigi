@@ -88,23 +88,27 @@ pub struct KiwiSliceStatus {
 struct Latest {
     // Keep each receiver's newest row in arrival order relative to all phase
     // changes. A slow consumer can miss an entire disconnect and reconnect.
-    pending: Vec<MultiKiwiEvent>,
+    pending: Vec<(u64, MultiKiwiEvent)>,
 }
 
 impl Latest {
     fn status(&mut self, status: KiwiSliceStatus) {
-        self.pending.push(MultiKiwiEvent::Status(status));
+        self.pending
+            .push((status.attempt, MultiKiwiEvent::Status(status)));
     }
 
-    fn spectrum(&mut self, id: usize, info: SourceInfo, bins: [u8; BINS]) {
+    fn spectrum(&mut self, id: usize, attempt: u64, info: SourceInfo, bins: [u8; BINS]) {
         self.pending.retain(
-            |event| !matches!(event, MultiKiwiEvent::Spectrum { id: old, .. } if *old == id),
+            |(_, event)| !matches!(event, MultiKiwiEvent::Spectrum { id: old, .. } if *old == id),
         );
-        self.pending.push(MultiKiwiEvent::Spectrum {
-            id,
-            info,
-            bins: Box::new(bins),
-        });
+        self.pending.push((
+            attempt,
+            MultiKiwiEvent::Spectrum {
+                id,
+                info,
+                bins: Box::new(bins),
+            },
+        ));
     }
 }
 
@@ -250,7 +254,22 @@ impl MultiKiwiSource {
         session_id: u64,
         decoder: &Path,
         depth: Depth,
-        consume: impl FnMut(MultiKiwiEvent),
+        mut consume: impl FnMut(MultiKiwiEvent),
+    ) -> Result<SessionStats> {
+        self.run_with_attempt(cancel, session_id, decoder, depth, |_, event| {
+            consume(event)
+        })
+    }
+
+    /// A status update can overtake queued decodes. Return the original connection
+    /// attempt separately because a socket can span several RF epochs.
+    pub fn run_with_attempt(
+        self,
+        cancel: &Cancel,
+        session_id: u64,
+        decoder: &Path,
+        depth: Depth,
+        consume: impl FnMut(u64, MultiKiwiEvent),
     ) -> Result<SessionStats> {
         self.run_with_stability_clock(cancel, session_id, decoder, depth, Instant::now, consume)
     }
@@ -262,7 +281,7 @@ impl MultiKiwiSource {
         decoder: &Path,
         depth: Depth,
         now: impl Fn() -> Instant + Copy + Send,
-        mut consume: impl FnMut(MultiKiwiEvent),
+        mut consume: impl FnMut(u64, MultiKiwiEvent),
     ) -> Result<SessionStats> {
         let (tx, rx) = mpsc::sync_channel(128);
         let latest = Arc::new(Mutex::new(Latest::default()));
@@ -276,8 +295,8 @@ impl MultiKiwiSource {
                 let capture = (id == 0).then(|| self.primary_capture.clone());
                 workers.push(scope.spawn(move || {
                     let _cancel_on_panic = crate::CancelOnPanic(cancel);
-                    let forward = |event| {
-                        let mut item = (id, event);
+                    let forward = |attempt, event| {
+                        let mut item = (id, attempt, event);
                         while !cancel.is_cancelled() {
                             match tx.try_send(item) {
                                 Ok(()) => break,
@@ -299,10 +318,13 @@ impl MultiKiwiSource {
                         retry_in_ms: None,
                         error: None,
                     };
+                    let receiver_id = format!("kiwi{}", id + 1);
+                    let mut epoch = 0;
                     let mut delay = retry.initial;
                     let mut total = SessionStats::default();
                     while !cancel.is_cancelled() {
                         status.attempt += 1;
+                        epoch += 1;
                         status.phase = if status.attempt == 1 {
                             ConnectionPhase::Connecting
                         } else {
@@ -323,6 +345,7 @@ impl MultiKiwiSource {
                                 depth,
                                 &attempt,
                             )?;
+                            session.set_slot_origin(&receiver_id, session_id, epoch);
                             let connected_at = now();
                             if let Some(capture) = &capture {
                                 session.capture = capture.clone();
@@ -333,15 +356,21 @@ impl MultiKiwiSource {
                             let progress = session.progress();
                             let mut observer = |info, bins| {
                                 if let Some(bins) = bins {
-                                    latest.lock().unwrap().spectrum(id, info, bins);
+                                    latest
+                                        .lock()
+                                        .unwrap()
+                                        .spectrum(id, status.attempt, info, bins);
                                 }
                             };
                             let result = session.run_events(
                                 &attempt,
                                 |event| {
                                     let event = match event {
-                                        SessionEvent::Decode(record)
-                                        | SessionEvent::DecodeInEpoch { record, .. } => {
+                                        SessionEvent::DecodeInEpoch { ref context, .. } => {
+                                            epoch = epoch.max(context.rf_epoch);
+                                            event
+                                        }
+                                        SessionEvent::Decode(record) => {
                                             let slice_id = match &record {
                                                 ReceiveRecord::Digital(d) => &d.slice,
                                                 ReceiveRecord::Cw(d) => &d.slice,
@@ -350,7 +379,7 @@ impl MultiKiwiSource {
                                             .clone();
                                             SessionEvent::DecodeInEpoch {
                                                 context: RfContext {
-                                                    receiver_id: format!("kiwi{}", id + 1),
+                                                    receiver_id: receiver_id.clone(),
                                                     session_id,
                                                     rf_epoch: status.attempt,
                                                     slice_id,
@@ -366,18 +395,23 @@ impl MultiKiwiSource {
                                                     now().duration_since(connected_at)
                                                 });
                                             }
-                                            state.receiver_id = format!("kiwi{}", id + 1);
-                                            state.session_id = session_id;
-                                            state.rf_epoch = status.attempt;
+                                            if state.mode.period_nanos() == 0 {
+                                                // Continuous modes have a separate segment counter.
+                                                state.receiver_id = receiver_id.clone();
+                                                state.session_id = session_id;
+                                                state.rf_epoch = status.attempt;
+                                            } else {
+                                                epoch = epoch.max(state.rf_epoch);
+                                            }
                                             SessionEvent::SliceState(state)
                                         }
                                         other => other,
                                     };
-                                    forward(Some(event));
+                                    forward(status.attempt, Some(event));
                                 },
                                 Some(&mut observer),
                             );
-                            forward(None);
+                            forward(status.attempt, None);
                             add_stats(&mut total, progress.snapshot());
                             result?;
                             Err("Receiver disconnected. Retrying this slice.".into())
@@ -420,14 +454,16 @@ impl MultiKiwiSource {
             loop {
                 // Release the lock before calling application code.
                 std::mem::swap(&mut latest.lock().unwrap().pending, &mut updates);
-                for event in updates.drain(..) {
-                    consume(event);
+                for (attempt, event) in updates.drain(..) {
+                    consume(attempt, event);
                 }
                 match rx.recv_timeout(Duration::from_millis(25)) {
-                    Ok((id, None)) => consume(MultiKiwiEvent::ReceiverEnded { id }),
-                    Ok((id, Some(mut event))) => {
+                    Ok((id, attempt, None)) => {
+                        consume(attempt, MultiKiwiEvent::ReceiverEnded { id })
+                    }
+                    Ok((id, attempt, Some(mut event))) => {
                         if dedup.accept_event(id, &mut event) {
-                            consume(MultiKiwiEvent::Session(Box::new(event)));
+                            consume(attempt, MultiKiwiEvent::Session(Box::new(event)));
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -442,8 +478,8 @@ impl MultiKiwiSource {
                 );
             }
             let remaining = std::mem::take(&mut latest.lock().unwrap().pending);
-            for event in remaining {
-                consume(event);
+            for (attempt, event) in remaining {
+                consume(attempt, event);
             }
             // A worker only exits on cancellation or a terminal refusal.
             if !cancel.is_cancelled() {
