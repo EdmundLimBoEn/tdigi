@@ -3,7 +3,8 @@
 use crate::{
     Cancel, Result,
     decoder::{Depth, Mode},
-    slice::validate_channel,
+    radio::{RfFootprint, valid_rf_edges},
+    slice::{PASSBAND_HZ, validate_channel},
     source::{
         Gain, IqSource, ReceiverProfile, RtlConfig,
         kiwi::{KiwiIqConfig, ReceiverPassword},
@@ -641,9 +642,20 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
 }
 
 pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Result<()> {
+    // Saved plans assume USB. A connected source can report LSB at startup or on a dial change.
+    checked_slice_frequencies(slices, rate, center, false).map(drop)
+}
+
+pub(crate) fn checked_slice_frequencies(
+    slices: &[Slice],
+    rate: u32,
+    center: i64,
+    lower: bool,
+) -> Result<Vec<(i64, RfFootprint)>> {
     if slices.is_empty() {
         return Err("at least one receive slice is required".into());
     }
+    let mut frequencies = Vec::with_capacity(slices.len());
     let mut names = HashSet::new();
     for slice in slices {
         let expected = slice.mode.decoder_name();
@@ -653,15 +665,19 @@ pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Resul
             );
         }
         validate_channel(rate, slice.offset_hz)?;
-        if center <= 0
-            || center
-                .checked_add(slice.offset_hz)
-                .is_none_or(|dial| dial <= 0)
-        {
-            return Err("invalid RF center or dial frequency".into());
+        let invalid = "invalid RF center or dial frequency";
+        let dial = center.checked_add(slice.offset_hz).ok_or(invalid)?;
+        let (low_hz, high_hz) = if lower {
+            (dial.checked_sub(PASSBAND_HZ).ok_or(invalid)?, dial)
+        } else {
+            (dial, dial.checked_add(PASSBAND_HZ).ok_or(invalid)?)
+        };
+        if center <= 0 || !valid_rf_edges(low_hz, high_hz) {
+            return Err(invalid.into());
         }
+        frequencies.push((dial, RfFootprint { low_hz, high_hz }));
     }
-    Ok(())
+    Ok(frequencies)
 }
 
 #[cfg(not(feature = "soapy"))]
@@ -900,6 +916,32 @@ mod tests {
                 })),
             };
             assert_eq!(validate(&config, false).is_ok(), samples == 1);
+        }
+    }
+
+    #[test]
+    fn validates_the_full_usb_passband_before_capture() {
+        let mut config = parse_config(include_str!("../../../examples/m1-file.yaml")).unwrap();
+        for (center, offset, valid) in [
+            (0, 1, false),
+            (1, -1, false),
+            (1, 0, true),
+            (i64::MAX, -3_500, true),
+            (i64::MAX, -3_499, false),
+            (i64::MAX - 3_500, 0, true),
+            (i64::MAX - 3_499, 0, false),
+            (i64::MAX - 120_000, 116_500, true),
+            (i64::MAX - 119_999, 116_500, false),
+            (i64::MAX, 1, false),
+        ] {
+            let Source::File { freq_hz, .. } = &mut config.source else {
+                unreachable!();
+            };
+            *freq_hz = center;
+            config.slices[0].offset_hz = offset;
+            for result in [validate(&config, false), validate_desktop(&config)] {
+                assert_eq!(result.is_ok(), valid, "{center} + {offset}: {result:?}");
+            }
         }
     }
 
