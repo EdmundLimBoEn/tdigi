@@ -1115,7 +1115,10 @@ fn main() {
             } else {
                 app.path().app_data_dir()?.join("awards.json")
             };
-            app.manage(awards::AwardService::open(award_path));
+            app.manage(awards::AwardService::open_for_controller(
+                award_path,
+                &app.state::<Controller>(),
+            ));
             if args.smoke_compact {
                 app.get_webview_window("main")
                     .unwrap()
