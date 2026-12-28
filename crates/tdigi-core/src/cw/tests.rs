@@ -296,6 +296,164 @@ fn iq_file_speeds() {
     }
 }
 
+fn short_iq(text: &str, wpm: f32, snr: f32, jitter: f32, trailing_dits: f32) -> Vec<Complex32> {
+    let mut samples = iq(text, wpm, OFFSET as f32 + 700.0, snr, jitter);
+    let gap = (trailing_dits * 1.2 / wpm * RATE as f32).round() as usize;
+    samples.truncate(samples.len() - 2 * RATE as usize + gap);
+    samples
+}
+
+#[test]
+fn replay_eof_delimited_short_character() {
+    let events = decode_iq(&short_iq("K", 20., f32::INFINITY, 0., 7.), OFFSET);
+    verify(&events, "K", 20.0, 700.0);
+    let start = START + Duration::milliseconds(500);
+    let end = start + Duration::milliseconds(540);
+    assert!((events[0].mark_start_utc - start).abs() <= Duration::milliseconds(20));
+    assert!((events[0].utc - end).abs() <= Duration::milliseconds(20));
+}
+
+#[test]
+fn replay_eof_with_only_a_character_gap() {
+    for (sent, wpm) in [("A", 8.), ("O", 15.), ("ET", 25.), ("R", 40.), ("C", 20.)] {
+        let samples = short_iq(sent, wpm, 12., 0.04, 3.);
+        verify(&decode_iq(&samples, OFFSET), sent, wpm, 700.0);
+    }
+}
+
+#[test]
+fn replay_eof_distinguishes_short_final_gaps_at_higher_speeds() {
+    for (sent, wpm) in [("ET", 30.), ("ET", 40.), ("A", 50.), ("N", 50.)] {
+        let complete = short_iq(sent, wpm, f32::INFINITY, 0., 3.);
+        verify(&decode_iq(&complete, OFFSET), sent, wpm, 700.);
+        let short = short_iq(sent, wpm, f32::INFINITY, 0., 2.);
+        assert!(decode_iq(&short, OFFSET).is_empty(), "{sent} at {wpm}");
+    }
+}
+
+#[test]
+fn replay_eof_rejects_incomplete_or_uncertain_copy() {
+    let mut k = short_iq("K", 20., f32::INFINITY, 0., 7.);
+    let dit = RATE as usize * 60 / 1000;
+    let start = RATE as usize / 2;
+    let end = start + 9 * dit;
+    for clip in [
+        &k[..end - dit],
+        &k[..end],
+        &k[..end + 2 * dit],
+        &k[start + dit..end + 7 * dit],
+        &k[start + 3 * dit..end + 7 * dit], // Starts in the first internal gap.
+    ] {
+        let events = decode_iq(clip, OFFSET);
+        assert!(events.is_empty(), "{} samples: {events:?}", clip.len());
+    }
+    // A two-dit mark followed by plenty of silence is still ambiguous.
+    k[end - dit..end].fill(Complex32::default());
+    assert!(decode_iq(&k, OFFSET).is_empty());
+    // With timing already acquired, keep the C but no separator or unfinished K.
+    let known = short_iq("C K", 20., f32::INFINITY, 0., 2.);
+    assert_eq!(text(&decode_iq(&known, OFFSET)), "C");
+    for (sent, snr) in [
+        ("E", f32::INFINITY),
+        ("T", f32::INFINITY),
+        ("TT", f32::INFINITY), // Same durations as a slower I.
+        ("", 0.0),
+        ("K", 2.0),
+    ] {
+        let samples = short_iq(sent, 20., snr, 0., 7.);
+        assert!(decode_iq(&samples, OFFSET).is_empty(), "{sent:?}, {snr} dB");
+    }
+}
+
+#[test]
+fn replay_eof_does_not_flush_interrupted_reception() {
+    #[derive(Clone, Copy, Debug)]
+    enum Stop {
+        Gap,
+        Cancel,
+        Disconnect,
+        Failure,
+    }
+
+    struct Source {
+        samples: Option<Vec<Complex32>>,
+        stop: Option<Stop>,
+    }
+    impl IqSource for Source {
+        fn info(&self) -> SourceInfo {
+            SourceInfo {
+                rate_hz: RATE,
+                rf_center_hz: 14_000_000,
+                start_utc: START,
+            }
+        }
+        fn is_live(&self) -> bool {
+            matches!(self.stop, Some(Stop::Disconnect))
+        }
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            unreachable!("uses read_next")
+        }
+        fn read_next(&mut self, cancel: &Cancel) -> Result<ReadOutcome> {
+            if let Some(samples) = self.samples.take() {
+                return Ok(ReadOutcome::Block(IqBlock {
+                    first_index: 0,
+                    samples,
+                }));
+            }
+            match self.stop {
+                Some(Stop::Gap) => {
+                    self.stop = None;
+                    return Ok(ReadOutcome::Gap {
+                        kind: GapKind::Discontinuity,
+                        missing_samples: None,
+                    });
+                }
+                Some(Stop::Cancel) => cancel.cancel(),
+                Some(Stop::Failure) => return Err("test read failed".into()),
+                _ => {}
+            }
+            Ok(ReadOutcome::End)
+        }
+    }
+
+    let samples = short_iq("K", 20., f32::INFINITY, 0., 7.);
+    let config = [Slice {
+        name: "cw".into(),
+        mode: Mode::Cw,
+        decoder: "cw".into(),
+        offset_hz: OFFSET,
+    }];
+    for stop in [Stop::Gap, Stop::Cancel, Stop::Disconnect, Stop::Failure] {
+        let cancel = Cancel::new();
+        let source = Source {
+            samples: Some(samples.clone()),
+            stop: Some(stop),
+        };
+        let session =
+            Session::new_multi(Box::new(source), &config, Path::new("nonexistent-jt9")).unwrap();
+        let progress = session.progress();
+        let result = session.run_received(
+            &cancel,
+            |record| panic!("{stop:?} emitted {record:?}"),
+            |diagnostic| panic!("{diagnostic:?}"),
+            None,
+        );
+        assert_eq!(progress.snapshot().captured_samples, samples.len() as u64);
+        match stop {
+            Stop::Gap => assert_eq!(result.unwrap().unknown_gaps, 1),
+            Stop::Cancel => {
+                result.unwrap();
+                assert!(cancel.is_cancelled());
+            }
+            Stop::Disconnect => assert_eq!(
+                result.unwrap_err().to_string(),
+                "live IQ source disconnected"
+            ),
+            Stop::Failure => assert_eq!(result.unwrap_err().to_string(), "test read failed"),
+        }
+    }
+}
+
 #[test]
 fn two_receiver_channels_merge_tagged_decodes_and_isolate_failure() {
     use crate::radio::{
@@ -653,6 +811,143 @@ fn tracks_a_drifting_tone() {
     assert!(events.last().unwrap().tone_hz > events.first().unwrap().tone_hz + 100.0);
 }
 
+fn assert_initial_c_at_20_wpm(event: &CwEvent, start: OffsetDateTime) {
+    assert_eq!(event.text, "C");
+    // The fixture has 500 ms of silence, then C (-.-.) spans 11 units at 60 ms.
+    let mark = start + Duration::milliseconds(500);
+    let end = mark + Duration::milliseconds(660);
+    let tolerance = Duration::milliseconds(20);
+    assert!(
+        (event.mark_start_utc - mark).abs() <= tolerance,
+        "mark started at {}, expected near {mark}",
+        event.mark_start_utc
+    );
+    assert!(
+        (event.utc - end).abs() <= tolerance,
+        "mark ended at {}, expected near {end}",
+        event.utc
+    );
+}
+
+#[test]
+fn monitored_band_retunes_use_the_new_cw_clock() {
+    use crate::{
+        listen::NullSink,
+        radio::{CentreProvenance, RetuneOutcome, TuningCapability, TuningRange},
+        session::{CentreRetune, Monitor, MonitorControl, VfoState},
+        spectrum::ScopeView,
+    };
+
+    const OLD: i64 = 14_000_000;
+    const NEW: i64 = 7_000_000;
+    fn band(center_hz: i64) -> CentreRetune {
+        CentreRetune {
+            center_hz,
+            slices: vec![Slice {
+                name: "cw".into(),
+                mode: Mode::Cw,
+                decoder: "cw".into(),
+                offset_hz: OFFSET,
+            }],
+        }
+    }
+
+    struct Retunable {
+        info: SourceInfo,
+        control: MonitorControl,
+        block: Option<IqBlock>,
+    }
+    impl IqSource for Retunable {
+        fn info(&self) -> SourceInfo {
+            self.info
+        }
+        fn is_live(&self) -> bool {
+            true
+        }
+        fn tuning_capability(&self) -> TuningCapability {
+            TuningCapability::Verified(vec![TuningRange {
+                minimum_hz: NEW,
+                maximum_hz: OLD,
+                step_hz: 0,
+            }])
+        }
+        fn set_rx_center(&mut self, hz: i64, _: &Cancel) -> Result<RetuneOutcome> {
+            self.info.rf_center_hz = hz;
+            self.info.start_utc = START + Duration::hours(if hz == NEW { 1 } else { -1 });
+            self.block = Some(IqBlock {
+                first_index: 0,
+                samples: iq("C", 20.0, OFFSET as f32 + 700.0, f32::INFINITY, 0.0),
+            });
+            Ok(RetuneOutcome {
+                info: self.info,
+                provenance: CentreProvenance::Verified,
+                discarded_samples: 0,
+            })
+        }
+        fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
+            if self.info.rf_center_hz == NEW {
+                self.control.retune_band(band(OLD));
+            }
+            Ok(self.block.take())
+        }
+    }
+
+    let control = MonitorControl::default();
+    control.retune_band(band(NEW));
+    let source = Retunable {
+        info: SourceInfo {
+            rate_hz: RATE,
+            rf_center_hz: OLD,
+            start_utc: START,
+        },
+        control: control.clone(),
+        block: None,
+    };
+    let monitor = Monitor {
+        control,
+        state: VfoState::initial(&source, 1, OLD + OFFSET),
+        view: ScopeView::full(OLD, RATE),
+        offline_drain: false,
+        sink: Box::new(|| Ok(Box::new(NullSink::new(48_000)))),
+        observer: Box::new(|_, _, _, _, _| {}),
+    };
+    let mut records = Vec::new();
+    let session = Session::new_multi(
+        Box::new(source),
+        &band(OLD).slices,
+        Path::new("nonexistent-jt9"),
+    )
+    .unwrap();
+    let error = session
+        .run_monitored(
+            &Cancel::new(),
+            |event| {
+                if let SessionEvent::DecodeInEpoch {
+                    context,
+                    record: ReceiveRecord::Cw(record),
+                } = event
+                {
+                    records.push((context, record));
+                }
+            },
+            monitor,
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "live IQ source disconnected");
+    assert_eq!(records.len(), 2);
+    for ((context, record), (epoch, center, hours)) in
+        records.into_iter().zip([(1, NEW, 1), (2, OLD, -1)])
+    {
+        assert_eq!(context.rf_epoch, epoch);
+        assert_eq!(context.slice_id, record.slice);
+        assert_eq!(record.dial_hz, center + OFFSET);
+        assert_eq!(record.provenance, Provenance::Live);
+        assert_eq!(record.segment, 1);
+        assert!((record.event.tone_hz - 700.0).abs() < 35.0);
+        assert_initial_c_at_20_wpm(&record.event, START + Duration::hours(hours));
+    }
+}
+
 #[test]
 fn gaps_reset_pending_symbols_and_publish_slice_state() {
     struct Gaps {
@@ -729,7 +1024,9 @@ fn gaps_reset_pending_symbols_and_publish_slice_state() {
                     phases.push(state.phase);
                 }
                 SessionEvent::Decode(ReceiveRecord::Cw(record)) => {
-                    assert!(record.event.utc >= later);
+                    assert_eq!(record.segment, 2);
+                    assert!(record.event.mark_start_utc >= later);
+                    assert!(record.event.utc >= record.event.mark_start_utc);
                     output.push(record.event);
                 }
                 _ => panic!("unexpected event"),
@@ -748,6 +1045,7 @@ fn gaps_reset_pending_symbols_and_publish_slice_state() {
         ]
     );
     assert_eq!(text(&output), "CQ TEST");
+    assert_initial_c_at_20_wpm(&output[0], later);
 }
 
 #[test]
@@ -770,10 +1068,12 @@ fn reacquires_tone_and_timing_between_stations() {
 fn paused_live_cw_consumer_does_not_stall_ft8() {
     use std::{fs, os::unix::fs::PermissionsExt, sync::mpsc, thread, time::Duration as Wait};
 
+    type Progress = std::sync::Arc<crate::session::SessionProgress>;
     struct LiveSource {
         samples: Vec<Complex32>,
         index: usize,
-        paused: mpsc::Receiver<()>,
+        paused: mpsc::Receiver<Progress>,
+        progress: Option<Progress>,
         gaps: usize,
         after_gap: bool,
     }
@@ -796,9 +1096,20 @@ fn paused_live_cw_consumer_does_not_stall_ft8() {
         fn read_block(&mut self, _: &Cancel) -> Result<Option<IqBlock>> {
             unreachable!("uses read_next")
         }
-        fn read_next(&mut self, _: &Cancel) -> Result<ReadOutcome> {
+        fn read_next(&mut self, cancel: &Cancel) -> Result<ReadOutcome> {
             if self.index == 2 * RATE as usize {
-                self.paused.recv_timeout(Wait::from_secs(180))?;
+                self.progress = Some(self.paused.recv_timeout(Wait::from_secs(180))?);
+            }
+            // Only the event consumer should fall behind. A burst of short
+            // blocks after the last tone can evict its audio before decoding.
+            if let Some(progress) = &self.progress {
+                let deadline = Instant::now() + Wait::from_secs(180);
+                while progress.audio_blocks_pending() != 0 && !cancel.is_cancelled() {
+                    if Instant::now() >= deadline {
+                        return Err("CW decoder did not pick up the previous block".into());
+                    }
+                    thread::yield_now();
+                }
             }
             if self.index >= self.samples.len() {
                 if self.after_gap {
@@ -860,6 +1171,7 @@ echo '<DecodeFinished> 0 65 0'
             samples,
             index: 0,
             paused,
+            progress: None,
             gaps: 0,
             after_gap: false,
         }),
@@ -891,7 +1203,7 @@ echo '<DecodeFinished> 0 65 0'
             |event| match event {
                 SessionEvent::Decode(ReceiveRecord::Cw(record)) => {
                     if cw.is_empty() {
-                        pause.send(()).unwrap();
+                        pause.send(progress.clone()).unwrap();
                         // Resume only after both FT8 slots have completed, or on
                         // timeout so the old blocking implementation can fail cleanly.
                         let deadline = Instant::now() + Wait::from_secs(180);
@@ -928,7 +1240,9 @@ echo '<DecodeFinished> 0 65 0'
     assert_eq!(paused.dropped_samples, 22 * 7);
     assert!(paused.cw_events_dropped["cw"] > 0);
     let final_stats = progress.snapshot();
+    assert_eq!(final_stats.audio_blocks_dropped_by_slice["cw"], 0);
     assert_eq!(final_stats.cw_events_dropped.len(), 1);
+    assert!(expected.starts_with(&cw));
     assert_eq!(
         cw.len() as u64 + final_stats.cw_events_dropped["cw"],
         expected.len() as u64
