@@ -87,6 +87,9 @@ struct Common {
     config: Option<PathBuf>,
     #[arg(long)]
     jt9: Option<PathBuf>,
+    /// Set FT8/FT4 decode depth for this run only (fast, normal, or deep).
+    #[arg(long, value_parser = parse_depth)]
+    depth: Option<tdigi_core::decoder::Depth>,
     #[arg(long)]
     rate: Option<u32>,
     #[arg(long)]
@@ -402,6 +405,16 @@ fn receiver_log(config: &RtlConfig, offset: i64) -> Result<String> {
     ))
 }
 
+fn parse_depth(value: &str) -> Result<tdigi_core::decoder::Depth> {
+    use tdigi_core::decoder::Depth;
+    match value {
+        "fast" => Ok(Depth::Fast),
+        "normal" => Ok(Depth::Normal),
+        "deep" => Ok(Depth::Deep),
+        _ => Err("expected fast, normal, or deep".into()),
+    }
+}
+
 fn required<T>(value: Option<T>, flag: &str) -> Result<T> {
     value.ok_or_else(|| format!("missing --{flag}").into())
 }
@@ -410,7 +423,7 @@ impl Common {
     fn flags_present(&self) -> bool {
         self.rate.is_some() || self.center.is_some() || self.offset.is_some()
     }
-    fn config(self, source: Source) -> Result<Config> {
+    fn config(&self, source: Source) -> Result<Config> {
         Ok(Config::new(
             source,
             vec![
@@ -419,6 +432,13 @@ impl Common {
                     .slice(required(self.offset, "offset")?),
             ],
         ))
+    }
+
+    fn with_depth(&self, mut config: Config) -> Config {
+        if let Some(depth) = self.depth {
+            config.depth = depth;
+        }
+        config
     }
 }
 
@@ -694,7 +714,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 };
                 common.config(source)?
             };
-            (config, jt9, false)
+            (common.with_depth(config), jt9, false)
         }
         M1::Live(args) if args.list_serial_ports => {
             use std::io::Write;
@@ -857,7 +877,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 };
                 common.config(source)?
             };
-            (config, jt9, true)
+            (common.with_depth(config), jt9, true)
         }
         M1::Spectrum(_) => unreachable!("spectrum returns before receiver setup"),
     };

@@ -927,6 +927,9 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.no_slices` | No enabled decoder slices remain | CLI error after `--disable-mode` removes all slices. |
 | `cli.js8_partial` | Incomplete JS8 message on {slice} at {utc} ({audio_hz} Hz). | Single-receiver CLI warning on stderr. |
 | `cli.own_grid_invalid` | --own-grid must be a four or six character Maidenhead locator | CLI grid validation. |
+| `cli.depth` | `--depth <DEPTH>` | CLI option on replay and live. |
+| `cli.depth_help` | Set FT8/FT4 decode depth for this run only (fast, normal, or deep) | CLI help on replay and live. |
+| `cli.depth_invalid` | `invalid value '{value}' for '--depth <DEPTH>': expected fast, normal, or deep` | CLI validation on replay and live. |
 | `cli.disable_mode` | --disable-mode | CLI option to skip configured decoder slices. |
 | `cli.mode` | `--mode <MODE>` | Select one mode for IQ replay or live rtl_tcp. |
 | `cli.mode_help` | Decode one mode at --offset (default ft8). Use js8 or js8call for normal speed | Help for both commands. |
