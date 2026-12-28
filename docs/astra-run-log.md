@@ -143,6 +143,11 @@ are recorded per change. GitHub checks can have different results.
 | [#250](https://github.com/EdmundLimBoEn/tdigi/pull/250) | [`60047a340c5444140b39f7e2a685c1e1c6e603b5`](https://github.com/EdmundLimBoEn/tdigi/commit/60047a340c5444140b39f7e2a685c1e1c6e603b5) | 686² | 90 | The focused feed test kept CW lines separate across reconnects, receiver changes and frequency changes. |
 | [#257](https://github.com/EdmundLimBoEn/tdigi/pull/257) | [`9741c9d3e26d534cee6acbafe0361edd0f6a4f21`](https://github.com/EdmundLimBoEn/tdigi/commit/9741c9d3e26d534cee6acbafe0361edd0f6a4f21) | 689² | 90 | Repeated the three JS8 frame, byte and sender limits ten times each. All three opt-in JS8 IQ tests passed. |
 | [#258](https://github.com/EdmundLimBoEn/tdigi/pull/258) | [`398346d2d907f6d52b13cd4c2007351f7f49693a`](https://github.com/EdmundLimBoEn/tdigi/commit/398346d2d907f6d52b13cd4c2007351f7f49693a) | 687² | 90 | Repeated the CW queue limit and lost-text tests five times each. The feed test also passed. |
+| [#259](https://github.com/EdmundLimBoEn/tdigi/pull/259) | [`c6d694e125a5a827fdf081ea6592f28e005dac63`](https://github.com/EdmundLimBoEn/tdigi/commit/c6d694e125a5a827fdf081ea6592f28e005dac63) | 687² | 90 | Repeated the MM/AM lookup matrix five times, including mobile suffixes, operating prefixes and exact non-DXCC entries. |
+| [#260](https://github.com/EdmundLimBoEn/tdigi/pull/260) | [`0cbd3364bb7c6a30bc430faa0346e5c4c43c014d`](https://github.com/EdmundLimBoEn/tdigi/commit/0cbd3364bb7c6a30bc430faa0346e5c4c43c014d) | 687² | 90 | Ten conflict, failed-save and retry cycles preserved the existing ADIF and QRZ data. |
+| [#261](https://github.com/EdmundLimBoEn/tdigi/pull/261) | [`ca7e0048049382a8658c1b7f0503245d171b915e`](https://github.com/EdmundLimBoEn/tdigi/commit/ca7e0048049382a8658c1b7f0503245d171b915e) | 686² | 93 | All three frequency editor tests passed separately, including region changes and preserved imported rows. |
+| [#263](https://github.com/EdmundLimBoEn/tdigi/pull/263) | [`ed30e5665e08ab7a974e8eafa29041625b6a9641`](https://github.com/EdmundLimBoEn/tdigi/commit/ed30e5665e08ab7a974e8eafa29041625b6a9641) | 687² | 90 | Repeated the area-digit checks five times and decoded all four FT8/FT4 loopbacks with bundled jt9. |
+| [#265](https://github.com/EdmundLimBoEn/tdigi/pull/265) | [`b514eec2b78953942e2ea57eaa350daaa9082199`](https://github.com/EdmundLimBoEn/tdigi/commit/b514eec2b78953942e2ea57eaa350daaa9082199) | 689² | 91 | TCI refused 12 mismatches before encoder lookup and passed 12 matches to a dummy encoder. All 11 transmit UI tests and the bundled jt9 loopback passed. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -258,7 +263,9 @@ independent packaging change in #226 covers that source path. The
 [#72](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52226758803/job/161505056844)
 [#306](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52235151656/job/161531667748)
 [#307](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52235882064/job/161533961476)
-and [#201](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52238862839/job/161543469020)
+[#201](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52238862839/job/161543469020)
+[#310](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52246308144/job/161567062083)
+and [#248](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52246561871/job/161567862250)
 also hit the KDE 403. The verified cache restore in #226 at
 `5c7f6f580df1207fac1a5959a53671c2632c190a` covered repeat builds.
 At `0e1b2bc53d8e9159f93abdd7e1506abc20804238` the first build retries
@@ -271,11 +278,14 @@ The AppImage jobs for [#154](https://github.com/EdmundLimBoEn/tdigi/actions/runs
 [#101](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52217642214/job/161475889368)
 [#251](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52222109951/job/161490228724)
 [#302](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52228050215/job/161509194935)
-and [#165](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52237473579/job/161539019416)
+[#165](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52237473579/job/161539019416)
+[#309](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52245709012/job/161565170898)
+and [#308](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52241916661/job/161553121394)
 hit HTTP 503 in the runtime package downloader. #230 covers that step.
 The [Arch job for #187](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52223242800/job/161493848429)
 timed out connecting to the Rust distribution server for the 1.100.1
-channel manifest.
+channel manifest. The rerun brought all ten checks to passing on
+`ed0e00dda7c8213beb03d38b28d76fb979f59f23` without changing the branch.
 
 On [#253](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52224941390/job/161499271516)
 Arch reported a failure in `private_writable_workdir_and_cleanup`.
@@ -1117,6 +1127,61 @@ had drained, the final status had no active listener or clients and
 still reported the send counts. All 93 core cases, three CLI cases
 and the desktop case passed. Both combined builds passed formatting
 and strict workspace Clippy across all targets.
+
+**Station identification and reports.** At `1afc7192fc285a9cc8764441bd61ff56e44b8abd`
+I combined #93, #158, #191 and #267. Use the parsed sender for DX columns
+and spot reports, and pass the existing decode reference to `dx_suffix`
+when reporting has borrowed the record. A free-text message must not
+identify a station. The tests also checked spot age and stopping the CLI
+when its terminal stops reading. There were 46 passing core tests, 24 CLI
+unit tests, a CLI shutdown test, two desktop tests and one feed test.
+Formatting and strict workspace Clippy passed. No live spots were sent.
+
+**SoapySDR readback.** #87 passed all seven targeted core tests and three
+CLI tests with SoapySDR enabled. With #245 added, local build
+`0922e8126ccc1594be885f7fb36c14bb0eec3aa0` passed the three CLI tests,
+formatting and strict CLI Clippy with that feature. Keep the file check
+when looking for test plugins. Check the actual rate and center after
+activating the stream, including on a retune. TDIGI
+rejected a mismatched simulated stream before decoding any samples.
+
+**Decoder replay.** I added #239, #246 and #257 to the seven helper
+changes above. With #231, the reference input starts at 12:00:15 UTC.
+The partial-message check at `cfb748bcfc8b7ff89efcaa8fec7b9241f826e1b9` still
+expected 12:00:00. Use the input's first slot for #239's warning and
+keep the escaped slice name on one line. The corrected combination
+`f5861e7c8cdfab981bab07eff23fe5113b83e2d5` passed the warning and checksum
+tests, 55 core tests, three additional JS8 IQ tests with the installed
+helpers, and 90 UI tests. In ten further interruptions of the reference
+text check, the CLI exited with 130, removed its temporary files and
+reaped the helper. The slowest exit took 12 ms here.
+
+**CW and reconnects.** With #248, #250, #258 and #262 together at
+`7a15370d3d35efa9fc89e8b8b91d797bdebfe248`, 27 core tests and 90 UI tests
+passed. Preserve the affected slice when reporting lost characters.
+A reconnect must not join text across the missing part of a line.
+
+**Band selection.** Local revision `ce414c55676587aa3239386119c3091926e93b60`
+combined #108, #130, #139, #157, #186, #270, #302 and #310. In #186's
+failed-retune fixture use the shared `OnceLock` from #108 for the pending
+decoder path. The previous direct path no longer compiles. The updated
+build passed 42 desktop tests, 53 core tests with audio and SoapySDR
+enabled, and 91 UI tests. All three combinations passed formatting
+and strict workspace Clippy for all targets.
+
+**Station callsign.** On main, `tci-send` passed all 12 mismatched
+messages to a dummy encoder. #265 at `b514eec2b78953942e2ea57eaa350daaa9082199`
+rejected all 12 before encoder lookup and passed the 12 matching ones.
+The helper recorded the normalized text and exited without creating
+audio. The tests varied FT8 and FT4, sender and recipient, CQ modifiers,
+letter case and portable suffixes. The separate bundled `jt9` test decoded
+synthetic waveforms offline.
+
+Before the UI fix the TCI and OpenHPSDR controls displayed a generic
+failure for this rejection. Retain the specific feedback only for
+the known mismatch, after refreshing the arm state. With #153 and
+#154, keep their request ordering and release warning. A delayed
+failure must never overwrite a newer Stop.
 
 Each PR starts on main. The combined tests above overlap and pin specific
 revisions. The [current table](#current-checks) records the independent
