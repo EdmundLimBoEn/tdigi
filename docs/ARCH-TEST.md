@@ -39,7 +39,7 @@ Use the native Arch package on the ThinkPad with the RTL-SDR Blog V4 or V4 Lite 
 
 	There must be no missing libraries in the ldd output. The artifact also contains the PKGBUILD and `tdigi-0.1.0.tar.gz`, a checksum-verified source archive for the exact tested revision. To build locally instead, run `makepkg --syncdeps --install` from the directory containing that recipe and archive.
 
-4. Launch `tdigi-desktop` or use the TDIGI application menu entry. Confirm that the permanent receive-only banner is visible and that the heartbeat advances once a second. Close the window and confirm the app exits.
+4. Launch `tdigi-desktop` or use the TDIGI application menu entry. Check for the SWL banner on startup and confirm that the heartbeat advances once a second. Close the window and confirm the app exits.
 
 The packages and checksum files are unsigned CI artifacts, not release installers. See the [signing and distribution decisions](DECISIONS.md).
 
@@ -71,10 +71,12 @@ tdigi-desktop --replay "$fixture/replay.yaml"
 Expect two rows in FT8 (`CQ K1ABC FN42`, `K1ABC W9XYZ -12`) and two
 in FT4 (`CQ K2ABC FN31`, `K2ABC W1XYZ -09`). The other panels show
 Inactive. The 20 m chip and both markers should match the captured
-frequencies; no transmit controls should appear. Close the replay and
-choose the live source in Settings before selecting another band.
+frequencies. The SWL banner should remain visible throughout replay.
+Arm and Stop controls can be visible, but replay cannot authorize a
+transmission. Close the replay and choose the live source in Settings
+before selecting another band.
 
-On Ubuntu 24.04, download the `tdigi-deb-x86_64` artifact, verify its SHA256SUMS, and install with `sudo apt install ./TDIGI_*.deb` (use the actual artifact filename). The package enables native SoapySDR. System packages supply the RTL module, GTK/WebKitGTK, ALSA and wsjtx. AppImage distribution is deferred pending a bundled-library source and notice audit.
+On Ubuntu 24.04, download the `tdigi-deb-x86_64` artifact, verify its SHA256SUMS, and install with `sudo apt install ./TDIGI_*.deb` (use the actual artifact filename). The package enables native SoapySDR. System packages supply the RTL module, GTK/WebKitGTK, ALSA and wsjtx. The separate `tdigi-appimage-x86_64` artifact omits SoapySDR.
 
 ## Reproduce the desktop smoke test on Ubuntu or Debian
 
@@ -177,11 +179,14 @@ If a system-installed module crashes during an all-device scan, try the RTL-only
 - UTC interval, clock synchronization, driver/serial, gain mode and dB, sample rate, center, offset and resulting dial. Include requested settings and receiver readbacks.
 - Screenshot of the monitor, receiver status line (source, sample rate, center/dial, phase), all loss counters, decoded FT8/FT4 rows and the remote comparison. Attach the captured `tdigi-desktop.log`. The waterfall is relative dBFS, not calibrated RF power. Include DF, SNR and DT when available. If reception fails, include the exact error and the outcome of the file-replay test above.
 
-The current monitor keeps up to 500 newest decoded rows, while the decode counter covers the entire session. The shared waterfall is an opt-in 2,048-bin FFT of raw IQ, with up to eight display updates per second. It freezes at stop/EOF and clears on a gap or receiver reconfiguration. Docks, theme/layout switching, zoom, logging, remote access, other decoders and per-mode waterfalls are deferred. The ten Region 3 band presets use the dials documented in [DECISIONS.md](DECISIONS.md#region-3-receive-presets); both FT8 and FT4 decode when defined for the band. 160 m has no FT4 preset; the other decoders remain inactive. 60 m is listen-only and is not a Singapore amateur transmit allocation.
+The current monitor keeps up to 500 newest decoded rows, while the decode counter covers the entire session. The shared waterfall is an opt-in 2,048-bin FFT of raw IQ, with up to eight display updates per second. It freezes at stop/EOF and clears on a gap or receiver reconfiguration.
+
+The ten Region 3 receive presets include FT8 and CW, plus FT4 where defined. See the [preset frequencies](DECISIONS.md#region-3-receive-presets). There is no FT4 preset for 160 m. 60 m is listen-only and is not a Singapore amateur transmit allocation.
 
 ## Portable AppImage replay
 
-The `tdigi-appimage-x86_64` CI artifact is the portable file/rtl_tcp profile.
+The `tdigi-appimage-x86_64` CI artifact supports file replay, `rtl_tcp`,
+WebSDR and IC-7760 reception. It omits SoapySDR.
 Verify the SHA256SUMS manifest and retrieve the matching corresponding-source
 material from the same run. Restore execute permission after downloading if
 necessary; launch the image normally or run it without FUSE:

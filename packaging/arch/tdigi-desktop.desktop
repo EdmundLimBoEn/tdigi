@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=TDIGI
-Comment=Receive-only digital radio monitor
+Comment=TDIGI desktop for amateur radio digital modes
 Exec=tdigi-desktop
 Icon=tdigi-desktop
 Categories=HamRadio;Network;
