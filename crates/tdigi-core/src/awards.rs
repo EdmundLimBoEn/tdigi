@@ -373,7 +373,7 @@ impl Qso {
         Ok(())
     }
 
-    fn normalize(&mut self) -> crate::Result<()> {
+    pub(crate) fn normalize(&mut self) -> crate::Result<()> {
         self.call = self.call.trim().to_ascii_uppercase();
         self.band = self.band.trim().to_ascii_uppercase();
         self.mode = self.mode.trim().to_ascii_uppercase();

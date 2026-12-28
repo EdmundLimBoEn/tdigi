@@ -105,7 +105,8 @@ el("adif-import").onclick = async () => {
     text("adif-status", "Log imported.");
     await refreshAwards();
   } catch (error) {
-    text("adif-status", error === LOCATION_CONFLICT ? error : "Import failed. Check the ADIF file and storage permissions.");
+    const empty = "No contacts found. Check the ADIF file.";
+    text("adif-status", error === empty || error === LOCATION_CONFLICT ? error : "Import failed. Check the ADIF file and storage permissions.");
   } finally { el("adif-import").disabled = false; }
 };
 el("country-import").onclick = async () => {

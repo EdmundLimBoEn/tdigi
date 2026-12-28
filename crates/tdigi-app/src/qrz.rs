@@ -453,6 +453,43 @@ mod tests {
     }
 
     #[test]
+    fn swl_reports_keep_qrz_ids_aligned_but_never_confirm_contacts() {
+        assert!(parse_adif(&format!("<sWl:1>Y<EOH>{}", adif(1))).is_err());
+        let report = adif(2).replace("<EOR>", "<SWL:1>Y<EOR>");
+        let other = adif(3).replace("K1ABC", "K1XYZ");
+        let page = format!("{}{report}{other}", adif(1));
+        let (endpoint, worker) = server(vec![
+            response(&[("RESULT", "OK"), ("DATA", "book")]),
+            response(&[("RESULT", "OK"), ("COUNT", "3"), ("ADIF", &page)]),
+            response(&[("RESULT", "OK"), ("COUNT", "2"), ("LOGIDS", "2,3")]),
+        ]);
+        let records = mock_client(endpoint).fetch("test-key").unwrap();
+        worker.join().unwrap();
+        let countries = tdigi_core::dxcc::CountryFile::bundled();
+        let parse = |s: &str| tdigi_core::adif::parse_records(s, &countries).map_err(|_| "invalid");
+        let qsos = crate::qrz_state::records_to_qsos(records, parse).unwrap();
+        let contacts: Vec<_> = qsos
+            .iter()
+            .map(|q| (q.call.as_str(), q.confirmed))
+            .collect();
+        assert_eq!(contacts, [("K1ABC", false), ("K1XYZ", true)]);
+
+        let invalid = Record {
+            logid: 2,
+            adif: report.replace("<CALL:5>K1ABC", "<CALL:5>K!ABC"),
+            confirmed: false,
+        };
+        assert!(crate::qrz_state::records_to_qsos(vec![invalid], parse).is_err());
+
+        let mismatch = Record {
+            logid: 42,
+            adif: report,
+            confirmed: true,
+        };
+        assert!(crate::qrz_state::records_to_qsos(vec![mismatch], parse).is_err());
+    }
+
+    #[test]
     fn fetches_all_pages_and_marks_confirmed() {
         // Sync resolves confirmation from the current ID list even if the
         // ADIF snapshot disagrees in either direction.
