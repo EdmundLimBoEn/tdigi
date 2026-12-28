@@ -161,9 +161,9 @@ mod capture {
         }
         let mode = state.mode;
         let lower = match mode.as_str() {
-            "LSB" | "LSB-D" | "D-LSB" | "DATA-L" | "PKTLSB" | "ECSSLSB" | "CWR" => true,
+            "LSB" | "LSB-D" | "D-LSB" | "DATA-L" | "PKTLSB" | "ECSSLSB" | "CWR" | "CW-R" => true,
             "USB" | "USB-D" | "D-USB" | "DATA-U" | "PKTUSB" | "ECSSUSB" | "DIGU" | "IQ" | "CW"
-            | "DATA" | "RTTYR" => false,
+            | "DATA" | "RTTYR" | "RTTY-R" => false,
             "DIGL" | "RTTY" => true,
             _ => return Err(format!("Unsupported CAT mode {mode}. Select USB or LSB.").into()),
         };
@@ -427,6 +427,27 @@ mod capture {
             IqBlock {
                 first_index: 0,
                 samples: combine(channel, blocks.next().unwrap(), blocks.next()),
+            }
+        }
+
+        #[test]
+        fn reverse_cat_modes_keep_their_sideband_with_either_spelling() {
+            for (mode, lower) in [
+                ("CW", false),
+                ("CWR", true),
+                ("CW-R", true),
+                ("RTTY", true),
+                ("RTTYR", false),
+                ("RTTY-R", false),
+            ] {
+                let (address, server) = crate::radio::flrig::tests::server(vec![
+                    ("get_xcvr", "", "IC-705"),
+                    ("get_vfo", "", "14074000"),
+                    ("get_mode", "", mode),
+                ]);
+                let mut cat = Flrig::new(address, Duration::from_secs(2)).unwrap();
+                assert_eq!(read_dial(&mut cat).unwrap().lower, lower, "{mode}");
+                server.join().unwrap();
             }
         }
 
