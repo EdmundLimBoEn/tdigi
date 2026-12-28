@@ -24,7 +24,8 @@ pub fn run_isolated(dir: &Path, test_name: &str) {
         .args(["--exact", test_name, "--nocapture", "--color", "never"])
         .env("TDIGI_TEST_SOAPY_DIR", dir)
         .env("SOAPY_SDR_ROOT", dir) // Isolate the test rtlsdr factory from installed hardware modules.
-        .env("SOAPY_SDR_PLUGIN_PATH", dir)
+        // SoapySDR 0.8 treats paths ending in "so" as files, even without a dot.
+        .env("SOAPY_SDR_PLUGIN_PATH", dir.join("."))
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
