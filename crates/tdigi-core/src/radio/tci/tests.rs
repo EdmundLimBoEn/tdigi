@@ -104,6 +104,47 @@ fn audio_start(ws: &mut Peer) {
     }
 }
 #[test]
+fn audio_uses_the_first_received_frame_after_start_and_resume() {
+    use time::OffsetDateTime;
+
+    let (send, ready) = std::sync::mpsc::channel();
+    let (mut settings, worker) = server(move |mut ws| {
+        init(&mut ws);
+        audio_start(&mut ws);
+        for _ in 0..2 {
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            for count in 0..2 {
+                ws.send(Message::binary(packet(1, 1, 12000, count, &[0.25, 0.5])))
+                    .unwrap();
+            }
+            text(&mut ws, "TRX:1,true;");
+            text(&mut ws, "TRX:1,false;");
+        }
+        expect(&mut ws, "AUDIO_STOP:1;");
+    });
+    settings.stream = Stream::Audio;
+    let cancel = Cancel::new();
+    let mut input = Input::open(&settings.source(12000, 12345), &cancel).unwrap();
+    for _ in 0..2 {
+        let before = OffsetDateTime::now_utc();
+        send.send(()).unwrap();
+        assert_eq!(input.read_block(&cancel).unwrap().unwrap().first_index, 0);
+        let start = input.info().start_utc;
+        assert!(start >= before);
+        assert_eq!(input.read_block(&cancel).unwrap().unwrap().first_index, 2);
+        assert_eq!(input.info().start_utc, start);
+        for _ in 0..2 {
+            assert!(matches!(
+                input.read_next(&cancel).unwrap(),
+                ReadOutcome::Gap { .. }
+            ));
+        }
+    }
+    drop(input);
+    worker.join().unwrap();
+}
+
+#[test]
 fn audio_tracks_vfo_sideband_and_rejects_counter_gap() {
     let (mut settings, worker) = server(|mut ws| {
         init(&mut ws);

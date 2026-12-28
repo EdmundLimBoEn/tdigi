@@ -1380,6 +1380,7 @@ impl Session {
                         .as_ref()
                         .map(|_| Spectrum::new(source.info().rate_hz))
                 };
+                let initial_start = source.info().start_utc;
                 let mut reanchor = false;
                 let mut capturing = false;
                 let mut segment_first = 0;
@@ -1536,7 +1537,8 @@ impl Session {
                     }
                     match outcome {
                         ReadOutcome::Block(mut block) => {
-                            if reanchor {
+                            if reanchor || (!capturing && source.info().start_utc != initial_start)
+                            {
                                 let info = source.info();
                                 for slice in &mut slices {
                                     slice.reanchor(info)?;
@@ -2662,6 +2664,36 @@ printf '%s -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n' "$utc"
             }
             Ok(outcome)
         }
+    }
+
+    #[test]
+    fn first_packet_time_sets_the_slot_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let decoder = dir.path().join("jt9");
+        fs::write(&decoder, "#!/bin/sh\necho '<DecodeFinished> 0 0 0'\n").unwrap();
+        fs::set_permissions(&decoder, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let first_packet = datetime!(2026-12-04 12:00 UTC);
+        let source = ScriptedSource {
+            info: SourceInfo {
+                rate_hz: 12_000,
+                rf_center_hz: 14_074_000,
+                start_utc: first_packet - time::Duration::milliseconds(750),
+            },
+            steps: [(
+                Some(first_packet),
+                ReadOutcome::Block(IqBlock {
+                    first_index: 0,
+                    samples: vec![Complex32::default(); 12_000 * 15 + 3_000],
+                }),
+            )]
+            .into(),
+        };
+        let session = Session::new_multi(Box::new(source), &test_slices(), &decoder).unwrap();
+        let stats = session.run(&Cancel::new(), |_| {}).unwrap();
+        // 15.25 seconds from a UTC boundary contain one FT8 and two FT4 slots.
+        assert_eq!(stats.slots_decoded, 3);
+        assert_eq!(stats.unknown_gaps, 0);
     }
 
     #[test]
