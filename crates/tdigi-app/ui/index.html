@@ -8,12 +8,25 @@
 <script type="module" src="ipc.js"></script>
 </head>
 <body>
+<dialog id="ic705-message">
+  <form method="dialog">
+    <label for="ic705-text" id="ic705-prompt">Standard message</label>
+    <input id="ic705-text" autocomplete="off" maxlength="35" required>
+    <button value="cancel" type="button" id="ic705-cancel">Cancel</button>
+    <button value="send" type="submit">Send once</button>
+  </form>
+</dialog>
 <header class="titlebar">
   <div class="brand"><span class="logo" aria-hidden="true">TDG</span><strong>TDIGI</strong><span class="dim">Total Digital</span><span class="dim">·</span><span class="layout-tag">Contest</span></div>
   <div class="title-mid"><span id="dial" class="freq-big">—</span><span id="band" class="band-pill" hidden></span></div>
-  <div class="title-right"><span id="tx-state" role="status">Not transmitting</span><span id="tx-watchdog">Watchdog off</span><button type="button" id="tx-arm">Arm TX</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button></div>
+  <div class="title-right"><span id="tx-state" role="status">Not transmitting</span><span id="tx-watchdog">Watchdog off</span><button type="button" id="tx-arm">Arm TX</button><button type="button" id="tx-send" hidden>Send message</button><button type="button" id="tx-stop" aria-keyshortcuts="Control+Alt+Shift+T" title="Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland.">Stop TX</button><button id="settings" aria-haspopup="dialog" aria-controls="drawer"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.2 2.2M17.6 17.6l2.2 2.2M2 12h3M19 12h3M4.2 19.8l2.2-2.2M17.6 6.4l2.2-2.2"/></svg> Settings</button></div>
 </header>
 <div class="banner" id="swl">SWL MODE — RX ONLY, TX DISABLED</div>
+<div class="toolbar" id="tci-tx" hidden>
+  <label for="tci-message">TCI message</label>
+  <input id="tci-message" type="text" maxlength="35" autocomplete="off" spellcheck="false">
+  <button type="button" id="tci-send" disabled>Send once</button>
+</div>
 <div class="toolbar">
   <span id="source" title="Source">Choose a source in Settings.</span>
   <div class="seg" id="bands" aria-label="Band"></div>
@@ -24,6 +37,11 @@
   <span class="stat"><b id="records">0</b> decodes</span>
   <label for="filter" class="dim">Show</label><select id="filter"><option value="all">All</option><option value="cq">CQ</option></select>
 </div>
+<form id="openhpsdr-send" class="toolbar" hidden>
+  <label for="openhpsdr-message">OpenHPSDR message</label>
+  <input id="openhpsdr-message" type="text" maxlength="35" autocomplete="off" required>
+  <button id="openhpsdr-submit" type="submit" disabled>Send once</button>
+</form>
 <p id="error" class="error" role="alert" hidden></p>
 <section class="scope" aria-label="Shared spectrum">
   <div class="bandmap" id="bandmap"></div>
@@ -130,6 +148,50 @@
         <label for="websdr-opt-in"><input id="websdr-opt-in" type="checkbox"> Connect to these receivers and share my station callsign if set</label>
         <p>One connection can decode several modes. Choose Listen on an inactive mode to move the receiver.</p>
       </fieldset>
+      <fieldset data-source-kind="usbAudio" hidden disabled>
+        <legend>USB audio / stereo IQ</legend>
+        <label for="usb-device">Audio input</label>
+        <select id="usb-device"><option value="default">System default</option></select>
+        <button id="usb-scan" type="button">Refresh inputs</button>
+        <label for="usb-channel">Input channels</label>
+        <select id="usb-channel">
+          <option value="mono">Mono</option><option value="left">Left</option>
+          <option value="right">Right</option><option value="mix">Mix left and right</option>
+          <option value="iq">Stereo IQ (I left, Q right)</option>
+        </select>
+        <label><input type="checkbox" id="usb-swap" disabled> Swap I and Q</label>
+        <label for="usb-rate">Sample rate (Hz)</label>
+        <input id="usb-rate" type="number" min="12000" max="3200000" step="50" value="48000" required>
+        <label for="usb-center">Radio dial (Hz)</label>
+        <input id="usb-center" type="number" min="1" value="14074000" required>
+        <label for="usb-radio">Radio preset</label>
+        <select id="usb-radio">
+          <option value="">Manual dial or rigctld</option>
+          <option value="ic705">Icom IC-705</option><option value="ic7300">Icom IC-7300</option>
+          <option value="ic7610">Icom IC-7610</option><option value="ic9700">Icom IC-9700</option>
+          <option value="ic905">Icom IC-905</option>
+          <option value="ftdx10">Yaesu FTDX10</option><option value="ftdx101">Yaesu FTDX101D / MP</option>
+          <option value="ft710">Yaesu FT-710</option>
+          <option value="ts890s">Kenwood TS-890S</option><option value="ts990s">Kenwood TS-990S</option>
+          <option value="k4">Elecraft K4</option><option value="kx3">Elecraft KX3</option>
+        </select>
+        <fieldset id="native-cat" hidden disabled>
+          <p>Disable serial keying and USB SEND before connecting. Use VFO A or Main and turn off automatic CAT updates.</p>
+          <p id="native-route"></p>
+          <label for="native-port">CAT serial port</label>
+          <input id="native-port" list="serial-ports" required spellcheck="false">
+          <label for="native-baud">Baud rate</label>
+          <input id="native-baud" type="number" min="1" required>
+          <div id="native-icom">
+            <label for="native-address">CI-V address</label>
+            <input id="native-address" pattern="[0-9a-fA-F]{2}" required>
+          </div>
+        </fieldset>
+        <label for="usb-cat-kind">Follow dial and mode</label>
+        <select id="usb-cat-kind"><option value="">Manual</option><option value="rigctld">Hamlib rigctld</option><option value="flrig">flrig XML-RPC</option></select>
+        <label for="usb-cat">CAT address (IP:port)</label>
+        <input id="usb-cat" disabled required type="text" spellcheck="false">
+      </fieldset>
       <fieldset id="ic7760-fields" data-source-kind="ic7760" hidden disabled>
         <p>Set USB SEND to OFF on the radio before connecting.</p>
         <label for="ic7760-port">Serial port</label>
@@ -165,11 +227,24 @@
         <label for="driver-center">Center frequency (Hz)</label>
         <input id="driver-center" type="number" min="1" step="1" value="14074000" required>
         <label for="driver-settings">Driver settings (JSON)</label>
+        <p id="openhpsdr-hint" hidden>Enter the radio address and protocol. Use 1 for Hermes-Lite 2 or 2 for ANAN-G2. Example <code>{"endpoint":"192.168.1.20:1024","protocol":1,"attenuation_db":0}</code></p>
         <textarea id="driver-settings" spellcheck="false" required></textarea>
       </fieldset>
       <button id="select-source" type="submit">Select source</button>
     </form>
   </details>
+  <form id="tci-cat" hidden>
+    <h3>TCI radio control</h3>
+    <div class="fields">
+      <div><label for="tci-frequency">VFO A (Hz)</label><input id="tci-frequency" type="number" min="1" step="1"></div>
+      <div><label for="tci-modulation">Radio mode</label>
+        <select id="tci-modulation"><option value="">Keep current mode</option><option>USB</option><option>LSB</option><option>DIGU</option><option>DIGL</option><option>CW</option></select>
+      </div>
+    </div>
+    <button type="submit" id="tci-apply">Apply to radio</button>
+    <button type="button" id="tci-read">Read radio</button>
+    <output id="tci-state"></output>
+  </form>
   <form id="settings-form" hidden>
     <h3 id="selected-label">Receiver</h3>
     <p id="capabilities"></p>
@@ -217,6 +292,12 @@
       <h3>Listen</h3>
       <label for="audio-output">Output:</label>
       <select id="audio-output"></select>
+      <fieldset id="ic705-tx" hidden>
+        <legend>IC-705 transmit</legend>
+        <p>Use USB-D, USB modulation, simplex and a 3-minute timeout. Verify the output on a dummy load.</p>
+        <label for="ic705-output">Transmit audio output</label><select id="ic705-output"></select>
+        <label><input type="checkbox" id="ic705-enable"> Enable IC-705 CAT PTT</label>
+      </fieldset>
       <p id="audio-device-status" role="status"></p>
     </section>
     <section id="panel-frequencies" role="tabpanel" aria-labelledby="tab-frequencies" hidden>
@@ -248,7 +329,7 @@
       <div class="fields">
         <div><label for="wsjtx-host">Server address</label><input id="wsjtx-host" type="text" maxlength="45" spellcheck="false" autocomplete="off"></div>
         <div><label for="wsjtx-port">Port</label><input id="wsjtx-port" type="number" min="1" max="65535" step="1"></div>
-        <div><label for="wsjtx-client-id">Client ID</label><input id="wsjtx-client-id" type="text" maxlength="32" spellcheck="false" autocomplete="off"></div>
+        <div><label for="wsjtx-client-id">Client ID</label><input id="wsjtx-client-id" type="text" spellcheck="false" autocomplete="off"></div>
         <div><label for="wsjtx-ttl">Multicast TTL</label><input id="wsjtx-ttl" type="number" min="1" max="255" step="1"></div>
       </div>
       <dl class="settings-status">
@@ -262,7 +343,8 @@
       <h3>QRZ Logbook</h3>
       <p>A QRZ subscription with Logbook API access is required.</p>
       <label for="qrz-key">Logbook API key</label>
-      <input id="qrz-key" type="password" autocomplete="off" spellcheck="false" maxlength="256">
+      <!-- Keep an extra character so Save can detect an overlong key. -->
+      <input id="qrz-key" type="password" autocomplete="off" spellcheck="false" maxlength="257">
       <button type="button" id="qrz-save">Save key</button>
       <button type="button" id="qrz-delete">Delete key</button>
       <button type="button" id="qrz-sync">Sync logbook</button>

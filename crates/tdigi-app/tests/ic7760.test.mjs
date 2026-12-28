@@ -41,7 +41,7 @@ test("IC-7760 selection sends the configured port and audio mapping", async () =
     element("ic7760-virtual-port").value = "b";
     element("ic7760-address").value = "B2";
     element("ic7760-baud").valueAsNumber = 19200;
-    await settings.scanAudio();
+    await element("ic7760-audio-scan").onclick();
     element("ic7760-audio").value = "test-input";
     element("ic7760-channel").valueAsNumber = 1;
     element("ic7760-receiver").value = "sub";

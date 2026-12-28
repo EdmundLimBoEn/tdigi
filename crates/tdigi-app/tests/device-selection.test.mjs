@@ -19,8 +19,9 @@ function picker(t, kind, profile) {
   };
   t.after(() => { delete globalThis.document; delete globalThis.Option; });
   const soapy = kind === "soapy";
-  const device = el(soapy ? "device" : "ic7760-audio");
-  const channel = el(soapy ? "channel" : "ic7760-channel");
+  const usb = kind === "usbAudio";
+  const device = el(soapy ? "device" : usb ? "usb-device" : "ic7760-audio");
+  const channel = el(soapy ? "channel" : usb ? "usb-channel" : "ic7760-channel");
   const submit = el("select-source");
   // A single-select picks its first enabled option when its children are replaced.
   device.replaceChildren = function (...options) {
@@ -32,7 +33,12 @@ function picker(t, kind, profile) {
     if (this.options.length === 1) this.value = option.value;
   };
   device.replaceChildren(soapy ? new Option("Scan to find a device", "") : new Option("System default", "default"));
-  channel.value = "0";
+  channel.value = usb ? "mono" : "0";
+  if (!soapy) {
+    const other = el(usb ? "ic7760-audio" : "usb-device");
+    other.replaceChildren = device.replaceChildren;
+    other.replaceChildren(new Option("System default", "default"));
+  }
   el("kind").value = kind;
   el("drawer").open = true;
   el("supported-rates").replaceChildren = () => {};
@@ -64,7 +70,7 @@ function picker(t, kind, profile) {
   settings.updateControls(false, false);
   const scan = devices => {
     catalog = devices;
-    return el(soapy ? "scan" : "ic7760-audio-scan").onclick();
+    return el(soapy ? "scan" : el("kind").value === "usbAudio" ? "usb-scan" : "ic7760-audio-scan").onclick();
   };
   const choose = id => {
     assert.ok(device.options.some(option => option.value === id && !option.disabled));
@@ -131,7 +137,7 @@ test("first Soapy scan keeps the saved RX channel only for a unique matching rec
 });
 
 test("an active receiver with no current settings snapshot cannot silently switch devices", async t => {
-  for (const kind of ["soapy", "ic7760"]) {
+  for (const kind of ["soapy", "ic7760", "usbAudio"]) {
     const p = picker(t, kind);
     const state = p.settings.getState();
     state.requested = { source: kind, centerHz: 14_074_000, offsetHz: 0, rateHz: 48_000 };
@@ -451,3 +457,79 @@ test("changing source while refreshing inputs discards stale results and errors"
     el("kind").onchange();
   }
 });
+
+for (const channel of ["mono", "iq"]) {
+  test("a saved USB " + channel + " input keeps its channel, swap and CAT settings across rescans", async t => {
+    const { settings, el, scan, device, submit, sent } = picker(t, "usbAudio");
+    const iq = channel === "iq";
+    const options = { device: "line-b", channel, swap: iq, rigctld: "127.0.0.1:4532" };
+    const source = { type: "driver", driver: "usbAudio", settings: options, rate: 96000, freq_hz: 7074000 };
+    const state = settings.getState();
+    state.requested = { source: iq ? "usbIq" : "usbAudio", centerHz: source.freq_hz, offsetHz: 0, rateHz: source.rate };
+    settings.preferences.snapshot = { revision: 7, settings: { source } };
+    settings.loadReceiver(state);
+    settings.updateControls(false, false);
+    assert.equal(device.value, "");
+    assert.equal(submit.disabled, true);
+    assert.equal(el("usb-swap").disabled, !iq);
+    assert.equal(el("usb-center").readOnly, true);
+    await scan([["line-a", "Codec"], ["line-b", "Codec"]]);
+    assert.equal(device.value, "line-b");
+    el("usb-rate").value = "48000";
+    await scan([["line-b", "Renamed"], ["line-a", "Codec"]]);
+    await settings.selectSource();
+    assert.deepEqual(sent, [{ expectedRevision: 7, selection: {
+      type: "usbAudio", rateHz: 48000, centerHz: source.freq_hz, settings: options,
+    } }]);
+  });
+}
+
+test("USB and IC-7760 scans keep independent choices and never use an implicit fallback", async t => {
+  const { settings, el, scan, choose, device, submit, sent } = picker(t, "usbAudio");
+  await scan([["line-b", "Codec"]]);
+  choose("line-b");
+  el("usb-channel").value = "iq";
+  el("usb-channel").onchange();
+  el("usb-swap").checked = true;
+  el("kind").value = "ic7760";
+  el("kind").onchange();
+  await scan([["line-a", "Codec"]]);
+  el("ic7760-audio").value = "line-a";
+  el("ic7760-audio").onchange();
+  el("ic7760-channel").value = "1";
+  el("kind").value = "usbAudio";
+  el("kind").onchange();
+  assert.equal(device.value, "line-b");
+  assert.equal(submit.disabled, false);
+  await scan([["line-a", "Codec"]]);
+  assert.equal(device.value, "");
+  assert.equal(submit.disabled, true);
+  await settings.selectSource();
+  assert.deepEqual(sent, []);
+  await scan([["line-b", "Codec"]]);
+  assert.equal(device.value, "");
+  choose("default");
+  await settings.selectSource();
+  assert.deepEqual(sent[0].selection.settings, { device: "default", channel: "iq", swap: true });
+  assert.equal(el("ic7760-audio").value, "line-a");
+  assert.equal(el("ic7760-channel").value, "1");
+});
+
+for (const [kind, cat] of [
+  ["flrig", { flrig: "127.0.0.1:23456" }],
+  ["native", { native: { model: "ic705", port: "COM7", baud: 9600, address: 0xA5 } }],
+]) {
+  test("a USB rescan preserves a saved " + kind + " controller", async t => {
+    const { settings, scan, sent } = picker(t, "usbAudio");
+    const options = { device: "line-b", channel: "left", swap: false, ...cat };
+    const source = { type: "driver", driver: "usbAudio", settings: options, rate: 48000, freq_hz: 7074000 };
+    const state = settings.getState();
+    state.requested = { source: "usbAudio", centerHz: source.freq_hz, offsetHz: 0, rateHz: source.rate };
+    settings.preferences.snapshot = { revision: 7, settings: { source } };
+    settings.loadReceiver(state);
+    await scan([["line-a", "Codec"], ["line-b", "Codec"]]);
+    await scan([["line-b", "Renamed"]]);
+    await settings.selectSource();
+    assert.deepEqual(sent[0].selection.settings, options);
+  });
+}
