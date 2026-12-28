@@ -31,6 +31,19 @@ test("WSJT-X UDP form rejects values the backend would refuse", () => {
   }
 });
 
+test("WSJT-X client IDs count Unicode characters after trimming", () => {
+  for (const id of ["📻".repeat(32), "é".repeat(32), "e\u0301".repeat(16), "sh\uFEFFack", "rx\uFEFF"]) {
+    const [settings, error] = wsjtxCandidate(form({ clientId: " \uFEFF\u0085\uFEFF " + id + "\u2003" }));
+    assert.equal(error, null, id);
+    assert.equal(settings.client_id, id);
+  }
+  for (const clientId of ["📻".repeat(33), "e\u0301".repeat(16) + "A", "\u0085", "\uFEFF", " \uFEFF\u2003", "a\u0085b", "a\0b", "\ud800", "\udc00"]) {
+    const [settings, error] = wsjtxCandidate(form({ clientId }));
+    assert.equal(settings, null, JSON.stringify(clientId));
+    assert.equal(error[0], "wsjtx-client-id");
+  }
+});
+
 test("backend WSJT-X UDP errors focus the matching control", () => {
   assert.equal(wsjtxErrorControl("WSJT-X UDP host: enter a numeric IP address"), "wsjtx-host");
   assert.equal(wsjtxErrorControl("WSJT-X UDP host: use a unicast address or an IPv4 multicast group"), "wsjtx-host");
