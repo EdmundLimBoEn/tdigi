@@ -296,11 +296,11 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
 }
 
 #[cfg(test)]
-mod tests {
+mod playback_tests {
     use super::*;
     use tdigi_core::{radio::loopback::LoopbackTx, settings::Settings, transmit::safety::State};
 
-    fn enabled_controller() -> (LoopbackTx, Controller) {
+    pub(super) fn enabled_controller() -> (LoopbackTx, Controller) {
         let radio = LoopbackTx::default();
         let controller = Controller::new(Arc::new(radio.ptt()), Duration::from_secs(3)).unwrap();
         let mut settings = Settings::default();
@@ -353,8 +353,12 @@ mod tests {
             }
         }
     }
+}
 
-    #[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::{playback_tests::enabled_controller, *};
+
     #[test]
     fn usb_audio_duplex() {
         use std::{
@@ -482,7 +486,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires ALSA_CONFIG_PATH pointing to tests/alsa-null.conf"]
     fn null_device_drains_then_stops() {
@@ -496,7 +499,6 @@ mod tests {
         assert!(sink.write_audio(&samples, &cancel, deadline).is_err());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires ALSA_CONFIG_PATH pointing to tests/alsa-null.conf"]
     fn interrupted_output_reports_unconfirmed_buffer_state() {
@@ -509,7 +511,6 @@ mod tests {
         assert!(sink.write_audio(&samples, &cancel, deadline).is_err());
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires ALSA_CONFIG_PATH pointing to tests/alsa-null.conf"]
     fn coordinator_keys_and_releases_around_null_device_playback() {
