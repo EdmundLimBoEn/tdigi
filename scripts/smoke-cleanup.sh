@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 
 cleanup_desktop_smoke() {
-  local status=$? directory=$1 portal=$2/doc
+  local status=$? directory=$1 runtime=$2 error failures=0
   # dbus-run-session can exit before the private document portal unmounts.
-  # Never descend into its FUSE mount, even if the service is stuck.
+  # A service can also create a runtime file while rm walks the directory.
   for _ in {1..100}; do
-    mountpoint -q -- "$portal" || break
+    if mountpoint -q -- "$runtime/doc"; then
+      error="Document portal still mounted at $runtime/doc"
+    elif error=$(rm -rf --one-file-system -- "$directory" 2>&1); then
+      return "$status"
+    elif [[ ! -d "$runtime" ]] || (( ++failures == 3 )); then
+      break
+    fi
     sleep 0.02
   done
-  if mountpoint -q -- "$portal"; then
-    printf 'Document portal still mounted at %s\n' "$portal" >&2
-  elif rm -rf --one-file-system -- "$directory"; then
-    return "$status"
-  fi
+  printf '%s\n' "$error" >&2
   if (( status == 0 )); then return 1; fi
   return "$status"
 }
