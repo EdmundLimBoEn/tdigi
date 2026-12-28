@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     io::Read,
     time::{Duration, Instant},
 };
@@ -46,7 +46,7 @@ fn key_entry() -> Result<keyring::Entry, Error> {
 }
 
 pub fn validate_key(key: &str) -> Result<(), Error> {
-    if key.is_empty() || key.len() > 256 || key.trim() != key || !key.is_ascii() {
+    if key.is_empty() || key.len() > 256 || !key.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(Error::InvalidKey);
     }
     Ok(())
@@ -141,26 +141,25 @@ impl Client {
         if body.len() as u64 > MAX_RESPONSE {
             return Err(Error::Malformed);
         }
-        parse_response(&body)
+        parse_response(action, &body)
     }
 
     pub fn fetch(&mut self, key: &str) -> Result<Vec<Record>, Error> {
+        validate_key(key)?;
         self.request(key, "STATUS", None)?;
         let mut records = Vec::new();
         let mut bytes = 0_usize;
-        let mut after = 0;
+        let mut contacts = FetchCursor::default();
         loop {
+            let after = contacts.after;
             let option = format!("MAX:{PAGE_SIZE},AFTERLOGID:{after},TYPE:ADIF,STATUS:ALL");
             let response = self.request(key, "FETCH", Some(&option))?;
             let mut page = parse_adif(response.get("ADIF").map(String::as_str).unwrap_or(""))?;
             let n = page.len();
-            validate_page(&response, n)?;
+            contacts.validate_page(&response, n)?;
             page.sort_unstable_by_key(|(id, _)| *id);
             for (id, adif) in page {
-                if id < after {
-                    return Err(Error::Malformed);
-                }
-                after = id.checked_add(1).ok_or(Error::Malformed)?;
+                contacts.advance(id)?;
                 bytes = bytes.checked_add(adif.len()).ok_or(Error::Malformed)?;
                 if bytes > MAX_LOG_BYTES || records.len() >= MAX_RECORDS {
                     return Err(Error::Malformed);
@@ -175,9 +174,9 @@ impl Client {
                 break;
             }
         }
-        let mut confirmed = BTreeSet::new();
-        after = 0;
+        let mut confirmed = FetchCursor::default();
         loop {
+            let after = confirmed.after;
             let option = format!("MAX:{PAGE_SIZE},AFTERLOGID:{after},TYPE:LOGIDS,STATUS:CONFIRMED");
             let response = self.request(key, "FETCH", Some(&option))?;
             let ids = response.get("LOGIDS").map(String::as_str).unwrap_or("");
@@ -188,47 +187,63 @@ impl Client {
                     .map(|id| id.parse().map_err(|_| Error::Malformed))
                     .collect::<Result<_, _>>()?
             };
-            validate_page(&response, ids.len())?;
             let n = ids.len();
+            confirmed.validate_page(&response, n)?;
             ids.sort_unstable();
             for id in ids {
-                if id < after {
-                    return Err(Error::Malformed);
-                }
-                after = id.checked_add(1).ok_or(Error::Malformed)?;
-                confirmed.insert(id);
+                confirmed.advance(id)?;
+                let index = records
+                    .binary_search_by_key(&id, |record| record.logid)
+                    .map_err(|_| Error::Malformed)?;
+                records[index].confirmed = true;
             }
             if n < PAGE_SIZE {
                 break;
             }
         }
-        if confirmed.iter().any(|id| {
-            records
-                .binary_search_by_key(id, |record| record.logid)
-                .is_err()
-        }) {
-            return Err(Error::Malformed);
-        }
-        for record in &mut records {
-            record.confirmed = confirmed.contains(&record.logid);
-        }
         Ok(records)
     }
 }
 
-fn validate_page(response: &BTreeMap<String, String>, returned: usize) -> Result<(), Error> {
-    let count: usize = response
-        .get("COUNT")
-        .ok_or(Error::Malformed)?
-        .parse()
-        .map_err(|_| Error::Malformed)?;
-    if returned > PAGE_SIZE || returned != count.min(PAGE_SIZE) {
-        return Err(Error::Malformed);
-    }
-    Ok(())
+#[derive(Default)]
+struct FetchCursor {
+    after: u64,
+    remaining: usize,
 }
 
-fn parse_response(body: &[u8]) -> Result<BTreeMap<String, String>, Error> {
+impl FetchCursor {
+    fn validate_page(
+        &mut self,
+        response: &BTreeMap<String, String>,
+        returned: usize,
+    ) -> Result<(), Error> {
+        let count: usize = response
+            .get("COUNT")
+            .ok_or(Error::Malformed)?
+            .parse()
+            .map_err(|_| Error::Malformed)?;
+        if returned != count.min(PAGE_SIZE) || count > MAX_RECORDS {
+            return Err(Error::Malformed);
+        }
+        // COUNT covers all matches from AFTERLOGID. A full page can raise
+        // the lower bound, but a later page cannot cancel a promised tail.
+        self.remaining = self.remaining.max(count) - returned;
+        if returned < PAGE_SIZE && self.remaining != 0 {
+            return Err(Error::Malformed);
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, id: u64) -> Result<(), Error> {
+        if id < self.after {
+            return Err(Error::Malformed);
+        }
+        self.after = id.checked_add(1).ok_or(Error::Malformed)?;
+        Ok(())
+    }
+}
+
+fn parse_response(action: &str, body: &[u8]) -> Result<BTreeMap<String, String>, Error> {
     let text = std::str::from_utf8(body).map_err(|_| Error::Malformed)?;
     let mut fields = BTreeMap::new();
     for (key, value) in url::form_urlencoded::parse(text.as_bytes()) {
@@ -242,6 +257,7 @@ fn parse_response(body: &[u8]) -> Result<BTreeMap<String, String>, Error> {
     match fields.get("RESULT").map(String::as_str) {
         Some("OK") => Ok(fields),
         Some("AUTH") => Err(Error::Authentication),
+        Some("FAIL") if action == "STATUS" => Err(Error::InvalidKey),
         Some("FAIL") => Err(Error::Service),
         _ => Err(Error::Malformed),
     }
@@ -405,8 +421,44 @@ mod tests {
     }
 
     #[test]
+    fn reject_controls_before_replacing_a_logbook_key() {
+        for byte in (0u8..=32).chain([127]) {
+            let key = format!("first{}second", char::from(byte));
+            assert_eq!(validate_key(&key), Err(Error::InvalidKey), "byte {byte}");
+        }
+        for key in ["", " leading", "trailing ", "non-ASCII-ä", &"A".repeat(257)] {
+            assert_eq!(validate_key(key), Err(Error::InvalidKey));
+        }
+        assert_eq!(validate_key("ABCD-0123-4567-89AB"), Ok(()));
+        assert_eq!(validate_key(&"Z".repeat(256)), Ok(()));
+    }
+
+    #[test]
+    fn malformed_stored_key_never_reaches_the_logbook() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut client = mock_client(format!("http://{}/", listener.local_addr().unwrap()));
+        client.http = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(1))
+            .build()
+            .unwrap();
+        for key in ["first\0second", "first second", "first\nsecond"] {
+            assert_eq!(client.fetch(key).err(), Some(Error::InvalidKey));
+        }
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
     fn fetches_all_pages_and_marks_confirmed() {
-        let first = (1..=250).map(adif).collect::<String>();
+        // Sync resolves confirmation from the current ID list even if the
+        // ADIF snapshot disagrees in either direction.
+        let mut first = adif(1).replace("<EOR>", "<APP_QRZLOG_STATUS:1>N<EOR>");
+        first.push_str(&adif(2).replace("<EOR>", "<APP_QRZLOG_STATUS:1>C<EOR>"));
+        first.extend((3..=250).map(adif));
         let second = adif(251);
         let (endpoint, worker) = server(vec![
             response(&[("RESULT", "OK"), ("DATA", "book")]),
@@ -424,6 +476,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(qsos.len(), 251);
+        assert!(qsos[0].confirmed && !qsos[1].confirmed && qsos[250].confirmed);
         assert_eq!(qsos[0].state.as_deref(), Some("CT"));
         assert_eq!(qsos[0].cq_zone, Some(5));
         assert_eq!(qsos[0].grid.as_deref(), Some("FN31"));
@@ -444,20 +497,60 @@ mod tests {
     }
 
     #[test]
+    fn a_short_last_page_must_account_for_earlier_counts() {
+        let first = (1..=250).map(adif).collect::<String>();
+        let ids = (1..=250)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let status = response(&[("RESULT", "OK")]);
+        let page = response(&[("RESULT", "OK"), ("COUNT", "251"), ("ADIF", &first)]);
+        let empty = response(&[("RESULT", "OK"), ("COUNT", "0")]);
+        for replies in [
+            vec![status.clone(), page.clone(), empty.clone()],
+            vec![
+                status,
+                page,
+                response(&[("RESULT", "OK"), ("COUNT", "1"), ("ADIF", &adif(251))]),
+                response(&[("RESULT", "OK"), ("COUNT", "251"), ("LOGIDS", &ids)]),
+                empty,
+            ],
+        ] {
+            let (endpoint, worker) = server(replies);
+            let result = mock_client(endpoint).fetch("test-key");
+            worker.join().unwrap();
+            assert!(matches!(result, Err(Error::Malformed)));
+        }
+    }
+
+    #[test]
+    fn an_exact_page_can_end_and_a_later_page_can_grow() {
+        let first = (1..=250).map(|n| adif(2 * n)).collect::<String>();
+        for extra in [0, 1] {
+            let last = if extra == 1 { adif(701) } else { String::new() };
+            let (endpoint, worker) = server(vec![
+                response(&[("RESULT", "OK")]),
+                response(&[("RESULT", "OK"), ("COUNT", "250"), ("ADIF", &first)]),
+                response(&[
+                    ("RESULT", "OK"),
+                    ("COUNT", &extra.to_string()),
+                    ("ADIF", &last),
+                ]),
+                response(&[("RESULT", "OK"), ("COUNT", "1"), ("LOGIDS", "500")]),
+            ]);
+            let records = mock_client(endpoint).fetch("test-key").unwrap();
+            worker.join().unwrap();
+            assert_eq!(records.len(), 250 + extra);
+            assert!(records[249].confirmed);
+        }
+    }
+
+    #[test]
     fn refuses_auth_partial_and_invalid_adif() {
         let (endpoint, worker) = server(vec![response(&[("RESULT", "AUTH")])]);
         assert!(matches!(
             mock_client(endpoint).fetch("sensitive"),
             Err(Error::Authentication)
-        ));
-        worker.join().unwrap();
-        let (endpoint, worker) = server(vec![response(&[
-            ("RESULT", "FAIL"),
-            ("REASON", "fixture-secret included by server"),
-        ])]);
-        assert!(matches!(
-            mock_client(endpoint).fetch("fixture-secret"),
-            Err(Error::Service)
         ));
         worker.join().unwrap();
         let (endpoint, worker) = server(vec![
@@ -501,6 +594,8 @@ mod tests {
             "<App_QrzLog_Status:1>C",
             "<APP_QRZLOG_QSLDATE:8>20261211",
             "<QSL_RCVD:1>Y",
+            "<LoTw_QsL_RcVd:1>v",
+            "<DCL_QSL_RCVD:1>Y",
             header,
         ] {
             assert!(
@@ -521,6 +616,26 @@ mod tests {
     }
 
     #[test]
+    fn fail_means_invalid_key_only_for_status() {
+        let status = response(&[("RESULT", "OK")]);
+        let contacts = response(&[("RESULT", "OK"), ("COUNT", "1"), ("ADIF", &adif(1))]);
+        let fail = response(&[
+            ("RESULT", "FAIL"),
+            ("REASON", "fixture-secret included by server"),
+        ]);
+        for (replies, expected) in [
+            (vec![fail.clone()], Error::InvalidKey),
+            (vec![status.clone(), fail.clone()], Error::Service),
+            (vec![status, contacts, fail], Error::Service),
+        ] {
+            let (endpoint, worker) = server(replies);
+            let error = mock_client(endpoint).fetch("fixture-secret").err();
+            assert_eq!(error, Some(expected));
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
     fn fuzz_parser_with_short_mutated_inputs() {
         let seed = adif(123);
         let mut random = 0x763a_3b91_u64;
@@ -533,7 +648,9 @@ mod tests {
                 let index = random as usize % bytes.len();
                 bytes[index] = (random >> 16) as u8;
             }
-            let _ = parse_response(&bytes);
+            for action in ["STATUS", "FETCH"] {
+                let _ = parse_response(action, &bytes);
+            }
             if let Ok(input) = std::str::from_utf8(&bytes) {
                 let _ = parse_adif(input);
             }
@@ -568,6 +685,7 @@ mod tests {
         assert!(service.starts_with("systems.edmundlim.tdigi.qrz.test."));
         let secret = std::env::var("TDIGI_QRZ_TEST_SECRET").unwrap();
         assert!(save_key(&secret).is_ok());
+        assert_eq!(save_key("bad\tkey"), Err(Error::InvalidKey));
         assert!(
             load_key()
                 .unwrap()
