@@ -131,6 +131,9 @@ enum M1 {
 struct DecoderOptions {
     #[command(flatten)]
     wsjtx: wsjtx::Options,
+    /// Append the slice name, dial frequency and signal frequency to digital decodes
+    #[arg(long)]
+    slice_info: bool,
     /// Append confidence, provenance and JS8 frame details to digital records
     #[arg(long)]
     decode_info: bool,
@@ -476,6 +479,23 @@ fn dx_field(value: &str) -> String {
         },
         "_",
     )
+}
+
+fn append_slice_info(fields: &mut String, decode: &Decode) {
+    use std::fmt::Write;
+
+    fields.push_str(" slice=");
+    for byte in decode.slice.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            fields.push(char::from(byte));
+        } else {
+            write!(fields, "%{byte:02X}").unwrap();
+        }
+    }
+    write!(fields, " dial_hz={} rf_hz=", decode.dial_hz).unwrap();
+    if let Some(rf_hz) = decode.dial_hz.checked_add(decode.rf_offset_hz()) {
+        write!(fields, "{rf_hz}").unwrap();
+    }
 }
 
 fn decode_suffix(decode: &Decode) -> String {
@@ -1105,6 +1125,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     let show_receiver = decoder.receiver_status;
     let show_spectrum = decoder.spectrum_summary;
     let show_status = decoder.slice_status;
+    let slice_info = decoder.slice_info;
     let decode_info = decoder.decode_info;
     let dx_enabled = decoder.dx_info;
     let countries = match (&decoder.cty_dat, &decoder.cty_csv) {
@@ -1131,6 +1152,9 @@ fn receive(command: M1, console: &Console) -> Result<()> {
             if let Some(index) = &awards {
                 index.append(&mut text, countries, decode);
             }
+        }
+        if slice_info {
+            append_slice_info(&mut text, decode);
         }
         text
     };
@@ -2071,6 +2095,44 @@ mod tests {
         assert_eq!(
             decode_suffix(&decode),
             " low_confidence=false provenance=live js8_speed=C js8_profile=Turbo js8_status=unknown js8_frames=unknown"
+        );
+    }
+
+    #[test]
+    fn slice_info_preserves_distinct_labels_and_checks_signal_frequency() {
+        let fields = |name, dial, lower_sideband| {
+            let mut decode = tdigi_core::decoder::parse_jt9(
+                "000000 -12 -0.2 1200 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0",
+                time::OffsetDateTime::UNIX_EPOCH,
+                name,
+                dial,
+            )
+            .unwrap()
+            .remove(0);
+            decode.lower_sideband = lower_sideband;
+            let mut fields = String::new();
+            append_slice_info(&mut fields, &decode);
+            fields
+        };
+        assert_eq!(
+            fields("kiwi2-RX A%20\t\r\n\x1b[0m=é", 7_074_000, false),
+            " slice=kiwi2-RX%20A%2520%09%0D%0A%1B%5B0m%3D%C3%A9 dial_hz=7074000 rf_hz=7075200"
+        );
+        assert_eq!(
+            fields("LSB", 7_074_000, true),
+            " slice=LSB dial_hz=7074000 rf_hz=7072800"
+        );
+        assert_eq!(
+            fields("LSB", i64::MIN, true),
+            " slice=LSB dial_hz=-9223372036854775808 rf_hz="
+        );
+        assert_eq!(
+            fields("RX_A", i64::MAX - 1200, false),
+            " slice=RX_A dial_hz=9223372036854774607 rf_hz=9223372036854775807"
+        );
+        assert_eq!(
+            fields("RX%20A", i64::MAX, false),
+            " slice=RX%2520A dial_hz=9223372036854775807 rf_hz="
         );
     }
 
