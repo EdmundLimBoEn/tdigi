@@ -159,6 +159,9 @@ are recorded per change. GitHub checks can have different results.
 | [#87](https://github.com/EdmundLimBoEn/tdigi/pull/87) | [`6cf24e69e284ebc15973ec89b0bfeb99b71a934a`](https://github.com/EdmundLimBoEn/tdigi/commit/6cf24e69e284ebc15973ec89b0bfeb99b71a934a) | 686² | 90 | Three SoapySDR CLI tests and seven core cases passed with the feature enabled. The combined #245 fixture also passed all three CLI tests. |
 | [#278](https://github.com/EdmundLimBoEn/tdigi/pull/278) | [`a3d76308ed070a9fdbcaaa817bc2801d5256b414`](https://github.com/EdmundLimBoEn/tdigi/commit/a3d76308ed070a9fdbcaaa817bc2801d5256b414) | 689² | 90 | A 10,000-contact ADIF import preserved every DXCC and QRZ log ID. The parser rejected 7,500 individually damaged multiline records. All three boundary tests passed five times each. |
 | [#93](https://github.com/EdmundLimBoEn/tdigi/pull/93) | [`6bf1738d4233f213e2518e75cf7c00bd09446785`](https://github.com/EdmundLimBoEn/tdigi/commit/6bf1738d4233f213e2518e75cf7c00bd09446785) | 690² | 90 | Repeated four sender regressions five times each. Three opt-in JS8 tests covered IQ replay at all four speeds and checked frame assembly, CQ, directed text and checksum handling. |
+| [#313](https://github.com/EdmundLimBoEn/tdigi/pull/313) | [`cbf28cf7468bd3d2de319b5193b5d4ca1e1cfd8e`](https://github.com/EdmundLimBoEn/tdigi/commit/cbf28cf7468bd3d2de319b5193b5d4ca1e1cfd8e) | 686² | 91 | Across 12 presets, five channels and four rates, the validator rejected 47 of 240 choices on main and accepted all 193 offered by the corrected form. |
+| [#314](https://github.com/EdmundLimBoEn/tdigi/pull/314) | [`0855e8d2d5e6cceb5b2cf3981dfbdb68f675c041`](https://github.com/EdmundLimBoEn/tdigi/commit/0855e8d2d5e6cceb5b2cf3981dfbdb68f675c041) | 686² | 90 | In WebKitGTK, all 24 uncertain rows had a visible warning, tooltip and accessible label. No normal row was marked. All 48 message texts stayed intact. |
+| [#105](https://github.com/EdmundLimBoEn/tdigi/pull/105) | [`44e5d4165c6164921e46866f84ca8f3b6973f2a9`](https://github.com/EdmundLimBoEn/tdigi/commit/44e5d4165c6164921e46866f84ca8f3b6973f2a9) | 687² | 90 | Eight CLI replay failures named the right JS8 helper. The lookup test passed five times and three opt-in JS8 tests passed with the installed decoder. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -193,6 +196,7 @@ If review time is short, these groups have the clearest interactions.
   [#310](https://github.com/EdmundLimBoEn/tdigi/pull/310) keeps the selected IQ sample rate on an idle band change,
   including both OpenHPSDR protocols, TCI, SmartSDR and stereo USB.
   [#312](https://github.com/EdmundLimBoEn/tdigi/pull/312) keeps unsaved driver settings separate.
+  [#313](https://github.com/EdmundLimBoEn/tdigi/pull/313) matches IQ choices to the native radio preset.
   [#301](https://github.com/EdmundLimBoEn/tdigi/pull/301) checks TCI transmit state before
   each receiver change. [#304](https://github.com/EdmundLimBoEn/tdigi/pull/304)
   rejects an invalid TCI mode before moving the dial. [#299](https://github.com/EdmundLimBoEn/tdigi/pull/299) handles a stop
@@ -280,14 +284,16 @@ independent packaging change in #226 covers that source path. The
 [#201](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52238862839/job/161543469020)
 [#310](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52246308144/job/161567062083)
 [#248](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52246561871/job/161567862250)
-and [#261](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52250334935/job/161579897582)
+[#261](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52250334935/job/161579897582)
+and [#311](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52252255366/job/161586051325)
 also hit the KDE 403. The verified cache restore in #226 at
 `5c7f6f580df1207fac1a5959a53671c2632c190a` covered repeat builds.
 At `0e1b2bc53d8e9159f93abdd7e1506abc20804238` the first build retries
 a missing checkout once. Offline tests used Arch makepkg 7.1.0 with
 the actual pinned source objects and archive digest. An initial clone
 failure recovered. A damaged checksum or failed build stopped immediately.
-A persistent outage still prevents a cold build.
+A persistent outage still prevents a cold build. The hosted run at
+`0e1b2bc53d8e9159f93abdd7e1506abc20804238` passed all ten checks.
 
 The AppImage jobs for [#154](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52213883625/job/161463864758),
 [#101](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52217642214/job/161475889368)
@@ -295,7 +301,8 @@ The AppImage jobs for [#154](https://github.com/EdmundLimBoEn/tdigi/actions/runs
 [#302](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52228050215/job/161509194935)
 [#165](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52237473579/job/161539019416)
 [#309](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52245709012/job/161565170898)
-and [#308](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52241916661/job/161553121394)
+[#308](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52241916661/job/161553121394)
+and [#258](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52248243713/job/161573226648)
 hit HTTP 503 in the runtime package downloader. #230 covers that step.
 The [Arch job for #187](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52223242800/job/161493848429)
 timed out connecting to the Rust distribution server for the 1.100.1
@@ -1269,6 +1276,48 @@ when changing drivers, and restore the stored audio device before
 loading receiver settings. When combining #189 and #302, pass the
 backend’s `zeroOffsetOnly` flag in the USB audio fixture. Without
 it the test incorrectly leaves the audio offset editable.
+
+**Native USB audio controls.** With the IC-705 selected, the
+desktop still offered stereo IQ. The failing UI test is at
+`eeb472b3fb54d71c5ed7a428767babea29c4f85d`. Main’s form submitted 240
+choices across 12 native presets, five channels and four rates
+(12, 44.1, 48 and 96 kHz). The compiled Rust validator rejected 47.
+
+[#313](https://github.com/EdmundLimBoEn/tdigi/pull/313) at
+`cbf28cf7468bd3d2de319b5193b5d4ca1e1cfd8e` disables unsupported IQ
+choices and keeps the KX3 IQ rate at 48 kHz. Leaving KX3 IQ restores
+the previous editable rate. Native validation accepted all 193
+remaining combinations. These are preset rules. Actual sound cards
+can impose additional channel and rate limits.
+
+I added this to the #312 receiver combination above. Keep the
+input change handler from #150 alongside the channel and rate
+handler. The combined revision `a0b109f23138a3bc1ec35a10de634a5a2aea58ab`
+passed all 130 UI tests, the 193 native selections and another 648
+driver changes.
+
+I then loaded the real receiver form and its JavaScript in WebKitGTK
+with a simulated desktop command handler. Main reproduced both
+issues. Switching drivers retained only the intended fields with
+#312, and #313 offered only the 193 supported choices. Together they
+also restored the 44.1 kHz audio draft after leaving KX3 IQ mode.
+
+**Digital confidence.** The desktop dropped the uncertainty mark
+when it separated the message text from decoder metadata. The
+test at `1f68e4ae5d9db564d0cac04e651d088e4c00121c` failed.
+I loaded the desktop feed and stylesheet in WebKitGTK under Xvfb.
+Main displayed all 24 low-confidence rows without a warning.
+[#314](https://github.com/EdmundLimBoEn/tdigi/pull/314) at
+`0855e8d2d5e6cceb5b2cf3981dfbdb68f675c041` marked all 24, left
+24 normal rows unmarked and preserved all 48 messages. The cell
+labels and tooltips kept the highlight and incomplete JS8 notice.
+
+The same display checks and 94 UI tests passed with #93, #248,
+#250, #258 and #276 at `a361fd44382f595ffc19d9fc44bd46c43fed6e8d`.
+Keep the minimum CW confidence test from #248 and the missing
+character test from #258. The marker for digital modes stays
+outside the decoded text so copying and filtering still use the
+original message.
 
 Each PR starts on main. The combined tests above overlap and pin specific
 revisions. The [current table](#current-checks) records the independent
