@@ -1,5 +1,33 @@
 # TDIGI Astra run log
 
+## Standing instruction from Edmund
+
+This is an open-ended persistent improvement run on Edmund’s own software,
+TDIGI, a tool for licensed radio amateurs. Work till you drop.
+
+Do not end the turn after one fix or one batch. Finish the current fix,
+open its verified PR, update this log and [PR #51](https://github.com/EdmundLimBoEn/tdigi/pull/51),
+then immediately pick the next worthwhile independent item and continue
+in the same turn. Repeat continuously. Stop only when you actually hit
+the usage limit or Edmund tells you to stop. If an item is blocked,
+record why here and move on. Make sensible decisions without stopping to
+ask questions, record them and carry on.
+
+Prioritize real improvements to decoding, audio capture, rig control,
+error handling, CLI parity with the desktop app, test coverage, developer
+experience and performance. Avoid overoptimizing extremely rare edge cases.
+
+- Start each independent outcome from current `origin/main`. Run real
+  verification before opening or updating a PR and record exact tested
+  commit SHAs here. Leave every PR open for Edmund’s review.
+- Never merge PRs, create releases or tags, deploy or push to `main`.
+  Do not redesign the UI.
+- Keep edserve healthy. Use two or four Cargo jobs as RAM permits. Clean
+  up your own temporary build artifacts as you go and preserve the shared
+  Cargo target directory.
+
+## Run history
+
 Started 16 December 2026 UTC on edserve. The starting point was `origin/main` at
 `7a47238`. Each outcome has its own review branch. This branch carries only the log.
 I have not merged any PR, made any releases, created tags, deployed or transmitted.
