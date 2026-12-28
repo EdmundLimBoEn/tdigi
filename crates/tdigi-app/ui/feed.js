@@ -208,7 +208,11 @@ export class Feed {
             cell = element("td", key, record.message);
             cell.title = highlight ? highlight.label + " · " + record.message : record.message;
             if (record.js8?.complete === false) cell.title += " (Incomplete frame sequence)";
-            if (highlight) cell.setAttribute("aria-label", cell.title);
+            if (record.lowConfidence) {
+              cell.dataset.lowConfidence = "true";
+              cell.title = "Low confidence · " + cell.title;
+            }
+            if (highlight || record.lowConfidence) cell.setAttribute("aria-label", cell.title);
           }
           if (key in columns) cell.hidden = !columns[key];
           row.append(cell);
