@@ -67,6 +67,8 @@ export class ReceiverSettings {
     this.revision = 0;
     this.sourceManifestKey = null;
     this.sourceManifests = [];
+    this.driverDrafts = new Map();
+    this.editingDriver = null;
     this.soapyDevices = null;
     this.audioInputs = {};
     this.initialAudio = {};
@@ -116,10 +118,6 @@ export class ReceiverSettings {
     el("tci-cat").onsubmit = event => { event.preventDefault(); void tci(true); };
     el("kind").onchange = () => {
       this.scanRevision++;
-      const settings = el("driver-settings");
-      if (el("kind").value === "tci" && !settings.value.trim()) {
-        settings.value = JSON.stringify({ endpoint: "127.0.0.1:50001", receiver: 0, stream: "iq" });
-      }
       this.refresh();
     };
     this.webSdrEndpoint = el("websdr-url").value.trim();
@@ -390,6 +388,20 @@ export class ReceiverSettings {
     return true;
   }
 
+  showDriver(kind) {
+    if (kind === this.editingDriver) return;
+    const rate = el("driver-rate"), center = el("driver-center"), settings = el("driver-settings");
+    if (this.editingDriver) {
+      this.driverDrafts.set(this.editingDriver, {rate: rate.value, center: center.value, settings: settings.value});
+    }
+    this.editingDriver = kind;
+    const draft = this.driverDrafts.get(kind);
+    rate.value = draft?.rate ?? rate.defaultValue;
+    center.value = draft?.center ?? center.defaultValue;
+    settings.value = draft?.settings ?? (kind === "tci"
+      ? JSON.stringify({ endpoint: "127.0.0.1:50001", receiver: 0, stream: "iq" }) : "");
+  }
+
   updateControls(receiving, commandPending) {
     const state = this.getState();
     const blocked = !state || receiving || commandPending || this.busy;
@@ -408,6 +420,7 @@ export class ReceiverSettings {
     el("driver-settings").placeholder = kind === "smartsdr"
       ? '{"address":"192.168.1.20:4992","channel":1}' : "";
     const generic = this.sourceManifests.some(manifest => manifest.id === kind && manifest.genericSettings);
+    if (generic) this.showDriver(kind);
     for (const fields of el("source-form").querySelectorAll("[data-source-kind]")) {
       fields.hidden = fields.dataset.sourceKind !== (generic ? "driver" : kind);
       fields.disabled = fields.hidden || this.busy;
