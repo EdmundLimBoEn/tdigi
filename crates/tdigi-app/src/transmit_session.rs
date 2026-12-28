@@ -1430,13 +1430,25 @@ mod tests {
         };
         let worker = controller.clone();
         let send = thread::spawn(move || {
-            worker.transmit(
-                &mut sink,
-                &[0.2; 120],
-                Instant::now() + Duration::from_millis(20),
-            )
+            // Start at a slot boundary so the watchdog and simulated radio get the
+            // normal keying lead before the audio deadline.
+            let slot = schedule_slot(
+                Mode::Ft8,
+                Parity::Even,
+                OffsetDateTime::UNIX_EPOCH,
+                Instant::now(),
+            )?;
+            worker.transmit(&mut sink, &[0.2; 120], slot.audio_start)
         });
-        ready.recv_timeout(Duration::from_secs(1)).unwrap();
+        match ready.recv_timeout(Duration::from_secs(2)) {
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                panic!(
+                    "simulation ended before audio started with {:?}",
+                    send.join().unwrap()
+                )
+            }
+            started => started.unwrap(),
+        }
         assert!(radio.with_radio(|radio| radio.tx_active()).unwrap());
         receiver_cancel.cancel();
         watch.join().unwrap();
