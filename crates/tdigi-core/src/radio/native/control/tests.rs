@@ -97,6 +97,36 @@ fn reject_short_long_nondecimal_negative_stale_and_truncated_replies() {
 
 #[cfg(unix)]
 #[test]
+fn stop_during_serial_setup_interrupts_text_and_civ_queries() {
+    use serialport::SerialPort;
+    use std::io::{Read, Write};
+    for (model, command) in [
+        (Kx3, b"FA;".as_slice()),
+        (Ic705, &[0xfe, 0xfe, 0xa4, 0xe0, 0x19, 0, 0xfd]),
+    ] {
+        let (mut master, mut slave) = serialport::TTYPort::pair().unwrap();
+        slave.set_exclusive(false).unwrap();
+        master.set_timeout(Duration::from_secs(3)).unwrap();
+        let mut settings = preset(model);
+        settings.port = slave.name().unwrap();
+        let stop = crate::Cancel::new();
+        let opening = Arc::new(stop.clone());
+        let peer = std::thread::spawn(move || {
+            let mut request = vec![0; command.len()];
+            master.read_exact(&mut request).unwrap();
+            assert_eq!(request, command);
+            master.write_all(&command[..1]).unwrap();
+            stop.cancel();
+            master
+        });
+        let result = settings.connect(&opening).and_then(|mut cat| cat.poll());
+        let _master = peer.join().unwrap();
+        assert!(result.unwrap_err().is::<crate::Cancelled>());
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn kx3_serial_reads_fragmented_frames_and_detects_disconnect() {
     use serialport::SerialPort;
     use std::io::{Read, Write};
@@ -105,7 +135,11 @@ fn kx3_serial_reads_fragmented_frames_and_detects_disconnect() {
     master.set_timeout(Duration::from_secs(3)).unwrap();
     let mut settings = preset(Kx3);
     settings.port = slave.name().unwrap();
-    let mut cat = settings.connect().unwrap();
+    let stop = crate::Cancel::new();
+    let opening = Arc::new(stop.clone());
+    let mut cat = settings.connect(&opening).unwrap();
+    drop(opening);
+    stop.cancel();
     let peer = std::thread::spawn(move || {
         for (command, reply) in [(b"FA;", "FA00007074000;"), (b"MD;", "MD2;"), (b"FA;", "")] {
             let mut bytes = [0; 3];

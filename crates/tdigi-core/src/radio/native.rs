@@ -100,8 +100,9 @@ pub(crate) mod control {
         icom::{Bus, SerialTransport, Transport},
         interfaces::{PttProvider, ReceiverControl, ReceiverId},
     };
+    use crate::{Cancel, Cancelled};
     use std::{
-        sync::Arc,
+        sync::{Arc, Weak},
         time::{Duration, Instant},
     };
     mod ptt;
@@ -120,11 +121,51 @@ pub(crate) mod control {
         Text(Model, T),
     }
 
+    pub(in crate::radio) struct NativePort {
+        serial: SerialTransport,
+        opening: Weak<Cancel>,
+    }
+
+    impl NativePort {
+        fn check_stop(&self) -> Result<()> {
+            if self
+                .opening
+                .upgrade()
+                .is_some_and(|stop| stop.is_cancelled())
+            {
+                return Err(Cancelled.into());
+            }
+            Ok(())
+        }
+    }
+
+    impl Transport for NativePort {
+        fn buffered_bytes(&self) -> Result<usize> {
+            self.serial.buffered_bytes()
+        }
+
+        fn write_frame(&mut self, frame: &[u8], deadline: Instant) -> Result<()> {
+            self.check_stop()?;
+            self.serial.write_frame(frame, deadline)
+        }
+
+        fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
+            self.check_stop()?;
+            self.serial.read_byte(deadline)
+        }
+    }
+
     impl Settings {
-        pub(in crate::radio) fn connect(&self) -> Result<Cat<SerialTransport>> {
+        pub(in crate::radio) fn connect(&self, opening: &Arc<Cancel>) -> Result<Cat<NativePort>> {
             let serial =
                 SerialTransport::open(&self.port, self.baud.unwrap_or(self.model.default_baud()))?;
-            Cat::new(self, serial)
+            Cat::new(
+                self,
+                NativePort {
+                    serial,
+                    opening: Arc::downgrade(opening),
+                },
+            )
         }
     }
 
