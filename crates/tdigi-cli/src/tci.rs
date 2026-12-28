@@ -25,7 +25,7 @@ pub struct Cat {
     tci_receiver: u32,
     #[arg(long)]
     frequency: Option<u64>,
-    #[arg(long)]
+    #[arg(long, value_parser = tdigi_core::radio::tci::MODES, ignore_case = true)]
     modulation: Option<String>,
 }
 impl Cat {
