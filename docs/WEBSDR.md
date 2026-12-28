@@ -265,6 +265,11 @@ show receiver, centre, connection state and retry delay, above one decode view.
 Stop receiving before changing the multi-slice band/layout. Audio monitoring and
 interactive retuning remain available in single-socket mode only.
 
+Before connecting, TDIGI checks the primary receiver's slices at the configured
+sample rate and each extra receiver's slices at 12 kHz. Each socket checks its
+slices again at the rate the receiver offers. If the passband is too narrow,
+only that socket retries.
+
 An explicit listening limit (`ip_limit`) or operator kick (`kiwi_kick`) leaves
 that slice **Stopped** with its reason and no automatic retry. The other
 slices keep receiving. If all receivers stop this way, the band session
