@@ -1,0 +1,18 @@
+version: 1
+swl: true
+source:
+  type: driver
+  driver: tci
+  rate: 48000
+  freq_hz: 14074000
+  settings:
+    endpoint: "127.0.0.1:50001"
+    receiver: 0
+    stream: iq
+receive_plan:
+  kind: explicit
+  slices:
+    - {name: ft8, mode: FT8, offset_hz: 0, decoder: jt9}
+transmit:
+  enabled: false
+  ptt: {kind: tci}
