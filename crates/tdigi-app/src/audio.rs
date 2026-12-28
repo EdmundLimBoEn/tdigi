@@ -13,7 +13,7 @@ use std::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, Instant},
 };
 use tdigi_core::{
@@ -24,6 +24,7 @@ use tdigi_core::{
 const CAPACITY_MS: usize = 60;
 const PREFILL_MS: usize = 25;
 const PCM_CHUNK_MS: usize = 5;
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 struct Frame {
     sample: AtomicU32,
@@ -101,6 +102,13 @@ impl PcmQueue {
         self.dropped.fetch_add(tail.len() as u64, Ordering::Relaxed);
     }
 
+    fn check_device(&self) -> Result<()> {
+        if self.failed.load(Ordering::Acquire) {
+            return Err("Audio output unavailable; disable and enable Listen to retry".into());
+        }
+        Ok(())
+    }
+
     fn invalidate(&self) {
         self.generation.fetch_add(1, Ordering::AcqRel);
     }
@@ -154,20 +162,29 @@ impl Consumer {
     fn sync_generation(&mut self) {
         let generation = self.queue.generation.load(Ordering::Acquire);
         if generation != self.generation {
-            self.generation = generation;
-            self.ready = false;
-            let read = self.queue.read.load(Ordering::Relaxed);
-            let write = self.queue.write.load(Ordering::Acquire);
-            let stale = (read..write)
-                .take_while(|&i| {
-                    self.queue.slots[i as usize % self.queue.slots.len()]
-                        .generation
-                        .load(Ordering::Relaxed)
-                        != generation
-                })
-                .count();
-            self.discard(stale as u64);
+            self.rebuffer(generation);
         }
+    }
+
+    fn rebuffer(&mut self, generation: u64) {
+        self.ready = false;
+        let read = self.queue.read.load(Ordering::Relaxed);
+        let write = self.queue.write.load(Ordering::Acquire);
+        // Another retune can move the generation boundary across this write
+        // snapshot. Leave the queue intact until the next sync in that case.
+        if generation != self.queue.generation.load(Ordering::Acquire) {
+            return;
+        }
+        self.generation = generation;
+        let stale = (read..write)
+            .take_while(|&i| {
+                self.queue.slots[i as usize % self.queue.slots.len()]
+                    .generation
+                    .load(Ordering::Relaxed)
+                    != generation
+            })
+            .count();
+        self.discard(stale as u64);
     }
 
     fn pop(&mut self) -> Option<f32> {
@@ -175,15 +192,24 @@ impl Consumer {
         if !self.ready {
             return None;
         }
+        self.pop_ready()
+    }
+
+    fn pop_ready(&mut self) -> Option<f32> {
         let read = self.queue.read.load(Ordering::Relaxed);
         if read == self.queue.write.load(Ordering::Acquire) {
             return None;
         }
         let frame = &self.queue.slots[read as usize % self.queue.slots.len()];
         let generation = frame.generation.load(Ordering::Relaxed);
+        // A previously empty queue can refill after the readiness check.
+        if generation != self.generation {
+            self.rebuffer(generation);
+            return None;
+        }
         let value = f32::from_bits(frame.sample.load(Ordering::Relaxed));
-        // Releasing the final slot lets the drain stop the stream and
-        // invalidate the queue. Decide whether that sample is valid first.
+        // Once the last slot is free, the draining worker can stop the stream
+        // and invalidate the queue. Check the generation before releasing it.
         let current = self.queue.generation.load(Ordering::Acquire);
         self.queue.read.store(read + 1, Ordering::Release);
         if generation != current {
@@ -341,34 +367,48 @@ impl Drift {
     }
 }
 
+enum StreamClose {
+    Open(mpsc::Sender<mpsc::Sender<()>>),
+    Confirmed,
+    Unconfirmed,
+}
+
 pub struct CpalSink {
     queue: Arc<PcmQueue>,
     rate: u32,
     epoch: Option<u64>,
     drift: Option<Drift>,
-    stop: Option<mpsc::Sender<()>>,
-    stream_thread: Option<JoinHandle<()>>,
+    close: StreamClose,
 }
 
 impl CpalSink {
     pub fn open(live: bool, output: String) -> Result<Self> {
+        Self::open_with(live, move || open_stream(&output))
+    }
+
+    fn open_with<S>(
+        live: bool,
+        open: impl FnOnce() -> Result<(Arc<PcmQueue>, u32, S)> + Send + 'static,
+    ) -> Result<Self> {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let (stop_tx, stop_rx) = mpsc::channel();
+        let (stop_tx, stop_rx) = mpsc::channel::<mpsc::Sender<()>>();
 
         // The stream stays on its owning backend thread (also on WASAPI).
-        let stream_thread = thread::Builder::new().name("speaker-output".into()).spawn(
-            move || match open_stream(&output) {
+        thread::Builder::new()
+            .name("speaker-output".into())
+            .spawn(move || match open() {
                 Ok((queue, rate, stream)) => {
-                    if ready_tx.send(Ok((queue, rate))).is_ok() {
-                        let _ = stop_rx.recv();
+                    if ready_tx.send(Ok((queue, rate))).is_ok()
+                        && let Ok(closed) = stop_rx.recv()
+                    {
+                        drop(stream);
+                        let _ = closed.send(());
                     }
-                    drop(stream);
                 }
                 Err(err) => {
                     let _ = ready_tx.send(Err(err));
                 }
-            },
-        )?;
+            })?;
         let (queue, rate) = ready_rx.recv_timeout(Duration::from_secs(3))??;
         let drift = if live { Some(Drift::new(rate)?) } else { None };
 
@@ -377,20 +417,28 @@ impl CpalSink {
             rate,
             epoch: None,
             drift,
-            stop: Some(stop_tx),
-            stream_thread: Some(stream_thread),
+            close: StreamClose::Open(stop_tx),
         })
     }
 
-    fn stop(&mut self) {
-        self.queue.stopped.store(true, Ordering::Release);
-        self.queue.invalidate();
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
+    fn stop(&mut self) -> Result<()> {
+        if !self.queue.stopped.swap(true, Ordering::AcqRel) {
+            self.queue.invalidate();
         }
-        if let Some(thread) = self.stream_thread.take() {
-            let _ = thread.join();
+        if let StreamClose::Open(stop) = &self.close {
+            // CPAL can block in a native write even after the queue is silent.
+            // Keep the first outcome so repeated finish and Drop never wait twice.
+            let (closed, wait) = mpsc::channel();
+            self.close = if stop.send(closed).is_ok() && wait.recv_timeout(CLOSE_TIMEOUT).is_ok() {
+                StreamClose::Confirmed
+            } else {
+                StreamClose::Unconfirmed
+            };
         }
+        if matches!(self.close, StreamClose::Unconfirmed) {
+            return Err("The audio device did not confirm shutdown.".into());
+        }
+        Ok(())
     }
 }
 
@@ -413,9 +461,7 @@ impl AudioSink for CpalSink {
     }
 
     fn write_mono(&mut self, epoch: u64, frames: &[f32]) -> Result<WriteReport> {
-        if self.queue.failed.load(Ordering::Acquire) {
-            return Err("Audio output unavailable; disable and enable Listen to retry".into());
-        }
+        self.queue.check_device()?;
         if self.epoch.is_none_or(|old| epoch > old) {
             self.invalidate(epoch);
         }
@@ -448,31 +494,32 @@ impl AudioSink for CpalSink {
 
     fn finish_with_tail(&mut self, epoch: u64, frames: &[f32], cancel: &Cancel) -> Result<()> {
         if cancel.is_cancelled() {
-            self.stop();
-            return Ok(());
+            return self.stop();
         }
-        // A replay below prefill can't make room for the whole filter tail.
-        // Fill the FIFO first, then feed the rest as the callback frees space.
-        let n = if self.drift.is_some() || self.epoch.is_some_and(|old| epoch < old) {
+        // Below prefill the callback will not make room. Fill the FIFO first,
+        // then feed the rest of the replay as the callback releases slots.
+        let n = if self.drift.is_some()
+            || self.epoch.is_some_and(|old| epoch < old)
+            || self.queue.stopped.load(Ordering::Acquire)
+        {
             frames.len()
         } else {
             frames.len().min(self.queue.free())
         };
         let write = self.write_mono(epoch, &frames[..n]);
-        self.drain(&frames[n..], Some(cancel));
-        write.map(drop)
+        write.and(self.drain(&frames[n..], Some(cancel)))?;
+        self.queue.check_device()
     }
 
     fn finish(&mut self) -> Result<()> {
-        self.drain(&[], None);
-        Ok(())
+        self.drain(&[], None)
     }
 }
 
 impl CpalSink {
-    fn drain(&mut self, tail: &[f32], cancel: Option<&Cancel>) {
+    fn drain(&mut self, tail: &[f32], cancel: Option<&Cancel>) -> Result<()> {
         if self.queue.stopped.load(Ordering::Acquire) {
-            return;
+            return self.stop();
         }
         if let Some(drift) = &mut self.drift {
             self.queue
@@ -485,13 +532,13 @@ impl CpalSink {
             thread::sleep(Duration::from_millis(2));
             Instant::now() < deadline && !cancel.is_some_and(Cancel::is_cancelled)
         });
-        self.stop();
+        self.stop()
     }
 }
 
 impl Drop for CpalSink {
     fn drop(&mut self) {
-        self.stop();
+        let _ = self.stop();
     }
 }
 
@@ -700,20 +747,94 @@ mod tests {
         assert!(select_config(surround, []).is_err());
     }
 
+    #[test]
+    fn stalled_device_close_releases_the_session_and_silences_pending_pcm() {
+        struct BlockedDevice {
+            closing: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+            closed: mpsc::Sender<()>,
+        }
+        impl Drop for BlockedDevice {
+            fn drop(&mut self) {
+                let _ = self.closing.send(());
+                let _ = self.release.recv();
+                let _ = self.closed.send(());
+            }
+        }
+
+        let timeout = Duration::from_secs(5);
+        for finish in [false, true] {
+            let (closing, started) = mpsc::channel();
+            let (resume, release) = mpsc::channel();
+            let (closed, finished) = mpsc::channel();
+            let mut sink = CpalSink::open_with(false, move || {
+                Ok((
+                    queue(48_000, 480),
+                    48_000,
+                    BlockedDevice {
+                        closing,
+                        release,
+                        closed,
+                    },
+                ))
+            })
+            .unwrap();
+            sink.write_mono(1, &[0.5; 1300]).unwrap();
+            let mut consumer = Consumer::new(Arc::clone(&sink.queue));
+            let (done, session) = mpsc::channel();
+            let caller = thread::spawn(move || {
+                let results = finish.then(|| [sink.finish(), sink.finish()]);
+                drop(sink);
+                done.send(results).unwrap();
+            });
+            started.recv_timeout(timeout).unwrap();
+            let mut samples = [1.0_f32; 480];
+            consumer.render(&mut samples, 1);
+            assert_eq!(samples, [0.0; 480]);
+            let returned = session.recv_timeout(timeout);
+            resume.send(()).unwrap();
+            finished.recv_timeout(timeout).unwrap();
+            caller.join().unwrap();
+            let results = returned.expect("session waited for the blocked driver");
+            if finish {
+                for result in results.unwrap() {
+                    assert!(result.unwrap_err().to_string().contains("confirm"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn confirmed_device_close_is_complete_before_finish_returns() {
+        struct Device(mpsc::Sender<()>);
+        impl Drop for Device {
+            fn drop(&mut self) {
+                self.0.send(()).unwrap();
+            }
+        }
+        let (notice, closed) = mpsc::channel();
+        let mut sink = CpalSink::open_with(false, move || {
+            Ok((queue(48_000, 480), 48_000, Device(notice)))
+        })
+        .unwrap();
+        sink.finish().unwrap();
+        closed.try_recv().expect("the device is still open");
+        sink.finish().unwrap();
+        assert_eq!(closed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+    }
+
     fn replay_sink() -> CpalSink {
         CpalSink {
             queue: queue(48_000, 480),
             rate: 48_000,
             epoch: None,
             drift: None,
-            stop: None,
-            stream_thread: None,
+            close: StreamClose::Confirmed,
         }
     }
 
     #[test]
     fn replay_tail_preserves_every_sample_across_prefill_and_ring_wrap() {
-        // A 64 ms USB replay at 240 kHz produces 1,104 frames before the filter flush.
         let mut sink = replay_sink();
         let queue = Arc::clone(&sink.queue);
         let mut consumer = Consumer::new(Arc::clone(&queue));
@@ -751,6 +872,30 @@ mod tests {
     }
 
     #[test]
+    fn replay_tail_reports_device_loss_and_unconfirmed_close() {
+        struct LostDevice(Arc<AtomicBool>);
+        impl Drop for LostDevice {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let mut sink = CpalSink::open_with(false, || {
+            let queue = queue(48_000, 480);
+            let device = LostDevice(Arc::clone(&queue.failed));
+            Ok((queue, 48_000, device))
+        })
+        .unwrap();
+        assert!(sink.finish_with_tail(1, &[], &Cancel::new()).is_err());
+        assert!(sink.stats().device_error);
+
+        let mut sink = replay_sink();
+        sink.close = StreamClose::Open(mpsc::channel().0);
+        let error = sink.finish_with_tail(1, &[], &Cancel::new()).unwrap_err();
+        assert!(error.to_string().contains("confirm"));
+        assert!(sink.finish().is_err());
+    }
+
+    #[test]
     fn stale_sink_epochs_and_device_errors_are_reported() {
         let mut sink = replay_sink();
         let queue = Arc::clone(&sink.queue);
@@ -769,7 +914,7 @@ mod tests {
         queue.failed.store(true, Ordering::Release);
         assert!(sink.write_mono(3, &[0.5; 64]).is_err());
         assert!(sink.stats().device_error);
-        sink.stop();
+        sink.stop().unwrap();
         consumer.render(&mut data, 1);
         assert_eq!(data, [0.0; 64]);
     }
@@ -845,6 +990,49 @@ mod tests {
         queue.failed.store(true, Ordering::Release);
         consumer.render(&mut data, 1);
         assert_eq!(data, [0.0; 120]);
+    }
+
+    #[test]
+    fn retune_after_ready_check_preserves_the_first_frames_for_prefill() {
+        let queue = queue(48_000, 480);
+        let mut consumer = Consumer::new(Arc::clone(&queue));
+        let mut prefill = vec![0.5; queue.target];
+        queue.push(&prefill);
+        consumer.render(&mut prefill, 1);
+        assert_eq!(queue.fill(), 0);
+
+        consumer.sync_generation();
+        assert!(consumer.ready);
+        queue.invalidate();
+        prefill[..2].copy_from_slice(&[-0.5, 0.25]);
+        queue.push(&prefill[..queue.target - 1]);
+        assert_eq!(consumer.pop_ready(), None);
+
+        let mut stereo = [1.0_f32; 4];
+        consumer.render(&mut stereo, 2);
+        assert_eq!(stereo, [0.0; 4]);
+        queue.push(&[0.5]);
+        consumer.render(&mut stereo, 2);
+        assert_eq!(stereo, [-0.5, -0.5, 0.25, 0.25]);
+        assert_eq!(queue.dropped.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn second_retune_during_rebuffer_keeps_the_newest_pcm() {
+        let queue = queue(48_000, 480);
+        let mut consumer = Consumer::new(Arc::clone(&queue));
+        queue.push(&[0.5; 320]);
+        queue.invalidate();
+        let observed = queue.generation.load(Ordering::Acquire);
+        queue.invalidate();
+        queue.push(&[-0.5; 240]);
+        consumer.rebuffer(observed);
+
+        let mut stereo = [1.0_f32; 4];
+        consumer.render(&mut stereo, 2);
+        assert_eq!(stereo, [0.0; 4]);
+        assert_eq!(queue.fill(), 240);
+        assert_eq!(queue.dropped.load(Ordering::Relaxed), 320);
     }
 
     #[test]

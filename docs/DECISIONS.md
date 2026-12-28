@@ -268,8 +268,13 @@ rational rate conversion, demodulator and audio conditioner. WFM supports
 50/75 µs de-emphasis. CW adds a positive BFO, independent from the CW text
 decoder. CPAL 0.18.2 on the desktop plays receive PCM only, with ALSA
 (or a PipeWire ALSA bridge) on Linux and WASAPI on Windows. The bounded
-callback FIFO holds at least 60 ms or two requested periods, whichever is larger. Playback prefills at least 25 ms or one period. Setup checks the negotiated period before starting the stream. Null/WAV sinks exercise the same DSP without
-hardware. On device error decoding continues.
+callback FIFO holds at least 60 ms or two requested periods, whichever is
+larger. Playback prefills at least 25 ms or one period. At replay EOF, the
+worker releases prefill and feeds the remaining filter output in order as
+the callback frees space. The drain stops on cancellation, device failure
+or a 100 ms deadline. Setup checks the negotiated period before starting
+the stream. Null/WAV sinks exercise the same DSP without hardware. On
+device error decoding continues.
 
 Full scope uses the established 2,048-bin FFT; zoom mixes and anti-aliases
 before the FFT, preserving true RF bin coordinates and reset on
