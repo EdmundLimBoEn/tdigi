@@ -266,6 +266,12 @@ the listener but labelled decoding is paused. File sources cannot change
 hardware centre. The pure centre planner retains the most feasible
 configured slice passbands.
 
+An accepted Listen Off or zero-volume request survives RF gaps and band
+changes. Stale coordinates can silence the current VFO but cannot retune
+or enable it. A rejected tune leaves pending silence in effect. After the
+last source read, the audio worker checks for Stop, Listen Off and mute
+while decoders finish and the speaker drains its queue.
+
 AM, NFM, mono WFM (240 kS/s minimum source IQ), USB, LSB and CW share a
 phase-continuous frequency mixer, complex channel filter, anti-aliased
 rational rate conversion, demodulator and audio conditioner. WFM supports

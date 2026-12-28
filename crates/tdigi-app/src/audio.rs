@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tdigi_core::{
-    Cancel, Result,
+    Result,
     listen::{AudioSink, AudioSinkStats, WriteReport},
 };
 
@@ -492,8 +492,13 @@ impl AudioSink for CpalSink {
         }
     }
 
-    fn finish_with_tail(&mut self, epoch: u64, frames: &[f32], cancel: &Cancel) -> Result<()> {
-        if cancel.is_cancelled() {
+    fn finish_with_tail_interruptible(
+        &mut self,
+        epoch: u64,
+        frames: &[f32],
+        stop: &mut dyn FnMut() -> bool,
+    ) -> Result<()> {
+        if stop() {
             return self.stop();
         }
         // Below prefill the callback will not make room. Fill the FIFO first,
@@ -507,17 +512,21 @@ impl AudioSink for CpalSink {
             frames.len().min(self.queue.free())
         };
         let write = self.write_mono(epoch, &frames[..n]);
-        write.and(self.drain(&frames[n..], Some(cancel)))?;
+        write.and(self.drain(&frames[n..], stop))?;
         self.queue.check_device()
     }
 
     fn finish(&mut self) -> Result<()> {
-        self.drain(&[], None)
+        self.finish_interruptible(&mut || false)
+    }
+
+    fn finish_interruptible(&mut self, stop: &mut dyn FnMut() -> bool) -> Result<()> {
+        self.drain(&[], stop)
     }
 }
 
 impl CpalSink {
-    fn drain(&mut self, tail: &[f32], cancel: Option<&Cancel>) -> Result<()> {
+    fn drain(&mut self, tail: &[f32], stop: &mut dyn FnMut() -> bool) -> Result<()> {
         if self.queue.stopped.load(Ordering::Acquire) {
             return self.stop();
         }
@@ -530,7 +539,7 @@ impl CpalSink {
         let deadline = Instant::now() + Duration::from_millis(100);
         self.queue.drain(tail, || {
             thread::sleep(Duration::from_millis(2));
-            Instant::now() < deadline && !cancel.is_some_and(Cancel::is_cancelled)
+            Instant::now() < deadline && !stop()
         });
         self.stop()
     }
@@ -709,6 +718,7 @@ fn queue_for_device_period(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tdigi_core::Cancel;
 
     fn queue(rate: u32, period: usize) -> Arc<PcmQueue> {
         Arc::new(PcmQueue::new(rate, period, Arc::default()).unwrap())
@@ -823,16 +833,6 @@ mod tests {
         assert_eq!(closed.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 
-    fn replay_sink() -> CpalSink {
-        CpalSink {
-            queue: queue(48_000, 480),
-            rate: 48_000,
-            epoch: None,
-            drift: None,
-            close: StreamClose::Confirmed,
-        }
-    }
-
     #[test]
     fn replay_tail_preserves_every_sample_across_prefill_and_ring_wrap() {
         let mut sink = replay_sink();
@@ -917,6 +917,60 @@ mod tests {
         sink.stop().unwrap();
         consumer.render(&mut data, 1);
         assert_eq!(data, [0.0; 64]);
+    }
+
+    fn replay_sink() -> CpalSink {
+        CpalSink {
+            queue: queue(48_000, 480),
+            rate: 48_000,
+            epoch: None,
+            drift: None,
+            close: StreamClose::Confirmed,
+        }
+    }
+
+    #[test]
+    fn mute_during_drain_silences_the_remaining_callback_frames() {
+        let mut sink = replay_sink();
+        let mut consumer = Consumer::new(Arc::clone(&sink.queue));
+        sink.write_mono(1, &[0.5; 256]).unwrap();
+        let mut played = Vec::new();
+        sink.finish_interruptible(&mut || {
+            let mut frames = [0.0; 64];
+            consumer.render(&mut frames, 1);
+            played.extend(frames);
+            true
+        })
+        .unwrap();
+        assert_eq!(played, [0.5; 64]);
+        let mut tail = [1.0; 192];
+        consumer.render(&mut tail, 1);
+        assert_eq!(tail, [0.0; 192]);
+        assert_eq!(sink.stats().dropped_frames, 192);
+    }
+
+    #[test]
+    fn mute_interrupts_a_replay_tail_larger_than_the_playback_queue() {
+        let mut sink = replay_sink();
+        let queue = Arc::clone(&sink.queue);
+        let mut consumer = Consumer::new(Arc::clone(&queue));
+        let pcm = vec![0.5; queue.free() + 192];
+        let mut period = [0.0; 64];
+        sink.finish_with_tail_interruptible(1, &pcm, &mut || {
+            if !queue.draining.load(Ordering::Acquire) {
+                return false;
+            }
+            consumer.render(&mut period, 1);
+            true
+        })
+        .unwrap();
+        assert_eq!(period, [0.5; 64]);
+        consumer.render(&mut period, 1);
+        assert_eq!(period, [0.0; 64]);
+        assert_eq!(
+            sink.stats().dropped_frames,
+            (pcm.len() - period.len()) as u64
+        );
     }
 
     #[test]
