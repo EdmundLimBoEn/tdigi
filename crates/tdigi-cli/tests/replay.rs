@@ -820,7 +820,7 @@ fn js8_incomplete_header_is_marked_on_stderr() {
     let warning = warnings.next().expect("missing partial message warning");
     assert!(
         warning.contains(r"js8\nweak")
-            && warning.contains("12:00:00")
+            && warning.contains("12:00:15")
             && warning.contains("1500 Hz"),
         "{warning}"
     );

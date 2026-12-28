@@ -1694,6 +1694,7 @@ mod delivery_tests {
                 &[config],
                 &std::env::current_exe().unwrap(),
                 Depth::Normal,
+                &Cancel::new(),
             )
             .unwrap();
             let capture = &mut slices[0].0;
@@ -2183,7 +2184,11 @@ mod tests {
                 Ok(match self.step {
                     // End exactly on the second JS8 slot in the gap case.
                     // Its filter tail must be queued before the segment ends.
-                    1 => block(if self.retune.is_some() { 13 } else { 12 }),
+                    1 => block(if self.boundary == Js8Boundary::Retune {
+                        13
+                    } else {
+                        12
+                    }),
                     2 | 3 | 5 => gap,
                     4 => block(1), // Advance the segment without queuing a slot.
                     6 => {
