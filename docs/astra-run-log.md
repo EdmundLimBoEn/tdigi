@@ -151,6 +151,9 @@ are recorded per change. GitHub checks can have different results.
 | [#311](https://github.com/EdmundLimBoEn/tdigi/pull/311) | [`6a93114980b41d844edbcdad7800666ae549cb6f`](https://github.com/EdmundLimBoEn/tdigi/commit/6a93114980b41d844edbcdad7800666ae549cb6f) | 688² | 90 | SmartSDR passed 270 loopback checks for busy, missing and changing interlock status, receive mode and matching slices. |
 | [#267](https://github.com/EdmundLimBoEn/tdigi/pull/267) | [`09390414534b13e8834cec79a4168d1145a18398`](https://github.com/EdmundLimBoEn/tdigi/commit/09390414534b13e8834cec79a4168d1145a18398) | 688² | 90 | Both short free-text regressions passed five times each. A callsign-shaped word alone supplied neither a sender nor a live spot. |
 | [#268](https://github.com/EdmundLimBoEn/tdigi/pull/268) | [`7197a4e2f83fffe646cf535ba2914e11595dabd9`](https://github.com/EdmundLimBoEn/tdigi/commit/7197a4e2f83fffe646cf535ba2914e11595dabd9) | 689² | 90 | All three bundled waveform tests passed, including 128 seeded messages. The Rust FT8 and FT4 loopback passed alongside 15 checks for portable calls, CQ and signed zero. |
+| [#270](https://github.com/EdmundLimBoEn/tdigi/pull/270) | [`c8674d39045a0fe33d8d83f091173a692866d4d7`](https://github.com/EdmundLimBoEn/tdigi/commit/c8674d39045a0fe33d8d83f091173a692866d4d7) | 688² | 90 | Repeated both dual-watch import and reload tests five times each. The active plan and stored files survived rejection, and single-receiver retry succeeded. |
+| [#271](https://github.com/EdmundLimBoEn/tdigi/pull/271) | [`fcef9389dbfb7fe71857f24f392cebefb8bbf3f7`](https://github.com/EdmundLimBoEn/tdigi/commit/fcef9389dbfb7fe71857f24f392cebefb8bbf3f7) | 688² | 90 | Repeated both silent-PCM cases five times each. Silence left simulated PTT untouched and preserved consent. The bundled FT8 and FT4 loopback passed. |
+| [#312](https://github.com/EdmundLimBoEn/tdigi/pull/312) | [`e92441853c39d02d1c5838835fa771bf21ee2537`](https://github.com/EdmundLimBoEn/tdigi/commit/e92441853c39d02d1c5838835fa771bf21ee2537) | 686² | 91 | All 648 simulated selections kept the intended driver, settings, rate and center frequency. The combined picker also passed 129 UI tests. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -184,6 +187,7 @@ If review time is short, these groups have the clearest interactions.
   without stopping USB audio or reporting a second dial change.
   [#310](https://github.com/EdmundLimBoEn/tdigi/pull/310) keeps the selected IQ sample rate on an idle band change,
   including both OpenHPSDR protocols, TCI, SmartSDR and stereo USB.
+  [#312](https://github.com/EdmundLimBoEn/tdigi/pull/312) keeps unsaved driver settings separate.
   [#301](https://github.com/EdmundLimBoEn/tdigi/pull/301) checks TCI transmit state before
   each receiver change. [#304](https://github.com/EdmundLimBoEn/tdigi/pull/304)
   rejects an invalid TCI mode before moving the dial. [#299](https://github.com/EdmundLimBoEn/tdigi/pull/299) handles a stop
@@ -270,7 +274,8 @@ independent packaging change in #226 covers that source path. The
 [#307](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52235882064/job/161533961476)
 [#201](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52238862839/job/161543469020)
 [#310](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52246308144/job/161567062083)
-and [#248](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52246561871/job/161567862250)
+[#248](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52246561871/job/161567862250)
+and [#261](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52250334935/job/161579897582)
 also hit the KDE 403. The verified cache restore in #226 at
 `5c7f6f580df1207fac1a5959a53671c2632c190a` covered repeat builds.
 At `0e1b2bc53d8e9159f93abdd7e1506abc20804238` the first build retries
@@ -303,6 +308,7 @@ Linux reproduction using the script from
 after the fork exited. The writer from
 `52a07c15250aaeb626c24c26bd0d52efad3fdd8a` succeeded 50 times with a
 competing fork. This does not identify the omitted assertion.
+All ten checks passed on the unchanged #253 revision after a retry.
 
 The [Windows test on #168](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52225913812/job/161502358957)
 timed out waiting for the first OpenHPSDR discovery packet. On Linux,
@@ -331,7 +337,9 @@ on all eleven ports from 65525 to 65535. With #307 added in
 loopback UDP and simulated audio.
 
 The [native Linux job on #301](https://github.com/EdmundLimBoEn/tdigi/actions/runs/52227993370/job/161509007580)
-counted 39 spectrum frames produced but 40 delivered and drawn. I
+counted 39 spectrum frames produced but 40 delivered and drawn.
+All ten checks passed on the retry at
+`74de524fb5bbcf5e46e692044c9dfc1e3e01a9ca`. I
 reproduced that result by delaying the last status update by one frame.
 The status and spectrum events arrive independently. In 675 simulated
 timing cases on main, 540 reported the wrong count and 153 reported
@@ -1210,6 +1218,52 @@ Stop check on the control stream while waiting for interlock status.
 passed the three packaging waveform tests, including the seeded set
 of 128 messages, with the locally built `jt9`. The separate Rust
 loopback decoded both modes. All audio stayed in temporary files.
+
+**KiwiSDR from receiver to display.** The combined build at
+`ab815825a9e05e04b817de15b4ea297abcbadc0f` included #135, #152, #165,
+#179, #183, #189, #196, #221, #232, #174, #175, #217, #250 and #262.
+It passed 86 core, 31 desktop, three CLI and 19 JavaScript tests.
+I then ran the separate opt-in Kiwi test with the debug desktop build
+using embedded UI assets, Linux Xvfb, `jt9` and `ft8sim`. The simulated
+peer completed its IQ handshake. The desktop showed one FT8 row
+for `CQ K1ABC FN42` and recorded live reception at 14.074 MHz.
+
+Preserve the configured IQ cuts when building the rows with the
+negotiated primary rate. Pass both the attempt number and event
+through the gap handler. Before forwarding the next attempt, finish
+the old WSJT-X client and discard its pending spectrum. Keep the CW
+overlap check on each event.
+
+**Transmitter checks without RF.** The combination of #177, #263,
+#265, #268 and #271 at `39943cd436c27db834f6ba5200b542077e445713` passed
+68 core and 38 desktop tests. Keep the sender check before arming.
+The invalid-message fixture must set up the requested target,
+mode and settings before passing the request to the queue.
+
+The separate combination at `257eb2c36d5bfee44cdf850cd8a529d19a89e75c`
+paired #263, #265, #268 and #271 with #131, #138, #146, #180, #209,
+#219, #220 and #222. It passed 84 core and 31 desktop tests.
+Keep the original watchdog start time, check cancellation after
+starting the timer and through the offset queries, and tie the
+ready generation to the active request. Both builds passed 91 UI
+tests, the two TCI CLI cases and the additional offline waveform
+loopback. In each build all 12 mismatches stopped before encoder
+lookup, and the 12 matching cases reached the local dummy encoder.
+
+**Receiver form.** Switching from TCI to SmartSDR left the TCI
+address, 96 kHz and 7.074 MHz in the form on the control revision
+`db6859acff4e2da344549cf3867f84fdb6886225`. [#312](https://github.com/EdmundLimBoEn/tdigi/pull/312)
+at `e92441853c39d02d1c5838835fa771bf21ee2537` keeps a separate
+in-memory draft per driver, including partial settings.
+
+The standalone fix and its combination with #150, #189, #261, #302
+and #310 at `d1b0a01ad193d21411886b7c50694d118df3d451` each passed 648
+mock submissions across TCI, SmartSDR and OpenHPSDR. The combined
+revision passed 129 UI tests. Preserve the pending scan invalidation
+when changing drivers, and restore the stored audio device before
+loading receiver settings. When combining #189 and #302, pass the
+backend’s `zeroOffsetOnly` flag in the USB audio fixture. Without
+it the test incorrectly leaves the audio offset editable.
 
 Each PR starts on main. The combined tests above overlap and pin specific
 revisions. The [current table](#current-checks) records the independent
