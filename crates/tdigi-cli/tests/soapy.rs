@@ -331,6 +331,40 @@ fn exercise_retune(dir: &Path) {
     assert!(source.read_block(&Cancel::new()).is_err());
 }
 
+fn exercise_settling_timeout(dir: &Path, serial: &str) {
+    let cancel = Cancel::new();
+    let selector = soapy::resolve("rtlsdr", serial, &cancel).unwrap();
+    let start = Instant::now();
+    let opened = soapy::SoapySource::open(
+        &selector,
+        0,
+        RATE,
+        CENTER,
+        tdigi_core::config::SoapyGain::Auto,
+        &cancel,
+    );
+    let error = if matches!(serial, "retune-trickle-1" | "retune-late-gap") {
+        opened
+            .err()
+            .expect("startup outlived the settling deadline")
+    } else {
+        let mut source = opened.unwrap();
+        let first = source.read_block(&cancel).unwrap().unwrap();
+        assert_eq!(first.samples[0].im, RATE as f32);
+        let error = source.set_rx_center(14_150_000, &cancel).unwrap_err();
+        assert_eq!(source.centre_provenance(), CentreProvenance::Requested);
+        assert!(source.read_block(&cancel).is_err());
+        assert!(recorded(dir, serial).ends_with("deactivate\nclose\n"));
+        error
+    };
+    assert_eq!(
+        error.to_string(),
+        "Soapy RX idle for 5 seconds without valid IQ",
+        "{serial}"
+    );
+    assert!(start.elapsed() >= Duration::from_secs(5), "{serial}");
+}
+
 fn exercise_failures(dir: &Path) {
     let cancel = Cancel::new();
     assert!(
@@ -495,7 +529,19 @@ fn native_receiver_contract() {
         }
         exercise_v4l(&dir);
         exercise_retune(&dir);
-        exercise_failures(&dir);
+        // Independent receivers can share the wall-clock wait for the idle deadline.
+        thread::scope(|scope| {
+            for serial in [
+                "retune-trickle-1",
+                "retune-trickle-2",
+                "retune-late-gap",
+                "retune-late",
+            ] {
+                let dir = &dir;
+                scope.spawn(move || exercise_settling_timeout(dir, serial));
+            }
+            exercise_failures(&dir);
+        });
         exercise_cancel(&dir);
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
