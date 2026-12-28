@@ -29,10 +29,10 @@ Working English placeholders for Edmund to revise. Defined in `crates/tdigi-core
 | `tx.stop` | Stop TX | Always-visible stop button, also shown in the settings dialog. |
 | `tx.stop_hotkey` | Stop transmitting (Ctrl+Alt+Shift+T). Not available on Linux Wayland. | Global stop shortcut, Ctrl+Alt+Shift+T. Linux Wayland does not currently support this shortcut. |
 | `tx.licence_confirmation` | Confirm you hold an amateur licence that covers this band and mode. Arm one transmission? | Licence attestation shown before arming. |
-| `tx.arm_required` | Arm TX before sending. | Send attempted without a valid arm. |
-| `tx.status_unavailable` | Transmit status unavailable. | Transmit status cannot be retrieved. |
+| `tx.arm_required` | Arm TX before sending. | Send attempted without a valid arm, or an Arm request failed and a status check confirmed the session is unarmed. |
+| `tx.status_unavailable` | Transmit status unavailable. | A status check failed. Arm stays disabled until a fresh status arrives. |
 | `tx.hotkey_unavailable` | Transmit unavailable: the stop shortcut could not be registered. | The global stop hotkey could not be registered, so transmit is unavailable. |
-| `tx.release_unconfirmed` | PTT release not confirmed. Press Stop again. | PTT release or audio stop could not be confirmed; retry stop. |
+| `tx.release_unconfirmed` | PTT release not confirmed. Press Stop again. | The session cannot confirm PTT release or audio shutdown. A failed Stop request keeps this warning visible until Stop succeeds. |
 | `tx.transmitting` | Transmitting | PTT keying or audio transmission is in progress. |
 | `tx.stopped` | Stopped | The operator stopped the transmission. |
 | `tx.busy` | A transmission is already active. | A transmission is already active. |

@@ -35,7 +35,6 @@ const feed = new Feed(mode => {
 const kiwiSlices = new KiwiSlices(el("kiwi-slices"));
 const listener = new ListenControls(scope, invoke, () => state, render);
 const tx = new TransmitControls(invoke, el("tx-state"), el("tx-watchdog"), [el("tx-stop"), el("tx-stop-dialog")]);
-el("tx-arm").disabled = true;
 el("tx-arm").onclick = async () => {
   if (!state) return;
   const mode = state.sessionRequested?.slices?.find(slice => ["FT8", "FT4"].includes(slice.mode)
