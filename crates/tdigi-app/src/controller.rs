@@ -713,6 +713,57 @@ struct AudioDevice {
     label: String,
 }
 
+#[cfg(any(feature = "audio-output", test))]
+struct PlaybackScan {
+    deadline: Instant,
+    devices: Mutex<Option<Vec<(String, String)>>>,
+    ready: Condvar,
+}
+
+#[cfg(any(feature = "audio-output", test))]
+impl PlaybackScan {
+    // Startup and the settings drawer may refresh together. Share their
+    // device list and deadline, even if a native call outlives both views.
+    fn request(
+        slot: &'static Mutex<Option<Arc<Self>>>,
+        timeout: Duration,
+        enumerate: impl FnOnce() -> Vec<(String, String)> + std::panic::UnwindSafe + Send + 'static,
+    ) -> Option<Arc<Self>> {
+        let mut active = slot.lock().unwrap();
+        if let Some(scan) = active.as_ref() {
+            return Some(Arc::clone(scan));
+        }
+        let scan = Arc::new(Self {
+            deadline: Instant::now() + timeout,
+            devices: Mutex::new(None),
+            ready: Condvar::new(),
+        });
+        thread::Builder::new()
+            .name("playback-outputs".into())
+            .spawn(move || {
+                let devices = std::panic::catch_unwind(enumerate).unwrap_or_default();
+                let scan = slot.lock().unwrap().take().unwrap();
+                if Instant::now() < scan.deadline {
+                    *scan.devices.lock().unwrap() = Some(devices);
+                    scan.ready.notify_all();
+                }
+            })
+            .ok()?;
+        *active = Some(Arc::clone(&scan));
+        Some(scan)
+    }
+
+    fn devices(self: Arc<Self>) -> Vec<(String, String)> {
+        let devices = self.devices.lock().unwrap();
+        let remaining = self.deadline.saturating_duration_since(Instant::now());
+        let (devices, _) = self
+            .ready
+            .wait_timeout_while(devices, remaining, |d| d.is_none())
+            .unwrap();
+        devices.clone().unwrap_or_default()
+    }
+}
+
 fn settings_error(error: impl ToString) -> CommandError {
     let message = error.to_string();
     let field = if message.starts_with("WSJT-X UDP") {
@@ -1015,6 +1066,23 @@ impl Controller {
     }
 
     pub fn settings_view(&self) -> SettingsView {
+        #[cfg(feature = "audio-output")]
+        let outputs = || {
+            static SLOT: Mutex<Option<Arc<PlaybackScan>>> = Mutex::new(None);
+            PlaybackScan::request(&SLOT, Duration::from_secs(1), crate::audio::output_devices)
+                .map(PlaybackScan::devices)
+                .unwrap_or_default()
+        };
+        #[cfg(not(feature = "audio-output"))]
+        let outputs = Vec::new;
+        self.settings_view_with(outputs, clock_sync)
+    }
+
+    fn settings_view_with(
+        &self,
+        outputs: impl FnOnce() -> Vec<(String, String)>,
+        clock_sync: impl FnOnce() -> &'static str,
+    ) -> SettingsView {
         let test_devices = self.0.lock().unwrap().settings_smoke;
         let mut audio_devices = vec![AudioDevice {
             id: "default".into(),
@@ -1032,9 +1100,8 @@ impl Controller {
                 },
             ]);
         } else {
-            #[cfg(feature = "audio-output")]
             audio_devices.extend(
-                crate::audio::output_devices()
+                outputs()
                     .into_iter()
                     .map(|(id, label)| AudioDevice { id, label }),
             );
@@ -2688,6 +2755,80 @@ mod tests {
             assert!(Instant::now() < end, "controller transition timed out");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn overlapping_playback_requests_share_one_current_list() {
+        use std::sync::mpsc;
+        static SLOT: Mutex<Option<Arc<PlaybackScan>>> = Mutex::new(None);
+        let watchdog = Duration::from_secs(10);
+        let (release, resume) = mpsc::channel();
+        let first = PlaybackScan::request(&SLOT, watchdog, move || {
+            resume.recv_timeout(watchdog).unwrap();
+            vec![("usb".into(), "Speaker".into())]
+        })
+        .unwrap();
+        let next = PlaybackScan::request(&SLOT, watchdog, || {
+            vec![("other".into(), "Unrelated".into())]
+        })
+        .unwrap();
+        release.send(()).unwrap();
+        for scan in [first, next] {
+            assert_eq!(scan.devices(), [("usb".into(), "Speaker".into())]);
+        }
+    }
+
+    #[test]
+    fn stalled_playback_scan_preserves_selection_and_recovers() {
+        use std::sync::mpsc;
+        static SLOT: Mutex<Option<Arc<PlaybackScan>>> = Mutex::new(None);
+        const WATCHDOG: Duration = Duration::from_secs(10);
+        let controller = Controller::default();
+        controller.0.lock().unwrap().settings.audio.listen_output = "usb".into();
+        let clock = || {
+            assert!(controller.0.try_lock().is_ok());
+            "unavailable"
+        };
+        let (started, entered) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let stalled = controller.settings_view_with(
+            || {
+                assert!(controller.0.try_lock().is_ok());
+                PlaybackScan::request(&SLOT, Duration::from_millis(10), move || {
+                    started.send(()).unwrap();
+                    resume.recv_timeout(WATCHDOG).unwrap();
+                    vec![("late".into(), "Old output".into())]
+                })
+                .unwrap()
+                .devices()
+            },
+            clock,
+        );
+        entered.recv_timeout(WATCHDOG).unwrap();
+        let retry = || {
+            controller.settings_view_with(
+                || {
+                    PlaybackScan::request(&SLOT, WATCHDOG, || {
+                        vec![("usb".into(), "Speaker".into())]
+                    })
+                    .unwrap()
+                    .devices()
+                },
+                clock,
+            )
+        };
+        for view in [stalled, retry(), retry()] {
+            assert_eq!(view.settings.audio.listen_output, "usb");
+            assert_eq!(view.audio_devices.len(), 1);
+            assert_eq!(view.audio_devices[0].id, "default");
+        }
+        release.send(()).unwrap();
+        wait_until(|| SLOT.lock().unwrap().is_none());
+        let view = retry();
+        assert_eq!(view.settings.audio.listen_output, "usb");
+        assert_eq!(view.audio_devices.len(), 2);
+        assert_eq!(view.audio_devices[1].id, "usb");
+        assert_eq!(view.audio_devices[1].label, "Speaker");
     }
 
     #[test]
