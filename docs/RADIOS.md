@@ -372,7 +372,9 @@ tdigi tci-cat --endpoint 127.0.0.1:50001 --tci-receiver 0
 
 The last command reads the device, protocol, DDS, VFO A, modulation, split
 and PTT state. Add `--frequency 14074000` or `--modulation DIGU` to change
-VFO A or mode with readback. The core also supports split control. No power
+VFO A or mode with readback. The core also supports split control. Each change
+requires a fresh PTT response from the selected receiver confirming that it
+is receiving. You can still read the radio state while PTT is active. No power
 or meter control, raw TX IQ, automatic sequencing or concurrent receiver bank.
 
 ### Manual TCI transmission

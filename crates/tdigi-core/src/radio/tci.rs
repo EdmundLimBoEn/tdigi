@@ -164,6 +164,7 @@ pub struct Client {
     rx: u32,
     state: State,
     active: Option<Stream>,
+    cancel: Cancel,
 }
 impl Client {
     pub fn connect(settings: Settings, cancel: &Cancel) -> Result<Self> {
@@ -195,6 +196,7 @@ impl Client {
             rx: settings.receiver,
             state: State::default(),
             active: None,
+            cancel: cancel.clone(),
         };
         client.wait(cancel, end, |s| s.ready)?;
         Ok(client)
@@ -226,6 +228,22 @@ impl Client {
     fn wait(&mut self, cancel: &Cancel, end: Instant, done: impl Fn(&State) -> bool) -> Result<()> {
         while !done(&self.state) {
             self.event(cancel, end)?;
+        }
+        Ok(())
+    }
+    fn require_receive(&mut self) -> Result<()> {
+        let end = Instant::now() + TIMEOUT;
+        let cancel = self.cancel.clone();
+        check_budget(&cancel, end)?;
+        self.state.ptt = None;
+        self.command(format!("TRX:{};", self.rx))?;
+        self.wait(&cancel, end, |s| s.ptt.is_some())?;
+        check_budget(&cancel, end)?;
+        if self.state.ptt != Some(false) {
+            return Err(
+                "TCI reports PTT is active. Return to receive before changing radio settings."
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -282,6 +300,7 @@ impl RigControl for Client {
     }
     fn set_frequency(&mut self, hz: u64) -> Result<()> {
         frequency(&hz.to_string())?;
+        self.require_receive()?;
         self.state.vfo = None;
         self.command(format!("VFO:{},0,{hz};", self.rx))?;
         self.command(format!("VFO:{},0;", self.rx))?;
@@ -309,6 +328,7 @@ impl RigControl for Client {
         ) {
             return Err("Unsupported TCI mode.".into());
         }
+        self.require_receive()?;
         self.state.mode = None;
         self.command(format!("MODULATION:{},{mode};", self.rx))?;
         self.command(format!("MODULATION:{};", self.rx))?;
@@ -317,6 +337,7 @@ impl RigControl for Client {
         })
     }
     fn set_split(&mut self, enabled: bool) -> Result<()> {
+        self.require_receive()?;
         self.state.split = None;
         self.command(format!("SPLIT_ENABLE:{},{enabled};", self.rx))?;
         self.command(format!("SPLIT_ENABLE:{};", self.rx))?;
