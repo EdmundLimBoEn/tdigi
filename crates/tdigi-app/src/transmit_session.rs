@@ -17,8 +17,11 @@ use tdigi_core::{
     radio::interfaces::{PttControl, PttProvider},
     settings::{Settings, TransmitParity, TransmitPtt},
     transmit::{
-        Parity, StandardMessage, WaveEncoder, controller::Controller, rigctld::RigctldPtt,
-        safety::State, schedule_slot,
+        Parity, StandardMessage, WaveEncoder,
+        controller::{Controller, UnconfirmedOutput},
+        rigctld::RigctldPtt,
+        safety::State,
+        schedule_slot, text,
     },
 };
 use time::OffsetDateTime;
@@ -64,14 +67,11 @@ enum StopSource {
     WorkerCleanup(u64),
 }
 
-fn output_unconfirmed(state: State) -> bool {
-    matches!(
-        state,
-        State::Fault {
-            output_stopped: false,
-            ..
-        }
-    )
+fn stop_warning(output: UnconfirmedOutput) -> &'static str {
+    match output {
+        UnconfirmedOutput::Audio => text::AUDIO_STOP_UNCONFIRMED,
+        UnconfirmedOutput::Ptt => text::RELEASE_UNCONFIRMED,
+    }
 }
 
 struct Request {
@@ -163,21 +163,21 @@ impl TxSession {
         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
         // A poll can read the session before an earlier Arm command acquires it.
         inner.status_sequence = inner.status_sequence.saturating_add(1);
-        let controller_state = inner
+        let output = inner
             .job
             .as_ref()
             .and_then(|job| job.controller.as_ref())
-            .map(|controller| controller.state());
-        let watchdog_armed = matches!(controller_state, Some(State::Keying | State::Transmitting));
-        // PTT starts unconfirmed during preparation. A job retained after
-        // finish always needs a release retry, regardless of its outcome.
-        let release_unconfirmed = controller_state.is_some_and(output_unconfirmed)
-            || inner.job.as_ref().is_some_and(|job| {
-                !job.running
-                    || (job.ptt_unconfirmed && inner.state != tdigi_core::transmit::text::PREPARING)
-            });
-        let state = if release_unconfirmed {
-            tdigi_core::transmit::text::RELEASE_UNCONFIRMED
+            .map(|controller| controller.output_status());
+        let watchdog_armed = matches!(output, Some((State::Keying | State::Transmitting, _)));
+        // The initial PTT check may still be pending during preparation.
+        // A retained job can also have a Stop in flight after the worker exits.
+        let warning = output.and_then(|(_, warning)| warning).or_else(|| {
+            let job = inner.job.as_ref()?;
+            (!job.running || (job.ptt_unconfirmed && inner.state != text::PREPARING))
+                .then_some(UnconfirmedOutput::Ptt)
+        });
+        let state = if let Some(output) = warning {
+            stop_warning(output)
         } else if inner.state == tdigi_core::transmit::text::SCHEDULED && watchdog_armed {
             tdigi_core::transmit::text::TRANSMITTING
         } else if inner.state.is_empty() {
@@ -195,7 +195,7 @@ impl TxSession {
                 .is_some_and(|(expiry, armed_at)| expiry > Instant::now() && armed_at == epoch),
             hotkey_ready: self.hotkey_ready.load(Ordering::Acquire),
             watchdog_armed,
-            release_unconfirmed,
+            release_unconfirmed: warning.is_some(),
             state,
         }
     }
@@ -488,11 +488,11 @@ impl TxSession {
         Ok(())
     }
 
-    pub fn stop(&self) -> Result<()> {
+    pub fn stop(&self) -> std::result::Result<(), &'static str> {
         self.stop_matching(StopSource::Requested)
     }
 
-    fn stop_matching(&self, source: StopSource) -> Result<()> {
+    fn stop_matching(&self, source: StopSource) -> std::result::Result<(), &'static str> {
         let id = match source {
             StopSource::Requested => None,
             StopSource::Receiver(id) | StopSource::WorkerCleanup(id) => Some(id),
@@ -549,14 +549,21 @@ impl TxSession {
         let finished = {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
             drop(release);
-            if let Some(job) = inner.job.as_mut().filter(|job| job.id == job_id) {
-                job.ptt_unconfirmed = result.is_err();
-                !job.running
+            let Some(job) = inner.job.as_mut().filter(|job| job.id == job_id) else {
+                return result.map_err(|_| text::RELEASE_UNCONFIRMED);
+            };
+            if let Some(control) = &job.controller {
+                // The controller serializes releases. A later retry may already
+                // have changed or resolved the warning before we reacquired the lock.
+                if let Some(output) = control.output_status().1 {
+                    return Err(stop_warning(output));
+                }
             } else {
-                false
+                job.ptt_unconfirmed = result.is_err();
+                result.map_err(|_| text::RELEASE_UNCONFIRMED)?;
             }
+            !job.running
         };
-        result.map_err(|_| tdigi_core::transmit::text::RELEASE_UNCONFIRMED)?;
         if finished {
             self.finish(job_id);
         }
@@ -594,7 +601,7 @@ impl TxSession {
                 || job
                     .controller
                     .as_ref()
-                    .is_some_and(|controller| output_unconfirmed(controller.state()));
+                    .is_some_and(|controller| controller.output_status().1.is_some());
             if unknown {
                 job.running = false;
             } else {
@@ -658,23 +665,30 @@ mod tests {
         }
     }
 
-    struct StopAudio(Arc<AtomicBool>);
+    #[derive(Default)]
+    struct StopAudio {
+        fail: AtomicBool,
+        stopped: AtomicBool,
+    }
     impl TxAudioStop for StopAudio {
         fn stop(&self, _: Instant) -> Result<()> {
-            self.0.store(true, Ordering::Release);
+            if self.fail.load(Ordering::Acquire) {
+                return Err("audio buffer state unknown".into());
+            }
+            self.stopped.store(true, Ordering::Release);
             Ok(())
         }
     }
     struct HeldAudio {
         entered: mpsc::Sender<()>,
-        stopped: Arc<AtomicBool>,
+        stop: Arc<StopAudio>,
     }
     impl TxAudioSink for HeldAudio {
         fn rate_hz(&self) -> u32 {
             12_000
         }
         fn stop_handle(&self) -> Arc<dyn TxAudioStop> {
-            Arc::new(StopAudio(self.stopped.clone()))
+            self.stop.clone()
         }
         fn write_audio(&mut self, _: &[f32], cancel: &Cancel, deadline: Instant) -> Result<()> {
             self.entered.send(())?;
@@ -699,7 +713,7 @@ mod tests {
             Ok(self.permit)
         }
         fn key(&self, _: PttPermit, _: Instant) -> Result<()> {
-            Err("not used".into())
+            Err("simulated key failure".into())
         }
         fn release(&self, _: Instant) -> Result<()> {
             self.releases.fetch_add(1, Ordering::SeqCst);
@@ -1042,6 +1056,70 @@ mod tests {
         assert_eq!(ptt.releases.load(Ordering::SeqCst), 3);
         assert_eq!(session.status().state, text::FAILED);
         assert!(!session.status().active);
+    }
+
+    #[test]
+    fn cleanup_reports_the_latest_stop_failure_and_blocks_rearming() {
+        let (session, guard, ptt) = registered_ptt();
+        session.set_hotkey_ready(true);
+        let mut settings = Settings::default();
+        settings.station.call = "K0EDL".into();
+        settings.transmit.enabled = true;
+        ptt.fail.store(false, Ordering::SeqCst);
+        let controller = Arc::new(Controller::new(ptt.clone(), Duration::from_secs(2)).unwrap());
+        controller.enable(&settings).unwrap();
+        {
+            let mut inner = session.inner.lock().unwrap();
+            let job = inner.job.as_mut().unwrap();
+            job.ptt_unconfirmed = false;
+            job.controller = Some(controller.clone());
+            inner.state = text::SCHEDULED;
+        }
+        let stop = Arc::new(StopAudio::default());
+        stop.fail.store(true, Ordering::Release);
+        let mut sink = HeldAudio {
+            entered: mpsc::channel().0,
+            stop: stop.clone(),
+        };
+        // A failed key triggers worker cleanup before any manual Stop.
+        assert!(
+            controller
+                .transmit(&mut sink, &[0.2; 120], Instant::now())
+                .is_err()
+        );
+        assert_eq!(session.status().state, text::AUDIO_STOP_UNCONFIRMED);
+        session.finish_worker(guard.id, Err(text::FAILED.into()), &Cancel::new());
+        drop(guard);
+        let status = serde_json::to_value(session.status()).unwrap();
+        assert_eq!(status["state"], text::AUDIO_STOP_UNCONFIRMED);
+        assert_eq!(status["releaseUnconfirmed"], true);
+        for (ptt_fails, audio_fails, warning) in [
+            (false, true, text::AUDIO_STOP_UNCONFIRMED),
+            (true, true, text::RELEASE_UNCONFIRMED),
+            (true, false, text::RELEASE_UNCONFIRMED),
+        ] {
+            ptt.fail.store(ptt_fails, Ordering::Release);
+            stop.fail.store(audio_fails, Ordering::Release);
+            assert_eq!(session.stop(), Err(warning));
+            assert_eq!(crate::stop_transmit(&session).unwrap_err().message, warning);
+            assert_eq!(
+                crate::receiver_start_guard(&session).unwrap_err().message,
+                warning
+            );
+            session.set_state(1, text::FAILED);
+            assert_eq!(session.status().state, warning);
+            session.finish(1);
+            assert_eq!(session.status().state, warning);
+            assert!(session.status().active);
+            assert!(session.arm(&settings, true, session.stop_epoch()).is_err());
+        }
+        assert!(stop.stopped.load(Ordering::Acquire));
+        ptt.fail.store(false, Ordering::Release);
+        session.stop().unwrap();
+        assert!(!session.status().active);
+        assert_eq!(session.status().state, text::STOPPED);
+        assert!(!session.status().release_unconfirmed);
+        session.arm(&settings, true, session.stop_epoch()).unwrap();
     }
 
     #[test]
@@ -1423,10 +1501,10 @@ mod tests {
         let source_cancel = receiver_cancel.clone();
         let watch = thread::spawn(move || watch_receiver(observer, 9, source_cancel, wait));
         let (entered, ready) = mpsc::channel();
-        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(StopAudio::default());
         let mut sink = HeldAudio {
             entered,
-            stopped: stopped.clone(),
+            stop: stop.clone(),
         };
         let worker = controller.clone();
         let send = thread::spawn(move || {
@@ -1453,7 +1531,7 @@ mod tests {
         receiver_cancel.cancel();
         watch.join().unwrap();
         assert!(!radio.with_radio(|radio| radio.tx_active()).unwrap());
-        assert!(stopped.load(Ordering::Acquire));
+        assert!(stop.stopped.load(Ordering::Acquire));
         assert!(send.join().unwrap().is_err());
         assert_eq!(session.status().state, text::STOPPED);
         drop(finish);
