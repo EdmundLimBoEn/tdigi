@@ -4,7 +4,7 @@ use crate::{
     Cancel, Result,
     decoder::{Depth, Mode},
     radio::{RfFootprint, valid_rf_edges},
-    slice::{PASSBAND_HZ, validate_channel},
+    slice::{PASSBAND_HZ, validate_passband},
     source::{
         Gain, IqSource, ReceiverProfile, RtlConfig,
         kiwi::{KiwiIqConfig, ReceiverPassword},
@@ -638,7 +638,12 @@ pub fn validate(config: &Config, live: bool) -> Result<()> {
         return Err("Audio input requires zero offset. Tune on the radio.".into());
     }
     let (rate, center) = config.source.rate_and_center();
-    validate_slices(&config.slices, rate, center)
+    let upper = validate_slices(&config.slices, rate, center);
+    // Before CAT connects, the whole IQ plan must fit on one common sideband.
+    if upper.is_err() && crate::radio::registry::usb_audio::tracks_iq_dial(&config.source) {
+        return checked_slice_frequencies(&config.slices, rate, center, true).map(drop);
+    }
+    upper
 }
 
 pub(crate) fn validate_slices(slices: &[Slice], rate: u32, center: i64) -> Result<()> {
@@ -664,7 +669,7 @@ pub(crate) fn checked_slice_frequencies(
                 "receive slices require unique nonempty names and a matching decoder".into(),
             );
         }
-        validate_channel(rate, slice.offset_hz)?;
+        validate_passband(rate, slice.offset_hz, lower)?;
         let invalid = "invalid RF center or dial frequency";
         let dial = center.checked_add(slice.offset_hz).ok_or(invalid)?;
         let (low_hz, high_hz) = if lower {
@@ -732,6 +737,56 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(feature = "audio-input")]
+    #[test]
+    fn stereo_iq_plan_must_fit_one_sideband_for_the_whole_receiver() {
+        let example = include_str!("../../../examples/usb-audio-iq.yaml");
+        let mut paired = parse_config(&example.replace("# rigctld:", "rigctld:")).unwrap();
+        let mut fixed = parse_config(example).unwrap();
+        for (offset, usb, either) in [
+            (-24_001, false, false),
+            (-24_000, true, true),
+            (20_500, true, true),
+            (20_501, false, true),
+            (24_000, false, true),
+            (24_001, false, false),
+            (i64::MIN, false, false),
+            (i64::MAX, false, false),
+        ] {
+            paired.slices[0].offset_hz = offset;
+            fixed.slices[0].offset_hz = offset;
+            assert_eq!(validate(&fixed, true).is_ok(), usb, "fixed {offset}");
+            assert_eq!(validate(&paired, true).is_ok(), either, "CAT {offset}");
+        }
+        for control in [
+            r#"flrig: "127.0.0.1:12345""#,
+            "native: {model: kx3, port: ACC1}",
+        ] {
+            let mut plan =
+                parse_config(&example.replace(r#"# rigctld: "127.0.0.1:4532""#, control)).unwrap();
+            plan.slices[0].offset_hz = 22_000;
+            validate_desktop(&plan).unwrap();
+        }
+        paired.slices[0].offset_hz = 22_000;
+        paired.slices.push(Slice {
+            offset_hz: -22_000,
+            name: "other".into(),
+            ..paired.slices[0].clone()
+        });
+        assert!(validate_desktop(&paired).is_err());
+        paired.slices[1].offset_hz = -20_500;
+        validate_desktop(&paired).unwrap();
+
+        let mut mono = parse_config(
+            &example
+                .replace("# rigctld:", "rigctld:")
+                .replace("channel: iq", "channel: mono"),
+        )
+        .unwrap();
+        mono.slices[0].offset_hz = 22_000;
+        assert!(validate(&mono, true).is_err());
     }
 
     #[test]

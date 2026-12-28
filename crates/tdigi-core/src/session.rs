@@ -460,11 +460,13 @@ impl EventSender<'_> {
         context: Option<RfContext>,
         mut records: Vec<Decode>,
     ) -> Result<()> {
-        if self.live.is_some() {
-            for record in &mut records {
+        for record in &mut records {
+            record.lower_sideband = self.lower;
+            if self.live.is_some() {
                 record.provenance = Provenance::Live;
-                record.lower_sideband = self.lower;
             }
+        }
+        if self.live.is_some() {
             self.publish(DeliveryItem::Digital {
                 slice,
                 context,
@@ -742,13 +744,13 @@ impl SliceCapture {
         tx.send(self.state(SlicePhase::Gap))
     }
 
-    fn reanchor(&mut self, info: SourceInfo) -> Result<()> {
+    fn reanchor(&mut self, info: SourceInfo, lower: bool) -> Result<()> {
         self.offset_hz = self.dial_hz - info.rf_center_hz;
         self.segment += 1;
         if self.paused.is_some() {
             return Ok(());
         }
-        self.slice = UsbSlice::new(info.rate_hz, self.offset_hz)?;
+        self.slice = UsbSlice::for_sideband(info.rate_hz, self.offset_hz, lower)?;
         self.capture_decoder = CaptureDecoder::new(self.mode, info.start_utc, &mut self.slice)?;
         Ok(())
     }
@@ -1003,7 +1005,7 @@ impl Session {
             .iter()
             .zip(frequencies)
             .map(|(config, (dial, footprint))| {
-                let mut slice = UsbSlice::new(info.rate_hz, config.offset_hz)?;
+                let mut slice = UsbSlice::for_sideband(info.rate_hz, config.offset_hz, lower)?;
                 Ok((
                     SliceCapture {
                         name: config.name.clone(),
@@ -1285,9 +1287,6 @@ impl Session {
             ..capture_tx.clone()
         };
         let capture_tx = &sender;
-        for slice in &mut slices {
-            slice.slice.select_sideband(lower, slice.offset_hz)?;
-        }
         let identities: Vec<_> = slices
             .iter()
             .map(|slice| (slice.name.clone(), slice.mode, slice.dial_hz))
@@ -1583,10 +1582,7 @@ impl Session {
                             {
                                 let info = source.info();
                                 for slice in &mut slices {
-                                    slice.reanchor(info)?;
-                                    if slice.paused.is_none() {
-                                        slice.slice.select_sideband(lower, slice.offset_hz)?;
-                                    }
+                                    slice.reanchor(info, lower)?;
                                 }
                                 if let Some(spectrum) = &mut spectrum {
                                     spectrum.reset(info.rate_hz);
@@ -1736,7 +1732,7 @@ mod delivery_tests {
             let capture = &mut slices[0].0;
             if let Some(new_lead) = reanchor {
                 info.start_utc = boundary - time::Duration::nanoseconds(new_lead);
-                capture.reanchor(info).unwrap();
+                capture.reanchor(info, false).unwrap();
             }
             let CaptureDecoder::Slotted(framer) = &mut capture.capture_decoder else {
                 panic!("expected FT4 slot framing");
@@ -1845,6 +1841,36 @@ mod delivery_tests {
             .run_events(&Cancel::new(), |_| {}, None)
             .unwrap_err();
         assert_eq!(error.to_string(), "invalid RF center or dial frequency");
+    }
+
+    #[test]
+    fn replay_reports_the_digital_signal_on_the_selected_side_of_the_dial() {
+        let progress = SessionProgress::new(&[]);
+        let (tx, rx) = mpsc::sync_channel(1);
+        for (lower, rf_hz) in [(true, 7_073_000), (false, 7_076_000)] {
+            let sender = EventSender {
+                lower,
+                tx: tx.clone(),
+                live: None,
+                progress: &progress,
+            };
+            let records = crate::decoder::parse_jt9(
+                "000000 -12 -0.2 1500 ~  CQ K1ABC FN42\n<DecodeFinished> 0 1 0\n",
+                OffsetDateTime::UNIX_EPOCH,
+                "rx",
+                7_074_500,
+            )
+            .unwrap();
+            sender.digital("rx".into(), None, records).unwrap();
+            let DeliveryItem::Event(SessionEvent::Decode(ReceiveRecord::Digital(record))) =
+                rx.try_recv().unwrap()
+            else {
+                panic!("expected a digital replay event");
+            };
+            assert_eq!(record.provenance, Provenance::Replay);
+            assert_eq!(record.df_hz, 1500);
+            assert_eq!(record.dial_hz + record.rf_offset_hz(), rf_hz);
+        }
     }
 
     #[test]
@@ -1977,7 +2003,9 @@ mod delivery_tests {
         assert_eq!(progress.snapshot().audio_blocks_dropped_by_slice["rtty"], 0);
 
         // A short second segment produces only a tail. There is no room for it.
-        capture.reanchor(session.source.info()).unwrap();
+        capture
+            .reanchor(session.source.info(), session.source.lower_sideband())
+            .unwrap();
         let short = IqBlock {
             first_index: 0,
             samples: vec![num_complex::Complex32::default(); 48],

@@ -1,4 +1,4 @@
-//! Streaming receive-only IQ mixer, complex rate conversion, and USB filter.
+//! Streaming receive-only IQ mixer, complex rate conversion, and single-sideband filter.
 
 use std::f64::consts::{PI, TAU};
 
@@ -23,10 +23,18 @@ pub struct AudioBlock {
 }
 
 pub fn validate_channel(rate_hz: u32, offset_hz: i64) -> Result<()> {
+    validate_passband(rate_hz, offset_hz, false)
+}
+
+pub(crate) fn validate_passband(rate_hz: u32, offset_hz: i64, lower: bool) -> Result<()> {
     validate_rate(rate_hz)?;
     let nyquist = i64::from(rate_hz) / 2;
-    // Leave room for the full USB passband and its upper transition.
-    if !(-nyquist..=nyquist - PASSBAND_HZ).contains(&offset_hz) {
+    // Leave room for the passband and transition on the side carrying the signal.
+    if lower {
+        if !(-nyquist + PASSBAND_HZ..=nyquist).contains(&offset_hz) {
+            return Err("LSB slice must fit within source Nyquist limits".into());
+        }
+    } else if !(-nyquist..=nyquist - PASSBAND_HZ).contains(&offset_hz) {
         return Err("USB slice must fit within source Nyquist limits".into());
     }
     Ok(())
@@ -53,7 +61,11 @@ pub struct UsbSlice {
 
 impl UsbSlice {
     pub fn new(rate_hz: u32, offset_hz: i64) -> Result<Self> {
-        validate_channel(rate_hz, offset_hz)?;
+        Self::for_sideband(rate_hz, offset_hz, false)
+    }
+
+    pub(crate) fn for_sideband(rate_hz: u32, offset_hz: i64, lower: bool) -> Result<Self> {
+        validate_passband(rate_hz, offset_hz, lower)?;
         let resampler = FftFixedInOut::<f32>::new(
             rate_hz as usize,
             AUDIO_RATE_HZ as usize,
@@ -78,7 +90,12 @@ impl UsbSlice {
             input,
             output,
             filled: 0,
-            taps: usb_taps(),
+            // Only the filter is conjugated. The mixer offset stays in RF coordinates.
+            taps: if lower {
+                usb_taps().map(|tap| tap.conj())
+            } else {
+                usb_taps()
+            },
             history,
             next_input: 0,
             next_audio: 0,
@@ -86,17 +103,6 @@ impl UsbSlice {
             skip,
             finished: false,
         })
-    }
-
-    pub(crate) fn select_sideband(&mut self, lower: bool, offset_hz: i64) -> Result<()> {
-        if lower {
-            validate_channel(self.rate_hz, -offset_hz)?;
-            // Conjugate the passband filter only. The scope keeps physical RF orientation.
-            for tap in &mut self.taps {
-                *tap = tap.conj();
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn align_to_slot_clock(&mut self, start: time::OffsetDateTime) {
