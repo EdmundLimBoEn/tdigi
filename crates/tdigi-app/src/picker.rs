@@ -138,6 +138,7 @@ pub struct Requested {
     pub source: &'static str,
     pub live: bool,
     pub direct_sampling: bool,
+    pub zero_offset_only: bool,
     pub label: String,
     pub rate_hz: u32,
     pub center_hz: i64,
@@ -909,13 +910,10 @@ impl Applied {
                 }));
             }
         }
-        let planned_slices = if source != "usbAudio"
-            && !tdigi_core::radio::smartsdr::is_audio(&self.config.source)
+        let zero_offset_only = self.config.source.requires_zero_offset();
+        let planned_slices = if !zero_offset_only
             && self.config.source.is_live()
-            && !matches!(
-                self.config.source,
-                Source::WebSdr { .. } | Source::Ic7760 { .. }
-            )
+            && !matches!(self.config.source, Source::WebSdr { .. })
             && !slices.iter().any(|slice| slice.mode == "JS8Call")
         {
             tdigi_core::bands::PRESETS
@@ -937,6 +935,7 @@ impl Applied {
             Vec::new()
         };
         Requested {
+            zero_offset_only,
             live: self.config.source.is_live(),
             direct_sampling: matches!(
                 self.config.source,

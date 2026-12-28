@@ -420,11 +420,11 @@ export class ReceiverSettings {
       || (kind === "webSdr" && !this.webSdrConfirmed());
     const webSdr = state?.requested?.source === "webSdr";
     const driver = ["driver", "openhpsdr", "usbAudio", "usbIq"].includes(state?.requested?.source);
-    const radioAudio = ["ic7760", "usbAudio"].includes(state?.requested?.source);
-    el("gain-fields").hidden = state?.requested?.source === "file" || webSdr || driver || radioAudio;
-    el("offset-input").disabled = this.busy || webSdr || radioAudio;
-    if (radioAudio) setValue("offset-input", 0);
-    const manual = state?.requested?.source !== "file" && !webSdr && !driver && !radioAudio && el("gain-mode").value === "manual";
+    const zeroOffsetOnly = state?.requested?.zeroOffsetOnly === true;
+    el("gain-fields").hidden = state?.requested?.source === "file" || webSdr || driver || zeroOffsetOnly;
+    el("offset-input").disabled = this.busy || webSdr || zeroOffsetOnly;
+    if (zeroOffsetOnly) setValue("offset-input", 0);
+    const manual = state?.requested?.source !== "file" && !webSdr && !driver && !zeroOffsetOnly && el("gain-mode").value === "manual";
     el("gain-input-wrap").hidden = !manual;
     el("gain-input").disabled = !manual;
     el("receiver-fields").disabled = this.busy;
