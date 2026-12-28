@@ -139,6 +139,10 @@ are recorded per change. GitHub checks can have different results.
 | [#309](https://github.com/EdmundLimBoEn/tdigi/pull/309) | [`ef88808d3f996ae647556d50fbc1ae352f63ea52`](https://github.com/EdmundLimBoEn/tdigi/commit/ef88808d3f996ae647556d50fbc1ae352f63ea52) | 686¹ | 90 | All 675 timing cases and the native Linux release smoke passed. The desktop measured 40 produced, 32 delivered and 32 drawn. |
 | [#246](https://github.com/EdmundLimBoEn/tdigi/pull/246) | [`7cdf9e2d59215317178096011212c3f3f40e156f`](https://github.com/EdmundLimBoEn/tdigi/commit/7cdf9e2d59215317178096011212c3f3f40e156f) | 688² | 90 | Both depth tests passed twice. Invalid live and replay options failed before opening a source. Replay passed the requested depth without rewriting YAML. |
 | [#310](https://github.com/EdmundLimBoEn/tdigi/pull/310) | [`75b0d9dcae4783c3c20be1de453412bc1cbdc7df`](https://github.com/EdmundLimBoEn/tdigi/commit/75b0d9dcae4783c3c20be1de453412bc1cbdc7df) | 687¹ | 90 | All 75 fitting presets kept their selected sample rate. The 25 too-wide plans left the saved profile and revision unchanged. |
+| [#248](https://github.com/EdmundLimBoEn/tdigi/pull/248) | [`fb8e4be5f80c37ef7c1c450b4da3f3ada3eaad81`](https://github.com/EdmundLimBoEn/tdigi/commit/fb8e4be5f80c37ef7c1c450b4da3f3ada3eaad81) | 686² | 90 | The CW feed kept the lower confidence whether the uncertain character arrived first or last. The 0.5 boundary stayed unflagged. |
+| [#250](https://github.com/EdmundLimBoEn/tdigi/pull/250) | [`60047a340c5444140b39f7e2a685c1e1c6e603b5`](https://github.com/EdmundLimBoEn/tdigi/commit/60047a340c5444140b39f7e2a685c1e1c6e603b5) | 686² | 90 | The focused feed test kept CW lines separate across reconnects, receiver changes and frequency changes. |
+| [#257](https://github.com/EdmundLimBoEn/tdigi/pull/257) | [`9741c9d3e26d534cee6acbafe0361edd0f6a4f21`](https://github.com/EdmundLimBoEn/tdigi/commit/9741c9d3e26d534cee6acbafe0361edd0f6a4f21) | 689² | 90 | Repeated the three JS8 frame, byte and sender limits ten times each. All three opt-in JS8 IQ tests passed. |
+| [#258](https://github.com/EdmundLimBoEn/tdigi/pull/258) | [`398346d2d907f6d52b13cd4c2007351f7f49693a`](https://github.com/EdmundLimBoEn/tdigi/commit/398346d2d907f6d52b13cd4c2007351f7f49693a) | 687² | 90 | Repeated the CW queue limit and lost-text tests five times each. The feed test also passed. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -1090,8 +1094,32 @@ Clippy for core and CLI. The loopback peer observed all 100 CAT checks,
 mode validation before opening the socket and the receive check before
 each write. State can still change between a reply and a command.
 
+**Replay and speaker shutdown.** I combined #65, #73, #80, #98, #125,
+#129, #151, #211, #240, #255 and #296 on the radio backend base. Keep
+one copy of the replay sink helper, #125's device check and #129's
+audio flag when building or reanchoring the IQ test slices. The first
+runnable combination at `2942f0aaa2a282de9b51c52827f703b77332ea90`
+reported an old playback error after a newer tuning request. The
+speaker shutdown in #98 had already taken that request out of the queue.
+
+Local revision `8b0d874bc7580f60be69af403078985277c70440` passed 20 desktop
+audio tests, 73 core tests, the CLI listen and retune exercise and ten
+more runs of each of the two end-of-input tests. Four optional desktop
+cases stayed skipped. An actual failure still reaches the listener once
+and the final decode still arrives.
+
+**WSJT-X shutdown.** I tested #55, #69, #126, #127, #162, #174 and #238
+together. At `9a84a30bc8c4acd7fe85e427460e16b70a9a1f61`, the final status
+still listed clients after the worker exited. The listener
+check from #69 prevented the final empty list from replacing the
+previous one. At `4998feb9eca2ec0007f035035f7a84d834eaa40b`, once the sender
+had drained, the final status had no active listener or clients and
+still reported the send counts. All 93 core cases, three CLI cases
+and the desktop case passed. Both combined builds passed formatting
+and strict workspace Clippy across all targets.
+
 Each PR starts on main. The combined tests above overlap and pin specific
-revisions. The [per-PR table](#review-queue) records the independent
+revisions. The [current table](#current-checks) records the independent
 checks. No PRs have been merged.
 
 #### Combinations that applied cleanly but failed checks
@@ -1156,7 +1184,9 @@ checks. No PRs have been merged.
   into core. Keep #69’s queued messages separate from the wake-up channel.
   A station edit must stay on its own side of Begin, End or a receiver
   disconnect. Reverting a queued draft should free that queue slot.
-  On CLI exit, drain the queue before sending Close for each ID. Disabling
+  On CLI exit, drain the queue before sending Close for each ID. After
+  the worker finishes, clear the outbox configuration, enabled flag,
+  target and clients together. Keep the counters and last error. Disabling
   reporting during a session still discards queued data for that listener.
   Check #89’s initial Heartbeat before the first Status on each receiver.
   A failed first send must keep that ID unannounced. On a successful
@@ -1178,7 +1208,11 @@ checks. No PRs have been merged.
   or device close. Check stalled output and cancellation together.
   On a cancelled tail, check the device after closing it on the first
   and repeated finish calls. The monitor can still suppress that failure
-  once the user has stopped listening. When #125 and #214 meet, keep
+  once the user has stopped listening. With #98 and #125 together, require
+  `seen.is_none_or(|revision| revision <= state.revision)` as well as
+  `!audio_control.has_newer_listen(state.revision)` before reporting
+  a failure at EOF. The first covers consumed requests and the second
+  covers queued requests. When #125 and #214 meet, keep
   the original device error across RF gaps, preserve the first failure
   at EOF and clear it on a new Listen request. A rejected band change
   has a separate event and should leave the current device state alone.
