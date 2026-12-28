@@ -19,6 +19,7 @@ use tdigi_core::{
     source::{Gain, IqSource, ReceiverProfile, RtlConfig},
 };
 
+mod awards;
 mod listen_wav;
 mod spectrum;
 
@@ -119,6 +120,9 @@ struct Common {
     cty_csv: Option<PathBuf>,
     #[arg(long, default_value = "")]
     own_grid: String,
+    /// Append DXCC and 6 m/2 m VUCC status from a local ADIF log to digital decodes
+    #[arg(long, value_name = "FILE")]
+    awards_adif: Option<PathBuf>,
     #[arg(long)]
     config: Option<PathBuf>,
     #[arg(long)]
@@ -770,9 +774,30 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
+    let dx_enabled = common.dx_info;
     let countries = match (&common.cty_dat, &common.cty_csv) {
         (Some(dat), Some(csv)) => Some(CountryFile::load_big_cty(dat, csv)?),
-        _ => common.dx_info.then(CountryFile::bundled),
+        _ => (dx_enabled || common.awards_adif.is_some()).then(CountryFile::bundled),
+    };
+    let awards = common
+        .awards_adif
+        .as_deref()
+        .zip(countries.as_ref())
+        .map(|(path, countries)| awards::load(path, countries))
+        .transpose()
+        .map_err(|error| format!("--awards-adif: {error}"))?;
+    let suffix = |decode: &tdigi_core::Decode| {
+        let Some(countries) = &countries else {
+            return String::new();
+        };
+        let mut text = String::new();
+        if dx_enabled {
+            text = dx_suffix(decode, &own_grid, countries);
+        }
+        if let Some(index) = &awards {
+            index.append(&mut text, countries, decode);
+        }
+        text
     };
     let (mut config, jt9, live) = match command {
         M1::Replay(args) => {
@@ -984,10 +1009,8 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
             MultiKiwiEvent::Session(event) => {
                 output.on_event(&event);
                 if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
-                    if let (Some(countries), tdigi_core::session::ReceiveRecord::Digital(decode)) =
-                        (&countries, &record)
-                    {
-                        println!("{record:?}{}", dx_suffix(decode, &own_grid, countries));
+                    if let tdigi_core::session::ReceiveRecord::Digital(decode) = &record {
+                        println!("{record:?}{}", suffix(decode));
                     } else {
                         println!("{record:?}");
                     }
@@ -1047,14 +1070,7 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                                         decode.df_hz
                                     );
                                 }
-                                if let Some(countries) = &countries {
-                                    println!(
-                                        "{decode}{}",
-                                        dx_suffix(&decode, &own_grid, countries)
-                                    );
-                                } else {
-                                    println!("{decode}");
-                                }
+                                println!("{decode}{}", suffix(&decode));
                             }
                             tdigi_core::session::ReceiveRecord::Text(record) => println!(
                                 "{} {} {} {} {} Hz {}",

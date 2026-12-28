@@ -68,6 +68,24 @@ impl HeaderState {
     }
 }
 
+/// Read an ADI file using the same byte limit as in-memory imports.
+pub fn parse_file(path: &std::path::Path, countries: &CountryFile) -> crate::Result<Vec<Qso>> {
+    use std::io::Read;
+
+    const INVALID_FILE: &str = "Expected a regular file up to 64 MiB.";
+    let (file, metadata) = match crate::regular_file::open(path, "file") {
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => return Err(INVALID_FILE.into()),
+        other => other?,
+    };
+    if metadata.len() > MAX_BYTES as u64 {
+        return Err(INVALID_FILE.into());
+    }
+    // Read one extra byte so parse can reject a log that grew after the check.
+    let mut input = String::new();
+    file.take(MAX_BYTES as u64 + 1).read_to_string(&mut input)?;
+    parse(&input, countries)
+}
+
 /// Parse a complete ADI file before making any changes to the award store.
 /// Only two-way contacts count towards awards.
 pub fn parse(input: &str, countries: &CountryFile) -> crate::Result<Vec<Qso>> {

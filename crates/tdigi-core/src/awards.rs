@@ -6,7 +6,12 @@
 //! only when their known locations agree.
 
 use serde::{Deserialize, Serialize, de};
-use std::{collections::HashMap, fs, io::Write, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::Write,
+    path::Path,
+};
 
 /// A duplicate within one source gives conflicting location details.
 #[derive(Debug)]
@@ -92,6 +97,61 @@ pub struct AwardIndex {
     bands: HashMap<(u16, usize), bool>,
     modes: HashMap<(u16, usize), bool>,
     band_modes: HashMap<(u16, usize, usize), bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VuccStatus {
+    New,
+    Unconfirmed,
+    Confirmed,
+    Unknown,
+}
+
+#[derive(Default)]
+pub struct VuccIndex {
+    grids: HashMap<(&'static str, String), bool>,
+    incomplete: HashSet<&'static str>,
+}
+
+fn vucc_band(band: &str) -> Option<&'static str> {
+    match band {
+        "6M" | "6m" => Some("6m"),
+        "2M" | "2m" => Some("2m"),
+        _ => None,
+    }
+}
+
+fn grid_square(grid: &str) -> Option<String> {
+    crate::reporter::normalize_grid(grid.get(..4)?)
+}
+
+impl VuccIndex {
+    pub fn record(&mut self, qso: &Qso) {
+        let Some(band) = vucc_band(&qso.band) else {
+            return;
+        };
+        if let Some(grid) = qso.grid.as_deref().and_then(grid_square) {
+            *self.grids.entry((band, grid)).or_default() |= qso.confirmed;
+        } else {
+            self.incomplete.insert(band);
+        }
+    }
+
+    /// None outside 6 m and 2 m. Incomplete grid data affects only its own band.
+    pub fn status(&self, band: &str, grid: Option<&str>) -> Option<VuccStatus> {
+        let band = vucc_band(band)?;
+        let Some(grid) = grid
+            .and_then(grid_square)
+            .filter(|_| !self.incomplete.contains(band))
+        else {
+            return Some(VuccStatus::Unknown);
+        };
+        Some(match self.grids.get(&(band, grid)) {
+            None => VuccStatus::New,
+            Some(false) => VuccStatus::Unconfirmed,
+            Some(true) => VuccStatus::Confirmed,
+        })
+    }
 }
 
 impl AwardStore {
