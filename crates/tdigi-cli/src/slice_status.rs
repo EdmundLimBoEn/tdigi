@@ -1,13 +1,15 @@
+use super::receiver_status::Labels;
 use std::{borrow::Cow, io::Write};
 use tdigi_core::SessionStats;
 use tdigi_core::session::{Diagnostic, ReceiveRecord, SessionEvent, SlicePhase};
 
-pub(super) fn handle(
-    event: &SessionEvent,
+pub(super) fn handle<'a>(
+    event: &'a SessionEvent,
     show_status: bool,
     multi_kiwi: bool,
+    labels: &Labels,
     mut stderr: impl Write,
-) -> Option<&ReceiveRecord> {
+) -> Option<&'a ReceiveRecord> {
     match event {
         SessionEvent::Decode(record) | SessionEvent::DecodeInEpoch { record, .. } => {
             return Some(record);
@@ -28,14 +30,14 @@ pub(super) fn handle(
             let _ = writeln!(
                 stderr,
                 "slice status: \"{}\" {}{profile} dial={} Hz epoch={} ({phase})",
-                slice_name(&state.slice, true),
+                slice_name(labels.name(&state.slice), true),
                 state.mode,
                 state.dial_hz,
                 state.rf_epoch,
             );
         }
         SessionEvent::Diagnostic(warning) => {
-            let mut warning = warning.clone();
+            let mut warning = labels.diagnostic(warning.clone());
             // Keep legacy single-source diagnostics byte-for-byte by default.
             if multi_kiwi || show_status {
                 let name = match &mut warning {
@@ -75,7 +77,12 @@ pub(super) fn label(value: &str, show_status: bool) -> Cow<'_, str> {
     }
 }
 
-pub(super) fn delivery_warnings(stats: &SessionStats, show_status: bool, mut stderr: impl Write) {
+pub(super) fn delivery_warnings(
+    stats: &SessionStats,
+    show_status: bool,
+    labels: &Labels,
+    mut stderr: impl Write,
+) {
     for (kind, drops) in [
         ("CW", &stats.cw_events_dropped),
         ("audio block", &stats.audio_blocks_dropped_by_slice),
@@ -84,7 +91,7 @@ pub(super) fn delivery_warnings(stats: &SessionStats, show_status: bool, mut std
     ] {
         for (slice, count) in drops {
             if *count > 0 {
-                let name = slice_name(slice, show_status);
+                let name = slice_name(labels.name(slice), show_status);
                 let _ = writeln!(
                     stderr,
                     "warning: dropped {count} overloaded live {kind} events on slice {name}"
@@ -94,7 +101,12 @@ pub(super) fn delivery_warnings(stats: &SessionStats, show_status: bool, mut std
     }
 }
 
-pub(super) fn summary(stats: &SessionStats, show_status: bool, mut stderr: impl Write) {
+pub(super) fn summary(
+    stats: &SessionStats,
+    show_status: bool,
+    labels: &Labels,
+    mut stderr: impl Write,
+) {
     let _ = writeln!(
         stderr,
         "SWL: decoded {} slots, dropped {}, clipped {} samples",
@@ -107,7 +119,7 @@ pub(super) fn summary(stats: &SessionStats, show_status: bool, mut stderr: impl 
             .copied()
             .unwrap_or_default();
         if *dropped > 0 || failed > 0 {
-            let name = slice_name(slice, show_status);
+            let name = slice_name(labels.name(slice), show_status);
             let _ = writeln!(
                 stderr,
                 "SWL: slice {name}: dropped {dropped} queued slots, {failed} decoder failures"
@@ -177,7 +189,7 @@ mod tests {
         });
         for enabled in [false, true] {
             let mut output = Vec::new();
-            assert!(handle(&event, enabled, true, &mut output).is_none());
+            assert!(handle(&event, enabled, true, &Labels::default(), &mut output).is_none());
             assert_eq!(
                 output,
                 b"warning: slice kiwi2-cw\\nforged (CW): continuous receiver failed: [redacted]; resetting\n"
@@ -212,8 +224,8 @@ mod tests {
         }
         stats.cw_events_dropped.insert("CW\nforged".into(), 7);
         let mut out = Vec::new();
-        delivery_warnings(&stats, true, &mut out);
-        summary(&stats, true, &mut out);
+        delivery_warnings(&stats, true, &Labels::default(), &mut out);
+        summary(&stats, true, &Labels::default(), &mut out);
         let text = String::from_utf8(out).unwrap();
         assert_eq!(text.lines().count(), 5);
         assert!(text.contains(r"7 overloaded live CW events on slice CW\nforged"));
@@ -239,13 +251,13 @@ mod tests {
             offset_hz: None,
         });
         let mut output = Vec::new();
-        assert!(handle(&event, false, true, &mut output).is_none());
+        assert!(handle(&event, false, true, &Labels::default(), &mut output).is_none());
         assert!(output.is_empty());
-        assert!(handle(&event, true, true, &mut output).is_none());
+        assert!(handle(&event, true, true, &Labels::default(), &mut output).is_none());
         assert_eq!(
             output,
             b"slice status: \"kiwi2-cw\" CW dial=7025000 Hz epoch=7 (Centre unverified)\n"
         );
-        assert!(handle(&event, true, true, &mut [][..]).is_none());
+        assert!(handle(&event, true, true, &Labels::default(), &mut [][..]).is_none());
     }
 }

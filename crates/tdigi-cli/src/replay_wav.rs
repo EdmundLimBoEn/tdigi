@@ -46,12 +46,20 @@ enum WavMode {
 }
 
 impl ReplayWav {
-    pub(super) fn session(&self, console: &Console, cancel: &Cancel) -> Result<Session> {
-        let slice = match self.mode {
+    pub(super) fn slice(&self) -> tdigi_core::config::Slice {
+        match self.mode {
             WavMode::Ft8 => DirectMode::Ft8,
             WavMode::Ft4 => DirectMode::Ft4,
         }
-        .slice(0);
+        .slice(0)
+    }
+
+    pub(super) fn session(
+        &self,
+        console: &Console,
+        cancel: &Cancel,
+        slice: tdigi_core::config::Slice,
+    ) -> Result<Session> {
         let mode = slice.mode;
         if self.decoder.disable_modes.iter().any(|m| m.matches(mode)) {
             return Err(tdigi_core::config::NoEnabledSlices.into());
@@ -83,6 +91,10 @@ impl ReplayWav {
             CentreProvenance::Verified,
             false,
         )?;
+        if self.decoder.receiver_status {
+            let receiver = super::receiver_status::Receiver::recording();
+            let _ = console.diagnostics(|out| receiver.opened(out, &source));
+        }
         diagnostic!(
             console,
             "WAV: rate={rate} Hz dial={} Hz mode={mode}",

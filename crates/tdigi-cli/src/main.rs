@@ -30,6 +30,7 @@ mod band;
 mod listen_wav;
 mod lookup_awards;
 mod plan;
+mod receiver_status;
 mod replay_wav;
 mod slice_status;
 mod spectrum;
@@ -127,6 +128,9 @@ enum M1 {
 struct DecoderOptions {
     #[command(flatten)]
     wsjtx: wsjtx::Options,
+    /// Show receiver settings and KiwiSDR connection changes on stderr
+    #[arg(long)]
+    receiver_status: bool,
     /// Show slice state changes on stderr
     #[arg(long)]
     slice_status: bool,
@@ -683,16 +687,23 @@ fn describe_audio_outputs(_: Option<&str>) -> Result<()> {
     Err("Build tdigi-cli with --features audio-output to inspect audio outputs.".into())
 }
 
-fn log_source(console: &Console, source: &Source, offset: i64, show_status: bool) -> Result<()> {
+fn log_source(
+    mut out: impl Write,
+    source: &Source,
+    offset: i64,
+    hide_details: bool,
+    show_status: bool,
+) -> Result<()> {
+    let hidden = hide_details.then_some("[redacted]");
     match source {
         Source::File { rate, freq_hz, .. } => {
-            diagnostic!(
-                console,
+            let _ = writeln!(
+                out,
                 "file: gain=n/a receiver_profile=file rate={rate} Hz rf_center={freq_hz} Hz tune=n/a offset={offset:+} Hz ppm=n/a bias_tee=n/a converter_offset=n/a invert=n/a"
             );
         }
         Source::RtlTcp { .. } => {
-            diagnostic!(console, "{}", receiver_log(&source.rtl_config()?, offset)?);
+            let _ = writeln!(out, "{}", receiver_log(&source.rtl_config()?, offset)?);
         }
         Source::Soapy {
             driver,
@@ -702,16 +713,16 @@ fn log_source(console: &Console, source: &Source, offset: i64, show_status: bool
             freq_hz,
             gain,
         } => {
-            let driver = slice_status::label(driver, show_status);
-            let serial = slice_status::label(serial, show_status);
-            diagnostic!(
-                console,
+            let driver = slice_status::label(hidden.unwrap_or(driver), show_status);
+            let serial = slice_status::label(hidden.unwrap_or(serial), show_status);
+            let _ = writeln!(
+                out,
                 "SoapySDR requested: {driver} serial={serial} RX channel={channel} gain={gain:?} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
         Source::WebSdr { rate, freq_hz, .. } => {
-            diagnostic!(
-                console,
+            let _ = writeln!(
+                out,
                 "web SDR requested: receiver=kiwi1 rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
@@ -722,18 +733,12 @@ fn log_source(console: &Console, source: &Source, offset: i64, show_status: bool
             settings,
         } => {
             if driver == "usbAudio" && !settings.0["native"].is_null() {
-                diagnostic!(
-                    console,
-                    "USB audio {rate} Hz, native CAT, offset={offset:+} Hz"
-                );
+                let _ = writeln!(out, "USB audio {rate} Hz, native CAT, offset={offset:+} Hz");
             } else if let Some(cat) = tdigi_core::radio::registry::usb_audio::cat_name(source) {
-                diagnostic!(console, "USB audio {rate} Hz, {cat}, offset={offset:+} Hz");
+                let _ = writeln!(out, "USB audio {rate} Hz, {cat}, offset={offset:+} Hz");
             } else {
-                let driver = slice_status::label(driver, show_status);
-                diagnostic!(
-                    console,
-                    "Receiver driver {driver} {rate} {freq_hz} {offset}"
-                );
+                let driver = slice_status::label(hidden.unwrap_or(driver), show_status);
+                let _ = writeln!(out, "Receiver driver {driver} {rate} {freq_hz} {offset}");
             }
         }
         Source::Ic7760 {
@@ -743,17 +748,14 @@ fn log_source(console: &Console, source: &Source, offset: i64, show_status: bool
             freq_hz,
             ..
         } => {
-            let port = slice_status::label(port, show_status);
+            let port = slice_status::label(hidden.unwrap_or(port), show_status);
             let receiver = slice_status::label(receiver, show_status);
-            diagnostic!(
-                console,
-                "IC-7760 receiver {port} {receiver} {rate} {freq_hz}"
-            );
+            let _ = writeln!(out, "IC-7760 receiver {port} {receiver} {rate} {freq_hz}");
         }
     }
     if source.is_live() {
-        diagnostic!(
-            console,
+        let _ = writeln!(
+            out,
             "warning: FT8/FT4 need the PC clock synchronized to UTC within ~1 s (enable NTP)"
         );
     }
@@ -945,12 +947,13 @@ fn describe_audio_inputs(json: bool, info: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn log_slices(console: &Console, slices: &[Slice], show_status: bool) {
+fn log_slices(console: &Console, slices: &[Slice], show_status: bool, show_receiver: bool) {
+    let labels = receiver_status::Labels::new(slices, show_receiver);
     for slice in slices {
         diagnostic!(
             console,
             "slice: {} {} offset={:+} Hz",
-            slice_status::label(&slice.name, show_status),
+            slice_status::label(labels.name(&slice.name), show_status),
             slice.mode,
             slice.offset_hz
         );
@@ -963,6 +966,7 @@ fn open_receiver(
     jt9: &Path,
     cancel: &Cancel,
     show_status: bool,
+    show_receiver: bool,
 ) -> Result<Box<dyn IqSource>> {
     let mut source = open_source(config.source.clone(), cancel)?;
     if config.apply_kiwi_rate(&mut *source, jt9, cancel)? {
@@ -971,7 +975,7 @@ fn open_receiver(
             console,
             "KiwiSDR negotiated {rate} Hz. Using RF center {center} Hz."
         );
-        log_slices(console, &config.slices, show_status);
+        log_slices(console, &config.slices, show_status, show_receiver);
     }
     Ok(source)
 }
@@ -1061,6 +1065,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
         return Err("--own-grid must be a four or six character Maidenhead locator".into());
     }
+    let show_receiver = decoder.receiver_status;
     let show_status = decoder.slice_status;
     let dx_enabled = decoder.dx_info;
     let countries = match (&decoder.cty_dat, &decoder.cty_csv) {
@@ -1092,8 +1097,10 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     let jt9 = decoder.jt9().to_owned();
     let (mut config, live, show_plan) = match command {
         M1::ReplayWav(args) => {
+            let slice = args.slice();
+            let labels = receiver_status::Labels::new(std::slice::from_ref(&slice), show_receiver);
             return run_session(
-                args.session(console, &cancel),
+                args.session(console, &cancel, slice),
                 &cancel,
                 "CAT",
                 SessionOutput {
@@ -1101,6 +1108,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
                     udp,
                     live: false,
                     show_status,
+                    labels,
                     reporting: None,
                 },
                 suffix,
@@ -1356,14 +1364,17 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     if let Some(reporting) = &reporting {
         console.defer_summary(reporting.summary());
     }
-    log_source(
-        console,
-        &config.source,
-        config.slices[0].offset_hz,
-        show_status,
-    )?;
+    console.diagnostics(|out| {
+        log_source(
+            out,
+            &config.source,
+            config.slices[0].offset_hz,
+            show_receiver,
+            show_status,
+        )
+    })?;
     if config.slices.len() > 1 {
-        log_slices(console, &config.slices, show_status);
+        log_slices(console, &config.slices, show_status, show_receiver);
     }
     if cancel.is_cancelled() {
         return Err(Cancelled.into());
@@ -1371,6 +1382,10 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
         let source = MultiKiwiSource::from_runtime(&config)?;
+        let mut labels = receiver_status::Labels::new(&[], show_receiver);
+        for (id, plan) in source.plans().iter().enumerate() {
+            labels.set_receiver(id, &plan.slices);
+        }
         let output = wsjtx::start(udp, live);
         let mut decoded = DecodeOutput::new(console);
         let result = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
@@ -1378,14 +1393,18 @@ fn receive(command: M1, console: &Console) -> Result<()> {
                 if show_status {
                     status.error = status.error.as_deref().map(slice_status::field);
                 }
-                diagnostic!(console, "{}", kiwi_status_log(&status));
+                if !status.negotiated_slices.is_empty() {
+                    labels.set_receiver(status.id, &status.negotiated_slices);
+                }
+                let _ =
+                    console.diagnostics(|out| receiver_status::kiwi(out, &status, show_receiver));
             }
             MultiKiwiEvent::ReceiverEnded { id } => output.end_receiver(id),
             MultiKiwiEvent::Session(event) => {
                 output.on_event(&event);
-                if let Some(record) =
-                    console.diagnostics(|out| slice_status::handle(&event, show_status, true, out))
-                {
+                if let Some(record) = console.diagnostics(|out| {
+                    slice_status::handle(&event, show_status, true, &labels, out)
+                }) {
                     if let tdigi_core::session::ReceiveRecord::Digital(decode) = record {
                         decoded.line(format_args!("{record:?}{}", suffix(decode)));
                     } else {
@@ -1398,11 +1417,13 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         let stats = decoded.finish(wsjtx::finish(output, result))?;
         if show_status {
             console.final_lines(|out| {
-                slice_status::delivery_warnings(&stats, true, &mut *out);
-                slice_status::summary(&stats, true, out);
+                slice_status::delivery_warnings(&stats, true, &labels, &mut *out);
+                slice_status::summary(&stats, true, &labels, out);
             });
-        } else {
-            diagnostic!(console, "{stats:?}");
+        }
+        if show_receiver || !show_status {
+            let _ = console
+                .diagnostics(|out| receiver_status::multi_summary(out, &stats, show_receiver));
         }
         return Ok(());
     }
@@ -1412,28 +1433,39 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         tdigi_core::radio::registry::usb_audio::cat_name(&config.source).unwrap_or("CAT")
     };
     let requested_center = config.source.rate_and_center().1;
-    let session =
-        open_receiver(console, &mut config, &jt9, &cancel, show_status).and_then(|source| {
-            if source.tracks_dial() {
-                diagnostic!(
-                    console,
-                    "{cat}: {} Hz {}",
-                    source.info().rf_center_hz,
-                    if source.lower_sideband() {
-                        "LSB"
-                    } else {
-                        "USB"
-                    }
-                );
-            }
-            if cancel.is_cancelled() {
-                return Err(Cancelled.into());
-            }
-            if let Some(reporting) = &reporting {
-                reporting.start(source.as_ref(), requested_center, &cancel)?;
-            }
-            Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)
-        });
+    let session = open_receiver(
+        console,
+        &mut config,
+        &jt9,
+        &cancel,
+        show_status,
+        show_receiver,
+    )
+    .and_then(|source| {
+        if show_receiver {
+            let receiver = receiver_status::Receiver::new(&config.source);
+            let _ = console.diagnostics(|out| receiver.opened(out, &*source));
+        }
+        if source.tracks_dial() {
+            diagnostic!(
+                console,
+                "{cat}: {} Hz {}",
+                source.info().rf_center_hz,
+                if source.lower_sideband() {
+                    "LSB"
+                } else {
+                    "USB"
+                }
+            );
+        }
+        if cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
+        if let Some(reporting) = &reporting {
+            reporting.start(source.as_ref(), requested_center, &cancel)?;
+        }
+        Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)
+    });
     run_session(
         session,
         &cancel,
@@ -1442,6 +1474,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
             console,
             udp,
             live,
+            labels: receiver_status::Labels::new(&config.slices, show_receiver),
             show_status,
             reporting,
         },
@@ -1454,6 +1487,7 @@ struct SessionOutput<'a> {
     udp: Option<tdigi_core::wsjt_udp::broadcast::Config>,
     live: bool,
     show_status: bool,
+    labels: receiver_status::Labels,
     reporting: Option<psk_reporter::Reporting>,
 }
 
@@ -1469,6 +1503,7 @@ fn run_session(
         udp,
         live,
         show_status,
+        labels,
         reporting,
     } = output;
     let stats = match session {
@@ -1484,9 +1519,9 @@ fn run_session(
                 if let SessionEvent::BandRetuned(outcome) = event {
                     diagnostic!(console, "{cat}: {} Hz", outcome.info.rf_center_hz);
                 }
-                if let Some(record) =
-                    console.diagnostics(|out| slice_status::handle(event, show_status, false, out))
-                {
+                if let Some(record) = console.diagnostics(|out| {
+                    slice_status::handle(event, show_status, false, &labels, out)
+                }) {
                     match record {
                         tdigi_core::session::ReceiveRecord::Digital(decode) => {
                             if decode.js8.as_ref().is_some_and(|message| !message.complete) {
@@ -1494,9 +1529,9 @@ fn run_session(
                                     console,
                                     "Incomplete JS8 message on {} at {} ({} Hz).",
                                     if show_status {
-                                        slice_status::field(&decode.slice)
+                                        slice_status::field(labels.name(&decode.slice))
                                     } else {
-                                        decode.slice.escape_debug().to_string()
+                                        labels.name(&decode.slice).escape_debug().to_string()
                                     },
                                     decode.slot_utc,
                                     decode.df_hz
@@ -1539,21 +1574,43 @@ fn run_session(
             let observed = progress.snapshot();
             let result = decoded.finish(wsjtx::finish(output, result));
             console.final_lines(|out| {
-                slice_status::delivery_warnings(&observed, show_status, &mut *out);
+                slice_status::delivery_warnings(&observed, show_status, &labels, &mut *out);
                 if show_status && result.is_err() {
-                    slice_status::summary(&observed, true, out);
+                    slice_status::summary(&observed, true, &labels, out);
                 }
             });
             result?
         }
     };
-    console.final_lines(|out| slice_status::summary(&stats, show_status, out));
+    console.final_lines(|out| slice_status::summary(&stats, show_status, &labels, out));
     Ok(())
 }
 
 fn main() -> std::io::Result<ExitCode> {
-    let cli = Cli::parse();
-    let show_status = matches!(&cli.command, Command::M1 {command} if command.decoder_options().is_some_and(|options| options.slice_status));
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        // Clap can echo the offending value, even if it appeared before the flag.
+        Err(error)
+            if error.use_stderr()
+                && std::env::args_os().skip(1).any(|arg| {
+                    arg == "--receiver-status"
+                        || arg.as_encoded_bytes().starts_with(b"--receiver-status=")
+                }) =>
+        {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "tdigi: Invalid arguments. Use --help to check the options."
+            );
+            return Ok(ExitCode::from(2));
+        }
+        Err(error) => error.exit(),
+    };
+    let options = match &cli.command {
+        Command::M1 { command } => command.decoder_options(),
+        _ => None,
+    };
+    let show_status = options.is_some_and(|options| options.slice_status);
+    let show_receiver = options.is_some_and(|options| options.receiver_status);
     let receiving = matches!(
         cli.command,
         Command::M1 {
@@ -1565,10 +1622,16 @@ fn main() -> std::io::Result<ExitCode> {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if receiving && error.is::<Cancelled>() => ExitCode::SUCCESS,
         Err(error) => {
-            console.final_message(format_args!(
-                "tdigi: {}",
-                slice_status::label(&error.to_string(), show_status)
-            ));
+            if show_receiver {
+                console.final_lines(|out| {
+                    let _ = receiver_status::error(out, &error, true);
+                });
+            } else {
+                console.final_message(format_args!(
+                    "tdigi: {}",
+                    slice_status::label(&error.to_string(), show_status)
+                ));
+            }
             ExitCode::FAILURE
         }
     };
