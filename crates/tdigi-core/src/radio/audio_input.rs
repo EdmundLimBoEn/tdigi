@@ -22,19 +22,29 @@ use std::{
 const CHANNEL_ERROR: &str = "Invalid audio channel. Choose a channel on this input.";
 const CAPTURE_ERROR: &str = "Audio capture failed. Check the input and permissions.";
 
+fn input_host() -> Result<cpal::Host> {
+    // CPAL's default_host() panics on a broken ALSA configuration.
+    match cpal::ALL_HOSTS {
+        [id] => Ok(cpal::host_from_id(*id)?),
+        _ => Ok(cpal::default_host()),
+    }
+}
+
 pub fn devices() -> Vec<(String, String)> {
-    cpal::default_host()
-        .input_devices()
-        .ok()
-        .into_iter()
-        .flatten()
+    try_devices().unwrap_or_default()
+}
+
+/// Distinguish a failed host scan from a successful scan with no inputs.
+pub fn try_devices() -> Result<Vec<(String, String)>> {
+    Ok(input_host()?
+        .input_devices()?
         .filter_map(|device| {
             Some((
                 device.id().ok()?.to_string(),
                 device.description().ok()?.name().to_owned(),
             ))
         })
-        .collect()
+        .collect())
 }
 
 pub fn input_info(device_id: &str) -> Result<(u32, usize)> {
@@ -43,12 +53,46 @@ pub fn input_info(device_id: &str) -> Result<(u32, usize)> {
     Ok((config.sample_rate(), usize::from(config.channels())))
 }
 
+fn alsa_alias(id: &cpal::DeviceId) -> Option<cpal::DeviceId> {
+    let (pcm, args) = id.id().split_once(':')?;
+    let (card, device) = args.split_once(',')?;
+    // Other plugins may take DEV first. ALSA can default to a nonzero device
+    // and read padded numbers as octal, so require an explicit decimal DEV.
+    if id.host().name() != "ALSA"
+        || !matches!(pcm, "hw" | "plughw")
+        || card.is_empty()
+        || card != card.trim()
+        || card.contains('=')
+        || device.parse::<u32>().ok()?.to_string() != device
+    {
+        return None;
+    }
+    Some(cpal::DeviceId::new(
+        id.host(),
+        format!("{pcm}:CARD={card},DEV={device}"),
+    ))
+}
+
 fn input_device(device_id: &str) -> Result<cpal::Device> {
-    let host = cpal::default_host();
+    let host = input_host()?;
     let device = if device_id == "default" {
         host.default_input_device()
     } else {
-        host.device_by_id(&device_id.parse()?)
+        let mut id = device_id.parse::<cpal::DeviceId>()?;
+        // CPAL's device_by_id can rewrite even a listed ALSA ID. An exact
+        // output-only hint must block aliasing, but a later input hint may share its ID.
+        let devices: Vec<_> = host
+            .devices()?
+            .filter_map(|device| Some((device.id().ok()?, device)))
+            .collect();
+        if !devices.iter().any(|(key, _)| *key == id)
+            && let Some(alias) = alsa_alias(&id)
+        {
+            id = alias;
+        }
+        devices
+            .into_iter()
+            .find_map(|(key, device)| (key == id && device.supports_input()).then_some(device))
     };
     device.ok_or_else(|| "Audio input missing. Select an available input.".into())
 }

@@ -14,6 +14,7 @@ tdigi-core = { path = "../tdigi-core", features = ["audio-input"] }
 clap = { version = "4.6", features = ["derive"] }
 time.workspace = true
 ctrlc = "3"
+serde_json = "1"
 
 [features]
 soapy = ["tdigi-core/soapy"]

@@ -1,5 +1,15 @@
 # New or changed user-facing strings
 
+## CLI audio input discovery
+
+| Key | Placeholder | Context |
+| --- | --- | --- |
+| `cli.list_audio_inputs` | List audio input IDs and names as JSON, then exit | Help for `audio-inputs --json`. |
+| `cli.audio_input_info` | Show the default sample rate and channel count for one input as JSON, then exit | Help for `audio-inputs --info <ID>`. |
+| `cli.audio_input_fields` | `audio_device`, `name`, `rate`, `channels`, `default` | JSON fields and the system default input ID. |
+| `cli.audio_input_scan` | Could not list audio inputs: {error} | Audio backend failed to enumerate devices. |
+| `cli.audio_input_inspect` | Could not inspect audio input: {error} | Audio backend could not open the selected input or report its format. |
+
 ## Windows receiver scan
 
 When the native runtime is missing or incompatible, show “TDIGI could not load SoapySDR 0.8. Repair the Windows installation or set SOAPY_SDR_ROOT to a compatible 64-bit installation and restart TDIGI.”

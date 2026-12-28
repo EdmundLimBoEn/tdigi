@@ -28,7 +28,14 @@ enum Command {
     #[command(long_flag = "soapy-diagnostics")]
     SoapyDiagnostics,
     /// List CPAL capture device IDs and names.
-    AudioInputs,
+    AudioInputs {
+        /// List audio input IDs and names as JSON, then exit
+        #[arg(long, conflicts_with = "info")]
+        json: bool,
+        /// Show the default sample rate and channel count for one input as JSON, then exit
+        #[arg(long, value_name = "ID")]
+        info: Option<String>,
+    },
     /// Send one scheduled FT8 or FT4 message using a trusted OpenHPSDR station profile
     OpenhpsdrTx {
         #[arg(long)]
@@ -570,53 +577,77 @@ fn openhpsdr_tx(
     })
 }
 
+fn describe_audio_inputs(json: bool, info: Option<&str>) -> Result<()> {
+    use serde_json::json;
+    use std::io::Write;
+    use tdigi_core::radio::audio_input;
+
+    let mut out = std::io::stdout().lock();
+    let result = if let Some(id) = info {
+        let (rate, channels) = audio_input::input_info(id)
+            .map_err(|error| format!("Could not inspect audio input: {error}"))?;
+        json!({"audio_device": id, "rate": rate, "channels": channels})
+    } else {
+        // Probing every device's configuration can open unrelated ALSA inputs.
+        let inputs = audio_input::try_devices()
+            .map_err(|error| format!("Could not list audio inputs: {error}"))?;
+        if !json {
+            for (id, name) in inputs {
+                writeln!(out, "{id}\t{name}")?;
+            }
+            return Ok(());
+        }
+        inputs
+            .into_iter()
+            .map(|(id, name)| json!({"audio_device": id, "name": name}))
+            .collect()
+    };
+    serde_json::to_writer(&mut out, &result)?;
+    writeln!(out)?;
+    Ok(())
+}
+
 fn run(cli: Cli) -> Result<()> {
-    if let Command::OpenhpsdrTx {
-        settings,
-        message,
-        jt9,
-        ft4,
-        arm,
-    } = cli.command
-    {
-        if !arm {
-            return Err("Confirm operating privileges with --arm.".into());
+    let command = match cli.command {
+        Command::OpenhpsdrTx {
+            settings,
+            message,
+            jt9,
+            ft4,
+            arm,
+        } => {
+            if !arm {
+                return Err("Confirm operating privileges with --arm.".into());
+            }
+            return openhpsdr_tx(
+                &settings,
+                &message,
+                &jt9,
+                if ft4 { Mode::Ft4 } else { Mode::Ft8 },
+            );
         }
-        return openhpsdr_tx(
-            &settings,
-            &message,
-            &jt9,
-            if ft4 { Mode::Ft4 } else { Mode::Ft8 },
-        );
-    }
-    if matches!(cli.command, Command::SmartsdrDiscover) {
-        for (model, address) in
-            tdigi_core::radio::smartsdr::discover(std::time::Duration::from_secs(5))?
-        {
-            println!("{model}\t{address}");
+        Command::SmartsdrDiscover => {
+            for (model, address) in
+                tdigi_core::radio::smartsdr::discover(std::time::Duration::from_secs(5))?
+            {
+                println!("{model}\t{address}");
+            }
+            return Ok(());
         }
-        return Ok(());
-    }
-    #[cfg(feature = "soapy")]
-    if matches!(cli.command, Command::SoapyDiagnostics) {
-        let report = tdigi_core::source::soapy::diagnostics();
-        print!("{}", report.render());
-        return if report.healthy() {
-            Ok(())
-        } else {
-            Err("SoapySDR diagnostics failed".into())
-        };
-    }
-    let cli = match cli.command {
+        #[cfg(feature = "soapy")]
+        Command::SoapyDiagnostics => {
+            let report = tdigi_core::source::soapy::diagnostics();
+            print!("{}", report.render());
+            return if report.healthy() {
+                Ok(())
+            } else {
+                Err("SoapySDR diagnostics failed".into())
+            };
+        }
         Command::TciCat(args) => return args.run(),
         Command::TciSend(args) => return args.run(),
-        command => Cli { command },
-    };
-    let Command::M1 { command } = cli.command else {
-        for (id, name) in tdigi_core::radio::audio_input::devices() {
-            println!("{id}\t{name}");
-        }
-        return Ok(());
+        Command::AudioInputs { json, info } => return describe_audio_inputs(json, info.as_deref()),
+        Command::M1 { command } => command,
     };
     let (disabled, dx_enabled, own_grid) = match &command {
         M1::Replay(args) => (
