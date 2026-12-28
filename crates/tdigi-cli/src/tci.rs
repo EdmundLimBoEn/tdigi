@@ -1,5 +1,6 @@
 use clap::Args;
 use std::{
+    io::{self, Write},
     net::SocketAddr,
     path::PathBuf,
     sync::Arc,
@@ -46,7 +47,8 @@ impl Cat {
         }
         let rig = client.state()?;
         let state = client.snapshot();
-        println!(
+        writeln!(
+            io::stdout().lock(),
             "TCI {} {} DDS {} VFO A {} Hz {} split={} PTT={}",
             state.protocol.as_deref().unwrap_or("unknown"),
             state.device.as_deref().unwrap_or("unknown"),
@@ -57,7 +59,7 @@ impl Cat {
             rig.mode,
             rig.split,
             rig.ptt.unwrap_or_default()
-        );
+        )?;
         Ok(())
     }
 }
@@ -118,7 +120,7 @@ impl Send {
         ctrlc::set_handler(move || {
             interrupt.cancel();
             if stop.stop().is_err() {
-                eprintln!("Check PTT on the radio.");
+                let _ = writeln!(io::stderr().lock(), "Check PTT on the radio.");
             }
         })?;
         let mode = if self.mode == "ft8" {
@@ -138,7 +140,10 @@ impl Send {
             TransmitParity::Odd => Parity::Odd,
         };
         let schedule = schedule_slot(mode, parity, OffsetDateTime::now_utc(), Instant::now())?;
-        eprintln!("TCI transmission scheduled. Press Ctrl+C to stop.");
+        let _ = writeln!(
+            io::stderr().lock(),
+            "TCI transmission scheduled. Press Ctrl+C to stop."
+        );
         let result = controller.transmit(&mut radio.output(), &samples, schedule.audio_start);
         controller.stop()?;
         result
@@ -147,9 +152,9 @@ impl Send {
 
 #[cfg(test)]
 mod tests {
+    use crate::output::Console;
     use crate::{Cli, Command, receive, run};
     use clap::Parser;
-    use tdigi_core::Cancel;
 
     #[test]
     fn tci_rejects_mixed_sources_invalid_audio_and_unarmed_send() {
@@ -177,9 +182,10 @@ mod tests {
         ] {
             let cli = Cli::try_parse_from(std::iter::once("tdigi").chain(args.split_whitespace()))
                 .unwrap();
+            let console = Console::new().unwrap();
             let error = match cli.command {
-                Command::M1 { command } => receive(command, Cancel::new()),
-                _ => run(cli),
+                Command::M1 { command } => receive(command, &console),
+                _ => run(cli, &console),
             }
             .unwrap_err()
             .to_string();

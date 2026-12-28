@@ -1,6 +1,11 @@
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
+mod output;
+
 mod tci;
 mod wsjtx;
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use output::{Console, DecodeOutput, diagnostic};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -634,15 +639,16 @@ fn describe_audio_outputs(_: Option<&str>) -> Result<()> {
     Err("Build tdigi-cli with --features audio-output to inspect audio outputs.".into())
 }
 
-fn log_source(source: &Source, offset: i64) -> Result<()> {
+fn log_source(console: &Console, source: &Source, offset: i64) -> Result<()> {
     match source {
         Source::File { rate, freq_hz, .. } => {
-            eprintln!(
+            diagnostic!(
+                console,
                 "file: gain=n/a receiver_profile=file rate={rate} Hz rf_center={freq_hz} Hz tune=n/a offset={offset:+} Hz ppm=n/a bias_tee=n/a converter_offset=n/a invert=n/a"
             );
         }
         Source::RtlTcp { .. } => {
-            eprintln!("{}", receiver_log(&source.rtl_config()?, offset)?);
+            diagnostic!(console, "{}", receiver_log(&source.rtl_config()?, offset)?);
         }
         Source::Soapy {
             driver,
@@ -652,14 +658,16 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
             freq_hz,
             gain,
         } => {
-            eprintln!(
+            diagnostic!(
+                console,
                 "SoapySDR requested: {driver} serial={serial} RX channel={channel} gain={gain:?} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
         Source::WebSdr {
             url, rate, freq_hz, ..
         } => {
-            eprintln!(
+            diagnostic!(
+                console,
                 "web SDR requested: url={url} rate={rate} Hz rf_center={freq_hz} Hz offset={offset:+} Hz"
             );
         }
@@ -670,11 +678,17 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
             settings,
         } => {
             if driver == "usbAudio" && !settings.0["native"].is_null() {
-                eprintln!("USB audio {rate} Hz, native CAT, offset={offset:+} Hz");
+                diagnostic!(
+                    console,
+                    "USB audio {rate} Hz, native CAT, offset={offset:+} Hz"
+                );
             } else if let Some(cat) = tdigi_core::radio::registry::usb_audio::cat_name(source) {
-                eprintln!("USB audio {rate} Hz, {cat}, offset={offset:+} Hz");
+                diagnostic!(console, "USB audio {rate} Hz, {cat}, offset={offset:+} Hz");
             } else {
-                eprintln!("Receiver driver {driver} {rate} {freq_hz} {offset}");
+                diagnostic!(
+                    console,
+                    "Receiver driver {driver} {rate} {freq_hz} {offset}"
+                );
             }
         }
         Source::Ic7760 {
@@ -684,11 +698,15 @@ fn log_source(source: &Source, offset: i64) -> Result<()> {
             freq_hz,
             ..
         } => {
-            eprintln!("IC-7760 receiver {port} {receiver} {rate} {freq_hz}");
+            diagnostic!(
+                console,
+                "IC-7760 receiver {port} {receiver} {rate} {freq_hz}"
+            );
         }
     }
     if source.is_live() {
-        eprintln!(
+        diagnostic!(
+            console,
             "warning: FT8/FT4 need the PC clock synchronized to UTC within ~1 s (enable NTP)"
         );
     }
@@ -880,26 +898,37 @@ fn describe_audio_inputs(json: bool, info: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn log_slices(slices: &[Slice]) {
+fn log_slices(console: &Console, slices: &[Slice]) {
     for slice in slices {
-        eprintln!(
+        diagnostic!(
+            console,
             "slice: {} {} offset={:+} Hz",
-            slice.name, slice.mode, slice.offset_hz
+            slice.name,
+            slice.mode,
+            slice.offset_hz
         );
     }
 }
 
-fn open_receiver(config: &mut Config, jt9: &Path, cancel: &Cancel) -> Result<Box<dyn IqSource>> {
+fn open_receiver(
+    console: &Console,
+    config: &mut Config,
+    jt9: &Path,
+    cancel: &Cancel,
+) -> Result<Box<dyn IqSource>> {
     let mut source = open_source(config.source.clone(), cancel)?;
     if config.apply_kiwi_rate(&mut *source, jt9, cancel)? {
         let (rate, center) = config.source.rate_and_center();
-        eprintln!("KiwiSDR negotiated {rate} Hz. Using RF center {center} Hz.");
-        log_slices(&config.slices);
+        diagnostic!(
+            console,
+            "KiwiSDR negotiated {rate} Hz. Using RF center {center} Hz."
+        );
+        log_slices(console, &config.slices);
     }
     Ok(source)
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli, console: &Console) -> Result<()> {
     let command = match cli.command {
         Command::OpenhpsdrTx {
             settings,
@@ -922,14 +951,14 @@ fn run(cli: Cli) -> Result<()> {
             for (model, address) in
                 tdigi_core::radio::smartsdr::discover(std::time::Duration::from_secs(5))?
             {
-                println!("{model}\t{address}");
+                writeln!(std::io::stdout().lock(), "{model}\t{address}")?;
             }
             return Ok(());
         }
         #[cfg(feature = "soapy")]
         Command::SoapyDiagnostics => {
             let report = tdigi_core::source::soapy::diagnostics();
-            print!("{}", report.render());
+            write!(std::io::stdout().lock(), "{}", report.render())?;
             return if report.healthy() {
                 Ok(())
             } else {
@@ -948,17 +977,16 @@ fn run(cli: Cli) -> Result<()> {
         Command::M1 { command } => command,
     };
     // A saved KiwiSDR preset can qualify the JS8 helpers during loading.
-    let cancel = Cancel::new();
     if matches!(&command, M1::Replay(_) | M1::ReplayWav(_))
         || matches!(&command, M1::Live(args) if !args.list_serial_ports && !args.list_bands)
     {
-        let interrupt = cancel.clone();
-        ctrlc::set_handler(move || interrupt.cancel())?;
+        console.install_interrupt_handler()?;
     }
-    receive(command, cancel)
+    receive(command, console)
 }
 
-fn receive(command: M1, cancel: Cancel) -> Result<()> {
+fn receive(command: M1, console: &Console) -> Result<()> {
+    let cancel = console.session_cancel();
     let decoder = match &command {
         M1::CheckJt9 { jt9 } => {
             let path = run_interruptible(|cancel| {
@@ -1014,7 +1042,15 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     let jt9 = decoder.jt9().to_owned();
     let (mut config, live, show_plan) = match command {
         M1::ReplayWav(args) => {
-            return run_session(args.session(&cancel), &cancel, "CAT", udp, false, suffix);
+            return run_session(
+                console,
+                args.session(console, &cancel),
+                &cancel,
+                "CAT",
+                udp,
+                false,
+                suffix,
+            );
         }
         M1::Replay(args) => {
             let common = args.common;
@@ -1255,34 +1291,42 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     if show_plan {
         return plan::print(&config);
     }
-    log_source(&config.source, config.slices[0].offset_hz)?;
+    log_source(console, &config.source, config.slices[0].offset_hz)?;
     if config.slices.len() > 1 {
-        log_slices(&config.slices);
+        log_slices(console, &config.slices);
+    }
+    if cancel.is_cancelled() {
+        return Err(Cancelled.into());
     }
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
         let source = MultiKiwiSource::from_runtime(&config)?;
         let output = wsjtx::start(udp, live);
+        let mut decoded = DecodeOutput::new(console);
         let result = source.run(&cancel, 1, &jt9, config.depth, |event| match event {
-            MultiKiwiEvent::Status(status) => eprintln!(
+            MultiKiwiEvent::Status(status) => diagnostic!(
+                console,
                 "{} {} Hz: {:?} {:?}",
-                status.receiver, status.center_hz, status.phase, status.error
+                status.receiver,
+                status.center_hz,
+                status.phase,
+                status.error
             ),
             MultiKiwiEvent::ReceiverEnded { id } => output.end_receiver(id),
             MultiKiwiEvent::Session(event) => {
                 output.on_event(&event);
                 if let tdigi_core::session::SessionEvent::DecodeInEpoch { record, .. } = *event {
                     if let tdigi_core::session::ReceiveRecord::Digital(decode) = &record {
-                        println!("{record:?}{}", suffix(decode));
+                        decoded.line(format_args!("{record:?}{}", suffix(decode)));
                     } else {
-                        println!("{record:?}");
+                        decoded.line(format_args!("{record:?}"));
                     }
                 }
             }
             _ => {}
         });
-        let stats = wsjtx::finish(output, result)?;
-        eprintln!("{stats:?}");
+        let stats = decoded.finish(wsjtx::finish(output, result))?;
+        diagnostic!(console, "{stats:?}");
         return Ok(());
     }
     let cat = if matches!(&config.source, Source::Driver{driver,..} if driver=="tci") {
@@ -1290,9 +1334,10 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
     } else {
         tdigi_core::radio::registry::usb_audio::cat_name(&config.source).unwrap_or("CAT")
     };
-    let session = open_receiver(&mut config, &jt9, &cancel).and_then(|source| {
+    let session = open_receiver(console, &mut config, &jt9, &cancel).and_then(|source| {
         if source.tracks_dial() {
-            eprintln!(
+            diagnostic!(
+                console,
                 "{cat}: {} Hz {}",
                 source.info().rf_center_hz,
                 if source.lower_sideband() {
@@ -1302,12 +1347,16 @@ fn receive(command: M1, cancel: Cancel) -> Result<()> {
                 }
             );
         }
+        if cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
         Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)
     });
-    run_session(session, &cancel, cat, udp, live, suffix)
+    run_session(console, session, &cancel, cat, udp, live, suffix)
 }
 
 fn run_session(
+    console: &Console,
     session: Result<Session>,
     cancel: &Cancel,
     cat: &str,
@@ -1319,6 +1368,7 @@ fn run_session(
         Err(error) if error.is::<Cancelled>() => SessionStats::default(),
         Err(error) => return Err(error),
         Ok(session) => {
+            let mut decoded = DecodeOutput::new(console);
             let progress = session.progress();
             use tdigi_core::session::SessionEvent;
             let output = wsjtx::start(udp, live);
@@ -1328,48 +1378,53 @@ fn run_session(
                     output.on_event(&event);
                     match event {
                         SessionEvent::BandRetuned(outcome) => {
-                            eprintln!("{cat}: {} Hz", outcome.info.rf_center_hz)
+                            diagnostic!(console, "{cat}: {} Hz", outcome.info.rf_center_hz)
                         }
-                        SessionEvent::Diagnostic(diagnostic) => eprintln!("warning: {diagnostic}"),
+                        SessionEvent::Diagnostic(diagnostic) => {
+                            diagnostic!(console, "warning: {diagnostic}")
+                        }
                         SessionEvent::Decode(record)
                         | SessionEvent::DecodeInEpoch { record, .. } => match record {
                             tdigi_core::session::ReceiveRecord::Digital(decode) => {
                                 if decode.js8.as_ref().is_some_and(|message| !message.complete) {
-                                    use std::io::Write;
-                                    let _ = writeln!(
-                                        std::io::stderr().lock(),
+                                    diagnostic!(
+                                        console,
                                         "Incomplete JS8 message on {} at {} ({} Hz).",
                                         decode.slice.escape_debug(),
                                         decode.slot_utc,
                                         decode.df_hz
                                     );
                                 }
-                                println!("{decode}{}", suffix(&decode));
+                                decoded.line(format_args!("{decode}{}", suffix(&decode)));
                             }
-                            tdigi_core::session::ReceiveRecord::Text(record) => println!(
-                                "{} {} {} {} {} Hz {}",
-                                record.event.utc,
-                                record.mode,
-                                record.slice,
-                                record.dial_hz,
-                                i64::from(record.event.audio_hz)
-                                    * if record.lower_sideband { -1 } else { 1 },
-                                record.event.text
-                            ),
-                            tdigi_core::session::ReceiveRecord::Cw(record) => println!(
-                                "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
-                                record.event.utc,
-                                record.slice,
-                                record.dial_hz,
-                                if record.lower_sideband {
-                                    -record.event.tone_hz
-                                } else {
-                                    record.event.tone_hz
-                                },
-                                record.event.wpm,
-                                record.event.confidence,
-                                record.event.text
-                            ),
+                            tdigi_core::session::ReceiveRecord::Text(record) => {
+                                decoded.line(format_args!(
+                                    "{} {} {} {} {} Hz {}",
+                                    record.event.utc,
+                                    record.mode,
+                                    record.slice,
+                                    record.dial_hz,
+                                    i64::from(record.event.audio_hz)
+                                        * if record.lower_sideband { -1 } else { 1 },
+                                    record.event.text
+                                ))
+                            }
+                            tdigi_core::session::ReceiveRecord::Cw(record) => {
+                                decoded.line(format_args!(
+                                    "{} CW {} {} {:.0} Hz {:.1} WPM {:.2} {}",
+                                    record.event.utc,
+                                    record.slice,
+                                    record.dial_hz,
+                                    if record.lower_sideband {
+                                        -record.event.tone_hz
+                                    } else {
+                                        record.event.tone_hz
+                                    },
+                                    record.event.wpm,
+                                    record.event.confidence,
+                                    record.event.text
+                                ))
+                            }
                         },
                         _ => {}
                     }
@@ -1385,23 +1440,28 @@ fn run_session(
             ] {
                 for (slice, count) in drops {
                     if count > 0 {
-                        eprintln!(
+                        diagnostic!(
+                            console,
                             "warning: dropped {count} overloaded live {kind} events on slice {slice}"
                         );
                     }
                 }
             }
-            wsjtx::finish(output, result)?
+            decoded.finish(wsjtx::finish(output, result))?
         }
     };
-    eprintln!(
+    diagnostic!(
+        console,
         "SWL: decoded {} slots, dropped {}, clipped {} samples",
-        stats.slots_decoded, stats.slots_dropped, stats.clipped_samples
+        stats.slots_decoded,
+        stats.slots_dropped,
+        stats.clipped_samples
     );
     for (slice, dropped) in &stats.slots_dropped_by_slice {
         let failed = stats.slots_failed_by_slice[slice];
         if *dropped > 0 || failed > 0 {
-            eprintln!(
+            diagnostic!(
+                console,
                 "SWL: slice {slice}: dropped {dropped} queued slots, {failed} decoder failures"
             );
         }
@@ -1409,15 +1469,23 @@ fn run_session(
     Ok(())
 }
 
-fn main() -> ExitCode {
-    match run(Cli::parse()) {
+fn main() -> std::io::Result<ExitCode> {
+    let cli = Cli::parse();
+    let receiving = matches!(
+        cli.command,
+        Command::M1 {
+            command: M1::Live(_) | M1::Replay(_) | M1::ReplayWav(_)
+        }
+    );
+    let console = Console::new()?;
+    Ok(match run(cli, &console) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) if error.is::<Cancelled>() => ExitCode::SUCCESS,
+        Err(error) if receiving && error.is::<Cancelled>() => ExitCode::SUCCESS,
         Err(error) => {
-            let _ = writeln!(std::io::stderr().lock(), "tdigi: {error}");
+            diagnostic!(console, "tdigi: {error}");
             ExitCode::FAILURE
         }
-    }
+    })
 }
 
 #[cfg(test)]
@@ -1595,7 +1663,9 @@ mod tests {
             let Command::M1 { command } = parse(flags).command else {
                 unreachable!()
             };
-            let error = receive(command, Cancel::new()).unwrap_err().to_string();
+            let error = receive(command, &Console::new().unwrap())
+                .unwrap_err()
+                .to_string();
             assert!(error.contains(message), "{error}");
         }
     }
@@ -1660,7 +1730,7 @@ mod tests {
         else {
             unreachable!()
         };
-        let err = receive(command, Cancel::new()).unwrap_err();
+        let err = receive(command, &Console::new().unwrap()).unwrap_err();
         assert!(err.to_string().contains("KX3"), "{err}");
     }
 

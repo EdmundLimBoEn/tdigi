@@ -1,4 +1,7 @@
-use super::{DecoderOptions, DirectMode};
+use super::{
+    DecoderOptions, DirectMode,
+    output::{Console, diagnostic},
+};
 use clap::{Args, ValueEnum};
 use hound::{SampleFormat, WavReader};
 use std::{
@@ -43,7 +46,7 @@ enum WavMode {
 }
 
 impl ReplayWav {
-    pub(super) fn session(&self, cancel: &Cancel) -> Result<Session> {
+    pub(super) fn session(&self, console: &Console, cancel: &Cancel) -> Result<Session> {
         let slice = match self.mode {
             WavMode::Ft8 => DirectMode::Ft8,
             WavMode::Ft4 => DirectMode::Ft4,
@@ -80,7 +83,14 @@ impl ReplayWav {
             CentreProvenance::Verified,
             false,
         )?;
-        eprintln!("WAV: rate={rate} Hz dial={} Hz mode={mode}", self.dial_hz);
+        diagnostic!(
+            console,
+            "WAV: rate={rate} Hz dial={} Hz mode={mode}",
+            self.dial_hz
+        );
+        if cancel.is_cancelled() {
+            return Err(Cancelled.into());
+        }
         Session::new_multi_cancellable(
             Box::new(source),
             &[slice],

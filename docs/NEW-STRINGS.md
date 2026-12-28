@@ -1129,6 +1129,7 @@ Working English placeholders for the new advanced settings, decode headings, too
 | `cli.disable_mode_missing` | `a value is required for '--disable-mode <MODE>' but none was supplied` | Missing mode name. |
 | `cli.no_slices` | No enabled decoder slices remain | CLI error after `--disable-mode` removes all slices. |
 | `cli.js8_partial` | Incomplete JS8 message on {slice} at {utc} ({audio_hz} Hz). | Single-receiver CLI warning on stderr. |
+| `crates/tdigi-cli/src/output.rs` | Could not write decoded output: {error} | CLI output failed, for example when the destination fills up. |
 | `cli.own_grid_invalid` | --own-grid must be a four or six character Maidenhead locator | CLI grid validation. |
 | `cli.depth` | `--depth <DEPTH>` | CLI option on replay and live. |
 | `cli.depth_help` | Set FT8/FT4 decode depth for this run only (fast, normal, or deep) | CLI help on replay and live. |
