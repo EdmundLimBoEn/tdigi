@@ -7,6 +7,11 @@ relative to their original configuration. A trusted legacy desktop decoder
 fallback path is preserved; arbitrary imported settings cannot grant fallback
 execution. CLI reads do not write the profile.
 
+Reload Settings also reads the legacy receiver until the first YAML save.
+If the active profile disappears, Reload keeps the current receiver and
+reports an error. Restore the file before trying again. Once this instance
+has loaded or saved YAML, it will no longer fall back to the older JSON.
+
 The document contains station identity, region, source, one receive plan
 (explicit slices or a band), working-frequency overrides, decode depth, listening
 output, highlighting rules and reporting consent. A band plan resolves only
@@ -19,6 +24,10 @@ Its band plan uses only enabled working frequencies on that exact dial.
 For example, selecting the radio at 14.074 MHz on the default 20 m plan
 receives FT8. Tune to 14.080 MHz and select the source again to receive
 FT4. Explicit audio slices still require zero offset.
+
+Write switches as YAML booleans, for example `enabled: false`. Older
+versions also accepted quoted text for some switches. If a hand-edited
+profile fails to load, remove the quotes around `true` or `false`.
 
 The public PSK Reporter option is off by default. It requires a saved station
 callsign, Maidenhead locator and explicit opt-in; the confirmation is bound to
@@ -56,7 +65,7 @@ follow TDIGI live. It is off by default and imported files cannot turn it on.
 | `reporting.wsjtx_udp.enabled` | `false` | |
 | `host` | `127.0.0.1` | Numeric IPv4/IPv6 unicast, or an IPv4 multicast group such as `224.0.0.1` or `239.255.0.1`. No DNS lookups. |
 | `port` | `2237` | |
-| `client_id` | `TDIGI` | 1–32 characters. |
+| `client_id` | `TDIGI` | 1–32 Unicode characters after trimming surrounding whitespace and leading byte-order marks (U+FEFF). Combining marks count separately. Embedded control characters are rejected. |
 | `multicast_ttl` | `1` | IPv4 multicast only; 1 stays on the local network. |
 
 Messages sent: Heartbeat (0) every 15 s and on enable, Status (1) before a
@@ -71,8 +80,35 @@ parse them. TDIGI never reads datagrams sent back (Reply, Halt Tx, Free Text,
 Location…), so click-to-call from GridTracker does nothing. Status TX fields are
 always "not transmitting".
 
-Counters show datagrams accepted by the local socket, queue drops and the last
-socket error; they do not confirm delivery.
+Each client starts with a Heartbeat. If the first one fails locally,
+TDIGI skips that client's dependent packets and tries the Heartbeat again
+on the next event for that client or the next periodic refresh. The skipped
+packets count as drops and are never replayed. Other clients keep working.
+Counters show local socket acceptance, drops and the last error. UDP cannot
+confirm delivery to a listener.
+
+## Decoder profiles in wideband plans
+
+For wideband IQ with `receive_plan: {kind: band, meters: 20}`, add one
+`working_frequencies` row per desired JS8 speed in the saved YAML profile.
+For example, two rows can share a dial while keeping separate slot timing.
+
+```yaml
+working_frequencies:
+  - {region: 3, meters: 20, mode: JS8Call, dial_hz: 14078000, enabled: true}
+  - {region: 3, meters: 20, mode: JS8Fast, dial_hz: 14078000, enabled: true}
+```
+
+Use the station’s region and a dial inside the receiver’s passband.
+`JS8Turbo` and `JS8Slow` work the same way. Hiding `JS8Call` hides all
+four speeds. Install the [JS8 helpers](../helpers/js8/README.md) before
+receiving. The default rows, desktop Add button and separate KiwiSDR
+band presets are unchanged.
+
+You can also add rows for `RTTY`, `PSK31`, `OLIVIA` (8/500) and
+`OLIVIA16` (16/500). These use the built-in decoders. The two Olivia
+profiles can share a dial. Hiding `OLIVIA` hides both profiles, while
+hiding `OLIVIA16` leaves 8/500 available.
 
 ## Scope gaps
 

@@ -398,6 +398,17 @@ fn odd_pcm_rate_uses_bounded_sinc_chunks() {
 }
 
 #[test]
+fn extreme_iq_does_not_advance_listening_audio() {
+    let mut dsp = Demodulator::new(240_000, CENTER, plan(ListenMode::Usb, 10_000), 48_000).unwrap();
+    let mut invalid = [Complex32::new(0.0, 1.0); 50];
+    invalid[49].im = f32::MIN;
+    assert!(dsp.push(&invalid).is_err());
+    let mut audio = dsp.push(&[Complex32::default(); 50]).unwrap();
+    audio.extend(dsp.finish().unwrap());
+    assert_eq!(audio, [0.0; 10]);
+}
+
+#[test]
 fn validate_mode_rate_and_edges() {
     let wfm = plan(ListenMode::Wfm, 0);
     assert!(!wfm.fits(CENTER, 239_950));
@@ -412,4 +423,36 @@ fn validate_mode_rate_and_edges() {
     assert!(usb.validate(240_000).is_err());
     usb.volume = f32::NAN;
     assert!(usb.validate(240_000).is_err());
+}
+
+#[test]
+fn listening_dial_and_guarded_rf_must_both_be_positive() {
+    use crate::radio::{RfFootprint, TuningCapability, plan_center, usable_half_width};
+
+    let rate = 240_000;
+    let center = 108_000;
+    for (mode, first) in [
+        (ListenMode::Usb, 1),
+        (ListenMode::Lsb, 2_801),
+        (ListenMode::Cw, 351),
+        (ListenMode::Am, 5_801),
+        (ListenMode::Nfm, 7_451),
+        (ListenMode::Wfm, 107_001),
+    ] {
+        for dial in [first - 1, first] {
+            let plan = VfoPlan::new(dial, mode);
+            let (low_hz, high_hz) = plan.footprint().unwrap();
+            let placement = plan_center(
+                &TuningCapability::Fixed,
+                center,
+                usable_half_width(rate),
+                RfFootprint { low_hz, high_hz },
+                &[],
+            );
+            let valid = dial == first;
+            assert_eq!(dial > 0 && placement.is_ok(), valid, "{plan:?}");
+            assert_eq!(plan.validate(rate).is_ok(), valid, "{plan:?}");
+            assert_eq!(plan.fits(center, rate), valid, "{plan:?}");
+        }
+    }
 }

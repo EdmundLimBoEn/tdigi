@@ -722,6 +722,52 @@ mod native {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "macOS packaging runs this with the weak-linked SoapySDR library removed"]
+    fn missing_soapy_runtime_keeps_receiver_selection_available() {
+        use tdigi_core::source::soapy::{self, MISSING_RUNTIME};
+
+        assert!(!soapy::runtime_available());
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("station.yaml");
+        let controller = Controller::default().with_offline_reporter(true);
+        controller.configure_startup(path.clone());
+        let failed = controller.auto_start(temp.path().into()).unwrap();
+        assert_eq!(failed.phase, Phase::Failed);
+        let startup = failed.last_error.unwrap();
+        assert_eq!(startup.code, "Probe");
+        assert_eq!(startup.message, MISSING_RUNTIME);
+
+        let scan = controller.list_sources().err().expect("missing runtime");
+        assert_eq!(scan.code, "Probe");
+        assert_eq!(scan.message, MISSING_RUNTIME);
+        let cancel = Cancel::new();
+        assert_eq!(
+            soapy::resolve("rtlsdr", "saved", &cancel)
+                .unwrap_err()
+                .to_string(),
+            MISSING_RUNTIME
+        );
+        assert_eq!(
+            soapy::explain_empty_scan().as_deref(),
+            Some(MISSING_RUNTIME)
+        );
+
+        cancel.cancel();
+        assert!(
+            soapy::enumerate(&cancel)
+                .unwrap_err()
+                .is::<tdigi_core::Cancelled>()
+        );
+        assert!(!path.exists());
+        let selected = controller
+            .select_source(failed.config_revision, rtl("127.0.0.1:1234".into()))
+            .unwrap();
+        assert_eq!(selected.requested.unwrap().source, "rtlTcp");
+        assert!(path.is_file());
+    }
+
     #[test]
     fn empty_scan_names_rejected_plugins_but_not_missing_hardware() {
         let Some(dir) = env::var_os("TDIGI_TEST_SOAPY_DIR") else {
@@ -865,36 +911,246 @@ fn settings_apply_resolves_ft4_only_and_rejects_empty_or_invalid_plan() {
     );
 }
 
-#[test]
-fn settings_consent_is_identity_bound_and_revoked_even_when_save_fails() {
-    let temp = tempfile::tempdir().unwrap();
-    let path = temp.path().join("config.yaml");
-    let controller = Controller::default().with_offline_reporter(true);
-    controller.configure_startup(path.clone());
-    let mut candidate = controller.0.lock().unwrap().settings.clone();
+fn controller_with_reporting(path: &Path) -> Controller {
+    let controller = Controller::default()
+        .with_settings_smoke(true)
+        .with_offline_reporter(true);
+    controller.configure_startup(path.to_owned());
+    let mut candidate = controller.settings_view().settings;
     candidate.station.call = "N1DQ".into();
     candidate.station.grid = "FN42hn".into();
     candidate.reporting.psk_reporter.enabled = true;
     controller.apply_settings(0, candidate).unwrap();
-    assert!(!controller.0.lock().unwrap().reporter.status().enabled);
-    let mut candidate = controller.0.lock().unwrap().settings.clone();
-    candidate.reporting.psk_reporter.enabled = true;
-    controller.apply_settings(1, candidate).unwrap();
-    assert!(controller.0.lock().unwrap().reporter.status().enabled);
-    let mut stale = controller.0.lock().unwrap().settings.clone();
+    let mut saved = controller.settings_view();
+    assert!(!saved.reporter.enabled);
+    saved.settings.reporting.psk_reporter.enabled = true;
+    controller
+        .apply_settings(saved.revision, saved.settings)
+        .unwrap();
+    assert!(controller.settings_view().reporter.enabled);
+    controller
+}
+
+#[test]
+fn failed_opt_out_rejects_a_stale_enabled_snapshot() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let controller = controller_with_reporting(&path);
+    let mut enabled = controller.settings_view();
+    let persisted = SettingsFile::load(&path).unwrap().settings;
+    assert!(persisted.reporting.psk_reporter.enabled);
+
+    let mut invalid = enabled.settings.clone();
+    invalid.reporting.psk_reporter.enabled = false;
+    invalid.station.iaru_region = 0;
+    let error = controller
+        .apply_settings(enabled.revision, invalid)
+        .unwrap_err();
+    assert!(error.message.contains("IARU Region"));
+    let revoked = controller.settings_view();
+    assert!(!revoked.reporter.enabled);
+    assert!(!revoked.settings.reporting.psk_reporter.enabled);
+    assert_eq!(revoked.settings.station, persisted.station);
+
+    let before_retry = fs::read(&path).unwrap();
+    enabled.settings.station.antenna = "New antenna".into();
+    let error = controller
+        .apply_settings(enabled.revision, enabled.settings)
+        .unwrap_err();
+    assert_eq!(error.code, "StaleRevision");
+    assert!(revoked.revision > enabled.revision);
+    let mut fresh = controller.settings_view();
+    assert!(!fresh.reporter.enabled);
+    assert_eq!(fresh.revision, revoked.revision);
+    assert_eq!(fresh.settings.station, persisted.station);
+    assert_eq!(fs::read(&path).unwrap(), before_retry);
+
+    fresh.settings.reporting.psk_reporter.enabled = true;
+    controller
+        .apply_settings(fresh.revision, fresh.settings)
+        .unwrap();
+    let mut current = controller.settings_view();
+    assert!(current.reporter.enabled);
+    current.settings.reporting.psk_reporter.enabled = false;
+    current.settings.station.iaru_region = 2;
+    controller
+        .apply_settings(current.revision, current.settings)
+        .unwrap();
+    assert!(!controller.settings_view().reporter.enabled);
+    let saved = SettingsFile::load(&path).unwrap().settings;
+    assert!(!saved.reporting.psk_reporter.enabled);
+    assert_eq!(saved.station.iaru_region, 2);
+}
+
+#[test]
+fn settings_consent_is_identity_bound_and_revoked_even_when_save_fails() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let controller = controller_with_reporting(&path);
+    let enabled = controller.settings_view();
+    let mut stale = enabled.settings;
     stale.reporting.psk_reporter.enabled = false;
-    assert!(controller.apply_settings(1, stale).is_err());
-    assert!(!controller.0.lock().unwrap().reporter.status().enabled);
-    let mut reenabled = controller.0.lock().unwrap().settings.clone();
-    reenabled.reporting.psk_reporter.enabled = true;
-    controller.apply_settings(2, reenabled).unwrap();
-    assert!(controller.0.lock().unwrap().reporter.status().enabled);
+    assert!(
+        controller
+            .apply_settings(enabled.revision - 1, stale)
+            .is_err()
+    );
+    let mut revoked = controller.settings_view();
+    assert!(!revoked.reporter.enabled);
+    assert!(revoked.revision > enabled.revision);
+    revoked.settings.reporting.psk_reporter.enabled = true;
+    controller
+        .apply_settings(revoked.revision, revoked.settings)
+        .unwrap();
+    let mut reenabled = controller.settings_view();
+    assert!(reenabled.reporter.enabled);
     let bytes = fs::read(&path).unwrap();
-    fs::write(&path, [bytes.as_slice(), b"\n# separate writer\n"].concat()).unwrap();
-    let mut candidate = controller.0.lock().unwrap().settings.clone();
-    candidate.reporting.psk_reporter.enabled = false;
-    assert!(controller.apply_settings(3, candidate).is_err());
-    assert!(!controller.0.lock().unwrap().reporter.status().enabled);
+    let other = [bytes.as_slice(), b"\n# separate writer\n"].concat();
+    fs::write(&path, &other).unwrap();
+    reenabled.settings.reporting.psk_reporter.enabled = false;
+    let error = controller
+        .apply_settings(reenabled.revision, reenabled.settings)
+        .unwrap_err();
+    assert!(error.message.contains("config changed on disk"));
+    let revoked = controller.settings_view();
+    assert!(!revoked.reporter.enabled);
+    assert!(revoked.revision > reenabled.revision);
+    assert_eq!(fs::read(&path).unwrap(), other);
+}
+
+fn imported_rtl_plan(endpoint: &str) -> String {
+    include_str!("../../../../examples/m1-rtl-tcp.yaml")
+        .replace("127.0.0.1:1234", endpoint)
+        .replace("name: ft8", "name: imported-ft8")
+        .replace(
+            "decoder: jt9}]",
+            "decoder: jt9}, {name: imported-ft4, mode: FT4, offset_hz: 31000, decoder: jt9}]",
+        )
+}
+
+#[test]
+fn receiver_edits_preserve_hidden_imported_slices() {
+    use tdigi_core::{config::Slice, decoder::Mode};
+
+    for (hidden, visible, offset_hz, ft4_offset) in [
+        (Mode::Ft4, "imported-ft8", 24_000, 31_000),
+        (Mode::Ft8, "imported-ft4", 32_000, 32_000),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let saved = temp.path().join("config.yaml");
+        let yaml = temp.path().join("custom.yaml");
+        fs::write(&yaml, imported_rtl_plan("127.0.0.1:1234")).unwrap();
+        let controller = Controller::default().with_settings_smoke(true);
+        controller.configure_startup(saved.clone());
+        controller
+            .select_source(
+                0,
+                Selection::File {
+                    config_path: yaml.clone(),
+                },
+            )
+            .unwrap();
+        let mut view = controller.settings_view();
+        view.settings.decode.hidden_modes = vec![hidden];
+        controller
+            .apply_settings(view.revision, view.settings)
+            .unwrap();
+        let edited = controller
+            .set_receiver(
+                controller.status().config_revision,
+                Receiver {
+                    offset_hz,
+                    ..receiver(2_048_000, 14_050_000)
+                },
+            )
+            .unwrap();
+        let active = edited.requested.unwrap();
+        assert_eq!(active.slices.len(), 1);
+        assert_eq!(active.slices[0].name, visible);
+        assert_eq!(active.offset_hz, offset_hz);
+
+        let check_plan = |slices: &[Slice]| {
+            assert_eq!(
+                slices
+                    .iter()
+                    .map(|s| (s.name.as_str(), s.mode, s.offset_hz, s.decoder.as_str()))
+                    .collect::<Vec<_>>(),
+                [
+                    ("imported-ft8", Mode::Ft8, 24_000, "jt9"),
+                    ("imported-ft4", Mode::Ft4, ft4_offset, "jt9"),
+                ]
+            );
+        };
+        let mut persisted = Settings::load(&saved, true).unwrap();
+        assert_eq!(persisted.decode.hidden_modes, [hidden]);
+        let Some(ReceivePlan::Explicit { slices }) = &persisted.receive_plan else {
+            panic!("imported plan must remain explicit");
+        };
+        check_plan(slices);
+        persisted.decode.hidden_modes.clear();
+        controller
+            .apply_settings(edited.config_revision, persisted)
+            .unwrap();
+        let restored = Applied::restore(&saved, &Cancel::new()).unwrap().unwrap();
+        assert_eq!(restored.path, Some(yaml));
+        assert!(matches!(restored.requested().gain, Some(GainSetting::ManualDb(db)) if db == 19.7));
+        check_plan(&restored.config.slices);
+    }
+}
+
+#[test]
+fn offset_edit_keeps_a_hidden_secondary_in_an_explicit_plan() {
+    use tdigi_core::{config::Source, decoder::Mode};
+
+    let temp = tempfile::tempdir().unwrap();
+    let saved = temp.path().join("config.yaml");
+    let yaml = temp.path().join("explicit.yaml");
+    fs::write(
+        &yaml,
+        r#"version: 1
+swl: true
+source:
+  type: web_sdr
+  url: "ws://first.example:8073"
+  rate: 12000
+  freq_hz: 14075000
+  opted_in: true
+  extra_slices:
+    - url: "ws://second.example:8073"
+      center_hz: 14030000
+      slices: [{name: morse, mode: CW, decoder: cw, offset_hz: 0}]
+receive_plan: {kind: explicit, slices: [{name: dig, mode: FT8, decoder: jt9, offset_hz: -1000}]}
+decode: {hidden_modes: [CW]}
+"#,
+    )
+    .unwrap();
+    let controller = Controller::default().with_settings_smoke(true);
+    controller.configure_startup(saved.clone());
+    let initial = controller
+        .select_source(0, Selection::File { config_path: yaml })
+        .unwrap();
+    assert_eq!(initial.requested.unwrap().slices.len(), 1);
+    let edited = controller
+        .set_receiver(
+            initial.config_revision,
+            Receiver {
+                rate_hz: 12_000,
+                center_hz: 14_075_000,
+                offset_hz: -1_500,
+                gain: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(edited.requested.unwrap().dial_hz, 14_073_500);
+    let mut profile = Settings::load(&saved, true).unwrap();
+    profile.decode.hidden_modes.clear();
+    let Source::WebSdr { extra_slices, .. } = profile.runtime().unwrap().source else {
+        panic!("expected KiwiSDR");
+    };
+    assert_eq!(extra_slices.len(), 1);
+    assert_eq!(extra_slices[0].url, "ws://second.example:8073");
+    assert_eq!(extra_slices[0].slices[0].mode, Mode::Cw);
+    assert_eq!(extra_slices[0].center_hz, 14_030_000);
 }
 
 #[test]
@@ -905,17 +1161,7 @@ fn restored_import_keeps_named_slices_when_gain_changes() {
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = socket.local_addr().unwrap().to_string();
     drop(socket);
-    fs::write(
-        &yaml,
-        include_str!("../../../../examples/m1-rtl-tcp.yaml")
-            .replace("127.0.0.1:1234", &endpoint)
-            .replace("name: ft8", "name: imported-ft8")
-            .replace(
-                "decoder: jt9}]",
-                "decoder: jt9}, {name: imported-ft4, mode: FT4, offset_hz: 31000, decoder: jt9}]",
-            ),
-    )
-    .unwrap();
+    fs::write(&yaml, imported_rtl_plan(&endpoint)).unwrap();
     let controller = Controller::default();
     controller.configure_startup(saved.clone());
     let state = controller
@@ -1036,9 +1282,7 @@ fn dedicated_revoke_wins_during_apply() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("config.yaml");
     let listener = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    listener
-        .set_read_timeout(Some(Duration::from_millis(600)))
-        .unwrap();
+    listener.set_nonblocking(true).unwrap();
     let controller = Controller::default().with_settings_smoke(true);
     controller
         .set_loopback_reporter(listener.local_addr().unwrap())
@@ -1067,6 +1311,38 @@ fn dedicated_revoke_wins_during_apply() {
         dial_hz: 14_074_000,
         offset_hz: Some(24_000),
     }));
+    assert!(reporter.status().eligible);
+    candidate.station.antenna = "New antenna".into();
+    let (held, writing) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    let apply = controller.clone();
+    let writer = thread::spawn(move || {
+        apply.apply_settings_with(2, candidate, || {
+            held.send(()).unwrap();
+            resume.recv().unwrap();
+        })
+    });
+    writing.recv().unwrap();
+
+    let inner = controller.0.lock().unwrap();
+    let revoke = controller.clone();
+    let disabler = thread::spawn(move || revoke.revoke_reporting());
+    // Only closing the local gate is time-sensitive. No disk I/O can start
+    // until this thread lets Apply continue.
+    let (inner, _) = controller
+        .1
+        .wait_timeout_while(inner, Duration::from_secs(2), |inner| {
+            inner.settings.reporting.psk_reporter.enabled
+        })
+        .unwrap();
+    assert!(!inner.settings.reporting.psk_reporter.enabled);
+    assert!(inner.writing_settings);
+    assert!(!disabler.is_finished());
+    drop(inner);
+    assert!(!reporter.status().enabled);
+    assert!(!reporter.status().eligible);
+    // An event from the still-live session must be rejected even while
+    // revocation is waiting for the file.
     reporter.on_event(&SessionEvent::DecodeInEpoch {
         context: RfContext {
             receiver_id: "test".into(),
@@ -1075,6 +1351,7 @@ fn dedicated_revoke_wins_during_apply() {
             slice_id: "ft8".into(),
         },
         record: ReceiveRecord::Digital(Decode {
+            lower_sideband: false,
             slot_utc: time::OffsetDateTime::now_utc(),
             snr_db: -10,
             dt_s: 0.0,
@@ -1089,48 +1366,30 @@ fn dedicated_revoke_wins_during_apply() {
             js8: None,
         }),
     });
-    assert_eq!(reporter.status().queued, 1);
-    candidate.station.antenna = "New antenna".into();
-    let (held, writing) = std::sync::mpsc::channel();
-    let (release, resume) = std::sync::mpsc::channel();
-    let apply = controller.clone();
-    let writer = thread::spawn(move || {
-        apply.apply_settings_with(2, candidate, || {
-            held.send(()).unwrap();
-            resume.recv().unwrap();
-        })
-    });
-    writing.recv_timeout(Duration::from_secs(2)).unwrap();
-    let revoke = controller.clone();
-    let reopened_path = path.clone();
-    let (done, completed) = std::sync::mpsc::channel();
-    let disabler = thread::spawn(move || {
-        revoke.revoke_reporting().unwrap();
-        let fresh = Controller::default().with_offline_reporter(true);
-        fresh.configure_startup(reopened_path);
-        done.send(fresh.settings_view().reporter.enabled).unwrap();
-    });
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while controller.settings_view().reporter.enabled && Instant::now() < deadline {
-        thread::yield_now();
-    }
-    assert!(!controller.settings_view().reporter.enabled);
-    assert!(completed.recv_timeout(Duration::from_millis(100)).is_err());
+    assert_eq!(reporter.status().queued, 0);
     release.send(()).unwrap();
-    assert!(!completed.recv_timeout(Duration::from_secs(2)).unwrap());
-    disabler.join().unwrap();
+    disabler.join().unwrap().unwrap();
+
+    // Acknowledgement promises a durable opt-out even before joining Apply.
+    let fresh = Controller::default()
+        .with_settings_smoke(true)
+        .with_offline_reporter(true);
+    fresh.configure_startup(path.clone());
+    let reopened = fresh.settings_view();
+    assert!(reopened.error.is_none(), "{:?}", reopened.error);
+    assert_eq!(reopened.settings.station.antenna, "New antenna");
+    assert!(!reopened.settings.reporting.psk_reporter.enabled);
+    assert!(!reopened.reporter.enabled);
     writer.join().unwrap().unwrap();
     assert!(!controller.settings_view().reporter.enabled);
-    assert!(listener.recv(&mut [0; 952]).is_err());
-    assert_eq!(reporter.status().queued, 0);
-    assert!(
-        !SettingsFile::load(&path)
-            .unwrap()
-            .settings
-            .reporting
-            .psk_reporter
-            .enabled
+    assert_eq!(reporter.status().sent, 0);
+    assert_eq!(
+        listener.recv(&mut [0; 952]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
     );
+    let saved = SettingsFile::load(&path).unwrap().settings;
+    assert_eq!(saved.station.antenna, "New antenna");
+    assert!(!saved.reporting.psk_reporter.enabled);
 }
 
 #[test]
@@ -1164,6 +1423,142 @@ fn startup_detection_uses_current_consent() {
             .enabled
     );
     controller.stop(controller.snapshot().session_id);
+}
+
+fn kiwi_selection(two: bool) -> Selection {
+    Selection::WebSdr {
+        url: "https://first.invalid".into(),
+        password: Some("private-password".into()),
+        opted_in: true,
+        allow_shared_receiver: false,
+        extra_slices: if two {
+            vec![crate::picker::ExtraKiwiSelection {
+                url: "https://second.invalid".into(),
+                mode: tdigi_core::decoder::Mode::Cw,
+            }]
+        } else {
+            vec![]
+        },
+    }
+}
+
+fn assert_kiwi_identity(path: &Path, two: bool, saved: &str, effective: &str) {
+    use tdigi_core::source::multi_kiwi::MultiKiwiSource;
+    let plan = Applied::restore(path, &Cancel::new()).unwrap().unwrap();
+    assert_eq!(plan.config.source.kiwi_config().unwrap().callsign, saved);
+    let source = plan.connection_source();
+    assert_eq!(source.kiwi_config().unwrap().callsign, effective);
+    if two {
+        let multi = MultiKiwiSource::from_config(&source, &plan.config.slices).unwrap();
+        assert_eq!(multi.plans().len(), 2);
+        assert_eq!(multi.plans()[1].receiver.callsign, effective);
+    }
+}
+
+#[test]
+fn kiwi_callsign_preferences_check_the_connection_identity_before_saving() {
+    for two in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let app = Controller::default().with_settings_smoke(true);
+        app.configure_startup(path.clone());
+        let selected = app.select_source(0, kiwi_selection(two)).unwrap();
+        let mut draft = app.settings_view().settings;
+        draft.station.call = " k1abc/mobile/tes ".into();
+        app.apply_settings(selected.config_revision, draft).unwrap();
+        let valid = app.status();
+        let bytes = fs::read(&path).unwrap();
+        assert_kiwi_identity(&path, two, "", "K1ABC/MOBILE/TES");
+
+        let mut draft = app.settings_view().settings;
+        draft.station.call = "K1ABC/MOBILE/TEST".into();
+        let error = app
+            .apply_settings(valid.config_revision, draft)
+            .unwrap_err();
+        assert_eq!(error.field, Some("call"));
+        assert!(error.message.contains("16"));
+        for private in ["K1ABC", "first.invalid", "private-password"] {
+            assert!(!error.message.contains(private));
+        }
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let after = app.status();
+        assert_eq!(after.config_revision, valid.config_revision);
+        assert_eq!(after.plan_revision, valid.plan_revision);
+        assert_eq!(
+            app.settings_view().settings.station.call,
+            "K1ABC/MOBILE/TES"
+        );
+    }
+}
+
+#[test]
+fn kiwi_callsign_rejects_switch_without_changing_the_previous_receiver() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    let app = Controller::default().with_settings_smoke(true);
+    app.configure_startup(path.clone());
+    let selected = app.select_source(0, rtl("127.0.0.1:1234".into())).unwrap();
+    let mut draft = app.settings_view().settings;
+    draft.station.call = "K1ABC/MOBILE/TEST".into();
+    app.apply_settings(selected.config_revision, draft).unwrap();
+    let valid = app.status();
+    let bytes = fs::read(&path).unwrap();
+    for two in [false, true] {
+        let Err(error) = app.select_source(valid.config_revision, kiwi_selection(two)) else {
+            panic!("accepted an invalid KiwiSDR station callsign");
+        };
+        assert_eq!(error.field, Some("call"));
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let after = app.status();
+        assert_eq!(after.config_revision, valid.config_revision);
+        assert_eq!(after.plan_revision, valid.plan_revision);
+        assert_eq!(after.requested.unwrap().source, "rtlTcp");
+    }
+}
+
+#[test]
+fn kiwi_callsign_startup_can_be_repaired_without_losing_the_source_callsign() {
+    for (two, call) in [(false, "K1ABC/MOBILE/TEST"), (true, "K1ABC#BAD")] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let plan =
+            Applied::select(kiwi_selection(two), &Catalog::default(), &Cancel::new()).unwrap();
+        let mut settings = Settings::from_config(plan.config);
+        let Some(tdigi_core::config::Source::WebSdr { callsign, .. }) = &mut settings.source else {
+            unreachable!()
+        };
+        *callsign = "W1AW".into();
+        settings.station.call = call.into();
+        SettingsFile::load(&path).unwrap().save(settings).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert!(Applied::restore(&path, &Cancel::new()).is_err());
+
+        let app = Controller::default().with_settings_smoke(true);
+        app.configure_startup(path.clone());
+        let failed = app
+            .auto_start_with(dir.path().into(), |_| unreachable!())
+            .unwrap();
+        assert_eq!(failed.phase, Phase::Failed);
+        assert_eq!(failed.last_error.unwrap().field, Some("call"));
+        assert_eq!(failed.session_id, 0);
+        assert!(failed.requested.is_none());
+        let revision = failed.config_revision;
+        let mut draft = app.settings_view().settings;
+        draft.station.antenna = "Dipole".into();
+        assert!(app.apply_settings(revision, draft.clone()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+
+        draft.station.call = "K1ABC".into();
+        app.apply_settings(revision, draft.clone()).unwrap();
+        let repaired = app.status();
+        assert_eq!(repaired.phase, Phase::Idle);
+        assert!(repaired.last_error.is_none());
+        assert_eq!(repaired.requested.unwrap().source, "webSdr");
+        assert_kiwi_identity(&path, two, "W1AW", "K1ABC");
+        draft.station.call.clear();
+        app.apply_settings(repaired.config_revision, draft).unwrap();
+        assert_kiwi_identity(&path, two, "W1AW", "W1AW");
+    }
 }
 
 #[test]
@@ -1233,6 +1628,145 @@ fn stale_writer_can_reload_and_reapply() {
         SettingsFile::load(&path).unwrap().settings.station.antenna,
         "My draft"
     );
+}
+
+#[test]
+fn reload_preserves_legacy_receiver_through_first_apply() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let legacy = temp.path().join("last-receiver.json");
+    let imported = temp.path().join("import.yaml");
+    let decoder = temp.path().join("local-jt9");
+    let saved = serde_json::json!({
+        "version": 2, "slice_layout": {"kind": "yaml_import"},
+        "path": imported, "decoder_fallback": decoder,
+        "config": {"swl": true,
+            "source": {"type": "rtl_tcp", "endpoint": "127.0.0.1:1234", "rate": 240000,
+                "freq_hz": 7010000, "receiver_profile": "tuner", "gain": "auto"},
+            "slices": [
+                {"name": "custom-ft8", "mode": "FT8", "offset_hz": 64000, "decoder": "jt9"},
+                {"name": "custom-ft4", "mode": "FT4", "offset_hz": 37500, "decoder": "jt9"}
+            ]}
+    });
+    fs::write(&legacy, saved.to_string()).unwrap();
+    let check_receiver = |settings: &Settings| {
+        assert_eq!(settings.imported_config.as_ref(), Some(&imported));
+        assert_eq!(settings.decode.fallback_path.as_ref(), Some(&decoder));
+        let config = settings.runtime().unwrap();
+        let rtl = config.source.rtl_config().unwrap();
+        assert_eq!(rtl.endpoint, "127.0.0.1:1234");
+        assert_eq!(rtl.rf_center_hz, 7_010_000);
+        assert_eq!(serde_json::json!(config.slices), saved["config"]["slices"]);
+    };
+    let controller = Controller::default().with_settings_smoke(true);
+    controller.configure_startup(path.clone());
+    let startup = controller.settings_view();
+    check_receiver(&startup.settings);
+    fs::remove_file(&legacy).unwrap();
+    assert_eq!(controller.reload_settings().unwrap_err().code, "Config");
+    assert_eq!(controller.settings_view().revision, startup.revision);
+    check_receiver(&controller.settings_view().settings);
+    fs::write(&legacy, saved.to_string()).unwrap();
+    controller.reload_settings().unwrap();
+    let mut view = controller.settings_view();
+    check_receiver(&view.settings);
+    let requested = controller.status().requested.unwrap();
+    assert_eq!(requested.decoder_fallback.as_ref(), Some(&decoder));
+    assert_eq!(requested.slices.len(), 2);
+    assert_eq!(
+        controller
+            .apply_settings(startup.revision, startup.settings)
+            .unwrap_err()
+            .code,
+        "StaleRevision"
+    );
+    assert!(!path.exists());
+    view.settings.station.antenna = "Dipole".into();
+    controller
+        .apply_settings(view.revision, view.settings)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), saved.to_string());
+    let reopened = Controller::default().with_settings_smoke(true);
+    reopened.configure_startup(path.clone());
+    for settings in [
+        SettingsFile::load(&path).unwrap().settings,
+        reopened.settings_view().settings,
+    ] {
+        assert_eq!(settings.station.antenna, "Dipole");
+        check_receiver(&settings);
+    }
+
+    // Once saved, a missing YAML file must not resurrect the older JSON
+    // or clear the receiver, even just after the first Apply.
+    for (instance, keep_legacy) in [(&controller, true), (&reopened, false)] {
+        if !keep_legacy {
+            fs::remove_file(&legacy).unwrap();
+        }
+        let before = instance.settings_view();
+        let requested = serde_json::json!(instance.status().requested);
+        let backup = path.with_extension("bak");
+        fs::rename(&path, &backup).unwrap();
+        let mut draft = before.settings;
+        draft.station.antenna = "Loop".into();
+        assert!(instance.apply_settings(before.revision, draft).is_err());
+        assert_eq!(instance.reload_settings().unwrap_err().code, "Config");
+        let after = instance.settings_view();
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.settings.station.antenna, "Dipole");
+        check_receiver(&after.settings);
+        assert_eq!(serde_json::json!(instance.status().requested), requested);
+        assert!(!path.exists());
+        fs::rename(&backup, &path).unwrap();
+        instance.reload_settings().unwrap();
+        check_receiver(&instance.settings_view().settings);
+    }
+}
+
+#[test]
+fn reload_rejects_malformed_legacy_receiver_without_clearing_startup_error() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    fs::write(temp.path().join("last-receiver.json"), "{").unwrap();
+    let controller = Controller::default().with_settings_smoke(true);
+    controller.configure_startup(path.clone());
+    let startup = controller.settings_view();
+    assert!(startup.error.is_some());
+    assert_eq!(controller.reload_settings().unwrap_err().code, "Config");
+    let view = controller.settings_view();
+    assert_eq!(view.error, startup.error);
+    assert_eq!(view.revision, startup.revision);
+    assert!(
+        controller
+            .apply_settings(view.revision, view.settings)
+            .is_err()
+    );
+    assert!(!path.exists());
+
+    fs::write(&path, "version: 1\nswl: true\nstation: {antenna: Loop}\n").unwrap();
+    controller.reload_settings().unwrap();
+    let recovered = controller.settings_view();
+    assert!(recovered.error.is_none());
+    assert_eq!(recovered.settings.station.antenna, "Loop");
+}
+
+#[test]
+fn reload_ignores_legacy_receiver_for_existing_yaml_and_other_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("last-receiver.json"), "{").unwrap();
+    let path = temp.path().join("config.yaml");
+    fs::write(&path, "version: 1\nswl: true\nstation: {antenna: Dipole}\n").unwrap();
+    for (profile, antenna) in [
+        (path, "Dipole"),
+        (temp.path().join("other-config.yaml"), ""),
+    ] {
+        let controller = Controller::default().with_settings_smoke(true);
+        controller.configure_startup(profile);
+        assert!(controller.settings_view().error.is_none());
+        controller.reload_settings().unwrap();
+        let view = controller.settings_view();
+        assert_eq!(view.settings.station.antenna, antenna);
+        assert!(view.settings.source.is_none());
+    }
 }
 
 #[test]
@@ -1456,6 +1990,61 @@ fn websdr_requires_opt_in_and_groups_modes() {
 }
 
 #[test]
+fn changing_band_keeps_a_hidden_kiwi_receiver_for_later() {
+    use crate::picker::ExtraKiwiSelection;
+    use tdigi_core::decoder::Mode;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.yaml");
+    let controller = Controller::default().with_settings_smoke(true);
+    controller.configure_startup(path.clone());
+    controller
+        .select_source(
+            0,
+            Selection::WebSdr {
+                url: "http://first.example:8073".into(),
+                password: None,
+                opted_in: true,
+                allow_shared_receiver: false,
+                extra_slices: vec![ExtraKiwiSelection {
+                    url: "https://second.example/".into(),
+                    mode: Mode::Cw,
+                }],
+            },
+        )
+        .unwrap();
+    let mut view = controller.settings_view();
+    view.settings.decode.hidden_modes.push(Mode::Cw);
+    controller
+        .apply_settings(view.revision, view.settings)
+        .unwrap();
+    let hidden = controller
+        .select_band(controller.status().config_revision, 40)
+        .unwrap();
+    let active = hidden.requested.unwrap();
+    assert_eq!(active.dial_hz, 7_074_000);
+    assert!(!active.slices.iter().any(|slice| slice.mode == "CW"));
+    let mut saved = Settings::load(&path, true).unwrap();
+    saved.decode.hidden_modes.clear();
+    let tdigi_core::config::Source::WebSdr { extra_slices, .. } = saved.runtime().unwrap().source
+    else {
+        panic!("expected KiwiSDR");
+    };
+    assert_eq!(extra_slices.len(), 1);
+    assert_eq!(extra_slices[0].url, "wss://second.example");
+    controller
+        .apply_settings(hidden.config_revision, saved)
+        .unwrap();
+    let restored = controller.status().requested.unwrap();
+    assert!(
+        restored
+            .slices
+            .iter()
+            .any(|slice| slice.name == "kiwi2-cw" && slice.dial_hz == 7_029_300)
+    );
+}
+
+#[test]
 fn multi_kiwi_picker_preserves_one_band_and_requires_shared_slot_opt_in() {
     use crate::picker::ExtraKiwiSelection;
     let controller = Controller::default();
@@ -1503,4 +2092,139 @@ fn multi_kiwi_picker_preserves_one_band_and_requires_shared_slot_opt_in() {
         )
         .unwrap();
     assert_eq!(status.requested.unwrap().source, "webSdr");
+}
+
+#[cfg(feature = "audio-output")]
+#[test]
+fn usb_audio_picker_preserves_dial_mapping_and_independent_tx_output() {
+    let dir = tempfile::tempdir().unwrap();
+    for (channel, cat, address) in [
+        ("right", "rigctld", "127.0.0.1:4532"),
+        ("iq", "rigctld", "127.0.0.1:4532"),
+        ("left", "flrig", "127.0.0.1:12345"),
+    ] {
+        let controller = Controller::default();
+        let path = dir.path().join(format!("{channel}.json"));
+        controller.configure_startup(path.clone());
+        controller.0.lock().unwrap().settings.transmit.output_device = "usb-out".into();
+        let selection = serde_json::from_value(
+            serde_json::json!({"type":"usbAudio","rateHz":48000,"centerHz":14075000,
+        "settings":{"device":"usb-in","channel":channel,"swap":channel=="iq",(cat):address}}),
+        )
+        .unwrap();
+        controller.select_source(0, selection).unwrap();
+        assert_eq!(
+            Settings::load(&path, true).unwrap().transmit.output_device,
+            "usb-out"
+        );
+        let restored = Applied::restore(&path, &Cancel::new()).unwrap().unwrap();
+        let requested = restored.requested();
+        assert_eq!(
+            (requested.center_hz, requested.offset_hz, requested.rate_hz),
+            (14075000, 0, 48000)
+        );
+        let tdigi_core::config::Source::Driver { settings, .. } = restored.config.source else {
+            panic!()
+        };
+        assert_eq!(settings.0["device"], "usb-in");
+        assert_eq!(settings.0["swap"], channel == "iq");
+        assert_eq!(settings.0[cat], address);
+    }
+}
+
+#[cfg(feature = "audio-output")]
+#[test]
+fn native_cat_picker_roundtrips_model_and_config_without_opening_a_port() {
+    for (model, label, channel, kind) in [
+        ("ic705", "IC-705", "mono", "usbAudio"),
+        ("kx3", "KX3", "iq", "usbIq"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.yaml");
+        let controller = Controller::default();
+        controller.configure_startup(path.clone());
+        let selection=serde_json::from_value(serde_json::json!({
+            "type":"usbAudio","centerHz":14074000,"rateHz":48000,
+            "settings":{"device":"line","channel":channel,"native":{"port":"not-opened","model":model}}
+        })).unwrap();
+        let current = controller
+            .select_source(0, selection)
+            .unwrap()
+            .requested
+            .unwrap();
+        assert_eq!(current.source, kind);
+        assert!(current.label.starts_with(label));
+        let restored = Applied::restore(&path, &Cancel::new()).unwrap().unwrap();
+        assert_eq!(restored.requested().label, current.label);
+        let tdigi_core::config::Source::Driver { settings, .. } = restored.config.source else {
+            panic!()
+        };
+        assert_eq!(settings.0["native"]["port"], "not-opened");
+        assert_eq!(settings.0["native"]["model"], model);
+    }
+}
+
+#[test]
+fn openhpsdr_selection_is_live_and_checks_protocol_before_connecting() {
+    let selection = |protocol| Selection::Driver {
+        driver: "openhpsdr".into(),
+        rate_hz: 96000,
+        center_hz: 14074000,
+        settings: serde_json::json!({"endpoint":"127.0.0.1:1024","protocol":protocol,"attenuation_db":12}),
+    };
+    let controller = Controller::default();
+    assert!(controller.select_source(0, selection(3)).is_err());
+    let requested = controller
+        .select_source(0, selection(2))
+        .unwrap()
+        .requested
+        .unwrap();
+    assert_eq!(requested.source, "openhpsdr");
+    assert_eq!(requested.rate_hz, 96000);
+    assert_eq!(requested.dial_hz, 14074000);
+    assert!(requested.live);
+}
+
+#[test]
+fn tci_audio_picker_keeps_a_single_zero_offset_slice() {
+    let controller = Controller::default();
+    let select = |settings| Selection::Driver {
+        driver: "tci".into(),
+        rate_hz: 48000,
+        center_hz: 14074000,
+        settings,
+    };
+    let bad = select(
+        serde_json::json!({"endpoint":"127.0.0.1:50001","stream":"audio","secret":"redacted"}),
+    );
+    assert!(controller.select_source(0, bad).is_err());
+    let audio = select(serde_json::json!({"endpoint":"127.0.0.1:50001","stream":"audio"}));
+    let requested = controller
+        .select_source(0, audio)
+        .unwrap()
+        .requested
+        .unwrap();
+    assert!(requested.live);
+    assert_eq!(requested.slices.len(), 1);
+    assert_eq!(requested.offset_hz, 0);
+}
+
+#[test]
+fn smartsdr_picker_preserves_dax_audio_and_rejects_invalid_rates() {
+    let selection = |rate_hz| Selection::Driver {
+        driver: "smartsdr".into(),
+        rate_hz,
+        center_hz: 14_074_000,
+        settings: serde_json::json!({"address":"127.0.0.1:4992","audio":true,"slice":2,"mode":"DIGU"}),
+    };
+    let controller = Controller::default();
+    assert!(controller.select_source(0, selection(96_000)).is_err());
+    let state = controller.select_source(0, selection(48_000)).unwrap();
+    let plan = state.requested.unwrap();
+    assert!(plan.live && plan.label.contains("SmartSDR"));
+    assert_eq!(plan.dial_hz, 14_074_000);
+    assert!(plan.planned_slices.is_empty());
+    let inner = controller.0.lock().unwrap();
+    let source = inner.applied.as_ref().unwrap().connection_source();
+    assert!(tdigi_core::radio::smartsdr::is_audio(&source));
 }
