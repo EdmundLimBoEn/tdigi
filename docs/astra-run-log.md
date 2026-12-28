@@ -148,6 +148,9 @@ are recorded per change. GitHub checks can have different results.
 | [#261](https://github.com/EdmundLimBoEn/tdigi/pull/261) | [`ca7e0048049382a8658c1b7f0503245d171b915e`](https://github.com/EdmundLimBoEn/tdigi/commit/ca7e0048049382a8658c1b7f0503245d171b915e) | 686² | 93 | All three frequency editor tests passed separately, including region changes and preserved imported rows. |
 | [#263](https://github.com/EdmundLimBoEn/tdigi/pull/263) | [`ed30e5665e08ab7a974e8eafa29041625b6a9641`](https://github.com/EdmundLimBoEn/tdigi/commit/ed30e5665e08ab7a974e8eafa29041625b6a9641) | 687² | 90 | Repeated the area-digit checks five times and decoded all four FT8/FT4 loopbacks with bundled jt9. |
 | [#265](https://github.com/EdmundLimBoEn/tdigi/pull/265) | [`b514eec2b78953942e2ea57eaa350daaa9082199`](https://github.com/EdmundLimBoEn/tdigi/commit/b514eec2b78953942e2ea57eaa350daaa9082199) | 689² | 91 | TCI refused 12 mismatches before encoder lookup and passed 12 matches to a dummy encoder. All 11 transmit UI tests and the bundled jt9 loopback passed. |
+| [#311](https://github.com/EdmundLimBoEn/tdigi/pull/311) | [`6a93114980b41d844edbcdad7800666ae549cb6f`](https://github.com/EdmundLimBoEn/tdigi/commit/6a93114980b41d844edbcdad7800666ae549cb6f) | 688² | 90 | SmartSDR passed 270 loopback checks for busy, missing and changing interlock status, receive mode and matching slices. |
+| [#267](https://github.com/EdmundLimBoEn/tdigi/pull/267) | [`09390414534b13e8834cec79a4168d1145a18398`](https://github.com/EdmundLimBoEn/tdigi/commit/09390414534b13e8834cec79a4168d1145a18398) | 688² | 90 | Both short free-text regressions passed five times each. A callsign-shaped word alone supplied neither a sender nor a live spot. |
+| [#268](https://github.com/EdmundLimBoEn/tdigi/pull/268) | [`7197a4e2f83fffe646cf535ba2914e11595dabd9`](https://github.com/EdmundLimBoEn/tdigi/commit/7197a4e2f83fffe646cf535ba2914e11595dabd9) | 689² | 90 | All three bundled waveform tests passed, including 128 seeded messages. The Rust FT8 and FT4 loopback passed alongside 15 checks for portable calls, CQ and signed zero. |
 
 ¹ The workspace test command also used `--config 'profile.test.package.tdigi-core.opt-level=1'` to speed up signal processing while keeping debug assertions enabled.
 
@@ -186,6 +189,8 @@ If review time is short, these groups have the clearest interactions.
   rejects an invalid TCI mode before moving the dial. [#299](https://github.com/EdmundLimBoEn/tdigi/pull/299) handles a stop
   during SmartSDR setup and [#300](https://github.com/EdmundLimBoEn/tdigi/pull/300) checks
   selected receiver status before accepting queued samples.
+  [#311](https://github.com/EdmundLimBoEn/tdigi/pull/311) checks the interlock
+  before changing an audio slice.
   [#305](https://github.com/EdmundLimBoEn/tdigi/pull/305) drains old OpenHPSDR samples
   before starting the retune settling period. [#307](https://github.com/EdmundLimBoEn/tdigi/pull/307)
   keeps the 11-port offset requirement specific to Protocol 2.
@@ -1182,6 +1187,29 @@ failure for this rejection. Retain the specific feedback only for
 the known mismatch, after refreshing the arm state. With #153 and
 #154, keep their request ordering and release warning. A delayed
 failure must never overwrite a newer Stop.
+
+**SmartSDR slice changes.** Main sent mode, dial and DAX changes
+even when a simulated peer reported `TRANSMITTING`. With the fixture
+sending interlock events through FlexRadio’s documented
+[radio subscription](https://github.com/flexradio/smartsdr-api-docs/wiki/TCPIP-sub#sub-radio),
+three tests failed on `aa2c8c4f9878f1d8a20164629321fecd07d138bb`.
+[#311](https://github.com/EdmundLimBoEn/tdigi/pull/311) at
+`6a93114980b41d844edbcdad7800666ae549cb6f` skips matching fields and
+checks the [interlock](https://github.com/flexradio/smartsdr-api-docs/wiki/TCPIP-xmit)
+before each remaining change. A missing or busy state stops that write.
+An operator can still key after the check, and earlier writes remain.
+
+The standalone fix and its combination with #299 and #300 at
+`ea2c97e42d1a3cf8918b95026bd4ec62925d02b5` each passed 270 CLI runs.
+The simulator refused or interrupted 210 setup sequences, allowed
+45 and needed no slice writes in 15. The combined build also passed
+16 core tests, the CLI test and 40 Stop and cleanup cases. Keep the
+Stop check on the control stream while waiting for interlock status.
+
+**FT8 and FT4 messages.** #268 at `7197a4e2f83fffe646cf535ba2914e11595dabd9`
+passed the three packaging waveform tests, including the seeded set
+of 128 messages, with the locally built `jt9`. The separate Rust
+loopback decoded both modes. All audio stayed in temporary files.
 
 Each PR starts on main. The combined tests above overlap and pin specific
 revisions. The [current table](#current-checks) records the independent
