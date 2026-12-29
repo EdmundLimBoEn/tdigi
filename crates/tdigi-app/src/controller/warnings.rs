@@ -4,14 +4,54 @@ use std::{
     sync::{LazyLock, mpsc},
     thread,
 };
-use tdigi_core::session::Diagnostic;
+use tdigi_core::session::VfoState;
 
 const CAPACITY: usize = 32;
 
-pub(super) fn submit(diagnostic: Diagnostic) {
+pub(super) fn submit(diagnostic: impl std::fmt::Display) {
     // A full pipe can stall a write forever. Share one detached worker across all sessions.
     static WARNINGS: LazyLock<Warnings> = LazyLock::new(|| Warnings::start(stderr_file));
     WARNINGS.submit(diagnostic);
+}
+
+#[derive(Default)]
+pub(super) struct ListenLosses {
+    underruns: u64,
+    xruns: u64,
+    iq: u64,
+    pcm: u64,
+}
+
+impl ListenLosses {
+    pub(super) fn observe(&mut self, vfo: &VfoState) {
+        let Some(stats) = &vfo.audio_stats else {
+            return;
+        };
+        // Retuning discards stale PCM intentionally. Only report actual
+        // starvation or queue pressure, once per changed snapshot.
+        if stats.underrun_events > self.underruns
+            || stats.device_xruns > self.xruns
+            || vfo.monitor_overflows > self.iq
+            || vfo.pcm_write_drops > self.pcm
+        {
+            submit(format_args!(
+                "Listen {} Hz: underruns={} missing_frames={} device_xruns={} iq_queue_drops={} pcm_write_drops={} queued={} high_water={} correction_ppm={:.1}",
+                stats.rate_hz,
+                stats.underrun_events,
+                stats.underruns,
+                stats.device_xruns,
+                vfo.monitor_overflows,
+                vfo.pcm_write_drops,
+                stats.queued_frames,
+                stats.high_water,
+                stats.correction_ppm
+            ));
+        }
+        self.underruns = stats.underrun_events;
+        self.xruns = stats.device_xruns;
+        self.iq = vfo.monitor_overflows;
+        self.pcm = vfo.pcm_write_drops;
+    }
 }
 
 fn stderr_file() -> io::Result<File> {
@@ -24,7 +64,7 @@ fn stderr_file() -> io::Result<File> {
     handle.try_clone_to_owned().map(File::from)
 }
 
-struct Warnings(mpsc::SyncSender<Diagnostic>);
+struct Warnings(mpsc::SyncSender<String>);
 
 impl Warnings {
     fn start<W: Write>(open: impl FnOnce() -> io::Result<W> + Send + 'static) -> Self {
@@ -42,8 +82,8 @@ impl Warnings {
         Self(tx)
     }
 
-    fn submit(&self, diagnostic: Diagnostic) {
-        let _ = self.0.try_send(diagnostic);
+    fn submit(&self, diagnostic: impl std::fmt::Display) {
+        let _ = self.0.try_send(diagnostic.to_string());
     }
 }
 
@@ -51,6 +91,7 @@ impl Warnings {
 mod tests {
     use super::*;
     use std::time::Duration;
+    use tdigi_core::session::Diagnostic;
 
     fn diagnostic(index: usize) -> Diagnostic {
         Diagnostic::ChecksumRejected {
