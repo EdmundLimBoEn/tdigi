@@ -1,3 +1,4 @@
+import { desktopColors } from "./highlights.js";
 const el = id => document.getElementById(id);
 const value = id => el(id).value;
 const set = (id, val) => { el(id).value = val ?? ""; };
@@ -211,8 +212,9 @@ export class StationPreferences {
     this.renderRows();
     for (const name of Object.keys(highlightLabels)) {
       el("rule-" + name).checked = highlights[name].enabled;
-      set("fg-" + name, highlights[name].fg);
-      set("bg-" + name, highlights[name].bg);
+      const {fg, bg} = desktopColors(name, highlights[name]);
+      set("fg-" + name, fg);
+      set("bg-" + name, bg);
     }
     el("reporting-enabled").checked = reporting.psk_reporter.enabled;
     const udp = { ...WSJTX_DEFAULTS, ...(reporting.wsjtx_udp ?? {}) };
@@ -442,7 +444,12 @@ export class StationPreferences {
       return fields;
     });
     for (const name of Object.keys(highlightLabels)) {
-      next.highlights[name] = {enabled:el("rule-"+name).checked,fg:value("fg-"+name),bg:value("bg-"+name)};
+      const original = desktopColors(name, next.highlights[name]);
+      const fg = value("fg-" + name), bg = value("bg-" + name);
+      if (fg !== original.fg?.toLowerCase() || bg !== original.bg?.toLowerCase()) {
+        Object.assign(next.highlights[name], {fg, bg});
+      }
+      next.highlights[name].enabled = el("rule-" + name).checked;
     }
     next.reporting.psk_reporter = el("reporting-enabled").checked ? { enabled:true, confirmed_call:call, confirmed_grid:grid } : { enabled:false };
     const [udp, udpError] = wsjtxCandidate({ enabled: el("wsjtx-enabled").checked, host: value("wsjtx-host"),

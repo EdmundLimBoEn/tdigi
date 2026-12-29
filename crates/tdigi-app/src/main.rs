@@ -6,6 +6,8 @@ mod awards;
 mod controller;
 mod discovery;
 mod picker;
+#[cfg(any(test, target_os = "linux"))]
+mod pinch;
 mod qrz;
 mod qrz_state;
 #[cfg(all(test, unix))]
@@ -1098,6 +1100,10 @@ fn main() {
         .setup(move |app| {
             #[cfg(feature = "audio-output")]
             install_tx_hotkey(app);
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                pinch::install(&window);
+            }
             let award_path = if smoke_mode {
                 let smoke = app.state::<Smoke>();
                 smoke
