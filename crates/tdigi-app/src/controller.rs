@@ -2306,6 +2306,7 @@ impl Controller {
                 state.spectrum_history.push_back(frame);
             }
         };
+        let mut listen_losses = warnings::ListenLosses::default();
         session
             .run_monitored(
                 cancel,
@@ -2458,6 +2459,7 @@ impl Controller {
                             {
                                 state.scope_view = Some(vfo.scope_view);
                             }
+                            listen_losses.observe(&vfo);
                             state.listen = Some(vfo);
                             state.sequence += 1;
                         }

@@ -40,6 +40,8 @@ pub struct VfoState {
     pub audio_stats: Option<AudioSinkStats>,
     pub zoom_drops: u64,
     pub monitor_drops: u64,
+    /// Full audio tap only, excluding stale blocks discarded on retune.
+    pub monitor_overflows: u64,
     pub pcm_write_drops: u64,
     pub intentional_discard_samples: u64,
     pub scope_view: ScopeView,
@@ -235,6 +237,7 @@ impl VfoState {
             audio_stats: None,
             zoom_drops: 0,
             monitor_drops: 0,
+            monitor_overflows: 0,
             pcm_write_drops: 0,
             intentional_discard_samples: 0,
             scope_view: ScopeView::full(info.rf_center_hz, info.rate_hz),
@@ -270,8 +273,8 @@ impl Tap {
     }
 }
 
-fn tap() -> (Tap, mpsc::Receiver<(u64, Stamped)>, Arc<AtomicU64>) {
-    let (tx, rx) = mpsc::sync_channel(8);
+fn tap(capacity: usize) -> (Tap, mpsc::Receiver<(u64, Stamped)>, Arc<AtomicU64>) {
+    let (tx, rx) = mpsc::sync_channel(capacity);
     let loss = Arc::new(AtomicU64::new(0));
     (
         Tap {
@@ -306,8 +309,10 @@ impl Runtime {
         tx: EventSender<'scope>,
         cancel: &'scope Cancel,
     ) -> Self {
-        let (audio, audio_rx, audio_loss) = tap();
-        let (zoom, zoom_rx, zoom_loss) = tap();
+        // A single RTL transfer can fill eight reads before the worker runs.
+        // Allow a second transfer while the first is being demodulated.
+        let (audio, audio_rx, audio_loss) = tap(16);
+        let (zoom, zoom_rx, zoom_loss) = tap(8);
         let current = Arc::new(Mutex::new((config.state.clone(), config.view)));
         let audio_current = Arc::clone(&current);
         let audio_zoom_loss = Arc::clone(&zoom_loss);
@@ -326,8 +331,8 @@ impl Runtime {
             let mut pcm_epoch = 0;
             let mut failure: Option<(u64, u64, String, Option<AudioSinkStats>)> = None;
             let report_failure = |mut state: VfoState, error: String, stats| {
-                state.monitor_drops =
-                    audio_loss.load(Relaxed) + discarded.fetch_add(1, Relaxed) + 1;
+                state.monitor_overflows = audio_loss.load(Relaxed);
+                state.monitor_drops = state.monitor_overflows + discarded.fetch_add(1, Relaxed) + 1;
                 state.phase = "audioUnavailable";
                 state.error = Some(error);
                 state.audio_stats = stats;
@@ -337,6 +342,16 @@ impl Runtime {
                 let state = &audio_current.lock().unwrap().0;
                 let key = (state.rf_epoch, state.revision, audio_loss.load(Relaxed));
                 state.enabled && previous == Some(key)
+            };
+            let report_listening = |mut state: VfoState, sink: &dyn AudioSink, loss, sink_drops| {
+                state.phase = "listening";
+                state.output_rate_hz = Some(sink.rate_hz());
+                state.monitor_overflows = loss;
+                state.monitor_drops = loss + discarded.load(Relaxed);
+                state.pcm_write_drops = sink_drops;
+                state.zoom_drops = audio_zoom_loss.load(Relaxed);
+                state.audio_stats = Some(sink.stats());
+                let _ = tx.send(SessionEvent::VfoState(state));
             };
             let mut sink_drops = 0;
             let mut report_at = Instant::now();
@@ -379,6 +394,14 @@ impl Runtime {
                     previous = Some(key);
                 }
                 let Some((generation, block)) = received else {
+                    // A stalled source can starve the device without another write.
+                    if dsp.is_some()
+                        && Instant::now() >= report_at
+                        && let Some(sink) = &sink
+                    {
+                        report_listening(state, &**sink, loss, sink_drops);
+                        report_at = Instant::now() + Duration::from_millis(250);
+                    }
                     continue;
                 };
                 if !state.enabled
@@ -417,14 +440,7 @@ impl Runtime {
                             state.plan,
                             sink.rate_hz(),
                         )?);
-                        let mut applied = state.clone();
-                        applied.phase = "listening";
-                        applied.output_rate_hz = Some(sink.rate_hz());
-                        applied.monitor_drops = loss + discarded.load(Relaxed);
-                        applied.pcm_write_drops = sink_drops;
-                        applied.audio_stats = Some(sink.stats());
-                        applied.zoom_drops = audio_zoom_loss.load(Relaxed);
-                        let _ = tx.send(SessionEvent::VfoState(applied));
+                        report_listening(state.clone(), &**sink, loss, sink_drops);
                     }
                     let frames = dsp.as_mut().unwrap().push(&block.block.samples)?;
                     // Drop old-revision PCM before it reaches a device.
@@ -438,14 +454,7 @@ impl Runtime {
                         let report = sink.write_mono(pcm_epoch, &frames)?;
                         sink_drops += report.dropped as u64;
                         if Instant::now() >= report_at {
-                            let mut applied = latest;
-                            applied.phase = "listening";
-                            applied.output_rate_hz = Some(sink.rate_hz());
-                            applied.monitor_drops = loss + discarded.load(Relaxed);
-                            applied.pcm_write_drops = sink_drops;
-                            applied.zoom_drops = audio_zoom_loss.load(Relaxed);
-                            applied.audio_stats = Some(sink.stats());
-                            let _ = tx.send(SessionEvent::VfoState(applied));
+                            report_listening(latest, &**sink, loss, sink_drops);
                             report_at = Instant::now() + Duration::from_millis(250);
                         }
                     } else {
@@ -498,6 +507,7 @@ impl Runtime {
                     let loss = audio_loss.load(Relaxed);
                     state.phase = "audioUnavailable";
                     state.error = Some(error.to_string());
+                    state.monitor_overflows = loss;
                     state.monitor_drops = loss + discarded.load(Relaxed);
                     state.pcm_write_drops = sink_drops;
                     state.zoom_drops = audio_zoom_loss.load(Relaxed);
@@ -567,8 +577,8 @@ impl Runtime {
 
     fn publish(&mut self, tx: &EventSender<'_>) -> Result<()> {
         self.state.scope_view = self.view;
-        self.state.monitor_drops =
-            self.audio.loss.load(Relaxed) + self.audio_discards.load(Relaxed);
+        self.state.monitor_overflows = self.audio.loss.load(Relaxed);
+        self.state.monitor_drops = self.state.monitor_overflows + self.audio_discards.load(Relaxed);
         self.state.zoom_drops = self.scope.loss.load(Relaxed);
         *self.current.lock().unwrap() = (self.state.clone(), self.view);
         tx.send(SessionEvent::VfoState(self.state.clone()))?;

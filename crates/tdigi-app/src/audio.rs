@@ -10,7 +10,7 @@ use rubato::{
 use std::{
     sync::{
         Arc, OnceLock,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -22,8 +22,12 @@ use tdigi_core::{
     listen::{AudioSink, AudioSinkStats, WriteReport},
 };
 
-const CAPACITY_MS: usize = 60;
-const PREFILL_MS: usize = 25;
+// A default SoapyRTLSDR transfer at 2.048 MS/s arrives as 64 ms of IQ.
+// Leave a further 32 ms for scheduling and block conversion on either
+// side of the live clock servo's target. File replay is paced per read.
+const LIVE_TARGET_MS: usize = 96;
+const REPLAY_TARGET_MS: usize = 25;
+const REPLAY_CAPACITY_MS: usize = 60;
 const PCM_CHUNK_MS: usize = 5;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -46,16 +50,26 @@ struct PcmQueue {
     draining: AtomicBool,
     dropped: AtomicU64,
     underruns: AtomicU64,
+    underrun_events: AtomicU64,
+    device_xruns: AtomicU64,
     high_water: AtomicU64,
     target: usize,
 }
 
 impl PcmQueue {
-    fn new(rate: u32, period: usize, failed: Arc<AtomicBool>) -> Result<Self> {
+    fn new(rate: u32, period: usize, failed: Arc<AtomicBool>, live: bool) -> Result<Self> {
         if period == 0 || period > rate as usize {
             return Err("Unsupported audio output period".into());
         }
-        let capacity = (rate as usize * CAPACITY_MS / 1000).max(2 * period);
+        let (target, capacity) = if live {
+            let target = (rate as usize * LIVE_TARGET_MS / 1000).max(period);
+            (target, 2 * target)
+        } else {
+            (
+                (rate as usize * REPLAY_TARGET_MS / 1000).max(period),
+                (rate as usize * REPLAY_CAPACITY_MS / 1000).max(2 * period),
+            )
+        };
         let slots = (0..capacity)
             .map(|_| Frame {
                 sample: AtomicU32::new(0),
@@ -73,8 +87,10 @@ impl PcmQueue {
             draining: AtomicBool::new(false),
             dropped: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
+            underrun_events: AtomicU64::new(0),
+            device_xruns: AtomicU64::new(0),
             high_water: AtomicU64::new(0),
-            target: (rate as usize * PREFILL_MS / 1000).max(period),
+            target,
         })
     }
 
@@ -271,6 +287,7 @@ impl Consumer {
             && !self.queue.stopped.load(Ordering::Relaxed)
         {
             self.queue.underruns.fetch_add(missing, Ordering::Relaxed);
+            self.queue.underrun_events.fetch_add(1, Ordering::Relaxed);
             self.ready = false;
         }
     }
@@ -384,12 +401,12 @@ pub struct CpalSink {
 
 impl CpalSink {
     pub fn open(live: bool, output: String) -> Result<Self> {
-        Self::open_with(live, move || open_stream(&output))
+        Self::open_with(live, move |live| open_stream(&output, live))
     }
 
     fn open_with<S>(
         live: bool,
-        open: impl FnOnce() -> Result<(Arc<PcmQueue>, u32, S)> + Send + 'static,
+        open: impl FnOnce(bool) -> Result<(Arc<PcmQueue>, u32, S)> + Send + 'static,
     ) -> Result<Self> {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let (stop_tx, stop_rx) = mpsc::channel::<mpsc::Sender<()>>();
@@ -397,7 +414,7 @@ impl CpalSink {
         // The stream stays on its owning backend thread (also on WASAPI).
         thread::Builder::new()
             .name("speaker-output".into())
-            .spawn(move || match open() {
+            .spawn(move || match open(live) {
                 Ok((queue, rate, stream)) => {
                     if ready_tx.send(Ok((queue, rate))).is_ok()
                         && let Ok(closed) = stop_rx.recv()
@@ -450,6 +467,8 @@ impl AudioSink for CpalSink {
             queued_frames: self.queue.fill(),
             dropped_frames: self.queue.dropped.load(Ordering::Relaxed),
             underruns: self.queue.underruns.load(Ordering::Relaxed),
+            underrun_events: self.queue.underrun_events.load(Ordering::Relaxed),
+            device_xruns: self.queue.device_xruns.load(Ordering::Relaxed),
             high_water: self.queue.high_water.load(Ordering::Relaxed) as usize,
             device_error: self.queue.failed.load(Ordering::Acquire),
             correction_ppm: self.drift.as_ref().map_or(0.0, |drift| drift.servo.ppm),
@@ -555,15 +574,15 @@ pub fn output_devices() -> Vec<(String, String)> {
     output::devices().unwrap_or_default()
 }
 
-fn open_stream(output: &str) -> Result<(Arc<PcmQueue>, u32, Stream)> {
+fn open_stream(output: &str, live: bool) -> Result<(Arc<PcmQueue>, u32, Stream)> {
     let output::PlaybackDevice {
         device,
         default,
         preferred,
     } = output::resolve(output)?;
-    open_config(&device, preferred).or_else(|error| {
+    open_config(&device, preferred, live).or_else(|error| {
         if preferred != default && pcm_supported(&default) {
-            open_config(&device, default)
+            open_config(&device, default, live)
         } else {
             Err(error)
         }
@@ -573,6 +592,7 @@ fn open_stream(output: &str) -> Result<(Arc<PcmQueue>, u32, Stream)> {
 fn open_config(
     device: &Device,
     config: SupportedStreamConfig,
+    live: bool,
 ) -> Result<(Arc<PcmQueue>, u32, Stream)> {
     let rate = config.sample_rate();
     let mut stream_config = config.config();
@@ -582,7 +602,7 @@ fn open_config(
     let make = |stream_config: cpal::StreamConfig| -> Result<_> {
         macro_rules! stream {
             ($sample:ty) => {
-                build_stream::<$sample>(device, stream_config)
+                build_stream::<$sample>(device, stream_config, live)
             };
         }
         match config.sample_format() {
@@ -608,13 +628,14 @@ fn open_config(
 fn build_stream<T: SizedSample + FromSample<f32>>(
     device: &Device,
     config: cpal::StreamConfig,
+    live: bool,
 ) -> Result<(Arc<PcmQueue>, Stream)> {
     let channels = config.channels as usize;
     let queue = Arc::new(OnceLock::<Arc<PcmQueue>>::new());
     let playback = Arc::clone(&queue);
     let status = Arc::clone(&queue);
-    let (observed, first_period) = mpsc::sync_channel(1);
-    let mut observed = Some(observed);
+    let first_period = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&first_period);
     let mut consumer: Option<Consumer> = None;
     let failed = Arc::new(AtomicBool::new(false));
     let stream_failed = Arc::clone(&failed);
@@ -625,9 +646,7 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
                 if let Some(queue) = playback.get() {
                     consumer = Some(Consumer::new(Arc::clone(queue)));
                 } else {
-                    if let Some(observed) = observed.take() {
-                        let _ = observed.try_send(data.len() / channels);
-                    }
+                    observed.store(data.len() / channels, Ordering::Relaxed);
                     data.fill(T::from_sample(0.0));
                     return;
                 }
@@ -638,7 +657,7 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
             ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => {}
             ErrorKind::Xrun => {
                 if let Some(queue) = status.get() {
-                    queue.underruns.fetch_add(1, Ordering::Relaxed);
+                    queue.device_xruns.fetch_add(1, Ordering::Relaxed);
                 }
             }
             _ => stream_failed.store(true, Ordering::Release),
@@ -646,10 +665,20 @@ fn build_stream<T: SizedSample + FromSample<f32>>(
         Some(Duration::from_secs(2)),
     )?;
     let reported = stream.buffer_size().ok().filter(|&n| n > 0);
-    let fifo = queue_for_device_period(config.sample_rate, reported, failed, || {
+    let fifo = queue_for_device_period(config.sample_rate, reported, failed, live, || {
         // Some backends expose the period only through their first callback.
         stream.play()?;
-        Ok(first_period.recv_timeout(Duration::from_secs(1))?)
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            let frames = first_period.load(Ordering::Relaxed);
+            if frames != 0 {
+                return Ok(frames);
+            }
+            if Instant::now() >= deadline {
+                return Err("Audio output period unavailable".into());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
     })?;
     queue.get_or_init(|| Arc::clone(&fifo));
     if reported.is_some() {
@@ -662,13 +691,14 @@ fn queue_for_device_period(
     rate: u32,
     reported: Option<u32>,
     failed: Arc<AtomicBool>,
+    live: bool,
     callback_period: impl FnOnce() -> Result<usize>,
 ) -> Result<Arc<PcmQueue>> {
     let period = match reported {
         Some(n) => n as usize,
         None => callback_period()?,
     };
-    Ok(Arc::new(PcmQueue::new(rate, period, failed)?))
+    Ok(Arc::new(PcmQueue::new(rate, period, failed, live)?))
 }
 
 #[cfg(test)]
@@ -679,7 +709,96 @@ mod tests {
     use tdigi_core::listen::output::select_config;
 
     fn queue(rate: u32, period: usize) -> Arc<PcmQueue> {
-        Arc::new(PcmQueue::new(rate, period, Arc::default()).unwrap())
+        Arc::new(PcmQueue::new(rate, period, Arc::default(), false).unwrap())
+    }
+
+    #[test]
+    fn bursty_rtl_iq_plays_continuously() {
+        use tdigi_core::{
+            listen::{Demodulator, ListenMode, VfoPlan},
+            source::IqBlock,
+        };
+
+        // SoapyRTLSDR's 262144-byte transfer is eight 16384-sample reads
+        // at once, every 64 ms. Exactly nine tone cycles per read.
+        const RATE: u32 = 48_000;
+        const BURSTS: usize = 24;
+        let mut iq = IqBlock {
+            first_index: 0,
+            samples: vec![0.0_f32.into(); 16_384],
+        };
+        for (i, sample) in iq.samples.iter_mut().enumerate() {
+            let phase = std::f64::consts::TAU * 1_125.0 * i as f64 / 2_048_000.0;
+            sample.re = 0.5 * phase.cos() as f32;
+            sample.im = 0.5 * phase.sin() as f32;
+        }
+        let mut plan = VfoPlan::new(21_030_000, ListenMode::Usb);
+        plan.agc = false;
+        let mut dsp = Demodulator::new(2_048_000, plan.dial_hz, plan, RATE).unwrap();
+        let pcm: Vec<_> = (0..BURSTS * 8)
+            .map(|_| dsp.push(&iq.samples).unwrap())
+            .collect();
+
+        let mut failures = 0;
+        for jitter in [false, true] {
+            for period in [128, 256, 480, 512, 1024] {
+                let mut sink = CpalSink::open_with(true, move |live| {
+                    let queue =
+                        queue_for_device_period(RATE, None, Arc::default(), live, || Ok(period))?;
+                    Ok((queue, RATE, ()))
+                })
+                .unwrap();
+                let mut consumer = Consumer::new(sink.queue.clone());
+                let mut stereo = vec![0.0_f32; 2 * period];
+                let mut played = Vec::new();
+                let mut starved = 0;
+                let mut next = 0;
+                for (burst, blocks) in pcm.as_chunks::<8>().0.iter().enumerate() {
+                    // Virtual time in device frames. In the second pass, delay
+                    // some deliveries and spread each burst over 7 ms of DSP.
+                    for (i, block) in blocks.iter().enumerate() {
+                        let delay = if jitter {
+                            [0, 16, 4, 8][burst % 4] + i
+                        } else {
+                            0
+                        };
+                        let arrival = (burst * 64 + delay) * 48;
+                        while next < arrival {
+                            let before = sink.stats().underruns;
+                            consumer.render(&mut stereo, 2);
+                            starved += usize::from(sink.stats().underruns > before);
+                            played.extend(stereo.as_chunks::<2>().0.iter().map(|frame| frame[0]));
+                            next += period;
+                        }
+                        sink.write_mono(1, block).unwrap();
+                    }
+                }
+                // Independent waveform oracle. A 0.25 peak, 1125 Hz tone at
+                // 48 kHz changes by <= 0.037 per frame. Check both jumps
+                // and silent stretches, including rebuffering between callbacks.
+                let steady = &played[48 * 200..];
+                let jumps = steady
+                    .windows(2)
+                    .filter(|w| (w[1] - w[0]).abs() > 0.05)
+                    .count();
+                let quiet = steady
+                    .as_chunks::<48>()
+                    .0
+                    .iter()
+                    .filter(|ms| ms.iter().all(|v| v.abs() < 0.1))
+                    .count();
+                let stats = sink.stats();
+                assert_eq!(stats.underrun_events, starved as u64);
+                eprintln!(
+                    "jitter={jitter} period={period} starved={starved} missing={} dropped={} jumps={jumps} quiet_ms={quiet}",
+                    stats.underruns, stats.dropped_frames
+                );
+                if starved + jumps + quiet > 0 || stats.dropped_frames > 0 {
+                    failures += 1;
+                }
+            }
+        }
+        assert_eq!(failures, 0);
     }
 
     #[test]
@@ -735,7 +854,7 @@ mod tests {
             let (closing, started) = mpsc::channel();
             let (resume, release) = mpsc::channel();
             let (closed, finished) = mpsc::channel();
-            let mut sink = CpalSink::open_with(false, move || {
+            let mut sink = CpalSink::open_with(false, move |_| {
                 Ok((
                     queue(48_000, 480),
                     48_000,
@@ -781,7 +900,7 @@ mod tests {
             }
         }
         let (notice, closed) = mpsc::channel();
-        let mut sink = CpalSink::open_with(false, move || {
+        let mut sink = CpalSink::open_with(false, move |_| {
             Ok((queue(48_000, 480), 48_000, Device(notice)))
         })
         .unwrap();
@@ -837,7 +956,7 @@ mod tests {
                 self.0.store(true, Ordering::Release);
             }
         }
-        let mut sink = CpalSink::open_with(false, || {
+        let mut sink = CpalSink::open_with(false, |_| {
             let queue = queue(48_000, 480);
             let device = LostDevice(Arc::clone(&queue.failed));
             Ok((queue, 48_000, device))
@@ -954,13 +1073,16 @@ mod tests {
         assert_eq!(&data[..27], &[49152; 27]);
         assert_eq!(&data[27..], &[32768; 37]);
         assert_eq!(queue.underruns.load(Ordering::Relaxed), 37);
+        assert_eq!(queue.underrun_events.load(Ordering::Relaxed), 1);
+        consumer.render(&mut data, 1);
+        assert_eq!(queue.underrun_events.load(Ordering::Relaxed), 1);
     }
 
     #[test]
     fn low_rate_device_drains_full_periods_without_silence() {
         const PERIOD: usize = 2048;
         for reported in [Some(PERIOD as u32), None] {
-            let queue = queue_for_device_period(16_000, reported, Arc::default(), || {
+            let queue = queue_for_device_period(16_000, reported, Arc::default(), false, || {
                 assert!(reported.is_none());
                 Ok(PERIOD)
             })
@@ -1092,6 +1214,42 @@ mod tests {
             }
         });
         assert_eq!(queue.fill(), 0);
+    }
+
+    #[test]
+    #[ignore = "20 minutes of virtual playback, run in release mode"]
+    fn bursty_pcm_tracks_independent_speaker_clocks() {
+        // Without rate correction, 200 ppm consumes 120 ms of headroom
+        // in ten minutes, more than the available buffer on either side.
+        for clock_ppm in [-200_i64, 200] {
+            let queue = Arc::new(PcmQueue::new(48_000, 480, Arc::default(), true).unwrap());
+            let mut consumer = Consumer::new(queue.clone());
+            let mut drift = Drift::new(48_000).unwrap();
+            let mut next = 0;
+            let mut output = [0.0_f32; 480];
+            let mut corrected_frames = 0;
+            for burst in 0..9_375 {
+                let arrival_ms = burst * 64 + [0, 16, 4, 8][burst as usize % 4];
+                while next * 1_000_000 < arrival_ms * (1_000_000 + clock_ppm) {
+                    consumer.render(&mut output, 1);
+                    if next > 200 {
+                        assert!(output.iter().all(|&x| (x - 0.25).abs() < 0.01));
+                    }
+                    next += 10;
+                }
+                let report = drift.push(&queue, &[0.25; 3072]).unwrap();
+                if burst >= 6_250 {
+                    corrected_frames += report.written;
+                }
+            }
+            // Average over the final 200 s. Instantaneous correction varies
+            // with the phase of each burst relative to the speaker callback.
+            let ppm = (corrected_frames as f64 / 9_600_000.0 - 1.0) * 1e6;
+            eprintln!("speaker={clock_ppm} ppm measured={ppm:.1} ppm");
+            assert_eq!(queue.underruns.load(Ordering::Relaxed), 0);
+            assert_eq!(queue.dropped.load(Ordering::Relaxed), 0);
+            assert!((ppm - clock_ppm as f64).abs() < 20.0);
+        }
     }
 
     #[test]
