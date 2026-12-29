@@ -226,6 +226,12 @@ fn tx_arm(
 }
 
 #[tauri::command]
+fn remember_calls(controller: State<'_, Controller>, message: String) {
+    let calls = controller.callsigns();
+    tauri::async_runtime::spawn_blocking(move || calls.remember_message(&message));
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn tx_send(
     app: AppHandle,
@@ -1157,6 +1163,7 @@ fn main() {
             get_state,
             tx_status,
             tx_stop,
+            remember_calls,
             tx_send,
             tx_arm,
             qrz_status,

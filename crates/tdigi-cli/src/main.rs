@@ -132,6 +132,9 @@ enum M1 {
 
 #[derive(Args)]
 struct DecoderOptions {
+    /// Seed the FT8/FT4 hash table with a known station. Repeat for more calls.
+    #[arg(long, value_name = "CALL")]
+    dx_call: Vec<String>,
     #[command(flatten)]
     wsjtx: wsjtx::Options,
     /// Append the slice name, dial frequency and signal frequency to digital decodes
@@ -1000,13 +1003,10 @@ fn openhpsdr_tx(
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
-    let samples = WaveEncoder::new(jt9)?.encode(
-        mode,
-        &StandardMessage::parse(message)?,
-        tx.offset_hz.into(),
-        tx.level,
-        &cancel,
-    )?;
+    let message = StandardMessage::parse(message)?;
+    tdigi_core::callsigns::Callsigns::open().remember_message(message.as_str());
+    let samples =
+        WaveEncoder::new(jt9)?.encode(mode, &message, tx.offset_hz.into(), tx.level, &cancel)?;
     let mut rx = open_source(source.clone(), &cancel)?;
     let (ptt, iq) = rx
         .ptt_provider()
@@ -1232,6 +1232,20 @@ fn run(cli: Cli, console: &Console) -> Result<()> {
     receive(command, console)
 }
 
+fn receive_callsigns(
+    station: Option<&str>,
+    dx_calls: &[String],
+) -> Result<tdigi_core::callsigns::Callsigns> {
+    let calls = tdigi_core::callsigns::Callsigns::open();
+    calls.set_station(station.unwrap_or_default());
+    for call in dx_calls {
+        if !calls.remember(call) {
+            return Err("--dx-call requires a callsign of up to 11 characters".into());
+        }
+    }
+    Ok(calls)
+}
+
 fn receive(command: M1, console: &Console) -> Result<()> {
     let cancel = console.session_cancel();
     let decoder = match &command {
@@ -1296,12 +1310,15 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     let group_text = matches!(&command, M1::Replay(args) if args.text_lines);
     let mut replay_offset = None;
     let jt9 = decoder.jt9().to_owned();
+    let dx_calls = decoder.dx_call.clone();
     let (mut config, live, show_plan) = match command {
         M1::ReplayWav(args) => {
             let slice = args.slice();
             let labels = receiver_status::Labels::new(std::slice::from_ref(&slice), show_receiver);
             return run_session(
-                args.session(console, &cancel, slice),
+                args.session(console, &cancel, slice).and_then(|session| {
+                    Ok(session.with_callsigns(receive_callsigns(None, &dx_calls)?))
+                }),
                 &cancel,
                 "CAT",
                 SessionOutput {
@@ -1565,6 +1582,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     if show_plan {
         return plan::print(&config);
     }
+    let callsigns = receive_callsigns(config.station_call(), &dx_calls)?;
     if let Some(reporting) = &reporting {
         console.defer_summary(reporting.summary());
     }
@@ -1585,7 +1603,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     }
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
-        let source = MultiKiwiSource::from_runtime(&config)?;
+        let source = MultiKiwiSource::from_runtime(&config)?.with_callsigns(callsigns);
         let mut labels = receiver_status::Labels::new(&[], show_receiver);
         for (id, plan) in source.plans().iter().enumerate() {
             labels.set_receiver(id, &plan.slices);
@@ -1672,6 +1690,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
             reporting.start(source.as_ref(), requested_center, &cancel)?;
         }
         Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)
+            .map(|session| session.with_callsigns(callsigns))
     });
     run_session(
         session,

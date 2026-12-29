@@ -1,6 +1,7 @@
 pub mod adif;
 pub mod awards;
 pub mod bands;
+pub mod callsigns;
 pub mod civ;
 pub mod config;
 pub mod cw;
