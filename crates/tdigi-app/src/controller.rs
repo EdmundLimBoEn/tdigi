@@ -3334,6 +3334,7 @@ mod tests {
                     dial_hz: 14_074_000,
                     decoder: "jt9".into(),
                     decoder_available: true,
+                    inactive_reason: None,
                     profile: None,
                 }],
                 planned_slices: Vec::new(),
