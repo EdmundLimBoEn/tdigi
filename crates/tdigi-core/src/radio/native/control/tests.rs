@@ -1,11 +1,18 @@
 use super::{Arc, Cat, Dial, Duration, Instant, Model, Result, Settings, Transport};
 use Model::*;
+mod g90;
 use std::{collections::VecDeque, sync::Mutex};
 
 #[derive(Default)]
 struct Peer {
     responses: VecDeque<u8>,
     writes: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl super::PttTransport for Peer {
+    fn set_line(&mut self, _: super::PttKind, _: bool) -> Result<()> {
+        panic!("unexpected serial keying")
+    }
 }
 
 impl Transport for Peer {

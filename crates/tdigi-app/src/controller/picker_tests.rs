@@ -2789,9 +2789,33 @@ fn usb_audio_picker_preserves_dial_mapping_and_independent_tx_output() {
 
 #[cfg(feature = "audio-output")]
 #[test]
+fn picking_g90_does_not_inherit_an_enabled_ptt_route() {
+    use tdigi_core::settings::TransmitPtt;
+    let controller = Controller::default();
+    let dir = tempfile::tempdir().unwrap();
+    controller.configure_startup(dir.path().join("settings.yaml"));
+    {
+        let mut inner = controller.0.lock().unwrap();
+        inner.settings.transmit.enabled = true;
+        inner.settings.transmit.ptt = Some(TransmitPtt::Ic705);
+    }
+    let selection = serde_json::from_value(serde_json::json!({
+        "type":"usbAudio","centerHz":14074000,"rateHz":48000,
+        "settings":{"device":"codec","channel":"mono","native":{"port":"COM7","model":"xiegu-g90"}}
+    }))
+    .unwrap();
+    controller.select_source(0, selection).unwrap();
+    let inner = controller.0.lock().unwrap();
+    assert!(!inner.settings.transmit.enabled);
+    assert!(inner.settings.transmit.ptt.is_none());
+}
+
+#[cfg(feature = "audio-output")]
+#[test]
 fn native_cat_picker_roundtrips_model_and_config_without_opening_a_port() {
     for (model, label, channel, kind) in [
         ("ic705", "IC-705", "mono", "usbAudio"),
+        ("xiegu-g90", "Xiegu G90", "mono", "usbAudio"),
         ("kx3", "KX3", "iq", "usbIq"),
     ] {
         let dir = tempfile::tempdir().unwrap();

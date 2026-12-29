@@ -152,6 +152,7 @@ export class ReceiverSettings {
     };
     el("ic7760-audio-scan").onclick = () => this.scanAudio("ic7760-audio");
     el("usb-scan").onclick = () => this.scanAudio("usb-device");
+    el("g90-detect").onclick = () => this.scanAudio("usb-device", true);
     el("usb-device").onchange = () => this.refresh();
     let editableRate = null;
     el("usb-channel").onchange = () => {
@@ -168,14 +169,22 @@ export class ReceiverSettings {
         editableRate = null;
       }
     };
-    el("usb-radio").onchange = () => {
+    el("usb-radio").onchange = (event) => {
       const model = el("usb-radio").value;
-      const address = {ic705:"A4", ic7300:"94", ic7610:"98", ic9700:"A2", ic905:"AC"}[model];
+      const g90 = model === "xiegu-g90";
+      el("g90-setup").hidden = !g90;
+      el("native-advice").hidden = g90;
+      el("native-baud").readOnly = g90;
+      el("usb-channel").disabled = g90;
+      if (g90) el("usb-channel").value = "mono";
+      const address = {"xiegu-g90":"88", ic705:"A4", ic7300:"94", ic7610:"98", ic9700:"A2", ic905:"AC"}[model];
       el("native-cat").hidden = el("native-cat").disabled = !model;
       el("native-icom").hidden = el("native-address").disabled = !address;
       el("native-address").value = address ?? "";
       el("native-baud").value = address ? 19200 : model.startsWith("ts") ? 115200 : 38400;
-      el("native-route").textContent = model === "kx3"
+      el("native-route").textContent = g90
+        ? "Check the detected pair or choose the audio input and CAT port manually for CE-19."
+        : model === "kx3"
         ? "ACC1 for CAT. Use PHONES for audio or RX I/Q into a 48000 Hz stereo line input."
         : "Select the radio’s USB audio input and match the CAT baud rate.";
       el("usb-cat-kind").disabled = !!model;
@@ -185,6 +194,14 @@ export class ReceiverSettings {
       el("usb-iq").disabled = audioOnly;
       if (audioOnly && el("usb-channel").value === "iq") el("usb-channel").value = "mono";
       el("usb-channel").onchange();
+      el("g90-match").textContent = "";
+      if (g90 && event) {
+        setValue("native-port", "");
+        setValue("usb-device", "");
+        this.initialAudio["usb-device"] = null;
+        setValue("usb-rate", 48000);
+        return this.scanAudio("usb-device", true);
+      }
     };
     el("usb-cat-kind").onchange = () => {
       const kind = el("usb-cat-kind").value;
@@ -484,13 +501,13 @@ export class ReceiverSettings {
     finally { this.busy = false; this.refresh(); }
   }
 
-  async readCatalog(command) {
+  async readCatalog(command, args) {
     const revision = this.scanRevision;
     const open = el("drawer").open;
     const kind = el("kind").value;
     const current = () => revision === this.scanRevision && el("drawer").open === open && el("kind").value === kind;
     try {
-      const catalog = await this.invoke(command);
+      const catalog = await this.invoke(command, args);
       if (current()) return catalog;
     } catch (error) {
       if (current()) throw error;
@@ -539,8 +556,9 @@ export class ReceiverSettings {
     });
   }
 
-  scanAudio(input) {
+  scanAudio(input, detect = false) {
     return this.perform(async () => {
+      if (detect) el("g90-match").textContent = "Looking for a DE-19…";
       const devices = await this.readCatalog("list_audio_inputs");
       if (!devices) return;
       const select = el(input);
@@ -551,6 +569,20 @@ export class ReceiverSettings {
         if (!id.trim() || ids.has(id)) continue;
         ids.add(id);
         options.push(new Option(label, id));
+      }
+      if (detect) {
+        const outputs = (this.preferences.snapshot?.audioDevices ?? []).map(d => [d.id, d.label]);
+        const pair = await this.readCatalog("detect_de19", {inputs: devices, outputs});
+        if (el("usb-radio").value !== "xiegu-g90" || pair === undefined) return;
+        this.preferences.de19 = pair;
+        el("g90-match").textContent = pair
+          ? "Possible DE-19 found. Check both devices before starting."
+          : "No unique DE-19 pair. Choose the audio input and CAT port manually.";
+        if (pair) {
+          setValue("native-port", pair.port);
+          this.initialAudio[input] = pair.input;
+          select.value = "";
+        }
       }
       const id = select.value || this.initialAudio[input];
       this.initialAudio[input] = null;
@@ -592,7 +624,7 @@ export class ReceiverSettings {
         const model = el("usb-radio").value;
         if (model) {
           settings.native = { model, port: el("native-port").value.trim(), baud: number("native-baud"),
-            address: model.startsWith("ic") ? parseInt(el("native-address").value, 16) : null };
+            address: !el("native-address").disabled ? parseInt(el("native-address").value, 16) : null };
         } else {
           const cat = el("usb-cat-kind").value;
           if (cat) settings[cat] = el("usb-cat").value.trim();
