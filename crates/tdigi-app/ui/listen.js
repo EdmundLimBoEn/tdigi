@@ -1,3 +1,4 @@
+import {groupedFreq} from "./modes.js";
 import {rfViewport} from "./spectrum.js";
 
 const el = id => document.getElementById(id);
@@ -181,7 +182,18 @@ export class ListenControls {
       this.listenTarget = null;
       this.update(this.getState());
     });
-    scope.onDraw = () => this.overlay();
+    scope.onDraw = () => {
+      this.overlay();
+      this.showCursor();
+    };
+    this.plot.addEventListener("pointermove", event => {
+      this.cursor = this.drag ? null : this.fraction(event);
+      this.showCursor();
+    });
+    this.plot.addEventListener("pointerleave", () => {
+      this.cursor = null;
+      this.showCursor();
+    });
     this.surface = document.querySelector(".scope");
     this.surface.addEventListener("wheel", event => {
       if (event.target.closest(".scope-plot, #axis, #bandmap")) this.wheel(event);
@@ -205,7 +217,13 @@ export class ListenControls {
     this.plot.addEventListener("pointercancel", () => this.cancel());
     this.plot.addEventListener("lostpointercapture", () => { if (this.drag) this.cancel(); });
 
-    el("scope-full").onclick = () => {
+    for (const [id, pixels] of [["zoom-in", -100], ["zoom-out", 100]]) {
+      el(id).onclick = () => {
+        const source = this.scope.sourceGeometry();
+        if (this.live && source) this.setView(zoomByPixels(this.currentView(source), source, .5, pixels), source);
+      };
+    }
+    el("span").onclick = el("scope-full").onclick = () => {
       const frame = this.scope.frame;
       if (frame && this.live) this.setView({centerHz: frame.centerHz, spanHz: frame.rateHz});
     };
@@ -213,6 +231,11 @@ export class ListenControls {
     el("listen-settings").onclick = () => {
       el("listen-controls").hidden = !el("listen-controls").hidden;
       el("listen-settings").setAttribute("aria-expanded", String(!el("listen-controls").hidden));
+    };
+    el("dial").onclick = () => {
+      if (el("listen-controls").hidden) el("listen-settings").click();
+      el("listen-frequency").focus();
+      el("listen-frequency").select();
     };
     el("listen-mode").onchange = event => {
       if (!this.live || !this.target?.plan) return;
@@ -295,7 +318,7 @@ export class ListenControls {
       this.viewCommands.clear();
       this.commandError = null;
     }
-    for (const id of ["scope-full", "listen-toggle", "listen-settings"]) el(id).disabled = !this.live;
+    for (const id of ["scope-full", "span", "dial", "zoom-in", "zoom-out", "listen-toggle", "listen-settings"]) el(id).disabled = !this.live;
     for (const node of el("listen-controls").querySelectorAll("input, button, select")) node.disabled = !this.live;
     if (!this.live) {
       if (this.drag) this.cancel();
@@ -545,6 +568,15 @@ export class ListenControls {
       node.hidden = position < 0 || position > 100;
       node.style.left = position + "%";
     }
+  }
+
+  showCursor() {
+    const cursor = el("cursor");
+    const view = this.scope.shownView();
+    cursor.hidden = this.cursor == null || !view;
+    if (cursor.hidden) return;
+    cursor.textContent = groupedFreq(view.low + this.cursor * view.span) + " Hz";
+    cursor.style.left = clamp(this.cursor * this.plot.clientWidth, 64, this.plot.clientWidth - 64) + "px";
   }
 
   fraction(event) {
