@@ -1408,3 +1408,9 @@ The command reuses the standard argument parser for missing or invalid values, t
 | `cli.jsonl_dx` | `dx`, `call`, `dxcc`, `prefix`, `distance_km`, `bearing_deg`, `approx` | Nested digital fields for a successful `--dx-info` lookup. |
 | `cli.decode_output_error` | `Could not write decoded output:` | Followed by the output error on stderr. A closed pipe stops reception quietly. |
 | `cli.jsonl_utc_error` | Decode timestamp is outside the RFC 3339 range | A record timestamp could not be written as UTC. |
+| `feed.inactive_plan` | Not in this band plan | No selected dial for this mode. |
+| `feed.inactive_span` | Outside usable span | The full receiver passband does not fit. |
+| `feed.inactive_js8` | JS8 decoder unavailable · Install js8 and tdigi-js8-text | Optional helpers missing or incompatible. |
+| `feed.inactive_disabled` | Disabled in Working Frequencies | Saved dial disabled. |
+| `feed.inactive_hidden` | Hidden in settings | Hidden mode pane. |
+| `feed.inactive_receiver` | Receiver starting, Receiver stopping, Receiver stopped, Decoding paused, Waiting for signal capture, Decoder unavailable | Receiver and decoder state. |

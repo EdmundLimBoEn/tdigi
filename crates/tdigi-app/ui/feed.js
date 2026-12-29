@@ -7,6 +7,20 @@ const formatter = timeZone => new Intl.DateTimeFormat("en-GB", {
 });
 const utc = formatter("UTC"), sgt = formatter("Asia/Singapore");
 const continuous = mode => ["cw", "rtty", "oli", "psk"].includes(mode);
+const inactiveLabels = {
+  missingJs8Helpers: "JS8 decoder unavailable · Install js8 and tdigi-js8-text",
+  outsideUsableSpan: "Outside usable span",
+  disabled: "Disabled in Working Frequencies"
+};
+function inactiveLabel(state, displayed) {
+  if (!displayed.length) return "Not in this band plan";
+  if (displayed[0].inactiveReason) return inactiveLabels[displayed[0].inactiveReason];
+  if (state.phase === "starting") return "Receiver starting";
+  if (state.phase === "stopping") return "Receiver stopping";
+  if (state.phase !== "running") return "Receiver stopped";
+  if (state.decodingPaused) return "Decoding paused";
+  return displayed.some(slice => slice.decoderAvailable) ? "Waiting for signal capture" : "Decoder unavailable";
+}
 const cq = record => record.js8?.cq ?? /^CQ(?:\s|$)/.test(record.message);
 const sameRfContext = (a, b) => a?.receiverId === b?.receiverId && a?.sessionId === b?.sessionId
   && a?.rfEpoch === b?.rfEpoch && a?.sliceId === b?.sliceId;
@@ -137,7 +151,12 @@ export class Feed {
     for (const [mode, panel] of this.panels) {
       panel.pane.hidden = hidden(mode);
       for (const cell of panel.head.children ?? []) if (cell.className in columns) cell.hidden = !columns[cell.className];
-      if (panel.pane.hidden) { panel.body.replaceChildren(document.createDocumentFragment()); continue; }
+      if (panel.pane.hidden) {
+        panel.pane.dataset.active = "false";
+        panel.meta.textContent = panel.meta.title = "Hidden in settings";
+        panel.body.replaceChildren(document.createDocumentFragment());
+        continue;
+      }
       const configured = slices.filter(slice => slice.key === mode);
       const retained = superseded ? [] : records.filter(record => modeKey(record.mode) === mode &&
         (sessionPlan(state)?.source === "file" || sessionPlan(state)?.live === false || !sessionPlan(state)?.source || configured.some(slice => slice.dialHz === record.dialHz)));
@@ -157,10 +176,10 @@ export class Feed {
       const count = available ? (mode === "cw" && latestCw?.wpm != null ? "~" + Math.round(latestCw.wpm) + " WPM"
         : continuous(mode) ? lines.length + (lines.length === 1 ? " line" : " lines")
         : mode === "js8" ? retained.reduce((n, record) => n + (record.js8?.frames?.length ?? 1), 0) + " frames"
-        : retained.length + " decodes") : "Inactive";
+        : retained.length + " decodes") : inactiveLabel(state, displayed);
       const reasons = [...new Set(paused.map(slice => pauseLabels[slice.phase]))];
       panel.meta.textContent = displayed.length ? displayed.map(slice => groupedFreq(slice.dialHz) + (slice.profile ? " · " + slice.profile : "")).join(" / ") + " · " +
-        (configured.length && paused.length === configured.length ? reasons.join(" / ") : [count, ...reasons].join(" · ")) : "Inactive";
+        (configured.length && paused.length === configured.length ? reasons.join(" / ") : [count, ...reasons].join(" · ")) : count;
       panel.meta.title = panel.meta.textContent;
       panel.engine.textContent = configured.length ? "engine: " + [...new Set(configured.map(slice => slice.decoder))].join(", ") : "";
       panel.engine.title = configured.length && ["ft8", "ft4"].includes(mode) ? state.effective?.decoderPath ?? "" : "";

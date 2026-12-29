@@ -182,7 +182,7 @@ feed.render([], { ...cwState, sessionRequested: { ...cwState.sessionRequested,
   plannedSlices: [{ ...cwState.sessionRequested.slices[0], decoderAvailable: false }], slices: []
 } });
 assert.equal(cw.pane.dataset.active, "false");
-assert.equal(cw.meta.textContent, "14.059.300 · Inactive");
+assert.equal(cw.meta.textContent, "14.059.300 · Decoder unavailable");
 
 const mixed = {
   ...cwState, sessionRequested: { ...cwState.sessionRequested, slices: [
@@ -323,6 +323,17 @@ for (const [phase, slicePhase] of [["running", "gap"], ["running", "captureEnded
 }
 
 const js8 = feed.panels.get("js8");
+assert.equal(js8.meta.textContent, "Not in this band plan");
+for (const [inactiveReason, label] of [
+  ["missingJs8Helpers", "JS8 decoder unavailable · Install js8 and tdigi-js8-text"],
+  ["outsideUsableSpan", "Outside usable span"],
+  ["disabled", "Disabled in Working Frequencies"]
+]) {
+  feed.render([], { ...state, sessionRequested: { ...state.sessionRequested,
+    plannedSlices: [{ mode: "JS8Call", name: "js8", dialHz: 21078000, inactiveReason }] } });
+  assert.equal(js8.meta.textContent, "21.078.000 · " + label);
+  assert.equal(js8.pane.dataset.active, "false");
+}
 const js8State = { ...state, sliceStates: {js8: {phase: "capturing"}},
   sessionRequested: { ...state.sessionRequested, slices: [
     { name: "js8", mode: "JS8Call", dialHz: 14078000, decoder: "js8call", decoderAvailable: true }
@@ -444,7 +455,7 @@ const idleState = { ...state, phase: "idle", requested: replayPlan, sessionReque
   sessionRevision: 1, configRevision: 2, spectrumSequence: 1104 };
 feed.render([record], idleState);
 assert.equal(ft8.body.children.length, 0);
-assert.equal(ft8.meta.textContent, "7.074.000 · Inactive");
+assert.equal(ft8.meta.textContent, "7.074.000 · Receiver stopped");
 assert.equal(displayPlan({ ...idleState, phase: "failed" }), replayPlan);
 scope.update(idleState);
 assert.equal(scope.needsRecovery(idleState), false);
@@ -472,13 +483,13 @@ for (const [source, readback] of [["usbAudio", "rigctld"], ["usbIq", "flrig"], [
     feed.render([record], end);
     assert.equal(ft8.body.children.length, 0);
     feed.render(records, end);
-    assert.equal(ft8.meta.textContent, "7.074.000 · Inactive");
+    assert.equal(ft8.meta.textContent, "7.074.000 · Receiver stopped");
     assert.equal(ft8.body.children.length, 1);
     assert.equal(ft8.body.children[0].children.at(-1).textContent, last.message);
     assert.equal(displayPlan(end), saved);
     feed.render(records, { ...end, planRevision: 2 });
     assert.equal(ft8.body.children.length, 0);
-    assert.equal(ft8.meta.textContent, "14.074.000 · Inactive");
+    assert.equal(ft8.meta.textContent, "14.074.000 · Receiver stopped");
   }
 }
 
@@ -490,6 +501,7 @@ feed.render([{ ...record, sessionId: 1, sequence: 99, parsedMessage: { sender: "
 assert.equal(feed.panels.get("js8").pane.hidden, true);
 assert.equal(feed.panels.get("oli").pane.hidden, true);
 assert.equal(feed.panels.get("rtty").pane.hidden, true);
+assert.equal(feed.panels.get("rtty").meta.textContent, "Hidden in settings");
 assert.equal(feed.panels.get("ft8").pane.hidden, false);
 assert.equal(feed.panels.get("ft8").body.children[0].children.find(cell => cell.className === "entity").textContent, "Japan");
 assert.equal(feed.panels.get("ft8").body.children[0].children.find(cell => cell.className === "prefix").hidden, true);
