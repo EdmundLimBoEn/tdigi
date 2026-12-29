@@ -35,7 +35,7 @@ find_library(FFTW3F_THREADS NAMES fftw3f_threads libfftw3f_threads-3)
 include(sources.cmake)
 list(TRANSFORM DECODER_SOURCES PREPEND "${source_prefix}")
 add_library(ws_decoder STATIC ${DECODER_SOURCES})
-target_include_directories(ws_decoder PRIVATE "${source_prefix}lib" ${BOOST_INCLUDE_DIR})
+target_include_directories(ws_decoder PRIVATE "${source_prefix}patches" "${source_prefix}lib" ${BOOST_INCLUDE_DIR})
 target_compile_options(ws_decoder PRIVATE
     $<$<COMPILE_LANGUAGE:Fortran>:-fallow-argument-mismatch;-fno-second-underscore;-fno-f2c;-fbounds-check;-funroll-all-loops>
     -ffunction-sections -fdata-sections)

@@ -110,3 +110,12 @@ test("clock sync observation expires instead of presenting stale synchronization
   assert.equal(clockStatus({...observed,clockSync:"unsynchronized"},now),"unsynchronized");
   assert.equal(clockStatus({clockSync:"synchronized"},now),"unavailable");
 });
+
+test("resolved calls retain own-call and CQ highlights and identify the award sender", () => {
+  const reducer = new HighlightReducer();
+  const row = decode(1, "<K0EDL> <G4ABC/P> 580256 KP40HU", "G4ABC/P", "KP40hu", "G");
+  assert.equal(reducer.classify(row, "K0EDL", rules).rule, "own_call");
+  assert.equal(awardQuery({...row, dialHz:144174000}, []).call, "G4ABC/P");
+  const cq = decode(2, "CQ DX <PJ4/K1ABC> FK52", "PJ4/K1ABC", "FK52", "PJ4");
+  assert.equal(reducer.classify(cq, "K0EDL", rules).rule, "cq");
+});

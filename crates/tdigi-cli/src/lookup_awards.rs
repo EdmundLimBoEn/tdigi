@@ -53,6 +53,7 @@ impl LookupAwards {
         if !store.is_initialized() {
             return Err("--store has no saved award sources".into());
         }
+        tdigi_core::callsigns::Callsigns::open().remember(&call);
         let status = store.status(code, band, mode);
         writeln!(
             io::stdout().lock(),

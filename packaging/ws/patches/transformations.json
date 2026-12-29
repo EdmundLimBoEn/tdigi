@@ -1,10 +1,48 @@
 {
-  "lib/ft8_decode.f90": {
-    "replace": "    use shmem, only: shmem_lock, shmem_unlock",
-    "with": "    ! No shared-memory interface in TDIGI's file-only target."
+  "lib/ft8_decode.f90": [
+    {
+      "replace": "    use shmem, only: shmem_lock, shmem_unlock",
+      "with": "    use packjt77, only: tdigi_key"
+    },
+    {
+      "replace": "msg37.eq.allmessages(id)",
+      "with": "tdigi_key(msg37).eq.allmessages(id)"
+    },
+    {
+      "replace": "allmessages(ndecodes)=msg37",
+      "with": "allmessages(ndecodes)=tdigi_key(msg37)"
+    }
+  ],
+  "lib/ft8/ft8b.f90": [
+    {
+      "remove_from": "function bessi0(x)",
+      "through": "end function bessi0"
+    },
+    {
+      "replace": "if(i3.ge.1 .and. i3.le.3 .and. ncontest.eq.0) cycle",
+      "with": "if(.not.tdigi_bits.and.i3.ge.1.and.i3.le.3.and.ncontest.eq.0) cycle"
+    },
+    {
+      "replace": "call unpack77(c77,1,msg37,unpk77_success)",
+      "with": "call unpack77(c77,1,msg37,unpk77_success)\n     tdigi_payload=c77"
+    }
+  ],
+  "lib/77bit/packjt77.f90": {
+    "replace": "  contains",
+    "with": "  logical :: tdigi_bits=.false.\n  character(77) :: tdigi_payload\n  contains\n  include 'tdigi_key.f90'"
   },
-  "lib/ft8/ft8b.f90": {
-    "remove_from": "function bessi0(x)",
-    "through": "end function bessi0"
-  }
+  "lib/ft4_decode.f90": [
+    {
+      "replace": "call unpack77(c77,1,message,unpk77_success)",
+      "with": "call unpack77(c77,1,message,unpk77_success)\n                     tdigi_payload=c77"
+    },
+    {
+      "replace": "decodes(i).eq.message",
+      "with": "decodes(i).eq.tdigi_key(message)"
+    },
+    {
+      "replace": "decodes(ndecodes)=message",
+      "with": "decodes(ndecodes)=tdigi_key(message)"
+    }
+  ]
 }

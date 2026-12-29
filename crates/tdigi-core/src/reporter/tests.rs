@@ -1074,3 +1074,16 @@ fn revoke_while_socket_setup_is_blocked() {
     assert!(listener.recv(&mut [0u8; 952]).is_err());
     assert_eq!(reporter.status().sent, 0);
 }
+
+#[test]
+fn contest_spots_require_resolved_calls_and_use_the_transmitting_station() {
+    let spot = |msg: &str| Spot::from_decode(&decode(msg, BASE), &receiver(), &parse_message(msg)?);
+    assert!(spot("<PA9XYZ> <...> 580256 KP40HU").is_none());
+    assert!(spot("<...> <G4ABC> 580256 KP40HU").is_none());
+    let eu = spot("<PA9XYZ> <G4ABC/P> R 580256 KP40HU").unwrap();
+    assert_eq!((eu.call.as_str(), eu.grid.as_str()), ("G4ABC/P", "KP40hu"));
+    assert_eq!(
+        spot("K1ABC RR73; W9XYZ <KH1/KH7Z> -12").unwrap().call,
+        "KH1/KH7Z"
+    );
+}
