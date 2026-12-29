@@ -22,6 +22,7 @@ docker run --rm \
     -e TDIGI_UID="$(id -u)" -e TDIGI_GID="$(id -g)" \
     -e TDIGI_SOURCE_SHA="$source_sha" -e SOURCE_DATE_EPOCH="$source_epoch" \
     -e TDIGI_BUILDER_IMAGE="$(cat "$out/builder-image.txt")" -e GITHUB_TOKEN \
+    -e TDIGI_TESTER_VERSION \
     -e GITHUB_SERVER_URL -e GITHUB_REPOSITORY -e GITHUB_RUN_ID \
     --mount "type=bind,src=$root,dst=/input,readonly" \
     --mount "type=bind,src=$out,dst=/out" \

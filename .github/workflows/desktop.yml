@@ -104,6 +104,7 @@ jobs:
       - name: Reject retune and stale-slot mutations
         run: bash scripts/test-band-retune-mutations.sh
       - uses: actions/upload-artifact@v4
+        if: github.head_ref != 'release/tester-draft'
         with:
           name: tdigi-deb-x86_64
           path: dist/deb/*
@@ -149,6 +150,7 @@ jobs:
             sha256sum -c SHA256SUMS
           )
       - uses: actions/upload-artifact@v4
+        if: github.head_ref != 'release/tester-draft'
         with:
           name: tdigi-arch-x86_64
           path: dist/arch/
@@ -229,6 +231,7 @@ jobs:
         shell: pwsh
         run: ./packaging/windows/check-installed.ps1
       - uses: actions/upload-artifact@v4
+        if: github.head_ref != 'release/tester-draft'
         with:
           name: tdigi-windows-x86_64
           path: dist/windows/*
@@ -268,6 +271,7 @@ jobs:
           path: ~/.cache/tdigi-appimage
           key: ${{ steps.appimage-inputs.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
+        if: github.head_ref != 'release/tester-draft'
         with:
           name: tdigi-appimage-candidate
           path: dist/appimage-build/
@@ -275,6 +279,7 @@ jobs:
           if-no-files-found: error
 
   appimage-smoke:
+    if: github.head_ref != 'release/tester-draft'
     needs: appimage-build
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -302,6 +307,7 @@ jobs:
           if-no-files-found: error
 
   appimage-publish:
+    if: github.head_ref != 'release/tester-draft'
     needs: appimage-smoke
     runs-on: ubuntu-24.04
     steps:
@@ -313,6 +319,7 @@ jobs:
         working-directory: dist/appimage-build/product
         run: sha256sum -c SHA256SUMS
       - uses: actions/upload-artifact@v4
+        if: github.head_ref != 'release/tester-draft'
         with:
           name: tdigi-appimage-x86_64
           path: dist/appimage-build/product/
