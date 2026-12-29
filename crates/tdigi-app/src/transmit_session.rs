@@ -91,7 +91,7 @@ enum PttTarget {
     Rigctld(std::net::SocketAddr, u64),
     Flrig(std::net::SocketAddr, u64),
     Ic7760(Arc<dyn PttProvider>),
-    Ic705(Arc<dyn PttProvider>, u64),
+    Native(Arc<dyn PttProvider>, u64, bool),
     Openhpsdr(Arc<dyn PttProvider>, u64),
     Smartsdr(Arc<dyn PttProvider>, u64),
 }
@@ -305,10 +305,13 @@ impl TxSession {
                 provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
                 target.dial_hz,
             ),
-            Some(TransmitPtt::Ic705) => PttTarget::Ic705(
-                provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
-                target.dial_hz,
-            ),
+            Some(method @ (TransmitPtt::Ic705 | TransmitPtt::XieguG90 { .. })) => {
+                PttTarget::Native(
+                    provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?,
+                    target.dial_hz,
+                    matches!(method, TransmitPtt::XieguG90 { rts: true }),
+                )
+            }
             Some(TransmitPtt::Ic7760) => {
                 PttTarget::Ic7760(provider.ok_or(tdigi_core::transmit::text::PTT_UNAVAILABLE)?)
             }
@@ -466,7 +469,14 @@ impl TxSession {
                 Arc::new(tdigi_core::radio::flrig::FlrigPtt::for_dial(address, dial)?),
             ),
             PttTarget::Ic7760(provider) => (sound_card()?, provider.acquire()?),
-            PttTarget::Ic705(provider, dial) => (sound_card()?, provider.acquire_for_dial(dial)?),
+            PttTarget::Native(provider, dial, rts) => (
+                sound_card()?,
+                if rts {
+                    provider.acquire_rts_for_dial(dial)?
+                } else {
+                    provider.acquire_for_dial(dial)?
+                },
+            ),
             PttTarget::Openhpsdr(provider, dial) => {
                 let (ptt, iq) = provider.acquire_iq(dial)?;
                 (
@@ -840,6 +850,23 @@ mod tests {
             text::NOT_ENABLED_OR_NO_CALL
         );
         assert!(!session.status().active);
+    }
+
+    #[test]
+    fn g90_requires_enable_before_arm_or_queue_for_both_methods() {
+        let session = TxSession::default();
+        session.set_hotkey_ready(true);
+        for rts in [false, true] {
+            let mut disabled = context();
+            disabled.settings.transmit.ptt = Some(TransmitPtt::XieguG90 { rts });
+            disabled.settings.transmit.enabled = false;
+            assert!(session.arm(&disabled, true, session.stop_epoch()).is_err());
+            let err = session
+                .queue(Ok(disabled), "CQ K0EDL OJ11", session.stop_epoch())
+                .unwrap_err();
+            assert_eq!(err.to_string(), text::NOT_ENABLED_OR_NO_CALL);
+            assert!(!session.status().active);
+        }
     }
 
     #[test]

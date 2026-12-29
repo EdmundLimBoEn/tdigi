@@ -104,6 +104,10 @@ fn settings(source: &Source) -> Result<Settings> {
         if options.rigctld.is_some() || options.flrig.is_some() {
             return Err("Choose either native CAT or a rigctld/flrig address.".into());
         }
+        if native.model == crate::radio::native::Model::XieguG90 && options.channel != Channel::Mono
+        {
+            return Err("Choose mono audio for the Xiegu G90.".into());
+        }
         native.validate(options.channel == Channel::Iq, *rate)?;
     }
     if options.swap && options.channel != Channel::Iq {
@@ -324,7 +328,7 @@ mod capture {
         let mut provider = None;
         let (tracker, dial) = if let Some(native) = options.native {
             // Only the handshake and initial dial read belong to this token.
-            // Later polling and IC-705 PTT release share the same serial port.
+            // Later polling and native PTT release share the same serial port.
             let opening = Arc::new(cancel.clone());
             let mut cat = native.connect(&opening)?;
             provider = cat.provider();

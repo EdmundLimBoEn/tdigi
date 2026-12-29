@@ -149,6 +149,15 @@ fn cat_previews_never_query_rigctld_or_print_the_placeholder_dial() {
                 format!("--flrig={address}"),
             ],
         ),
+        ("native", vec!["--radio=xiegu-g90".to_owned()]),
+        (
+            "native",
+            vec![
+                "--radio=xiegu-g90".to_owned(),
+                "--device=codec".into(),
+                "--cat-port=COM7".into(),
+            ],
+        ),
         (
             "native",
             vec![
@@ -504,4 +513,18 @@ fn stdout_errors_fail_without_a_panic() {
             .stdout(full),
     );
     assert!(error.starts_with("tdigi: "), "{error}");
+}
+
+#[test]
+fn g90_rejects_partial_overrides_stereo_and_wrong_baud_before_opening_devices() {
+    for (flag, error) in [
+        ("--device=codec", "both --cat-port and --device"),
+        ("--cat-port=COM4", "both --cat-port and --device"),
+        ("--channel=iq", "mono audio"),
+        ("--channel=left", "mono audio"),
+        ("--baud=9600", "baud rate"),
+    ] {
+        let message = rejected(preview("live").args(["--radio=xiegu-g90", flag]));
+        assert!(message.contains(error), "{message}");
+    }
 }

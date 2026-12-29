@@ -297,15 +297,15 @@ struct Live {
         help = "Follow the rigctld dial and sideband"
     )]
     rigctld: Option<std::net::SocketAddr>,
-    /// Native CAT preset: ic705, ic7300, ic7610, ic9700, ic905, ftdx10, ftdx101, ft710, ts890s, ts990s, k4, kx3
-    #[arg(long, requires = "cat_port", conflicts_with = "rigctld")]
+    /// Native CAT preset: xiegu-g90 (untested on hardware, DE-19 auto-detect), ic705, ic7300, ic7610, ic9700, ic905, ftdx10, ftdx101, ft710, ts890s, ts990s, k4, kx3
+    #[arg(long, conflicts_with_all = ["rigctld", "flrig"])]
     radio: Option<tdigi_core::radio::native::Model>,
     /// Serial port for native CAT. Disable RTS/DTR keying before connecting
     #[arg(long, requires = "radio")]
     cat_port: Option<String>,
     #[arg(long, requires = "radio")]
     baud: Option<u32>,
-    /// Two hexadecimal digits, overriding the Icom preset address
+    /// Two hexadecimal digits overriding the CI-V preset address
     #[arg(long,requires="radio",value_parser=parse_civ)]
     civ_address: Option<u8>,
     #[arg(
@@ -928,6 +928,12 @@ fn log_source(
             settings,
         } => {
             if driver == "usbAudio" && !settings.0["native"].is_null() {
+                if settings.0["native"]["model"] == "xiegu-g90" {
+                    let _ = writeln!(
+                        out,
+                        "Xiegu G90 is untested on hardware. Following the dial in USB-D."
+                    );
+                }
                 let _ = writeln!(out, "USB audio {rate} Hz, native CAT, offset={offset:+} Hz");
             } else if let Some(cat) = tdigi_core::radio::registry::usb_audio::cat_name(source) {
                 let _ = writeln!(out, "USB audio {rate} Hz, {cat}, offset={offset:+} Hz");
@@ -1353,7 +1359,13 @@ fn receive(command: M1, console: &Console) -> Result<()> {
             return Ok(());
         }
         M1::Live(args) => {
-            let args = *args;
+            let mut args = *args;
+            let g90 = args.radio == Some(tdigi_core::radio::native::Model::XieguG90);
+            if g90 {
+                args.source.get_or_insert(LiveSource::UsbAudio);
+            } else if args.radio.is_some() && args.cat_port.is_none() {
+                return Err("Native CAT requires --cat-port.".into());
+            }
             use tdigi_core::radio::registry::usb_audio::{Channel, Settings as UsbSettings};
             let mut common = args.common;
             let usb_flags = args.device.is_some()
@@ -1477,6 +1489,28 @@ fn receive(command: M1, console: &Console) -> Result<()> {
                     "iq" => Channel::Iq,
                     _ => Channel::Mono,
                 };
+                if g90 {
+                    if channel != Channel::Mono || args.iq_swap {
+                        return Err("Choose mono audio for the Xiegu G90.".into());
+                    }
+                    match (&args.cat_port, &args.device) {
+                        (None, None) if common.show_plan => args.cat_port = Some("auto".into()),
+                        (None, None) => {
+                            use tdigi_core::radio::{audio_input, g90::de19};
+                            let pair = de19::detect(&audio_input::try_devices()?, &[])
+                                .ok_or("No unique DE-19 pair. Specify --cat-port and --device.")?;
+                            args.cat_port = Some(pair.port);
+                            args.device = Some(pair.input);
+                        }
+                        (Some(_), Some(_)) => (),
+                        _ => {
+                            return Err(
+                                "Specify both --cat-port and --device to override DE-19 detection."
+                                    .into(),
+                            );
+                        }
+                    }
+                }
                 let settings = UsbSettings {
                     device: args.device.unwrap_or_else(|| "default".into()),
                     channel,
@@ -2160,8 +2194,7 @@ mod tests {
             )
         };
         for flags in [
-            &["--radio", "ic705"][..],
-            &["--cat-port", "COM3"],
+            &["--cat-port", "COM3"][..],
             &["--radio", "bad", "--cat-port", "COM3"],
             &[
                 "--radio",
@@ -2182,6 +2215,15 @@ mod tests {
         ] {
             assert!(parse(flags).is_err());
         }
+        let Command::M1 { command } = parse(&["--radio", "ic705"]).unwrap().command else {
+            unreachable!()
+        };
+        assert!(
+            receive(command, &Console::new().unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("--cat-port")
+        );
         let Command::M1 {
             command: M1::Live(live),
         } = parse(&[

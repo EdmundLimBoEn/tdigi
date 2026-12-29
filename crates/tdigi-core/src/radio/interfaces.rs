@@ -180,6 +180,9 @@ pub trait PttProvider: Send + Sync {
     fn acquire_for_dial(&self, _dial_hz: u64) -> Result<Arc<dyn PttControl>> {
         Err(crate::transmit::text::PTT_UNAVAILABLE.into())
     }
+    fn acquire_rts_for_dial(&self, _dial_hz: u64) -> Result<Arc<dyn PttControl>> {
+        Err(crate::transmit::text::PTT_UNAVAILABLE.into())
+    }
     fn acquire_audio(&self, _dial: u64, _samples: &[f32]) -> Result<RadioTx> {
         Err("Radio audio output unavailable.".into())
     }

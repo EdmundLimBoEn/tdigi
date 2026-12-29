@@ -246,7 +246,10 @@ fn tx_send(
             .and_then(|context| {
                 if matches!(
                     context.settings.transmit.ptt,
-                    Some(tdigi_core::settings::TransmitPtt::Ic705)
+                    Some(
+                        tdigi_core::settings::TransmitPtt::Ic705
+                            | tdigi_core::settings::TransmitPtt::XieguG90 { .. }
+                    )
                 ) && expected_dial_hz != Some(context.target.dial_hz)
                 {
                     return Err(tdigi_core::transmit::text::BAND_UNAVAILABLE.into());
@@ -441,6 +444,28 @@ async fn list_sources(controller: State<'_, Controller>) -> Result<picker::Scan,
 #[tauri::command]
 fn list_serial_ports() -> Vec<String> {
     tdigi_core::radio::serial::ports().unwrap_or_default()
+}
+
+#[tauri::command]
+async fn detect_de19(
+    inputs: Vec<(String, String)>,
+    outputs: Vec<(String, String)>,
+) -> Option<serde_json::Value> {
+    #[cfg(feature = "audio-output")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            tdigi_core::radio::g90::de19::detect(&inputs, &outputs)
+                .map(|pair| serde_json::json!(pair))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+    #[cfg(not(feature = "audio-output"))]
+    {
+        let _ = (inputs, outputs);
+        None
+    }
 }
 
 #[tauri::command]
@@ -1172,6 +1197,7 @@ fn main() {
             radio_manifests,
             list_sources,
             list_serial_ports,
+            detect_de19,
             list_audio_inputs,
             select_source,
             tci_cat,

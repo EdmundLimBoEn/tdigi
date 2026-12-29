@@ -41,6 +41,10 @@ pub struct Model {
 
 pub const MODELS: &[Model] = &[
     Model {
+        name: "Xiegu G90",
+        default_address: Some(0x88),
+    },
+    Model {
         name: "IC-905",
         default_address: Some(0xac),
     },
@@ -210,6 +214,8 @@ pub fn decode_frequency(bytes: &[u8]) -> Result<u64, &'static str> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExpectedReply {
     Ack,
+    /// Some Xiegu firmware replies with the PTT command and state.
+    AckOrEcho,
     /// Full command and subcommand prefix, excluding address and preamble.
     Data(Vec<u8>),
 }
@@ -248,8 +254,10 @@ impl Pending {
         } else if self.nested_prefix == 0 {
             return false;
         }
-        let ExpectedReply::Data(prefix) = &self.expected else {
-            return false;
+        let prefix = match &self.expected {
+            ExpectedReply::Data(prefix) => prefix,
+            ExpectedReply::AckOrEcho => &self.frame.body,
+            ExpectedReply::Ack => return false,
         };
         if prefix.get(self.nested_prefix) != Some(&byte) {
             self.nested_prefix = 0;
@@ -332,6 +340,7 @@ impl Session {
     fn expects(&self, body: &[u8]) -> bool {
         self.pending.as_ref().is_some_and(|p| match &p.expected {
             ExpectedReply::Ack => body == [OK],
+            ExpectedReply::AckOrEcho => body == [OK] || body == p.frame.body,
             ExpectedReply::Data(prefix) => body.starts_with(prefix),
         })
     }
