@@ -217,7 +217,10 @@ dialog p:empty { display: none; }
 #drawer { width: min(510px, 100vw); }
 #drawer > header { position:sticky;top:0;z-index:5;background:var(--bg1);padding-top:4px; }
 #settings-tabs { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 4px; margin-bottom: 14px; }
-#tab-advanced { grid-column: span 2; }
+#mode-visibility { display:grid; grid-template-columns:repeat(2,1fr); gap:0 20px; }
+#mode-visibility .check-label { margin:0; padding:10px 0; border-bottom:1px solid var(--line); cursor:pointer; }
+#mode-visibility label:has(:disabled) { color:var(--dim); cursor:default; }
+#panes-locked { color:var(--focus); }
 #settings-tabs button { padding: 5px 3px; }
 #settings-tabs button[aria-selected="true"] { border-color: var(--focus); color: var(--focus); background: var(--cqbg); }
 #preferences-form { min-width: 0; }
