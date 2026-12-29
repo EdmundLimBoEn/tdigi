@@ -152,12 +152,15 @@ def fetch(cache, key, local=None):
             os.replace(part, dest)
             record(dest, item, "verified local input")
             return dest.resolve()
+        # Bare *.dl.sourceforge.net URLs can redirect back to the same assigned mirror.
+        download = "https://downloads.sourceforge.net/project/wsjt-x-improved/WS_v3.2.0/" + item["path"]
         mirrors = [
             BASE + item["path"] + "/download",
-            "https://downloads.sourceforge.net/project/wsjt-x-improved/WS_v3.2.0/" + item["path"],
-            "https://netix.dl.sourceforge.net/project/wsjt-x-improved/WS_v3.2.0/" + item["path"],
-            "https://pilotfiber.dl.sourceforge.net/project/wsjt-x-improved/WS_v3.2.0/" + item["path"],
+            f"{download}?use_mirror=gigenet",
+            f"{download}?use_mirror=ixpeering",
+            f"{download}?use_mirror=altushost-swe",
         ]
+
         def accept(origin, via):
             os.replace(part, dest)
             record(dest, item, origin)

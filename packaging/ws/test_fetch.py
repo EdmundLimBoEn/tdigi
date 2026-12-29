@@ -14,6 +14,7 @@ from threading import Thread
 import time
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 import fetch
 
@@ -60,11 +61,13 @@ class RangeDownloadTest(unittest.TestCase):
             popen = subprocess.Popen
 
             def curl(command, **kwargs):
-                url = command[-1]
-                suffix = "/download" if url.endswith("/download") else ""
+                url = urlsplit(command[-1])
+                path = url.path[url.path.index("/fixture"):]
+                if url.query:
+                    path += "?" + url.query
                 return popen(
                     [*command[:1], "--disable", "--noproxy", "*", "--unix-socket", endpoint,
-                     *command[1:-1], "http://mirror.invalid/fixture" + suffix],
+                     *command[1:-1], "http://mirror.invalid" + path],
                     **kwargs,
                 )
 
@@ -91,6 +94,54 @@ class RangeDownloadTest(unittest.TestCase):
                     server.shutdown()
                     worker.join()
 
+    def test_failed_resume_switches_to_distinct_mirror(self):
+        data = b"verified input"
+        requests = []
+
+        class Mirror(BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                self.send_response(503)
+                self.end_headers()
+
+            def do_GET(self):
+                url = urlsplit(self.path)
+                if url.path in ("/fixture/download", "/fixture"):
+                    # Every unpinned route (including bare mirror hosts) converges here.
+                    name = parse_qs(url.query).get("use_mirror", ["assigned"])[0]
+                    self.send_response(302)
+                    self.send_header("Location", "/fixture/" + name)
+                    self.end_headers()
+                    return
+
+                resume = self.headers.get("Range")
+                requests.append((url.path, resume))
+                if url.path == "/fixture/assigned" and len(requests) == 1:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data[:5])
+                elif url.path == "/fixture/ixpeering":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(data)
+                else:
+                    self.send_response(504 if resume else 503)
+                    self.send_header("Retry-After", "3600")
+                    self.end_headers()
+
+            def log_message(self, *_args):
+                pass
+
+        with self.mirrors(Mirror, data) as cache:
+            dest = fetch.fetch(cache, "fixture")
+            self.assertEqual(dest.read_bytes(), data)
+            self.assertEqual(requests, [
+                ("/fixture/assigned", None), ("/fixture/assigned", "bytes=5-"),
+                ("/fixture/gigenet", None), ("/fixture/ixpeering", None),
+            ])
+            receipt = json.loads(dest.with_suffix(".receipt.json").read_text())
+            self.assertEqual(urlsplit(receipt["origin"]).query, "use_mirror=ixpeering")
+
     def test_slow_stream_reuses_only_unspent_mirror_time(self):
         data = bytes(range(256)) * 4096
         item = {"file": "input", "path": "fixture", "bytes": len(data),
@@ -101,12 +152,13 @@ class RangeDownloadTest(unittest.TestCase):
             elapsed += seconds
 
         def transfer(command, **_kwargs):
-            if not command[-1].endswith("/download"):
+            mirror = parse_qs(urlsplit(command[-1]).query).get("use_mirror", [None])[0]
+            if mirror:
                 if case == "unavailable":
                     headers = Path(command[command.index("--dump-header") + 1])
                     headers.write_bytes(b"HTTP/1.1 503 Service Unavailable\r\n\r\n")
                     return subprocess.CompletedProcess(command, 22)
-                if case == "steady":
+                if case in ("steady", "reset"):
                     return subprocess.CompletedProcess(command, 7)
             path = Path(command[command.index("--output") + 1])
             start = path.stat().st_size if path.exists() and "--continue-at" in command else 0
@@ -116,8 +168,8 @@ class RangeDownloadTest(unittest.TestCase):
             if case in ("slow mirrors", "fast last"):
                 # A full WS source transfer at the observed 145 to 185 KiB/s
                 # takes seven to nine minutes. Scale down both rate and size.
-                rate = 1850 if command[-1].endswith("/download") else 2200
-            if case == "fast last" and "pilotfiber" in command[-1]:
+                rate = 2200 if mirror else 1850
+            if case == "fast last" and mirror == "altushost-swe":
                 rate = 8000
             if case == "too slow":
                 rate = 1050
@@ -125,15 +177,15 @@ class RangeDownloadTest(unittest.TestCase):
                 # The best mirror slips below the rate needed to finish.
                 # A slower start elsewhere can still turn into a fast resume.
                 rate = 2200
-                if "netix" in command[-1] or "pilotfiber" in command[-1]:
+                if mirror in ("ixpeering", "altushost-swe"):
                     rate = 4200 if start else 1900
                 elif start >= 2 * 90 * rate:
                     rate = 1400
             if case in ("late surge", "empty start"):
-                if "pilotfiber" in command[-1]:
+                if mirror == "altushost-swe":
                     return subprocess.CompletedProcess(command, 7)
                 rate = 2200
-                if "netix" in command[-1]:
+                if mirror == "ixpeering":
                     if case == "empty start" and elapsed == 360:
                         wait(seconds)
                         return subprocess.CompletedProcess(command, 28)
@@ -147,9 +199,11 @@ class RangeDownloadTest(unittest.TestCase):
             with path.open("ab" if start else "wb") as output:
                 output.write(block)
             wait(len(block) / rate)
+            if case == "reset" and not start:
+                return subprocess.CompletedProcess(command, 56)
             return subprocess.CompletedProcess(command, 0 if start + len(block) == len(data) else 28)
 
-        for case in ("steady", "unavailable", "all slow", "slow mirrors", "fast last",
+        for case in ("steady", "reset", "unavailable", "all slow", "slow mirrors", "fast last",
                      "too slow", "late surge", "empty start", "fading"):
             elapsed = 0
             with (
@@ -202,7 +256,8 @@ class RangeDownloadTest(unittest.TestCase):
                 pass
 
         first = "/fixture/download"
-        others = [("/fixture", 0), ("/fixture", 193)] * 3
+        others = [(f"/fixture?use_mirror={name}", start)
+                  for name in ("gigenet", "ixpeering", "altushost-swe") for start in (0, 193)]
         for case, tail in [("complete", data[622:]), ("bad digest", b"x" * (len(data) - 622)),
                            ("still partial", data[622:-1])]:
             requests.clear()
@@ -307,6 +362,8 @@ class RangeDownloadTest(unittest.TestCase):
 
         for case, replies, body, expected_requests in [
             ("outage", [(503, None)] * 4, data, 5),
+            ("gateway timeout", [(504, None)] + [(404, None)] * 3, data, 5),
+            ("wrong length", [(200, None)] * 4, data + b"!", 4),
             ("mixed", [(404, None), (503, "3600"), (429, "55"), (403, None)], data, 5),
             ("slow and busy", [(200, None), (206, None), (429, "55"), (404, None), (404, None)], data, 6),
             ("permanent", [(404, None)] * 4, data, 4),
@@ -325,15 +382,15 @@ class RangeDownloadTest(unittest.TestCase):
                 patch.object(fetch, "sleep", wait, create=True),
                 patch.object(fetch, "monotonic", lambda: now, create=True),
             ):
-                if case in ("outage", "mixed", "slow and busy"):
+                if case in ("outage", "gateway timeout", "mixed", "slow and busy"):
                     dest = fetch.fetch(cache, "fixture")
                     self.assertEqual(dest.read_bytes(), data)
                     receipt = json.loads(dest.with_suffix(".receipt.json").read_text())
                     if case == "mixed":
-                        self.assertIn("netix.dl.sourceforge.net/", receipt["origin"])
+                        self.assertEqual(urlsplit(receipt["origin"]).query, "use_mirror=ixpeering")
                         self.assertGreaterEqual(now, 55)
                     elif case == "slow and busy":
-                        self.assertIn("downloads.sourceforge.net/", receipt["origin"])
+                        self.assertEqual(urlsplit(receipt["origin"]).query, "use_mirror=gigenet")
                         self.assertEqual(now, 55)
                     else:
                         self.assertGreater(now, 0)
