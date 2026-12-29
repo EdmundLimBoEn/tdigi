@@ -35,6 +35,7 @@
   <button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button>
   <div class="mults" hidden></div>
   <span class="stat"><b id="records">0</b> decodes</span>
+  <button id="panes" aria-haspopup="dialog" aria-controls="drawer" disabled>Panes</button>
   <label for="filter" class="dim">Show</label><select id="filter"><option value="all">All</option><option value="cq">CQ</option></select>
 </div>
 <form id="openhpsdr-send" class="toolbar" hidden>
@@ -100,6 +101,7 @@
     <button type="button" role="tab" id="tab-frequencies" aria-controls="panel-frequencies" aria-selected="false" tabindex="-1">Frequencies</button>
     <button type="button" role="tab" id="tab-reporting" aria-controls="panel-reporting" aria-selected="false" tabindex="-1">Reporting</button>
     <button type="button" role="tab" id="tab-colors" aria-controls="panel-colors" aria-selected="false" tabindex="-1">Colors</button>
+    <button type="button" role="tab" id="tab-panes" aria-controls="panel-panes" aria-selected="false" tabindex="-1">Panes</button>
     <button type="button" role="tab" id="tab-advanced" aria-controls="panel-advanced" aria-selected="false" tabindex="-1">Advanced</button>
   </nav>
   <p id="edit-status" role="status"></p>
@@ -359,12 +361,16 @@
       <p>New Grid / New DXCC: Heard this session</p>
       <div id="color-rules"></div>
     </section>
+    <section id="panel-panes" role="tabpanel" aria-labelledby="tab-panes" hidden>
+      <h3 id="pane-heading">Decode panes</h3>
+      <p>Show the modes you want to decode. Hidden modes stop decoding. Keep at least one mode in your receive plan selected.</p>
+      <p id="panes-locked" hidden>Stop receive to change panes.</p>
+      <div id="mode-visibility" role="group" aria-labelledby="pane-heading"></div>
+      <p>PSK31 appears only while active.</p>
+    </section>
     <section id="panel-advanced" role="tabpanel" aria-labelledby="tab-advanced" hidden>
       <label for="decode-depth">Decode depth</label>
       <select id="decode-depth"><option value="fast">Fast</option><option value="normal">Normal</option><option value="deep">Deep</option></select>
-      <h3>Decoder modes</h3>
-      <p>Hidden modes stop decoding when the receiver starts. Keep a mode used by your receive plan enabled.</p>
-      <div id="mode-visibility" class="toggle-list"></div>
       <h3>Decode columns</h3>
       <p>Distance uses the decoded grid when available. A ~ value is estimated from the DXCC country centre.</p>
       <div id="decode-columns" class="toggle-list"></div>

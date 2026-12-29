@@ -1185,8 +1185,11 @@ Working English placeholders for the new advanced settings, decode headings, too
 
 | Key / where | Placeholder | Context |
 | --- | --- | --- |
-| `settings.decoder_modes` | Decoder modes | Advanced settings heading. |
-| `settings.decoder_modes_help` | Hidden modes stop decoding when the receiver starts. Keep a mode used by your receive plan enabled. | Explains the mode toggles. |
+| `settings.panes` | Panes | Toolbar shortcut and Settings tab. |
+| `settings.decoder_modes` | Decode panes | Panes heading. |
+| `settings.panes_locked` | Stop receive to change panes. | Shown while receiving. |
+| `settings.psk_pane` | PSK31 appears only while active. | Explains when PSK31 is visible. |
+| `settings.decoder_modes_help` | Show the modes you want to decode. Hidden modes stop decoding. Keep at least one mode in your receive plan selected. | Explains the mode toggles. |
 | `settings.mode.*` | FT8; FT4; JS8Call; Olivia; RTTY; CW; PSK31 | Individual visibility toggles. |
 | `settings.decode_columns` | Decode columns | Advanced settings heading. |
 | `settings.decode_columns_help` | Distance uses the decoded grid when available. A ~ value is estimated from the DXCC country centre. | Explains approximate distances. |
