@@ -11,6 +11,7 @@ num-complex.workspace = true
 rubato.workspace = true
 rustfft = "=6.4.1"
 hound.workspace = true
+dirs = "7"
 httparse = "1"
 roxmltree = "0.21"
 time.workspace = true

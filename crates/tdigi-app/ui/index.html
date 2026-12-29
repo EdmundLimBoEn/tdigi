@@ -33,6 +33,8 @@
   <div class="spacer"></div>
   <span id="phase" class="pill">idle</span>
   <button id="start" disabled>Start receive</button><button id="stop" disabled>Stop</button>
+  <button id="record" aria-pressed="false" title="Save to Downloads/TDIGI Sessions" disabled>Record</button>
+  <output id="record-time" hidden></output>
   <div class="mults" hidden></div>
   <span class="stat"><b id="records">0</b> decodes</span>
   <label for="filter" class="dim">Show</label><select id="filter"><option value="all">All</option><option value="cq">CQ</option></select>
@@ -43,6 +45,7 @@
   <button id="openhpsdr-submit" type="submit" disabled>Send once</button>
 </form>
 <p id="error" class="error" role="alert" hidden></p>
+<div id="record-error" role="alert"></div>
 <section class="scope" aria-label="Shared spectrum">
   <div class="bandmap" id="bandmap"></div>
   <div class="scope-plot">
@@ -279,6 +282,9 @@
       </div>
       <label for="iaru-region">IARU Region:</label>
       <select id="iaru-region"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select>
+      <h3>Session recording</h3>
+      <label><input id="record-iq" type="checkbox"> Include raw IQ in the next recording</label>
+      <p>Allow about 16 MB/s at 2.048 Msps. Audio and decodes are always saved.</p>
       <h3>Station Information</h3>
       <label for="station-antenna">Antenna Description</label><input id="station-antenna" type="text" maxlength="128">
       <label for="adif-file">ADIF log</label><input id="adif-file" type="file" accept=".adi,.adif,text/plain">

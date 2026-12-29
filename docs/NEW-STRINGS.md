@@ -1,5 +1,22 @@
 # New or changed user-facing strings
 
+## Session recording
+
+| Wording | Where it appears |
+| --- | --- |
+| Record / Stop recording | Receive toolbar toggle |
+| Save to Downloads/TDIGI Sessions | Record tooltip |
+| ● HH:MM:SS · {count} dropped | Elapsed time and optional dropped write count |
+| Session recording / Include raw IQ in the next recording | General settings, off by default |
+| Allow about 16 MB/s at 2.048 Msps. Audio and decodes are always saved. | Disk usage warning |
+| Save decodes and receive audio under DIR (default: Downloads/TDIGI Sessions) | CLI `--record [DIR]` |
+| Include raw IQ (allow about 16 MB/s at 2.048 Msps) | CLI `--record-iq` |
+| Recording dropped {count} writes | CLI summary |
+| Recording failed: {error} / Recording recovery failed: {error} | Storage errors |
+| Cannot locate Downloads / Already recording / Start receive before recording / No active receive plan / Invalid recording frequency | Start errors |
+| Raw IQ is unavailable for audio input / Raw IQ is unavailable for WAV input | Unsupported source |
+| Recording writer panicked / WAV size limit reached | Writer errors |
+
 ## CLI audio input discovery
 
 | Key | Placeholder | Context |

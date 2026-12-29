@@ -270,3 +270,13 @@ label[for=websdr-opt-in] { display:flex;align-items:center;gap:8px; }
 #kiwi-slices > div { flex: 1; min-width: 0; }
 #kiwi-slices p { overflow-wrap: anywhere; font-size: 12px; }
 #kiwi-slices canvas { width: 100%; height: 64px; background: var(--bg); }
+
+#record[aria-pressed="true"], #record-time, #record-error { color: var(--focus); }
+#record[aria-pressed="true"] { border-color: var(--focus); }
+#record-time { font: 12px var(--mono); white-space: nowrap; }
+#record-error:not(:empty) { padding: 5px 10px; }
+@media (max-width: 1200px) {
+  .toolbar:has(#record) { gap: 5px; }
+  #bands button { padding-inline: 5px; }
+  .toolbar:has(#record[aria-pressed="true"]) #start { display: none; }
+}
