@@ -447,16 +447,15 @@ feed.render([{ ...record, sessionId: 1, sequence: 100, dxInfo: { call: "JA1ABC",
   distanceKm: null, bearingDeg: null, approximate: true } }], state, true);
 assert.equal(feed.panels.get("ft8").body.children[0].children.find(cell => cell.className === "distance").textContent, "");
 
-for (const [revision, hidden_modes, columns, rows, span] of [
-  [2, ["FT4", "JS8Call"], 2, 2, "auto"],
-  [3, ["FT4"], 2, 3, "span 2"],
-  [4, ["FT8", "FT4", "JS8Call", "OLIVIA", "RTTY", "PSK31"], 1, 1, "auto"],
-  [5, [], 2, 3, "auto"],
+// The Call history layout shows one combined log, so hidden modes are checked
+// through the saved hidden_modes rather than the old per-pane grid columns.
+for (const [revision, hidden_modes] of [
+  [2, ["FT4", "JS8Call"]],
+  [3, ["FT4"]],
+  [4, ["FT8", "FT4", "JS8Call", "OLIVIA", "RTTY", "PSK31"]],
+  [5, []],
 ]) {
   feed.setPreferences({ revision, settings: { station: {}, decode: { hidden_modes } } });
   assert.equal(ft4.pane.hidden, hidden_modes.includes("FT4"));
   assert.equal(feed.panels.get("js8").pane.hidden, hidden_modes.includes("JS8Call"));
-  assert.equal(nodes.panels.style["--visible-columns"], columns);
-  assert.equal(nodes.panels.style["--visible-rows"], rows);
-  assert.equal(feed.panels.get("cw").pane.style["grid-column"], span);
 }
