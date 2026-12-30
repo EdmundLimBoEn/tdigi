@@ -1408,3 +1408,65 @@ The command reuses the standard argument parser for missing or invalid values, t
 | `cli.jsonl_dx` | `dx`, `call`, `dxcc`, `prefix`, `distance_km`, `bearing_deg`, `approx` | Nested digital fields for a successful `--dx-info` lookup. |
 | `cli.decode_output_error` | `Could not write decoded output:` | Followed by the output error on stderr. A closed pipe stops reception quietly. |
 | `cli.jsonl_utc_error` | Decode timestamp is outside the RFC 3339 range | A record timestamp could not be written as UTC. |
+
+
+## Landing page (tdigi.k0edl.com)
+
+Placeholder copy for the landing page plan (`docs/LANDING-PLAN.md`). None of this is final; Edmund rewrites it.
+
+| Key | Placeholder | Where it appears |
+| --- | --- | --- |
+| `landing.title` | TDIGI by KØEDL | Browser tab and search result title |
+| `landing.meta_description` | Free, open-source decoder for FT8, FT4, CW, JS8Call, RTTY, PSK31 and Olivia, with a live waterfall. | Search result description and social card |
+| `landing.og_alt` | The TDIGI and KØEDL liquid chrome marks | Social image alt text |
+| `landing.nav_download` | Download | Header or intro link |
+| `landing.nav_source` | Source | Link to GitHub |
+| `landing.hero_name` | TDIGI | Intro heading (direction A and C) |
+| `landing.hero_tagline_a` | A free decoder for FT8, FT4, CW and more, with a live waterfall. | Intro line, direction A |
+| `landing.hero_heading_b` | See every signal on the band. | Intro heading, direction B |
+| `landing.hero_tagline_b` | TDIGI decodes FT8, FT4, CW, JS8Call, RTTY, PSK31 and Olivia from SDRs, network receivers and recorded IQ. | Intro line, direction B |
+| `landing.hero_tagline_c` | Free, open-source decoding for licensed radio amateurs. FT8, FT4, CW, JS8Call, RTTY, PSK31 and Olivia. | Intro line, direction C |
+| `landing.tx_note` | Transmit is off by default. | Under the intro line |
+| `landing.licence_note` | Open source, GPL-3.0. | Under the intro line |
+| `landing.download_macos` | Download for macOS | Main download button |
+| `landing.other_platforms` | Other platforms | Link beside the main button |
+| `landing.download_pending` | Download waits for a release. | Note while no public build exists |
+| `landing.download` | Download | Platform download button |
+| `landing.shot_caption_main` | Waterfall, spectrum and decodes in one window, with station details and call history beside the list. | Caption under the main screenshot |
+| `landing.shot_caption_desktop` | The desktop app: band row, waterfall, decode list and selected signal. | Caption, direction C |
+| `landing.shot_caption_1280` | The same layout at 1280 pixels wide. | Caption, direction C |
+| `landing.modes_heading` | Seven modes from one receiver | Modes section |
+| `landing.modes_body` | FT8, FT4, CW, JS8Call, RTTY, PSK31 and Olivia. One wideband input can feed several decoder slices at different dial frequencies. | Modes section |
+| `landing.feature_waterfall_heading` | Waterfall and decodes together | Direction B row |
+| `landing.feature_waterfall_body` | Watch the band scroll by, click a signal, and read what was decoded with the station's DXCC, distance and bearing. | Direction B row |
+| `landing.feature_listen_heading` | Listen and tune | Direction B row |
+| `landing.feature_listen_body` | Turn on Listen, click the scope to tune, and choose AM, NFM, WFM, USB, LSB or CW. Background decoders keep their own dial frequencies. | Direction B row |
+| `landing.radios_heading` | Works with the receiver you have | Radios section, direction A |
+| `landing.radios_heading_short` | Receivers and radios | Radios section, direction B |
+| `landing.radios_body` | Plug in an SDR, point it at a KiwiSDR, or feed it your radio's audio. | Radios section |
+| `landing.radios_sdr` | SDR receivers · RTL-SDR through rtl_tcp or SoapySDR, and other SoapySDR devices | Radios list |
+| `landing.radios_sdr_note` | The Linux AppImage omits SoapySDR; the Debian, Arch, Windows and macOS packages include it. | Radios list note |
+| `landing.radios_network` | Network SDRs · KiwiSDR and Web-888, OpenHPSDR, TCI, FlexRadio SmartSDR | Radios list |
+| `landing.radios_network_note` | SmartSDR is experimental. | Radios list note |
+| `landing.radios_usb` | Radios over USB audio · Icom IC-7760, Xiegu G90, and CAT presets for Icom, Yaesu, Kenwood and Elecraft radios | Radios list |
+| `landing.radios_usb_note` | Some radios are still awaiting hardware checks. | Radios list note |
+| `landing.radios_files` | Recordings · IQ files and recorded sessions | Radios list |
+| `landing.download_heading` | Download | Download section |
+| `landing.download_body` | Desktop builds for macOS on Apple Silicon, Linux and Windows. | Download section |
+| `landing.platform_macos` | macOS · Apple Silicon | Download list |
+| `landing.platform_linux` | Linux · Debian, Arch and AppImage, x86_64 | Download list |
+| `landing.platform_windows` | Windows · x86_64 installer | Download list |
+| `landing.platform_source` | Source · Build from GitHub | Download list |
+| `landing.source_heading` | Open source | Source section |
+| `landing.source_body` | TDIGI is free software under GPL-3.0-or-later. Read the code, report issues, or build it yourself. | Source section |
+| `landing.link_source` | Source on GitHub | Source links |
+| `landing.link_radios` | Radio notes | Source links |
+| `landing.link_issues` | Issues | Source links |
+| `landing.stills_heading` | Header beats, as stills | Direction C stills strip |
+| `landing.stills_body` | Shown for reduced motion and for browsers without WebGL2. In the live page these are one continuous canvas, never joined clips. | Direction C stills strip |
+| `landing.still_start` | TDIGI, formed | Still caption |
+| `landing.still_melt` | TDIGI melts | Still caption |
+| `landing.still_cast` | KØEDL is cast | Still caption |
+| `landing.still_lockup` | Lockup | Still caption |
+| `landing.footer_credit` | TDIGI by Edmund Lim, KØEDL | Footer |
+| `landing.footer_licence` | GPL-3.0-or-later | Footer |
