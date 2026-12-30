@@ -223,7 +223,7 @@ export class Feed {
             cell.title = full;
           } else if (key === "fr") {
             const absolute = record.dialHz + (record.mode === "CW" ? record.toneHz ?? record.dfHz : record.dfHz);
-            cell = element("td", key, combined || mode === "ft8" || mode === "ft4" ? String(absolute - record.dialHz) : groupedFreq(absolute));
+            cell = element("td", key, combined || mode === "ft8" || mode === "ft4" ? String(Math.round(absolute - record.dialHz)) : groupedFreq(absolute));
             cell.title = freq(absolute);
             cell.dataset.dfHz = record.dfHz;
           } else if (key === "db") {

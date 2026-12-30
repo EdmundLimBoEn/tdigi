@@ -255,8 +255,13 @@ export class Scope {
       axis.dataset.viewRevision = this.frame?.viewRevision ?? 0;
       axis.dataset.rfEpoch = this.frame?.rfEpoch ?? this.frame?.epoch ?? 0;
       const step = viewport.span / 10;
-      const decimals = Math.min(6, Math.max(3, Math.ceil(Math.log10(1e6 / step)) + 1));
-      for (let i = 0; i <= 10; i++) {
+      let decimals = Math.min(6, Math.max(3, Math.ceil(Math.log10(1e6 / step)) + 1));
+      if (this.radioScope) {
+        // A VFO click can move a wide span by a single hertz.
+        while (decimals < 6 && (viewport.low % 10 ** (6 - decimals) || step % 10 ** (6 - decimals))) decimals++;
+      }
+      const stride = this.radioScope && decimals === 6 && width < 1100 ? 2 : 1;
+      for (let i = 0; i <= 10; i += stride) {
         const tick = document.createElement("span");
         tick.textContent = ((viewport.low + i / 10 * viewport.span) / 1e6).toFixed(decimals);
         tick.style.left = i * 10 + "%";
