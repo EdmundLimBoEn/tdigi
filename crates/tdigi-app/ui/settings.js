@@ -86,6 +86,7 @@ export class ReceiverSettings {
     this.qrz = new QrzSettings(invoke);
     this.pollTimer = null;
 
+    el("panes").onclick = () => this.open("panes");
     el("settings").onclick = () => this.open();
     el("dismiss").onclick = () => el("drawer").close();
     el("drawer").addEventListener("keydown", event => {
@@ -104,7 +105,7 @@ export class ReceiverSettings {
       this.scanRevision++;
       clearInterval(this.pollTimer);
       this.pollTimer = null;
-      el("settings").focus();
+      (this.opener ?? el("settings")).focus();
     });
     const tci = write => this.perform(async () => {
       const sessionId = this.getState().sessionId;
@@ -145,6 +146,11 @@ export class ReceiverSettings {
     el("gain-mode").onchange = () => this.refresh();
     el("scan").onclick = () => this.scan();
     el("device").onchange = () => { setValue("channel", 0); this.refresh(); };
+    el("ic7760-scope").onchange = () => {
+      const scope = el("ic7760-scope").value === "radio";
+      el("ic7760-keying").disabled = scope;
+      el("ic7760-scope-help").hidden = !scope;
+    };
     el("ic7760-audio").onchange = () => { setValue("ic7760-channel", 0); this.refresh(); };
     el("native-port").onfocus = el("ic7760-port").onfocus = async () => {
       const ports = await this.invoke("list_serial_ports");
@@ -152,6 +158,7 @@ export class ReceiverSettings {
     };
     el("ic7760-audio-scan").onclick = () => this.scanAudio("ic7760-audio");
     el("usb-scan").onclick = () => this.scanAudio("usb-device");
+    el("g90-detect").onclick = () => this.scanAudio("usb-device", true);
     el("usb-device").onchange = () => this.refresh();
     let editableRate = null;
     el("usb-channel").onchange = () => {
@@ -168,14 +175,22 @@ export class ReceiverSettings {
         editableRate = null;
       }
     };
-    el("usb-radio").onchange = () => {
+    el("usb-radio").onchange = (event) => {
       const model = el("usb-radio").value;
-      const address = {ic705:"A4", ic7300:"94", ic7610:"98", ic9700:"A2", ic905:"AC"}[model];
+      const g90 = model === "xiegu-g90";
+      el("g90-setup").hidden = !g90;
+      el("native-advice").hidden = g90;
+      el("native-baud").readOnly = g90;
+      el("usb-channel").disabled = g90;
+      if (g90) el("usb-channel").value = "mono";
+      const address = {"xiegu-g90":"88", ic705:"A4", ic7300:"94", ic7610:"98", ic9700:"A2", ic905:"AC"}[model];
       el("native-cat").hidden = el("native-cat").disabled = !model;
       el("native-icom").hidden = el("native-address").disabled = !address;
       el("native-address").value = address ?? "";
       el("native-baud").value = address ? 19200 : model.startsWith("ts") ? 115200 : 38400;
-      el("native-route").textContent = model === "kx3"
+      el("native-route").textContent = g90
+        ? "Check the detected pair or choose the audio input and CAT port manually for CE-19."
+        : model === "kx3"
         ? "ACC1 for CAT. Use PHONES for audio or RX I/Q into a 48000 Hz stereo line input."
         : "Select the radio’s USB audio input and match the CAT baud rate.";
       el("usb-cat-kind").disabled = !!model;
@@ -185,6 +200,14 @@ export class ReceiverSettings {
       el("usb-iq").disabled = audioOnly;
       if (audioOnly && el("usb-channel").value === "iq") el("usb-channel").value = "mono";
       el("usb-channel").onchange();
+      el("g90-match").textContent = "";
+      if (g90 && event) {
+        setValue("native-port", "");
+        setValue("usb-device", "");
+        this.initialAudio["usb-device"] = null;
+        setValue("usb-rate", 48000);
+        return this.scanAudio("usb-device", true);
+      }
     };
     el("usb-cat-kind").onchange = () => {
       const kind = el("usb-cat-kind").value;
@@ -208,7 +231,7 @@ export class ReceiverSettings {
       .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && node.getClientRects().length);
   }
 
-  async open() {
+  async open(tab = "general") {
     const state = this.getState();
     if (!state) return;
     this.showError(null);
@@ -216,8 +239,10 @@ export class ReceiverSettings {
     el("source-picker").open = !state.requested;
     this.refresh();
     this.preferences.draft = null;
-    this.preferences.tab("general");
+    this.opener = el(tab === "panes" ? "panes" : "settings");
+    this.preferences.tab(tab);
     el("drawer").showModal();
+    if (tab === "panes") el("tab-panes").focus();
     void this.qrz.open();
     await this.perform(async () => {
       if (this.sourceManifestKey === null) this.setSourceManifests(await this.invoke("radio_manifests"));
@@ -287,9 +312,11 @@ export class ReceiverSettings {
     // Preserve edits across station-only polls, but never carry keying or audio
     // choices over to a different saved receiver.
     if (!input && !this.savedInput) return;
-    if (input && this.savedInput && ["port", "baud", "address", "ptt_method", "virtual_port", "receiver", "audio_device", "audio_channel"]
+    if (input && this.savedInput && ["port", "baud", "address", "ptt_method", "virtual_port", "receiver", "audio_device", "audio_channel", "radio_scope"]
       .every(key => this.savedInput[key] === input[key])) return;
     this.savedInput = input;
+    setValue("ic7760-scope", input?.radio_scope ? "radio" : "off");
+    el("ic7760-scope").onchange();
     const values = {
       port: input?.port, baud: input?.baud, address: input?.address?.toString(16).toUpperCase().padStart(2, "0"),
       keying: input?.ptt_method, receiver: input?.receiver, "virtual-port": input?.virtual_port, channel: input?.audio_channel,
@@ -432,7 +459,7 @@ export class ReceiverSettings {
       this.tciSession = state?.sessionId;
       el("tci-state").textContent = el("tci-frequency").value = el("tci-modulation").value = "";
     }
-    el("settings").disabled = !state || this.busy;
+    el("panes").disabled = el("settings").disabled = !state || this.busy;
     el("soapy-unavailable").hidden = native || kind !== "soapy";
     el("kind").disabled = this.busy;
     el("openhpsdr-hint").hidden = kind !== "openhpsdr";
@@ -484,13 +511,13 @@ export class ReceiverSettings {
     finally { this.busy = false; this.refresh(); }
   }
 
-  async readCatalog(command) {
+  async readCatalog(command, args) {
     const revision = this.scanRevision;
     const open = el("drawer").open;
     const kind = el("kind").value;
     const current = () => revision === this.scanRevision && el("drawer").open === open && el("kind").value === kind;
     try {
-      const catalog = await this.invoke(command);
+      const catalog = await this.invoke(command, args);
       if (current()) return catalog;
     } catch (error) {
       if (current()) throw error;
@@ -539,8 +566,9 @@ export class ReceiverSettings {
     });
   }
 
-  scanAudio(input) {
+  scanAudio(input, detect = false) {
     return this.perform(async () => {
+      if (detect) el("g90-match").textContent = "Looking for a DE-19…";
       const devices = await this.readCatalog("list_audio_inputs");
       if (!devices) return;
       const select = el(input);
@@ -551,6 +579,20 @@ export class ReceiverSettings {
         if (!id.trim() || ids.has(id)) continue;
         ids.add(id);
         options.push(new Option(label, id));
+      }
+      if (detect) {
+        const outputs = (this.preferences.snapshot?.audioDevices ?? []).map(d => [d.id, d.label]);
+        const pair = await this.readCatalog("detect_de19", {inputs: devices, outputs});
+        if (el("usb-radio").value !== "xiegu-g90" || pair === undefined) return;
+        this.preferences.de19 = pair;
+        el("g90-match").textContent = pair
+          ? "Possible DE-19 found. Check both devices before starting."
+          : "No unique DE-19 pair. Choose the audio input and CAT port manually.";
+        if (pair) {
+          setValue("native-port", pair.port);
+          this.initialAudio[input] = pair.input;
+          select.value = "";
+        }
       }
       const id = select.value || this.initialAudio[input];
       this.initialAudio[input] = null;
@@ -592,7 +634,7 @@ export class ReceiverSettings {
         const model = el("usb-radio").value;
         if (model) {
           settings.native = { model, port: el("native-port").value.trim(), baud: number("native-baud"),
-            address: model.startsWith("ic") ? parseInt(el("native-address").value, 16) : null };
+            address: !el("native-address").disabled ? parseInt(el("native-address").value, 16) : null };
         } else {
           const cat = el("usb-cat-kind").value;
           if (cat) settings[cat] = el("usb-cat").value.trim();
@@ -602,6 +644,7 @@ export class ReceiverSettings {
         selection = { type, port: el("ic7760-port").value.trim(), virtualPort: el("ic7760-virtual-port").value,
           baud: number("ic7760-baud"), address: parseInt(el("ic7760-address").value, 16), pttMethod: el("ic7760-keying").value,
           audioDevice: el("ic7760-audio").value, audioChannel: number("ic7760-channel"), receiver: el("ic7760-receiver").value };
+        if (el("ic7760-scope").value === "radio") selection.radioScope = true;
       } else {
         selection = { type, id: el("device").value, channel: number("channel") };
       }

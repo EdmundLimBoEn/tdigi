@@ -105,6 +105,8 @@ pub enum Selection {
         audio_device: String,
         audio_channel: usize,
         receiver: String,
+        #[serde(default)]
+        radio_scope: bool,
     },
 }
 
@@ -159,6 +161,7 @@ impl RequestedSlice {
             dial_hz: center_hz + slice.offset_hz,
             decoder: slice.decoder.clone(),
             decoder_available: false,
+            inactive_reason: None,
             profile: slice.mode.profile(),
         }
     }
@@ -198,6 +201,8 @@ pub struct RequestedSlice {
     pub dial_hz: i64,
     pub decoder: String,
     pub decoder_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inactive_reason: Option<tdigi_core::config::InactiveReason>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<&'static str>,
 }
@@ -627,6 +632,7 @@ impl Applied {
                 audio_device,
                 audio_channel,
                 receiver,
+                radio_scope,
             } => {
                 #[cfg(feature = "audio-output")]
                 {
@@ -656,7 +662,13 @@ impl Applied {
                         probe_deadline(),
                         audio_channel,
                         move || audio_input::input_info(&device),
-                        move || SerialTransport::open(&path, baud),
+                        move || {
+                            if radio_scope {
+                                SerialTransport::open_scope(&path, baud)
+                            } else {
+                                SerialTransport::open(&path, baud)
+                            }
+                        },
                         move |serial| Ic7760::new(serial, address).frequency(&selected),
                     )?;
                     let source = Source::Ic7760 {
@@ -671,6 +683,7 @@ impl Applied {
                         rate,
                         freq_hz,
                         secondary: None,
+                        radio_scope,
                     };
                     Self::new(receive_plan(source, 0), None)
                 }
@@ -685,6 +698,7 @@ impl Applied {
                         audio_device,
                         audio_channel,
                         receiver,
+                        radio_scope,
                     );
                     return Err(config_error(
                         "Audio input unavailable. Use a build with audio support.",
@@ -871,10 +885,15 @@ impl Applied {
                 port,
                 rate,
                 freq_hz,
+                radio_scope,
                 ..
             } => (
                 "ic7760",
-                format!("Icom IC-7760 {port}"),
+                if *radio_scope {
+                    format!("Icom IC-7760 radio scope · USB audio · {port}")
+                } else {
+                    format!("Icom IC-7760 {port}")
+                },
                 *rate,
                 *freq_hz,
                 None,
@@ -927,29 +946,16 @@ impl Applied {
             }
         }
         let zero_offset_only = self.config.source.requires_zero_offset();
-        let planned_slices = if !zero_offset_only
-            && self.config.source.is_live()
-            && !matches!(self.config.source, Source::WebSdr { .. })
-            && !slices.iter().any(|slice| slice.mode == "JS8Call")
-        {
-            tdigi_core::bands::PRESETS
-                .iter()
-                .find(|band| (band.low_hz..=band.high_hz).contains(&dial_hz))
-                .and_then(|band| band.js8_hz)
-                .map(|dial_hz| RequestedSlice {
-                    name: "js8".into(),
-                    mode: "JS8Call".into(),
-                    offset_hz: dial_hz - center_hz,
-                    dial_hz,
-                    decoder: "js8call".into(),
-                    decoder_available: false,
-                    profile: None,
-                })
-                .into_iter()
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let planned_slices = self
+            .config
+            .inactive_slices
+            .iter()
+            .map(|(slice, reason)| {
+                let mut planned = RequestedSlice::new(slice, center_hz);
+                planned.inactive_reason = Some(*reason);
+                planned
+            })
+            .collect();
         Requested {
             zero_offset_only,
             live: self.config.source.is_live(),

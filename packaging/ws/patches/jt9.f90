@@ -10,6 +10,7 @@ program jt9
   use ft8_decode, only: ft8_decoder
   use ft4_decode, only: ft4_decoder
   use prog_args
+  use packjt77, only: tdigi_bits, tdigi_payload
   implicit none
 
   type(ft8_decoder) :: ft8
@@ -38,6 +39,8 @@ program jt9
         stop
      endif
   endif
+  call get_environment_variable('TDIGI_PAYLOAD77',arg)
+  tdigi_bits=arg=='1'
   mode=0
   period=0.
   depth=1
@@ -260,7 +263,12 @@ contains
        write(annot,'(a1,i1)') 'a',nap
        if(qual<0.17) text(37:37)='?'
     endif
-    write(*,'(i6.6,i4,f5.1,i5,1x,a1,2x,a37,1x,a2)') nutc,snr,dt,nint(freq),marker,text,annot
+    ! AP passes 7 and 8 synthesize text without a corresponding unpack77.
+    if(tdigi_bits.and.nap<7) then
+       write(*,'(i6.6,i4,f5.1,i5,1x,a1,2x,a37,1x,a2,1x,a77)') nutc,snr,dt,nint(freq),marker,text,annot,tdigi_payload
+    else
+       write(*,'(i6.6,i4,f5.1,i5,1x,a1,2x,a37,1x,a2)') nutc,snr,dt,nint(freq),marker,text,annot
+    endif
     flush(6)
     decoded=decoded+1
   end subroutine

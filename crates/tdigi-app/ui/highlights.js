@@ -1,3 +1,24 @@
+// Settings saved with the original desktop palette use these pairs. Leave
+// user-picked pairs alone, including a single changed channel.
+const pairs = {
+  cq: ["#86efac", "#123326", "#cde2ff", "#181c21"],
+  own_call: ["#fda4af", "#3f1320", "#8cbfff", "#172433"],
+  new_grid: ["#fdba74", "#3a2710", "#cde2ff", "#1a2533"],
+  new_dxcc: ["#fdba74", "#3a2710", "#cde2ff", "#1a2533"]
+};
+
+export function desktopColors(name, value) {
+  const [oldFg, oldBg, fg, bg] = pairs[name];
+  if (value.fg?.toLowerCase() === oldFg && value.bg?.toLowerCase() === oldBg)
+    return {...value, fg, bg};
+  return value;
+}
+
+export function customColors({rule, fg, bg}) {
+  const pair = pairs[rule];
+  return fg.toLowerCase() !== pair[2] || bg.toLowerCase() !== pair[3];
+}
+
 import { highlightLabels } from "./preferences.js";
 
 const awardLabels = {
@@ -94,6 +115,8 @@ export class HighlightReducer {
     const labels = [...(needed ? [awardLabels[needed]] : []), ...extras.map(key => awardLabels[key])];
     if (!(flags.own_call && (rules ? rules.own_call?.enabled : true)) && labels.length) return {rule:needed ? "award_" + needed : "award_extra",label:labels.join(" · ")};
     const rule = ["own_call","cq","new_dxcc","new_grid"].find(rule => flags[rule] && (rules ? rules[rule]?.enabled : ["own_call","cq"].includes(rule)));
-    return rule ? {rule,label:highlightLabels[rule],...rules?.[rule]} : null;
+    if (!rule) return null;
+    const colors = rules?.[rule];
+    return {rule, label:highlightLabels[rule], ...(colors && desktopColors(rule, colors))};
   }
 }

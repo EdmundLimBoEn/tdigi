@@ -124,6 +124,10 @@ pub trait IqSource: Send {
     fn is_audio(&self) -> bool {
         false
     }
+    /// Independent display data, never passed through the IQ monitor.
+    fn radio_scope(&self) -> Option<crate::radio::ic7760::scope::ScopeDisplay> {
+        None
+    }
     fn has_spectrum(&self) -> bool {
         !self.is_audio()
     }

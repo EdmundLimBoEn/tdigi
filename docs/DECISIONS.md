@@ -248,13 +248,14 @@ after a completed capture apply to the next session.
 ### Listening VFO (receive-only in v1)
 
 The desktop session has a separate software VFO and viewport; neither is
-a decoder slice. Capture owns source reads and centre tuning. Each monitor
-has its own bounded queue of shared IQ blocks (eight approximately 8 ms
-blocks at ordinary source rates); monitor loss resets that branch, never
-counts as RF loss, and never waits on live capture. Offline null/WAV tests
-can explicitly drain the same tap deterministically. File playback paces
-at the RF sample clock only while listening is enabled. No TX code is
-introduced.
+a decoder slice. Capture owns source reads and centre tuning. Listen queues
+up to 16 shared IQ blocks and zoom queues eight. At 2.048 MS/s the default
+SoapyRTLSDR transfer of 262,144 bytes supplies eight 8 ms reads together.
+Listen can accept two such transfers while the worker is busy. Monitor
+loss resets that branch, never counts as RF loss, and never waits on live
+capture. Offline null/WAV tests can drain the same tap deterministically.
+File playback paces at the RF sample clock only while listening is enabled.
+No TX code is introduced.
 
 Live capture coalesces pending VFO state by receiver and VFO and wakes the subscriber without waiting. Decoder records retain their own queue allowances. Band changes prepare all required decoder backends before capture ends or the receiver tunes.
 Completed slotted jobs retain the capture epoch, session and slice identity,
@@ -279,14 +280,21 @@ phase-continuous frequency mixer, complex channel filter, anti-aliased
 rational rate conversion, demodulator and audio conditioner. WFM supports
 50/75 µs de-emphasis. CW adds a positive BFO, independent from the CW text
 decoder. CPAL 0.18.2 on the desktop plays receive PCM only, with ALSA
-(or a PipeWire ALSA bridge) on Linux and WASAPI on Windows. The bounded
-callback FIFO holds at least 60 ms or two requested periods, whichever is
-larger. Playback prefills at least 25 ms or one period. At replay EOF, the
+(or a PipeWire ALSA bridge) on Linux, Core Audio on macOS and WASAPI on
+Windows. Live playback prefills to the greater of 96 ms and one device
+period. Its FIFO holds twice that target so a 64 ms burst fits on either
+side of the target with 32 ms to spare. A fractional resampler adjusts by
+up to 300 ppm to track the speaker clock. The desktop reports short
+callbacks, missing frames, device xruns and full IQ and PCM queues in the
+session counters and warning log. Retune discards are excluded.
+
+Replay prefills to the greater of 25 ms and one period. Its FIFO holds
+at least 60 ms or two periods, whichever is larger. At replay EOF, the
 worker releases prefill and feeds the remaining filter output in order as
 the callback frees space. The drain stops on cancellation, device failure
-or a 100 ms deadline. Setup checks the negotiated period before starting
-the stream. Null/WAV sinks exercise the same DSP without hardware. On
-device error decoding continues.
+or a 100 ms deadline. Setup uses the negotiated period or measures it
+from a silent startup callback. Null/WAV sinks exercise the same DSP
+without hardware. On device error decoding continues.
 
 Full scope uses the established 2,048-bin FFT; zoom mixes and anti-aliases
 before the FFT, preserving true RF bin coordinates and reset on

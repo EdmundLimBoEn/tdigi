@@ -44,6 +44,9 @@ pub trait AudioSource: Send {
     fn capture_loss(&self) -> Option<crate::CaptureLoss> {
         None
     }
+    fn discard_pending(&self) -> u64 {
+        0
+    }
     fn read_audio(&mut self, cancel: &Cancel) -> Result<Option<AudioBlock>>;
 }
 
@@ -178,6 +181,9 @@ pub trait PttProvider: Send + Sync {
     /// Bind a new permit issuer to the dial confirmed by the operator.
     /// Providers with only a fixed capture-time dial cannot do this.
     fn acquire_for_dial(&self, _dial_hz: u64) -> Result<Arc<dyn PttControl>> {
+        Err(crate::transmit::text::PTT_UNAVAILABLE.into())
+    }
+    fn acquire_rts_for_dial(&self, _dial_hz: u64) -> Result<Arc<dyn PttControl>> {
         Err(crate::transmit::text::PTT_UNAVAILABLE.into())
     }
     fn acquire_audio(&self, _dial: u64, _samples: &[f32]) -> Result<RadioTx> {

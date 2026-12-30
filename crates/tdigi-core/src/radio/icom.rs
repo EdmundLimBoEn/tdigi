@@ -105,7 +105,7 @@ fn read_before(
 }
 
 pub struct SerialTransport {
-    port: Box<dyn serialport::SerialPort>,
+    port: std::io::BufReader<Box<dyn serialport::SerialPort>>,
 }
 
 /// CI-V stream transport for a local simulator or a serial-to-TCP bridge.
@@ -172,19 +172,42 @@ impl SerialTransport {
         Self::open_port(path, baud)
     }
 
+    /// Display-only sessions must not drive the radio's optional SEND lines.
+    pub fn open_scope(path: &str, baud: u32) -> Result<Self> {
+        #[cfg(feature = "audio-input")]
+        let _opening = super::audio_input::Startup::new(&crate::Cancel::new(), None)
+            .reserve_serial(path)
+            .map_err(|_| CONTROL_ERROR)?;
+        Self::open_port_with_lines(path, baud, false)
+    }
+
     pub(super) fn open_port(path: &str, baud: u32) -> Result<Self> {
+        Self::open_port_with_lines(path, baud, true)
+    }
+
+    pub(super) fn open_port_with_lines(
+        path: &str,
+        baud: u32,
+        initialize_lines: bool,
+    ) -> Result<Self> {
         #[cfg(unix)]
         if is_pty(path) {
             return Self::open_pty(path, baud);
         }
-        let mut port = serialport::new(path, baud)
+        let builder = serialport::new(path, baud)
             .timeout(Duration::from_millis(50))
-            .flow_control(serialport::FlowControl::None)
-            .dtr_on_open(false)
-            .open()?;
-        port.write_request_to_send(false)?;
-        port.write_data_terminal_ready(false)?;
-        Ok(Self { port })
+            .flow_control(serialport::FlowControl::None);
+        let port = if initialize_lines {
+            let mut port = builder.dtr_on_open(false).open()?;
+            port.write_request_to_send(false)?;
+            port.write_data_terminal_ready(false)?;
+            port
+        } else {
+            builder.preserve_dtr_on_open().open()?
+        };
+        Ok(Self {
+            port: std::io::BufReader::new(port),
+        })
     }
 
     /// Open a Unix pseudo-terminal for simulator tests without modem ioctls.
@@ -200,23 +223,30 @@ impl SerialTransport {
             .exclusive(false)
             .preserve_dtr_on_open()
             .open()?;
-        Ok(Self { port })
+        Ok(Self {
+            port: std::io::BufReader::new(port),
+        })
     }
 
     pub fn set_rts(&mut self, enabled: bool) -> Result<()> {
-        self.port.write_request_to_send(enabled)?;
+        self.port.get_mut().write_request_to_send(enabled)?;
         Ok(())
     }
 
     pub fn set_dtr(&mut self, enabled: bool) -> Result<()> {
-        self.port.write_data_terminal_ready(enabled)?;
+        self.port.get_mut().write_data_terminal_ready(enabled)?;
         Ok(())
     }
 }
 
 impl Transport for SerialTransport {
     fn buffered_bytes(&self) -> Result<usize> {
-        Ok(self.port.bytes_to_read().map_err(std::io::Error::from)? as usize)
+        Ok(self.port.buffer().len()
+            + self
+                .port
+                .get_ref()
+                .bytes_to_read()
+                .map_err(std::io::Error::from)? as usize)
     }
 
     fn write_frame(&mut self, bytes: &[u8], deadline: Instant) -> Result<()> {
@@ -230,15 +260,17 @@ impl Transport for SerialTransport {
                 if cfg!(windows) && remaining < Duration::from_millis(1) {
                     return Err(std::io::ErrorKind::TimedOut.into());
                 }
-                self.port.set_timeout(remaining)?;
-                self.port.write(buf)
+                self.port.get_mut().set_timeout(remaining)?;
+                self.port.get_mut().write(buf)
             },
         )
     }
 
     fn read_byte(&mut self, deadline: Instant) -> Result<Option<u8>> {
         read_before(deadline, "serial transport disconnected", |buf, timeout| {
-            self.port.set_timeout(timeout)?;
+            if self.port.buffer().is_empty() {
+                self.port.get_mut().set_timeout(timeout)?;
+            }
             self.port.read(buf)
         })
     }
@@ -276,7 +308,6 @@ impl<T: Transport> Bus<T> {
         self.session.invalidate();
     }
 
-    #[cfg(feature = "audio-input")]
     pub(super) fn is_ready(&self) -> bool {
         self.session.ensure_ready().is_ok()
     }

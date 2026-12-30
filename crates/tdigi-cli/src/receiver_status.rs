@@ -547,6 +547,7 @@ slices: [{name: cw, mode: CW, decoder: cw, offset_hz: 0}]"#,
             rate: 24_000,
             freq_hz: 7_074_000,
             secondary: None,
+            radio_scope: false,
         };
         let mut out = Vec::new();
         crate::log_source(&mut out, &radio, 0, true, false).unwrap();

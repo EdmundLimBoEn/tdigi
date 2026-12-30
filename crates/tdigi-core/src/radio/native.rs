@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub enum Model {
     Ic705,
+    #[serde(rename = "xiegu-g90")]
+    XieguG90,
     Ic7300,
     Ic7610,
     Ic9700,
@@ -31,6 +33,7 @@ impl Model {
     pub fn label(self) -> &'static str {
         match self {
             Self::Ic705 => "IC-705",
+            Self::XieguG90 => "Xiegu G90",
             Self::Ic7300 => "IC-7300",
             Self::Ic7610 => "IC-7610",
             Self::Ic9700 => "IC-9700",
@@ -76,6 +79,10 @@ impl Settings {
         if self.port.trim().is_empty()
             || self.port.chars().any(char::is_control)
             || self.baud == Some(0)
+            || (self.model == Model::XieguG90
+                && self
+                    .baud
+                    .is_some_and(|baud| baud != self.model.default_baud()))
             || (self.address.is_some() && self.model.address().is_none())
         {
             return Err("Check the CAT port, baud rate and radio preset.".into());
@@ -96,8 +103,11 @@ impl Settings {
 pub(crate) mod control {
     use super::*;
     use crate::radio::{
+        g90::G90,
         ic705::{Ic705, SELECTED},
+        ic7760::PttTransport,
         icom::{Bus, SerialTransport, Transport},
+        interfaces::PttKind,
         interfaces::{PttProvider, ReceiverControl, ReceiverId},
     };
     use crate::{Cancel, Cancelled};
@@ -115,7 +125,21 @@ pub(crate) mod control {
         pub lower: bool,
     }
 
-    pub(in crate::radio) enum Cat<T: Transport> {
+    enum Portable<T: Transport> {
+        Icom(Ic705<T>),
+        Xiegu(G90<T>),
+    }
+
+    impl<T: Transport> Portable<T> {
+        fn bus(&mut self) -> &mut Bus<T> {
+            match self {
+                Self::Icom(rig) => &mut rig.bus,
+                Self::Xiegu(rig) => &mut rig.bus,
+            }
+        }
+    }
+
+    pub(in crate::radio) enum Cat<T: PttTransport> {
         Portable(Arc<ptt::Shared<T>>),
         Icom(Model, Box<Bus<T>>),
         Text(Model, T),
@@ -136,6 +160,12 @@ pub(crate) mod control {
                 return Err(Cancelled.into());
             }
             Ok(())
+        }
+    }
+
+    impl PttTransport for NativePort {
+        fn set_line(&mut self, kind: PttKind, enabled: bool) -> Result<()> {
+            self.serial.set_line(kind, enabled)
         }
     }
 
@@ -169,16 +199,19 @@ pub(crate) mod control {
         }
     }
 
-    impl<T: Transport + 'static> Cat<T> {
+    impl<T: PttTransport + 'static> Cat<T> {
         fn new(settings: &Settings, transport: T) -> Result<Self> {
             let model = settings.model;
             let Some(id) = model.address() else {
                 return Ok(Self::Text(model, transport));
             };
             let address = settings.address.unwrap_or(id);
-            if model == Model::Ic705 {
-                let rig = Ic705::new_verified(transport, address)?;
-                return Ok(Self::Portable(Arc::new(ptt::Shared::new(rig))));
+            if let Some(profile) = ptt::profile(model) {
+                let rig = match profile.receiver {
+                    ptt::Receiver::Icom => Portable::Icom(Ic705::new_verified(transport, address)?),
+                    ptt::Receiver::Xiegu => Portable::Xiegu(G90::new_verified(transport, address)?),
+                };
+                return Ok(Self::Portable(Arc::new(ptt::Shared::new(rig, profile))));
             }
             let mut bus = Bus::new(transport, address);
             bus.read_checked(&[0x19, 0], |data| {
@@ -205,7 +238,11 @@ pub(crate) mod control {
                     let Some(mut rig) = shared.receiver()? else {
                         return Ok(None);
                     };
-                    let state = rig.receiver_state(&ReceiverId(SELECTED.into()))?;
+                    let selected = &ReceiverId(SELECTED.into());
+                    let state = match &mut *rig {
+                        Portable::Icom(rig) => rig.receiver_state(selected)?,
+                        Portable::Xiegu(rig) => rig.ensure_usb_data()?,
+                    };
                     Dial {
                         hz: state.frequency_hz as i64,
                         lower: match state.mode.as_str() {

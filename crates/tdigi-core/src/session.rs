@@ -486,6 +486,9 @@ impl EventSender<'_> {
     }
 
     fn send(&self, event: SessionEvent) -> Result<()> {
+        if let SessionEvent::Decode(record) | SessionEvent::DecodeInEpoch { record, .. } = &event {
+            crate::recording::decode(record);
+        }
         self.publish(DeliveryItem::Event(event))
     }
 
@@ -502,6 +505,9 @@ impl EventSender<'_> {
             }
         }
         if self.live.is_some() {
+            for record in &records {
+                crate::recording::digital(record);
+            }
             self.publish(DeliveryItem::Digital {
                 slice,
                 context,
@@ -734,6 +740,7 @@ fn continuous_worker(
 }
 
 struct SliceCapture {
+    origin: time::OffsetDateTime,
     name: String,
     dial_hz: i64,
     footprint: RfFootprint,
@@ -791,6 +798,7 @@ impl SliceCapture {
     }
 
     fn reanchor(&mut self, info: SourceInfo, lower: bool, is_audio: bool) -> Result<()> {
+        self.origin = info.start_utc;
         self.offset_hz = self.dial_hz - info.rf_center_hz;
         self.segment += 1;
         if self.paused.is_some() {
@@ -810,6 +818,7 @@ impl SliceCapture {
         cancel: &Cancel,
         progress: &SessionProgress,
     ) -> Result<Vec<Slot>> {
+        crate::recording::audio(&self.name, self.origin, self.dial_hz, &audio);
         match &mut self.capture_decoder {
             CaptureDecoder::Slotted(framer) => framer.push(audio),
             CaptureDecoder::Continuous(anchor) => {
@@ -1028,6 +1037,7 @@ impl Drop for CaptureSegment {
 
 /// A single-use decoding session. Running it consumes the source and DSP state.
 pub struct Session {
+    callsigns: crate::callsigns::Callsigns,
     progress: Arc<SessionProgress>,
     pub(crate) capture: CaptureWatch,
     source: Box<dyn IqSource>,
@@ -1040,6 +1050,11 @@ pub struct Session {
 }
 
 impl Session {
+    pub fn with_callsigns(mut self, callsigns: crate::callsigns::Callsigns) -> Self {
+        self.callsigns = callsigns;
+        self
+    }
+
     pub fn new(
         source: Box<dyn IqSource>,
         slice_name: String,
@@ -1100,6 +1115,7 @@ impl Session {
             }
         }
         Ok(Self {
+            callsigns: Default::default(),
             progress,
             configs,
             capture: CaptureWatch::default(),
@@ -1130,6 +1146,7 @@ impl Session {
                 let mut slice = UsbSlice::for_sideband(info.rate_hz, config.offset_hz, lower)?;
                 Ok((
                     SliceCapture {
+                        origin: info.start_utc,
                         name: config.name.clone(),
                         dial_hz: dial,
                         footprint,
@@ -1323,6 +1340,7 @@ impl Session {
             EVENT_CAPACITY
         });
         let Self {
+            callsigns,
             progress,
             capture: capture_watch,
             mut source,
@@ -1350,6 +1368,11 @@ impl Session {
                     source.set_interactive(true);
                 }
                 loop {
+                    for (_, backend) in &mut slices {
+                        if let Some(SlotBackend::Jt9(decoder)) = backend {
+                            decoder.callsigns = callsigns.clone();
+                        }
+                    }
                     if let Some(runtime) = &monitor {
                         for (slice, _) in &mut slices {
                             slice.session_id = runtime.state.session_id;
@@ -1813,6 +1836,9 @@ impl Session {
                                 spectrum.push(&block.samples, |row| observer(info, Some(row)));
                             }
                             let block = Arc::new(block);
+                            if !source.is_audio() {
+                                crate::recording::iq(&slices[0].name, source.info(), &block);
+                            }
                             if source.has_spectrum()
                                 && let Some(monitor) = monitor.as_mut()
                             {

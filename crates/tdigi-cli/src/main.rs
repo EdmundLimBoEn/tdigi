@@ -35,6 +35,7 @@ mod lookup_awards;
 mod plan;
 mod receiver_status;
 mod replay_wav;
+mod scope;
 mod slice_status;
 mod spectrum;
 mod spectrum_summary;
@@ -57,6 +58,8 @@ mod radio;
 
 #[derive(Subcommand)]
 enum Command {
+    /// Stream IC-7760 display rows over controller USB CI-V until Ctrl-C.
+    Scope(scope::Args),
     /// Report the native SoapySDR runtime, plugins and receivers.
     #[cfg(feature = "soapy")]
     #[command(long_flag = "soapy-diagnostics")]
@@ -132,6 +135,15 @@ enum M1 {
 
 #[derive(Args)]
 struct DecoderOptions {
+    /// Save decodes and receive audio under DIR (default: Downloads/TDIGI Sessions)
+    #[arg(long, value_name = "DIR", num_args = 0..=1)]
+    record: Option<Option<PathBuf>>,
+    /// Include raw IQ (allow about 16 MB/s at 2.048 Msps)
+    #[arg(long, requires = "record")]
+    record_iq: bool,
+    /// Seed the FT8/FT4 hash table with a known station. Repeat for more calls.
+    #[arg(long, value_name = "CALL")]
+    dx_call: Vec<String>,
     #[command(flatten)]
     wsjtx: wsjtx::Options,
     /// Append the slice name, dial frequency and signal frequency to digital decodes
@@ -297,15 +309,15 @@ struct Live {
         help = "Follow the rigctld dial and sideband"
     )]
     rigctld: Option<std::net::SocketAddr>,
-    /// Native CAT preset: ic705, ic7300, ic7610, ic9700, ic905, ftdx10, ftdx101, ft710, ts890s, ts990s, k4, kx3
-    #[arg(long, requires = "cat_port", conflicts_with = "rigctld")]
+    /// Native CAT preset: xiegu-g90 (untested on hardware, DE-19 auto-detect), ic705, ic7300, ic7610, ic9700, ic905, ftdx10, ftdx101, ft710, ts890s, ts990s, k4, kx3
+    #[arg(long, conflicts_with_all = ["rigctld", "flrig"])]
     radio: Option<tdigi_core::radio::native::Model>,
     /// Serial port for native CAT. Disable RTS/DTR keying before connecting
     #[arg(long, requires = "radio")]
     cat_port: Option<String>,
     #[arg(long, requires = "radio")]
     baud: Option<u32>,
-    /// Two hexadecimal digits, overriding the Icom preset address
+    /// Two hexadecimal digits overriding the CI-V preset address
     #[arg(long,requires="radio",value_parser=parse_civ)]
     civ_address: Option<u8>,
     #[arg(
@@ -928,6 +940,12 @@ fn log_source(
             settings,
         } => {
             if driver == "usbAudio" && !settings.0["native"].is_null() {
+                if settings.0["native"]["model"] == "xiegu-g90" {
+                    let _ = writeln!(
+                        out,
+                        "Xiegu G90 is untested on hardware. Following the dial in USB-D."
+                    );
+                }
                 let _ = writeln!(out, "USB audio {rate} Hz, native CAT, offset={offset:+} Hz");
             } else if let Some(cat) = tdigi_core::radio::registry::usb_audio::cat_name(source) {
                 let _ = writeln!(out, "USB audio {rate} Hz, {cat}, offset={offset:+} Hz");
@@ -1000,13 +1018,10 @@ fn openhpsdr_tx(
     let cancel = Cancel::new();
     let interrupt = cancel.clone();
     ctrlc::set_handler(move || interrupt.cancel())?;
-    let samples = WaveEncoder::new(jt9)?.encode(
-        mode,
-        &StandardMessage::parse(message)?,
-        tx.offset_hz.into(),
-        tx.level,
-        &cancel,
-    )?;
+    let message = StandardMessage::parse(message)?;
+    tdigi_core::callsigns::Callsigns::open().remember_message(message.as_str());
+    let samples =
+        WaveEncoder::new(jt9)?.encode(mode, &message, tx.offset_hz.into(), tx.level, &cancel)?;
     let mut rx = open_source(source.clone(), &cancel)?;
     let (ptt, iq) = rx
         .ptt_provider()
@@ -1177,6 +1192,7 @@ fn open_receiver(
 
 fn run(cli: Cli, console: &Console) -> Result<()> {
     let command = match cli.command {
+        Command::Scope(args) => return args.run(),
         Command::OpenhpsdrTx {
             settings,
             message,
@@ -1232,7 +1248,41 @@ fn run(cli: Cli, console: &Console) -> Result<()> {
     receive(command, console)
 }
 
+fn receive_callsigns(
+    station: Option<&str>,
+    dx_calls: &[String],
+) -> Result<tdigi_core::callsigns::Callsigns> {
+    let calls = tdigi_core::callsigns::Callsigns::open();
+    calls.set_station(station.unwrap_or_default());
+    for call in dx_calls {
+        if !calls.remember(call) {
+            return Err("--dx-call requires a callsign of up to 11 characters".into());
+        }
+    }
+    Ok(calls)
+}
+
 fn receive(command: M1, console: &Console) -> Result<()> {
+    let mut recording = None;
+    let result = receive_inner(command, console, &mut recording);
+    if let Some(mut session) = recording {
+        session.stop()?;
+        if session.dropped() > 0 {
+            console.final_message(format_args!(
+                "Recording dropped {} writes",
+                session.dropped()
+            ));
+        }
+    }
+    result
+}
+
+fn receive_inner(
+    command: M1,
+    console: &Console,
+    recording: &mut Option<tdigi_core::recording::Recording>,
+) -> Result<()> {
+    use tdigi_core::recording::{Recording, default_root};
     let cancel = console.session_cancel();
     let decoder = match &command {
         M1::CheckJt9 { jt9 } => {
@@ -1255,6 +1305,12 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         M1::Live(args) => &args.common.decoder,
         M1::ReplayWav(args) => &args.decoder,
     };
+    let root = decoder
+        .record
+        .clone()
+        .map(|path| path.map_or_else(default_root, Ok))
+        .transpose()?;
+    let raw = decoder.record_iq;
     let own_grid = decoder.own_grid.clone();
     let udp = decoder.wsjtx.config()?;
     if !own_grid.is_empty() && dx_info::grid_position(&own_grid).is_none() {
@@ -1296,12 +1352,30 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     let group_text = matches!(&command, M1::Replay(args) if args.text_lines);
     let mut replay_offset = None;
     let jt9 = decoder.jt9().to_owned();
+    let dx_calls = decoder.dx_call.clone();
     let (mut config, live, show_plan) = match command {
         M1::ReplayWav(args) => {
             let slice = args.slice();
             let labels = receiver_status::Labels::new(std::slice::from_ref(&slice), show_receiver);
+            let session = args.session(console, &cancel, slice.clone())?;
+            if let Some(root) = root {
+                if raw {
+                    return Err("Raw IQ is unavailable for WAV input".into());
+                }
+                *recording = Some(Recording::open(
+                    &root,
+                    args.dial_hz,
+                    serde_json::json!({
+                        "type":"wav", "path":args.wav, "start_utc":args.start_utc,
+                        "dial_hz":args.dial_hz,"depth":args.decoder.depth.unwrap_or_default()
+                    }),
+                    &[slice],
+                    format.own_grid.clone(),
+                    false,
+                )?);
+            }
             return run_session(
-                args.session(console, &cancel, slice),
+                Ok(session.with_callsigns(receive_callsigns(None, &dx_calls)?)),
                 &cancel,
                 "CAT",
                 SessionOutput {
@@ -1353,7 +1427,13 @@ fn receive(command: M1, console: &Console) -> Result<()> {
             return Ok(());
         }
         M1::Live(args) => {
-            let args = *args;
+            let mut args = *args;
+            let g90 = args.radio == Some(tdigi_core::radio::native::Model::XieguG90);
+            if g90 {
+                args.source.get_or_insert(LiveSource::UsbAudio);
+            } else if args.radio.is_some() && args.cat_port.is_none() {
+                return Err("Native CAT requires --cat-port.".into());
+            }
             use tdigi_core::radio::registry::usb_audio::{Channel, Settings as UsbSettings};
             let mut common = args.common;
             let usb_flags = args.device.is_some()
@@ -1477,6 +1557,28 @@ fn receive(command: M1, console: &Console) -> Result<()> {
                     "iq" => Channel::Iq,
                     _ => Channel::Mono,
                 };
+                if g90 {
+                    if channel != Channel::Mono || args.iq_swap {
+                        return Err("Choose mono audio for the Xiegu G90.".into());
+                    }
+                    match (&args.cat_port, &args.device) {
+                        (None, None) if common.show_plan => args.cat_port = Some("auto".into()),
+                        (None, None) => {
+                            use tdigi_core::radio::{audio_input, g90::de19};
+                            let pair = de19::detect(&audio_input::try_devices()?, &[])
+                                .ok_or("No unique DE-19 pair. Specify --cat-port and --device.")?;
+                            args.cat_port = Some(pair.port);
+                            args.device = Some(pair.input);
+                        }
+                        (Some(_), Some(_)) => (),
+                        _ => {
+                            return Err(
+                                "Specify both --cat-port and --device to override DE-19 detection."
+                                    .into(),
+                            );
+                        }
+                    }
+                }
                 let settings = UsbSettings {
                     device: args.device.unwrap_or_else(|| "default".into()),
                     channel,
@@ -1565,6 +1667,7 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     if show_plan {
         return plan::print(&config);
     }
+    let callsigns = receive_callsigns(config.station_call(), &dx_calls)?;
     if let Some(reporting) = &reporting {
         console.defer_summary(reporting.summary());
     }
@@ -1585,7 +1688,16 @@ fn receive(command: M1, console: &Console) -> Result<()> {
     }
     if matches!(&config.source, Source::WebSdr { extra_slices, .. } if !extra_slices.is_empty()) {
         use tdigi_core::source::multi_kiwi::{MultiKiwiEvent, MultiKiwiSource};
-        let source = MultiKiwiSource::from_runtime(&config)?;
+        let source = MultiKiwiSource::from_runtime(&config)?.with_callsigns(callsigns);
+        if let Some(root) = root {
+            *recording = Some(Recording::start(
+                &root,
+                &config,
+                None,
+                format.own_grid.clone(),
+                raw,
+            )?);
+        }
         let mut labels = receiver_status::Labels::new(&[], show_receiver);
         for (id, plan) in source.plans().iter().enumerate() {
             labels.set_receiver(id, &plan.slices);
@@ -1671,7 +1783,26 @@ fn receive(command: M1, console: &Console) -> Result<()> {
         if let Some(reporting) = &reporting {
             reporting.start(source.as_ref(), requested_center, &cancel)?;
         }
-        Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)
+        if raw && source.is_audio() {
+            return Err("Raw IQ is unavailable for audio input".into());
+        }
+        let radio = root.as_ref().map(|_| tdigi_core::recording::Radio {
+            center_hz: source.info().rf_center_hz,
+            rate_hz: source.info().rate_hz,
+            gain_db: source.gain_db(),
+        });
+        let session =
+            Session::new_multi_cancellable(source, &config.slices, &jt9, config.depth, &cancel)?;
+        if let Some(root) = root {
+            *recording = Some(Recording::start(
+                &root,
+                &config,
+                radio,
+                format.own_grid.clone(),
+                raw,
+            )?);
+        }
+        Ok(session.with_callsigns(callsigns))
     });
     run_session(
         session,
@@ -1826,6 +1957,9 @@ fn main() -> std::io::Result<ExitCode> {
             command: M1::Live(_) | M1::Replay(_) | M1::ReplayWav(_)
         }
     );
+    if receiving && let Ok(root) = tdigi_core::recording::default_root() {
+        let _ = tdigi_core::recording::recover(&root);
+    }
     let console = Console::new()?;
     let code = match run(cli, &console) {
         Ok(()) => ExitCode::SUCCESS,
@@ -2160,8 +2294,7 @@ mod tests {
             )
         };
         for flags in [
-            &["--radio", "ic705"][..],
-            &["--cat-port", "COM3"],
+            &["--cat-port", "COM3"][..],
             &["--radio", "bad", "--cat-port", "COM3"],
             &[
                 "--radio",
@@ -2182,6 +2315,15 @@ mod tests {
         ] {
             assert!(parse(flags).is_err());
         }
+        let Command::M1 { command } = parse(&["--radio", "ic705"]).unwrap().command else {
+            unreachable!()
+        };
+        assert!(
+            receive(command, &Console::new().unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("--cat-port")
+        );
         let Command::M1 {
             command: M1::Live(live),
         } = parse(&[

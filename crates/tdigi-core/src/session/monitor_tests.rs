@@ -125,6 +125,45 @@ fn held_sink(
 }
 
 #[test]
+fn live_listen_keeps_two_transfers_while_worker_is_busy() {
+    let control = MonitorControl::default();
+    control.listen(1, true, VfoPlan::new(CENTER, ListenMode::Usb));
+    let (entered, waiting) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let (drained, output) = mpsc::channel();
+    let mut reads = 0;
+    let source = Source {
+        live: true,
+        read: move |_: &Cancel| {
+            if reads == 1 {
+                waiting.recv_timeout(TIMEOUT)?;
+            }
+            if reads == 17 {
+                release.send(())?;
+                return Ok(None);
+            }
+            let mut next = block(reads);
+            if reads == 0 {
+                next.samples = tone();
+            }
+            reads += 1;
+            Ok(Some(next))
+        },
+    };
+    let (session, mut monitor) = setup(source, control);
+    let mut sink = Some(held_sink(entered, held, drained, false));
+    monitor.sink = Box::new(move || Ok(sink.take().unwrap()));
+    // EOF on a live source reports disconnect after draining accepted IQ.
+    let error = session
+        .run_monitored(&Cancel::new(), |_| {}, monitor)
+        .unwrap_err();
+    assert_eq!(error.to_string(), "live IQ source disconnected");
+    let (frames, peak) = output.try_recv().unwrap();
+    assert_eq!(frames, 17 * BLOCK as u64 * 4);
+    assert!(peak > 0.001);
+}
+
+#[test]
 fn listen_off_or_mute_during_the_final_read_discards_pending_audio() {
     for (revision, enabled, volume, stale_tune, audible) in [
         (2, false, 0.5, false, false),

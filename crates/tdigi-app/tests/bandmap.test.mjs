@@ -3,7 +3,7 @@ import test from "node:test";
 import { configuredSlices } from "../ui/modes.js";
 import { Scope } from "../ui/spectrum.js";
 
-function renderScale(slices, view = {}) {
+function renderScale(slices, view = {}, radioScope = false) {
   const node = () => ({
     children: [], dataset: {}, style: {},
     get offsetWidth() { return 12 + (this.textContent?.length ?? 0) * 6; },
@@ -15,9 +15,9 @@ function renderScale(slices, view = {}) {
   try {
     const requested = { centerHz: 14078000, rateHz: 96000, slices };
     Scope.prototype.renderScale.call({
-      plan: { ...requested, ...view }, slices: configuredSlices({ phase: "idle", requested })
+      radioScope, plan: { ...requested, ...view }, slices: configuredSlices({ phase: "idle", requested })
     });
-    return { labels: nodes.bandmap.children, markers: nodes.markers.children };
+    return { labels: nodes.bandmap.children, markers: nodes.markers.children, ticks: nodes.axis.children };
   } finally { delete globalThis.document; }
 }
 
@@ -70,4 +70,11 @@ test("a single profile per mode keeps the original labels even on a shared dial"
     decoder: "rtty", decoderAvailable: true };
   const { labels } = renderScale([js8[0], rtty, { ...js8[0], name: "second" }]);
   assert.deepEqual(labels.map(label => label.textContent), ["JS8Call 14.078", "RTTY 14.078", "JS8Call 14.078"]);
+});
+
+test("radio scope axis keeps hertz after a click between kHz ticks", () => {
+  const { ticks } = renderScale([], { viewLowHz: 14_037_472, viewHighHz: 14_137_472 }, true);
+  assert.equal(ticks[0].textContent, "14.037472");
+  assert.equal(ticks[5].textContent, "14.087472");
+  assert.equal(ticks.at(-1).textContent, "14.137472");
 });

@@ -6,6 +6,8 @@ mod awards;
 mod controller;
 mod discovery;
 mod picker;
+#[cfg(any(test, target_os = "linux"))]
+mod pinch;
 mod qrz;
 mod qrz_state;
 #[cfg(all(test, unix))]
@@ -226,6 +228,12 @@ fn tx_arm(
 }
 
 #[tauri::command]
+fn remember_calls(controller: State<'_, Controller>, message: String) {
+    let calls = controller.callsigns();
+    tauri::async_runtime::spawn_blocking(move || calls.remember_message(&message));
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 fn tx_send(
     app: AppHandle,
@@ -246,7 +254,10 @@ fn tx_send(
             .and_then(|context| {
                 if matches!(
                     context.settings.transmit.ptt,
-                    Some(tdigi_core::settings::TransmitPtt::Ic705)
+                    Some(
+                        tdigi_core::settings::TransmitPtt::Ic705
+                            | tdigi_core::settings::TransmitPtt::XieguG90 { .. }
+                    )
                 ) && expected_dial_hz != Some(context.target.dial_hz)
                 {
                     return Err(tdigi_core::transmit::text::BAND_UNAVAILABLE.into());
@@ -444,6 +455,28 @@ fn list_serial_ports() -> Vec<String> {
 }
 
 #[tauri::command]
+async fn detect_de19(
+    inputs: Vec<(String, String)>,
+    outputs: Vec<(String, String)>,
+) -> Option<serde_json::Value> {
+    #[cfg(feature = "audio-output")]
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            tdigi_core::radio::g90::de19::detect(&inputs, &outputs)
+                .map(|pair| serde_json::json!(pair))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+    #[cfg(not(feature = "audio-output"))]
+    {
+        let _ = (inputs, outputs);
+        None
+    }
+}
+
+#[tauri::command]
 async fn list_audio_inputs() -> Result<Vec<(String, String)>, CommandError> {
     #[cfg(feature = "audio-output")]
     {
@@ -603,6 +636,16 @@ fn set_listen(
     request: controller::ListenRequest,
 ) -> Result<Status, CommandError> {
     controller.set_listen(request)
+}
+
+#[tauri::command]
+fn tune_radio_scope(
+    controller: State<'_, Controller>,
+    session_id: u64,
+    view_revision: u64,
+    hz: u64,
+) -> Result<Status, CommandError> {
+    controller.tune_radio_scope(session_id, view_revision, hz)
 }
 
 #[tauri::command]
@@ -1047,7 +1090,28 @@ fn close_after_receive(app: AppHandle, controller: Controller) {
     });
 }
 
+#[tauri::command]
+async fn recording(
+    controller: State<'_, Controller>,
+    enabled: Option<bool>,
+    raw: bool,
+) -> Result<Option<(u64, u64)>, String> {
+    let controller = controller.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        controller
+            .recording(enabled, raw)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn main() {
+    if let Ok(root) = tdigi_core::recording::default_root()
+        && let Err(e) = tdigi_core::recording::recover(&root)
+    {
+        eprintln!("Recording recovery failed: {e}");
+    }
     let args = Args::parse();
     if args.soapy_diagnostics {
         let (report, healthy) = picker::soapy_report();
@@ -1098,6 +1162,10 @@ fn main() {
         .setup(move |app| {
             #[cfg(feature = "audio-output")]
             install_tx_hotkey(app);
+            #[cfg(target_os = "linux")]
+            if let Some(window) = app.get_webview_window("main") {
+                pinch::install(&window);
+            }
             let award_path = if smoke_mode {
                 let smoke = app.state::<Smoke>();
                 smoke
@@ -1155,8 +1223,10 @@ fn main() {
             awards::import_adif,
             awards::import_country_files,
             get_state,
+            recording,
             tx_status,
             tx_stop,
+            remember_calls,
             tx_send,
             tx_arm,
             qrz_status,
@@ -1172,12 +1242,14 @@ fn main() {
             radio_manifests,
             list_sources,
             list_serial_ports,
+            detect_de19,
             list_audio_inputs,
             select_source,
             tci_cat,
             set_receiver,
             set_listen,
             set_scope_view,
+            tune_radio_scope,
             band_presets,
             select_band,
             start,
